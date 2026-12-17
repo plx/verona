@@ -27,9 +27,9 @@ Shared terms and the Types table are in the
 - **Section**: a top-level table that one crate owns, registered as a
   `SectionSpec` in `BUILTIN_SECTIONS` or with `Schema::register`
   (`crates/verona-config/src/schema.rs`). An unknown top-level key only warns.
-  Owners read sections by name with `Config::section`; no production type
-  implements the `Section` trait. `sandbox` and `credentials` are read but not
-  registered; #732 registers them and reads sections through typed specs.
+  Owners read a section by its spec with `Config::section`, or with
+  `Config::get_section` when the type implements the `Section` trait, as
+  `CredentialsConfig` does. `SectionSpec::key` names a key under a section.
 - **Profile**: a table under `[profiles.<name>]` that a layer applies after
   its own keys. A `profile=<name>` flag, `Loader::profile` or
   `VERONA_PROFILE` selects it, in that order of precedence

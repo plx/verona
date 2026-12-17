@@ -564,7 +564,7 @@ async fn a_remembered_approval_authorizes_the_same_call_after_reopen() {
 #[tokio::test]
 async fn persistent_grants_authorize_new_sessions_according_to_their_scope_and_checkout_trust() {
     use verona_config::{
-        layer::KeyPath, load::Loader, paths::StorageLayout, personal::ProjectIdentity,
+        load::Loader, paths::StorageLayout, personal::ProjectIdentity, schema::PERMISSIONS,
     };
     use verona_permissions::approval::RememberScope;
     for (scope, trusted) in [
@@ -606,7 +606,7 @@ async fn persistent_grants_authorize_new_sessions_according_to_their_scope_and_c
             .load()
             .unwrap();
         let saved: Vec<Rule> = config
-            .get(&KeyPath::new(["permissions", "rules"]))
+            .get(&PERMISSIONS.key(["rules"]))
             .unwrap()
             .clone()
             .try_into()

@@ -228,12 +228,6 @@ impl ProjectStore {
         self.dir.join(session_file(session))
     }
 
-    /// The path of the catalog database.
-    #[must_use]
-    pub fn catalog_path(&self) -> PathBuf {
-        catalog_file(&self.dir)
-    }
-
     /// The project's object store, shared by its sessions.
     #[must_use]
     pub fn objects(&self) -> &Arc<FsObjectStore> {
@@ -623,7 +617,6 @@ mod tests {
 
         assert_eq!(store.dir(), project);
         assert_eq!(store.sessions_dir(), sessions_dir(&project));
-        assert_eq!(store.catalog_path(), catalog_file(&project));
         assert_eq!(store.objects().root(), objects_dir(&project));
         assert!(catalog_file(&project).is_file());
         for dir in [

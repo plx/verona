@@ -250,6 +250,34 @@ fn offline_validation_reports_warnings_and_rejects_runtime_configuration_errors(
 }
 
 #[test]
+fn host_only_sections_validate_without_unknown_key_warnings() {
+    const HOST: &str = "home/config/config.toml";
+    let p = Project::new();
+    let sections =
+        "[sandbox]\nenabled = false\n\n[credentials.anthropic]\nenv = ['WORK_ANTHROPIC_KEY']\n";
+    p.write(HOST, sections);
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["warnings"], json!([]));
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert!(!text.contains("Warning"), "{text}");
+
+    // A misspelled section still warns, in both formats.
+    p.write(HOST, &format!("{sections}\n[sandboxx]\nenabled = true\n"));
+    let warnings = report(&mut p.run(&["validate"]), 0)["warnings"].clone();
+    let warnings = warnings.as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .expect("text")
+            .ends_with("unknown configuration key `sandboxx`"),
+        "{warnings:?}"
+    );
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert_eq!(text.matches("Warning:").count(), 1, "{text}");
+    assert!(text.contains("`sandboxx`"), "{text}");
+}
+
+#[test]
 fn home_anchored_permission_validation_uses_the_headless_runtime_home() {
     let project = Project::new();
     project.write("home/config/config.toml", "[[permissions.rules]]\neffect='deny'\ntool={name='read'}\nargs=[{path={anchor='home',glob='private/**'}}]\n");

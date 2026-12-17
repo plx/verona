@@ -74,6 +74,10 @@ pub(super) fn authorize(
         .map_err(|_| OAuthError::Exchange)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 decides: the deadline for the browser's callback"
+)]
 fn wait(
     listener: &TcpListener,
     address: SocketAddr,
@@ -113,6 +117,10 @@ fn wait(
     Err(OAuthError::Timeout)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 decides: the read deadline for the callback request"
+)]
 fn parse_callback(
     socket: &mut TcpStream,
     address: SocketAddr,
@@ -199,6 +207,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "parse_callback takes a std::time::Instant deadline"
+    )]
     fn a_browser_can_finish_the_headers_after_connecting() {
         let (mut browser, mut socket, address) = connection();
         let state = CsrfToken::new("fixture".to_owned());
@@ -225,6 +237,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "parse_callback takes a std::time::Instant deadline"
+    )]
     fn an_idle_connection_uses_the_remaining_callback_budget() {
         let (_browser, mut socket, address) = connection();
         let state = CsrfToken::new("fixture".to_owned());

@@ -190,12 +190,6 @@ impl Attempt {
         self.number
     }
 
-    /// The run's output gate.
-    #[must_use]
-    pub fn output_gate(&self) -> &OutputGate {
-        &self.gate
-    }
-
     /// Records that output has reached the caller, which stops further
     /// retries unless [`RetryPolicy::retry_after_output`] is set.
     pub fn mark_output_delivered(&self) {
@@ -247,6 +241,10 @@ impl RetryPolicy {
     ///
     /// Returns the last attempt's error when the policy gives up. The
     /// observer has already seen why.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: each attempt's duration"
+    )]
     pub async fn run<T, E, F, Fut, O>(&self, mut operation: F, mut observer: O) -> Result<T, E>
     where
         E: Retryable,

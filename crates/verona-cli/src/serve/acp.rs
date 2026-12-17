@@ -40,7 +40,7 @@ impl Host {
             "client MCP server conflicts with Verona configuration"
         );
         let credentials = host
-            .section::<CredentialsConfig>("credentials")
+            .get_section::<CredentialsConfig>()
             .map_err(|_| anyhow::anyhow!("invalid host credential settings"))?
             .unwrap_or_default();
         Ok(SecretEnvironment::from_config(&credentials))

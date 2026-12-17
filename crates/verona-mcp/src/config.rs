@@ -15,8 +15,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio::sync::watch;
 use verona_config::{
-    layer::{KeyPath, Layer, Origin},
+    layer::{Layer, Origin},
     load::Config,
+    schema::MCP,
 };
 use verona_credentials::environment::SecretEnvironment;
 use verona_tools::{
@@ -115,8 +116,7 @@ impl Servers {
                     .as_object()
                     .context("MCP declaration must be a table")?;
                 if obj.contains_key("command") || obj.contains_key("url") {
-                    let source =
-                        settings.provenance(&KeyPath::new(["mcp", "servers", name, "command"]));
+                    let source = settings.provenance(&MCP.key(["servers", name, "command"]));
                     let cwd = source
                         .and_then(|p| match (&p.effective.layer, &p.effective.origin) {
                             (Layer::Project | Layer::Local, _) => Some(root),
