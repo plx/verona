@@ -263,7 +263,7 @@ impl ProjectStore {
     }
 
     fn require_session(&self, session: SessionId) -> Result<(), SessionError> {
-        let head = self.head(&session.to_string())?;
+        let head = self.head(&session)?;
         if head == Seq::ZERO {
             return Err(SessionError::NotFound(session));
         }
@@ -321,7 +321,7 @@ mod tests {
         event::EventKind,
         id::{IdGen, ObjectRef, SequentialIdGen, SystemIdGen},
         refs::Timestamp,
-        session::{ProjectBasis, SealReason, SessionSealed},
+        session::ProjectBasis,
     };
     use verona_types::time::ManualClock;
 
@@ -625,7 +625,7 @@ mod tests {
             ),
             Err(SessionError::Object(ObjectError::NotFound(_)))
         ));
-        assert_eq!(store.head(&id.to_string()).unwrap(), Seq::ZERO);
+        assert_eq!(store.head(&id).unwrap(), Seq::ZERO);
         let state = store.create_session(id, start()).unwrap();
         let head = state.applied_through_seq.unwrap();
         assert!(matches!(

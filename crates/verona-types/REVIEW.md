@@ -36,6 +36,11 @@ to `verona-types`.
   `crates/verona-core/tests/workspace_layout.rs`). A `Timestamp` helper
   states what it does at the ends of the `i64` range and has unit tests
   there and before the epoch. ([crate docs](src/lib.rs))
+- A money type serializes exactly as the `f64` or `u64` it replaced, so
+  frozen catalogs, budgets and decision records keep their bytes. `Usd` and
+  `UsdPerMTok` check finite and non-negative in `new`, `TryFrom` and serde,
+  and each operation on them says what it does on overflow
+  (`src/money.rs`, #787).
 - A secret type here derives no `Debug`, and neither its `Debug` nor its
   `Display` shows the value. Neither macro is for secrets: both derive `Debug`
   and display the value. ([crate docs](src/lib.rs), #755)

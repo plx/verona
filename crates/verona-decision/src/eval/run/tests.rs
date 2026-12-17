@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     answer::DecisionAnswer,
-    backend::{DecisionError, ScriptedBackend},
+    backend::ScriptedBackend,
     eval::{Label, Route, score::report},
 };
 use proptest::{prelude::any, prop_assert_eq, prop_assert_ne, proptest};

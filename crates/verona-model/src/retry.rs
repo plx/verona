@@ -532,7 +532,7 @@ mod tests {
         )))
         .unwrap();
         s.work(1);
-        let done = crate::operation::OperationDisposition {
+        let done = OperationDisposition {
             operation_id: operation,
             disposition: crate::operation::OperationDispositionKind::Awaited,
             new_owner: None,

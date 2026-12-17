@@ -283,10 +283,7 @@ fn run_with(args: &Args, clock: &dyn Clock, out: &mut impl Write) -> Result<Exit
         if !pending.is_empty() {
             let worker = Worker::new(limits, &pending, &log, clock)?;
             log.start(&plan, &freeze, &limits, clock.now())?;
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            exit = runtime.block_on(drive(worker, pending, &mut log, &freeze, limits))?;
+            exit = crate::runtime::one_shot(drive(worker, pending, &mut log, &freeze, limits))??;
         }
     }
     let result = report(&corpus, &plan, &log.records, args.confirm.as_deref(), sweep)?;
@@ -295,6 +292,10 @@ fn run_with(args: &Args, clock: &dyn Clock, out: &mut impl Write) -> Result<Exit
     Ok(exit)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 decides: the run's start, against which each job is timed"
+)]
 async fn drive(
     worker: Worker<'_>,
     mut queue: VecDeque<Job>,

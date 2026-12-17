@@ -129,6 +129,7 @@ impl Events {
                             InputPart::Text { text } => text_block(text),
                             InputPart::Image { media_type, data } => image(data, media_type),
                             InputPart::Attachment { reference } => text_block(reference),
+                            InputPart::AttachmentPath { path } => text_block(path),
                             _ => return None,
                         };
                         Some(json!({"sessionUpdate":"user_message_chunk","content":block}))
@@ -453,6 +454,32 @@ mod tests {
             true,
         ));
         assert!(closed.contains(&attempt.to_string()) && closed.contains("done"));
+    }
+
+    #[test]
+    fn replayed_user_messages_show_attachment_references_and_literal_paths() {
+        let mut events = Events::default();
+        let received = Durable::MessageReceived {
+            message: SequentialIdGen::new().next_id(),
+            content: vec![
+                InputPart::text("Compare these."),
+                InputPart::Attachment {
+                    reference: "notes#L1".into(),
+                },
+                InputPart::AttachmentPath {
+                    path: "/w/notes#L12".into(),
+                },
+            ],
+        };
+        let shown: Vec<_> = events
+            .durable(&received, Path::new("/w"), true)
+            .into_iter()
+            .map(|update| {
+                assert_eq!(update["sessionUpdate"], "user_message_chunk");
+                update["content"]["text"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(shown, ["Compare these.", "notes#L1", "/w/notes#L12"]);
     }
 
     #[test]

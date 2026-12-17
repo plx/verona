@@ -283,6 +283,10 @@ impl HttpClient {
     ///
     /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
     /// for example an unparsable proxy URL or user agent.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "HttpClient is where reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn new(config: HttpConfig) -> Result<Self, HttpError> {
         Self::build(config, reqwest::Client::builder())
     }
@@ -292,6 +296,10 @@ impl HttpClient {
     ///
     /// # Errors
     /// As for [`Self::new`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "HttpClient is where reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn single_request(config: HttpConfig) -> Result<Self, HttpError> {
         Self::single_request_with(config, reqwest::Client::builder())
     }
@@ -696,12 +704,20 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a delay in seconds does not depend on the current time"
+    )]
     fn retry_after_seconds() {
         let h = headers(&[("retry-after", "7")]);
         assert_eq!(parse_retry_after(&h, NOW), Some(Duration::from_secs(7)));
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a delay in milliseconds does not depend on the current time"
+    )]
     fn retry_after_ms_wins() {
         let h = headers(&[("retry-after", "7"), ("retry-after-ms", "1500")]);
         assert_eq!(
@@ -734,6 +750,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "invalid values are ignored whatever the current time"
+    )]
     fn retry_after_garbage_is_ignored() {
         for value in [
             "soon",

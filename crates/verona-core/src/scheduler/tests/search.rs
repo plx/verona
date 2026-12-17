@@ -39,7 +39,7 @@ async fn a_manual_with_extra_tool_fields_is_still_only_guidance() {
             reference,
             verona_model::entry::CapabilityAction::Add,
             Retention::Region,
-            verona_model::refs::ActorRef::User,
+            ActorRef::User,
         )
         .expect("valid manual");
     assert!(agent.active_tools().expect("active tools").is_empty());

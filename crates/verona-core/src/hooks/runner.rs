@@ -32,6 +32,18 @@ impl AgentLoop {
         source: Option<EventRef>,
         event: &mut Event,
     ) -> Result<Directive, LoopError> {
+        self.notify_editing(source, event, &mut None).await
+    }
+
+    /// As [`Self::notify`], also naming in `editor` the last handler that
+    /// changed a tool call's arguments, so a check of the final arguments
+    /// can say which hook produced them (#796).
+    pub(super) async fn notify_editing(
+        &mut self,
+        source: Option<EventRef>,
+        event: &mut Event,
+        editor: &mut Option<String>,
+    ) -> Result<Directive, LoopError> {
         let Some(registry) = self.hooks.registry.clone() else {
             return Ok(Directive::Proceed);
         };
@@ -66,7 +78,11 @@ impl AgentLoop {
                     | Outcome::ModifyInputAndAddContext { input, .. },
                 ) => {
                     if let Event::BeforeTool { call, .. } = event {
-                        call.arguments = Value::Object(input);
+                        let input = Value::Object(input);
+                        if call.arguments != input {
+                            call.arguments = input;
+                            *editor = Some(name.to_string());
+                        }
                     }
                 }
                 None if event.point() == Point::BeforeTool => {
