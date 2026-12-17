@@ -2,7 +2,7 @@
 //! inclusive range of them, with their errors [`ZeroLineNumber`] and
 //! [`ReversedLineRange`].
 //!
-//! Owned by #776: one-based line numbers and line ranges as validated types.
+//! Owned by #776: Line numbers and line ranges as validated types.
 //!
 //! A line number names one line of a text, and the first line is line 1, so
 //! no line number is 0. Holding a [`LineNumber`] proves that, and holding a
@@ -24,6 +24,18 @@
 //! assert!(serde_json::from_str::<LineRange>(r#"{"start":7,"end":2}"#).is_err());
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! # Rules
+//!
+//! - Keep the serialized forms: a [`LineNumber`] is a plain integer and a
+//!   [`LineRange`] an object with `start` and `end`, the form that frozen
+//!   `Attachment` objects hold.
+//! - Reject 0 and a range that ends before it starts in every constructor
+//!   and in `Deserialize`. Never loosen the types.
+//! - A field whose stored or model-facing form writes 0 for "no line" holds
+//!   an `Option<LineNumber>` and reads and writes the 0 through a serde
+//!   helper at the field, as `SpillPage`
+//!   (`crates/verona-context/src/spill.rs`) does.
 
 use std::fmt;
 use std::num::NonZeroU64;
