@@ -43,7 +43,8 @@ pub enum Stop {
     EndTurn,
     /// The client interrupted execution.
     Interrupted,
-    /// A different provider stop reason.
+    /// A provider stop that did not end the turn, such as the output limit
+    /// or a refusal. A stop sequence ends the turn, so it is [`Self::EndTurn`].
     Provider,
     /// Maximum number of iterations.
     IterationLimit,

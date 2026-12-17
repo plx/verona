@@ -24,7 +24,9 @@
 //! `pending_approvals` enables `session/approvals` notifications with a full
 //! snapshot of unanswered questions, including those already pending when the
 //! client subscribed. Approval answers are acknowledged by the active writer
-//! and are deduplicated for that writer's lifetime (#401).
+//! and are deduplicated for that writer's lifetime (#401). Optional
+//! `attachment_paths` reports that `session/send_message` accepts
+//! `attachment_path` input parts, and changes nothing else.
 //!
 //! A minimal exchange starts with these two client frames:
 //!
