@@ -1,6 +1,201 @@
 # Known convention debt, which may only shrink. The rules and how to update
 # this file are in the docs of crates/verona-core/tests/conventions/main.rs.
 # Columns, separated by tabs: rule, subject, key, count.
+R1.id	crates/verona-acp/src/lib.rs	struct Open.session_id	1
+R1.id	crates/verona-acp/src/prompt.rs	struct Prompt.session_id	1
+R1.id	crates/verona-catalog/src/anthropic.rs	fn base_model_id.model	1
+R1.id	crates/verona-catalog/src/family.rs	impl ModelFamily::fn select.model	1
+R1.id	crates/verona-catalog/src/model.rs	enum CatalogError::InvalidModel.model	1
+R1.id	crates/verona-catalog/src/model.rs	enum CatalogError::InvalidModel.provider	1
+R1.id	crates/verona-catalog/src/model.rs	impl Catalog::fn get.model	1
+R1.id	crates/verona-catalog/src/model.rs	impl Catalog::fn get.provider	1
+R1.id	crates/verona-catalog/src/model.rs	impl Catalog::fn provider_models.provider	1
+R1.id	crates/verona-catalog/src/usage.rs	struct InvocationUsage.model	1
+R1.id	crates/verona-catalog/src/usage.rs	struct InvocationUsage.provider	1
+R1.id	crates/verona-cli/src/args.rs	struct RunArgs.model	1
+R1.id	crates/verona-cli/src/run/setup.rs	fn controls.provider	1
+R1.id	crates/verona-cli/src/run/setup.rs	fn opening.provider	1
+R1.id	crates/verona-cli/src/settings/providers.rs	fn adapter.provider	1
+R1.id	crates/verona-cli/src/settings/providers.rs	impl HeadlessProviders::fn select.model	1
+R1.id	crates/verona-content/src/block.rs	enum MediaSource::File.provider	1
+R1.id	crates/verona-content/src/block.rs	impl OpaqueBlock::fn new.provider	1
+R1.id	crates/verona-content/src/block.rs	impl ProviderBinding::fn model.model	1
+R1.id	crates/verona-content/src/block.rs	impl ProviderBinding::fn model.provider	1
+R1.id	crates/verona-content/src/block.rs	impl ProviderBinding::fn provider.provider	1
+R1.id	crates/verona-content/src/block.rs	impl ProviderBinding::fn readable_by.model	1
+R1.id	crates/verona-content/src/block.rs	impl ProviderBinding::fn readable_by.provider	1
+R1.id	crates/verona-content/src/block.rs	impl ToolResultBlock::fn error.call_id	1
+R1.id	crates/verona-content/src/block.rs	impl ToolResultBlock::fn new.call_id	1
+R1.id	crates/verona-content/src/block.rs	struct NativePayload.provider	1
+R1.id	crates/verona-content/src/block.rs	struct OpaqueBlock.provider	1
+R1.id	crates/verona-content/src/block.rs	struct ProviderBinding.model	1
+R1.id	crates/verona-content/src/block.rs	struct ProviderBinding.provider	1
+R1.id	crates/verona-content/src/block.rs	struct ReasoningBlock.provider_id	1
+R1.id	crates/verona-content/src/block.rs	struct ServerToolCallBlock.provider	1
+R1.id	crates/verona-content/src/block.rs	struct ServerToolResultBlock.call_id	1
+R1.id	crates/verona-content/src/block.rs	struct ServerToolResultBlock.provider	1
+R1.id	crates/verona-content/src/block.rs	struct ToolCaller.call_id	1
+R1.id	crates/verona-content/src/block.rs	struct ToolResultBlock.call_id	1
+R1.id	crates/verona-core/src/compaction.rs	impl AgentLoop::fn measure_input.provider	1
+R1.id	crates/verona-core/src/controls.rs	enum Values::Loop.provider	1
+R1.id	crates/verona-core/src/controls.rs	impl Session::fn initialize_settings.provider	1
+R1.id	crates/verona-core/src/controls.rs	struct ModelOverride.model	1
+R1.id	crates/verona-core/src/controls.rs	struct ModelOverride.provider	1
+R1.id	crates/verona-core/src/decisions.rs	struct Request.model	1
+R1.id	crates/verona-core/src/decisions/shadow/export.rs	struct Dataset.model	1
+R1.id	crates/verona-core/src/prepare.rs	enum ResultLowering::AnswersCall.call_id	1
+R1.id	crates/verona-core/src/prepare.rs	enum ThresholdSource::Catalog.provider	1
+R1.id	crates/verona-core/src/prepare.rs	impl ContextFit::fn from_catalog.provider	1
+R1.id	crates/verona-core/src/retry.rs	impl AgentLoop::fn input_estimate.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	enum CredentialError::EmptyHelper.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	enum CredentialError::HelperFailed.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	enum CredentialError::HelperIo.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	enum CredentialError::HelperOutput.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	enum CredentialError::HelperTimeout.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	enum CredentialError::NotFound.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	enum CredentialError::ReadFile.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	fn default_env_vars.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	fn not_found.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	fn run_helper.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	impl CredentialResolver::fn clear_override.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	impl CredentialResolver::fn env_var_names.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	impl CredentialResolver::fn has_credentials.provider	2
+R1.id	crates/verona-credentials/src/resolve.rs	impl CredentialResolver::fn resolve.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	impl CredentialResolver::fn set_override.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	impl CredentialResolver::fn with_override.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	impl CredentialsConfig::fn provider.provider	1
+R1.id	crates/verona-credentials/src/resolve.rs	trait CredentialCheck::fn has_credentials.provider	1
+R1.id	crates/verona-decision/src/eval/input.rs	struct Input.session_id	1
+R1.id	crates/verona-decision/src/eval/run.rs	struct Identity.model	1
+R1.id	crates/verona-decision/src/eval/run.rs	struct Plan.model	1
+R1.id	crates/verona-decision/src/jev.rs	struct Response.model	1
+R1.id	crates/verona-decision/src/local.rs	struct LocalConfig.model	1
+R1.id	crates/verona-decision/src/subq/wire.rs	struct Response.model	1
+R1.id	crates/verona-decision/src/system_one.rs	fn request.model	1
+R1.id	crates/verona-decision/src/system_one.rs	struct Request.model	1
+R1.id	crates/verona-protocol/src/command.rs	enum Control::ModelOverride.model	1
+R1.id	crates/verona-protocol/src/command.rs	enum Control::ModelOverride.provider	1
+R1.id	crates/verona-protocol/src/event.rs	enum Durable::InvocationStarted.model	1
+R1.id	crates/verona-protocol/src/event.rs	enum Durable::InvocationStarted.provider	1
+R1.id	crates/verona-provider-anthropic/src/lower.rs	enum Violation::AssistantPrefill.model	1
+R1.id	crates/verona-provider-anthropic/src/lower.rs	enum Violation::ForcedToolChoice.model	1
+R1.id	crates/verona-provider-anthropic/src/lower.rs	enum Violation::InvalidToolCallId.call_id	1
+R1.id	crates/verona-provider-anthropic/src/lower.rs	enum Violation::ToolResultNotFirst.call_id	1
+R1.id	crates/verona-provider-anthropic/src/lower.rs	enum Violation::UnsupportedReasoning.model	1
+R1.id	crates/verona-provider-anthropic/src/lower.rs	impl ModelRules::fn for_model.model	1
+R1.id	crates/verona-provider-anthropic/src/lower/media.rs	fn support.model	1
+R1.id	crates/verona-provider-anthropic/src/lower/reasoning.rs	fn supported.model	1
+R1.id	crates/verona-provider-anthropic/src/stream.rs	struct WireMessage.model	1
+R1.id	crates/verona-provider-anthropic/src/stream.rs	struct WireToolResult.tool_use_id	1
+R1.id	crates/verona-provider-anthropic/src/wire.rs	impl MessagesRequest::fn new.model	1
+R1.id	crates/verona-provider-anthropic/src/wire.rs	struct Message.model	1
+R1.id	crates/verona-provider-anthropic/src/wire.rs	struct MessagesRequest.model	1
+R1.id	crates/verona-provider-anthropic/src/wire.rs	struct ToolResultParam.tool_use_id	1
+R1.id	crates/verona-provider-cloud/src/azure.rs	struct Target.model	1
+R1.id	crates/verona-provider-compat/src/chat.rs	impl ChatClient::fn new.provider	1
+R1.id	crates/verona-provider-compat/src/chat.rs	impl ChatClient::fn with_http.provider	1
+R1.id	crates/verona-provider-compat/src/chat.rs	struct ChatClient.provider	1
+R1.id	crates/verona-provider-compat/src/chat/decode.rs	struct Chunk.model	1
+R1.id	crates/verona-provider-compat/src/chat/local.rs	impl LocalServer::fn client.provider	1
+R1.id	crates/verona-provider-compat/src/gemini/lower.rs	fn reasoning_supported.model	1
+R1.id	crates/verona-provider-compat/src/gemini/lower.rs	fn thinking.model	1
+R1.id	crates/verona-provider-compat/src/gemini/lower/content.rs	impl History::fn item.model	1
+R1.id	crates/verona-provider-compat/src/gemini/stream.rs	struct Decoder.model	1
+R1.id	crates/verona-provider-compat/src/responses.rs	impl OpenResponsesClient::fn new.provider	1
+R1.id	crates/verona-provider-compat/src/responses.rs	impl OpenResponsesClient::fn with_http.provider	1
+R1.id	crates/verona-provider-openai/src/lower.rs	fn extras.provider	1
+R1.id	crates/verona-provider-openai/src/lower.rs	fn lower_item.model	1
+R1.id	crates/verona-provider-openai/src/lower.rs	fn reasoning_item.provider	1
+R1.id	crates/verona-provider-openai/src/lower.rs	fn supports_reasoning.model	1
+R1.id	crates/verona-provider-openai/src/lower.rs	struct Sources.provider	1
+R1.id	crates/verona-provider-openai/src/lower/search.rs	fn supported.model	1
+R1.id	crates/verona-provider-openai/src/lower/search.rs	impl ClientSearch::fn output.call_id	1
+R1.id	crates/verona-provider-openai/src/lower/search.rs	impl ClientSearch::fn searched.call_id	1
+R1.id	crates/verona-provider-openai/src/stream.rs	fn opaque.provider	1
+R1.id	crates/verona-provider-openai/src/stream.rs	impl StreamDecoder::fn with_provider.provider	1
+R1.id	crates/verona-provider-openai/src/stream.rs	struct Block.provider	1
+R1.id	crates/verona-provider-openai/src/stream.rs	struct StreamDecoder.provider	1
+R1.id	crates/verona-provider-openai/src/wire.rs	struct Body.model	1
+R1.id	crates/verona-provider/src/error.rs	enum ProtocolError::DuplicateToolCall.call_id	1
+R1.id	crates/verona-provider/src/error.rs	enum ProtocolError::DuplicateToolResult.call_id	1
+R1.id	crates/verona-provider/src/error.rs	enum ProtocolError::OrphanToolResult.call_id	1
+R1.id	crates/verona-provider/src/error.rs	enum ProtocolError::ToolCallWithoutResult.call_id	1
+R1.id	crates/verona-provider/src/event.rs	enum ProviderEvent::ResponseStart.model	1
+R1.id	crates/verona-provider/src/event.rs	struct DecodedResponse.model	1
+R1.id	crates/verona-provider/src/event.rs	struct RawEvent.provider	1
+R1.id	crates/verona-provider/src/http.rs	impl HttpClient::fn execute_model.provider	1
+R1.id	crates/verona-provider/src/ratelimit.rs	impl RateLimitKey::fn new.provider	1
+R1.id	crates/verona-provider/src/ratelimit.rs	struct RateLimitKey.provider	1
+R1.id	crates/verona-provider/src/request.rs	enum ToolSpec::Native.provider	1
+R1.id	crates/verona-provider/src/request.rs	struct ToolLoad.call_id	1
+R1.id	crates/verona-store/src/catalog.rs	struct RawSession.session_id	1
+R1.id	crates/verona-telemetry/src/export/fields.rs	struct Config.model	1
+R1.id	crates/verona-telemetry/src/export/fields.rs	struct Resolution.provider	1
+R1.id	crates/verona-telemetry/src/span.rs	fn invocation_span.model	1
+R1.id	crates/verona-telemetry/src/span.rs	fn invocation_span.provider	1
+R1.id	crates/verona-testkit/decision-import/source.rs	struct Payload.session_id	1
+R1.id	crates/verona-testkit/decision-import/source.rs	struct Payload.tool_use_id	1
+R1.id	crates/verona-testkit/src/scripted.rs	impl Matcher::fn tool_result.call_id	1
+R1.id	crates/verona-testkit/src/scripted.rs	impl Turn::fn model.model	1
+R1.id	crates/verona-testkit/src/scripted.rs	struct Turn.model	1
+R1.id	crates/verona-tokens/src/ctok.rs	impl ClaudeEstimator::fn for_model.model	1
+R1.id	crates/verona-tokens/src/ctok.rs	impl ClaudeEstimator::fn for_model.provider	1
+R1.id	crates/verona-tokens/src/endpoint.rs	struct InputEstimate.model	1
+R1.id	crates/verona-tokens/src/endpoint.rs	struct InputEstimate.provider	1
+R1.id	crates/verona-tokens/src/estimator.rs	impl EstimatorRegistry::fn estimator_for.model	1
+R1.id	crates/verona-tokens/src/estimator.rs	impl EstimatorRegistry::fn estimator_for.provider	1
+R1.id	crates/verona-tokens/src/estimator.rs	impl EstimatorRegistry::fn family_for.model	1
+R1.id	crates/verona-tokens/src/estimator.rs	impl EstimatorRegistry::fn family_for.provider	1
+R1.id	crates/verona-tokens/src/estimator.rs	struct CountRequest.model	1
+R1.id	crates/verona-tokens/src/tiktoken.rs	impl TiktokenEstimator::fn for_model.model	1
+R1.id	crates/verona-tokens/src/tiktoken.rs	impl TiktokenEstimator::fn for_model.provider	1
+R1.id	crates/verona-tools-patch/src/selection.rs	impl EditPolicy::fn select.model	1
+R1.id	crates/verona-tools-web/src/search.rs	fn claude_search.model	1
+R1.id	crates/verona-tools-web/src/search.rs	fn hosted_tool.provider	1
+R1.id	crates/verona-tools-web/src/search.rs	fn responses_search.model	1
+R1.id	crates/verona-tools-web/src/search.rs	impl Registration::fn select.provider	1
+R1.id	crates/verona-tools/src/tool.rs	impl ToolVariant::fn select.model	1
+R2.time	crates/verona-cli/src/decision_eval.rs	struct Args.timeout_ms	1
+R2.time	crates/verona-cli/src/decision_eval.rs	struct Limits.timeout_ms	1
+R2.time	crates/verona-core/src/budgets.rs	struct Quota.elapsed_ms	1
+R2.time	crates/verona-core/src/decisions.rs	struct Point.timeout_ms	1
+R2.time	crates/verona-core/src/decisions/shadow.rs	struct Settings.timeout_ms	1
+R2.time	crates/verona-core/src/questions.rs	struct Settings.timeout_ms	1
+R2.time	crates/verona-credentials/src/resolve.rs	struct ProviderCredentials.helper_timeout_secs	1
+R2.time	crates/verona-decision/src/jev.rs	struct JevConfig.timeout_ms	1
+R2.time	crates/verona-decision/src/subq.rs	struct SubqConfig.timeout_ms	1
+R2.time	crates/verona-exec/src/login.rs	struct LoginSettings.timeout_ms	1
+R2.time	crates/verona-exec/src/shell_tool.rs	struct ShellArgs.timeout_ms	1
+R2.time	crates/verona-hooks/src/config.rs	enum Definition::Command.timeout_secs	1
+R2.time	crates/verona-hooks/src/config.rs	enum Definition::Http.timeout_secs	1
+R2.time	crates/verona-hooks/src/config.rs	enum Definition::VerifyUntilGreen.timeout_secs	1
+R2.time	crates/verona-lsp/src/diagnostics.rs	struct Settings.quiet_ms	1
+R2.time	crates/verona-lsp/src/diagnostics.rs	struct Settings.timeout_ms	1
+R2.time	crates/verona-mcp/src/catalog.rs	struct Hints.ttl_ms	1
+R2.time	crates/verona-mcp/src/catalog.rs	struct Snapshot.ttl_ms	1
+R2.time	crates/verona-model/src/id.rs	impl SequentialIdGen::fn starting_at.start_millis	1
+R2.time	crates/verona-model/src/id.rs	struct SequentialIdGen.start_millis	1
+R2.time	crates/verona-protocol/src/event.rs	enum ApprovalSource::TimedOut.after_ms	1
+R2.time	crates/verona-testkit/src/golden.rs	struct TestClock.tick_millis	1
+R2.tokens	crates/verona-catalog/src/usage.rs	struct UsageTotals.cache_read_tokens	1
+R2.tokens	crates/verona-catalog/src/usage.rs	struct UsageTotals.cache_write_tokens	1
+R2.tokens	crates/verona-catalog/src/usage.rs	struct UsageTotals.input_tokens	1
+R2.tokens	crates/verona-catalog/src/usage.rs	struct UsageTotals.output_tokens	1
+R2.tokens	crates/verona-catalog/src/usage.rs	struct UsageTotals.reasoning_tokens	1
+R2.tokens	crates/verona-core/src/compaction.rs	fn cap_summary_output.max_tokens	1
+R2.tokens	crates/verona-decision/src/subq.rs	struct SubqUsage.input_tokens	1
+R2.tokens	crates/verona-decision/src/subq.rs	struct SubqUsage.output_tokens	1
+R2.tokens	crates/verona-mcp/src/legacy.rs	struct Sample.max_tokens	1
+R2.tokens	crates/verona-provider-anthropic/src/lower.rs	enum Violation::InvalidThinkingBudget.budget_tokens	1
+R2.tokens	crates/verona-provider-anthropic/src/lower.rs	enum Violation::InvalidThinkingBudget.max_tokens	1
+R2.tokens	crates/verona-provider-anthropic/src/wire.rs	enum ThinkingParam::Enabled.budget_tokens	1
+R2.tokens	crates/verona-provider-anthropic/src/wire.rs	impl MessagesRequest::fn new.max_tokens	1
+R2.tokens	crates/verona-provider-anthropic/src/wire.rs	struct MessagesRequest.max_tokens	1
+R2.tokens	crates/verona-provider-openai/src/wire.rs	struct Body.max_output_tokens	1
+R2.tokens	crates/verona-provider/src/ratelimit.rs	struct Limits.tokens	1
+R2.tokens	crates/verona-provider/src/request.rs	struct OutputLimits.max_output_tokens	1
+R2.tokens	crates/verona-provider/src/request.rs	struct ReasoningControls.budget_tokens	1
+R2.tokens	crates/verona-types/src/money.rs	impl UsdPerMTok::fn cost.tokens	1
 R5.const	MALFORMED_STREAM	verona-provider-anthropic	1
 R5.const	MALFORMED_STREAM	verona-provider-openai	1
 R5.const	REDACTED	verona-credentials	1
@@ -10,11 +205,6 @@ R5.id	ApprovalId	verona-permissions	1
 R5.id	ApprovalId	verona-protocol	1
 R5.id	CommandId	verona-model	1
 R5.id	CommandId	verona-protocol	1
-R5.id	ModelId	verona-catalog	1
-R5.id	ModelId	verona-provider	1
-R5.id	ModelId	verona-roles	1
-R5.id	ProviderId	verona-catalog	1
-R5.id	ProviderId	verona-roles	1
 R5.tempdir	crates/verona-config/src/paths.rs	mod tests::struct TempDir	1
 R5.tempdir	crates/verona-config/src/personal.rs	mod tests::struct TempDir	1
 R5.tempdir	crates/verona-exec/src/local.rs	mod tests::struct TempDir	1
@@ -29,6 +219,10 @@ R5.tempdir	crates/verona-tools-fs/src/glob.rs	mod tests::struct TempDir	1
 R5.tempdir	crates/verona-tools-fs/src/grep.rs	mod tests::struct TempDir	1
 R5.tempdir	crates/verona-tools-fs/src/ignore.rs	mod tests::struct TempDir	1
 R5.tempdir	crates/verona-tools-fs/src/read.rs	mod tests::struct TempDir	1
+R6.pub_field	crates/verona-core/src/prepare.rs	struct MaterializeError	1
+R6.pub_field	crates/verona-permissions/src/mode.rs	struct ParseModeError	1
+R6.pub_field	crates/verona-store/src/catalog.rs	struct UnknownLinkKind	1
+R6.pub_field	crates/verona-telemetry/src/init.rs	struct ContentSummary	1
 R7.env	VERONA_LOG	verona-config	1
 R7.env	VERONA_LOG	verona-telemetry	1
 R7.file	.claude	verona-commands	1
