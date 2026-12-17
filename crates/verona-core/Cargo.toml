@@ -15,7 +15,6 @@ verona-commands = { workspace = true }
 verona-lsp = { workspace = true }
 verona-model = { workspace = true }
 verona-content = { workspace = true }
-verona-types = { workspace = true }
 verona-store = { workspace = true }
 verona-provider = { workspace = true }
 verona-provider-anthropic = { workspace = true }
@@ -42,6 +41,7 @@ verona-sandbox = { workspace = true }
 verona-config = { workspace = true }
 verona-protocol = { workspace = true }
 verona-telemetry = { workspace = true }
+verona-types = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
