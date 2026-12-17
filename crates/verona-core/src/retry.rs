@@ -446,10 +446,6 @@ impl AgentLoop {
         }
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: each attempt's duration in its transport record"
-    )]
     async fn send_with_retry(
         &mut self,
         dispatch: Dispatch,
@@ -464,6 +460,10 @@ impl AgentLoop {
 
     /// As [`Self::send_with_retry`]. When a tool call started the invocation,
     /// `owner` is that call's token and each attempt listens on a child of it.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: each attempt's duration in its transport record"
+    )]
     async fn send_owned_with_retry(
         &mut self,
         mut dispatch: Dispatch,
