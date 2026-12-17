@@ -126,6 +126,17 @@ pub(crate) fn run(args: &DoctorArgs, out: &mut impl Write) -> anyhow::Result<Exi
 
 fn diagnose(args: &DoctorArgs) -> Report {
     let mut report = Report::default();
+    // Permission rules, key files and the default storage roots below all
+    // use this one home directory.
+    match settings::permission_home() {
+        Some(home) => report.add("home", Status::Ok, home.display(), None),
+        None => report.add(
+            "home",
+            Status::Warning,
+            "No absolute home directory. Permission rules anchored at ~ are rejected, and ~ in key file paths and instruction imports is not expanded.",
+            Some("Set HOME to an absolute path."),
+        ),
+    }
     let layout = match StorageLayout::from_env() {
         Ok(layout) => layout,
         Err(err) => {
@@ -314,6 +325,20 @@ fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) 
     }
 }
 
+fn check_permissions(report: &mut Report, config: &Config, host: &Config) {
+    if settings::rules(config).is_err()
+        || settings::permission_mode(config).is_err()
+        || settings::permission_mode(host).is_err()
+        || verona_permissions::approval::ApprovalConfig::from_config(config).is_err()
+    {
+        report.failed(
+            "permissions",
+            "The permission rules, default mode or approval timeout are invalid.",
+            "Correct permissions.rules, permissions.default_mode and permissions.approval_timeout_ms in your settings.",
+        );
+    }
+}
+
 fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &StorageLayout) {
     report.add("config", Status::Ok, "Loaded layered configuration.", None);
     for warning in config.warnings() {
@@ -344,16 +369,7 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
             ),
         }
     }
-    if settings::rules(config).is_err()
-        || settings::permission_mode(config).is_err()
-        || settings::permission_mode(host).is_err()
-    {
-        report.failed(
-            "permissions",
-            "The permission rules or default mode are invalid.",
-            "Correct permissions.rules and permissions.default_mode in your settings.",
-        );
-    }
+    check_permissions(report, config, host);
     if let Some(section) = config.values().get(MCP.name) {
         match section.get("servers").and_then(|v| v.as_table()) {
             Some(servers) => {
@@ -488,7 +504,7 @@ fn check_credentials(
     let mut transports: BTreeSet<_> = chat.names().collect();
     for builtin in BuiltinProvider::ALL {
         let provider = builtin.id();
-        if builtin.adapter().is_ok() {
+        if builtin.adapter(None).is_ok() {
             transports.insert(provider);
         } else {
             report.failed(

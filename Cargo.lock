@@ -7465,6 +7465,7 @@ dependencies = [
  "verona-model",
  "verona-process",
  "verona-store",
+ "verona-tools-fs",
 ]
 
 [[package]]
@@ -7477,8 +7478,8 @@ dependencies = [
  "blake3",
  "clap",
  "futures",
- "httpdate",
  "insta",
+ "jiff 1.1.1",
  "lopdf",
  "proptest",
  "rpassword",
@@ -7523,6 +7524,7 @@ dependencies = [
  "verona-tools-patch",
  "verona-tools-session",
  "verona-tools-web",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7659,6 +7661,7 @@ dependencies = [
  "url",
  "verona-config",
  "verona-process",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7901,6 +7904,7 @@ dependencies = [
  "tracing",
  "verona-content",
  "verona-tokens",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7930,6 +7934,7 @@ dependencies = [
  "verona-model",
  "verona-provider",
  "verona-tokens",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8217,6 +8222,7 @@ dependencies = [
  "verona-exec",
  "verona-syntax",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -8234,6 +8240,7 @@ dependencies = [
  "verona-exec",
  "verona-tools",
  "verona-tools-fs",
+ "verona-types",
 ]
 
 [[package]]
@@ -8266,6 +8273,7 @@ dependencies = [
  "verona-permissions",
  "verona-provider",
  "verona-tools",
+ "verona-types",
  "wiremock",
 ]
 
