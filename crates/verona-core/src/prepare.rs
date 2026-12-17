@@ -510,7 +510,7 @@ pub struct ScopeResultRef {
 }
 
 /// How a scope result is placed in the request (spec 13.2).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResultLowering {
     /// The model entered the scope through a tool call, and the projection
     /// is the result for that call.
@@ -1352,7 +1352,7 @@ impl Included {
 }
 
 /// An invocation prepared and frozen, not yet sent.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedInvocation {
     /// The frozen input, as the `invocation.prepared` event records it.
     pub input: InvocationInput,
@@ -2619,6 +2619,10 @@ mod tests {
 
         fn capabilities(&self, model: &ModelId) -> Capabilities {
             self.inner.capabilities(model)
+        }
+
+        fn dialect(&self, model: &ModelId) -> verona_provider::adapter::WireDialect {
+            self.inner.dialect(model)
         }
 
         fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {

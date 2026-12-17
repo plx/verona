@@ -138,8 +138,9 @@ fn operations(
     forms: &[(&Value, OperationState)],
 ) {
     let layout = StorageLayout::under_home(f.root.join("home"));
-    let project =
-        layout.project_data(&ProjectIdentity::resolve(&f.root).expect("fixture checkout"));
+    let project = layout
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture checkout"))
+        .expect("project data");
     let store = ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open project");
     let session: SessionId = session
         .as_str()

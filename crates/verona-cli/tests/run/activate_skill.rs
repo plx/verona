@@ -159,7 +159,8 @@ fn assert_activation_journal(f: &Fixture) {
     use verona_model::{entry::EntryBody, id::Seq, transition::ContextTransition};
     use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
     let data = StorageLayout::under_home(f.root.join("home"))
-        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture project"));
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture project"))
+        .expect("project data");
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).expect("fixture store");
     let rows = store
         .read_events(

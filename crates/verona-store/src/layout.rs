@@ -40,7 +40,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use verona_config::paths::create_private_dir;
-use verona_model::{event::RawEvent, id::SessionId};
+use verona_model::event::RawEvent;
+use verona_model::id::{IdGen, SessionId, SystemIdGen};
+use verona_types::time::{Clock, SystemClock};
 
 use crate::catalog::{Catalog, CatalogError, CatalogIndexer, CatalogSource};
 use crate::journal::{
@@ -137,6 +139,12 @@ pub enum LayoutError {
 /// the project's object store and catalog between them. Open one instance
 /// per project in a process. Other processes may open the same project:
 /// SQLite's locks and each append's head check keep them consistent.
+///
+/// The events the store commits itself, such as a session's creation or
+/// resumption (`crate::sessions`), take their ids from its id source and
+/// their times from its clock: by default [`SystemIdGen`] and
+/// [`SystemClock`], or those given to [`ProjectStore::with_ids`] and
+/// [`ProjectStore::with_clock`].
 pub struct ProjectStore {
     dir: PathBuf,
     options: StoreOptions,
@@ -144,12 +152,15 @@ pub struct ProjectStore {
     catalog: Catalog,
     indexer: Arc<dyn CatalogIndexer>,
     sessions: Mutex<HashMap<SessionId, Arc<SqliteJournal>>>,
+    ids: Arc<dyn IdGen + Send + Sync>,
+    clock: Arc<dyn Clock>,
 }
 
 impl fmt::Debug for ProjectStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProjectStore")
             .field("dir", &self.dir)
+            .field("clock", &self.clock)
             .finish_non_exhaustive()
     }
 }
@@ -207,7 +218,36 @@ impl ProjectStore {
             catalog,
             indexer,
             sessions: Mutex::new(HashMap::new()),
+            ids: Arc::new(SystemIdGen),
+            clock: Arc::new(SystemClock),
         })
+    }
+
+    /// The same store, with the id source for the events it commits itself.
+    #[must_use]
+    pub fn with_ids(mut self, ids: Arc<dyn IdGen + Send + Sync>) -> Self {
+        self.ids = ids;
+        self
+    }
+
+    /// The same store, with the clock that stamps the events it commits
+    /// itself.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The id source for the events the store commits itself.
+    #[must_use]
+    pub fn ids(&self) -> &Arc<dyn IdGen + Send + Sync> {
+        &self.ids
+    }
+
+    /// The clock that stamps the events the store commits itself.
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
     }
 
     /// The project directory.
@@ -460,11 +500,11 @@ fn create_dir(dir: &Path) -> Result<(), LayoutError> {
 #[cfg(test)]
 mod tests {
     use verona_model::event::EventKind;
-    use verona_model::id::{EventId, IdGen, SequentialIdGen};
+    use verona_model::id::{EventId, SequentialIdGen};
+    use verona_model::refs::Timestamp;
 
     use super::*;
     use crate::catalog::{CatalogFact, IndexError, LinkKind, SessionLink};
-    use crate::journal::UnixMillis;
     use crate::objects::{MediaType, ObjectStore};
 
     /// The project directory in `tmp`.
@@ -503,7 +543,7 @@ mod tests {
             id: evt(n),
             kind: EventKind::parse("test.event"),
             schema_version: 1,
-            recorded_at: UnixMillis(at),
+            recorded_at: Timestamp::from_millis(at),
             payload: payload.as_bytes().to_vec(),
         }
     }
@@ -631,8 +671,8 @@ mod tests {
         assert_eq!(a_record.session_id, a);
         assert_eq!(a_record.file, session_file(&a));
         assert_eq!(a_record.head, Seq::new(3));
-        assert_eq!(a_record.created_at, Some(UnixMillis(100)));
-        assert_eq!(a_record.last_used_at, Some(UnixMillis(300)));
+        assert_eq!(a_record.created_at, Some(Timestamp::from_millis(100)));
+        assert_eq!(a_record.last_used_at, Some(Timestamp::from_millis(300)));
         assert_eq!(a_record.status.as_deref(), Some("handed_off"));
         assert_eq!(a_record.title.as_deref(), Some("first"));
         assert_eq!(a_record.working_dir.as_deref(), Some("/work"));
@@ -704,7 +744,7 @@ mod tests {
         let record = store.catalog().session(&a).expect("read").expect("present");
         assert_eq!(record.head, Seq::new(4));
         assert_eq!(record.title.as_deref(), Some("later"));
-        assert_eq!(record.last_used_at, Some(UnixMillis(400)));
+        assert_eq!(record.last_used_at, Some(Timestamp::from_millis(400)));
         assert_ne!(store.catalog().sessions().expect("sessions"), expected);
     }
 

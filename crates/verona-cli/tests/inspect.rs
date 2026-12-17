@@ -61,6 +61,7 @@ impl Fixture {
     fn project(&self) -> PathBuf {
         StorageLayout::under_home(self.root.join("home"))
             .project_data(&ProjectIdentity::resolve(&self.root).expect("resolve fixture project"))
+            .expect("project data")
             .dir()
             .to_owned()
     }

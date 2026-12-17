@@ -66,7 +66,9 @@ async fn check_recording(f: &Fixture, id: &Value, fail: bool) {
     use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
 
     let home = StorageLayout::under_home(f.root.join("home"));
-    let project = home.project_data(&ProjectIdentity::resolve(&f.root).expect("fixture project"));
+    let project = home
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture project"))
+        .expect("project data");
     let store = Arc::new(ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("store"));
     let env = SessionEnv::new(store.clone(), store.objects().clone());
     let id = serde_json::from_value(id.clone()).expect("session id");

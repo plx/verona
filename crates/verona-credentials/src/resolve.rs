@@ -547,6 +547,10 @@ impl<E: EnvSource> CredentialResolver<E> {
     /// credentials; call [`CredentialResolver::resolve`] to see why. Like
     /// `resolve`, this may read a file or run a helper command.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the CredentialCheck impl forwards here, so callers need not import the trait"
+    )]
     pub fn has_credentials(&self, provider: &str) -> bool {
         self.resolve(provider).is_ok()
     }

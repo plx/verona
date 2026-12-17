@@ -11,6 +11,7 @@ use verona_lsp::{
     registry::Registry,
     symbols::{AuthorizedFile, NAME, SymbolTool},
 };
+use verona_permissions::paths::{Access, PathPolicy};
 use verona_tools::{
     context::{EnvironmentHandle, ReadPathFilter, ToolContext},
     registry::{ToolOrigin, ToolRegistry},
@@ -53,8 +54,12 @@ impl Fixture {
         tools
             .register(ToolOrigin::Builtin, Arc::new(tool))
             .expect("register tool");
+        let checked = PathPolicy::new(&root)
+            .expect("path policy")
+            .check(&source, Access::Read)
+            .expect("authorized source");
         let ctx = ToolContext::new("source")
-            .with_environment(EnvironmentHandle::new(AuthorizedFile::new(source)))
+            .with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)))
             .with_read_filter(Arc::new(Filter));
         Self {
             root,

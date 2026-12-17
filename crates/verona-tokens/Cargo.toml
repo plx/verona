@@ -13,7 +13,6 @@ publish.workspace = true
 test-support = []
 
 [dependencies]
-verona-content = { workspace = true }
 async-trait = { workspace = true }
 blake3 = { workspace = true }
 ctok-rs = { workspace = true }

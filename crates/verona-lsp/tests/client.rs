@@ -249,6 +249,7 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
         registry::Registry,
         symbols::{AuthorizedFile, SymbolTool},
     };
+    use verona_permissions::paths::{Access, PathPolicy};
     use verona_tools::{
         context::{EnvironmentHandle, ReadPathFilter, ToolContext},
         tool::Tool,
@@ -273,7 +274,10 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
     let tool = SymbolTool::new(Registry::from_config(&config).unwrap(), &root).unwrap();
     let context = ToolContext::new("real-references")
         .with_environment(EnvironmentHandle::new(AuthorizedFile::new(
-            file.canonicalize().unwrap(),
+            PathPolicy::new(&root)
+                .unwrap()
+                .check(&file, Access::Read)
+                .unwrap(),
         )))
         .with_read_filter(Arc::new(Local));
     let result = tool

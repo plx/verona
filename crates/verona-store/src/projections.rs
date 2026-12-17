@@ -69,9 +69,7 @@ use verona_model::revision::ContextRevision;
 use verona_model::scope::{AttemptClosure, Scope, ScopeAttempt};
 use verona_model::state::{SessionState, SessionStatus};
 
-use crate::journal::{
-    Appended, Journal, JournalError, NewEvent, Seq, SqlText, StoredEvent, UnixMillis,
-};
+use crate::journal::{Appended, Journal, JournalError, NewEvent, Seq, SqlText, StoredEvent};
 use crate::schema::StoreOptions;
 
 /// The version of the projection tables and of what the reducer writes into
@@ -681,7 +679,7 @@ pub(crate) fn read_events(
             kind,
             schema_version: u32::try_from(schema_version)
                 .map_err(|_| ProjectionError::OutOfRange("stored schema version"))?,
-            recorded_at: UnixMillis(recorded_at),
+            recorded_at: Timestamp::from_millis(recorded_at),
             payload,
         };
         events.push(decode(&stored)?);

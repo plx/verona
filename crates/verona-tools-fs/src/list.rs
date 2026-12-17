@@ -27,8 +27,8 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::glob::{
-    display_path, environment, limit_arg, parse_args, refuse_agent_ignored, resolve_dir,
-    run_blocking, walk_errors_notice, walk_options,
+    environment, limit_arg, parse_args, refuse_agent_ignored, resolve_dir, run_blocking,
+    walk_errors_notice, walk_options,
 };
 use crate::ignore::IgnoreOptions;
 
@@ -223,7 +223,6 @@ impl Tool for ListTool {
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
         let ignore = walk_options(&self.config.ignore, args.include_ignored);
         refuse_agent_ignored(env.as_ref(), &dir, path_arg, &ignore).await?;
-        let root = env.roots().primary().to_path_buf();
         ctx.check_cancelled()?;
 
         let scan = ListScan {
@@ -239,7 +238,7 @@ impl Tool for ListTool {
 
         let mut text = String::new();
         if listing.shown.is_empty() {
-            let _ = write!(text, "`{}` is empty.", display_path(&root, &dir));
+            let _ = write!(text, "`{}` is empty.", env.roots().display(&dir));
             if !args.include_ignored {
                 text.push_str(
                     " Hidden and ignored entries were skipped; set `include_ignored` to list them too.",
@@ -249,7 +248,7 @@ impl Tool for ListTool {
         let mut lines = Vec::with_capacity(listing.shown.len());
         let mut structured = Vec::with_capacity(listing.shown.len());
         for entry in &listing.shown {
-            let path = display_path(&root, &entry.path);
+            let path = env.roots().display(&entry.path);
             lines.push(format!("{path}{}", kind_suffix(entry.kind)));
             structured.push(json!({
                 "path": path,
@@ -273,7 +272,7 @@ impl Tool for ListTool {
                     .omitted
                     .iter()
                     .take(MAX_NAMED_DIRS)
-                    .map(|(path, count)| format!("{count} in {}/", display_path(&root, path)))
+                    .map(|(path, count)| format!("{count} in {}/", env.roots().display(path)))
                     .collect();
                 text.push_str(&named.join(", "));
                 let rest = listing.omitted.len().saturating_sub(MAX_NAMED_DIRS);
