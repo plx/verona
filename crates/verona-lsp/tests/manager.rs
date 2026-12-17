@@ -229,7 +229,7 @@ async fn a_timed_out_installer_leaves_no_process_behind() {
         .unwrap()
         .with_installation(true)
         .with_timeout(Duration::from_secs(1));
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     assert!(matches!(
         manager.client(&space.0.join("text.txt")).await,
         Err(Error::Install(installer)) if installer == "/bin/sh"
