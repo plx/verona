@@ -20,6 +20,8 @@ tracks the build, and each task issue names the crate and files it owns.
   needs a follow-up issue.
 - Run `just ci` before pushing. Warnings are errors, and `unsafe` is
   forbidden.
+- A lint exception is `#[expect(lint, reason = "...")]` on the smallest
+  enclosing item, never `#[allow]`.
 - Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
   and the `REVIEW.md` of each crate the PR changes. Check both before you
   ask for review.
@@ -43,10 +45,13 @@ tracks the build, and each task issue names the crate and files it owns.
 
 ## Dependency direction
 
-- `verona-types` depends on nothing in the workspace, does no I/O and uses
-  only the dependencies on its allow-list. Every crate may depend on it.
+- `verona-types` depends on nothing in the workspace and uses only the
+  dependencies on its allow-list. Every crate may depend on it. Its one
+  I/O is `SystemClock`, the only sanctioned reader of the wall clock for a
+  timestamp.
 - `verona-model` and `verona-content` do no I/O. They depend on nothing in
-  the workspace except each other and `verona-types`.
+  the workspace except each other and `verona-types`, and never name
+  `SystemClock`; they take a `Clock` from their caller.
 - Leaf crates never depend on `verona-core`.
 - `verona-core` wires everything together.
 - `verona-cli` depends on `verona-core` and is the only binary crate. Its
@@ -108,8 +113,10 @@ only shrinks, and every `ALLOWED` entry needs a reason.
   `lib.rs` (or `main.rs` for `verona-cli`), and the MVP-route crates already
   declare the dependencies their issues name, so most changes need no edit to
   `lib.rs`, a manifest, or `Cargo.lock`.
-- The cargo lints `unused_dependencies` and `unused_workspace_dependencies`
-  are off while the scaffold's dependencies wait for their code.
+- Cargo's `unused_dependencies` lint is `deny`, so a crate declares a
+  dependency only once its code uses it, and one that only tests use goes
+  under `[dev-dependencies]`. `workspace_layout.rs` checks that a member uses
+  every `[workspace.dependencies]` entry it does not list as an exception.
 
 ## Crate notes
 
@@ -173,7 +180,7 @@ cite a path from the repository root and an item name, not a line number.
 
 | Crate | Purpose |
 | --- | --- |
-| [`verona-types`](crates/verona-types/AGENTS.md) | Shared vocabulary types and the macros that define them. No I/O. |
+| [`verona-types`](crates/verona-types/AGENTS.md) | Shared vocabulary types, the macros that define them, and the clock. No I/O but the wall clock. |
 | [`verona-model`](crates/verona-model/AGENTS.md) | Data model: ids, events, entry tree, scopes, reducer. No I/O. |
 | [`verona-content`](crates/verona-content/AGENTS.md) | Canonical content blocks. No I/O. |
 | [`verona-store`](crates/verona-store/AGENTS.md) | Journal, object store, projections, sessions. |

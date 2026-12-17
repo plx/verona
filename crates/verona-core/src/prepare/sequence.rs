@@ -14,7 +14,7 @@ use super::{Materialize, MaterializeError, ResultLowering, ScopeResultRef, entry
 
 /// A materialized request item, the journal sources it represents, and
 /// its protocol group for cut validation.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaterializedItem {
     /// Canonical content, exact provider source, and copy provenance.
     pub request: RequestItem,
