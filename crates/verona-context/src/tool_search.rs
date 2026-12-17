@@ -22,7 +22,8 @@ use crate::tool_catalog::DeferredTools;
 /// Fallback function for providers without an inline tool mechanism.
 pub const DISPATCH: &str = "call_tool";
 const DISPATCH_SOURCE: PreambleSource<'static> = PreambleSource::Builtin("call_tool");
-const QUERY_BYTES: usize = 256;
+/// Counted in characters, as the input schema's `maxLength` counts them.
+const QUERY_CHARS: usize = 256;
 const MATCHES: usize = 3;
 const DEFINITION_BYTES: usize = 64 * 1024;
 
@@ -110,9 +111,9 @@ struct Search(DeferredTools);
 
 impl Search {
     fn matches(&self, query: &str) -> Result<Vec<&str>, ToolError> {
-        if query.len() > QUERY_BYTES || query.trim().is_empty() {
+        if query.chars().count() > QUERY_CHARS || query.trim().is_empty() {
             return Err(ToolError::invalid_arguments(
-                "expected a nonblank query of at most 256 bytes",
+                "expected a nonblank query of at most 256 characters",
             ));
         }
         let exact = self.0.get(query.trim());
@@ -161,7 +162,7 @@ impl Tool for Search {
         "Find and load up to three deferred tools for this region. Give a qualified name or keywords in the name and description. Wait for the results before calling a loaded tool."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":QUERY_BYTES}},"required":["query"],"additionalProperties":false})
+        json!({"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":QUERY_CHARS}},"required":["query"],"additionalProperties":false})
     }
     fn meta(&self) -> ToolMeta {
         ToolMeta::read_only()
@@ -210,21 +211,44 @@ mod tests {
     use super::*;
 
     fn catalog(names: &[(&str, usize)]) -> Search {
-        let definitions: Vec<_> = names
-            .iter()
-            .map(|(name, bytes)| {
-                verona_tools::tool::ToolDefinition::new(
-                    *name,
-                    "x".repeat(*bytes),
-                    json!({"type":"object"}),
-                )
+        described(
+            names
+                .iter()
+                .map(|(name, bytes)| (*name, "x".repeat(*bytes))),
+        )
+    }
+
+    fn described<'a>(tools: impl IntoIterator<Item = (&'a str, String)>) -> Search {
+        let definitions: Vec<_> = tools
+            .into_iter()
+            .map(|(name, description)| {
+                verona_tools::tool::ToolDefinition::new(name, description, json!({"type":"object"}))
             })
             .collect();
         Search(serde_json::from_value(json!(definitions)).unwrap())
     }
 
     #[test]
-    fn byte_limits_apply_to_query_and_whole_definitions_without_partial_schemas() {
+    fn query_limit_counts_characters_as_the_input_schema_declares() {
+        let cjk = "日程会議".repeat(25);
+        assert_eq!((cjk.chars().count(), cjk.len()), (100, 300));
+        let search = described([("calendar", format!("Find {cjk} slots."))]);
+        assert_eq!(
+            search.input_schema(),
+            json!({"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":256}},"required":["query"],"additionalProperties":false})
+        );
+        assert_eq!(search.matches(&cjk), Ok(vec!["calendar"]));
+        // 512 bytes, but only the 256 characters the schema allows.
+        assert_eq!(search.matches(&"é".repeat(256)), Ok(vec![]));
+        let refused = Err(ToolError::invalid_arguments(
+            "expected a nonblank query of at most 256 characters",
+        ));
+        assert_eq!(search.matches(&"é".repeat(257)), refused);
+        assert_eq!(search.matches(" \n "), refused);
+    }
+
+    #[test]
+    fn definition_limit_counts_whole_serialized_definitions_without_partial_schemas() {
         let search = catalog(&[
             ("tool_1", 40_000),
             ("tool_2", 40_000),
@@ -233,9 +257,6 @@ mod tests {
         ]);
         assert_eq!(search.matches("tool").unwrap(), ["tool_1", "tool_3"]);
         assert!(search.matches("tool_large").is_err());
-        assert!(search.matches(&"é".repeat(129)).is_err());
-        assert_eq!(search.matches(&"é".repeat(128)).unwrap(), [] as [&str; 0]);
-        assert!(search.matches(" \n ").is_err());
     }
 
     #[test]

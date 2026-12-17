@@ -225,7 +225,10 @@ pub struct Pricing {
 
 /// What a model supports.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent capability that the catalog reports"
+)]
 pub struct Features {
     /// The model can call tools.
     pub tools: bool,

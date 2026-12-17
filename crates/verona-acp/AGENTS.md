@@ -29,10 +29,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Comment each wildcard arm over a protocol enum in
   `crates/verona-acp/src/events.rs` with what a new variant does there.
   Today they have no comment (#758).
-- Send a resource link's path as a literal path, never as mention syntax.
-  Today a `file:` link becomes an `InputPart::Attachment` that `verona-core`
-  reads as mention syntax, so `#L<digit>` in its path changes meaning
-  (#734).
+- Send a resource link's path as a literal path
+  (`InputPart::AttachmentPath`), never as mention syntax.
 - Take a tool call's ACP `kind` from the tool. Today `tool_kind` matches
   tool names (#766).
 

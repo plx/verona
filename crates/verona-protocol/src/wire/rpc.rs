@@ -123,7 +123,9 @@ impl<E: WireEngine> Connection<'_, E> {
         }
         let mut capabilities = Vec::new();
         let mut commands: Vec<_> = COMMANDS.iter().map(|s| (*s).to_owned()).collect();
-        for name in ["live_previews", "pending_approvals"] {
+        // `attachment_paths` only reports that `send_message` accepts
+        // `attachment_path` input parts. It changes nothing on the connection.
+        for name in ["live_previews", "pending_approvals", "attachment_paths"] {
             if hello.capabilities.iter().any(|cap| cap == name)
                 && (name != "pending_approvals" || self.engine.interactive_approvals())
             {

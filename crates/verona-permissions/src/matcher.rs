@@ -1013,7 +1013,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::rule::Ceiling;
 
     const WORKSPACE: &str = "/work/repo";
     const HOME: &str = "/home/me";

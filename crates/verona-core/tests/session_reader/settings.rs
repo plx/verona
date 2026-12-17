@@ -36,13 +36,13 @@ fn refresh_replaces_ambient_layers_and_keeps_explicit_user_choices() {
     let writer = agent.session_mut();
     let reader = writer.reader();
     let created = reader.settings_at(Seq::new(1)).unwrap();
-    assert!(created.ambient.is_empty());
+    assert!(created.ambient().is_empty());
     assert!(matches!(
         created.loop_config(),
         Err(SettingsError::MissingLoop)
     ));
-    assert!(created.catalog_ref.is_none());
-    let catalog = writer.settings().unwrap().catalog_ref.unwrap();
+    assert!(created.catalog_ref().is_none());
+    let catalog = writer.settings().unwrap().catalog_ref().unwrap();
     let table = writer
         .put_json(&json!({"permissions":{"default_mode":"plan"},"old":true}))
         .unwrap();
@@ -72,18 +72,18 @@ fn refresh_replaces_ambient_layers_and_keeps_explicit_user_choices() {
 
     let cold = SessionReader::open(&env, reader.id()).unwrap();
     let old = cold.settings_at(before).unwrap();
-    assert_eq!(old.ambient["old"].as_bool(), Some(true));
-    assert_eq!(old.permission_mode, PermissionMode::Plan);
+    assert_eq!(old.ambient()["old"].as_bool(), Some(true));
+    assert_eq!(old.permission_mode(), PermissionMode::Plan);
     let reset = cold.settings_at(refreshed).unwrap();
-    assert!(!reset.ambient.contains_key("old"));
-    assert_eq!(reset.permission_mode, PermissionMode::AcceptEdits);
+    assert!(!reset.ambient().contains_key("old"));
+    assert_eq!(reset.permission_mode(), PermissionMode::AcceptEdits);
     let current = cold.settings_at(after).unwrap();
     assert_eq!(
-        current.ambient["permissions"]["default_mode"].as_str(),
+        current.ambient()["permissions"]["default_mode"].as_str(),
         Some("bypass")
     );
-    assert_eq!(current.permission_mode, PermissionMode::Plan);
-    assert_eq!(current.catalog_ref, Some(catalog));
+    assert_eq!(current.permission_mode(), PermissionMode::Plan);
+    assert_eq!(current.catalog_ref(), Some(catalog));
     assert_eq!(
         current.loop_config().unwrap().model,
         ModelConfig::new("demo")
@@ -111,7 +111,7 @@ fn only_objects_referenced_by_the_selected_history_are_needed() {
         };
         let after = apply_layer(&mut writer, broken);
         let count = objects.len();
-        assert!(reader.settings_at(stable).unwrap().ambient.is_empty());
+        assert!(reader.settings_at(stable).unwrap().ambient().is_empty());
         let error = reader.settings_at(after).unwrap_err();
         if missing {
             assert!(matches!(
@@ -159,9 +159,9 @@ proptest::proptest! {
         let check = |observer: &SessionReader| {
             for (at, expected) in &saved {
                 let settings = observer.settings_at(*at).unwrap();
-                assert_eq!(settings.role, expected.role);
-                assert_eq!(settings.overrides, expected.overrides);
-                assert_eq!(settings.permission_mode, expected.permission_mode);
+                assert_eq!(settings.role(), expected.role());
+                assert_eq!(settings.overrides(), expected.overrides());
+                assert_eq!(settings.permission_mode(), expected.permission_mode());
             }
         };
         check(&reader);

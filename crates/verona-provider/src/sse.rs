@@ -548,7 +548,7 @@ mod tests {
     use super::*;
 
     use futures::executor::block_on;
-    use futures::{StreamExt, stream};
+    use futures::stream;
     use proptest::prelude::*;
 
     fn ev(event: &str, data: &str, id: &str) -> SseEvent {
@@ -601,7 +601,7 @@ mod tests {
         retry: Option<Duration>,
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, reason = "one flat table of fixtures")]
     fn fixtures() -> Vec<Fixture> {
         vec![
             Fixture {

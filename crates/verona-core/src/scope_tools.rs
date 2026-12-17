@@ -59,7 +59,7 @@ const COMMANDS: [Command; 9] = [
 static TOOLS: LazyLock<Vec<(Command, Arc<dyn Tool>)>> = LazyLock::new(|| {
     COMMANDS
         .into_iter()
-        .map(|command| (command, Arc::new(command) as Arc<dyn Tool>))
+        .map(|command| -> (Command, Arc<dyn Tool>) { (command, Arc::new(command)) })
         .collect()
 });
 
