@@ -21,9 +21,12 @@
 //! a `#[cfg(test)]` module, is test code. A file reached both ways is
 //! production code. A file belongs to the crate whose directory holds it.
 //!
+//! The load also reads which workspace crates each crate depends on from its
+//! manifest ([`Facts::deps`]), for R1 (#727).
+//!
 //! R0 has no baseline: every finding fails.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -217,6 +220,41 @@ fn crate_roots(dir: &Path) -> Vec<(PathBuf, bool)> {
         }
     }
     roots
+}
+
+/// The workspace crates among `crates` that a crate's manifest names as
+/// normal or build dependencies, target-specific ones included
+/// ([`Facts::deps`]).
+fn workspace_deps(dir: &Path, crates: &BTreeSet<String>) -> BTreeSet<String> {
+    const SECTIONS: [&str; 2] = ["dependencies", "build-dependencies"];
+    let manifest: toml::Table = std::fs::read_to_string(dir.join("Cargo.toml"))
+        .expect("read a crate manifest")
+        .parse()
+        .expect("crate manifest parses");
+    let mut tables: Vec<&toml::Table> = SECTIONS
+        .iter()
+        .filter_map(|s| manifest.get(*s).and_then(toml::Value::as_table))
+        .collect();
+    let targets = manifest.get("target").and_then(toml::Value::as_table);
+    for target in targets.into_iter().flat_map(|t| t.values()) {
+        tables.extend(
+            SECTIONS
+                .iter()
+                .filter_map(|s| target.get(*s).and_then(toml::Value::as_table)),
+        );
+    }
+    tables
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| {
+            value
+                .get("package")
+                .and_then(toml::Value::as_str)
+                .unwrap_or(key)
+                .to_owned()
+        })
+        .filter(|name| crates.contains(name))
+        .collect()
 }
 
 /// Parses and scans one file.
@@ -422,6 +460,14 @@ pub(crate) fn workspace() -> Workspace {
         workspace.facts.extend(parsed.facts, test);
     }
     workspace.facts.resolve();
+    let names: BTreeSet<String> = crate_dirs
+        .iter()
+        .map(|dir| relative(&crates, dir))
+        .collect();
+    for dir in &crate_dirs {
+        let deps = workspace_deps(dir, &names);
+        workspace.facts.deps.insert(relative(&crates, dir), deps);
+    }
     problems.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     workspace.problems = problems;
     workspace

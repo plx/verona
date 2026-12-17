@@ -124,7 +124,15 @@ impl fmt::Display for ArchiveRecordKind {
 /// The error from parsing an unknown [`ArchiveRecordKind`] name.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown archive record kind {0:?}")]
-pub struct UnknownArchiveRecordKind(pub String);
+pub struct UnknownArchiveRecordKind(String);
+
+impl UnknownArchiveRecordKind {
+    /// The name as written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl FromStr for ArchiveRecordKind {
     type Err = UnknownArchiveRecordKind;
