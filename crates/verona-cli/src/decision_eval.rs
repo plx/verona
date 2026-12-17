@@ -13,6 +13,7 @@ use std::{
     fs::File,
     io::{BufReader, Write},
     path::PathBuf,
+    pin::Pin,
     time::{Duration, Instant},
 };
 
@@ -188,11 +189,24 @@ impl Limits {
     }
 }
 
+/// The live part of a run, which waits on jobs and the stop time.
+type Drive<'a> = Pin<Box<dyn Future<Output = Result<Exit>> + 'a>>;
+
 pub(crate) fn run(args: &Args, out: &mut impl Write) -> Result<Exit> {
-    run_with(args, &SystemClock, out)
+    run_with(args, &SystemClock, out, |drive| {
+        crate::runtime::one_shot(drive)?
+    })
 }
 
-fn run_with(args: &Args, clock: &dyn Clock, out: &mut impl Write) -> Result<Exit> {
+/// Runs `args` against `clock`. `block_on` drives the live part, if the run
+/// has one, to completion: `run` passes the process's one runtime, and a test
+/// that runs more than once in a process passes a runtime of its own.
+fn run_with(
+    args: &Args,
+    clock: &dyn Clock,
+    out: &mut impl Write,
+    block_on: impl for<'a> FnOnce(Drive<'a>) -> Result<Exit>,
+) -> Result<Exit> {
     let corpus: Corpus = serde_json::from_reader(BufReader::new(File::open(&args.corpus)?))?;
     let plan: Plan = serde_json::from_reader(BufReader::new(File::open(&args.plan)?))?;
     let sweep = args.min_probability.zip(args.min_confidence);
@@ -283,7 +297,7 @@ fn run_with(args: &Args, clock: &dyn Clock, out: &mut impl Write) -> Result<Exit
         if !pending.is_empty() {
             let worker = Worker::new(limits, &pending, &log, clock)?;
             log.start(&plan, &freeze, &limits, clock.now())?;
-            exit = crate::runtime::one_shot(drive(worker, pending, &mut log, &freeze, limits))??;
+            exit = block_on(Box::pin(drive(worker, pending, &mut log, &freeze, limits)))?;
         }
     }
     let result = report(&corpus, &plan, &log.records, args.confirm.as_deref(), sweep)?;
@@ -426,6 +440,15 @@ mod tests {
         Ok(())
     }
 
+    /// Drives a run on a runtime of its own. `crate::runtime` builds one
+    /// runtime per process, and the test below runs live jobs twice.
+    fn block_on(drive: Drive<'_>) -> Result<Exit> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(drive)
+    }
+
     #[test]
     fn a_run_takes_every_time_it_records_or_compares_from_its_clock() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -443,7 +466,7 @@ mod tests {
         args.log = Some(dir.path().join("run.jsonl"));
         let start = Timestamp::from_millis(1_797_072_356_308);
         let clock = ManualClock::new(start);
-        run_with(&args, &clock, &mut Vec::new())?;
+        run_with(&args, &clock, &mut Vec::new(), block_on)?;
         let log = fs::read_to_string(dir.path().join("run.jsonl"))?;
         let mut observed = 0;
         for line in log.lines() {
@@ -470,11 +493,11 @@ mod tests {
         // clock has reached skips every job.
         args.log = Some(dir.path().join("late.jsonl"));
         args.stop_unix = Some(start.saturating_add(Duration::from_secs(86_401)));
-        let error = run_with(&args, &clock, &mut Vec::new()).unwrap_err();
+        let error = run_with(&args, &clock, &mut Vec::new(), block_on).unwrap_err();
         assert!(error.to_string().contains("exceeds a day"), "{error}");
         args.stop_unix = Some(start);
         let mut out = Vec::new();
-        run_with(&args, &clock, &mut out)?;
+        run_with(&args, &clock, &mut out, block_on)?;
         let report: Value = serde_json::from_slice(&out)?;
         let cases = report["cases"].as_array().expect("cases");
         assert_eq!(cases.len(), 18);
