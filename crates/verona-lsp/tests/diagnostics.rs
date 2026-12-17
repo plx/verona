@@ -1,6 +1,8 @@
 //! Post-edit diagnostics tell a failed collection from a file that expects no
 //! report (#830).
 
+#![cfg(test)]
+
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};

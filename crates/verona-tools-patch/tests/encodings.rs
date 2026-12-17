@@ -1,6 +1,8 @@
 //! The patch tool keeps a file's encoding and refuses what it cannot decode,
 //! as the edit tool does (#832).
 
+#![cfg(test)]
+
 use std::{path::Path, sync::Arc};
 
 use serde_json::{Value, json};
