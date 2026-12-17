@@ -10,8 +10,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Depends only on `verona-model`, `verona-content` and `verona-types`. A
   type from another crate gets a wire mirror here, and `verona-core`
   converts it. Add a mirror only with the production code that builds it.
-  Today nothing builds `Durable::ApprovalRequested` or `ApprovalResolved`,
-  and no issue changes that.
 
 ## Rules
 

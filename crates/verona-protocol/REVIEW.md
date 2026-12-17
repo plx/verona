@@ -28,10 +28,7 @@ bindings that clients outside the workspace build against.
 - This crate depends only on `verona-model`, `verona-content` and
   `verona-types`, so a tools, permissions or provider type is mirrored here
   and `verona-core` converts it ([its review notes](../verona-core/REVIEW.md)).
-  A new mirror is built on a production path. Today
-  `Durable::ApprovalRequested` and `ApprovalResolved` are in the schema but
-  nothing builds them, and no issue changes that.
-  ([GLOSSARY.md](GLOSSARY.md))
+  A new mirror is built on a production path ([GLOSSARY.md](GLOSSARY.md)).
 - `serve` (`src/wire/connection.rs`) calls `Connection::frame`,
   `WireEngine::open` and `WireEngine::subscribe` inside its `select!` loop, so
   work that waits goes into the returned future, never into those calls.
