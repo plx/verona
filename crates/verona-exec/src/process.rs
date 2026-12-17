@@ -980,7 +980,7 @@ mod tests {
     fn a_long_lived_command_scrubs_the_callers_secrets_after_configuring() {
         let config = verona_credentials::resolve::CredentialsConfig {
             providers: [(
-                "custom".to_owned(),
+                "custom".into(),
                 verona_credentials::resolve::ProviderCredentials {
                     env: Some(vec!["VERONA_FIXTURE_ALIAS".into()]),
                     ..Default::default()

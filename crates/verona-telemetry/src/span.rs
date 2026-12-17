@@ -311,7 +311,7 @@ mod tests {
     #[test]
     fn unreported_counts_stay_empty() {
         let out = capture(&json(), None, || {
-            let invocation = invocation_span("inv-5", "openai", "gpt-6.2");
+            let invocation = invocation_span("inv-5", &"openai".into(), &"gpt-6.2".into());
             let _i = invocation.enter();
             record_counts(&invocation, None, Some(34));
             tracing::info!("response complete");
