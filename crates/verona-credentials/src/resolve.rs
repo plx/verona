@@ -1106,7 +1106,7 @@ mod tests {
             helper_timeout_secs: Some(1),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         let started = Instant::now();
         let err = resolver.resolve("anthropic").expect_err("times out");
         assert!(
