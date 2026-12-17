@@ -19,6 +19,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::error::ErrorChain;
 
 /// Name of the tool which delivers the most recent edit report for one file.
 pub const TOOL: &str = "lsp_diagnostics";
@@ -131,7 +132,9 @@ impl DiagnosticFeedback {
             tracing::warn!(
                 path = %path.display(),
                 edit,
-                error = %Chain(&error),
+                // The whole chain, so the cause survives in both the text
+                // and the JSON log format.
+                error = %ErrorChain::new(&error),
                 "could not collect language-server diagnostics"
             );
             None
@@ -144,22 +147,6 @@ impl DiagnosticFeedback {
             session,
             path,
         })
-    }
-}
-
-/// An error followed by each of its sources, joined by `": "`. Log fields
-/// keep the whole chain this way in both the text and the JSON format.
-struct Chain<'a>(&'a dyn std::error::Error);
-
-impl std::fmt::Display for Chain<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)?;
-        let mut source = self.0.source();
-        while let Some(error) = source {
-            write!(f, ": {error}")?;
-            source = error.source();
-        }
-        Ok(())
     }
 }
 
