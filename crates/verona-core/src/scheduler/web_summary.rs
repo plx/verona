@@ -270,7 +270,7 @@ impl AgentLoop {
         let mut config = model_config(
             &ModelConfig::new(choice.model.as_str()),
             choice,
-            &provider.adapter.info().id,
+            &*provider.adapter,
         )?;
         // No role parameter can add tools or override the isolated input.
         if model.kind != ModelKind::Llm

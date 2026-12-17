@@ -1,5 +1,10 @@
 //! Exercise the Responses adapter through its public transport API (#196).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the opt-in live test reads its key and model from the environment"
+)]
+
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -7,7 +12,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
-use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, Secret};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, Secret, WireDialect};
 use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
@@ -184,6 +189,14 @@ async fn streamed_tool_call_returns_its_result_in_the_next_frozen_request() {
     assert_eq!(final_reply.stop, Some(StopReason::EndTurn));
     assert_eq!(final_reply.blocks, [ContentBlock::text("Read it.")]);
     assert_eq!(final_reply.usage.input_tokens, Some(9));
+}
+
+#[test]
+fn speaks_responses_and_reads_request_settings_under_its_own_id() {
+    let client = OpenAiClient::new().unwrap();
+    let dialect = client.dialect(&"gpt-5.4".into());
+    assert_eq!(dialect, WireDialect::Responses);
+    assert_eq!(dialect.extras_key(&client.info().id), "openai");
 }
 
 #[test]

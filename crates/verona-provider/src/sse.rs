@@ -606,7 +606,7 @@ mod tests {
         retry: Option<Duration>,
     }
 
-    #[allow(clippy::too_many_lines, reason = "one flat table of fixtures")]
+    #[expect(clippy::too_many_lines, reason = "one flat table of fixtures")]
     fn fixtures() -> Vec<Fixture> {
         vec![
             Fixture {

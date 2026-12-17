@@ -64,7 +64,7 @@ pub(super) fn prepare(
 ) -> (Option<Box<LanguageRequest>>, Call) {
     let model = choice.model.as_str();
     let adapter = provider.adapter.info();
-    let Ok(config) = model_config(&ModelConfig::new(model), choice, &adapter.id) else {
+    let Ok(config) = model_config(&ModelConfig::new(model), choice, &*provider.adapter) else {
         return (None, Call::Skipped(Status::Unsupported));
     };
     // This advisory request cannot accept arbitrary provider fields or a

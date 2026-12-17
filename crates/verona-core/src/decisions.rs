@@ -37,10 +37,11 @@ use verona_model::{
 };
 use verona_roles::role::RoleId;
 use verona_store::objects::Digest;
+use verona_types::time::Clock;
 
 use crate::{
     roles::RoleProviders,
-    session::{Clock, Session, SessionError},
+    session::{Session, SessionError},
 };
 use roles::{Binding, Call};
 

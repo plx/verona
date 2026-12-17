@@ -50,7 +50,7 @@ use ignore::types::{Types, TypesBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind, Roots};
 use verona_syntax::structural::Query;
 use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
@@ -380,7 +380,7 @@ impl Tool for GrepTool {
             }
         };
 
-        let roots: Vec<PathBuf> = env.roots().iter().map(Path::to_path_buf).collect();
+        let roots = env.roots().clone();
         let mut search = Search::new(&self.config, &args, target, is_dir, roots)?;
         search.read_filter = ctx.read_filter();
         let cancel = ctx.cancellation().clone();
@@ -433,8 +433,8 @@ struct Search {
     overrides: Override,
     target: PathBuf,
     is_dir: bool,
-    /// The environment's roots, primary first.
-    roots: Vec<PathBuf>,
+    /// The environment's roots.
+    roots: Roots,
 }
 
 impl Search {
@@ -444,7 +444,7 @@ impl Search {
         args: &GrepArgs,
         target: PathBuf,
         is_dir: bool,
-        roots: Vec<PathBuf>,
+        roots: Roots,
     ) -> Result<Self, ToolError> {
         let matcher = if let Some(language) = args.structural {
             if args.case_insensitive || args.literal {
@@ -563,7 +563,7 @@ impl Search {
         else {
             return Ok(None);
         };
-        let mut matcher = self.ignore.matcher(root.clone());
+        let mut matcher = self.ignore.matcher(root.to_path_buf());
         if matcher.check(&self.target, self.is_dir) == IgnoreStatus::AgentIgnored {
             let file = self
                 .ignore
@@ -572,7 +572,7 @@ impl Search {
                 .unwrap_or("agent ignore");
             return Err(ToolError::permission_denied(format!(
                 "`{}` is excluded by the {file} file, so the agent may not read it.",
-                self.display(&self.target)
+                self.roots.display(&self.target)
             )));
         }
         Ok(Some(matcher))
@@ -603,20 +603,6 @@ impl Search {
             .bom_sniffing(true)
             .encoding(encoding);
         builder.build()
-    }
-
-    /// How a path appears in results: relative to the primary root when it
-    /// is under it, absolute otherwise.
-    fn display(&self, path: &Path) -> String {
-        let relative = self
-            .roots
-            .first()
-            .and_then(|primary| path.strip_prefix(primary).ok());
-        match relative {
-            Some(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
-            Some(relative) => relative.display().to_string(),
-            None => path.display().to_string(),
-        }
     }
 }
 
@@ -904,12 +890,12 @@ impl Run<'_> {
             Ok(Sniffed::Text(encoding)) => encoding,
             Err(error) => {
                 self.stats
-                    .record_error(&format!("{}: {error}", self.search.display(path)));
+                    .record_error(&format!("{}: {error}", self.search.roots.display(path)));
                 return Ok(true);
             }
         };
         self.stats.files_searched += 1;
-        let shown = self.search.display(path);
+        let shown = self.search.roots.display(path);
         self.collector.begin_file();
         let mut sink = FileSink {
             collector: &mut self.collector,

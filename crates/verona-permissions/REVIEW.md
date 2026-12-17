@@ -12,8 +12,9 @@ to `verona-permissions`.
   (`opaque_shells_and_inputs_exclude_even_unconditional_allows`)
 - The matcher does no I/O and normalizes rule paths lexically. File access is
   authorized only by `PathPolicy::check` or `check_after_unlink`
-  (`src/paths.rs`), which resolve symlinks. Today `CheckedPath` has public
-  fields, so holding one proves nothing (#771). ([GLOSSARY.md](GLOSSARY.md))
+  (`src/paths.rs`), which resolve symlinks. `CheckedPath`'s fields are
+  private, so holding one proves the check allowed it.
+  ([GLOSSARY.md](GLOSSARY.md))
 - `Authority::of` (`src/provenance.rs`) labels a block untrusted from its
   shape, never its text. A new `ContentBlock` variant that carries tool,
   server or document content is listed there. Today the match ends in

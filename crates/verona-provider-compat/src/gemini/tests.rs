@@ -245,6 +245,28 @@ async fn unknown_data_alongside_a_tool_and_hidden_only_answers_fail_closed() {
 }
 
 #[test]
+fn gemini_speaks_its_own_dialect_and_accepts_no_request_extras() {
+    let adapter = GeminiClient::new().unwrap();
+    let mut request = CanonicalRequest::new("gemini-2.5-flash");
+    request
+        .items
+        .push(RequestItem::new("q", Item::text(Role::User, "Hi.")));
+    let dialect = adapter.dialect(&request.model);
+    assert_eq!(dialect, WireDialect::Gemini);
+    let key = dialect.extras_key(&adapter.info().id).to_owned();
+    assert_eq!(key, PROVIDER);
+    request
+        .extras
+        .entry(key)
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    assert!(matches!(
+        adapter.lower(&request),
+        Err(LowerError::Unsupported { .. })
+    ));
+}
+
+#[test]
 fn google_rpc_errors_classify_keys_context_and_retry_without_echoing_untrusted_details() {
     let classify = |body| error::response(&body, None, Some("request".into()), None);
     let invalid_key = classify(

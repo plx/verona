@@ -39,7 +39,7 @@ use crate::model::{Catalog, CatalogError};
 use crate::snapshot::{self, SNAPSHOT_DATE, SNAPSHOT_JSON};
 
 /// A parsed override file.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overrides {
     patch: Map<String, Value>,
 }

@@ -43,6 +43,7 @@ use verona_catalog::bedrock::claude;
 use verona_provider::{
     adapter::{
         AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+        WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     request::{CanonicalRequest, ModelId},
@@ -144,6 +145,10 @@ impl ProviderAdapter for Bedrock {
 
     fn capabilities(&self, model: &ModelId) -> Capabilities {
         messages::capabilities(model)
+    }
+
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Messages
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {

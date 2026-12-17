@@ -378,6 +378,10 @@ impl ToolRegistry {
     /// to an error result. This does not check `args`: the caller validates
     /// them with [`crate::validate`] first. The `verona-core` scheduler does
     /// so for model tool calls before it authorizes them.
+    #[expect(
+        clippy::same_name_method,
+        reason = "this call lowers every error into a result for the model; the ToolSource impl returns the typed error from try_call, as every source does"
+    )]
     pub async fn call(&self, name: &str, ctx: &ToolContext, args: Value) -> ToolResult {
         self.try_call(name, ctx, args)
             .await

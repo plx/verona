@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use verona_provider::{
     adapter::{
         AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+        WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError},
@@ -196,6 +197,9 @@ impl ProviderAdapter for ChatClient {
     }
     fn capabilities(&self, _: &ModelId) -> Capabilities {
         Capabilities::default()
+    }
+    fn dialect(&self, _: &ModelId) -> WireDialect {
+        WireDialect::ChatCompletions
     }
     fn deployment_scope(&self) -> Option<Vec<&[u8]>> {
         let mut scope = vec![self.endpoint.as_str().as_bytes()];

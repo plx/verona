@@ -23,6 +23,7 @@ use verona_content::block::ToolCallBlock;
 use verona_provider::{
     adapter::{
         AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+        WireDialect,
     },
     error::{LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError, HttpResponse},
@@ -245,6 +246,10 @@ impl ProviderAdapter for GeminiClient {
 
     fn capabilities(&self, model: &ModelId) -> Capabilities {
         capabilities_for(model)
+    }
+
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Gemini
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
