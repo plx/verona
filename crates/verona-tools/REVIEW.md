@@ -23,8 +23,7 @@ to `verona-tools`.
   `attach_source` subscribes before it lists, `install_snapshot` checks every
   name before it replaces anything, a failed refresh keeps the last good
   catalogue and stays pending, and `detach_source` keeps the host's own
-  registrations. `remove_origin` drops those too, and only tests call it
-  (#798).
+  registrations.
 - These types are stored. Each operation's result object flattens a
   `ToolResult` (`RecordedResult`, `crates/verona-core/src/scheduler.rs`), and
   the transcript reads it back (`crates/verona-core/src/api/transcript.rs`).

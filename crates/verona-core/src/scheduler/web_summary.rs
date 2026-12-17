@@ -341,12 +341,7 @@ impl AgentLoop {
 }
 
 fn answer(response: &DecodedResponse) -> Option<String> {
-    if !response.is_complete()
-        || !matches!(
-            response.stop,
-            Some(StopReason::EndTurn | StopReason::StopSequence { .. })
-        )
-    {
+    if !response.is_complete() || !response.stop.as_ref().is_some_and(StopReason::ends_turn) {
         return None;
     }
     let mut text = String::new();

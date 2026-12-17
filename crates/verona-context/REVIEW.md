@@ -33,12 +33,6 @@ to `verona-context`.
   block. Async code calls them on a blocking thread, as `archive_search` does
   (`src/archive.rs`). Today `verona-core`'s spill reader resolves a whole
   spilled object inline (#793).
-- `Accountant` and `PathAccount` count `BaselineTokens`, and `ModelLimits`
-  and `Headroom` hold `BilledTokens`. `PathAccount::headroom`,
-  `PathAccount::measure` and its `TokenCosts` impl take the baseline total
-  as billed with `BaselineTokens::as_uncalibrated_billed`, and their docs
-  say the result is not calibrated. A new caller that has an
-  `InputEstimate` for the request converts with `at_baseline` instead. No
-  code outside `src/accounting.rs` uses them: `verona-core` measures
-  requests with its own `RequestCosts`.
-  ([GLOSSARY.md](../../GLOSSARY.md#tokens))
+- `ModelLimits` (`src/accounting.rs`) holds `BilledTokens`, the provider's
+  units, and counts nothing: `verona-core` measures requests with its own
+  `RequestCosts`. ([GLOSSARY.md](../../GLOSSARY.md#tokens))

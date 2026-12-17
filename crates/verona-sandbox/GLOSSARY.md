@@ -12,9 +12,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   The harness never confines itself. `Settings::open` probes the worker
   before a session opens.
 - **Sandbox**: `Sandbox`, the checked launcher for one workspace root, which
-  it pins by device and inode. `Settings` is the `[sandbox]` section. The CLI
-  reads it, but it is not a registered section, so a `[sandbox]` table draws
-  an "unknown configuration key" warning; #732 registers it.
+  it pins by device and inode. `Settings` is the `[sandbox]` section, a
+  registered section that the CLI reads from host settings.
 - **Binding**: `Sandbox::bind` returns the `ConfinedShell`
   (`crates/verona-exec/src/shell_tool.rs`) for one shell call. Plan mode
   gets the worker's read profile and every other mode its write profile.

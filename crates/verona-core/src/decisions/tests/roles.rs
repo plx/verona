@@ -10,7 +10,7 @@ use verona_config::{
 use verona_decision::subq::SubqConfig;
 use verona_provider::{
     adapter::{Credentials, Secret},
-    event::Usage,
+    event::{StopReason, Usage},
     request::ToolChoice,
 };
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
@@ -339,6 +339,60 @@ async fn malformed_language_answers_and_tool_proposals_remain_inert() {
         assert_eq!(result.observation.status, Status::Skipped);
         assert!(result.answer().is_none());
         assert_eq!(model.requests().len(), 1);
+        assert_eq!(session.state().operations, before.operations);
+        assert_eq!(session.state().grants, before.grants);
+        assert_eq!(session.state().controls, before.controls);
+    }
+}
+
+#[tokio::test]
+async fn language_answers_that_end_on_a_stop_sequence_are_validated_like_finished_turns() {
+    let settings = SETTINGS.replace(
+        "params = { max_output_tokens = 64 }",
+        r#"params = { max_output_tokens = 64, stop_sequences = ["END"] }"#,
+    );
+    let stopped = || StopReason::StopSequence {
+        sequence: Some("END".into()),
+    };
+    for (turn, answered) in [
+        (Turn::new().text("[0.99,0.01]").stop(stopped()), true),
+        (
+            Turn::new()
+                .text("[0.99,0.01]")
+                .stop(StopReason::StopSequence { sequence: None }),
+            true,
+        ),
+        // The stop sequence cut the array short.
+        (Turn::new().text("[0.99,").stop(stopped()), false),
+        (Turn::new().text("[0.99,0.01").stop(stopped()), false),
+        // Only a finished turn counts: the output limit cut this one short.
+        (
+            Turn::new()
+                .text("[0.99,0.01]")
+                .stop(StopReason::MaxOutputTokens),
+            false,
+        ),
+    ] {
+        let (providers, model) = language(turn);
+        let registry = Registry::from_config_with_roles(&host(&settings), [], providers).unwrap();
+        let mut session = fixture();
+        let before = session.state().clone();
+        let result = consult(&mut session, &registry, question()).await;
+        assert_eq!(model.requests().len(), 1);
+        assert_eq!(model.canonical_requests()[0].output.stop_sequences, ["END"]);
+        if answered {
+            assert_eq!(result.observation.status, Status::Answered);
+            assert_eq!(result.observation.wire, Some(json!([0.99, 0.01])));
+            assert_eq!(
+                result.observation.returned_model.as_deref(),
+                Some("reader-v1")
+            );
+            assert_eq!(result.answer().unwrap().top(), "yes");
+        } else {
+            assert_eq!(result.observation.status, Status::Invalid);
+            assert!(result.observation.wire.is_none());
+            assert!(result.answer().is_none());
+        }
         assert_eq!(session.state().operations, before.operations);
         assert_eq!(session.state().grants, before.grants);
         assert_eq!(session.state().controls, before.controls);

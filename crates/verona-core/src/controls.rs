@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use verona_config::layer::{KeyPath, Layer, LayerData, Origin};
 use verona_config::load::{Config, ConfigError, merge};
+use verona_config::schema::{ASK_USER, BUDGETS, PROMPT_CACHE, default_permission_mode_key};
 use verona_model::apply::Payload;
 use verona_model::control::{ConfigApplied, ConfigLayer};
 use verona_model::id::{ObjectRef, PolicyId};
@@ -160,17 +161,11 @@ pub fn anthropic_cache_ttl(
 /// Session settings materialized from the reducer's configuration projection.
 #[derive(Debug)]
 pub struct SessionSettings {
-    /// The role selected for the main loop.
-    pub role: String,
-    /// Model pins, by role.
-    pub overrides: BTreeMap<String, ModelOverride>,
-    /// The current tool permission mode.
-    pub permission_mode: PermissionMode,
-    /// Recorded configuration values from the layered loader.
-    pub ambient: toml::Table,
-    /// Immutable, content-addressed model catalog used by this session.
-    /// Sessions created before catalog versioning may lack this reference.
-    pub catalog_ref: Option<ObjectRef>,
+    pub(crate) role: String,
+    pub(crate) overrides: BTreeMap<String, ModelOverride>,
+    pub(crate) permission_mode: PermissionMode,
+    pub(crate) ambient: toml::Table,
+    pub(crate) catalog_ref: Option<ObjectRef>,
     startup: Option<(String, LoopConfig)>,
     mode_from_user: bool,
     has_config_snapshot: bool,
@@ -307,6 +302,37 @@ impl SessionSettings {
         Ok(())
     }
 
+    /// The role selected for the main loop.
+    #[must_use]
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+
+    /// Model pins, by role.
+    #[must_use]
+    pub fn overrides(&self) -> &BTreeMap<String, ModelOverride> {
+        &self.overrides
+    }
+
+    /// The current tool permission mode.
+    #[must_use]
+    pub fn permission_mode(&self) -> PermissionMode {
+        self.permission_mode
+    }
+
+    /// Recorded configuration values from the layered loader.
+    #[must_use]
+    pub fn ambient(&self) -> &toml::Table {
+        &self.ambient
+    }
+
+    /// Immutable, content-addressed model catalog used by this session.
+    /// Sessions created before catalog versioning may lack this reference.
+    #[must_use]
+    pub fn catalog_ref(&self) -> Option<ObjectRef> {
+        self.catalog_ref
+    }
+
     /// The starting loop configuration observed when the session was created.
     ///
     /// # Errors
@@ -333,7 +359,7 @@ fn parse_mode(value: &toml::Value) -> Result<PermissionMode, ConfigError> {
         .try_into()
         .map_err(|err: toml::de::Error| ConfigError::Invalid {
             at: None,
-            key: KeyPath::new(["permissions", "default_mode"]),
+            key: default_permission_mode_key(),
             message: err.to_string(),
         })
 }
@@ -551,13 +577,13 @@ impl Session {
         let host = config.host_settings()?;
         let mut contributions = trust::policy(config, &host)?;
         // Spending limits remain host-controlled even in trusted checkouts.
-        let budget = KeyPath::new(["budgets"]);
+        let budget = BUDGETS.path();
         crate::budgets::Limits::parse(host.get(&budget))?;
-        let questions = KeyPath::new(["ask_user"]);
+        let questions = ASK_USER.path();
         crate::questions::Settings::read(host.get(&questions).cloned())
             .map_err(|e| SettingsError::InvalidQuestion(e.to_string()))?;
         anthropic_cache_ttl(config.values())?;
-        let cache_ttl = KeyPath::new(["prompt_cache", "anthropic_ttl"]);
+        let cache_ttl = PROMPT_CACHE.key(["anthropic_ttl"]);
         let root = KeyPath::root();
         let effective = config.provenance_under(&root).filter(|(key, _)| {
             matches!(
@@ -829,7 +855,7 @@ mod tests {
         )
         .unwrap();
         let mut session = Session::create(env()).unwrap();
-        let setup = LoopConfig::new(crate::prepare::ModelConfig::new("fixture"));
+        let setup = LoopConfig::new(ModelConfig::new("fixture"));
         for (approved, mode, check) in [
             (false, PermissionMode::Default, "printf private"),
             (true, PermissionMode::Bypass, "printf checkout"),
@@ -886,7 +912,10 @@ mod tests {
         session.apply_config(&config).unwrap();
         let settings = session.settings().unwrap();
         let limits = crate::budgets::Limits::parse(settings.ambient.get("budgets")).unwrap();
-        assert_eq!(limits.session.cost_microusd, Some(100));
+        assert_eq!(
+            limits.session.cost_microusd,
+            Some(verona_types::MicroUsd::new(100))
+        );
         assert_eq!(limits.session.tokens, None);
         let head = session.head();
         for bad in ["budgets.session.tokens=-1", "budgets.scope.unknown=10"] {

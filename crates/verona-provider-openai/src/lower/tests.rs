@@ -1,11 +1,9 @@
 //! Offline wire fixtures and source-map invariants for #155.
 use super::*;
 use proptest::prelude::*;
-use verona_content::block::{
-    ImageBlock, OpaqueBlock, ProviderBinding, ReasoningBlock, ToolCallBlock,
-};
+use verona_content::block::{ImageBlock, OpaqueBlock, ProviderBinding, ToolCallBlock};
 use verona_content::item::{Item, Role};
-use verona_provider::request::{ReasoningControls, ReasoningEffort, SystemBlock, ToolDefinition};
+use verona_provider::request::{ReasoningControls, SystemBlock, ToolDefinition};
 
 fn base() -> CanonicalRequest {
     CanonicalRequest::new("fixture-model")

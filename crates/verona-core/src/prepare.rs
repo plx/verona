@@ -126,7 +126,7 @@ pub fn entry_of(source: &ProviderSourceRef) -> Option<EntryId> {
 pub struct RequestPreamble {
     /// Ordered base system blocks and tool definitions.
     #[serde(flatten)]
-    pub base: Preamble,
+    pub(crate) base: Preamble,
     /// Alternative presentations snapshotted under each qualified tool name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     variants: BTreeMap<String, BTreeMap<ModelFamily, ToolVariant>>,
@@ -138,10 +138,10 @@ pub struct RequestPreamble {
     pub(crate) capability_index: verona_model::capability::Index,
     /// Edit tool selection available in this epoch. Earlier epochs keep their original tool list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub editing: Option<EditPolicy>,
+    pub(crate) editing: Option<EditPolicy>,
     /// Optional host-authorized search routes bound to this epoch (#204).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub web_search: Option<verona_tools_web::search::Registration>,
+    pub(crate) web_search: Option<verona_tools_web::search::Registration>,
     /// Recorded inventory and selection of installed skills. The provider receives
     /// only the corresponding metadata block in the base preamble.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -383,6 +383,40 @@ impl RequestPreamble {
     /// The names of the declared tools, in order.
     pub fn tool_names(&self) -> impl Iterator<Item = &str> {
         self.base.tools.iter().map(|tool| tool.spec.name())
+    }
+
+    /// Ordered base system blocks and tool definitions.
+    #[must_use]
+    pub fn base(&self) -> &Preamble {
+        &self.base
+    }
+
+    /// Appends a block to the end of the base system prompt.
+    pub fn push_system(&mut self, block: SystemBlock) {
+        self.base.system.push(block);
+    }
+
+    /// Edit tool selection available in this epoch. Earlier epochs keep
+    /// their original tool list.
+    #[must_use]
+    pub fn editing(&self) -> Option<&EditPolicy> {
+        self.editing.as_ref()
+    }
+
+    /// Sets the edit tool selection for this epoch.
+    pub fn set_editing(&mut self, editing: Option<EditPolicy>) {
+        self.editing = editing;
+    }
+
+    /// Optional host-authorized search routes bound to this epoch (#204).
+    #[must_use]
+    pub fn web_search(&self) -> Option<&verona_tools_web::search::Registration> {
+        self.web_search.as_ref()
+    }
+
+    /// Binds host-authorized search routes to this epoch, or removes them.
+    pub fn set_web_search(&mut self, web_search: Option<verona_tools_web::search::Registration>) {
+        self.web_search = web_search;
     }
 }
 
@@ -739,9 +773,8 @@ pub const DEFAULT_SOFT_PERCENT: u8 = 80;
 /// [`MEDIA_TOKENS`]. Provider-bound blocks are counted even on copies, where
 /// the adapter will omit them, so the estimate errs high.
 ///
-/// Unlike `verona_context::accounting::PathAccount`, which counts content
-/// objects, this counts the built request, so scope results and
-/// capabilities are charged as they are materialized.
+/// It counts the built request rather than the stored content objects, so
+/// scope results and capabilities are charged as they are materialized.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestCosts {
     entries: BTreeMap<EntryId, BaselineTokens>,
@@ -975,16 +1008,6 @@ impl<'a> ContextFit<'a> {
 }
 
 impl<'a, H> ContextFit<'a, H> {
-    /// Starts the soft tier at `percent` of the budget, for thresholds that
-    /// come from the catalog. Fixed thresholds are unchanged.
-    #[must_use]
-    pub fn with_soft_percent(mut self, percent: u8) -> Self {
-        if let ThresholdSource::Catalog { soft_percent, .. } = &mut self.thresholds {
-            *soft_percent = percent;
-        }
-        self
-    }
-
     /// Wraps `inner`, which places cache breakpoints and may add its own
     /// fit check.
     #[must_use]
@@ -1903,7 +1926,7 @@ mod tests {
         let wire = |f: &Fixture| {
             let request = f.prepare_with(&NoHooks, &scripted()).unwrap().request;
             let lowered = verona_provider_anthropic::lower::lower(&request).unwrap();
-            serde_json::from_slice::<serde_json::Value>(&lowered.body).unwrap()
+            serde_json::from_slice::<Value>(&lowered.body).unwrap()
         };
         let prefix = wire(&fixture);
         fixture.add(&Item::assistant(vec![
@@ -1950,7 +1973,7 @@ mod tests {
             (messages, "/messages/2/content/0", "content"),
             (responses, "/input/2", "output"),
         ] {
-            let body: serde_json::Value = serde_json::from_slice(&wire.body).unwrap();
+            let body: Value = serde_json::from_slice(&wire.body).unwrap();
             let parts = &body.pointer(pointer).unwrap()[field];
             assert_eq!(parts[0]["text"], TOOL_NOTICE);
             assert_eq!(parts[1]["text"], "Scope s1 open.");

@@ -50,6 +50,10 @@ impl CommandHook {
     /// # Errors
     /// Rejects a missing, zero or unrepresentable timeout, or a working
     /// directory that cannot be represented as an absolute UTF-8 path.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: this only checks that the timeout fits in an Instant"
+    )]
     pub fn new(command: CommandSpec) -> Result<Self, &'static str> {
         let timeout = command.timeout.ok_or("command hook needs a timeout")?;
         if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {

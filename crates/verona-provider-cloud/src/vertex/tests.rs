@@ -68,10 +68,18 @@ impl CredentialsProvider for Rotating {
     }
 }
 
+fn project() -> GcpProject {
+    GcpProject::new(PROJECT).expect("project ID")
+}
+
+fn location(name: &str) -> Location {
+    Location::new(name).expect("location")
+}
+
 fn local(server: &MockServer, credentials: impl Into<GoogleCredentials>) -> Vertex {
     let mut vertex = Vertex::with_credentials(
-        PROJECT,
-        "us-central1",
+        &project(),
+        &location("us-central1"),
         credentials.into(),
         HttpConfig {
             proxy: ProxyConfig::Disabled,
@@ -284,7 +292,7 @@ async fn sdk_application_default_credentials() {
         let origin = format!("http://127.0.0.1:{port}");
         let file = std::env::var_os(FILE).expect("fixture path");
         assert!(std::fs::read_to_string(file).is_ok_and(|text| text == credentials_file(&origin)));
-        let mut vertex = Vertex::new(PROJECT, "global").expect("ADC");
+        let mut vertex = Vertex::new(&project(), &location("global")).expect("ADC");
         to_loopback(&mut vertex, &origin);
         let (prepared, _) = prepare(&vertex, &question(GEMINI));
         let reply = send(&vertex, prepared).await.expect("authorized response");
@@ -344,7 +352,9 @@ fn locations_select_only_the_documented_google_hosts() {
         ("eu", "aiplatform.eu.rep.googleapis.com"),
         ("europe-west4", "europe-west4-aiplatform.googleapis.com"),
     ] {
-        let root = endpoint::root("123456789012", location).expect("project number");
+        let number = GcpProject::new("123456789012").expect("project number");
+        let location = Location::new(location).expect("location");
+        let root = endpoint::root(&number, &location).expect("root");
         let model = ModelId::new("claude-haiku-4-5@20251001");
         let url = Publisher::for_model(&model)
             .expect("dated model")
@@ -367,9 +377,75 @@ fn locations_select_only_the_documented_google_hosts() {
         "-leading",
         "trailing-",
     ] {
-        assert!(endpoint::root(bad, "global").is_err());
-        assert!(endpoint::root(PROJECT, bad).is_err());
+        assert!(matches!(GcpProject::new(bad), Err(ClientError::Project)));
+        assert!(matches!(Location::new(bad), Err(ClientError::Location)));
     }
+}
+
+#[test]
+fn projects_and_locations_keep_the_documented_lengths_and_characters() {
+    let id = |len: usize| format!("a{}", "1".repeat(len - 1));
+    let number = |len: usize| "1".repeat(len);
+    for good in [
+        id(6),
+        id(30),
+        number(1),
+        number(20),
+        PROJECT.into(),
+        // A valid project ID that is also a location name: only the types
+        // keep the two arguments of `Vertex::new` apart.
+        "global".into(),
+    ] {
+        assert_eq!(
+            GcpProject::new(good.as_str()).expect("project").as_str(),
+            good
+        );
+    }
+    for bad in [
+        id(5),
+        id(31),
+        number(21),
+        "1-project".into(),
+        "Fixture-project".into(),
+        "fixture_project".into(),
+        "fixture-project-".into(),
+        " fixture-project".into(),
+    ] {
+        assert!(
+            matches!(GcpProject::new(bad.as_str()), Err(ClientError::Project)),
+            "{bad}"
+        );
+    }
+    for good in [
+        id(1),
+        id(52),
+        "us".into(),
+        "eu".into(),
+        "us-central1".into(),
+    ] {
+        assert_eq!(
+            Location::new(good.as_str()).expect("location").to_string(),
+            good
+        );
+    }
+    for bad in [
+        id(53),
+        "US".into(),
+        "1us".into(),
+        "us_central1".into(),
+        "us-central1-".into(),
+        "us central1".into(),
+    ] {
+        assert!(
+            matches!(Location::new(bad.as_str()), Err(ClientError::Location)),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        "global".parse::<Location>().expect("parse"),
+        location("global")
+    );
+    assert_eq!(PROJECT.parse::<GcpProject>().expect("parse"), project());
 }
 
 proptest! {
@@ -378,12 +454,24 @@ proptest! {
         text in ".{0,60}", separator in prop::sample::select(vec!["/", "?", "#", ":", "%", "@@", "\\", "\n"]),
     ) {
         let input = format!("{text}{separator}");
-        prop_assert!(endpoint::root(&input, "global").is_err());
-        prop_assert!(endpoint::root(PROJECT, &input).is_err());
+        prop_assert!(GcpProject::new(input.as_str()).is_err());
+        prop_assert!(Location::new(input.as_str()).is_err());
         for model in [CLAUDE, GEMINI] {
             let changed = ModelId::new(format!("{model}{input}"));
             prop_assert!(Publisher::for_model(&changed).is_none());
         }
+    }
+
+    #[test]
+    fn every_checked_location_names_a_google_host(name in "[a-z]([a-z0-9-]{0,50}[a-z0-9])?") {
+        let location = Location::new(name.as_str()).expect("checked location");
+        let root = endpoint::root(&project(), &location).expect("root");
+        prop_assert_eq!(root.scheme(), "https");
+        prop_assert!(root.host_str().is_some_and(|host| host.ends_with(".googleapis.com")));
+        prop_assert_eq!(
+            root.path(),
+            format!("/v1/projects/{PROJECT}/locations/{name}/publishers")
+        );
     }
 }
 
