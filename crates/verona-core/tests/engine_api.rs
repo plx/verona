@@ -307,14 +307,14 @@ fn hold_catalog_lock(f: &Fixture) -> std::sync::mpsc::Sender<()> {
         let session = SystemIdGen.next_id::<SessionId>();
         let journal = SqliteJournal::open_in_memory().expect("open a journal");
         let event = NewEvent {
-            id: "e1".into(),
+            id: SystemIdGen.next_id(),
             kind: "test.event".into(),
             schema_version: 1,
             recorded_at: UnixMillis(1),
             payload: Vec::new(),
         };
         journal
-            .append(&session.to_string(), Seq::ZERO, &[event])
+            .append(&session, Seq::ZERO, &[event])
             .expect("append");
         let released = std::sync::Mutex::new(released);
         let index = move |_: &StoredEvent| -> Result<Vec<CatalogFact>, IndexError> {

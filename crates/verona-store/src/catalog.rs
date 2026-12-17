@@ -992,11 +992,7 @@ mod tests {
         let journal = Arc::new(SqliteJournal::open_in_memory().expect("journal"));
         for session in [held, waiting] {
             journal
-                .append(
-                    &session.to_string(),
-                    Seq::ZERO,
-                    &[event("e1", "k", 1, "title:t")],
-                )
+                .append(&session, Seq::ZERO, &[event(1, "k", 1, "title:t")])
                 .expect("append");
         }
 
