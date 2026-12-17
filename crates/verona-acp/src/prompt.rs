@@ -283,6 +283,10 @@ async fn answer<S: WireSession>(peer: &Peer, session: &S, question: PendingAppro
 mod tests {
     use super::*;
 
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "setup failures panic, so they are not mistaken for the error under test"
+    )]
     fn parse(uri: &str) -> Result<InputPart> {
         let block = json!({"type":"resource_link","name":"attachment","uri":uri});
         input(serde_json::from_value(block).expect("resource link"))
