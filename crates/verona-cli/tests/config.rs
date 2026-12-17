@@ -1,5 +1,10 @@
 //! Layer precedence, value inspection and offline validation through the CLI (#193).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process, with the parent's PATH"
+)]
+
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
 use verona_model::id::{IdGen, SessionId, SystemIdGen};
@@ -321,6 +326,53 @@ fn host_only_sections_validate_without_unknown_key_warnings() {
     let text = output(&mut p.run(&["validate"]), 0);
     assert_eq!(text.matches("Warning:").count(), 1, "{text}");
     assert!(text.contains("`sandboxx`"), "{text}");
+}
+
+#[test]
+fn validation_warns_when_a_checkout_file_sets_a_host_only_section() {
+    let p = Project::new();
+    p.write("home/config/config.toml", "[sandbox]\nenabled = false\n");
+    p.write(
+        "work/.verona/config.toml",
+        "[roles]\n\n[sandbox]\nenabled = true\n\n[budgets.session]\ntokens = 5\n",
+    );
+    p.write(
+        "work/.verona/config.local.toml",
+        "web_search.hosted = true\n",
+    );
+    let warnings = report(&mut p.run(&["validate"]), 0)["warnings"].clone();
+    let warnings: Vec<&str> = warnings
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .map(|w| w.as_str().expect("text"))
+        .collect();
+    // Each file warns in section name order.
+    let expected = [
+        "/.verona/config.toml:6:2 (project layer): host-only section [budgets] is ignored \
+         in the project file; set it in the user or personal configuration file",
+        "/.verona/config.toml:3:2 (project layer): host-only section [sandbox] is ignored \
+         in the project file; set it in the user or personal configuration file",
+        "/.verona/config.local.toml:1:1 (local layer): host-only section [web_search] is \
+         ignored in the checkout-local file; set it in the user or personal configuration file",
+    ];
+    assert_eq!(warnings.len(), expected.len(), "{warnings:?}");
+    for (warning, expected) in warnings.iter().zip(expected) {
+        assert!(warning.ends_with(expected), "{warning}");
+    }
+
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert_eq!(text.matches("Warning: ").count(), 3, "{text}");
+    assert!(
+        text.contains("host-only section [sandbox] is ignored in the project file"),
+        "{text}"
+    );
+    assert!(text.ends_with("Configuration is valid.\n"), "{text}");
+
+    // The user file's [sandbox] alone does not warn.
+    fs::remove_file(p.0.join("work/.verona/config.toml")).expect("remove project file");
+    fs::remove_file(p.0.join("work/.verona/config.local.toml")).expect("remove local file");
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["warnings"], json!([]));
 }
 
 #[test]

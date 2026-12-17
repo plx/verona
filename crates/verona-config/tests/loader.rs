@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use toml::Value;
 use verona_config::layer::{KeyPath, Layer, Location, Origin, Override};
-use verona_config::load::{ConfigError, Loader, WarningKind, local_file, project_file};
+use verona_config::load::{Config, ConfigError, Loader, WarningKind, local_file, project_file};
 use verona_config::schema::{CREDENTIALS, PERMISSIONS, ROLES, SANDBOX, Section, SectionSpec};
 
 /// A fresh directory under Cargo's per-target temporary directory.
@@ -215,6 +215,7 @@ fn unknown_keys_warn_and_do_not_fail() {
         .map(|w| match &w.kind {
             WarningKind::UnknownKey { key } => key.to_string(),
             WarningKind::IgnoredEnvVar { var, .. } => var.clone(),
+            WarningKind::HostOnlySection { section } => section.name.to_owned(),
         })
         .collect();
     assert_eq!(unknown, ["mystery", "surprise"]);
@@ -255,7 +256,7 @@ enabled = true
         .iter()
         .filter_map(|w| match &w.kind {
             WarningKind::UnknownKey { key } => Some(key.to_string()),
-            WarningKind::IgnoredEnvVar { .. } => None,
+            WarningKind::IgnoredEnvVar { .. } | WarningKind::HostOnlySection { .. } => None,
         })
         .collect();
     assert_eq!(unknown, ["sandboxx"], "only the misspelled section warns");
@@ -280,6 +281,117 @@ enabled = true
     assert!(
         matches!(&err, ConfigError::Invalid { key, .. } if key == &SANDBOX.path()),
         "{err:?}"
+    );
+}
+
+/// The host-only section warnings, as `(layer, section, message)`.
+fn host_only_warnings(config: &Config) -> Vec<(Layer, &'static str, String)> {
+    config
+        .warnings()
+        .iter()
+        .filter_map(|w| match &w.kind {
+            WarningKind::HostOnlySection { section } => {
+                Some((w.source.layer, section.name, w.to_string()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_host_only_section_warns_in_the_project_file_and_not_in_the_user_file() {
+    let dir = scratch("host-only-project");
+    let user = dir.join("user.toml");
+    write(&user, "[sandbox]\nenabled = false\n");
+    write(
+        &project_file(&dir),
+        "[roles]\n\n[sandbox]\nenabled = true\nworker = 'w'\n\n\
+         [profiles.team.sandbox]\nenabled = true\n",
+    );
+    let config = Loader::new()
+        .user_file(&user)
+        .project_root(&dir)
+        .profile("team")
+        .load()
+        .expect("a host-only section only warns");
+
+    // The base keys and the selected profile both set [sandbox]; the file
+    // warns once, where the base sets it.
+    let expected = format!(
+        "{}:3:2 (project layer): host-only section [sandbox] is ignored in the \
+         project file; set it in the user or personal configuration file",
+        project_file(&dir).display()
+    );
+    assert_eq!(
+        host_only_warnings(&config),
+        [(Layer::Project, "sandbox", expected)]
+    );
+    assert!(
+        !config
+            .warnings()
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::UnknownKey { .. })),
+        "{:?}",
+        config.warnings()
+    );
+
+    // The value is kept, and host settings leave it out.
+    assert_eq!(
+        config.get(&SANDBOX.key(["worker"])),
+        Some(&Value::from("w"))
+    );
+    let host = config.host_settings().expect("host settings");
+    assert_eq!(
+        host.get(&SANDBOX.key(["enabled"])),
+        Some(&Value::from(false))
+    );
+    assert_eq!(host.get(&SANDBOX.key(["worker"])), None);
+    assert!(host.warnings().is_empty(), "{:?}", host.warnings());
+
+    // Without the project file, the user file's [sandbox] does not warn.
+    let config = Loader::new().user_file(&user).load().expect("loads");
+    assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+}
+
+#[test]
+fn a_host_only_section_warns_in_the_checkout_local_file_and_not_in_the_personal_file() {
+    let dir = scratch("host-only-local");
+    let personal = dir.join("personal.toml");
+    write(&personal, "[budgets.session]\ntokens = 10\n");
+    write(
+        &local_file(&dir),
+        "credentials.anthropic.env = ['KEY']\ncredentials.openai.env = ['KEY']\n\
+         [budgets.session]\ntokens = 99\n",
+    );
+    let config = Loader::new()
+        .project_root(&dir)
+        .personal_file(&personal)
+        .load()
+        .expect("host-only sections only warn");
+
+    let local = local_file(&dir);
+    let message = |at: &str, section: &str| {
+        format!(
+            "{}:{at} (local layer): host-only section [{section}] is ignored in the \
+             checkout-local file; set it in the user or personal configuration file",
+            local.display()
+        )
+    };
+    let mut warnings = host_only_warnings(&config);
+    warnings.sort();
+    assert_eq!(
+        warnings,
+        [
+            (Layer::Local, "budgets", message("3:2", "budgets")),
+            (Layer::Local, "credentials", message("1:1", "credentials")),
+        ]
+    );
+    assert_eq!(
+        config
+            .host_settings()
+            .expect("host settings")
+            .get(&key("budgets.session.tokens")),
+        Some(&Value::from(10))
     );
 }
 

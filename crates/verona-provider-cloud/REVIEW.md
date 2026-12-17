@@ -28,9 +28,10 @@ Bedrock, Vertex and Azure transports.
   (`1-messages-`, `v1-messages-`). A change in a lowerer they wrap changes
   the `ADAPTER_VERSION` they embed.
 - Role params reach Bedrock and Vertex under the extras key the Messages
-  lowerer reads, `anthropic`. Today `model_config`
-  (`crates/verona-core/src/roles.rs`) writes them under the adapter id, which
-  `prepare` in both rejects, and Azure gets the Messages cut rules (#731).
+  lowerer reads, `anthropic`: each adapter's `dialect` names the format its
+  lowerer speaks for the model, and Vertex answers per publisher. Today
+  replay still applies the Messages cut rules to a recorded Azure invocation
+  (#839).
 - A Claude error classifies as the Anthropic adapter classifies it. Today
   Bedrock matches its own `"prompt is too long"` literal and Vertex the
   exported `PROMPT_TOO_LONG` (#747), and their status fallbacks differ (#748).

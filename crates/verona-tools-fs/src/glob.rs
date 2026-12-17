@@ -253,7 +253,6 @@ impl Tool for GlobTool {
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
         let ignore = walk_options(&self.config.ignore, args.include_ignored);
         refuse_agent_ignored(env.as_ref(), &dir, path_arg, &ignore).await?;
-        let root = env.roots().primary().to_path_buf();
         ctx.check_cancelled()?;
 
         let scan = GlobScan {
@@ -272,9 +271,9 @@ impl Tool for GlobTool {
         let paths: Vec<String> = found
             .paths
             .iter()
-            .map(|path| display_path(&root, path))
+            .map(|path| env.roots().display(path))
             .collect();
-        let shown_dir = display_path(&root, &dir);
+        let shown_dir = env.roots().display(&dir);
         let truncated = found.total > paths.len();
 
         let mut text = String::new();
@@ -579,17 +578,6 @@ where
     tokio::task::spawn_blocking(walk)
         .await
         .map_err(|err| ToolError::failed(format!("The directory walk failed: {err}")))?
-}
-
-/// A path for the model: relative to the workspace root with `/`
-/// separators, `.` for the root itself, or absolute when the path is in
-/// another root.
-pub(crate) fn display_path(root: &Path, path: &Path) -> String {
-    match path.strip_prefix(root) {
-        Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
-        Ok(relative) => slash_path(relative),
-        Err(_) => path.display().to_string(),
-    }
 }
 
 /// A relative path joined with `/`, whatever the platform's separator.
@@ -969,17 +957,6 @@ pub(crate) mod tests {
         assert_eq!(pattern_depth("src/*.rs"), Some(2));
         assert_eq!(pattern_depth("{a,b/c}/*.rs"), Some(3));
         assert_eq!(pattern_depth("src/**/*.rs"), None);
-    }
-
-    #[test]
-    fn display_paths_are_workspace_relative() {
-        let root = Path::new("/work");
-        assert_eq!(display_path(root, Path::new("/work")), ".");
-        assert_eq!(
-            display_path(root, Path::new("/work/src/lib.rs")),
-            "src/lib.rs"
-        );
-        assert_eq!(display_path(root, Path::new("/other/x")), "/other/x");
     }
 
     #[test]

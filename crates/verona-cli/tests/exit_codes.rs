@@ -1,5 +1,10 @@
 //! Command exit status and output streams through the real binary (#643).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process"
+)]
+
 use std::process::{Command, Output};
 
 fn invoke(args: &[&str], code: i32) -> Output {

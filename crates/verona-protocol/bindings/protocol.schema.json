@@ -1790,11 +1790,22 @@
           "type": "object"
         },
         {
-          "description": "A file or directory named by a literal path. It resolves in the session\nenvironment like a plain path mention in an `attachment` reference, but\nis never read as mention syntax, so `#L12`, a leading `@` and `://` are\npart of the name.",
+          "description": "A file or directory named by a literal path. It resolves in the session\nenvironment like a path or line selection in an `attachment` reference,\nbut the path is never read as mention syntax, so `#L12`, a leading `@`\nand `://` are part of the name.",
           "properties": {
             "kind": {
               "const": "attachment_path",
               "type": "string"
+            },
+            "lines": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LineRange"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The lines of a text file to attach, like a `#L2-L7` selection in\nan `attachment` reference. Absent, the whole file or directory\nis attached."
             },
             "path": {
               "description": "The path, for example `/work/notes#L12`. A relative path is\nresolved against the environment's primary root, normally the\nproject directory.",
@@ -1890,6 +1901,29 @@
           "type": "object"
         }
       ]
+    },
+    "LineRange": {
+      "additionalProperties": false,
+      "description": "An inclusive range of lines in a text file, counted from 1. `start` is at\nleast 1 and `end` is not before it, so `{\"start\":10,\"end\":20}` names lines\n10 through 20 and `{\"start\":7,\"end\":7}` names line 7 alone.",
+      "properties": {
+        "end": {
+          "description": "The last line, which is not before `start`.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "start": {
+          "description": "The first line, counted from 1.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
     },
     "MessageId": {
       "description": "A `MessageId`: `msg_` followed by 32 lowercase hex digits.",
