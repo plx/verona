@@ -649,7 +649,7 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
 
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
         let name = match &*node.self_ty {
-            syn::Type::Path(p) => p
+            Type::Path(p) => p
                 .path
                 .segments
                 .last()
