@@ -2641,6 +2641,10 @@ mod tests {
             self.inner.capabilities(model)
         }
 
+        fn dialect(&self, model: &ModelId) -> verona_provider::adapter::WireDialect {
+            self.inner.dialect(model)
+        }
+
         fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
             let mut lowered = self.inner.lower(request)?;
             lowered

@@ -4,6 +4,11 @@
 //!
 //! The tests skip themselves when `git` cannot run.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests build worktree fixtures with the git command"
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

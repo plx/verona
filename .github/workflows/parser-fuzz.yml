@@ -2,6 +2,8 @@ name: Parser fuzzing
 
 on:
   pull_request:
+  # Runs on merge-queue groups too, like ci.yml.
+  merge_group:
   push:
     branches: [main]
   schedule:

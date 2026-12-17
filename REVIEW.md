@@ -82,9 +82,10 @@ before they ask for review.
   counts characters. ([GLOSSARY.md](GLOSSARY.md#bytes-characters-and-lines))
 - Code picks behavior from what a thing declares, such as adapter metadata,
   tool metadata or a catalog entry, not by comparing its id or name with a
-  string. Today `with_adapter` in
-  `crates/verona-core/src/scope_tools/materialize.rs` compares the adapter id.
-  (#731, [GLOSSARY.md](GLOSSARY.md#provider))
+  string. Today `recorded_dialect` in
+  `crates/verona-core/src/scope_tools/materialize.rs` reads a recorded
+  invocation's wire dialect off its adapter id.
+  (#839, [GLOSSARY.md](GLOSSARY.md#provider))
 
 ## Errors
 

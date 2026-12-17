@@ -7,6 +7,7 @@ use verona_config::load::Loader;
 use verona_content::item::{Item, Role};
 use verona_model::id::Seq;
 use verona_model::invocation::DispatchStatus;
+use verona_model::refs::Timestamp;
 use verona_protocol::command::Control;
 use verona_provider::adapter::Credentials;
 use verona_provider::error::ErrorDetail;
@@ -14,6 +15,7 @@ use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
+use verona_types::time::{Clock, ManualClock, SystemClock};
 
 use super::*;
 use crate::controls::read_object;
@@ -29,14 +31,10 @@ struct Harness {
 }
 
 fn harness(first: Vec<Turn>, next: Vec<Turn>) -> Harness {
-    harness_with_clock(first, next, Arc::new(crate::session::SystemClock))
+    harness_with_clock(first, next, Arc::new(SystemClock))
 }
 
-fn harness_with_clock(
-    first: Vec<Turn>,
-    next: Vec<Turn>,
-    clock: Arc<dyn crate::session::Clock>,
-) -> Harness {
+fn harness_with_clock(first: Vec<Turn>, next: Vec<Turn>, clock: Arc<dyn Clock>) -> Harness {
     let provider = |name, turns| {
         Arc::new(ScriptedProvider::new(
             Script::new()
@@ -439,26 +437,11 @@ async fn partial_responses_record_known_input_and_preserve_missing_counts() {
     }
 }
 
-#[derive(Debug, Default)]
-struct ManualClock(std::sync::atomic::AtomicI64);
-
-impl crate::session::Clock for ManualClock {
-    fn now(&self) -> verona_model::refs::Timestamp {
-        verona_model::refs::Timestamp::from_millis(self.0.load(std::sync::atomic::Ordering::SeqCst))
-    }
-}
-
-impl ManualClock {
-    fn set(&self, millis: i64) {
-        self.0.store(millis, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 #[tokio::test]
 async fn outage_skips_unhealthy_preference_across_resume_and_returns_at_deadline() {
     use verona_roles::resolve::Trace;
     let clock = Arc::new(ManualClock::default());
-    clock.set(1000);
+    clock.set(Timestamp::from_millis(1000));
     let mut h = harness_with_clock(
         vec![
             Turn::error(overload(Duration::from_secs(95))),
@@ -522,13 +505,13 @@ async fn outage_skips_unhealthy_preference_across_resume_and_returns_at_deadline
     providers.register("one", h.first.clone(), Credentials::None);
     providers.register("two", h.next.clone(), Credentials::None);
     let mut agent = AgentLoop::start_with_providers(session, setup, None, providers).unwrap();
-    clock.set(95999);
+    clock.set(Timestamp::from_millis(95999));
     agent.submit(&Item::text(Role::User, "during")).unwrap();
     assert_eq!(agent.run().await.unwrap().invocations.len(), 1);
     assert_eq!(h.first.requests().len(), 1);
     assert_eq!(h.next.requests().len(), 2);
 
-    clock.set(96000);
+    clock.set(Timestamp::from_millis(96000));
     agent
         .submit(&Item::text(Role::User, "at deadline"))
         .unwrap();

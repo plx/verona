@@ -33,7 +33,7 @@ use verona_content::{
 use verona_provider::{
     adapter::{
         AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        ProviderStream, WireDialect,
     },
     error::LowerError,
     http::{HttpClient, HttpConfig},
@@ -164,6 +164,10 @@ impl ProviderAdapter for OpenResponsesClient {
 
     fn capabilities(&self, model: &ModelId) -> Capabilities {
         self.models.get(model).copied().unwrap_or_default().caps
+    }
+
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Responses
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {

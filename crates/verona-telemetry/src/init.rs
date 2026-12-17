@@ -432,6 +432,10 @@ impl LogConfig {
     /// # Errors
     ///
     /// [`InitError::InvalidFilter`] or [`InitError::OpenFile`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "verona-telemetry is the one reader of NO_COLOR"
+    )]
     pub fn build(&self) -> Result<Dispatch, InitError> {
         let ansi = self.ansi.unwrap_or_else(|| {
             io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
@@ -532,6 +536,10 @@ impl fmt::Debug for ContentSummary<'_> {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "verona-telemetry is the one reader of VERONA_LOG and RUST_LOG"
+)]
 fn read_env() -> Option<String> {
     [LOG_ENV_VAR, FALLBACK_ENV_VAR]
         .into_iter()

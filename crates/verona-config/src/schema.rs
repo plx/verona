@@ -13,12 +13,16 @@
 //! The built-in sections are those in [`BUILTIN_SECTIONS`], each with a
 //! constant such as [`ROLES`]. A crate that adds a section registers it with
 //! [`Schema::register`] before loading.
+//!
+//! Each section has a [`SectionScope`]. A [`SectionScope::HostOnly`]
+//! section, such as [`SANDBOX`], is read only from host settings, and the
+//! loader warns when a project or checkout-local file sets it.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use toml::Table;
 
-use crate::layer::KeyPath;
+use crate::layer::{KeyPath, Layer};
 
 /// A named top-level section and the crate that owns its contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,8 +31,50 @@ pub struct SectionSpec {
     pub name: &'static str,
     /// The crate that defines and validates the section's contents.
     pub owner: &'static str,
+    /// Which layers the owner reads the section from.
+    pub scope: SectionScope,
     /// One line on what the section configures.
     pub summary: &'static str,
+}
+
+/// Which configuration layers a section takes effect from.
+///
+/// The scope describes how the section's owner reads it; the loader does
+/// not filter values by scope. It warns instead when a project or
+/// checkout-local file sets a [`SectionScope::HostOnly`] section (see
+/// [`crate::load::WarningKind::HostOnlySection`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SectionScope {
+    /// Every layer can set the section, subject to its owner's own rules:
+    /// executable settings such as `[hooks]` need a trusted checkout, and
+    /// an owner may take individual keys, such as `lsp.tools`, from host
+    /// settings only.
+    Any,
+    /// The owner reads the section only from
+    /// [`crate::load::Config::host_settings`], so the project file and the
+    /// checkout-local file cannot set it, even in a trusted checkout.
+    HostOnly,
+}
+
+impl SectionScope {
+    /// Whether a value that `layer` sets for a section of this scope takes
+    /// effect.
+    ///
+    /// ```
+    /// use verona_config::layer::Layer;
+    /// use verona_config::schema::SectionScope;
+    ///
+    /// assert!(SectionScope::HostOnly.admits(Layer::Personal));
+    /// assert!(!SectionScope::HostOnly.admits(Layer::Project));
+    /// assert!(SectionScope::Any.admits(Layer::Local));
+    /// ```
+    #[must_use]
+    pub fn admits(self, layer: Layer) -> bool {
+        match self {
+            Self::Any => true,
+            Self::HostOnly => crate::load::is_host_layer(layer),
+        }
+    }
 }
 
 impl SectionSpec {
@@ -81,6 +127,7 @@ builtin_sections! {
     pub const ROLES: SectionSpec = SectionSpec {
         name: "roles",
         owner: "verona-roles",
+        scope: SectionScope::Any,
         summary: "Role definitions and per-role preferences.",
     };
 
@@ -88,6 +135,7 @@ builtin_sections! {
     pub const PROVIDERS: SectionSpec = SectionSpec {
         name: "providers",
         owner: "verona-roles",
+        scope: SectionScope::Any,
         summary: "Provider settings, per-provider role preferences and provider priority.",
     };
 
@@ -95,6 +143,7 @@ builtin_sections! {
     pub const PERMISSIONS: SectionSpec = SectionSpec {
         name: "permissions",
         owner: "verona-permissions",
+        scope: SectionScope::Any,
         summary: "Permission rules, modes and approvals.",
     };
 
@@ -102,6 +151,7 @@ builtin_sections! {
     pub const LOGIN_ENVIRONMENT: SectionSpec = SectionSpec {
         name: "login_environment",
         owner: "verona-exec",
+        scope: SectionScope::HostOnly,
         summary: "Host-approved login shell and toolchain paths for trusted Unix sessions.",
     };
 
@@ -109,6 +159,7 @@ builtin_sections! {
     pub const ASK_USER: SectionSpec = SectionSpec {
         name: "ask_user",
         owner: "verona-tools-session",
+        scope: SectionScope::HostOnly,
         summary: "Default numbered answer and interactive question timeout.",
     };
 
@@ -116,6 +167,7 @@ builtin_sections! {
     pub const CHECKS: SectionSpec = SectionSpec {
         name: "checks",
         owner: "verona-core",
+        scope: SectionScope::Any,
         summary: "Check commands to run after file edits.",
     };
 
@@ -123,6 +175,7 @@ builtin_sections! {
     pub const HOOKS: SectionSpec = SectionSpec {
         name: "hooks",
         owner: "verona-hooks",
+        scope: SectionScope::Any,
         summary: "Lifecycle handlers and their execution limits.",
     };
 
@@ -130,6 +183,7 @@ builtin_sections! {
     pub const DECISION: SectionSpec = SectionSpec {
         name: "decision",
         owner: "verona-decision",
+        scope: SectionScope::Any,
         summary: "Configured rules for answering typed decision questions.",
     };
 
@@ -137,6 +191,7 @@ builtin_sections! {
     pub const LSP: SectionSpec = SectionSpec {
         name: "lsp",
         owner: "verona-lsp",
+        scope: SectionScope::Any,
         summary: "Language server commands and file detection.",
     };
 
@@ -144,6 +199,7 @@ builtin_sections! {
     pub const INSTRUCTIONS: SectionSpec = SectionSpec {
         name: "instructions",
         owner: "verona-instructions",
+        scope: SectionScope::Any,
         summary: "Instruction file precedence and external imports.",
     };
 
@@ -151,6 +207,7 @@ builtin_sections! {
     pub const EDITING: SectionSpec = SectionSpec {
         name: "editing",
         owner: "verona-tools-patch",
+        scope: SectionScope::Any,
         summary: "Per-model selection of patch or exact-replace editing.",
     };
 
@@ -158,6 +215,7 @@ builtin_sections! {
     pub const BUDGETS: SectionSpec = SectionSpec {
         name: "budgets",
         owner: "verona-core",
+        scope: SectionScope::HostOnly,
         summary: "Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions.",
     };
 
@@ -165,6 +223,7 @@ builtin_sections! {
     pub const PROMPT_CACHE: SectionSpec = SectionSpec {
         name: "prompt_cache",
         owner: "verona-provider-anthropic",
+        scope: SectionScope::Any,
         summary: "Cache lifetime for Anthropic prompt breakpoints.",
     };
 
@@ -172,13 +231,15 @@ builtin_sections! {
     pub const CHAT_COMPLETIONS: SectionSpec = SectionSpec {
         name: "chat_completions",
         owner: "verona-provider-compat",
-        summary: "Host-only Chat Completions deployments, headers and model limits.",
+        scope: SectionScope::HostOnly,
+        summary: "Chat Completions deployments, headers and model limits.",
     };
 
     /// Provider web search and a self-hosted search endpoint.
     pub const WEB_SEARCH: SectionSpec = SectionSpec {
         name: "web_search",
         owner: "verona-tools-web",
+        scope: SectionScope::HostOnly,
         summary: "Host permission for provider search and an optional SearXNG endpoint.",
     };
 
@@ -186,6 +247,7 @@ builtin_sections! {
     pub const MCP: SectionSpec = SectionSpec {
         name: "mcp",
         owner: "verona-mcp",
+        scope: SectionScope::Any,
         summary: "MCP server transports, enablement and tool filters.",
     };
 
@@ -193,14 +255,16 @@ builtin_sections! {
     pub const SANDBOX: SectionSpec = SectionSpec {
         name: "sandbox",
         owner: "verona-sandbox",
-        summary: "Host-only shell confinement: the worker path, network domain rules and the write retry directory.",
+        scope: SectionScope::HostOnly,
+        summary: "Shell confinement: the worker path, network domain rules and the write retry directory.",
     };
 
     /// Where to find each provider's API key.
     pub const CREDENTIALS: SectionSpec = SectionSpec {
         name: "credentials",
         owner: "verona-credentials",
-        summary: "Host-only API key sources for each provider: environment variables, files and helper commands.",
+        scope: SectionScope::HostOnly,
+        summary: "API key sources for each provider: environment variables, files and helper commands.",
     };
 }
 
@@ -395,10 +459,51 @@ mod tests {
     }
 
     #[test]
+    fn host_only_sections_take_effect_from_the_layers_host_settings_keep() {
+        let host_only: Vec<&str> = BUILTIN_SECTIONS
+            .iter()
+            .filter(|spec| spec.scope == SectionScope::HostOnly)
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(
+            host_only,
+            [
+                "login_environment",
+                "ask_user",
+                "budgets",
+                "chat_completions",
+                "web_search",
+                "sandbox",
+                "credentials",
+            ]
+        );
+        let admitted: Vec<Layer> = Layer::ALL
+            .into_iter()
+            .filter(|layer| SectionScope::HostOnly.admits(*layer))
+            .collect();
+        assert_eq!(
+            admitted,
+            [
+                Layer::Default,
+                Layer::User,
+                Layer::Personal,
+                Layer::Env,
+                Layer::Flags
+            ]
+        );
+        assert!(
+            Layer::ALL
+                .into_iter()
+                .all(|layer| SectionScope::Any.admits(layer))
+        );
+    }
+
+    #[test]
     fn registering_a_section_makes_it_known() {
         let extra = SectionSpec {
             name: "extra",
             owner: "external",
+            scope: SectionScope::Any,
             summary: "Test extension.",
         };
         let schema = Schema::builtin().with_section(extra);
