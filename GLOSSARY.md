@@ -19,10 +19,11 @@ session model; this file points to it instead of repeating it.
   rule, it names the issue that changes it. Until that issue lands, use the
   type the code uses now.
 - Shared vocabulary types belong in `verona-types`. It defines the time
-  types (`Timestamp` and `Clock`), the [money](#money) types and two macros:
-  `string_id!` for a tagging name and `validated_string!` for a validated
-  string. Its crate documentation (`crates/verona-types/src/lib.rs`) defines
-  both shapes. The issues in the Planned change column move types there.
+  types (`Timestamp` and `Clock`), the [money](#money) types, `ByteSize` and
+  two macros: `string_id!` for a tagging name and `validated_string!` for a
+  validated string. Its crate documentation (`crates/verona-types/src/lib.rs`)
+  defines both shapes. The issues in the Planned change column move types
+  there.
 - The generated ids that spec section 2 names are defined by `define_id!` in
   `verona_model::id` and stay there.
 - When a concept is missing, and it crosses crates or shares a word with
@@ -267,13 +268,31 @@ The spec defines these. Their ids are in `verona_model::id`.
   this (`crates/verona-context/src/archive.rs`). `tool_search` checks bytes
   against a `maxLength` of the same number
   (`crates/verona-context/src/tool_search.rs`), which #738 fixes.
-- Most model-facing limits name their unit, such as `DEFAULT_MAX_BYTES`,
-  `DEFAULT_MAX_LINES` and `DEFAULT_MAX_LINE_CHARS`
-  (`crates/verona-tools-fs/src/read.rs`). Some do not: `MAX_NAME_LEN`
+- **Byte size**: `ByteSize` (`crates/verona-types/src/byte_size.rs`), a
+  count of bytes in a `u64`. Its `Display` is exact, in the largest unit
+  that divides it: `32 KiB`, `1 MiB`, `1500 bytes`. A measured size, such
+  as a file's length, may be written to one decimal through
+  `ByteSize::approximate` (`1.5 KiB`); a limit never is. A buffer length
+  comes from `ByteSize::to_usize`, which fails when the count does not fit.
+  The file tools' limits are `ByteSize` (`ReadLimits`, `GrepConfig`,
+  `FileLimits`). A limit kept as a `usize` buffer length, such as
+  `MAX_BYTES` (`crates/verona-tools-patch/src/lib.rs`), is written through
+  `ByteSize::from_len`. A message formats a limit from the value it
+  enforces, never from a literal.
+- A limit names its unit: a byte limit ends in `_BYTES` and a character
+  limit in `_CHARS`, such as `DEFAULT_MAX_BYTES` and
+  `DEFAULT_MAX_LINE_CHARS` (`crates/verona-tools-fs/src/read.rs`),
+  `MAX_TEXT_BYTES` (`crates/verona-tools-fs/src/documents/pdf.rs`) and
+  `MAX_TEXT_CHARS` (`crates/verona-tools-session/src/plan.rs`). A parameter
+  does too: `Environment::read_prefix` takes `max_bytes` and
+  `Environment::read_dir_prefix` takes `max_entries`
+  (`crates/verona-exec/src/env.rs`). Some names do not: `MAX_NAME_LEN`
   (`crates/verona-tools/src/registry.rs`) counts bytes and `SUMMARY_LIMIT`
-  (`crates/verona-permissions/src/approval.rs`) counts characters. Sizes are
-  `usize` or `u64`. #774 adds a byte-size type and names character limits
-  apart from byte limits.
+  (`crates/verona-permissions/src/approval.rs`) counts characters. Byte
+  limits outside the file tools, such as `SpillLimits.max_bytes`
+  (`crates/verona-context/src/spill.rs`) and `AttachmentLimits`
+  (`crates/verona-prompt/src/attachments.rs`), are still `usize` or
+  `u64`.
 
 ### Paths
 
@@ -644,8 +663,8 @@ module docs.
   environment handle, tool timeouts, validation and repair, inline limit.
 - [`verona-tools-fs`](crates/verona-tools-fs/GLOSSARY.md): file state
   tracker, read before write, file snapshot, text format, dominant line
-  ending, binary, agent-ignored, near match, structural pattern, file watch,
-  byte caps in KiB.
+  ending, binary, agent-ignored, near match, structural pattern, file
+  watch.
 - [`verona-tools-patch`](crates/verona-tools-patch/GLOSSARY.md): patch,
   hunk, environment ID line, planned path, patch access, change and
   failure, context match, preferred line ending, edit style.
@@ -792,6 +811,7 @@ by line, so every row keeps this format:
 | Credential secret in verona-credentials | `ApiKey` | `crates/verona-credentials/src/secret.rs` |  | never the value; `Display` prints `[REDACTED]` | #755 |
 | Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
 | Media type | `MediaType` | `crates/verona-store/src/objects.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
+| Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | by `Display` exactly, such as `32 KiB` or `1500 bytes`; no serde form |  |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |
 | Billed token counts for one response | `Usage` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) |  |  |
 | An amount of US dollars, finite and not negative | `Usd` | `crates/verona-types/src/money.rs` |  | a bare number, such as `0.75` |  |

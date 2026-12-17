@@ -41,6 +41,11 @@ to `verona-types`.
   `UsdPerMTok` check finite and non-negative in `new`, `TryFrom` and serde,
   and each operation on them says what it does on overflow
   (`src/money.rs`, #787).
+- `ByteSize`'s `Display` stays exact: `N MiB`, `N KiB` or `N bytes`. Tool
+  descriptions print it and are frozen into session preambles, so a change to
+  the rule changes text that sessions already stored. A rounded form is only
+  `ByteSize::approximate`, and a conversion to `usize` stays checked
+  (`ByteSize::to_usize`). ([crate docs](src/lib.rs), #774)
 - A secret type here derives no `Debug`, and neither its `Debug` nor its
   `Display` shows the value. Neither macro is for secrets: both derive `Debug`
   and display the value. ([crate docs](src/lib.rs), #755)

@@ -6,8 +6,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Owns shared vocabulary that the data-model spec does not name, the
   `string_id!` and `validated_string!` macros
-  (`crates/verona-types/src/newtype.rs`), and money: `Usd`, `UsdPerMTok`
-  and `MicroUsd` (`crates/verona-types/src/money.rs`).
+  (`crates/verona-types/src/newtype.rs`), money: `Usd`, `UsdPerMTok`
+  and `MicroUsd` (`crates/verona-types/src/money.rs`), and byte sizes:
+  `ByteSize` (`crates/verona-types/src/byte_size.rs`).
 - Owns wall-clock time (`crates/verona-types/src/time.rs`): `Timestamp`,
   `Clock`, `SystemClock` and `ManualClock`.
 - The ids of spec section 2 stay in `verona_model::id`. A spec-named type
@@ -37,11 +38,15 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Money serializes as the bare number it replaced. `Usd` and `UsdPerMTok`
   refuse a negative or non-finite `f64` in every constructor and on
   deserializing, and their arithmetic returns `None` on overflow.
+- Keep `ByteSize`'s `Display` exact. Tool descriptions print it and are
+  frozen into session preambles, so a changed rule changes stored text.
+  Offer a rounded form only as a named method, like `approximate`.
 
 ## Tests
 
 - Unit tests and doctests: `crates/verona-types/src/newtype.rs`,
-  `crates/verona-types/src/money.rs` and `crates/verona-types/src/time.rs`.
+  `crates/verona-types/src/money.rs`, `crates/verona-types/src/time.rs` and
+  `crates/verona-types/src/byte_size.rs`.
 - `cargo test -p verona-types`
 - `cargo clippy -p verona-types --all-targets -- -D warnings`
 - After a macro change, `just protocol-bindings` must leave no diff.

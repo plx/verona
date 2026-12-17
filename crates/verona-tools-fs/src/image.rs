@@ -20,6 +20,7 @@ use verona_tools::{
     result::{ClientRendering, ToolContent, ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::ByteSize;
 
 use crate::{
     ignore::IgnoreOptions,
@@ -74,8 +75,9 @@ pub(crate) async fn read_bytes(
 ) -> Result<Vec<u8>, ToolError> {
     let too_large = || {
         ToolError::failed(format!(
-            "{} exceeds the 64 MiB image input limit",
-            path.display()
+            "{} exceeds the {} image input limit",
+            path.display(),
+            ByteSize::from_len(MAX_SOURCE_BYTES)
         ))
     };
     if length > MAX_SOURCE_BYTES as u64 {
@@ -100,7 +102,10 @@ pub(crate) async fn render(
     tracker: &FileStateTracker,
 ) -> Result<ToolResult, ToolError> {
     if bytes.len() > MAX_SOURCE_BYTES {
-        return Err(ToolError::failed("image exceeds the 64 MiB input limit"));
+        return Err(ToolError::failed(format!(
+            "image exceeds the {} input limit",
+            ByteSize::from_len(MAX_SOURCE_BYTES)
+        )));
     }
     let token = ctx.cancellation().clone();
     let permit = tokio::select! {

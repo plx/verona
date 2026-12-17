@@ -48,6 +48,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::ByteSize;
 
 use crate::detect::FileLimits;
 use crate::ignore::{AgentAccess, IgnoreOptions};
@@ -384,7 +385,7 @@ pub(crate) async fn load(
             )));
         }
     }
-    limits.check(metadata.len).map_err(|error| {
+    limits.check(ByteSize::new(metadata.len)).map_err(|error| {
         ToolError::failed(format!("{} cannot be changed: {error}.", target.display))
     })?;
     let bytes = env

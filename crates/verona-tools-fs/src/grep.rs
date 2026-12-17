@@ -55,6 +55,7 @@ use verona_tools::context::{CancellationToken, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::ByteSize;
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
 use crate::ignore::{AgentAccess, IgnoreMatcher, IgnoreOptions, IgnoreStatus};
@@ -72,7 +73,7 @@ pub const DEFAULT_LIMIT: usize = 200;
 pub const DEFAULT_MAX_LIMIT: usize = 2_000;
 
 /// The default for [`GrepConfig::max_output_bytes`]: 32 KiB.
-pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024;
+pub const DEFAULT_MAX_OUTPUT_BYTES: ByteSize = ByteSize::from_kib(32);
 
 /// The default for [`GrepConfig::max_line_chars`].
 pub const DEFAULT_MAX_LINE_CHARS: usize = 500;
@@ -133,17 +134,17 @@ pub struct GrepConfig {
     /// The largest `limit` the model may ask for. Larger values are lowered
     /// to this one.
     pub max_limit: usize,
-    /// The most bytes of results one call returns. Results past the cap are
-    /// left for the next page.
-    pub max_output_bytes: usize,
+    /// The most output one call returns. Results past the cap are left for
+    /// the next page.
+    pub max_output_bytes: ByteSize,
     /// Lines longer than this many characters are shortened, with a note of
     /// how much was cut.
     pub max_line_chars: usize,
     /// The most context lines the model may ask for on each side of a match.
     pub max_context: usize,
     /// Multiline search reads a whole file into memory, so it skips files
-    /// larger than this many bytes.
-    pub max_multiline_file_bytes: u64,
+    /// larger than this.
+    pub max_multiline_file_bytes: ByteSize,
 }
 
 impl Default for GrepConfig {
@@ -227,11 +228,11 @@ leading `!` excludes instead) or `type` (a ripgrep file type such as rust, py, j
 java or md).
 
 At most `limit` results are returned (default {default_limit} lines in content mode, or files \
-in the other modes), and at most {max_kib} KiB. When more exist, the output says so and gives \
+in the other modes), and at most {max_output_bytes}. When more exist, the output says so and gives \
 the `offset` that returns the next page. Prefer narrowing the search to paging through it. \
 Lines longer than {max_line_chars} characters are shortened.",
         default_limit = config.default_limit,
-        max_kib = config.max_output_bytes / 1024,
+        max_output_bytes = config.max_output_bytes,
         max_line_chars = config.max_line_chars,
     )
 }
@@ -433,9 +434,9 @@ struct Search {
     after: usize,
     limit: usize,
     offset: usize,
-    max_output_bytes: usize,
+    max_output_bytes: ByteSize,
     max_line_chars: usize,
-    max_multiline_file_bytes: u64,
+    max_multiline_file_bytes: ByteSize,
     ignore: IgnoreOptions,
     types: Types,
     overrides: Override,
@@ -713,7 +714,7 @@ struct Collector {
     mode: OutputMode,
     offset: usize,
     limit: usize,
-    max_bytes: usize,
+    max_bytes: ByteSize,
     max_line_chars: usize,
     out: String,
     skipped: usize,
@@ -764,7 +765,7 @@ impl Collector {
     /// Adds an admitted result, unless it would pass the byte cap. Returns
     /// whether the search should go on.
     fn commit(&mut self, entry: &str) -> bool {
-        if self.emitted > 0 && self.out.len() + entry.len() > self.max_bytes {
+        if self.emitted > 0 && ByteSize::from_len(self.out.len() + entry.len()) > self.max_bytes {
             self.truncation = Some(Truncation::Bytes);
             return false;
         }
@@ -869,7 +870,7 @@ impl Run<'_> {
     /// Searches one file of `len` bytes. Returns whether the search should go
     /// on to the next file.
     fn search_file(&mut self, path: &Path, len: u64) -> Result<bool, ToolError> {
-        if self.search.multiline && len > self.search.max_multiline_file_bytes {
+        if self.search.multiline && ByteSize::new(len) > self.search.max_multiline_file_bytes {
             self.stats.too_large += 1;
             return Ok(true);
         }
@@ -957,8 +958,8 @@ impl Run<'_> {
             let reason = match truncation {
                 Truncation::Limit => format!("Showing {unit} {first}–{last}, and more exist."),
                 Truncation::Bytes => format!(
-                    "Showing {unit} {first}–{last}, cut at the {} KiB output cap; more exist.",
-                    search.max_output_bytes / 1024
+                    "Showing {unit} {first}–{last}, cut at the {} output cap; more exist.",
+                    search.max_output_bytes
                 ),
             };
             notices.push(format!(
@@ -1004,10 +1005,10 @@ impl Run<'_> {
         }
         if stats.too_large > 0 {
             notices.push(format!(
-                "Skipped {} {} over {} KiB, too large for a multiline search.",
+                "Skipped {} {} over {}, too large for a multiline search.",
                 stats.too_large,
                 plural(stats.too_large, "file", "files"),
-                search.max_multiline_file_bytes / 1024
+                search.max_multiline_file_bytes
             ));
         }
         if let Some(error) = &stats.first_error {
@@ -1057,7 +1058,7 @@ impl FileSink<'_> {
     /// several lines and several nodes can intersect the same line.
     fn structural(&mut self, path: &Path, query: &Query, search: &Search) -> io::Result<()> {
         let mut bytes = Vec::new();
-        let cap = search.max_multiline_file_bytes;
+        let cap = search.max_multiline_file_bytes.get();
         let size = File::open(path)?
             .take(cap.saturating_add(1))
             .read_to_end(&mut bytes)?;
@@ -1643,7 +1644,7 @@ mod tests {
         dir.write("big.txt", body);
         dir.write("wide.txt", format!("match {}\n", "y".repeat(1_000)));
         let config = GrepConfig {
-            max_output_bytes: 1024,
+            max_output_bytes: ByteSize::new(1024),
             max_line_chars: 100,
             ..hermetic_config()
         };
@@ -1675,6 +1676,52 @@ mod tests {
             "y".repeat(94)
         );
         assert_eq!(out, expected);
+    }
+
+    #[tokio::test]
+    async fn byte_caps_that_are_not_whole_kib_are_stated_exactly() {
+        let dir = TempDir::new();
+        let body = (0..100).fold(String::new(), |mut body, n| {
+            let _ = writeln!(body, "match {n:03} {}", "x".repeat(80));
+            body
+        });
+        dir.write("big.txt", body);
+        let tool = GrepTool::with_config(GrepConfig {
+            max_output_bytes: ByteSize::new(1000),
+            max_multiline_file_bytes: ByteSize::new(1500),
+            ..hermetic_config()
+        });
+        assert!(
+            tool.description()
+                .contains("and at most 1000 bytes. When more exist"),
+            "{}",
+            tool.description()
+        );
+
+        let out = run(
+            &tool,
+            &dir,
+            json!({"pattern": "match", "output_mode": "content", "limit": 1000}),
+        )
+        .await
+        .joined_text();
+        let (body, notice) = out.rsplit_once('\n').expect("a notice line");
+        assert!(body.len() <= 1000, "{} bytes", body.len());
+        assert!(
+            notice.starts_with(
+                "[Showing lines 1–10, cut at the 1000 bytes output cap; more exist. Pass \
+                 `offset: 10`"
+            ),
+            "{notice}"
+        );
+
+        let out = run(&tool, &dir, json!({"pattern": "match", "multiline": true}))
+            .await
+            .joined_text();
+        assert!(
+            out.ends_with("[Skipped 1 file over 1500 bytes, too large for a multiline search.]"),
+            "{out}"
+        );
     }
 
     #[tokio::test]
@@ -1838,6 +1885,13 @@ mod tests {
         assert_eq!(definition.meta, ToolMeta::read_only());
         assert_eq!(definition.input_schema["required"], json!(["pattern"]));
         assert!(definition.description.contains("default 200"));
+        // Tool descriptions are frozen into session preambles, so the
+        // default cap reads as it always has.
+        assert!(
+            definition
+                .description
+                .contains("and at most 32 KiB. When more exist")
+        );
         let modes = definition.input_schema["properties"]["output_mode"]["enum"].clone();
         let modes: Vec<OutputMode> = serde_json::from_value(modes).expect("modes parse");
         assert_eq!(

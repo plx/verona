@@ -85,9 +85,17 @@
 //! bare number. [`MicroUsd`] is a whole number of millionths of a US dollar,
 //! the unit budgets count in. [`UsdPerMTok::cost`] prices a token count and
 //! [`Usd::floor_micro_usd`] rounds an amount down to [`MicroUsd`].
+//!
+//! # Byte sizes
+//!
+//! [`ByteSize`] is a count of bytes. `Display` writes it exactly, such as
+//! `32 KiB` or `1500 bytes`, and [`ByteSize::approximate`] writes a
+//! measured size to one decimal, such as `1.5 KiB`.
 
+mod byte_size;
 mod money;
 mod newtype;
 pub mod time;
 
+pub use byte_size::{ApproximateByteSize, ByteSize};
 pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
