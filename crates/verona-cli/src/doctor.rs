@@ -25,6 +25,7 @@ use verona_roles::{
     config::{RolesConfig, load_roles},
     resolve::Resolver,
 };
+use verona_store::layout::{catalog_file, objects_dir, objects_staging_dir, sessions_dir};
 use verona_types::ProviderId;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -159,12 +160,12 @@ fn diagnose(args: &DoctorArgs) -> Report {
     match ProjectIdentity::resolve(&cwd) {
         Ok(project) => {
             let paths = layout.project_data(&project);
-            report.path("project", paths.dir());
-            report.path("sessions", &paths.sessions_dir());
-            let objects = paths.objects_dir();
-            report.path("objects", &objects);
-            report.path("objects.tmp", &objects.join("tmp"));
-            let catalog = paths.catalog_file();
+            let dir = paths.dir();
+            report.path("project", dir);
+            report.path("sessions", &sessions_dir(dir));
+            report.path("objects", &objects_dir(dir));
+            report.path("objects.tmp", &objects_staging_dir(dir));
+            let catalog = catalog_file(dir);
             report.storage("catalog", &catalog, probe_catalog(&catalog));
         }
         Err(err) => report.failed(
@@ -298,12 +299,19 @@ fn probe_catalog(path: &Path) -> io::Result<()> {
 }
 
 fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) {
-    if settings::hooks(config, host, cwd).is_err() {
-        report.failed(
+    match settings::hooks(config, host, cwd) {
+        Ok(hooks) => {
+            // Removal is no general fix: Claude Code itself still runs an
+            // imported SessionEnd hook from the shared settings file.
+            if let Some(warning) = crate::config::unreachable_end_hooks(&hooks) {
+                report.add("hooks", Status::Warning, warning, None);
+            }
+        }
+        Err(_) => report.failed(
             "hooks",
             "Invalid enabled hook settings.",
             "Run verona config validate to check hook configuration.",
-        );
+        ),
     }
 }
 

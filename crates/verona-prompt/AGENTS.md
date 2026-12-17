@@ -28,8 +28,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A notice starts with `AUTHORITY_LABEL` and never lands between a tool
   call and its result (`Notice::at_tail`).
 - Read a local attachment only through the caller's `Environment`, and on
-  replay use the stored `Attachment`. Today a literal path containing `#L`
-  and a digit parses as a selection (#734).
+  replay use the stored `Attachment`.
 
 ## Types
 

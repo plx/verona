@@ -39,7 +39,10 @@ impl Pricing {
                 let rate = rate.filter(|p| p.is_finite() && *p >= 0.0)?;
                 // The catalog represents rates as f64. Preserve integer counts
                 // in every usage total and convert only for a USD estimate.
-                #[allow(clippy::cast_precision_loss)]
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "only the USD estimate is rounded; token counts stay exact"
+                )]
                 let millions = tokens as f64 / 1_000_000.0;
                 usd = rate.mul_add(millions, usd);
             }

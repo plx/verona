@@ -301,6 +301,28 @@ pub enum StopReason {
     Other(String),
 }
 
+impl StopReason {
+    /// Whether the model finished its turn with a final answer: it ended the
+    /// turn or generated a stop sequence.
+    ///
+    /// Every other reason leaves the turn open or cuts it short: a tool call
+    /// or pause waits for more, and the output limit, a refusal, a filter, a
+    /// full context window or an unmodeled reason stop it early.
+    #[must_use]
+    pub fn ends_turn(&self) -> bool {
+        match self {
+            Self::EndTurn | Self::StopSequence { .. } => true,
+            Self::ToolUse
+            | Self::MaxOutputTokens
+            | Self::Pause
+            | Self::Refusal { .. }
+            | Self::ContentFilter
+            | Self::ContextWindowExceeded
+            | Self::Other(_) => false,
+        }
+    }
+}
+
 /// A provider event kept verbatim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawEvent {
@@ -868,6 +890,35 @@ mod tests {
             serde_json::from_value::<StopReason>(json).expect("deserialize"),
             reason
         );
+    }
+
+    #[test]
+    fn only_a_final_answer_ends_the_turn() {
+        for (reason, ends) in [
+            (StopReason::EndTurn, true),
+            (StopReason::StopSequence { sequence: None }, true),
+            (
+                StopReason::StopSequence {
+                    sequence: Some("</answer>".into()),
+                },
+                true,
+            ),
+            (StopReason::ToolUse, false),
+            (StopReason::MaxOutputTokens, false),
+            (StopReason::Pause, false),
+            (
+                StopReason::Refusal {
+                    category: None,
+                    explanation: None,
+                },
+                false,
+            ),
+            (StopReason::ContentFilter, false),
+            (StopReason::ContextWindowExceeded, false),
+            (StopReason::Other("end_turn".into()), false),
+        ] {
+            assert_eq!(reason.ends_turn(), ends, "{reason:?}");
+        }
     }
 
     #[test]

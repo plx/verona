@@ -428,7 +428,7 @@ impl ToolLoad {
             "name": self.name, "description": self.description, "input_schema": self.input_schema
         });
         Item::text(
-            verona_content::item::Role::User,
+            Role::User,
             format!(
                 "Loaded tool. Use call_tool with this name and an arguments object matching input_schema.\n{definition}"
             ),

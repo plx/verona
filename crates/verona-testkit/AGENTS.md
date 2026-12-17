@@ -22,8 +22,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Read a new or re-recorded cassette line by line for credentials:
   scrubbing works chunk by chunk and misses a secret split across chunks.
 - No secret the tooling holds shows in `Debug`, a panic or a snapshot.
-  Today `cassette::Redactor` derives `Debug` over `secrets: Vec<String>`
-  (#742).
 - Checked-in cassettes keep loading. A PR that raises `CASSETTE_VERSION`
   converts `crates/verona-testkit/tests/provider_smoke/fixtures/` and
   `crates/verona-decision/tests/cassettes/`.

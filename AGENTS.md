@@ -23,6 +23,10 @@ tracks the build, and each task issue names the crate and files it owns.
 - Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
   and the `REVIEW.md` of each crate the PR changes. Check both before you
   ask for review.
+- CI fails a PR that adds a copy of 50 or more tokens of code that another
+  crate already has. The fix is to move the code to one home, and `just dupes`
+  runs the same check locally. A copy that has to stay is wrapped in
+  `// jscpd:ignore-start <reason, #issue>` and `// jscpd:ignore-end`.
 - Add dependencies through `[workspace.dependencies]` in the root
   `Cargo.toml`, at the versions the epics name unless there is a reason, and
   say why in the PR. Crate manifests refer to them with `workspace = true`.
@@ -176,7 +180,7 @@ cite a path from the repository root and an item name, not a line number.
 | [`verona-tokens`](crates/verona-tokens/AGENTS.md) | Token estimation. |
 | [`verona-prompt`](crates/verona-prompt/AGENTS.md) | Templates, system prompt, notices, attachments. |
 | [`verona-instructions`](crates/verona-instructions/AGENTS.md) | AGENTS.md and CLAUDE.md loading. |
-| [`verona-context`](crates/verona-context/AGENTS.md) | Accounting, output spill, cache placement, compaction. |
+| [`verona-context`](crates/verona-context/AGENTS.md) | Model limits, output spill, cache placement, compaction. |
 | [`verona-tools`](crates/verona-tools/AGENTS.md) | Tool trait, registry, schemas, results. |
 | [`verona-tools-fs`](crates/verona-tools-fs/AGENTS.md) | Read, edit, write, glob, list, grep. |
 | [`verona-tools-patch`](crates/verona-tools-patch/AGENTS.md) | Patch tool. |
