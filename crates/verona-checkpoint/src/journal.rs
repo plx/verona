@@ -4,7 +4,6 @@
 //! File contents and the names of excluded files stay in the project database.
 
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
 use verona_model::{
     id::{ObjectRef, WorkspaceRefId},
     refs::EventRef,
@@ -25,6 +24,7 @@ pub struct Evidence<'a> {
     history: &'a WorkspaceHistory,
     id: WorkspaceRefId,
     captured: Option<(WorkspaceRef, ObjectRef)>,
+    capture_error: Option<anyhow::Error>,
 }
 
 impl std::fmt::Debug for Evidence<'_> {
@@ -50,7 +50,15 @@ impl<'a> Evidence<'a> {
             history,
             id,
             captured: None,
+            capture_error: None,
         }
+    }
+
+    /// Why the latest capture attempt failed, if it did. [`Workspace::capture`]
+    /// then returns `None` and no reference is recorded, so log this cause.
+    #[must_use]
+    pub const fn capture_error(&self) -> Option<&anyhow::Error> {
+        self.capture_error.as_ref()
     }
 
     /// Immutable descriptor to record alongside a fresh or reused reference.
@@ -63,18 +71,20 @@ impl<'a> Evidence<'a> {
             .or_else(|| self.history.snapshot(reference))
     }
 
-    fn put(&self, value: &impl Serialize) -> Result<ObjectRef> {
-        let bytes = serde_json::to_vec(value)?;
-        let stored = self.objects.put(&MediaType::JSON, &bytes)?;
+    fn put(&self, bytes: &[u8]) -> Result<ObjectRef> {
+        let stored = self
+            .objects
+            .put(&MediaType::JSON, bytes)
+            .context("storing workspace evidence")?;
         Ok(ObjectRef::from_digest(*stored.meta.digest.as_bytes()))
     }
 
     fn capture_files(&self, at: EventRef) -> Result<(WorkspaceRef, ObjectRef)> {
         let snapshot = self.files.snapshot()?;
-        let skipped_ref = (!snapshot.skipped.is_empty())
-            .then(|| self.put(&snapshot.skipped))
+        let skipped_ref = skipped_object(&snapshot)?
+            .map(|bytes| self.put(&bytes))
             .transpose()?;
-        let descriptor = self.put(&snapshot)?;
+        let descriptor = self.put(&serde_json::to_vec(&snapshot)?)?;
         let reference = WorkspaceRef {
             id: self.id,
             kind: KIND.into(),
@@ -97,9 +107,7 @@ impl<'a> Evidence<'a> {
             .descriptor(reference)
             .context("workspace observation unavailable")?;
         let snapshot: Snapshot = serde_json::from_slice(&self.read(descriptor)?)?;
-        let skipped = (!snapshot.skipped.is_empty())
-            .then(|| serde_json::to_vec(&snapshot.skipped))
-            .transpose()?;
+        let skipped = skipped_object(&snapshot)?;
         ensure!(
             reference.kind == KIND
                 && reference.reference == snapshot.tree
@@ -113,7 +121,13 @@ impl<'a> Evidence<'a> {
 impl Workspace for Evidence<'_> {
     fn capture(&mut self, at: EventRef) -> Option<WorkspaceRef> {
         if self.captured.is_none() {
-            self.captured = self.capture_files(at).ok();
+            match self.capture_files(at) {
+                Ok(captured) => {
+                    self.captured = Some(captured);
+                    self.capture_error = None;
+                }
+                Err(error) => self.capture_error = Some(error),
+            }
         }
         self.captured
             .as_ref()
@@ -124,17 +138,35 @@ impl Workspace for Evidence<'_> {
     fn changed_paths(&self, before: &WorkspaceRef, now: &WorkspaceRef) -> Option<Vec<String>> {
         let from = self.snapshot(before).ok()?;
         let to = self.snapshot(now).ok()?;
-        self.files
-            .changed_paths(&from, &to)
-            .ok()?
-            .into_iter()
-            .map(|path| path.into_os_string().into_string().ok())
-            .collect()
+        let changed = self.files.changed_paths(&from, &to).ok()?;
+        // These names only describe drift. A name that is not UTF-8 is shown
+        // with replacement characters rather than hiding every other change.
+        Some(
+            changed
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+        )
     }
 
     fn skipped_paths(&self, object: ObjectRef) -> Option<Vec<String>> {
         serde_json::from_slice(&self.read(object).ok()?).ok()
     }
+}
+
+/// The separate object named by `skipped_ref`, which hosts read as display
+/// strings. It is lossy for names that are not UTF-8. The descriptor keeps
+/// them exactly, so restoration never depends on this list.
+fn skipped_object(snapshot: &Snapshot) -> Result<Option<Vec<u8>>> {
+    if snapshot.skipped.is_empty() {
+        return Ok(None);
+    }
+    let names: Vec<_> = snapshot
+        .skipped
+        .iter()
+        .map(|path| path.to_string_lossy())
+        .collect();
+    Ok(Some(serde_json::to_vec(&names)?))
 }
 
 /// Restore only a previously committed observation. Call after the host has

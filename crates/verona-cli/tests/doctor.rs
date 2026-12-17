@@ -126,6 +126,53 @@ fn healthy_install_resolves_every_role_offline_and_keeps_secrets_out_of_both_for
 }
 
 #[test]
+fn host_only_sections_are_not_reported_as_unknown_keys() {
+    let setup = Setup::new();
+    setup.user_file(
+        r#"
+[sandbox]
+enabled = false
+
+[credentials.anthropic]
+env = ["FIXTURE_PROVIDER_TOKEN"]
+
+[sandboxx]
+enabled = true
+"#,
+    );
+    let doctor = || {
+        let mut command = setup.doctor();
+        command
+            .env("FIXTURE_PROVIDER_TOKEN", "fixture")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1");
+        command
+    };
+    let checks = report(&mut doctor(), 0);
+    let unknown: Vec<&str> = checks
+        .iter()
+        .filter(|c| c["name"] == "config")
+        .filter_map(|c| c["message"].as_str())
+        .filter(|message| message.starts_with("Unknown configuration key"))
+        .collect();
+    assert_eq!(unknown, ["Unknown configuration key sandboxx."]);
+    assert_eq!(check(&checks, "sandbox")["status"], "warning");
+    assert_eq!(check(&checks, "credentials.anthropic")["status"], "ok");
+
+    let output = doctor().output().expect("run text doctor");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert_eq!(
+        text.matches("Unknown configuration key").count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.contains("Unknown configuration key sandboxx."),
+        "{text}"
+    );
+}
+
+#[test]
 fn config_errors_report_location_and_independent_storage_failures_with_json_exit_one() {
     let setup = Setup::new();
     setup.user_file("[roles.bad\npassword = 'secret-settings-value'\n");
@@ -638,4 +685,74 @@ fn a_relative_home_gives_neither_storage_roots_nor_a_permission_home() {
             .any(|c| c["name"].as_str().unwrap().starts_with("storage.")),
         "{checks:?}"
     );
+}
+
+// The CLI accepts these handlers but cannot end a session to run them (#795).
+#[test]
+fn session_end_hooks_are_a_warning_and_invalid_hook_settings_still_fail() {
+    let setup = Setup::new();
+    let handler = |name: &str, point: &str| {
+        format!(
+            "[[hooks.handlers]]\nname='{name}'\npoint='{point}'\ntype='command'\n\
+             command='/bin/true'\ntimeout_secs=5\n"
+        )
+    };
+    let doctor = || {
+        let mut command = setup.doctor();
+        command.env("ANTHROPIC_API_KEY", "fixture");
+        command
+    };
+    setup.user_file(&handler("prompt-log", "user_message"));
+    let checks = report(&mut doctor(), 0);
+    assert!(!checks.iter().any(|c| c["name"] == "hooks"), "{checks:?}");
+
+    setup.user_file(&format!(
+        "{}{}",
+        handler("prompt-log", "user_message"),
+        handler("cleanup", "session_end")
+    ));
+    let checks = report(&mut doctor(), 0);
+    let hooks = check(&checks, "hooks");
+    assert_eq!(hooks["status"], "warning");
+    let message = hooks["message"].as_str().expect("message");
+    for expected in ["session_end", "`cleanup`", "verona CLI", "issues/399"] {
+        assert!(message.contains(expected), "{message}");
+    }
+    assert!(!message.contains("prompt-log"), "{message}");
+    let text = doctor().output().expect("text doctor");
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).expect("UTF-8 output");
+    assert!(
+        text.contains(&format!("[warning] hooks: {message}\n")),
+        "{text}"
+    );
+
+    setup.user_file("");
+    fs::create_dir_all(setup.0.join("home/.claude")).expect("create Claude home");
+    fs::write(
+        setup.0.join("home/.claude/settings.json"),
+        serde_json::json!({"hooks":{
+            "SessionEnd":[{"hooks":[{"type":"command","command":"echo done"}]}]
+        }})
+        .to_string(),
+    )
+    .expect("write Claude settings");
+    let checks = report(&mut doctor(), 0);
+    let hooks = check(&checks, "hooks");
+    assert_eq!(hooks["status"], "warning");
+    let message = hooks["message"].as_str().expect("message");
+    assert!(
+        message.contains("`claude.user.SessionEnd.0.0`"),
+        "{message}"
+    );
+    assert!(!message.contains("echo"), "{message}");
+
+    setup.user_file(&format!(
+        "{}failure_policy='block'\n",
+        handler("cleanup", "session_end")
+    ));
+    let checks = report(&mut doctor(), 1);
+    let failures: Vec<_> = checks.iter().filter(|c| c["name"] == "hooks").collect();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0]["status"], "failed");
 }

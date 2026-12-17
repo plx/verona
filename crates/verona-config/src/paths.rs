@@ -40,15 +40,19 @@
 //! project id comes from the repository's normalized origin URL, then the
 //! repository root, then the working directory (see [`ProjectSource`]), so
 //! every clone of one repository shares a data directory.
-//! [`ProjectDataPaths`] names the files inside it.
+//! [`ProjectDataPaths`] names that directory only: `verona_store::layout`
+//! names the files inside it.
+//!
+//! The user configuration file is `<config>/config.toml`
+//! ([`StorageLayout::user_file`]).
 //!
 //! Everything here is a pure path computation except [`home_dir`] and
 //! [`StorageLayout::from_env`] (which read the environment and the home
 //! directory),
 //! [`StorageLayout::project`] (which canonicalizes the root),
 //! [`ProjectSource::infer`] and [`StorageLayout::project_data`] (which read
-//! the repository's git config), and the `ensure` methods (which create
-//! directories).
+//! the repository's git config), and the `ensure` methods and
+//! [`create_private_dir`] (which create directories).
 
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
@@ -75,16 +79,8 @@ pub(crate) const PROJECTS_DIR: &str = "projects";
 /// The file name of the database, inside the data root.
 const DATABASE_FILE: &str = "verona.db";
 
-/// The directory, inside a project's data directory, that holds its session
-/// databases.
-pub const SESSIONS_DIR: &str = "sessions";
-
-/// The directory, inside a project's data directory, that holds its object
-/// store.
-pub const OBJECTS_DIR: &str = "objects";
-
-/// The file name of a project's catalog database, inside its data directory.
-pub const CATALOG_FILE: &str = "catalog.db";
+/// The user configuration file's name, inside the config root.
+pub const USER_FILE: &str = "config.toml";
 
 /// The domain-separation context for project ids derived from an origin URL.
 /// Changing it changes every such id, so it carries a version.
@@ -249,6 +245,14 @@ impl StorageLayout {
     #[must_use]
     pub fn config_dir(&self) -> &Path {
         &self.config
+    }
+
+    /// The user configuration file, `<config>/config.toml`. The configuration
+    /// loader reads the user layer from it, and approvals remembered for the
+    /// user are written to it.
+    #[must_use]
+    pub fn user_file(&self) -> PathBuf {
+        self.config.join(USER_FILE)
     }
 
     /// The directory for data worth keeping, such as the database.
@@ -567,15 +571,11 @@ pub fn normalize_origin_url(url: &str) -> Option<String> {
     Some(format!("{}/{path}", host.to_ascii_lowercase()))
 }
 
-/// The data paths for one project: where its sessions, objects and catalog
-/// live (spec 3.7).
+/// The data directory of one project, `<data>/projects/<project_id>`, which
+/// holds its sessions, objects and catalog (spec 3.7).
 ///
-/// ```text
-/// <data>/projects/<project_id>/
-///   sessions/<session_id>.db
-///   objects/
-///   catalog.db
-/// ```
+/// This names the directory only. `verona_store::layout` names the files
+/// inside it and creates them when the project is opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDataPaths {
     source: ProjectSource,
@@ -600,37 +600,6 @@ impl ProjectDataPaths {
     #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
-    }
-
-    /// The directory that holds the project's session databases.
-    #[must_use]
-    pub fn sessions_dir(&self) -> PathBuf {
-        self.dir.join(SESSIONS_DIR)
-    }
-
-    /// The directory that holds the project's object store.
-    #[must_use]
-    pub fn objects_dir(&self) -> PathBuf {
-        self.dir.join(OBJECTS_DIR)
-    }
-
-    /// The project's catalog database.
-    #[must_use]
-    pub fn catalog_file(&self) -> PathBuf {
-        self.dir.join(CATALOG_FILE)
-    }
-
-    /// Creates the project's data, sessions and objects directories if they
-    /// do not exist yet, with the same permissions as
-    /// [`StorageLayout::ensure`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PathsError::Io`] for the first directory that cannot be
-    /// created.
-    pub fn ensure(&self) -> Result<(), PathsError> {
-        create_dir(&self.sessions_dir())?;
-        create_dir(&self.objects_dir())
     }
 }
 
@@ -681,8 +650,19 @@ fn path_bytes(path: &Path) -> Vec<u8> {
     }
 }
 
-/// Creates `dir` and any missing parents, owner-only on Unix.
-pub(crate) fn create_dir(dir: &Path) -> Result<(), PathsError> {
+/// Creates `dir` and any missing parents. On Unix, each directory this
+/// creates is owner-only (mode `0o700`). A directory that already exists
+/// keeps its mode.
+///
+/// Verona creates the directories that can hold conversation content, such
+/// as the roots in [`StorageLayout::ensure`] and a project's data
+/// directories, this way.
+///
+/// # Errors
+///
+/// Returns the error from creating a directory, for example because a file
+/// is in the way or the parent is not writable.
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -690,7 +670,12 @@ pub(crate) fn create_dir(dir: &Path) -> Result<(), PathsError> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(dir).map_err(|source| PathsError::Io {
+    builder.create(dir)
+}
+
+/// [`create_private_dir`], reporting a failure as [`PathsError::Io`].
+pub(crate) fn create_dir(dir: &Path) -> Result<(), PathsError> {
+    create_private_dir(dir).map_err(|source| PathsError::Io {
         action: "create directory",
         path: dir.to_path_buf(),
         source,
@@ -770,15 +755,15 @@ mod tests {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir()
                 .join(format!("verona-paths-{label}-{}-{n}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("create temp dir");
             Self(dir)
         }
     }
 
     impl Drop for TempDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -803,6 +788,7 @@ mod tests {
         let layout =
             StorageLayout::resolve(Some(OsStr::new("/opt/vh")), unreachable_platform).expect("ok");
         assert_eq!(layout.config_dir(), Path::new("/opt/vh/config"));
+        assert_eq!(layout.user_file(), Path::new("/opt/vh/config/config.toml"));
         assert_eq!(layout.data_dir(), Path::new("/opt/vh/data"));
         assert_eq!(layout.state_dir(), Path::new("/opt/vh/state"));
         assert_eq!(layout.cache_dir(), Path::new("/opt/vh/cache"));
@@ -835,6 +821,10 @@ mod tests {
     fn xdg_layout() {
         let layout = StorageLayout::resolve(None, || Ok(base(DirStyle::Xdg))).expect("ok");
         assert_eq!(layout.config_dir(), Path::new("/home/ada/.config/verona"));
+        assert_eq!(
+            layout.user_file(),
+            Path::new("/home/ada/.config/verona/config.toml")
+        );
         assert_eq!(
             layout.data_dir(),
             Path::new("/home/ada/.local/share/verona")
@@ -1067,7 +1057,7 @@ mod tests {
     fn project_canonicalizes_its_root() {
         let tmp = TempDir::new("canon");
         let root = tmp.0.join("repo");
-        std::fs::create_dir_all(root.join("sub")).expect("mkdir");
+        fs::create_dir_all(root.join("sub")).expect("mkdir");
         let layout = StorageLayout::under_home(tmp.0.join("vh"));
 
         let direct = layout.project(&root).expect("direct");
@@ -1102,7 +1092,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(layout.data_dir())
+            let mode = fs::metadata(layout.data_dir())
                 .expect("metadata")
                 .permissions()
                 .mode();
@@ -1114,7 +1104,7 @@ mod tests {
     fn ensure_reports_the_failing_path() {
         let tmp = TempDir::new("blocked");
         let file = tmp.0.join("file");
-        std::fs::write(&file, b"").expect("write");
+        fs::write(&file, b"").expect("write");
         let layout = StorageLayout::under_home(&file);
         let err = layout.ensure().expect_err("cannot create under a file");
         assert!(
@@ -1171,14 +1161,14 @@ mod tests {
     }
 
     fn git_repo(root: &Path, origin: Option<&str>) {
-        std::fs::create_dir_all(root.join(".git")).expect("mkdir .git");
+        fs::create_dir_all(root.join(".git")).expect("mkdir .git");
         let mut config = String::from("[core]\n\tbare = false\n");
         if let Some(url) = origin {
             config.push_str("[remote \"origin\"]\n\turl = ");
             config.push_str(url);
             config.push('\n');
         }
-        std::fs::write(root.join(".git/config"), config).expect("write config");
+        fs::write(root.join(".git/config"), config).expect("write config");
     }
 
     #[test]
@@ -1191,8 +1181,8 @@ mod tests {
         git_repo(&clone_a, Some("https://github.com/plx/verona.git"));
         git_repo(&clone_b, Some("git@github.com:plx/verona"));
         git_repo(&local, None);
-        std::fs::create_dir_all(local.join("sub/dir")).expect("mkdir sub");
-        std::fs::create_dir_all(&plain).expect("mkdir plain");
+        fs::create_dir_all(local.join("sub/dir")).expect("mkdir sub");
+        fs::create_dir_all(&plain).expect("mkdir plain");
 
         let identity = |dir: &Path| ProjectIdentity::resolve(dir).expect("identity");
         let source_a = ProjectSource::infer(&identity(&clone_a));
@@ -1256,14 +1246,11 @@ mod tests {
         assert_eq!(paths.source(), &source);
         assert_eq!(paths.id(), source.project_id());
         assert_eq!(paths.dir(), dir);
-        assert_eq!(paths.sessions_dir(), dir.join("sessions"));
-        assert_eq!(paths.objects_dir(), dir.join("objects"));
-        assert_eq!(paths.catalog_file(), dir.join("catalog.db"));
     }
 
     #[test]
-    fn project_data_ensure_creates_the_directories() {
-        let tmp = TempDir::new("data-ensure");
+    fn project_data_infers_its_source_without_creating_anything() {
+        let tmp = TempDir::new("data-infer");
         git_repo(
             &tmp.0.join("repo"),
             Some("https://example.com/team/app.git"),
@@ -1271,14 +1258,36 @@ mod tests {
         let layout = StorageLayout::under_home(tmp.0.join("vh"));
         let identity = ProjectIdentity::resolve(tmp.0.join("repo")).expect("identity");
         let paths = layout.project_data(&identity);
-        assert_eq!(
-            paths.source(),
-            &ProjectSource::Origin("example.com/team/app".to_owned())
-        );
-        paths.ensure().expect("ensure");
-        paths.ensure().expect("ensure is idempotent");
-        assert!(paths.sessions_dir().is_dir());
-        assert!(paths.objects_dir().is_dir());
-        assert!(!paths.catalog_file().exists());
+        let source = ProjectSource::Origin("example.com/team/app".to_owned());
+        assert_eq!(paths.source(), &source);
+        assert_eq!(paths, layout.project_data_for(source));
+        assert!(!layout.data_dir().exists());
+    }
+
+    #[test]
+    fn private_dirs_are_owner_only_and_keep_an_existing_mode() {
+        let tmp = TempDir::new("private");
+        let nested = tmp.0.join("a/b");
+        create_private_dir(&nested).expect("create");
+        create_private_dir(&nested).expect("creating again is a no-op");
+        assert!(nested.is_dir());
+
+        let blocked = tmp.0.join("file");
+        fs::write(&blocked, b"").expect("write");
+        assert!(create_private_dir(&blocked.join("dir")).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |dir: &Path| fs::metadata(dir).expect("metadata").permissions().mode();
+            for dir in [tmp.0.join("a"), nested.clone()] {
+                assert_eq!(mode(&dir) & 0o077, 0, "{dir:?}: {:o}", mode(&dir));
+            }
+            let shared = tmp.0.join("shared");
+            fs::create_dir(&shared).expect("mkdir");
+            fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).expect("chmod");
+            create_private_dir(&shared).expect("existing");
+            assert_eq!(mode(&shared) & 0o777, 0o755);
+        }
     }
 }

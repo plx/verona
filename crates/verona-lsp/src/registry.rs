@@ -6,7 +6,10 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
-use verona_config::load::{Config, ConfigError};
+use verona_config::{
+    load::{Config, ConfigError},
+    schema::LSP,
+};
 
 /// A server command and the file extensions handled by each LSP language ID.
 #[derive(Clone, Debug, Deserialize)]
@@ -58,11 +61,8 @@ pub struct Registry {
     /// Where a program named without a path is looked up. Empty unless the
     /// host supplies it with [`Registry::with_search_path`].
     pub(crate) search_path: Vec<PathBuf>,
-    /// Host policy for diagnostic feedback after an edit.
-    pub diagnostics: crate::diagnostics::Settings,
-    /// Explicit host opt-in for the symbol query tool. Project server
-    /// definitions cannot turn this on, even in a trusted checkout.
-    pub tools: bool,
+    pub(crate) diagnostics: crate::diagnostics::Settings,
+    pub(crate) tools: bool,
     extensions: BTreeMap<String, (String, String)>,
 }
 
@@ -75,11 +75,11 @@ impl Registry {
     pub fn from_config(config: &Config) -> Result<Self, RegistryError> {
         let host = config.host_settings()?;
         let credentials = host
-            .section::<verona_credentials::resolve::CredentialsConfig>("credentials")?
+            .get_section::<verona_credentials::resolve::CredentialsConfig>()?
             .unwrap_or_default();
         let custom = config
             .execution_settings()?
-            .section::<Section>("lsp")?
+            .section::<Section>(&LSP)?
             .unwrap_or_default();
         let mut definitions = BTreeMap::new();
         for (server, languages) in [
@@ -110,7 +110,7 @@ impl Registry {
         }
         definitions.extend(custom.servers);
         let mut registry = Self::new(definitions)?;
-        registry.tools = host.section::<Section>("lsp")?.is_some_and(|s| s.tools);
+        registry.tools = host.section::<Section>(&LSP)?.is_some_and(|s| s.tools);
         registry.diagnostics = custom.diagnostics;
         registry.secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);
@@ -176,6 +176,26 @@ impl Registry {
     pub fn with_search_path(mut self, dirs: impl IntoIterator<Item = PathBuf>) -> Self {
         self.search_path = dirs.into_iter().collect();
         self
+    }
+
+    /// Host policy for diagnostic feedback after an edit.
+    #[must_use]
+    pub fn diagnostics(&self) -> crate::diagnostics::Settings {
+        self.diagnostics
+    }
+
+    /// Replace the host policy for diagnostic feedback after an edit.
+    #[must_use]
+    pub fn with_diagnostics(mut self, diagnostics: crate::diagnostics::Settings) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
+
+    /// Explicit host opt-in for the symbol query tool. Project server
+    /// definitions cannot turn this on, even in a trusted checkout.
+    #[must_use]
+    pub fn tools(&self) -> bool {
+        self.tools
     }
 
     /// Detect the server name and LSP language ID for a file.

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use toml::Value;
 use verona_config::layer::{KeyPath, Layer, Location, Origin};
 use verona_config::load::{ConfigError, Loader, WarningKind, local_file, project_file};
-use verona_config::schema::Section;
+use verona_config::schema::{CREDENTIALS, PERMISSIONS, ROLES, SANDBOX, Section, SectionSpec};
 
 /// A fresh directory under Cargo's per-target temporary directory.
 fn scratch(name: &str) -> PathBuf {
@@ -231,6 +231,58 @@ fn unknown_keys_warn_and_do_not_fail() {
     assert_eq!(config.get(&key("mystery.answer")), Some(&Value::from(42)));
 }
 
+#[test]
+fn host_only_sections_are_known() {
+    let dir = scratch("host-only");
+    let user = dir.join("user.toml");
+    write(
+        &user,
+        r#"
+[sandbox]
+enabled = false
+
+[credentials.anthropic]
+env = ["WORK_ANTHROPIC_KEY"]
+
+[sandboxx]
+enabled = true
+"#,
+    );
+    let config = Loader::new().user_file(&user).load().expect("loads");
+
+    let unknown: Vec<String> = config
+        .warnings()
+        .iter()
+        .filter_map(|w| match &w.kind {
+            WarningKind::UnknownKey { key } => Some(key.to_string()),
+            WarningKind::IgnoredEnvVar { .. } => None,
+        })
+        .collect();
+    assert_eq!(unknown, ["sandboxx"], "only the misspelled section warns");
+    assert_eq!(
+        config.get(&SANDBOX.key(["enabled"])),
+        Some(&Value::from(false))
+    );
+    assert_eq!(
+        config.get(&CREDENTIALS.key(["anthropic", "env"])),
+        Some(&Value::Array(vec![Value::from("WORK_ANTHROPIC_KEY")]))
+    );
+    let top = config.top_level().expect("valid");
+    assert_eq!(top.sandbox.get("enabled"), Some(&Value::from(false)));
+    assert!(top.credentials.contains_key("anthropic"));
+
+    // A host-only section is still a section: a scalar in its place fails.
+    write(&user, "sandbox = true\n");
+    let err = Loader::new()
+        .user_file(&user)
+        .load()
+        .expect_err("sandbox must be a table");
+    assert!(
+        matches!(&err, ConfigError::Invalid { key, .. } if key == &SANDBOX.path()),
+        "{err:?}"
+    );
+}
+
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Permissions {
@@ -239,7 +291,7 @@ struct Permissions {
 }
 
 impl Section for Permissions {
-    const NAME: &'static str = "permissions";
+    const SPEC: &'static SectionSpec = &PERMISSIONS;
 }
 
 #[test]
@@ -260,12 +312,12 @@ fn sections_are_typed_by_name() {
         max_turns: 5,
     };
     assert_eq!(
-        config.section::<Permissions>("permissions").expect("valid"),
+        config.section::<Permissions>(&PERMISSIONS).expect("valid"),
         Some(expected)
     );
     assert!(
         config
-            .section::<Permissions>("roles")
+            .section::<Permissions>(&ROLES)
             .expect("absent")
             .is_none()
     );
