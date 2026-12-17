@@ -468,7 +468,7 @@ async fn a_claude_agent_without_edit_cannot_patch_files() {
         .roles(roles)
         .with_child_tools([profile])
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle.submit(message(&handle)).await.unwrap();
     let task = tokio::time::timeout(Duration::from_secs(15), rx)
         .await
