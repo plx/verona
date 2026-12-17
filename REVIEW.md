@@ -174,8 +174,12 @@ before they ask for review.
   constructor, with a comment saying so. (#758)
 - A lint exception is `#[expect(lint, reason = "...")]` on the smallest item
   that needs it, never `#[allow]` and never crate-wide. An `expect` fails the
-  build once its lint stops firing; an `allow` goes stale. Today 25 `#[allow]`
-  attributes remain under `crates/`. (#723)
+  build once its lint stops firing; an `allow` goes stale. Clippy's
+  `allow_attributes` and the `lint_exceptions_are_expectations` test in
+  `crates/verona-core/tests/workspace_layout.rs` enforce this. The one
+  `#[allow]` left, on the fold harness that two crates compile in
+  `crates/verona-model/tests/invariants.rs`, carries
+  `#[expect(clippy::allow_attributes)]`. (#723)
 
 ## Tests
 
