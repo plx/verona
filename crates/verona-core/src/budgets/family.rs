@@ -12,6 +12,7 @@ use verona_model::{
     refs::Timestamp,
     session::SessionChildOf,
 };
+use verona_types::Usd;
 
 use super::{Limits, Meter, Metric, Quota, Spend};
 use crate::{
@@ -23,7 +24,7 @@ use crate::{
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Totals {
     tokens: Option<u64>,
-    usd: Option<f64>,
+    usd: Option<Usd>,
     iterations: u64,
 }
 
@@ -31,7 +32,7 @@ impl Default for Totals {
     fn default() -> Self {
         Self {
             tokens: Some(0),
-            usd: Some(0.0),
+            usd: Some(Usd::ZERO),
             iterations: 0,
         }
     }
@@ -51,18 +52,14 @@ impl Totals {
             .tokens
             .zip(other.tokens)
             .map(|(a, b)| a.saturating_add(b));
-        self.usd = self
-            .usd
-            .zip(other.usd)
-            .map(|(a, b)| a + b)
-            .filter(|v| v.is_finite());
+        self.usd = self.usd.zip(other.usd).and_then(|(a, b)| a.checked_add(b));
         self.iterations = self.iterations.saturating_add(other.iterations);
     }
 
     pub(super) fn value(self, metric: Metric, age: u64) -> Option<u64> {
         match metric {
             Metric::Tokens => self.tokens,
-            Metric::CostMicrousd => self.usd.map(super::microusd),
+            Metric::CostMicrousd => self.usd.map(|usd| usd.floor_micro_usd().get()),
             Metric::Iterations => Some(self.iterations),
             Metric::ElapsedMs => Some(age),
         }
@@ -207,11 +204,7 @@ impl Family {
         self.root = None;
     }
     fn peer(&mut self, local: &Session, id: SessionId) -> Result<Option<&mut Peer>, LoopError> {
-        let head = local
-            .env()
-            .journal
-            .head(&id.to_string())
-            .map_err(ApiError::from)?;
+        let head = local.env().journal.head(&id).map_err(ApiError::from)?;
         if head == Seq::ZERO {
             return Ok(None); // A reservation can precede publication of the child.
         }

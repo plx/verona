@@ -33,6 +33,11 @@ to `verona-types`.
   stored object paths and decision hashes use, and offers the `blake3:` form
   only by name. A change to either form or to what the parsers accept shows
   that stored values still read. (#760)
+- A money type serializes exactly as the `f64` or `u64` it replaced, so
+  frozen catalogs, budgets and decision records keep their bytes. `Usd` and
+  `UsdPerMTok` check finite and non-negative in `new`, `TryFrom` and serde,
+  and each operation on them says what it does on overflow
+  (`src/money.rs`, #787).
 - A secret type here derives no `Debug`, and neither its `Debug` nor its
   `Display` shows the value. Neither macro is for secrets: both derive `Debug`
   and display the value. ([crate docs](src/lib.rs), #755)

@@ -62,8 +62,19 @@
 //!
 //! - [`Blake3Digest`], a BLAKE3 digest, with its bare-hex and `blake3:`
 //!   text forms ([`digest`]).
+//!
+//! # Money
+//!
+//! [`Usd`] is an amount of US dollars and [`UsdPerMTok`] a price in US
+//! dollars per million tokens. Each holds an `f64` that is finite and not
+//! negative, checked wherever one is built or read, and serializes as the
+//! bare number. [`MicroUsd`] is a whole number of millionths of a US dollar,
+//! the unit budgets count in. [`UsdPerMTok::cost`] prices a token count and
+//! [`Usd::floor_micro_usd`] rounds an amount down to [`MicroUsd`].
 
 pub mod digest;
+mod money;
 mod newtype;
 
 pub use digest::{Blake3Digest, ParseDigestError};
+pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};

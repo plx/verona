@@ -12,6 +12,7 @@ publish.workspace = true
 async-trait = { workspace = true }
 verona-tools = { workspace = true }
 verona-credentials = { workspace = true }
+verona-exec = { workspace = true }
 serde = { workspace = true }
 url = { workspace = true }
 verona-config = { workspace = true }

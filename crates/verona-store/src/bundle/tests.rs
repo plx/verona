@@ -199,7 +199,7 @@ fn import_respects_live_writers_and_preserves_diverged_histories() {
     ));
     drop(writer);
     target.import_session(&bytes[..]).unwrap();
-    let head = target.head(&id.to_string()).unwrap();
+    let head = target.head(&id).unwrap();
     let changed = target.rename_session(id, head, "changed".into()).unwrap();
     assert!(matches!(target.import_session(&bytes[..]), Err(BundleError::Conflict(s)) if s == id));
     assert_eq!(target.load_session(id).unwrap(), changed);
@@ -210,7 +210,7 @@ fn import_respects_live_writers_and_preserves_diverged_histories() {
     assert_eq!(fresh.import_session(&archived_bytes[..]).unwrap(), archived);
     assert!(
         fresh
-            .resume_session(id, fresh.head(&id.to_string()).unwrap(), [])
+            .resume_session(id, fresh.head(&id).unwrap(), [])
             .is_err()
     );
 }
