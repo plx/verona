@@ -287,7 +287,6 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use serde_json::{Value, json};
-    use std::sync::Arc;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
     fn feed(input: u32) -> Value {

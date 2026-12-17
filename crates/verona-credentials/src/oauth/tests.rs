@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -106,7 +106,7 @@ async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() 
                         .append_pair("state", "unrelated-state")
                         .append_pair("code", "not-redeemed");
                     let web = reqwest::blocking::Client::builder()
-                        .timeout(std::time::Duration::from_secs(5))
+                        .timeout(Duration::from_secs(5))
                         .build()
                         .unwrap();
                     assert_eq!(web.get(wrong).send().unwrap().status(), 400);
@@ -188,7 +188,7 @@ async fn device_code_prompts_without_disclosing_the_device_secret_and_observes_p
                 Ok(())
             })
             .unwrap();
-        assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+        assert!(start.elapsed() >= Duration::from_secs(1));
         assert_eq!(
             account.access_token().unwrap().unwrap().expose_secret(),
             "device-access"
@@ -211,7 +211,7 @@ async fn refresh_is_single_flight_per_account_and_honors_refresh_token_rotation(
             if calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 assert_eq!(args["refresh_token"], "original-refresh");
                 ResponseTemplate::new(200)
-                    .set_delay(std::time::Duration::from_millis(60))
+                    .set_delay(Duration::from_millis(60))
                     .set_body_json(json!({
                         "access_token": "first-access",
                         "refresh_token": "rotated-refresh",
@@ -549,7 +549,7 @@ fn an_account_stamps_new_grants_and_decides_freshness_by_its_clock() {
         account.access_token().unwrap().unwrap().expose_secret(),
         "sample"
     );
-    clock.advance(std::time::Duration::from_secs(100));
+    clock.advance(Duration::from_secs(100));
     assert!(matches!(account.access_token(), Err(OAuthError::Expired)));
     // The same record read by the system's clock expired long ago.
     assert!(matches!(
