@@ -36,9 +36,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Line endings are `verona_tools_fs::text::LineEnding`. The paths
-  `Patch::apply` passes to `allows(given, physical)` are `PathBuf`s told
-  apart only by position until #771.
+- Line endings are `verona_tools_fs::text::LineEnding`. `Patch::apply`
+  passes `allows(given, physical)` a `&Path` and a `&Physical`, so the two
+  cannot be swapped.
 
 ## Tests
 

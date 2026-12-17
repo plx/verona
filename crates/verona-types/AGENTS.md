@@ -9,9 +9,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   (`crates/verona-types/src/newtype.rs`), money: `Usd`, `UsdPerMTok`
   and `MicroUsd` (`crates/verona-types/src/money.rs`), and byte sizes:
   `ByteSize` (`crates/verona-types/src/byte_size.rs`).
+- Owns wall-clock time (`crates/verona-types/src/time.rs`): `Timestamp`,
+  `Clock`, `SystemClock` and `ManualClock`.
 - The ids of spec section 2 stay in `verona_model::id`. A spec-named type
-  that moves here keeps its `verona_model` path, as #762 plans for
-  `Timestamp`.
+  that moves here keeps its `verona_model` path, as `Timestamp` keeps
+  `verona_model::refs::Timestamp`.
 
 ## Rules
 
@@ -29,6 +31,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Each `compile_fail` example in `crates/verona-types/src/newtype.rs`
   keeps a compiling twin that differs only in its last visible line. Today
   the fences name no error code (#729).
+- `SystemClock` is the crate's only I/O. Add no other, and keep it out of
+  `verona-model` and `verona-content`, which the layout test checks.
+- Each `Timestamp` helper documents its rule at the ends of the `i64`
+  range, with unit tests there and before the epoch.
 - Neither macro is for secrets: both derive `Debug` and display the value.
   A secret type here shows its value through neither `Debug` nor
   `Display` (#755).
@@ -42,7 +48,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Tests
 
 - Unit tests and doctests: `crates/verona-types/src/newtype.rs`,
-  `crates/verona-types/src/money.rs` and
+  `crates/verona-types/src/money.rs`, `crates/verona-types/src/time.rs` and
   `crates/verona-types/src/byte_size.rs`.
 - `cargo test -p verona-types`
 - `cargo clippy -p verona-types --all-targets -- -D warnings`

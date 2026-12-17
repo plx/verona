@@ -26,9 +26,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A new or renamed tool joins each `verona-core` name list that REVIEW.md
   names, or silently loses that check (#765, #766).
 - Model-facing text is stable: the read tool's line prefix and
-  `strip_line_numbers` change together, and a tool description states a
-  limit with `ByteSize`'s exact `Display`. Today the two `display_path`
-  helpers disagree (#771).
+  `strip_line_numbers` change together, every workspace path is shown with
+  `Roots::display`, and a tool description states a limit with
+  `ByteSize`'s exact `Display`.
 - A walk builds its walker with `IgnoreOptions::filtered_walk` and
   `ToolContext::read_filter`. Walks, searches, images and PDFs run in
   `spawn_blocking` and check cancellation. Today write and edit run
@@ -39,7 +39,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Byte limits are `verona_types::ByteSize`. `LineEnding` here is the one
   line-ending type; the patch tool uses it.
   `ContentDigest` (`crates/verona-tools-fs/src/state.rs`) duplicates
-  `verona-tokens`' until #760, and paths are `PathBuf` until #771.
+  `verona-tokens`' until #760, and paths are `PathBuf`.
 
 ## Tests
 

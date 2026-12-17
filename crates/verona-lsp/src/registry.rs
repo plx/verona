@@ -236,6 +236,10 @@ fn executable(path: &Path) -> bool {
     path.is_file()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#752 has the caller pass in the search path"
+)]
 pub(crate) fn search_path() -> Vec<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect()
 }
