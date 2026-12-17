@@ -220,6 +220,31 @@ impl Roots {
         self.iter().any(|root| path.starts_with(root))
     }
 
+    /// A path as the model and the client see it.
+    ///
+    /// A path under the primary root is shown relative to it, with `/`
+    /// between components on every platform, and the primary root itself is
+    /// `.`. Any other path, including one in an additional root, is shown
+    /// absolute. Every tool that names a workspace path in its output uses
+    /// this, so one file is always shown the same way.
+    #[must_use]
+    pub fn display(&self, path: &Path) -> String {
+        match path.strip_prefix(&self.primary) {
+            Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
+            Ok(relative) => {
+                let mut shown = String::new();
+                for component in relative.components() {
+                    if !shown.is_empty() {
+                        shown.push('/');
+                    }
+                    shown.push_str(&component.as_os_str().to_string_lossy());
+                }
+                shown
+            }
+            Err(_) => path.display().to_string(),
+        }
+    }
+
     /// Resolves a path against these roots without touching any file system.
     ///
     /// A relative path is joined onto the primary root. `.` and `..`
@@ -669,6 +694,33 @@ mod tests {
             .unwrap();
         assert_eq!(roots.primary(), abs("/work/project"));
         assert_eq!(roots.additional(), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn paths_display_relative_to_the_primary_root() {
+        let roots = roots();
+        assert_eq!(roots.display(&abs("/work/project")), ".");
+        assert_eq!(
+            roots.display(&abs("/work/project/src/lib.rs")),
+            "src/lib.rs"
+        );
+        assert_eq!(
+            roots.display(&abs("/work/project").join("a").join("b.rs")),
+            "a/b.rs"
+        );
+        assert_eq!(
+            roots.display(&abs("/work/shared/x.rs")),
+            abs("/work/shared/x.rs").display().to_string()
+        );
+        assert_eq!(
+            roots.display(&abs("/etc/passwd")),
+            abs("/etc/passwd").display().to_string()
+        );
+        // A sibling that shares a string prefix is not under the root.
+        assert_eq!(
+            roots.display(&abs("/work/project-other/x")),
+            abs("/work/project-other/x").display().to_string()
+        );
     }
 
     #[test]

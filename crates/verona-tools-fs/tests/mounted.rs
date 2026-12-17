@@ -1,5 +1,9 @@
 //! Drive the file and shell tools through both #189 backends using real guests.
 #![cfg(unix)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the opt-in guest tests read their worker paths and Docker image from the environment"
+)]
 
 use std::{
     os::unix::fs::MetadataExt,

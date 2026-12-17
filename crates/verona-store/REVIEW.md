@@ -37,8 +37,9 @@ to `verona-store`.
   `index_event` (`src/search/index.rs`) end in `_ =>`, so check them by
   hand. A change to a bundle `Record` raises `VERSION` in `src/bundle.rs`.
 - Times and ids come from the caller's clock and id generator, and new APIs
-  take `SessionId`, `EventId` and `Timestamp`. Today `commit_lifecycle`
-  (`src/sessions.rs`) uses `SystemIdGen` and `UnixMillis::now` (#762), and the
+  take `SessionId`, `EventId` and `Timestamp`. The store's own lifecycle
+  events (`commit_lifecycle`, `src/sessions.rs`) take the `ProjectStore`'s
+  clock and ids, never `SystemClock` or `SystemIdGen` directly. Today the
   `Journal` trait takes `session: &str` (#763).
 - Every store call can block: it fsyncs, and SQLite waits up to
   `DEFAULT_BUSY_TIMEOUT` (5 s) for a lock. Async code makes the call on a

@@ -13,6 +13,7 @@ verona-credentials = { workspace = true }
 verona-model = { workspace = true }
 verona-tools = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 process-wrap = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }

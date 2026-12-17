@@ -9,6 +9,7 @@ use super::{Answer, AnswerCheck, AnswerSource, Broker, Host, Question, QuestionH
 use crate::session::{EventDraft, Session};
 use async_trait::async_trait;
 use std::{sync::Arc, time::Duration};
+use verona_config::schema::ASK_USER;
 use verona_model::{
     apply::Payload,
     event::Attribution,
@@ -138,7 +139,7 @@ impl External {
                         .settings()
                         .map_err(failed)?
                         .ambient
-                        .get("ask_user")
+                        .get(ASK_USER.name)
                         .cloned(),
                 )?;
                 let id = session.next_id();
