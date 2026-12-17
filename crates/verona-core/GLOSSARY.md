@@ -39,8 +39,8 @@ Shared terms and the Types table are in the
   (`crates/verona-core/src/budgets.rs`), set in `[budgets]`, caps a
   session, each child, or a scope across its retries: billed tokens (input
   with cache reads and writes, plus output), catalog-estimated cost in
-  millionths of a US dollar, milliseconds since creation, and iterations,
-  which count fallbacks but not HTTP retries.
+  millionths of a US dollar (`MicroUsd`), milliseconds since creation, and
+  iterations, which count fallbacks but not HTTP retries.
 - **Freeze**: store a value as an immutable object and journal its
   `ObjectRef` before using it, so replay reads it and never recomputes it:
   a prepared request (`PreparedInvocation`), its `FrozenModelConfig`

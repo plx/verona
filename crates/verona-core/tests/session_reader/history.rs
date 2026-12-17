@@ -5,6 +5,7 @@ use verona_core::{api::ApiError, scheduler::SchedulerConfig, session::EventDraft
 use verona_model::{
     apply::Payload,
     control::{ApprovalMode, ControlChange, DecisionKind},
+    id::{EventId, SessionId},
     refs::ActorRef,
 };
 use verona_permissions::rule::{Layer, Rule, ToolSelector};
@@ -172,11 +173,9 @@ fn a_damaged_later_payload_does_not_change_a_valid_prefix() {
         .insert("future_field".into(), json!({"retained":true}));
     let newer = NewEvent::from_stored(&future.to_stored().unwrap());
     let mut damaged = newer.clone();
-    damaged.id = s.next_id::<verona_model::id::EventId>().to_string();
+    damaged.id = s.next_id::<EventId>();
     damaged.payload = b"unfinished".to_vec();
-    env.journal
-        .append(&s.id().to_string(), at, &[newer, damaged])
-        .unwrap();
+    env.journal.append(&s.id(), at, &[newer, damaged]).unwrap();
     let end = reader.head().unwrap();
     assert!(matches!(reader.events(at, end),
             Err(ApiError::Journal(JournalError::CorruptRow { seq, .. })) if seq == end));
@@ -236,13 +235,13 @@ fn empty_ranges_are_distinct_from_unavailable_positions() {
 struct Advancing(SessionEnv);
 
 impl Journal for Advancing {
-    fn head(&self, session: &str) -> Result<Seq, JournalError> {
+    fn head(&self, session: &SessionId) -> Result<Seq, JournalError> {
         self.0.journal.head(session)
     }
 
-    fn read(&self, session: &str, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
+    fn read(&self, session: &SessionId, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
         let env = self.0.clone();
-        let id = session.parse().expect("reader session ID");
+        let id = *session;
         std::thread::spawn(move || {
             let mut writer = Session::open(env, id).expect("reopen writer");
             writer
@@ -258,7 +257,7 @@ impl Journal for Advancing {
 
     fn append_with(
         &self,
-        _: &str,
+        _: &SessionId,
         _: Seq,
         _: &[NewEvent],
         _: &mut WithinAppend<'_>,
