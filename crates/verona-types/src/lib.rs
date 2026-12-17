@@ -105,8 +105,10 @@ mod newtype;
 mod permission;
 
 mod provider;
+pub use provider::{ModelId, ProviderId};
 
 mod role;
+pub use role::RoleId;
 
 pub mod time;
 

@@ -10,11 +10,6 @@ R5.id	ApprovalId	verona-permissions	1
 R5.id	ApprovalId	verona-protocol	1
 R5.id	CommandId	verona-model	1
 R5.id	CommandId	verona-protocol	1
-R5.id	ModelId	verona-catalog	1
-R5.id	ModelId	verona-provider	1
-R5.id	ModelId	verona-roles	1
-R5.id	ProviderId	verona-catalog	1
-R5.id	ProviderId	verona-roles	1
 R5.tempdir	crates/verona-config/src/paths.rs	mod tests::struct TempDir	1
 R5.tempdir	crates/verona-config/src/personal.rs	mod tests::struct TempDir	1
 R5.tempdir	crates/verona-exec/src/local.rs	mod tests::struct TempDir	1
