@@ -4,6 +4,7 @@
 //! The `verona` binary: run, inspect, doctor.
 //!
 //! [`args`] declares the command surface. [`inspect`] reads stored sessions.
+//! [`runtime`] builds the one Tokio runtime a command may use.
 //!
 //! # Exit codes
 //!
@@ -28,6 +29,7 @@ mod doctor;
 mod inspect;
 mod models;
 mod run;
+mod runtime;
 mod serve;
 mod sessions;
 mod settings;

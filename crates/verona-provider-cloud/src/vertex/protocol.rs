@@ -7,7 +7,7 @@ use verona_provider::{
     http::HttpError,
     request::CanonicalRequest,
 };
-use verona_provider_anthropic::{lower, wire::API_VERSION};
+use verona_provider_anthropic::{error::is_prompt_too_long, lower, wire::API_VERSION};
 use verona_provider_compat::gemini;
 
 use super::Publisher;
@@ -101,10 +101,10 @@ fn exceeds_context(body: &str) -> bool {
     let Some(message) = envelope["error"]["message"].as_str() else {
         return false;
     };
-    let message = message.to_ascii_lowercase();
-    message.contains(verona_provider_anthropic::error::PROMPT_TOO_LONG)
-        || (message.contains("exceed")
-            && (message.contains("input token count") || message.contains("input token limit")))
+    let lower = message.to_ascii_lowercase();
+    is_prompt_too_long(message)
+        || (lower.contains("exceed")
+            && (lower.contains("input token count") || lower.contains("input token limit")))
 }
 
 // A gateway error can quote the entire request. Retain the classification,
