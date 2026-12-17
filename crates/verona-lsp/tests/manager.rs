@@ -322,11 +322,11 @@ fn diagnostics_settings_come_from_a_checkout_only_once_it_is_trusted() {
         .project_root(&space.0)
         .load()
         .unwrap();
-    let untrusted = Registry::from_config(&config).unwrap().diagnostics;
+    let untrusted = Registry::from_config(&config).unwrap().diagnostics();
     assert_eq!(untrusted.mode, Mode::OnRequest);
     assert_eq!(untrusted.limit.get(), 3);
     config.set_workspace_trusted(true);
-    let trusted = Registry::from_config(&config).unwrap().diagnostics;
+    let trusted = Registry::from_config(&config).unwrap().diagnostics();
     assert_eq!(trusted.mode, Mode::Auto);
     assert_eq!(trusted.limit.get(), 7);
 }
