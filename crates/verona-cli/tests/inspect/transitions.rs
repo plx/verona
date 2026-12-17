@@ -203,5 +203,5 @@ fn a_compound_unwind_keeps_one_row_and_both_policy_identities() {
     );
     assert_eq!(row["policy_id"], "pol_scope@3");
     assert_eq!(row["cost"]["tokens_billed_again"], 19);
-    super::decisions::check_unwind(&fixture, row, raiser, receiver);
+    decisions::check_unwind(&fixture, row, raiser, receiver);
 }
