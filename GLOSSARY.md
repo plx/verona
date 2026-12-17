@@ -730,9 +730,9 @@ by line, so every row keeps this format:
 
 | Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |
 | --- | --- | --- | --- | --- | --- |
-| Provider registration key | `ProviderId` | `crates/verona-types/src/provider.rs` | `crates/verona-catalog/src/model.rs` (deprecated alias, removed by #759); `crates/verona-roles/src/prefs.rs` (deprecated alias, removed by #759) | any string, such as `anthropic` | #759 |
-| Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` | `crates/verona-catalog/src/model.rs` (deprecated alias, removed by #759); `crates/verona-provider/src/request.rs` (deprecated alias, removed by #759); `crates/verona-roles/src/prefs.rs` (deprecated alias, removed by #759) | any string, such as `claude-opus-5-5` | #759 |
-| Role name | `RoleId` | `crates/verona-types/src/role.rs` | `crates/verona-roles/src/role.rs` (deprecated alias, removed by #759) | any string, such as `main` | #759 |
+| Provider registration key | `ProviderId` | `crates/verona-types/src/provider.rs` |  | any string, such as `anthropic` | #759 |
+| Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` |  | any string, such as `claude-opus-5-5` | #759 |
+| Role name | `RoleId` | `crates/verona-types/src/role.rs` |  | any string, such as `main` | #759 |
 | Model family for prompt and tool variants | `ModelFamily` | `crates/verona-catalog/src/family.rs` |  | lowercase ASCII letters, digits, `-` and `_`, such as `claude` |  |
 | Adapter id | `String` | `crates/verona-provider/src/adapter.rs` |  | such as `anthropic` or `azure.<namespace>.<deployment>` | #731, #785 |
 | Binding namespace of provider-bound content | `String` | `crates/verona-content/src/block.rs` |  | such as `openai` | #785 |
