@@ -259,14 +259,14 @@ async fn only_a_validation_exception_saying_the_prompt_is_too_long_is_context_to
             .insert_header("x-amzn-errortype", "ValidationException")
             .set_body_json(json!({ "message": text }));
         let rejecting = server(reply).await;
-        let mut frames = stream(&client(&rejecting.uri()), CancelToken::new());
+        let mut frames = stream(&client(&rejecting.uri()), CancellationToken::new());
         let failure = frames.next().await.unwrap().unwrap_err();
         assert!(expected(&failure), "{text}: {failure:?}");
 
         // Reported as an exception part way through the stream.
         let reply = response_with_exception(partial, Some(("validationException", text)));
         let interrupting = server(reply).await;
-        let mut frames = stream(&client(&interrupting.uri()), CancelToken::new());
+        let mut frames = stream(&client(&interrupting.uri()), CancellationToken::new());
         let mut cause = None;
         while let Some(frame) = frames.next().await {
             if let Err(ProviderError::StreamInterrupted { cause: inner, .. }) = frame {
