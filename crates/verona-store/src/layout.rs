@@ -106,6 +106,7 @@ pub struct ProjectStore {
     sessions: Mutex<HashMap<SessionId, Arc<SqliteJournal>>>,
     /// One lock for each session whose database is being opened, so two
     /// first opens of one session do not both create and migrate its file.
+    /// A lock stays here while any caller still holds it.
     opening: Mutex<HashMap<SessionId, Arc<Mutex<()>>>>,
 }
 
@@ -225,7 +226,7 @@ impl ProjectStore {
             return Ok(Arc::clone(journal));
         }
         let gate = Arc::clone(lock(&self.opening).entry(*session).or_default());
-        let _opening = lock(&gate);
+        let opening = lock(&gate);
         // Another caller may have opened it while this one waited.
         if let Some(journal) = self.open_sessions().get(session) {
             return Ok(Arc::clone(journal));
@@ -236,7 +237,17 @@ impl ProjectStore {
             self.open_sessions().insert(*session, Arc::clone(&journal));
             journal
         });
-        lock(&self.opening).remove(session);
+        drop(opening);
+        // Gates are cloned only under this lock, and this caller lets go of
+        // its clone under it, so the count is exact. After a success, later
+        // callers find the journal first. After a failure, a caller queued
+        // on the gate retries under it, so the gate stays until the map and
+        // this caller are its only holders, and newcomers queue on it too.
+        let mut gates = lock(&self.opening);
+        if journal.is_ok() || Arc::strong_count(&gate) == 2 {
+            gates.remove(session);
+        }
+        drop(gate);
         journal
     }
 
@@ -801,6 +812,76 @@ mod tests {
         // The two first opens of one session share one connection.
         assert!(Arc::ptr_eq(&first, &second));
         assert!(Arc::ptr_eq(&first, &store.session(&slow).expect("open")));
+        assert!(lock(&store.opening).is_empty());
+    }
+
+    #[test]
+    fn a_failed_first_open_keeps_the_gate_for_the_callers_queued_on_it() {
+        use std::sync::Weak;
+        use std::thread::JoinHandle;
+        use std::time::{Duration, Instant};
+
+        /// Waits until `done` holds, for at most ten seconds.
+        fn wait_until(what: &str, done: impl Fn() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out waiting until {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let tmp = TempDir::new();
+        // Each open waits this long for the lock below, which leaves the test
+        // time to act after one open fails and before the next one does.
+        let brief = StoreOptions {
+            busy_timeout: Duration::from_secs(2),
+        };
+        let store = Arc::new(
+            ProjectStore::open_with(tmp.project(), Arc::new(indexer), brief).expect("open"),
+        );
+        let session: SessionId = SequentialIdGen::new().next_id();
+        let open = || -> JoinHandle<Result<Arc<SqliteJournal>, JournalError>> {
+            let store = store.clone();
+            std::thread::spawn(move || store.session(&session))
+        };
+        // The map's own count plus one for each caller holding the gate.
+        let gate_count = || {
+            lock(&store.opening)
+                .get(&session)
+                .map_or(0, Arc::strong_count)
+        };
+        // Another connection holds an exclusive lock on the new file, so each
+        // first open waits for it and fails when its busy timeout runs out.
+        let blocker = rusqlite::Connection::open(store.session_path(&session)).expect("create");
+        blocker
+            .execute_batch("BEGIN EXCLUSIVE")
+            .expect("lock the file");
+
+        let first = open();
+        wait_until("the first caller holds the gate", || gate_count() == 2);
+        let gate: Weak<Mutex<()>> = Arc::downgrade(&lock(&store.opening)[&session]);
+        let second = open();
+        wait_until("the second caller queues on the gate", || gate_count() == 3);
+        let failed = first.join().expect("thread");
+        assert!(matches!(failed, Err(JournalError::Schema(_))), "{failed:?}");
+
+        // The second caller now retries under the same gate, and a third
+        // caller queues on it rather than opening the file alongside.
+        let third = open();
+        wait_until("the third caller queues on the gate", || gate_count() == 3);
+        assert!(Weak::ptr_eq(
+            &gate,
+            &Arc::downgrade(&lock(&store.opening)[&session])
+        ));
+
+        blocker.execute_batch("ROLLBACK").expect("release the file");
+        drop(blocker);
+        let second = second
+            .join()
+            .expect("thread")
+            .expect("retry the failed open");
+        let third = third.join().expect("thread").expect("open the session");
+        assert!(Arc::ptr_eq(&second, &third));
         assert!(lock(&store.opening).is_empty());
     }
 
