@@ -349,6 +349,7 @@ pub(crate) enum PermissionMode {
     Bypass,
 }
 
+// jscpd:ignore-start Each mirror needs its own exhaustive From, as the protocol's has (#777).
 impl From<PermissionMode> for verona_types::PermissionMode {
     fn from(mode: PermissionMode) -> Self {
         match mode {
@@ -359,6 +360,7 @@ impl From<PermissionMode> for verona_types::PermissionMode {
         }
     }
 }
+// jscpd:ignore-end
 
 /// A `-c key=value` configuration override.
 ///
