@@ -503,7 +503,7 @@ impl PathPolicy {
         };
         if !suffix
             .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)))
+            .all(|c| matches!(c, Component::Normal(_)))
         {
             return Err(failed);
         }

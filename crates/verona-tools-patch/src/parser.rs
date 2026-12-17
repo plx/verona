@@ -63,7 +63,10 @@ pub(crate) enum ParseError {
 use ParseError::InvalidPatchError;
 
 #[derive(Debug, PartialEq, Clone)]
-#[allow(clippy::enum_variant_names)]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "the names follow the Add File, Delete File and Update File headers"
+)]
 pub(crate) enum Hunk {
     AddFile {
         path: PathBuf,
@@ -86,8 +89,8 @@ impl Hunk {
     /// The source path and, for a move, its destination.
     pub(crate) fn paths(&self) -> (&Path, Option<&Path>) {
         match self {
-            Hunk::AddFile { path, .. } | Hunk::DeleteFile { path } => (path, None),
-            Hunk::UpdateFile {
+            Self::AddFile { path, .. } | Self::DeleteFile { path } => (path, None),
+            Self::UpdateFile {
                 path, move_path, ..
             } => (path, move_path.as_deref()),
         }

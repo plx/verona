@@ -235,7 +235,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Test helpers shared by this crate's unit tests.
 #[cfg(test)]
 pub(crate) mod test_support {
-    use std::future::Future;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 

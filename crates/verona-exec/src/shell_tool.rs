@@ -95,7 +95,7 @@ pub trait ShellEgress: std::fmt::Debug + Send + Sync {
 }
 
 /// Proxy service polled alongside one shell command. It never runs detached.
-pub type ProxyService = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+pub type ProxyService = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// An approved call that must go through the host's single-use sandbox worker.
 /// The command line is appended as one argument, as for an ordinary shell.
