@@ -385,8 +385,9 @@ impl ToolRegistry {
     /// for the model.
     ///
     /// An unknown name, a cancelled context, and every [`ToolError`] lower
-    /// to an error result. Argument validation (#62) belongs before this
-    /// call.
+    /// to an error result. This does not check `args`: the caller validates
+    /// them with [`crate::validate`] first. The `verona-core` scheduler does
+    /// so for model tool calls before it authorizes them.
     pub async fn call(&self, name: &str, ctx: &ToolContext, args: Value) -> ToolResult {
         self.try_call(name, ctx, args)
             .await
