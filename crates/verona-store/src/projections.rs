@@ -1926,6 +1926,7 @@ mod tests {
                 control_revision_ref: control,
                 adapter_id: String::from("test"),
                 adapter_version: String::from("1"),
+                wire_dialect: None,
                 model_config_ref: obj("model"),
                 request_ref: obj("request"),
                 source_map_ref: None,
