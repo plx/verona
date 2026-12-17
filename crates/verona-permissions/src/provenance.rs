@@ -158,7 +158,7 @@ mod tests {
         };
         for (item, source) in [
             (Item::assistant(vec![native.into()]), Source::ProviderTool),
-            (Item::assistant(vec![verona_content::block::OpaqueBlock::new(
+            (Item::assistant(vec![OpaqueBlock::new(
                 "openai", json!({"type":"web_search_call", "action":{"type":"search","query":"reference"}})
             ).into()]), Source::ProviderTool),
             (Item::user(vec![document.into()]), Source::Document),
