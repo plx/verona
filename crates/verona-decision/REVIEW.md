@@ -32,5 +32,5 @@ to `verona-decision`.
   through `capture_snap_contract`, an ignored test that needs explicit
   authorization and a new output directory.
 - Test-only API sits behind a `test-support` feature, as in
-  `verona-credentials`. Today `ScriptedBackend::then_fail` is public with only
-  test callers (#798).
+  `verona-credentials`. `ScriptedBackend::then_fail` does, and only
+  `[dev-dependencies]` enable the feature.

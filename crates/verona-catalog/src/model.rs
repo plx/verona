@@ -185,12 +185,6 @@ impl Modalities {
     pub fn accepts(&self, modality: &Modality) -> bool {
         self.input.contains(modality)
     }
-
-    /// Whether the model can produce `modality` as output.
-    #[must_use]
-    pub fn produces(&self, modality: &Modality) -> bool {
-        self.output.contains(modality)
-    }
 }
 
 /// Prices in US dollars per million tokens.
@@ -327,12 +321,6 @@ pub struct Model {
 }
 
 impl Model {
-    /// Whether the model answers to `name`, by id or by alias.
-    #[must_use]
-    pub fn answers_to(&self, name: &str) -> bool {
-        self.id.as_str() == name || self.aliases.iter().any(|alias| alias == name)
-    }
-
     /// Whether the provider has deprecated the model.
     #[must_use]
     pub fn is_deprecated(&self) -> bool {
