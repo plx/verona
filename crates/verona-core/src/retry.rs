@@ -434,6 +434,10 @@ impl AgentLoop {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: each attempt's duration in its transport record"
+    )]
     async fn send_with_retry(
         &mut self,
         mut dispatch: Dispatch,

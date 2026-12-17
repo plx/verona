@@ -209,7 +209,7 @@ mod tests {
                 prop_assert_eq!(groups.iter().map(|g| g.input_tokens).sum::<u128>(), input);
                 prop_assert_eq!(groups.iter().map(|g| g.output_tokens).sum::<u128>(), output);
                 prop_assert_eq!(groups.iter().map(|g| g.reasoning_tokens).sum::<u128>(), reasoning);
-                let cost: f64 = groups.iter().map(|g| g.cost_usd.unwrap()).sum();
+                let cost: f64 = groups.iter().map(|g| g.cost_usd.unwrap().get()).sum();
                 prop_assert!((cost - expected_cost).abs() < 1e-9);
             }
         }

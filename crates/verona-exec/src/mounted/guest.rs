@@ -29,6 +29,10 @@ pub(super) async fn run(commands: Commands, cancel: CancelSignal<'_>) -> EnvResu
     joined.map_err(|e| backend(format!("guest owner stopped: {e}")))?
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 decides: the guest command's duration"
+)]
 async fn lifecycle(
     mut commands: Commands,
     mut stopped: oneshot::Receiver<()>,

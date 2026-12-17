@@ -39,6 +39,11 @@ to `verona-types`.
   stored in before it was typed, and its tests read a value in that form back
   to the same text and reject malformed ones. `McpDescriptionId` stays bare
   hex: settings files, journals and preambles hold it. (#761)
+- A money type serializes exactly as the `f64` or `u64` it replaced, so
+  frozen catalogs, budgets and decision records keep their bytes. `Usd` and
+  `UsdPerMTok` check finite and non-negative in `new`, `TryFrom` and serde,
+  and each operation on them says what it does on overflow
+  (`src/money.rs`, #787).
 - A secret type here derives no `Debug`, and neither its `Debug` nor its
   `Display` shows the value. Neither macro is for secrets: both derive `Debug`
   and display the value. ([crate docs](src/lib.rs), #755)
