@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use verona_types::Usd;
+use verona_types::time::Timestamp;
 
 use super::policy::{Policy, Strategy};
 use super::{Corpus, EvalError, Input, Split, valid_id};
@@ -298,10 +299,12 @@ pub enum Status {
 pub struct Observation {
     /// Checkpoint identity.
     pub id: String,
-    /// Start time since the Unix epoch in milliseconds.
-    pub started_ms: u64,
-    /// Completion time since the Unix epoch in milliseconds.
-    pub ended_ms: u64,
+    /// When the work started. Stored as a number of milliseconds since the
+    /// Unix epoch.
+    pub started_ms: Timestamp,
+    /// When the work completed. Stored as a number of milliseconds since
+    /// the Unix epoch.
+    pub ended_ms: Timestamp,
     /// Time in the local queue.
     pub queued: Duration,
     /// End-to-end request latency including retries.
@@ -416,8 +419,8 @@ impl Observation {
     pub fn empty(id: String, status: Status) -> Self {
         Self {
             id,
-            started_ms: 0,
-            ended_ms: 0,
+            started_ms: Timestamp::UNIX_EPOCH,
+            ended_ms: Timestamp::UNIX_EPOCH,
             queued: Duration::ZERO,
             elapsed: Duration::ZERO,
             status,

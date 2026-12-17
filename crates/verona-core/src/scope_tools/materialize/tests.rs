@@ -1,5 +1,7 @@
 //! Scope placement across a real engine journal and Messages requests (#392).
 
+mod dialect;
+
 use std::sync::Arc;
 
 use super::*;
@@ -640,6 +642,18 @@ fn fold_trace(
     event: EventId,
     projection: Projection,
 ) -> Result<(), verona_model::transition::TransitionError> {
+    let transition = fold_transition(s, after, event, projection)?;
+    record(s, event, transition);
+    Ok(())
+}
+
+/// The fold `fold_trace` records, judged by the Messages rules.
+fn fold_transition(
+    s: &Session,
+    after: EntryId,
+    event: EventId,
+    projection: Projection,
+) -> Result<ContextTransition, verona_model::transition::TransitionError> {
     use verona_model::fold::{Fold, fold};
     use verona_model::revision::{Trigger, TriggerKind};
     let at = s.event_ref(event);
@@ -682,9 +696,7 @@ fn fold_trace(
         cost: None,
         defined_by: at,
     };
-    let transition = fold(s.state(), command, &rules, &SequentialIdGen::new())?;
-    record(s, event, transition);
-    Ok(())
+    fold(s.state(), command, &rules, &SequentialIdGen::new())
 }
 
 #[test]
@@ -1077,11 +1089,6 @@ fn live_rules_follow_the_adapter_dialect_rather_than_its_id() {
             .cut_rules();
         assert_eq!(rules.group_complete(group, &entries), complete, "{id}");
     }
-
-    // Until invocations record their dialect, replay keeps the id rule.
-    assert_eq!(recorded_dialect("openai"), WireDialect::Responses);
-    assert_eq!(recorded_dialect("azure.r.d"), WireDialect::Messages);
-    assert_eq!(recorded_dialect("anthropic"), WireDialect::Messages);
 }
 
 #[test]

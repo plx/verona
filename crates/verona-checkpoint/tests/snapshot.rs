@@ -27,6 +27,7 @@ use verona_model::{
     workspace::{Workspace, WorkspaceHistory},
 };
 use verona_store::objects::MemoryObjectStore;
+use verona_tools_fs::ignore::DEFAULT_AGENT_IGNORE_FILE;
 
 fn git(root: &Path, args: &[&str]) -> String {
     let result = Command::new("git")
@@ -726,4 +727,27 @@ proptest! {
         }
         prop_assert_eq!(store.snapshot().unwrap(), target);
     }
+}
+
+#[test]
+fn only_the_root_agent_ignore_file_excludes_paths() {
+    // The file tools honor agent ignore files in every directory and above
+    // the workspace. Checkpoints read the one at the root on purpose.
+    let p = Project::new();
+    let empty = p.store().snapshot().unwrap();
+    fs::write(
+        p.root.parent().unwrap().join(DEFAULT_AGENT_IGNORE_FILE),
+        "outer\n",
+    )
+    .unwrap();
+    p.write(DEFAULT_AGENT_IGNORE_FILE, "secret\n");
+    p.write(&format!("sub/{DEFAULT_AGENT_IGNORE_FILE}"), "nested\n");
+    for name in ["secret", "sub/secret", "sub/nested", "outer"] {
+        p.write(name, "local");
+    }
+    let saved = p.store().snapshot().unwrap();
+    assert_eq!(
+        p.store().changed_paths(&empty, &saved).unwrap(),
+        [".veronaignore", "outer", "sub/.veronaignore", "sub/nested"].map(PathBuf::from)
+    );
 }

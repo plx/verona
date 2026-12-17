@@ -9,6 +9,7 @@ use lsp_types::request::Request;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use verona_config::load::Loader;
+use verona_lsp::diagnostics::Mode;
 use verona_lsp::manager::{Manager, ManagerError};
 use verona_lsp::registry::{Definition, Registry, RegistryError};
 
@@ -303,6 +304,31 @@ async fn only_a_trusted_checkout_can_start_its_language_server() {
     let response = probe(&mut manager, &path, "fixture").await;
     assert!(response.is_object(), "{response}");
     manager.shutdown().await.unwrap();
+}
+
+#[test]
+fn diagnostics_settings_come_from_a_checkout_only_once_it_is_trusted() {
+    let space = Workspace::new();
+    let host = space.0.join("host.toml");
+    fs::write(&host, "[lsp.diagnostics]\nmode='on_request'\nlimit=3\n").unwrap();
+    fs::create_dir(space.0.join(".verona")).unwrap();
+    fs::write(
+        space.0.join(".verona/config.toml"),
+        "[lsp.diagnostics]\nmode='auto'\nlimit=7\n",
+    )
+    .unwrap();
+    let mut config = Loader::new()
+        .user_file(&host)
+        .project_root(&space.0)
+        .load()
+        .unwrap();
+    let untrusted = Registry::from_config(&config).unwrap().diagnostics();
+    assert_eq!(untrusted.mode, Mode::OnRequest);
+    assert_eq!(untrusted.limit.get(), 3);
+    config.set_workspace_trusted(true);
+    let trusted = Registry::from_config(&config).unwrap().diagnostics();
+    assert_eq!(trusted.mode, Mode::Auto);
+    assert_eq!(trusted.limit.get(), 7);
 }
 
 proptest! {
