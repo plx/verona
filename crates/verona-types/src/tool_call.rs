@@ -41,6 +41,16 @@
 //! Stable rustdoc does not check which error a `compile_fail` example hits.
 //! The two examples differ only in their last line, so the second fails
 //! there and nowhere else.
+//!
+//! # Rules
+//!
+//! - Accept any string. A decoder takes the provider's text as it is, and
+//!   a recorded block reads back whatever id it holds, so neither type
+//!   gains a check.
+//! - Keep the two types apart. Neither converts into the other.
+//! - Keep the bare-string serde form that `string_id!` gives.
+//!   `verona-protocol` re-exports `ToolCallId`, so `just protocol-bindings`
+//!   leaves no diff.
 
 crate::string_id! {
     /// The provider's id for a call to a tool the harness runs, such as

@@ -15,7 +15,7 @@ use verona_types::ToolCallId;
 
 use super::{
     AgentLoop, Authorizer, End, ExecutionResult, InvocationId, LoopError, Observations,
-    OperationId, Pending, Presented, Resolution, Resolved, ResultContext, SUBMIT_PLAN,
+    OperationId, Pending, Presented, Refusal, Resolution, Resolved, ResultContext, SUBMIT_PLAN,
     ScheduleError, Spiller, ToolCallBlock, ToolError, ToolResult, TurnPolicy, Value, redact,
     scope_tools, tool_outcome,
 };
@@ -233,7 +233,7 @@ impl AgentLoop {
                     .map(|e| e.to_string())
             };
             if let Some(reason) = reason {
-                refusals.entry(index).or_insert(reason);
+                refusals.entry(index).or_insert(Refusal::Other(reason));
             }
         }
         let mut auth = Authorizer::new(self, policy.observations)?;
@@ -246,7 +246,7 @@ impl AgentLoop {
             let mut pending = Vec::with_capacity(group.len());
             for &(index, call) in group {
                 let resolution = Resolution {
-                    refusal: refusals.get(&index).map(String::as_str),
+                    refusal: refusals.get(&index),
                     arguments: arguments.get(&index),
                 };
                 let op = auth

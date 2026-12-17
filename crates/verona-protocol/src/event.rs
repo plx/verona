@@ -43,6 +43,7 @@
 //! use serde_json::json;
 //! use verona_model::id::{IdGen, InvocationId, SequentialIdGen, Seq, SessionId};
 //! use verona_protocol::event::{ClientEvent, Durable, DurableEvent, Ephemeral, EphemeralEvent};
+//! use verona_types::time::Timestamp;
 //!
 //! let ids = SequentialIdGen::new();
 //! let session: SessionId = ids.next_id();
@@ -71,7 +72,7 @@
 //!     session,
 //!     Seq::new(7),
 //!     ids.next_id(),
-//!     1_765_000_000_000,
+//!     Timestamp::from_millis(1_765_000_000_000),
 //!     Durable::SessionResumed {},
 //! ));
 //! assert_eq!(resumed.seq(), Some(Seq::new(7)));
@@ -86,6 +87,7 @@ use serde_json::Value;
 use verona_model::id::{
     AttemptId, EventId, InvocationId, MessageId, OperationId, OutcomeId, ScopeId, Seq, SessionId,
 };
+use verona_types::time::Timestamp;
 
 use crate::command::{ApprovalAnswer, CommandId, Control, Effort, InputPart, RememberScope};
 
@@ -361,7 +363,9 @@ pub struct DurableEvent {
     pub id: EventId,
     /// When the harness recorded the event, in milliseconds since the Unix
     /// epoch. Display only: order comes from `seq`.
-    pub recorded_at_ms: i64,
+    #[cfg_attr(test, ts(as = "i64"))]
+    #[schemars(with = "i64")]
+    pub recorded_at_ms: Timestamp,
     /// The client command that caused the event, when one did. A client
     /// matches its commands to their effects through it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,7 +381,7 @@ impl DurableEvent {
         session: SessionId,
         seq: Seq,
         id: EventId,
-        recorded_at_ms: i64,
+        recorded_at_ms: Timestamp,
         event: Durable,
     ) -> Self {
         Self {
@@ -1288,11 +1292,13 @@ pub enum ErrorKind {
 /// ```
 /// use verona_model::id::{IdGen, SequentialIdGen, Seq};
 /// use verona_protocol::event::{ClientEvent, Cursor, Durable, DurableEvent};
+/// use verona_types::time::Timestamp;
 ///
 /// let ids = SequentialIdGen::new();
 /// let session = ids.next_id();
 /// let event = |seq| -> ClientEvent {
-///     DurableEvent::new(session, Seq::new(seq), ids.next_id(), 0, Durable::SessionResumed {})
+///     let at = Timestamp::UNIX_EPOCH;
+///     DurableEvent::new(session, Seq::new(seq), ids.next_id(), at, Durable::SessionResumed {})
 ///         .into()
 /// };
 ///
@@ -1443,7 +1449,8 @@ mod tests {
         }
 
         fn durable(&self, seq: u64, event: Durable) -> ClientEvent {
-            let recorded_at_ms = 1_765_000_000_000 + i64::try_from(seq).expect("small");
+            let recorded_at_ms =
+                Timestamp::from_millis(1_765_000_000_000 + i64::try_from(seq).expect("small"));
             DurableEvent::new(
                 self.session,
                 Seq::new(seq),
@@ -2026,7 +2033,7 @@ mod tests {
             other,
             Seq::new(11),
             ids.idgen.next_id(),
-            0,
+            Timestamp::UNIX_EPOCH,
             Durable::SessionResumed {},
         );
         assert!(!cursor.observe(&elsewhere.into()));

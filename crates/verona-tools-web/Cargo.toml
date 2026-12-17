@@ -21,6 +21,7 @@ url = { workspace = true }
 verona-permissions = { workspace = true }
 verona-provider = { workspace = true }
 verona-tools = { workspace = true }
+verona-types = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

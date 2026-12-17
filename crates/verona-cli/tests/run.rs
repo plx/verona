@@ -1311,6 +1311,63 @@ async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refreshed_catalog_decides_openai_reasoning_support() {
+    let fixture = Fixture::new();
+    let models = MockServer::start().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(responses_reply(&json!({
+            "type":"message","id":"msg_fixture","role":"assistant","status":"completed",
+            "content":[{"type":"output_text","text":"Done.","annotations":[]}]
+        })))
+        .expect(2)
+        .mount(&provider)
+        .await;
+    let run = || async {
+        let out = fixture
+            .command("http://127.0.0.1:1")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env("OPENAI_API_KEY", "fixture-openai-key")
+            .env("OPENAI_BASE_URL", format!("{}/v1", provider.uri()))
+            .args(["--model", "gpt-4.1", "--output-format", "json", "hello"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    // The bundled snapshot describes gpt-4.1 as a nonreasoning model.
+    run().await;
+    let mut feed: Value = serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
+    feed["openai"]["models"]["gpt-4.1"]["reasoning"] = json!(true);
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(feed))
+        .expect(1)
+        .mount(&models)
+        .await;
+    let refresh = fixture
+        .subcommand("http://127.0.0.1:1", "models")
+        .args(["refresh", "--json", "--source", &models.uri()])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        refresh.status.success(),
+        "{}",
+        String::from_utf8_lossy(&refresh.stderr)
+    );
+    run().await;
+    let requests = provider.received_requests().await.unwrap();
+    let include = |index: usize| requests[index].body_json::<Value>().unwrap()["include"].clone();
+    assert_eq!(include(0), Value::Null);
+    assert_eq!(include(1), json!(["reasoning.encrypted_content"]));
+}
+
 #[tokio::test]
 async fn context_inspection_counts_fragments_with_the_frozen_openai_model() {
     let server = MockServer::start().await;

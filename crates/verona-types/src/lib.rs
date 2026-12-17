@@ -8,13 +8,12 @@
 //! spec does not name belongs here; the ids the spec names stay in
 //! `verona_model::id`. See `AGENTS.md` at the repository root.
 //!
-//! # Time
+//! Each module's doc comment says what the module owns and any rules of
+//! its own, and the Types table in the root `GLOSSARY.md` names the file
+//! of each type that carries a shared concept. This page covers only what
+//! holds for the whole crate.
 //!
-//! The [`time`] module holds the one wall-clock instant type,
-//! [`Timestamp`](time::Timestamp), and the [`Clock`](time::Clock) that
-//! code takes to read the current time. `Timestamp` is the one type here
-//! that the data-model spec names (spec 3.2); it lives here so that every
-//! crate can reach it, and `verona_model::refs::Timestamp` names it too.
+//! # I/O
 //!
 //! This crate does no I/O, with one exception: [`SystemClock`]
 //! (`time::SystemClock`) reads the system's wall clock. It is the only
@@ -76,26 +75,42 @@
 //! `Debug` nor `Display` in a way that shows the value. Neither macro here is
 //! for secrets: both derive `Debug`, and both display the value. The
 //! workspace's secret type arrives with #755.
-//!
-//! # Money
-//!
-//! [`Usd`] is an amount of US dollars and [`UsdPerMTok`] a price in US
-//! dollars per million tokens. Each holds an `f64` that is finite and not
-//! negative, checked wherever one is built or read, and serializes as the
-//! bare number. [`MicroUsd`] is a whole number of millionths of a US dollar,
-//! the unit budgets count in. [`UsdPerMTok::cost`] prices a token count and
-//! [`Usd::floor_micro_usd`] rounds an amount down to [`MicroUsd`].
-//!
-//! # Tool call ids
-//!
-//! [`ToolCallId`] is the provider's id for a call to a tool the harness
-//! runs, and [`ServerToolCallId`] its id for a call to a tool the provider
-//! runs.
+
+mod byte_size;
+pub use byte_size::{ApproximateByteSize, ByteSize};
+
+pub mod digest;
+
+mod duration;
+
+mod effort;
+
+pub mod error;
+
+pub mod fingerprint;
+
+mod index;
+
+mod line;
+
+mod media_type;
+
+mod model_id;
 
 mod money;
-mod newtype;
-pub mod time;
-mod tool_call;
-
 pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
+
+mod newtype;
+
+mod permission;
+
+mod provider;
+
+mod role;
+
+pub mod time;
+
+mod tokens;
+
+mod tool_call;
 pub use tool_call::{ServerToolCallId, ToolCallId};

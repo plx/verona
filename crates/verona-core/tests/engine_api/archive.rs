@@ -87,7 +87,7 @@ async fn a_closed_note_loads_as_a_new_entry_with_its_original_receipt_after_resu
     let phrase = "stratigraphy measurements";
     let p = ScriptedProvider::new(search_script(phrase));
     let engine = archive_engine(&f, &p);
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle.submit(message(&handle)).await.unwrap();
     handle.wait_idle().await.unwrap();
     let found = result(&p, "find");
@@ -136,6 +136,7 @@ async fn a_closed_note_loads_as_a_new_entry_with_its_original_receipt_after_resu
             "resume",
             Command::ResumeSession { session },
         ))
+        .await
         .unwrap();
     handle
         .submit(ClientCommand::new(
@@ -198,6 +199,7 @@ async fn check_other_session(
                 controls: vec![],
             },
         ))
+        .await
         .expect("second session fixture");
     p.push(
         Turn::new()
@@ -242,7 +244,7 @@ async fn check_other_session(
 async fn enabling_archive_tools_on_resume_preserves_an_older_frozen_preamble() {
     let f = Fixture::new();
     let old = f.builder(Script::new()).build();
-    let handle = old.open(start()).unwrap();
+    let handle = old.open(start()).await.unwrap();
     let session = handle.id();
     drop(handle);
     drop(old);
@@ -256,6 +258,7 @@ async fn enabling_archive_tools_on_resume_preserves_an_older_frozen_preamble() {
             "resume",
             Command::ResumeSession { session },
         ))
+        .await
         .unwrap();
     handle.submit(message(&handle)).await.unwrap();
     handle.wait_idle().await.unwrap();
