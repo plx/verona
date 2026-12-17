@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use verona_config::layer::{KeyPath, Layer, LayerData, Origin};
 use verona_config::load::{Config, ConfigError, merge};
+use verona_config::schema::{ASK_USER, BUDGETS, PROMPT_CACHE, default_permission_mode_key};
 use verona_model::apply::Payload;
 use verona_model::control::{ConfigApplied, ConfigLayer};
 use verona_model::id::{ObjectRef, PolicyId};
@@ -357,7 +358,7 @@ fn parse_mode(value: &toml::Value) -> Result<PermissionMode, ConfigError> {
         .try_into()
         .map_err(|err: toml::de::Error| ConfigError::Invalid {
             at: None,
-            key: KeyPath::new(["permissions", "default_mode"]),
+            key: default_permission_mode_key(),
             message: err.to_string(),
         })
 }
@@ -575,13 +576,13 @@ impl Session {
         let host = config.host_settings()?;
         let mut contributions = trust::policy(config, &host)?;
         // Spending limits remain host-controlled even in trusted checkouts.
-        let budget = KeyPath::new(["budgets"]);
+        let budget = BUDGETS.path();
         crate::budgets::Limits::parse(host.get(&budget))?;
-        let questions = KeyPath::new(["ask_user"]);
+        let questions = ASK_USER.path();
         crate::questions::Settings::read(host.get(&questions).cloned())
             .map_err(|e| SettingsError::InvalidQuestion(e.to_string()))?;
         anthropic_cache_ttl(config.values())?;
-        let cache_ttl = KeyPath::new(["prompt_cache", "anthropic_ttl"]);
+        let cache_ttl = PROMPT_CACHE.key(["anthropic_ttl"]);
         let root = KeyPath::root();
         let effective = config.provenance_under(&root).filter(|(key, _)| {
             matches!(
@@ -910,7 +911,10 @@ mod tests {
         session.apply_config(&config).unwrap();
         let settings = session.settings().unwrap();
         let limits = crate::budgets::Limits::parse(settings.ambient.get("budgets")).unwrap();
-        assert_eq!(limits.session.cost_microusd, Some(100));
+        assert_eq!(
+            limits.session.cost_microusd,
+            Some(verona_types::MicroUsd::new(100))
+        );
         assert_eq!(limits.session.tokens, None);
         let head = session.head();
         for bad in ["budgets.session.tokens=-1", "budgets.scope.unknown=10"] {

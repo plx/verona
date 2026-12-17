@@ -22,9 +22,20 @@ check *args:
 test *args:
     cargo test --workspace {{ args }}
 
-# Run clippy with warnings treated as errors.
+# Run clippy with warnings treated as errors. A clippy.toml path that no
+# longer resolves is only a warning, even under -D warnings, so fail on it too.
 clippy *args:
-    cargo clippy --workspace --all-targets {{ args }} -- -D warnings
+    #!/usr/bin/env bash
+    set -euo pipefail
+    log="$(mktemp)"
+    trap 'rm -f "$log"' EXIT
+    # Output goes through tee, so keep cargo's colours when it reaches a terminal.
+    if [ -t 1 ]; then export CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-always}"; fi
+    cargo clippy --workspace --all-targets {{ args }} -- -D warnings 2>&1 | tee "$log"
+    if grep -qF 'does not refer to a' "$log"; then
+        echo 'error: a clippy.toml path no longer resolves; fix or remove the entry' >&2
+        exit 1
+    fi
 
 # Apply clippy's automatic fixes.
 clippy-fix:
@@ -45,6 +56,10 @@ config-reference:
 # Refresh checked-in out-of-process client bindings from Rust.
 protocol-bindings:
     VERONA_UPDATE_PROTOCOL_BINDINGS=1 cargo test --locked -p verona-protocol --lib bindings::checked_in_client_bindings_match_the_protocol
+
+# Print every finding of the conventions test, including the measured-only rules.
+conventions-report:
+    cargo test --locked -p verona-core --test conventions -- --ignored --exact report --nocapture
 
 # Compare Agent Skills fixture acceptance with the isolated upstream validator.
 skill-conformance:

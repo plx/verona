@@ -63,11 +63,22 @@
 //! - [`ProviderId`], a provider's registration key, and [`ModelId`], a
 //!   model id as the provider's API names it.
 //! - [`RoleId`], the name of a role.
+//!
+//! # Money
+//!
+//! [`Usd`] is an amount of US dollars and [`UsdPerMTok`] a price in US
+//! dollars per million tokens. Each holds an `f64` that is finite and not
+//! negative, checked wherever one is built or read, and serializes as the
+//! bare number. [`MicroUsd`] is a whole number of millionths of a US dollar,
+//! the unit budgets count in. [`UsdPerMTok::cost`] prices a token count and
+//! [`Usd::floor_micro_usd`] rounds an amount down to [`MicroUsd`].
 
+mod money;
 mod newtype;
 mod provider;
 mod role;
 
+pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
 pub use provider::{ModelId, ProviderId};
 pub use role::RoleId;
 

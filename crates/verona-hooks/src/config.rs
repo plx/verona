@@ -8,7 +8,7 @@ mod claude;
 use std::{path::Path, sync::Arc, time::Duration};
 
 use serde::Deserialize;
-use verona_config::load::Config;
+use verona_config::{load::Config, schema::HOOKS};
 use verona_exec::process::CommandSpec;
 
 use crate::{
@@ -156,7 +156,7 @@ pub fn load(
     let settings = config
         .execution_settings()
         .map_err(|_| Error::Settings("cannot select trusted layers"))?
-        .section::<Settings>("hooks")
+        .section::<Settings>(&HOOKS)
         .map_err(|_| Error::Settings("check [hooks] and [[hooks.handlers]] fields"))?
         .unwrap_or_default();
     let mut registry = Registry::default();

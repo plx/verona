@@ -34,10 +34,10 @@ use verona_model::apply::Payload;
 use verona_model::event::JournalEvent;
 #[cfg(test)]
 use verona_model::event::RawEvent;
-use verona_model::id::SessionId;
+use verona_model::id::{EventId, SessionId};
 use verona_model::refs::{ActorRef, EventRef};
 
-use crate::journal::{Journal, JournalError, Seq, StoredEvent, UnixMillis};
+use crate::journal::{Journal, JournalError, Seq, SqlText, StoredEvent, UnixMillis};
 use crate::schema::{self, SchemaError, StoreOptions};
 
 /// The catalog's schema migrations, in the order they apply. Append new
@@ -292,7 +292,7 @@ pub struct SessionLink {
     /// The session whose journal records the link.
     pub from: SessionId,
     /// The ID of the event that records it, in `from`'s journal.
-    pub event_id: String,
+    pub event_id: EventId,
     /// How `from` relates to `to`.
     pub kind: LinkKind,
     /// The other session. The catalog need not hold it.
@@ -433,7 +433,7 @@ impl Catalog {
         let file: Option<String> = self
             .conn()
             .prepare_cached("SELECT file FROM sessions WHERE session_id = ?1")?
-            .query_row([session.to_string()], |row| row.get(0))
+            .query_row([SqlText(session)], |row| row.get(0))
             .optional()?;
         Ok(file.map(PathBuf::from))
     }
@@ -459,7 +459,7 @@ impl Catalog {
             "SELECT {SESSION_COLUMNS} FROM sessions WHERE session_id = ?1"
         ))?;
         let row = stmt
-            .query_row([session.to_string()], RawSession::from_row)
+            .query_row([SqlText(session)], RawSession::from_row)
             .optional()?;
         row.map(RawSession::into_record).transpose()
     }
@@ -547,7 +547,7 @@ impl Catalog {
         };
         let rows = match session {
             Some(session) => stmt
-                .query_map([session.to_string()], map)?
+                .query_map([SqlText(session)], map)?
                 .collect::<Result<Vec<_>, _>>()?,
             None => stmt.query_map([], map)?.collect::<Result<Vec<_>, _>>()?,
         };
@@ -555,7 +555,10 @@ impl Catalog {
             .map(|(from, event_id, kind, to)| {
                 Ok(SessionLink {
                     from: parse_session(from)?,
-                    event_id,
+                    event_id: event_id.parse().map_err(|_| CatalogError::Corrupt {
+                        what: "event ID",
+                        value: event_id,
+                    })?,
                     kind: kind
                         .parse()
                         .map_err(|UnknownLinkKind(value)| CatalogError::Corrupt {
@@ -588,10 +591,9 @@ impl Catalog {
         journal: &dyn Journal,
         indexer: &dyn CatalogIndexer,
     ) -> Result<Seq, CatalogError> {
-        let key = session.to_string();
         let mut read_after = self.indexed_head(session)?;
         loop {
-            let events = journal.read(&key, read_after)?;
+            let events = journal.read(session, read_after)?;
             let mut conn = self.conn();
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let head = indexed_head(&tx, session)?;
@@ -630,9 +632,7 @@ impl Catalog {
         let read = sources
             .into_iter()
             .map(|source| {
-                let events = source
-                    .journal
-                    .read(&source.session_id.to_string(), Seq::ZERO)?;
+                let events = source.journal.read(&source.session_id, Seq::ZERO)?;
                 Ok((source, events))
             })
             .collect::<Result<Vec<_>, CatalogError>>()?;
@@ -723,7 +723,7 @@ fn to_sql_seq(seq: Seq) -> Result<i64, CatalogError> {
 fn indexed_head(conn: &Connection, session: &SessionId) -> Result<Seq, CatalogError> {
     let head: Option<i64> = conn
         .prepare_cached("SELECT head FROM sessions WHERE session_id = ?1")?
-        .query_row([session.to_string()], |row| row.get(0))
+        .query_row([SqlText(session)], |row| row.get(0))
         .optional()?;
     head.map_or(Ok(Seq::ZERO), from_sql_seq)
 }
@@ -738,13 +738,12 @@ fn index_events(
     events: &[StoredEvent],
     indexer: &dyn CatalogIndexer,
 ) -> Result<Seq, CatalogError> {
-    let id = session.to_string();
     let file = file.to_string_lossy();
     tx.prepare_cached(
         "INSERT INTO sessions (session_id, file, head) VALUES (?1, ?2, 0)
          ON CONFLICT (session_id) DO UPDATE SET file = excluded.file",
     )?
-    .execute((&id, file.as_ref()))?;
+    .execute((SqlText(session), file.as_ref()))?;
 
     let mut next = head;
     for event in events {
@@ -765,7 +764,7 @@ fn index_events(
             source,
         })?;
         for fact in facts {
-            apply_fact(tx, &id, &event.id, fact)?;
+            apply_fact(tx, session, &event.id, fact)?;
         }
     }
 
@@ -780,14 +779,14 @@ fn index_events(
                  last_used_at = ?4
              WHERE session_id = ?1",
         )?
-        .execute((&id, to_sql_seq(next)?, first, latest))?;
+        .execute((SqlText(session), to_sql_seq(next)?, first, latest))?;
     }
     Ok(next)
 }
 
 fn apply_fact(
     tx: &Transaction<'_>,
-    session: &str,
+    session: &SessionId,
     event_id: &str,
     fact: CatalogFact,
 ) -> Result<(), CatalogError> {
@@ -795,7 +794,7 @@ fn apply_fact(
         tx.prepare_cached(&format!(
             "UPDATE sessions SET {column} = ?2 WHERE session_id = ?1"
         ))?
-        .execute((session, value))?;
+        .execute((SqlText(session), value))?;
         Ok(())
     };
     match fact {
@@ -808,7 +807,7 @@ fn apply_fact(
                 "INSERT OR IGNORE INTO links (from_session, event_id, kind, to_session)
                  VALUES (?1, ?2, ?3, ?4)",
             )?
-            .execute((session, event_id, kind.as_str(), to.to_string()))?;
+            .execute((SqlText(session), event_id, kind.as_str(), SqlText(to)))?;
             Ok(())
         }
     }
@@ -818,12 +817,19 @@ fn apply_fact(
 mod tests {
     use super::*;
     use crate::journal::{NewEvent, SqliteJournal};
+    use verona_model::event::EventKind;
     use verona_model::id::{IdGen, SequentialIdGen};
 
-    fn event(id: &str, kind: &str, at: i64, payload: &str) -> NewEvent {
+    /// The test event ID numbered `n`. Each session's events are numbered
+    /// from 1.
+    fn evt(n: u64) -> EventId {
+        format!("evt_{n:032x}").parse().expect("event ID")
+    }
+
+    fn event(n: u64, kind: &str, at: i64, payload: &str) -> NewEvent {
         NewEvent {
-            id: id.to_owned(),
-            kind: kind.to_owned(),
+            id: evt(n),
+            kind: EventKind::parse(kind),
             schema_version: 1,
             recorded_at: UnixMillis(at),
             payload: payload.as_bytes().to_vec(),
@@ -859,16 +865,12 @@ mod tests {
         let journal = SqliteJournal::open_in_memory().expect("journal");
         let catalog = Catalog::open_in_memory().expect("catalog");
         let file = Path::new("sessions/a.db");
-        let key = a.to_string();
 
         journal
             .append(
-                &key,
+                &a,
                 Seq::ZERO,
-                &[
-                    event("e1", "k", 10, "title:first"),
-                    event("e2", "k", 30, ""),
-                ],
+                &[event(1, "k", 10, "title:first"), event(2, "k", 30, "")],
             )
             .expect("append");
         let head = catalog
@@ -878,11 +880,11 @@ mod tests {
 
         journal
             .append(
-                &key,
+                &a,
                 Seq::new(2),
                 &[
-                    event("e3", "k", 20, &format!("link:{b}")),
-                    event("e4", "k", 40, "title:second"),
+                    event(3, "k", 20, &format!("link:{b}")),
+                    event(4, "k", 40, "title:second"),
                 ],
             )
             .expect("append");
@@ -910,7 +912,7 @@ mod tests {
         );
         let link = SessionLink {
             from: a,
-            event_id: "e3".to_owned(),
+            event_id: evt(3),
             kind: LinkKind::ContinuedFrom,
             to: b,
         };
@@ -930,9 +932,9 @@ mod tests {
         let catalog = Catalog::open_in_memory().expect("catalog");
         journal
             .append(
-                &a.to_string(),
+                &a,
                 Seq::ZERO,
-                &[event("e1", "k", 1, "title:t"), event("e2", "k", 2, "bad:")],
+                &[event(1, "k", 1, "title:t"), event(2, "k", 2, "bad:")],
             )
             .expect("append");
         let err = catalog
@@ -943,19 +945,60 @@ mod tests {
     }
 
     #[test]
+    fn a_link_with_an_unreadable_event_id_is_corrupt() {
+        let ids = SequentialIdGen::new();
+        let (a, b): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
+        let journal = SqliteJournal::open_in_memory().expect("journal");
+        let catalog = Catalog::open_in_memory().expect("catalog");
+        journal
+            .append(&a, Seq::ZERO, &[event(1, "k", 1, &format!("link:{b}"))])
+            .expect("append");
+        catalog
+            .catch_up(&a, Path::new("a.db"), &journal, &indexer)
+            .expect("catch up");
+        let stored: (String, String, String) = catalog
+            .conn()
+            .query_row(
+                "SELECT from_session, event_id, to_session FROM links",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("link row");
+        assert_eq!(stored, (a.to_string(), evt(1).to_string(), b.to_string()));
+
+        catalog
+            .conn()
+            .execute("UPDATE links SET event_id = 'e1'", [])
+            .expect("damage the link");
+        for read in [
+            catalog.links(),
+            catalog.links_from(&a),
+            catalog.links_to(&b),
+        ] {
+            assert!(
+                matches!(
+                    read,
+                    Err(CatalogError::Corrupt { what: "event ID", ref value }) if value == "e1"
+                ),
+                "{read:?}"
+            );
+        }
+    }
+
+    #[test]
     fn rebuild_replaces_everything() {
         let ids = SequentialIdGen::new();
         let (a, stale): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
         let journal = SqliteJournal::open_in_memory().expect("journal");
         let catalog = Catalog::open_in_memory().expect("catalog");
         journal
-            .append(&stale.to_string(), Seq::ZERO, &[event("e1", "k", 1, "")])
+            .append(&stale, Seq::ZERO, &[event(1, "k", 1, "")])
             .expect("append");
         catalog
             .catch_up(&stale, Path::new("stale.db"), &journal, &EnvelopeOnly)
             .expect("index stale");
         journal
-            .append(&a.to_string(), Seq::ZERO, &[event("e1", "k", 5, "title:a")])
+            .append(&a, Seq::ZERO, &[event(1, "k", 5, "title:a")])
             .expect("append");
 
         catalog
@@ -976,7 +1019,8 @@ mod tests {
 
     mod model {
         use serde_json::{Value, json};
-        use verona_model::id::{EventId, IdGen, MessageId, ObjectRef, SequentialIdGen};
+        use verona_model::event::EventKind;
+        use verona_model::id::{IdGen, MessageId, ObjectRef, SequentialIdGen};
 
         use super::super::*;
         use crate::journal::SqliteJournal;
@@ -1029,7 +1073,7 @@ mod tests {
         fn link(from: SessionId, event_id: EventId, kind: LinkKind, to: SessionId) -> SessionLink {
             SessionLink {
                 from,
-                event_id: event_id.to_string(),
+                event_id,
                 kind,
                 to,
             }
@@ -1261,11 +1305,11 @@ mod tests {
             let b: SessionId = ids.next_id();
             journal
                 .append(
-                    &b.to_string(),
+                    &b,
                     Seq::ZERO,
                     &[crate::journal::NewEvent {
-                        id: ids.next_id::<EventId>().to_string(),
-                        kind: "session.created".to_owned(),
+                        id: ids.next_id(),
+                        kind: EventKind::SessionCreated,
                         schema_version: 1,
                         recorded_at: UnixMillis(1),
                         payload: b"{}".to_vec(),

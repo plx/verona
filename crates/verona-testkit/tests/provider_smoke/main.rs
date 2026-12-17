@@ -1,6 +1,11 @@
 //! Offline contract replay and the isolated, scheduled provider probes (#298).
 //! Ordinary CI only reads cassettes. No live credentials go to replay servers.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the scheduled live probe reads the wall clock to bound its run"
+)]
+
 mod native;
 mod projection;
 mod schedule;

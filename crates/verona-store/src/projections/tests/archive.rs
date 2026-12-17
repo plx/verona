@@ -567,7 +567,7 @@ fn failed_archive_insert_rolls_back_the_journal_and_all_projections() {
             .append_events(&store, &b.session, original, &b.events[count..])
             .is_err()
     );
-    assert_eq!(store.head(&b.session.to_string()).unwrap(), original);
+    assert_eq!(store.head(&b.session).unwrap(), original);
     assert_eq!(
         store.search(&ArchiveQuery::new("rollback")).unwrap().hits,
         Vec::new()

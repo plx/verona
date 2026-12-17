@@ -71,6 +71,7 @@ mod tests {
     use verona_catalog::model::{Catalog, Modality, ModelKind};
     use verona_config::layer::Layer;
     use verona_config::load::{Config, Loader};
+    use verona_config::schema::{PROVIDERS, ROLES};
     use verona_types::{ModelId, ProviderId, RoleId};
 
     use super::*;
@@ -82,11 +83,11 @@ mod tests {
     /// the module docs describe.
     fn resolver_input(config: &Config) -> ResolverInput {
         let roles: BTreeMap<RoleId, RoleDef> = config
-            .section("roles")
+            .section(&ROLES)
             .expect("roles section deserializes")
             .unwrap_or_default();
         let mut providers: Table = config
-            .section("providers")
+            .section(&PROVIDERS)
             .expect("providers section is a table")
             .unwrap_or_default();
         let priority = providers

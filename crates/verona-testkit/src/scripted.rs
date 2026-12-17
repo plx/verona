@@ -1625,6 +1625,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test checks that the scripted delays took real time"
+    )]
     async fn delays_pause_the_stream() {
         let delay = Duration::from_millis(30);
         let provider = one(Turn::new().delay(delay).text("late").delay(delay));

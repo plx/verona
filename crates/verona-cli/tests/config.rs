@@ -144,6 +144,51 @@ fn explain_a_key_or_subtree_across_files_env_and_flags() {
 }
 
 #[test]
+fn overrides_and_explain_accept_quoted_key_segments() {
+    let p = Project::new();
+    p.write(
+        "work/.verona/config.toml",
+        "[roles.\"my role\"]\nmodel = \"file\"\n",
+    );
+    let key = r#"roles."my role".model"#;
+    let data = report(
+        &mut p.run(&["explain", key, "-c", r#"roles."my role".model=x"#]),
+        0,
+    );
+    assert_eq!(data["key"], key);
+    let leaves = data["values"].as_array().unwrap();
+    assert_eq!(leaves.len(), 1);
+    assert_eq!(leaves[0]["key"], key);
+    assert_eq!(leaves[0]["value"], "x");
+    assert_eq!(leaves[0]["effective"]["layer"], "flags");
+    assert_eq!(leaves[0]["overridden"][0]["layer"], "project");
+    assert_eq!(leaves[0]["overridden"][0]["line"], 2);
+
+    // A diagnostic names the override with the key as the user wrote it,
+    // trimmed, rather than as the key path displays it.
+    p.write(
+        "work/.verona/config.toml",
+        "[roles.\"my role\"]\ndescription = \"d\"\n",
+    );
+    let flag = "providers.anthropic.roles.'my role'.effort=extreme";
+    let spaced = flag.replace("'.effort=", "'.effort =");
+    let invalid = report(&mut p.run(&["validate", "-c", &format!(" {spaced}")]), 1);
+    let error = invalid["error"].as_str().unwrap();
+    assert!(
+        error.contains(&format!("command-line override `{flag}`")),
+        "{error}"
+    );
+
+    for args in [&["explain", "a b"][..], &["explain", "a..b"]] {
+        let out = p.run(args).output().expect("execute CLI");
+        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+        assert_eq!(out.stdout, b"", "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("invalid key `"), "{args:?} {stderr}");
+    }
+}
+
+#[test]
 fn merged_toml_and_json_preserve_arrays_dates_special_floats_and_empty_tables() {
     let p = Project::new();
     p.write(
@@ -202,6 +247,34 @@ fn offline_validation_reports_warnings_and_rejects_runtime_configuration_errors(
             .unwrap()
             .contains("config.toml:1:")
     );
+}
+
+#[test]
+fn host_only_sections_validate_without_unknown_key_warnings() {
+    const HOST: &str = "home/config/config.toml";
+    let p = Project::new();
+    let sections =
+        "[sandbox]\nenabled = false\n\n[credentials.anthropic]\nenv = ['WORK_ANTHROPIC_KEY']\n";
+    p.write(HOST, sections);
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["warnings"], json!([]));
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert!(!text.contains("Warning"), "{text}");
+
+    // A misspelled section still warns, in both formats.
+    p.write(HOST, &format!("{sections}\n[sandboxx]\nenabled = true\n"));
+    let warnings = report(&mut p.run(&["validate"]), 0)["warnings"].clone();
+    let warnings = warnings.as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .expect("text")
+            .ends_with("unknown configuration key `sandboxx`"),
+        "{warnings:?}"
+    );
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert_eq!(text.matches("Warning:").count(), 1, "{text}");
+    assert!(text.contains("`sandboxx`"), "{text}");
 }
 
 #[test]
