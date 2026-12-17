@@ -668,6 +668,7 @@ impl StreamDecoder {
     }
 }
 
+// jscpd:ignore-start each adapter's decoder forwards SseDecoder to its own methods, #724
 impl SseDecoder for StreamDecoder {
     fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
         self.decode(frame)
@@ -682,6 +683,7 @@ impl SseDecoder for StreamDecoder {
         self.malformed(error)
     }
 }
+// jscpd:ignore-end
 
 /// A stream event kept verbatim.
 fn raw(event: &SseEvent, data: Value) -> ProviderEvent {

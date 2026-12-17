@@ -73,6 +73,7 @@ impl OtlpEndpoint {
     }
 }
 
+// jscpd:ignore-start verona-provider-openai's endpoint() checks the same; HttpEndpoint replaces both, #768
 impl FromStr for OtlpEndpoint {
     type Err = ExporterError;
 
@@ -90,6 +91,7 @@ impl FromStr for OtlpEndpoint {
         Ok(Self(url))
     }
 }
+// jscpd:ignore-end
 
 impl TryFrom<&str> for OtlpEndpoint {
     type Error = ExporterError;
