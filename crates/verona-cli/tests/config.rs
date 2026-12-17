@@ -296,6 +296,34 @@ fn offline_validation_reports_warnings_and_rejects_runtime_configuration_errors(
 }
 
 #[test]
+fn host_only_sections_validate_without_unknown_key_warnings() {
+    const HOST: &str = "home/config/config.toml";
+    let p = Project::new();
+    let sections =
+        "[sandbox]\nenabled = false\n\n[credentials.anthropic]\nenv = ['WORK_ANTHROPIC_KEY']\n";
+    p.write(HOST, sections);
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["warnings"], json!([]));
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert!(!text.contains("Warning"), "{text}");
+
+    // A misspelled section still warns, in both formats.
+    p.write(HOST, &format!("{sections}\n[sandboxx]\nenabled = true\n"));
+    let warnings = report(&mut p.run(&["validate"]), 0)["warnings"].clone();
+    let warnings = warnings.as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .expect("text")
+            .ends_with("unknown configuration key `sandboxx`"),
+        "{warnings:?}"
+    );
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert_eq!(text.matches("Warning:").count(), 1, "{text}");
+    assert!(text.contains("`sandboxx`"), "{text}");
+}
+
+#[test]
 fn home_anchored_permission_validation_uses_the_headless_runtime_home() {
     let project = Project::new();
     project.write("home/config/config.toml", "[[permissions.rules]]\neffect='deny'\ntool={name='read'}\nargs=[{path={anchor='home',glob='private/**'}}]\n");
@@ -485,4 +513,64 @@ fn validate_claude_rule_lists_in_their_source_layer() {
     ] {
         assert!(error.contains(expected), "{error}");
     }
+}
+
+// The CLI accepts these handlers but cannot end a session to run them (#795).
+#[test]
+fn validation_warns_about_session_end_hooks_the_cli_never_runs() {
+    let p = Project::new();
+    let handler = |name: &str, point: &str| {
+        format!(
+            "[[hooks.handlers]]\nname='{name}'\npoint='{point}'\ntype='command'\n\
+             command='/bin/true'\ntimeout_secs=5\n"
+        )
+    };
+    p.write(
+        "home/config/config.toml",
+        &handler("prompt-log", "user_message"),
+    );
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["warnings"], json!([]));
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert!(!text.contains("Warning"), "{text}");
+
+    p.write(
+        "home/config/config.toml",
+        &format!(
+            "{}{}",
+            handler("prompt-log", "user_message"),
+            handler("cleanup", "session_end")
+        ),
+    );
+    let result = report(&mut p.run(&["validate"]), 0);
+    assert_eq!(result["valid"], true);
+    let warnings = result["warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = warnings[0].as_str().expect("warning text");
+    for expected in ["session_end", "`cleanup`", "verona CLI", "issues/399"] {
+        assert!(warning.contains(expected), "{warning}");
+    }
+    assert!(!warning.contains("prompt-log"), "{warning}");
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert!(text.contains(&format!("Warning: {warning}\n")), "{text}");
+    assert!(text.ends_with("Configuration is valid.\n"), "{text}");
+
+    p.write("home/config/config.toml", "");
+    fs::create_dir_all(p.0.join(".claude")).expect("create Claude home");
+    let claude = json!({"hooks":{
+        "SessionEnd":[{"hooks":[{"type":"command","command":"echo done"}]}],
+        "Stop":[{"hooks":[{"type":"command","command":"echo stopped"}]}]
+    }});
+    p.write(".claude/settings.json", &claude.to_string());
+    let warnings = report(&mut p.run(&["validate"]), 0)["warnings"].clone();
+    assert_eq!(warnings.as_array().map(Vec::len), Some(1), "{warnings}");
+    let warning = warnings[0].as_str().expect("warning text");
+    assert!(warning.contains("session_end"), "{warning}");
+    assert!(
+        warning.contains("`claude.user.SessionEnd.0.0`"),
+        "{warning}"
+    );
+    assert!(
+        !warning.contains("Stop") && !warning.contains("echo"),
+        "{warning}"
+    );
 }

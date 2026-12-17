@@ -14,8 +14,9 @@ use verona_tools::registry::{RegistryError, ToolOrigin};
 
 use super::{
     AgentLoop, Authorizer, End, ExecutionResult, InvocationId, LoopError, Observations,
-    OperationId, Pending, ResultContext, SUBMIT_PLAN, ScheduleError, Spiller, ToolCallBlock,
-    ToolError, ToolResult, TurnPolicy, Value, redact, scope_tools, tool_outcome,
+    OperationId, Pending, Presented, Resolution, Resolved, ResultContext, SUBMIT_PLAN,
+    ScheduleError, Spiller, ToolCallBlock, ToolError, ToolResult, TurnPolicy, Value, redact,
+    scope_tools, tool_outcome,
 };
 use crate::{r#loop::LoopSetup, prepare::RequestPreamble};
 
@@ -135,6 +136,9 @@ impl AgentLoop {
         let mut input = TurnPolicy {
             observations: policy.observations,
             local_search: policy.local_search,
+            // Script calls are checked against the script stubs, before
+            // they reach the host and again after any hook rewrite.
+            presented: Presented::default(),
         };
         let (result, end) = loop {
             // Meter only active interpreter time here. Host operations have
@@ -199,7 +203,10 @@ impl AgentLoop {
             })
             .collect();
         let mut resolved = Cow::Borrowed(calls.as_slice());
-        let mut refusals = policy
+        let Resolved {
+            mut refusals,
+            arguments,
+        } = policy
             .resolve(self, &mut resolved, invocation, parent.at)
             .await?;
         for (index, call) in resolved.iter().enumerate() {
@@ -230,15 +237,12 @@ impl AgentLoop {
             remaining = rest;
             let mut pending = Vec::with_capacity(group.len());
             for &(index, call) in group {
+                let resolution = Resolution {
+                    refusal: refusals.get(&index).map(String::as_str),
+                    arguments: arguments.get(&index),
+                };
                 let op = auth
-                    .prepare(
-                        self,
-                        call,
-                        invocation,
-                        parent.at,
-                        refusals.get(&index).map(String::as_str),
-                        spiller,
-                    )
+                    .prepare(self, call, invocation, parent.at, resolution, spiller)
                     .await?;
                 effects.operations.push(op.id);
                 pending.push(op);
