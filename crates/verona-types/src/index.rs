@@ -2,7 +2,7 @@
 //! output, and [`SummaryPartIndex`], the position of a summary part in a
 //! reasoning block.
 //!
-//! Owned by #788: typed stream block indices and rate-limit dimensions.
+//! Owned by #788: Typed stream block indices and rate-limit dimensions.
 //!
 //! A provider adapter numbers the content blocks of one response from zero,
 //! in the order they start, and the client protocol's live events carry the
@@ -21,6 +21,11 @@
 //! or the Messages `index` of a content block, is not a block index. A
 //! decoder keeps it as a plain integer, calls it a wire index, and assigns
 //! the block index itself.
+//!
+//! # Rules
+//!
+//! - Keep both types 32 bits wide: the client protocol's schema gives them
+//!   `uint32` and `uint`, and TypeScript reads them as `number`.
 
 // `position` widens a `u32` to a `usize`, which loses nothing on any target
 // whose pointers are at least 32 bits wide.

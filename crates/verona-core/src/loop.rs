@@ -596,8 +596,11 @@ impl AgentLoop {
                 .get(&digest)
                 .map_err(SettingsError::from)?
                 .bytes;
-            providers.catalog =
-                Arc::new(verona_catalog::model::Catalog::thaw(&bytes).map_err(RoleError::from)?);
+            // Roles resolve against the catalog the session recorded. Bound
+            // adapters, such as OpenAI's, lower against it as well.
+            providers.set_catalog(Arc::new(
+                verona_catalog::model::Catalog::thaw(&bytes).map_err(RoleError::from)?,
+            ));
         } else if recorded.loop_config().is_err() {
             let frozen = providers.catalog.freeze().map_err(RoleError::from)?;
             catalog_ref = Some(session.put(&verona_store::objects::MediaType::JSON, &frozen)?);
@@ -2451,7 +2454,7 @@ mod tests {
                     .find(|r| r.seq == durable.seq)
                     .expect("journal row");
                 assert_eq!(durable.id, row.id);
-                assert_eq!(durable.recorded_at_ms, row.recorded_at.as_millis());
+                assert_eq!(durable.recorded_at_ms, row.recorded_at);
                 assert_eq!(
                     row.kind.as_str(),
                     match event.kind() {

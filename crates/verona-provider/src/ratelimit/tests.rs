@@ -26,6 +26,9 @@ fn token_count(tokens: u64) -> TokenBudget {
         output: 0,
     }
 }
+/// The wall-clock time the responses in these tests arrive at.
+const NOW: Timestamp = Timestamp::from_millis(1_735_689_600_000);
+
 fn headers(fields: &[(&'static str, &'static str)]) -> HeaderMap {
     let mut out = HeaderMap::new();
     for &(key, value) in fields {
@@ -123,11 +126,11 @@ async fn cancelled_waiters_and_oversized_requests_do_not_consume_capacity() {
 async fn response_headers_install_persistent_rates_and_conservative_remaining_counts() {
     let registry = RateLimits::new(Limits::default(), Duration::from_secs(61));
     let k = key("a", None);
-    registry
-        .acquire(k.clone(), EMPTY)
-        .await
-        .unwrap()
-        .observe(StatusCode::OK, &HeaderMap::new());
+    registry.acquire(k.clone(), EMPTY).await.unwrap().observe(
+        StatusCode::OK,
+        &HeaderMap::new(),
+        NOW,
+    );
     let first = registry.acquire(k.clone(), token_count(5)).await.unwrap();
     let later = registry.acquire(k.clone(), token_count(3)).await.unwrap();
     // The newer call finished without headers before the first reply arrived.
@@ -139,6 +142,7 @@ async fn response_headers_install_persistent_rates_and_conservative_remaining_co
             ("x-ratelimit-remaining-tokens", "3"),
             ("x-ratelimit-reset-tokens", "4s"),
         ]),
+        NOW,
     );
     let start = Instant::now();
     drop(registry.acquire(k.clone(), token_count(1)).await.unwrap());
@@ -160,6 +164,7 @@ async fn exhausted_reported_tokens_replenish_before_full_reset() {
             ("anthropic-ratelimit-input-tokens-remaining", "0"),
             ("anthropic-ratelimit-input-tokens-reset", "60s"),
         ]),
+        NOW,
     );
     let start = Instant::now();
     drop(
@@ -177,11 +182,11 @@ async fn exhausted_reported_tokens_replenish_before_full_reset() {
 async fn stale_headers_do_not_reopen_a_newer_exhausted_budget() {
     let registry = RateLimits::new(Limits::default(), Duration::from_secs(1));
     let k = key("a", None);
-    registry
-        .acquire(k.clone(), EMPTY)
-        .await
-        .unwrap()
-        .observe(StatusCode::OK, &HeaderMap::new());
+    registry.acquire(k.clone(), EMPTY).await.unwrap().observe(
+        StatusCode::OK,
+        &HeaderMap::new(),
+        NOW,
+    );
     let old = registry.acquire(k.clone(), EMPTY).await.unwrap();
     let new = registry.acquire(k.clone(), EMPTY).await.unwrap();
     new.observe(
@@ -190,10 +195,12 @@ async fn stale_headers_do_not_reopen_a_newer_exhausted_budget() {
             ("x-ratelimit-remaining-requests", "0"),
             ("x-ratelimit-reset-requests", "2m0s"),
         ]),
+        NOW,
     );
     old.observe(
         StatusCode::OK,
         &headers(&[("x-ratelimit-remaining-requests", "200")]),
+        NOW,
     );
     assert!(matches!(
         registry.acquire(k, EMPTY).await,
@@ -213,6 +220,7 @@ async fn anthropic_input_and_output_are_separate_and_retry_after_is_shared() {
             ("anthropic-ratelimit-input-tokens-limit", "90"),
             ("anthropic-ratelimit-output-tokens-limit", "10"),
         ]),
+        NOW,
     );
     assert!(matches!(
         registry
@@ -249,10 +257,35 @@ async fn anthropic_input_and_output_are_separate_and_retry_after_is_shared() {
             ("anthropic-ratelimit-requests-remaining", "0"),
             ("anthropic-ratelimit-requests-reset", "2025-01-01T00:00:03Z"),
         ]),
-        SystemTime::try_from("2025-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap()).unwrap(),
+        NOW,
     )
     .unwrap();
     assert_eq!(absolute.reset, Some(Duration::from_secs(3)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_after_date_and_a_reset_time_are_measured_from_the_response_time() {
+    let registry = RateLimits::new(Limits::default(), Duration::from_secs(30));
+    let k = key("dated", None);
+    // NOW is 2025-01-01T00:00:00Z, long before the system's clock.
+    registry.acquire(k.clone(), EMPTY).await.unwrap().observe(
+        StatusCode::TOO_MANY_REQUESTS,
+        &headers(&[("retry-after", "Wed, 01 Jan 2025 00:00:05 GMT")]),
+        NOW,
+    );
+    let start = Instant::now();
+    let reservation = registry.acquire(k.clone(), EMPTY).await.unwrap();
+    assert_eq!(start.elapsed(), Duration::from_secs(5));
+    reservation.observe(
+        StatusCode::OK,
+        &headers(&[
+            ("x-ratelimit-remaining-requests", "0"),
+            ("x-ratelimit-reset-requests", "2025-01-01T00:00:07Z"),
+        ]),
+        NOW.saturating_add(Duration::from_secs(5)),
+    );
+    drop(registry.acquire(k, EMPTY).await.unwrap());
+    assert_eq!(start.elapsed(), Duration::from_secs(7));
 }
 
 proptest! {
@@ -288,6 +321,7 @@ async fn a_cold_key_waits_for_quota_discovery_and_recovers_a_cancelled_probe() {
     next.observe(
         StatusCode::OK,
         &headers(&[("x-ratelimit-limit-requests", "60")]),
+        NOW,
     );
     let begin = Instant::now();
     drop(limits.acquire(k, EMPTY).await.unwrap());
@@ -325,7 +359,7 @@ async fn idle_keys_expire_without_discarding_active_cooldowns() {
         .acquire(key("old", None), EMPTY)
         .await
         .unwrap()
-        .observe(StatusCode::OK, &HeaderMap::new());
+        .observe(StatusCode::OK, &HeaderMap::new(), NOW);
     registry
         .acquire(key("held", None), EMPTY)
         .await
@@ -333,6 +367,7 @@ async fn idle_keys_expire_without_discarding_active_cooldowns() {
         .observe(
             StatusCode::TOO_MANY_REQUESTS,
             &headers(&[("retry-after", "7200")]),
+            NOW,
         );
     tokio::time::advance(Duration::from_secs(3601)).await;
     drop(registry.acquire(key("new", None), EMPTY).await.unwrap());

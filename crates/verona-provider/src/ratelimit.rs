@@ -10,12 +10,13 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::{Index, IndexMut};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use governor::Quota;
 use http::{HeaderMap, StatusCode};
 use tokio::sync::{Mutex as Queue, watch};
 use tokio::time::Instant;
+use verona_types::time::Timestamp;
 
 use crate::adapter::{Credentials, LoweredRequest};
 use crate::http::parse_retry_after;
@@ -397,13 +398,12 @@ impl fmt::Debug for Reservation {
 impl Reservation {
     /// Applies provider headers before releasing this request from the
     /// outstanding set. A stale reply cannot replace a newer budget.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 takes the rate limiter's wall-clock time from an injected clock"
-    )]
-    pub fn observe(self, status: StatusCode, headers: &HeaderMap) {
+    ///
+    /// `wall` is the wall-clock time the response arrived, from the
+    /// client's [`Clock`](verona_types::time::Clock). A `retry-after` date
+    /// and an absolute reset time are measured from it.
+    pub fn observe(self, status: StatusCode, headers: &HeaderMap, wall: Timestamp) {
         let now = Instant::now();
-        let wall = SystemTime::now();
         let mut state = self
             .entry
             .state

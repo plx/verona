@@ -42,8 +42,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `CommandId` (`crates/verona-protocol/src/command.rs`) is the client's id,
   not `verona_model::id::CommandId`. #780 renames it `ClientCommandId` and
   merges this crate's `ApprovalId` with `verona-permissions`'.
-- `DurableEvent.recorded_at_ms` is an `i64` until #762 makes it a
-  `Timestamp`. Role, provider and model fields are `String` until #759.
+- `DurableEvent.recorded_at_ms` is a `Timestamp` that the schema and the
+  bindings describe as `i64`. Role, provider and model fields are `String`
+  until #759.
 - Block and summary-part indices are `verona-types`' `BlockIndex` and
   `SummaryPartIndex`. Their fields keep `schemars(with = ...)` and
   `ts(as = ...)`, so the schema formats stay `uint32` and `uint`.

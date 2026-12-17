@@ -12,6 +12,7 @@ publish.workspace = true
 verona-content = { workspace = true }
 verona-types = { workspace = true }
 verona-tokens = { workspace = true }
+verona-types = { workspace = true }
 blake3 = { workspace = true }
 governor = { workspace = true }
 jiff = { workspace = true }

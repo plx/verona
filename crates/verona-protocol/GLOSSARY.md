@@ -11,8 +11,8 @@ Shared terms, including the two command ids, and the Types table are in the
   every journal event is shown. An ephemeral event (`EphemeralEvent`), such as
   a text delta, has no `Seq` and is never replayed. A `Rejection` answers a
   command the engine did not carry out, and recorded nothing.
-  `DurableEvent.recorded_at_ms: i64` is for display only; #762 makes it a
-  `Timestamp` with the same JSON.
+  `DurableEvent.recorded_at_ms`, a `Timestamp` sent as a number of
+  milliseconds, is for display only.
 - **Resume point**: a client asks for durable events strictly after the last
   `Seq` it saw, `Subscribe.after` (`crates/verona-protocol/src/wire.rs`);
   zero replays everything. `Cursor::observe`
