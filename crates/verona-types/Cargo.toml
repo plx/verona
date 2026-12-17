@@ -1,6 +1,6 @@
 [package]
 name = "verona-types"
-description = "Shared vocabulary types. No I/O."
+description = "Shared vocabulary types and the clock. No I/O except reading the wall clock."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

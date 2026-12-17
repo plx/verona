@@ -273,7 +273,7 @@ impl Engine {
         self.ensure_running()?;
         sessions.retain(|_, weak| weak.strong_count() != 0);
         let store = &self.builder.store;
-        let env = SessionEnv::new(store.clone(), store.objects().clone());
+        let env = SessionEnv::for_project(store);
         let id = match &command.command {
             Command::StartSession { .. } => {
                 // Protect lookup + creation across engines using this project.

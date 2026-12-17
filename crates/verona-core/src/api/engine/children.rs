@@ -601,10 +601,7 @@ impl Engine {
 
     fn open_child(&self, reservation: &Reservation) -> Result<SessionHandle, ErrorInfo> {
         let id = reservation.task.sent.target_session_id;
-        let env = SessionEnv::new(
-            self.builder.store.clone(),
-            self.builder.store.objects().clone(),
-        );
+        let env = SessionEnv::for_project(&self.builder.store);
         let mut sessions = lock(&self.sessions);
         self.ensure_running()?;
         if env.journal.head(&id).map_err(storage)? != Seq::ZERO {

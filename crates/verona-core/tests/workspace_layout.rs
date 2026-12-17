@@ -10,6 +10,9 @@
 //! - `verona-model` and `verona-content` depend on nothing in the workspace
 //!   except each other and `verona-types`, and only on the no-I/O
 //!   dependencies in [`PURE_ALLOWED`].
+//! - No Rust source file of `verona-model` or `verona-content` names
+//!   `SystemClock`, the one wall-clock reader in `verona-types`. They take a
+//!   `Clock` from their caller instead.
 //! - Every external entry on those two lists is used by a crate the list
 //!   governs, so the lists cannot go stale.
 //! - `verona-cli` is the only binary crate, and its binary is named `verona`.
@@ -209,6 +212,43 @@ fn model_and_content_stay_pure() {
             assert!(
                 PURE_ALLOWED.contains(&dep),
                 "{n} depends on {dep}, which is not on the no-I/O allowlist"
+            );
+        }
+    }
+}
+
+/// Every `.rs` file under `dir`, at any depth.
+fn rust_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in
+            std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn pure_crates_never_name_the_system_clock() {
+    let meta = metadata();
+    for n in PURE_CRATES {
+        let files = rust_files(&crate_dir(package(&meta, n)));
+        assert!(!files.is_empty(), "{n} has no Rust source files");
+        for file in files {
+            let text = std::fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+            assert!(
+                !text.contains("SystemClock"),
+                "{} names SystemClock, but {n} must take a Clock from its caller",
+                file.display()
             );
         }
     }
