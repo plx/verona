@@ -1170,25 +1170,19 @@ mod tests {
         assert!(nested.is_dir());
 
         let blocked = tmp.0.join("file");
-        std::fs::write(&blocked, b"").expect("write");
+        fs::write(&blocked, b"").expect("write");
         assert!(create_private_dir(&blocked.join("dir")).is_err());
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = |dir: &Path| {
-                std::fs::metadata(dir)
-                    .expect("metadata")
-                    .permissions()
-                    .mode()
-            };
+            let mode = |dir: &Path| fs::metadata(dir).expect("metadata").permissions().mode();
             for dir in [tmp.0.join("a"), nested.clone()] {
                 assert_eq!(mode(&dir) & 0o077, 0, "{dir:?}: {:o}", mode(&dir));
             }
             let shared = tmp.0.join("shared");
-            std::fs::create_dir(&shared).expect("mkdir");
-            std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755))
-                .expect("chmod");
+            fs::create_dir(&shared).expect("mkdir");
+            fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).expect("chmod");
             create_private_dir(&shared).expect("existing");
             assert_eq!(mode(&shared) & 0o777, 0o755);
         }
