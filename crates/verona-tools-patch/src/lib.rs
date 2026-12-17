@@ -421,7 +421,6 @@ fn decode_for_update(given: &Path, bytes: &[u8]) -> Result<Decoded, String> {
         DecodeError::UnsupportedEncoding(encoding) => {
             format!("{display} is encoded as {encoding}, which the edit tools cannot write.")
         }
-        other => format!("{display} cannot be edited as text: {other}."),
     })?;
     if decoded.lossy {
         return Err(format!(
