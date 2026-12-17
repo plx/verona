@@ -178,7 +178,7 @@ impl EngineBuilder {
         self
     }
 
-    /// Sets permission rules, limits and the approval fallback.
+    /// Sets permission rules, limits and how long approvals may wait.
     #[must_use]
     pub fn permissions(mut self, config: SchedulerConfig) -> Self {
         self.permissions = config;
@@ -194,6 +194,8 @@ impl EngineBuilder {
     }
 
     /// Routes permission questions to the session handle's approval stream.
+    /// When the timeout of [`SchedulerConfig::approvals`] passes, the engine
+    /// withdraws the unanswered question and denies the call.
     #[must_use]
     pub const fn interactive_approvals(mut self) -> Self {
         self.interactive = true;

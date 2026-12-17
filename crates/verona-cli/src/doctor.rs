@@ -314,6 +314,20 @@ fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) 
     }
 }
 
+fn check_permissions(report: &mut Report, config: &Config, host: &Config) {
+    if settings::rules(config).is_err()
+        || settings::permission_mode(config).is_err()
+        || settings::permission_mode(host).is_err()
+        || verona_permissions::approval::ApprovalConfig::from_config(config).is_err()
+    {
+        report.failed(
+            "permissions",
+            "The permission rules, default mode or approval timeout are invalid.",
+            "Correct permissions.rules, permissions.default_mode and permissions.approval_timeout_ms in your settings.",
+        );
+    }
+}
+
 fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &StorageLayout) {
     report.add("config", Status::Ok, "Loaded layered configuration.", None);
     for warning in config.warnings() {
@@ -344,16 +358,7 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
             ),
         }
     }
-    if settings::rules(config).is_err()
-        || settings::permission_mode(config).is_err()
-        || settings::permission_mode(host).is_err()
-    {
-        report.failed(
-            "permissions",
-            "The permission rules or default mode are invalid.",
-            "Correct permissions.rules and permissions.default_mode in your settings.",
-        );
-    }
+    check_permissions(report, config, host);
     if let Some(section) = config.values().get(MCP.name) {
         match section.get("servers").and_then(|v| v.as_table()) {
             Some(servers) => {
@@ -488,7 +493,7 @@ fn check_credentials(
     let mut transports: BTreeSet<_> = chat.names().collect();
     for builtin in BuiltinProvider::ALL {
         let provider = builtin.id();
-        if builtin.adapter().is_ok() {
+        if builtin.adapter(None).is_ok() {
             transports.insert(provider);
         } else {
             report.failed(

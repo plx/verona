@@ -239,6 +239,7 @@ fn offline_validation_reports_warnings_and_rejects_runtime_configuration_errors(
         "checks.after_edit=0",
         "credentials.anthropic.env=4",
         "permissions.rules=42",
+        "permissions.approval_timeout_ms=0",
     ] {
         let bad = report(&mut p.run(&["validate", "-c", setting]), 1);
         assert!(bad["error"].is_string(), "{setting}");
