@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use toml::Value;
-use verona_config::layer::{KeyPath, Layer, Location, Origin};
+use verona_config::layer::{KeyPath, Layer, Location, Origin, Override};
 use verona_config::load::{Config, ConfigError, Loader, WarningKind, local_file, project_file};
 use verona_config::schema::{CREDENTIALS, PERMISSIONS, ROLES, SANDBOX, Section, SectionSpec};
 
@@ -485,6 +485,56 @@ fn parse_errors_name_the_file_and_line() {
     };
     assert_eq!(path, &local_file(&dir));
     assert_eq!(location.line, 2);
+}
+
+#[test]
+fn parsed_overrides_apply_in_order_with_text_flags() {
+    let parsed = |text: &str| Override::parse(text).expect("valid override");
+    let config = Loader::new()
+        .flag("a.x=1")
+        .overrides([parsed(" a.x = 2"), parsed(r#"roles."a=b".model=c=d"#)])
+        .flags(["a.y=3", "a.y=4"])
+        .overrides([parsed("a.y=5")])
+        .load()
+        .expect("loads");
+    let origin = |text: &str| {
+        let provenance = config.provenance(&key(text)).expect("set");
+        assert_eq!(provenance.layer(), Layer::Flags);
+        provenance.origin().clone()
+    };
+
+    assert_eq!(config.get(&key("a.x")), Some(&Value::from(2)));
+    assert_eq!(
+        origin("a.x"),
+        Origin::Flag {
+            text: "a.x= 2".into()
+        }
+    );
+    assert_eq!(config.get(&key("a.y")), Some(&Value::from(5)));
+    assert_eq!(
+        config.get(&key(r#"roles."a=b".model"#)),
+        Some(&Value::from("c=d"))
+    );
+    assert_eq!(
+        origin(r#"roles."a=b".model"#),
+        Origin::Flag {
+            text: r#"roles."a=b".model=c=d"#.into()
+        }
+    );
+
+    // A text flag keeps its text, as given, as the origin.
+    let config = Loader::new()
+        .overrides([parsed("a.x=2")])
+        .flag(" a.x = 1")
+        .load()
+        .expect("loads");
+    assert_eq!(config.get(&key("a.x")), Some(&Value::from(1)));
+    assert_eq!(
+        config.provenance(&key("a.x")).map(|p| p.origin().clone()),
+        Some(Origin::Flag {
+            text: " a.x = 1".into()
+        })
+    );
 }
 
 #[test]

@@ -139,7 +139,7 @@ pub(crate) struct TypeMacro {
     pub(crate) always_public: bool,
 }
 
-/// A call to a macro in item position.
+/// A call to a macro in item position, once for each type it may name.
 #[derive(Debug, Clone)]
 pub(crate) struct MacroCall {
     pub(crate) krate: String,
@@ -149,8 +149,9 @@ pub(crate) struct MacroCall {
     pub(crate) test: bool,
     /// The last segment of the macro's path, such as `string_id`.
     pub(crate) macro_name: String,
-    /// The first identifier outside any group that starts with an uppercase
-    /// letter: the type that a type-defining macro defines.
+    /// The type that a type-defining macro defines: in the call's part
+    /// between top-level `;`s, the first identifier outside any group that
+    /// starts with an uppercase letter.
     pub(crate) type_name: String,
     /// `Some(true)` after a plain `pub`, `Some(false)` after `pub(..)`, and
     /// `None` when the call names no visibility.
@@ -300,7 +301,7 @@ impl Facts {
                 .iter()
                 .filter(|m| m.name == call.macro_name)
                 .peekable();
-            if macros.peek().is_none() || call.type_name.is_empty() {
+            if macros.peek().is_none() {
                 continue;
             }
             let always_public = macros.any(|m| m.always_public);
@@ -412,27 +413,38 @@ fn is_compile_time_macro(name: &str) -> bool {
     r7::COMPILE_TIME_MACROS.contains(&name) || name.starts_with("include")
 }
 
-/// The first identifier outside any group that starts with an uppercase
-/// letter, and the visibility written before it.
-fn macro_type_name(tokens: &TokenStream) -> Option<(String, usize, Option<bool>)> {
+/// For each part of a macro call between top-level `;`s, the first
+/// identifier outside any group that starts with an uppercase letter, and
+/// the visibility written before it in that part. A call that lists several
+/// types, as `define_id!` does, names one in each part.
+fn macro_type_names(tokens: &TokenStream) -> Vec<(String, usize, Option<bool>)> {
+    let mut names = Vec::new();
     let mut public = None;
+    let mut part_has_type = false;
     let mut trees = tokens.clone().into_iter().peekable();
     while let Some(tree) = trees.next() {
-        let TokenTree::Ident(ident) = tree else {
-            continue;
-        };
-        let text = ident.to_string();
-        if text == "pub" {
-            let restricted = matches!(
-                trees.peek(),
-                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
-            );
-            public = Some(!restricted);
-        } else if text.starts_with(|c: char| c.is_ascii_uppercase()) {
-            return Some((text, line(ident.span()), public));
+        match tree {
+            TokenTree::Punct(punct) if punct.as_char() == ';' => {
+                public = None;
+                part_has_type = false;
+            }
+            TokenTree::Ident(ident) if !part_has_type => {
+                let text = ident.to_string();
+                if text == "pub" {
+                    let restricted = matches!(
+                        trees.peek(),
+                        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+                    );
+                    public = Some(!restricted);
+                } else if text.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    names.push((text, line(ident.span()), public));
+                    part_has_type = true;
+                }
+            }
+            _ => {}
         }
     }
-    None
+    names
 }
 
 /// Visits one file. See the module docs.
@@ -788,18 +800,18 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
                 self.literal_types_in(&ident.to_string(), node.mac.tokens.clone());
             }
         } else if let Some(segment) = node.mac.path.segments.last() {
-            let (type_name, line, public) = macro_type_name(&node.mac.tokens)
-                .unwrap_or_else(|| (String::new(), line(segment.ident.span()), None));
-            self.facts.macro_calls.push(MacroCall {
-                krate: self.src.krate.to_owned(),
-                path: self.src.path.to_owned(),
-                line,
-                scope: self.scope(),
-                test: self.in_test(),
-                macro_name: segment.ident.to_string(),
-                type_name,
-                public,
-            });
+            for (type_name, line, public) in macro_type_names(&node.mac.tokens) {
+                self.facts.macro_calls.push(MacroCall {
+                    krate: self.src.krate.to_owned(),
+                    path: self.src.path.to_owned(),
+                    line,
+                    scope: self.scope(),
+                    test: self.in_test(),
+                    macro_name: segment.ident.to_string(),
+                    type_name,
+                    public,
+                });
+            }
         }
         visit::visit_item_macro(self, node);
         if test {

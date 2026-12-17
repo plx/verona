@@ -503,6 +503,30 @@ fn external_files_require_host_authorization_after_symlink_resolution() {
 }
 
 #[test]
+fn home_imports_expand_against_the_host_supplied_home_only() {
+    use verona_instructions::{imports::InstructionSettings, layouts::HarnessHomes};
+    let tmp = TempDir::new();
+    tmp.write("repo/CLAUDE.md", "@~/notes/rules.md");
+    let rules = tmp.write("home/notes/rules.md", "Home rules fixture");
+    let settings = InstructionSettings {
+        external_imports: vec![rules.clone()],
+        ..InstructionSettings::default()
+    };
+    let loader = InstructionLoader::new(tmp.path().join("repo")).with_settings(settings);
+    // With no home from the host, `~` has nothing to expand to, whatever the
+    // test process's own home directory is.
+    let without = loader.load().unwrap();
+    assert!(!without.contains(&rules));
+    assert!(without.skipped.is_empty(), "{:?}", without.skipped);
+    let with = loader
+        .with_harness_homes(HarnessHomes::under(tmp.path().join("home")))
+        .load()
+        .unwrap();
+    assert!(with.contains(&rules));
+    assert!(with.text.contains("Home rules fixture"));
+}
+
+#[test]
 fn oversized_import_does_not_consume_the_budget_for_smaller_files() {
     let tmp = TempDir::new();
     tmp.write("CLAUDE.md", "@big @ok");

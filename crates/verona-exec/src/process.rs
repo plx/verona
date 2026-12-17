@@ -812,12 +812,13 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_process_environment_overrides_cannot_reintroduce_provider_keys() {
-        let spec = CommandSpec::program("/usr/bin/env", Vec::<OsString>::new())
-            .env_clear()
-            .env("OPENAI_API_KEY", "fixture-only")
-            .env("ANTHROPIC_API_KEY", "fixture-only")
-            .env("OPENROUTER_API_KEY", "fixture-only")
-            .env("VERONA_FIXTURE_NORMAL", "retained");
+        let mut spec = CommandSpec::program("/usr/bin/env", Vec::<OsString>::new()).env_clear();
+        for (_, names) in verona_credentials::resolve::DEFAULT_ENV_VARS {
+            for name in *names {
+                spec = spec.env(name, "fixture-only");
+            }
+        }
+        let spec = spec.env("VERONA_FIXTURE_NORMAL", "retained");
         let output = run(&spec, pending()).await.unwrap();
         assert!(output.success());
         assert_eq!(
