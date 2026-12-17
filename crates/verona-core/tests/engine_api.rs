@@ -1,4 +1,10 @@
 //! Complete scripted sessions driven by client commands alone (#116, #693).
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the crash test reruns this binary as a writer child, and VERONA_UPDATE_DECISION_PAIRS rewrites the checked-in decision pairs"
+)]
+
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;

@@ -46,8 +46,8 @@ In this crate "provider" always means the registration key, `ProviderId`.
   value whole: the chain's role defaults, then the preference, then the
   session override. `Settings` is the effort and merged params handed to the
   adapter; `model_config` (`crates/verona-core/src/roles.rs`) writes params it
-  does not recognize into the extras under the adapter id, which Bedrock and
-  Vertex reject (#731).
+  does not recognize into the extras under the key the adapter's wire dialect
+  reads (`WireDialect::extras_key`).
 - **Effort**: `ReasoningEffort` (`crates/verona-types/src/effort.rs`), the
   same type a canonical request carries, so `verona-core` passes a resolved
   effort on unchanged. `Effort` (`crates/verona-roles/src/prefs.rs`) is a

@@ -267,9 +267,17 @@ pub struct CanonicalRequest {
     /// The final response schema requested from a capable provider (#259).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
-    /// Provider-specific request fields, keyed by provider name, such as
-    /// `"anthropic"`. Each adapter reads only its own entry and records
-    /// anything it could not apply.
+    /// Provider-specific request fields, by namespace. An adapter that
+    /// speaks Anthropic Messages reads the `"anthropic"` entry whatever its
+    /// id, so Bedrock and Vertex AI (for Claude models) read the same entry
+    /// as the Anthropic adapter. An adapter that speaks any other dialect
+    /// reads the entry under its own [`AdapterInfo::id`].
+    /// [`WireDialect::extras_key`] names the key for an adapter and model.
+    /// Each adapter reads only its own entry and records or rejects anything
+    /// it could not apply.
+    ///
+    /// [`AdapterInfo::id`]: crate::adapter::AdapterInfo::id
+    /// [`WireDialect::extras_key`]: crate::adapter::WireDialect::extras_key
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extras: BTreeMap<String, Map<String, Value>>,
 }

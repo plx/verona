@@ -26,9 +26,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   behind the same endpoint has no `deployment_scope`.
 - An envelope change bumps the adapter's own version prefix (`1-messages-`,
   `v1-messages-`); a wrapped lowerer's change shows in its embedded version.
-- Role params reach Bedrock and Vertex under the `anthropic` extras key.
-  Today `model_config` (`crates/verona-core/src/roles.rs`) writes them under
-  the adapter id, which they reject (#731).
+- Role params reach Bedrock and Vertex under the `anthropic` extras key,
+  which `WireDialect::extras_key` names for their Messages dialect.
 
 ## Types
 

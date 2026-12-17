@@ -292,8 +292,8 @@ pub(crate) fn environment(ctx: &ToolContext) -> Result<&Arc<dyn Environment>, To
 pub(crate) struct Target {
     /// The resolved path, which the environment and the tracker use.
     pub(crate) path: PathBuf,
-    /// The path to show the model and the client: relative to the primary
-    /// root when the file is under it, and absolute otherwise.
+    /// The path to show the model and the client, as
+    /// [`Roots::display`](verona_exec::env::Roots::display) renders it.
     pub(crate) display: String,
 }
 
@@ -303,11 +303,7 @@ impl Target {
         let resolved = env
             .resolve(Path::new(path))
             .map_err(|error| env_error("resolve", path, error))?;
-        let display = match resolved.strip_prefix(env.roots().primary()) {
-            Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
-            Ok(relative) => relative.display().to_string(),
-            Err(_) => resolved.display().to_string(),
-        };
+        let display = env.roots().display(&resolved);
         Ok(Self {
             path: resolved,
             display,

@@ -202,6 +202,22 @@ fn adjacency_omissions_and_every_source_survive_lowering() {
 }
 
 #[test]
+fn request_settings_stay_under_the_provider_name() {
+    let chat = client("https://example.test/v1");
+    let mut input = request();
+    let dialect = chat.dialect(&input.model);
+    assert_eq!(dialect, WireDialect::ChatCompletions);
+    let key = dialect.extras_key("custom");
+    assert_eq!(key, chat.info().id);
+    input.extras.insert(
+        key.to_owned(),
+        serde_json::Map::from_iter([("temperature".to_owned(), json!(0.25))]),
+    );
+    let body: Value = serde_json::from_slice(&chat.lower(&input).unwrap().body).unwrap();
+    assert_eq!(body["temperature"], 0.25);
+}
+
+#[test]
 fn deployment_identity_and_transport_fields_are_host_owned() {
     for bad in [
         "file:///secret",

@@ -21,9 +21,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A change to the built-in roles updates the table in
   [docs/roles.md](../../docs/roles.md#built-in-roles); each model they name
   stays in the bundled catalog, current and fit for its role.
-- A configuration error names the key and its file and line. Today
-  `RolesConfigError::source` hides `Error::source` on the concrete type
-  (#723).
+- A configuration error names the key and its file and line, which
+  `RolesConfigError::location` returns.
 
 ## Types
 

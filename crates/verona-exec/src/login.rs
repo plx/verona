@@ -224,6 +224,10 @@ const STARTUP: &[&str] = &[
     "XDG_DATA_HOME",
 ];
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "copies named parent variables into the login shell's cleared environment, which Verona does not interpret"
+)]
 async fn probe(
     local: &LocalEnvironment,
     secrets: &SecretEnvironment,
