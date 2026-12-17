@@ -229,6 +229,7 @@ verona-tools-fs = { path = "crates/verona-tools-fs" }
 verona-tools-patch = { path = "crates/verona-tools-patch" }
 verona-tools-session = { path = "crates/verona-tools-session" }
 verona-tools-web = { path = "crates/verona-tools-web" }
+verona-types = { path = "crates/verona-types" }
 
 # Serialization and common types.
 serde = { version = "1.0.230", features = ["derive"] }

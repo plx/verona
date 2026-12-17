@@ -33,6 +33,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::layout::staging_dir;
+
 /// The blake3 digest of an object's bytes, which is also its address.
 ///
 /// Displays and parses as 64 lowercase hexadecimal characters, and serializes
@@ -477,7 +479,7 @@ impl FsObjectStore {
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
         let created = !root.try_exists()?;
-        fs::create_dir_all(root.join("tmp"))?;
+        fs::create_dir_all(staging_dir(&root))?;
         if created && let Some(parent) = root.parent().filter(|p| !p.as_os_str().is_empty()) {
             sync_dir(parent)?;
         }
@@ -522,9 +524,7 @@ impl FsObjectStore {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        self.root
-            .join("tmp")
-            .join(format!("{}-{nanos}-{n}.tmp", std::process::id()))
+        staging_dir(&self.root).join(format!("{}-{nanos}-{n}.tmp", std::process::id()))
     }
 
     /// Opens an object file and parses its header, leaving the reader at the
@@ -850,7 +850,7 @@ mod tests {
         let path = store.object_path(&digest.unwrap());
         let shard = path.parent().unwrap();
         assert_eq!(fs::read_dir(shard).unwrap().count(), 1);
-        assert_eq!(fs::read_dir(dir.0.join("tmp")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(staging_dir(&dir.0)).unwrap().count(), 0);
     }
 
     #[test]
@@ -1089,7 +1089,7 @@ mod tests {
             assert_eq!(outcomes.iter().filter(|o| o.created).count(), 1);
             let stored = store.meta(&Digest::of(b"contested")).unwrap();
             assert!(outcomes.iter().all(|o| o.meta == stored));
-            assert_eq!(fs::read_dir(dir.0.join("tmp")).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(staging_dir(&dir.0)).unwrap().count(), 0);
         }
     }
 
