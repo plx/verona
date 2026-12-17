@@ -164,12 +164,20 @@ macro_rules! define_id {
             /// Wraps a UUID. The UUID is not checked; ids from an [`IdGen`]
             /// are version 7.
             #[must_use]
+            #[expect(
+                clippy::same_name_method,
+                reason = "a const fn twin of the Id method, which a trait method cannot be"
+            )]
             pub const fn from_uuid(uuid: Uuid) -> Self {
                 Self(uuid)
             }
 
             /// The UUID underneath.
             #[must_use]
+            #[expect(
+                clippy::same_name_method,
+                reason = "a const fn twin of the Id method, which a trait method cannot be"
+            )]
             pub const fn as_uuid(&self) -> Uuid {
                 self.0
             }

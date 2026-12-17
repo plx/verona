@@ -35,8 +35,14 @@ underscores, periods and hyphens. The response can identify a different
 model snapshot. The provider ID includes the resource and deployment, so
 the next request can reuse bound reasoning only within that deployment.
 Use the ID returned by `client.info()` for provider-specific options and
-the provider field on uploaded file handles. Handles from another resource
-or deployment are rejected during preparation. The transport also supports
+the provider field on uploaded file handles. The adapter reports the
+Responses wire dialect, so the engine puts role parameters such as
+`temperature` under that ID and builds each request with the Responses
+conversation rules. Scope tools and compaction work from recorded
+invocations, and the journal does not yet record a dialect, so they still
+apply the Messages rules to an Azure invocation. Handles from another
+resource or deployment are rejected during preparation. The transport
+also supports
 [remote images and PDF documents](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses)
 for models that accept those inputs.
 

@@ -96,7 +96,9 @@ fn object<T: serde::de::DeserializeOwned>(store: &ProjectStore, reference: Objec
 
 fn history(f: &Fixture, roles: &[&str], last: &str, operation: &str) {
     let layout = StorageLayout::under_home(f.0.join("home"));
-    let project = layout.project_data(&ProjectIdentity::resolve(&f.0).expect("project"));
+    let project = layout
+        .project_data(&ProjectIdentity::resolve(&f.0).expect("project"))
+        .expect("project data");
     let store = ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("project store");
     let id = store.session_ids().expect("sessions")[0];
     let events = store.read_events(&id, Seq::ZERO).expect("journal");

@@ -23,18 +23,17 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   projection change raises `PROJECTION_VERSION`.
 - A new event kind needs a hand check of the `_ =>` arms in
   `ModelIndexer::facts` and `index_event`.
-- Take times and ids from the caller's clock and `IdGen`. Today
-  `ProjectStore::commit_lifecycle` uses `SystemIdGen` and
-  `UnixMillis::now` (#762).
+- Take times and ids from a `Clock` and `IdGen` the caller chose. The
+  store's own lifecycle events use the `ProjectStore`'s
+  (`ProjectStore::with_clock`, `ProjectStore::with_ids`).
 - Every call can block, on fsync or up to `DEFAULT_BUSY_TIMEOUT` on a
   lock, so async code calls it on a blocking thread. Today the session
   writer does not (#793).
 
 ## Types
 
-- `SessionId`, `EventId` and `Timestamp` from `verona-model`. Today
-  `Journal` takes `session: &str` (#763), and `NewEvent` and `StoredEvent`
-  carry `UnixMillis` (#762).
+- `SessionId`, `EventId` and `Timestamp` from `verona-model`, `Clock`
+  from `verona-types`. Today `Journal` takes `session: &str` (#763).
 - Objects are addressed by `verona_types::Blake3Digest`; `Digest` is a
   deprecated alias (#760). Read an `ObjectRef` with `as_digest`, and name
   a stored object with `ObjectMeta::object_ref`. #772 moves `MediaType` to

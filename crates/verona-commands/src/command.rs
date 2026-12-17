@@ -13,7 +13,7 @@ use verona_roles::role::RoleId;
 use verona_tools::{schema::SchemaError, validate::CompiledSchema};
 
 /// YAML metadata for a native command. Its filename supplies the command name.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Metadata {
     /// One-line description shown when selecting a command.
@@ -49,7 +49,7 @@ enum Body {
 }
 
 /// The values for constructing a scope, including the complete definition's identity.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenderedCommand {
     /// Goal and success criteria after substituting the caller's arguments.
     pub goal: String,

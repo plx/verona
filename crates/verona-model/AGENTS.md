@@ -14,9 +14,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A change to a type the spec names cites its section, and the spec edit
   lands first, in the same PR or an earlier one.
 - No file system, environment, process or clock, and no dependency
-  outside `PURE_ALLOWED`; the layout test checks only dependencies. Take
-  an `IdGen` for ids; `SystemIdGen` is the one clock read. `apply` reads
-  only the event and the state.
+  outside `PURE_ALLOWED`; the layout test checks dependencies and that no
+  file names `SystemClock`. Take an `IdGen` for ids and a `Clock` for
+  times; `SystemIdGen` is the one clock read. `apply` reads only the event
+  and the state.
 - Recorded events still read: a new field is `#[serde(default)]`, a
   payload older readers would misread raises its version in
   `version_for_kind`, and unknown data is written back unchanged.
@@ -30,10 +31,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `Timestamp` keeps its `verona_model::refs` path when #762 moves it to
-  `verona-types`. `ObjectRef` stays here and wraps
-  `verona_types::Blake3Digest`; convert with `as_digest` and `From`, never
-  by copying bytes.
+- `Timestamp` is defined in `verona_types::time`; spec-facing code names
+  it through the plain re-export `verona_model::refs::Timestamp`.
+  `ObjectRef` stays here and wraps `verona_types::Blake3Digest`; convert
+  with `as_digest` and `From`, never by copying bytes.
 
 ## Tests
 

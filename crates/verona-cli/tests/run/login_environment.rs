@@ -96,7 +96,9 @@ async fn resume(f: &Fixture, url: &str, id: SessionId) {
 
 fn store(f: &Fixture) -> ProjectStore {
     let layout = StorageLayout::under_home(f.0.join("home"));
-    let paths = layout.project_data(&ProjectIdentity::resolve(&f.0).expect("fixture identity"));
+    let paths = layout
+        .project_data(&ProjectIdentity::resolve(&f.0).expect("fixture identity"))
+        .expect("project data");
     ProjectStore::open(paths.dir(), Arc::new(ModelIndexer)).expect("project data")
 }
 
@@ -268,7 +270,9 @@ async fn a_new_session_observes_a_changed_profile_but_missing_private_data_never
     assert_ne!(first, second);
     super::secret_output::assert_storage_scrubbed(&f.0.join("home/data"), b"private-alias");
     let layout = StorageLayout::under_home(f.0.join("home"));
-    let paths = layout.project_data(&ProjectIdentity::resolve(&f.0).expect("fixture identity"));
+    let paths = layout
+        .project_data(&ProjectIdentity::resolve(&f.0).expect("fixture identity"))
+        .expect("project data");
     let LoginSnapshot::Captured { digest, .. } = &snapshots(&f, first)[1] else {
         panic!("expected a captured login");
     };
