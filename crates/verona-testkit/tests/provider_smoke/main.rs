@@ -2,6 +2,10 @@
 //! Ordinary CI only reads cassettes. No live credentials go to replay servers.
 
 #![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the scheduled live probe reads the wall clock to bound its run"
+)]
 
 mod native;
 mod projection;

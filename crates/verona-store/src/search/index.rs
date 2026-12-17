@@ -14,6 +14,7 @@ use verona_model::{
 };
 
 use crate::{
+    journal::SqlText,
     objects::{Digest, Object, ObjectError, ObjectStore},
     projections::{ProjectionError, from_sql_seq, read_events, to_sql_seq},
 };
@@ -37,7 +38,7 @@ pub(crate) fn reset_schema(conn: &Connection) -> rusqlite::Result<()> {
 
 pub(super) fn current(
     conn: &Connection,
-    session: &str,
+    session: &SessionId,
     retried_objects: bool,
 ) -> Result<bool, ProjectionError> {
     if crate::projections::projection_version(conn)?
@@ -49,7 +50,7 @@ pub(super) fn current(
         "SELECT EXISTS(SELECT 1 FROM archive_frontiers WHERE session=?1 AND seq=
         (SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?1))
         AND (?2 OR NOT EXISTS(SELECT 1 FROM archive_pending WHERE session=?1))",
-        params![session, retried_objects],
+        params![SqlText(session), retried_objects],
         |r| r.get(0),
     )?)
 }
@@ -96,14 +97,14 @@ pub(crate) fn update(
             .collect::<Result<Vec<_>, _>>()?;
         for seq in pending {
             let after = from_sql_seq(seq - 1, "pending archive sequence")?;
-            for event in read_events(conn, &key, after, seq)? {
+            for event in read_events(conn, &session, after, seq)? {
                 index_event(conn, objects, &key, &event, inbox)?;
             }
         }
     }
     let after = from_sql_seq(after, "archive frontier")?;
     if after < previous_head {
-        for event in read_events(conn, &key, after, to_sql_seq(previous_head)?)? {
+        for event in read_events(conn, &session, after, to_sql_seq(previous_head)?)? {
             index_event(conn, objects, &key, &event, inbox)?;
         }
     }

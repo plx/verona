@@ -1,0 +1,58 @@
+# Glossary: verona-instructions
+
+Shared terms and the Types table are in the
+[root glossary](../../GLOSSARY.md); this file adds this crate's words.
+
+## Terms
+
+- **Instruction file**: `AGENTS.md`, and while the `claude` source is on,
+  `CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/AGENTS.md` and
+  `CLAUDE.local.md` (`CLAUDE_PROJECT_FILES`,
+  `crates/verona-instructions/src/layouts.rs`). While the `codex` source is
+  on, a nonblank `AGENTS.override.md` replaces `AGENTS.md`. Both sources are
+  on by default (`HarnessSources`).
+- **Instruction scope**: `InstructionScope`
+  (`crates/verona-instructions/src/discover.rs`), `user` (a user
+  configuration directory) or `project` (a directory from the project root
+  down). It is not a scope in the spec's sense; see
+  [Scope](../../GLOSSARY.md#other-words-with-more-than-one-meaning).
+- **Project root**: the explicit root when it contains the working
+  directory, else the nearest ancestor with a `.git` entry
+  (`find_git_root`), else the working directory alone (`SearchPlan`,
+  `crates/verona-instructions/src/discover.rs`). The CLI gives no explicit
+  root, so this is the [config root](../../GLOSSARY.md#paths).
+- **Load order and precedence**: user files first, then project
+  directories from the outermost in; later text is read as more specific.
+  Within one directory, `Precedence`
+  (`crates/verona-instructions/src/imports.rs`) puts `CLAUDE.md` last
+  (`claude_last`, the default) or `AGENTS.md` last (`agents_last`).
+- **Import**: an `@path` reference outside code in a `CLAUDE.md` or
+  `CLAUDE.local.md`, followed up to `MAX_IMPORT_DEPTH` (4) hops
+  (`crates/verona-instructions/src/imports.rs`). An imported file must lie
+  under the project root, or for a user file under that file's directory,
+  unless `external_imports` lists it. An entry there that is not absolute,
+  such as `~/notes/rules.md`, is dropped without an error; #770 validates the
+  entries when settings load.
+- **Cap**: the limit on file content in the snapshot text,
+  `DEFAULT_CAP_BYTES` (32 KiB) unless set, in bytes; headers do not count
+  (`crates/verona-instructions/src/snapshot.rs`). The closest files are cut
+  first, and `Truncation` records what was cut.
+- **Instruction snapshot**: `InstructionSnapshot`
+  (`crates/verona-instructions/src/snapshot.rs`), the record of which files
+  were loaded or skipped and the text they produced. It is not a file
+  checkpoint. Each file's `digest` and the snapshot's `digest` are `String`s,
+  `blake3:` followed by 64 lowercase hex digits (`DIGEST_PREFIX`); #760 gives
+  them a type.
+- **Provenance header**: `<!-- source: PATH (SCOPE) -->`, written before
+  each file's text in `InstructionSnapshot.text`. A file the cap cut is
+  followed by `<!-- truncated: included N of M bytes -->`.
+- **Harness layout**: where another agent harness keeps its files; here
+  "harness" never means Verona. `Harness` is `claude`, `codex` or `agents`,
+  `HarnessSources` turns each on, `HarnessHomes` locates their user
+  directories, and `LayoutKind` is `instruction`, `skill_directory` or
+  `mcp_config` (`crates/verona-instructions/src/layouts.rs`).
+- **Closest load**: the crate docs say `InstructionLoader::load_closest`
+  (`crates/verona-instructions/src/snapshot.rs`) loads the files for a path
+  touched later in a session. Only tests call it; the CLI loads instructions
+  once, at startup (`crates/verona-cli/src/run/setup.rs`). #797 wires it in or
+  corrects the docs.

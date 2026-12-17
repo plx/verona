@@ -5,7 +5,7 @@ mod language;
 use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
-use verona_config::load::Config;
+use verona_config::{load::Config, schema::DECISION};
 use verona_decision::{
     eval::run::Status,
     mode::{DecisionMode, DecisionPointKey},
@@ -93,7 +93,7 @@ pub(super) fn settings(config: &Config) -> Result<(Points, ResolverInput), Consu
     }
     let host = config.host_settings()?;
     let points = host
-        .section::<Settings>("decision")?
+        .section::<Settings>(&DECISION)?
         .unwrap_or_default()
         .points;
     // A direct registry still needs no role definitions or language providers.

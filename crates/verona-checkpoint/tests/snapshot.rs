@@ -9,9 +9,19 @@ use std::{
     process::Command,
 };
 
+use anyhow::{Context, bail};
 use proptest::prelude::*;
 use tempfile::{TempDir, tempdir};
-use verona_checkpoint::snapshot::{CheckpointStore, DEFAULT_UNTRACKED_LIMIT, GitCheckpoints};
+use verona_checkpoint::{
+    journal::Evidence,
+    snapshot::{CheckpointStore, DEFAULT_UNTRACKED_LIMIT, GitCheckpoints, Snapshot},
+};
+use verona_model::{
+    id::{IdGen, SequentialIdGen},
+    refs::EventRef,
+    workspace::{Workspace, WorkspaceHistory},
+};
+use verona_store::objects::MemoryObjectStore;
 
 fn git(root: &Path, args: &[&str]) -> String {
     let result = Command::new("git")
@@ -397,6 +407,264 @@ fn concurrent_first_captures_share_objects_and_have_independent_indexes() {
     });
     assert!(snapshots.iter().all(|snapshot| *snapshot == snapshots[0]));
     assert!(!p.data.join("file-checkpoints.git/index").exists());
+}
+
+#[test]
+fn utf8_skipped_names_keep_their_original_json() {
+    let saved = Snapshot {
+        tree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".into(),
+        skipped: ["large", "dir/résumé.pdf"].map(PathBuf::from).to_vec(),
+        exclusions: "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391".into(),
+    };
+    // Descriptors recorded before names gained a byte form read the same.
+    let json = concat!(
+        r#"{"tree":"4b825dc642cb6eb9a060e54bf8d69288fbee4904","#,
+        r#""skipped":["large","dir/résumé.pdf"],"#,
+        r#""exclusions":"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"}"#,
+    );
+    assert_eq!(serde_json::to_string(&saved).unwrap(), json);
+    assert_eq!(serde_json::from_str::<Snapshot>(json).unwrap(), saved);
+}
+
+#[test]
+fn skipped_names_accept_only_well_formed_bytes() {
+    let read = |skipped: &str| {
+        serde_json::from_str::<Snapshot>(&format!(
+            r#"{{"tree":"t","skipped":[{skipped}],"exclusions":"e"}}"#
+        ))
+        .map(|snapshot| snapshot.skipped)
+    };
+    assert_eq!(
+        read(r#"{"bytes":"6c61726765"}"#).unwrap(),
+        [PathBuf::from("large")]
+    );
+    assert_eq!(read(r#"{"bytes":""}"#).unwrap(), [PathBuf::new()]);
+    for malformed in [
+        r#"{"bytes":"6"}"#,
+        r#"{"bytes":"6C"}"#,
+        r#"{"bytes":"+f"}"#,
+        r#"{"bytes":"zz"}"#,
+        r#"{"bytes":"6c","text":"l"}"#,
+        r#"{"bytes":[108]}"#,
+        "{}",
+        "108",
+        "null",
+    ] {
+        assert!(read(malformed).is_err(), "{malformed}");
+    }
+}
+
+struct Unavailable;
+
+impl CheckpointStore for Unavailable {
+    fn snapshot(&self) -> anyhow::Result<Snapshot> {
+        Err(std::io::Error::other("device not ready")).context("listing workspace files")
+    }
+
+    fn changed_paths(&self, _: &Snapshot, _: &Snapshot) -> anyhow::Result<Vec<PathBuf>> {
+        bail!("no snapshots to compare")
+    }
+
+    fn restore(&self, _: &Snapshot) -> anyhow::Result<()> {
+        bail!("no snapshots to restore")
+    }
+}
+
+#[test]
+fn a_failed_capture_keeps_its_cause_and_records_nothing() {
+    let ids = SequentialIdGen::new();
+    let objects = MemoryObjectStore::new();
+    let history = WorkspaceHistory::default();
+    let mut evidence = Evidence::new(&Unavailable, &objects, &history, ids.next_id());
+    let at = EventRef {
+        session_id: ids.next_id(),
+        event_id: ids.next_id(),
+    };
+    assert!(evidence.capture_error().is_none());
+    assert_eq!(evidence.capture(at), None);
+    let error = evidence.capture_error().expect("capture error");
+    assert_eq!(
+        format!("{error:#}"),
+        "listing workspace files: device not ready"
+    );
+    assert!(objects.is_empty());
+}
+
+// macOS file systems reject names that are not UTF-8.
+#[cfg(target_os = "linux")]
+mod non_utf8 {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    use serde_json::json;
+    use verona_checkpoint::journal;
+    use verona_model::{
+        apply::{Event, Payload, apply_event},
+        epoch::{Epoch, EpochReason},
+        id::{EventId, ObjectRef, Seq, SessionId},
+        refs::{ActorRef, Timestamp},
+        session::SessionCreated,
+        state::SessionState,
+        workspace::{WorkspaceRef, WorkspaceRefRecorded},
+    };
+    use verona_store::objects::ObjectStore;
+
+    use super::*;
+
+    const BIG: &[u8] = b"big\xff.bin";
+
+    fn name(bytes: &[u8]) -> PathBuf {
+        PathBuf::from(OsStr::from_bytes(bytes))
+    }
+
+    /// A minimal session journal that records workspace observations.
+    struct Journal {
+        ids: SequentialIdGen,
+        id: SessionId,
+        seq: u64,
+        state: SessionState,
+    }
+
+    impl Journal {
+        fn new() -> Self {
+            let ids = SequentialIdGen::new();
+            let id = ids.next_id();
+            let mut journal = Self {
+                ids,
+                id,
+                seq: 0,
+                state: SessionState::default(),
+            };
+            let created = journal.ids.next_id();
+            journal.push(created, Payload::SessionCreated(SessionCreated {}));
+            let started = journal.ids.next_id();
+            let epoch = Epoch {
+                id: journal.ids.next_id(),
+                session_id: id,
+                preamble_ref: ObjectRef::of(b"preamble"),
+                reason: EpochReason::SessionStart,
+                rebuilt_from: None,
+                defined_by: journal.at(started),
+            };
+            journal.push(started, Payload::EpochStarted(epoch));
+            journal
+        }
+
+        const fn at(&self, event_id: EventId) -> EventRef {
+            EventRef {
+                session_id: self.id,
+                event_id,
+            }
+        }
+
+        fn push(&mut self, id: EventId, data: Payload) {
+            self.seq += 1;
+            let event = Event {
+                id,
+                session_id: self.id,
+                seq: Seq::new(self.seq),
+                recorded_at: Timestamp::from_millis(0),
+                occurred_at: None,
+                schema_version: data.current_schema_version(),
+                kind: data.kind(),
+                actor: ActorRef::Harness,
+                caused_by: Vec::new(),
+                attribution: None,
+                command_id: None,
+                data,
+                unknown_fields: serde_json::Map::new(),
+            };
+            apply_event(&mut self.state, &event).expect("apply fixture event");
+        }
+
+        fn observe(
+            &mut self,
+            files: &dyn CheckpointStore,
+            objects: &dyn ObjectStore,
+        ) -> WorkspaceRef {
+            let event = self.ids.next_id();
+            let mut evidence =
+                Evidence::new(files, objects, &self.state.workspace, self.ids.next_id());
+            let reference = evidence.capture(self.at(event));
+            assert!(evidence.capture_error().is_none());
+            let reference = reference.expect("captured workspace");
+            let snapshot_ref = evidence.descriptor(&reference);
+            self.push(
+                event,
+                Payload::WorkspaceRefRecorded(WorkspaceRefRecorded {
+                    checkpoint: None,
+                    workspace_ref: Some(reference.clone()),
+                    snapshot_ref,
+                }),
+            );
+            reference
+        }
+    }
+
+    #[test]
+    fn a_skipped_name_that_is_not_utf8_round_trips_and_stays_on_restore() {
+        let p = Project::new();
+        fs::write(p.root.join(name(BIG)), "over the limit").unwrap();
+        let store = p.store().with_untracked_limit(8);
+        let saved = store.snapshot().unwrap();
+        assert_eq!(saved.skipped, [name(BIG)]);
+        let json = serde_json::to_vec(&saved).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&json).unwrap()["skipped"],
+            json!([{"bytes": "626967ff2e62696e"}])
+        );
+        let read: Snapshot = serde_json::from_slice(&json).unwrap();
+        assert_eq!(read, saved);
+        assert_eq!(serde_json::to_vec(&read).unwrap(), json);
+        // Below the limit the file is now selected, so only the recorded
+        // name keeps the restore from removing it as an addition.
+        fs::write(p.root.join(name(BIG)), "tiny").unwrap();
+        p.write("added", "later");
+        store.restore(&read).unwrap();
+        assert_eq!(fs::read(p.root.join(name(BIG))).unwrap(), b"tiny");
+        assert!(!p.root.join("added").exists());
+    }
+
+    #[test]
+    fn evidence_captures_and_compares_names_that_are_not_utf8() {
+        let p = Project::new();
+        fs::write(p.root.join(name(BIG)), "over the limit").unwrap();
+        p.write("large.bin", "also over the limit");
+        let store = p.store().with_untracked_limit(8);
+        let objects = MemoryObjectStore::new();
+        let mut session = Journal::new();
+        let before = session.observe(&store, &objects);
+        fs::write(p.root.join(name(b"note\xfe.txt")), "new").unwrap();
+        p.write("plain.txt", "new");
+        let now = session.observe(&store, &objects);
+        let evidence = Evidence::new(
+            &store,
+            &objects,
+            &session.state.workspace,
+            session.ids.next_id(),
+        );
+        assert_eq!(
+            evidence.changed_paths(&before, &now),
+            Some(vec!["note\u{fffd}.txt".to_owned(), "plain.txt".to_owned()])
+        );
+        // The skipped-path object holds display strings. UTF-8 names keep
+        // the bytes that earlier references were recorded with.
+        let skipped = now.skipped_ref.expect("skipped paths");
+        assert_eq!(before.skipped_ref, Some(skipped));
+        assert_eq!(
+            skipped,
+            ObjectRef::of("[\"big\u{fffd}.bin\",\"large.bin\"]".as_bytes())
+        );
+        assert_eq!(
+            evidence.skipped_paths(skipped),
+            Some(vec!["big\u{fffd}.bin".to_owned(), "large.bin".to_owned()])
+        );
+        // The descriptor keeps the exact name, so restore leaves it alone.
+        fs::write(p.root.join(name(BIG)), "tiny").unwrap();
+        journal::restore(&store, &objects, &session.state.workspace, &before).unwrap();
+        assert_eq!(fs::read(p.root.join(name(BIG))).unwrap(), b"tiny");
+        assert!(!p.root.join(name(b"note\xfe.txt")).exists());
+        assert!(!p.root.join("plain.txt").exists());
+    }
 }
 
 proptest! {

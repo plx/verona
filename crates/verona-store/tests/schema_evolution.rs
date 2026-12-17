@@ -51,8 +51,8 @@ impl Drop for Project {
 fn row(line: &str) -> NewEvent {
     let event: RawEvent = serde_json::from_str(line).expect("fixture envelope");
     NewEvent {
-        id: event.id.to_string(),
-        kind: event.kind.as_str().to_owned(),
+        id: event.id,
+        kind: event.kind,
         schema_version: event.schema_version,
         recorded_at: UnixMillis(event.recorded_at.as_millis()),
         payload: line.as_bytes().to_vec(),
@@ -67,7 +67,7 @@ fn restored(fixtures: &[&str]) -> (Vec<AnyEvent>, SessionState) {
         .flat_map(|fixture| fixture.lines().map(row))
         .collect();
     temp.open()
-        .append(SESSION, Seq::ZERO, &rows)
+        .append(&session, Seq::ZERO, &rows)
         .expect("write frozen envelopes");
     let store = temp.open();
     let state = store
@@ -83,7 +83,7 @@ fn restored(fixtures: &[&str]) -> (Vec<AnyEvent>, SessionState) {
     let typed = session_events(&connection, &session).expect("read typed and raw history");
     assert_eq!(SessionState::replay(&typed).expect("cold replay"), state);
     let stored = store
-        .read(SESSION, Seq::ZERO)
+        .read(&session, Seq::ZERO)
         .expect("reread immutable rows");
     assert_eq!(stored.len(), rows.len());
     for (original, persisted) in rows.iter().zip(stored) {

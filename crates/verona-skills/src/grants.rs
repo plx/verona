@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
-use verona_config::load::{Config, ConfigError};
+use verona_config::{
+    load::{Config, ConfigError},
+    schema::PERMISSIONS,
+};
 use verona_model::{
     capability::Manual,
     entry::{CapabilityAction, EntryBody},
@@ -81,7 +84,7 @@ impl Policy {
     pub fn from_config(config: &Config, workspace: &Path) -> Result<Self, Error> {
         let permissions: Permissions = config
             .host_settings()?
-            .section("permissions")?
+            .section(&PERMISSIONS)?
             .unwrap_or_default();
         let mut ceilings = BTreeMap::new();
         for Approval { manifest, allow } in permissions.skill_grants {

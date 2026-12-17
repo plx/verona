@@ -91,6 +91,61 @@ async fn wait_file(path: &Path) -> String {
     .expect("fixture should have recorded the request before the deadline")
 }
 
+/// A stdio server that starts a background job before it serves. The shell
+/// writes the job's process ID to `grandchild`, and the job creates
+/// `survived` if it is still running two seconds later.
+#[cfg(unix)]
+fn stdio_with_grandchild(dir: &Path) -> Endpoint {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/server.py");
+    Endpoint::Stdio {
+        program: "/bin/sh".into(),
+        // `exec` replaces the shell, so the job becomes a child of the server.
+        args: vec![
+            "-c".into(),
+            r#"(sleep 2; touch survived) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec python3 "$0" modern"#.into(),
+            script.into(),
+        ],
+        cwd: dir.into(),
+        secrets: verona_credentials::environment::SecretEnvironment::default(),
+    }
+}
+
+/// Start [`stdio_with_grandchild`], stop the source with `stop`, and check
+/// that the server's background job did not outlive it.
+#[cfg(unix)]
+async fn assert_stopping_kills_the_server_tree<F: Future<Output = ()>>(
+    stop: impl FnOnce(McpSource) -> F,
+) {
+    let dir = tempfile::tempdir().expect("create a scratch directory");
+    let source = McpSource::connect(
+        stdio_with_grandchild(dir.path()),
+        Lifecycle::Discover,
+        LIMIT,
+    )
+    .await
+    .expect("start the server");
+    let pid = wait_file(&dir.path().join("grandchild")).await;
+    assert!(pid.trim().parse::<u32>().is_ok(), "{pid:?}");
+    stop(source).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !dir.path().join("survived").exists(),
+        "the server's background job outlived the source"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dropping_a_stdio_source_kills_the_servers_process_tree() {
+    assert_stopping_kills_the_server_tree(|source| async move { drop(source) }).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutting_down_a_stdio_source_kills_the_servers_process_tree() {
+    assert_stopping_kills_the_server_tree(|source| async move { source.shutdown().await }).await;
+}
+
 #[tokio::test]
 async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_exit() {
     let dir = tempfile::tempdir().unwrap();

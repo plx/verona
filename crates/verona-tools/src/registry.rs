@@ -299,16 +299,6 @@ impl ToolRegistry {
         self.tools.remove(&key)
     }
 
-    /// Removes every tool from an origin, such as an MCP server that
-    /// disconnected, and returns how many were removed.
-    pub fn remove_origin(&mut self, origin: &ToolOrigin) -> usize {
-        self.sources.remove(origin);
-        let before = self.tools.len();
-        self.tools.retain(|(o, _), _| o != origin);
-        self.by_name.retain(|_, (o, _)| o != origin);
-        before - self.tools.len()
-    }
-
     pub(crate) fn clear_source_tools(&mut self, origin: &ToolOrigin) {
         self.tools.retain(|(o, _), entry| {
             let remove = o == origin && entry.source_trust.is_some();
@@ -385,8 +375,9 @@ impl ToolRegistry {
     /// for the model.
     ///
     /// An unknown name, a cancelled context, and every [`ToolError`] lower
-    /// to an error result. Argument validation (#62) belongs before this
-    /// call.
+    /// to an error result. This does not check `args`: the caller validates
+    /// them with [`crate::validate`] first. The `verona-core` scheduler does
+    /// so for model tool calls before it authorizes them.
     #[expect(
         clippy::same_name_method,
         reason = "this call lowers every error into a result for the model; the ToolSource impl returns the typed error from try_call, as every source does"
@@ -692,19 +683,30 @@ mod tests {
     }
 
     #[test]
-    fn unregister_and_remove_origin() {
+    fn unregister_frees_names_and_detach_keeps_host_registrations() {
         let mut registry = registry_from(&registrations());
         assert!(registry.unregister("read").is_some());
         assert!(registry.unregister("read").is_none());
         assert!(!registry.contains("read"));
 
-        assert_eq!(registry.remove_origin(&ToolOrigin::mcp("github")), 2);
+        // The host registered these tools itself, so they belong to no
+        // attached source and detaching the origin leaves them in place.
+        let github = ToolOrigin::mcp("github");
+        assert!(!registry.detach_source(&github));
         assert_eq!(
             registry.names().collect::<Vec<_>>(),
-            ["bash", "write", "plugin__lint", "mcp__zeta__alpha"]
+            [
+                "bash",
+                "write",
+                "plugin__lint",
+                "mcp__github__issues",
+                "mcp__github__search",
+                "mcp__zeta__alpha"
+            ]
         );
+        assert!(registry.unregister("mcp__github__search").is_some());
         registry
-            .register(ToolOrigin::mcp("github"), Fixed::ok("search"))
+            .register(github, Fixed::ok("search"))
             .expect("the name is free again");
     }
 
