@@ -345,3 +345,46 @@ pub fn export(session: &Session) -> Result<Vec<Dataset>, ConsultationError> {
     }
     groups.into_values().map(Group::finish).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    // The scheduler wrote request objects in this shape before it checked
+    // tool arguments (#796). Later objects can add repairs or a skipped check.
+    const LEGACY_REQUEST: &str = concat!(
+        r#"{"id":"a","name":"probe","arguments":{"label":"plain"},"#,
+        r#""authorization":{"decision":{"effect":"allow","reason":"read-only-tool","#,
+        r#""tool":"probe","mode":"default","requested_mode":"default"},"#,
+        r#""control_revision":{"session_id":"ses_01a27ec19fe973b1b7cda61ad6689cb0","#,
+        r#""event_id":"evt_01a27ec19fed7567874abdae561b410e"}}}"#,
+    );
+
+    #[test]
+    fn authorized_requests_decode_before_and_after_argument_checks() {
+        let legacy: Authorized = serde_json::from_str(LEGACY_REQUEST).unwrap();
+        assert_eq!(
+            legacy.call,
+            ToolCallBlock::new("a", "probe", json!({"label": "plain"}))
+        );
+        assert_eq!(legacy.authorization.decision.effect, Effect::Allow);
+        assert!(legacy.authorization.control_revision.is_some());
+        let mut current: Value = serde_json::from_str(LEGACY_REQUEST).unwrap();
+        current["authorization"]["argument_repairs"] =
+            json!([{"pointer": "/label", "kind": "parsed_json_string"}]);
+        current["authorization"]["argument_validation_skipped"] = json!("invalid tool schema");
+        let current: Authorized = serde_json::from_value(current).unwrap();
+        assert_eq!(current.call, legacy.call);
+        assert_eq!(
+            current.authorization.decision,
+            legacy.authorization.decision
+        );
+        assert_eq!(
+            current.authorization.control_revision,
+            legacy.authorization.control_revision
+        );
+        assert!(current.authorization.denial.is_none());
+        assert!(current.authorization.approval.is_none());
+    }
+}

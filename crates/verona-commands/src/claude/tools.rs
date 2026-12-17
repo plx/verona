@@ -1,7 +1,8 @@
-//! Translate common Claude tool declarations to Verona's exact tool names (#238).
+//! Translate common Claude tool declarations to Verona's exact tool names (#238, #744).
 
 use super::{ClaudeImportError, Sources};
 use std::collections::BTreeSet;
+use verona_permissions::claude;
 
 pub(super) fn names(
     field: &'static str,
@@ -65,16 +66,17 @@ pub(super) fn names(
                     continue;
                 }
             }
+            // A command's `allowed-tools` holds permission rules, which can
+            // cover more tools than a subagent's `tools` and `disallowedTools`.
+            let group = if field == "allowed-tools" {
+                claude::rule_tools
+            } else {
+                claude::builtin_tools
+            };
             if name == "Agent" || name == "Task" {
                 result.extend(["child_spawn", "child_send", "child_wait"].map(str::to_owned));
-            } else if let Some(tool) = verona_permissions::claude::builtin_name(name) {
-                result.insert(tool.to_owned());
-                if denied && name == "Edit" {
-                    result.insert("multi_edit".into());
-                }
-                if denied && name == "Read" {
-                    result.insert("view_image".into());
-                }
+            } else if let Some(tools) = group(name) {
+                result.extend(tools.iter().map(|tool| (*tool).to_owned()));
             } else if denied {
                 return Err(ClaudeImportError::Unsupported(format!("{field}: {name}")));
             } else {

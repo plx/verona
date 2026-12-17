@@ -252,12 +252,6 @@ impl SchemaSubset {
         self.unsupported.iter().map(AsRef::as_ref)
     }
 
-    /// Whether this subset inlines `$ref`s before stripping.
-    #[must_use]
-    pub fn inlines_refs(&self) -> bool {
-        self.inline_refs
-    }
-
     /// Returns `schema` with every unsupported keyword removed, and a record
     /// of what was removed.
     ///

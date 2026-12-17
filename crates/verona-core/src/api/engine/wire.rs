@@ -13,6 +13,7 @@ use verona_protocol::{
 
 use super::{Engine, SessionHandle};
 
+#[async_trait]
 impl WireEngine for Engine {
     type Session = SessionHandle;
 
@@ -24,7 +25,7 @@ impl WireEngine for Engine {
         self.builder.interactive
     }
 
-    fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
+    async fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
         self.open(command)
     }
 
@@ -75,7 +76,7 @@ impl Engine {
         )
         .map_err(super::storage)?;
         let objects = verona_store::objects::FsObjectStore::existing(
-            project_dir.join(verona_store::layout::OBJECTS_DIR),
+            verona_store::layout::objects_dir(project_dir),
         );
         let env =
             crate::session::SessionEnv::new(std::sync::Arc::new(db), std::sync::Arc::new(objects));
