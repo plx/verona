@@ -180,10 +180,6 @@ impl CatalogCache {
     /// # Errors
     ///
     /// An invalid or failed fetch leaves the previous catalog in place.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 computes the cached catalog's age from an injected clock"
-    )]
     pub async fn refresh(
         &self,
         client: &HttpClient,

@@ -704,20 +704,12 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a delay in seconds does not depend on the current time"
-    )]
     fn retry_after_seconds() {
         let h = headers(&[("retry-after", "7")]);
         assert_eq!(parse_retry_after(&h, NOW), Some(Duration::from_secs(7)));
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a delay in milliseconds does not depend on the current time"
-    )]
     fn retry_after_ms_wins() {
         let h = headers(&[("retry-after", "7"), ("retry-after-ms", "1500")]);
         assert_eq!(
@@ -750,10 +742,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "invalid values are ignored whatever the current time"
-    )]
     fn retry_after_garbage_is_ignored() {
         for value in [
             "soon",
