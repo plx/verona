@@ -1,0 +1,53 @@
+# Agent notes: verona-tools-fs
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns the file tools, `FileStateTracker`, text decoding and encoding
+  (`crates/verona-tools-fs/src/text.rs`), ignore rules and `FileWatch`.
+  `verona-tools-patch` reuses them rather than copying them.
+- File I/O goes through the call's `Environment` (`verona-exec`), never
+  `std::fs` on a path the model gave. Only `glob`, `list` and `grep` walk
+  host files, after `Environment::has_host_files`.
+- `FileKind` and its `From<FileType>` impl are `verona-exec`'s, and
+  `list::kind_suffix` is the one listing mark for a kind. Today `FileChange`
+  (`crates/verona-tools-fs/src/watch.rs`) duplicates the one in
+  `verona-prompt` (#777).
+
+## Rules
+
+- Every change to a file passes `FileStateTracker::check_write`, then
+  records the write. `apply_patch` shares the tracker: test both crates.
+- Edits keep bytes nobody edited: edit `Decoded::normalized`, write with
+  `TextFormat::encode`, and refuse a `lossy` decode.
+- Never read or change a path marked `IgnoreStatus::AgentIgnored`. Today
+  only `glob`, `list` and `grep` check it (#745).
+- A new or renamed tool joins each `verona-core` name list that REVIEW.md
+  names, or silently loses that check (#765, #766).
+- Model-facing text is stable: the read tool's line prefix and
+  `strip_line_numbers` change together, and every workspace path is shown
+  with `Roots::display`. Today grep shows byte caps in whole KiB rounded
+  down (#774).
+- A walk builds its walker with `IgnoreOptions::filtered_walk` and
+  `ToolContext::read_filter`. Walks, searches, images and PDFs run in
+  `spawn_blocking` and check cancellation. Today write and edit run
+  `unified_diff` inline (#793).
+
+## Types
+
+- `LineEnding` here is the one line-ending type; the patch tool uses it.
+  `ContentDigest` (`crates/verona-tools-fs/src/state.rs`) duplicates
+  `verona-tokens`' until #760, and paths are `PathBuf`.
+
+## Tests
+
+- Unit tests sit in `src/`. `crates/verona-tools-fs/tests/mounted.rs`
+  runs the tools in Docker and microsandbox guests and is ignored.
+- `cargo test -p verona-tools-fs`
+- `cargo clippy -p verona-tools-fs --all-targets -- -D warnings`
+- After an I/O change, with `VERONA_TEST_DOCKER`, `VERONA_TEST_DOCKER_SOCKET`
+  and `VERONA_TEST_DOCKER_IMAGE` set, as only CI's Linux job does:
+  `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

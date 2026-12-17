@@ -94,7 +94,7 @@ proptest! {
     }
 }
 
-async fn one_frame(body: serde_json::Value) -> Result<DecodedResponse, ProviderError> {
+async fn one_frame(body: Value) -> Result<DecodedResponse, ProviderError> {
     decode(vec![format!("data: {body}\n\n").into_bytes()]).await
 }
 
@@ -169,7 +169,7 @@ async fn parallel_calls_keep_the_first_signature_and_omit_generated_pairing_ids_
     ));
     let adapter = GeminiClient::new().unwrap();
     let result = adapter.lower(&request).unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&result.body).unwrap();
+    let body: Value = serde_json::from_slice(&result.body).unwrap();
     assert_eq!(body["contents"][1]["parts"], json!([first, second]));
     assert_eq!(
         body["contents"][2]["parts"],
@@ -242,6 +242,28 @@ async fn unknown_data_alongside_a_tool_and_hidden_only_answers_fail_closed() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn gemini_speaks_its_own_dialect_and_accepts_no_request_extras() {
+    let adapter = GeminiClient::new().unwrap();
+    let mut request = CanonicalRequest::new("gemini-2.5-flash");
+    request
+        .items
+        .push(RequestItem::new("q", Item::text(Role::User, "Hi.")));
+    let dialect = adapter.dialect(&request.model);
+    assert_eq!(dialect, WireDialect::Gemini);
+    let key = dialect.extras_key(&adapter.info().id).to_owned();
+    assert_eq!(key, PROVIDER);
+    request
+        .extras
+        .entry(key)
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    assert!(matches!(
+        adapter.lower(&request),
+        Err(LowerError::Unsupported { .. })
+    ));
 }
 
 #[test]

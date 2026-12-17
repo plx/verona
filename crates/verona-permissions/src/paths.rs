@@ -265,14 +265,55 @@ pub enum PathViolation {
 }
 
 /// A path that [`PathPolicy::check`] allowed.
+///
+/// A `CheckedPath` is proof of a policy decision, so only
+/// [`PathPolicy::check`] and [`PathPolicy::check_after_unlink`] make one. Its
+/// fields are private, and code outside this crate cannot build one from an
+/// arbitrary path:
+///
+/// ```compile_fail,E0451
+/// use std::path::PathBuf;
+/// use verona_permissions::paths::{Access, CheckedPath, PathPolicy};
+/// # fn policy() -> PathPolicy { unimplemented!() }
+///
+/// let policy = policy();
+/// let path = PathBuf::from("/etc/shadow");
+/// let checked: CheckedPath = CheckedPath { canonical: path, exists: true }; // error: private fields
+/// assert!(checked.exists());
+/// ```
+///
+/// The same code with the path checked by the policy compiles:
+///
+/// ```no_run
+/// use std::path::PathBuf;
+/// use verona_permissions::paths::{Access, CheckedPath, PathPolicy};
+/// # fn policy() -> PathPolicy { unimplemented!() }
+///
+/// let policy = policy();
+/// let path = PathBuf::from("/etc/shadow");
+/// let checked: CheckedPath = policy.check(&path, Access::Read).unwrap();
+/// assert!(checked.exists());
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedPath {
+    canonical: PathBuf,
+    exists: bool,
+}
+
+impl CheckedPath {
     /// The canonical absolute path, with every symlink resolved. For a path
     /// that does not exist yet, the deepest existing ancestor is canonical
     /// and the missing components follow it as given.
-    pub canonical: PathBuf,
+    #[must_use]
+    pub fn canonical(&self) -> &Path {
+        &self.canonical
+    }
+
     /// Whether the path existed when it was checked.
-    pub exists: bool,
+    #[must_use]
+    pub fn exists(&self) -> bool {
+        self.exists
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -454,12 +495,6 @@ impl PathPolicy {
         &self.workspace
     }
 
-    /// The protected patterns, in the order they were added.
-    #[must_use]
-    pub fn protected_paths(&self) -> &[ProtectedPath] {
-        &self.protected
-    }
-
     /// Checks whether `access` to `path` is allowed.
     ///
     /// A relative `path` is taken relative to the workspace root, not the
@@ -509,7 +544,7 @@ impl PathPolicy {
         };
         if !suffix
             .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)))
+            .all(|c| matches!(c, Component::Normal(_)))
         {
             return Err(failed);
         }
@@ -717,14 +752,14 @@ mod tests {
         let read = policy
             .check(Path::new("src/main.rs"), Access::Read)
             .expect("read allowed");
-        assert_eq!(read.canonical, ws.join("src/main.rs"));
-        assert!(read.exists);
+        assert_eq!(read.canonical(), ws.join("src/main.rs"));
+        assert!(read.exists());
 
         let new = policy
             .check(Path::new("src/new/deep/file.rs"), Access::Write)
             .expect("write allowed");
-        assert_eq!(new.canonical, ws.join("src/new/deep/file.rs"));
-        assert!(!new.exists);
+        assert_eq!(new.canonical(), ws.join("src/new/deep/file.rs"));
+        assert!(!new.exists());
     }
 
     #[test]
@@ -931,8 +966,8 @@ mod tests {
             let ok = policy
                 .check(Path::new("alias/new/file.rs"), Access::Write)
                 .expect("new file inside");
-            assert_eq!(ok.canonical, ws.join("src/new/file.rs"));
-            assert!(!ok.exists);
+            assert_eq!(ok.canonical(), ws.join("src/new/file.rs"));
+            assert!(!ok.exists());
         }
 
         #[test]
@@ -956,7 +991,7 @@ mod tests {
             let ok = policy
                 .check(Path::new("relative"), Access::Write)
                 .expect("dangling inside");
-            assert_eq!(ok.canonical, ws.join("src/later.rs"));
+            assert_eq!(ok.canonical(), ws.join("src/later.rs"));
         }
 
         #[test]

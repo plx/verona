@@ -5,7 +5,7 @@ mod language;
 use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
-use verona_config::load::Config;
+use verona_config::{load::Config, schema::DECISION};
 use verona_decision::{
     eval::run::Status,
     mode::{DecisionMode, DecisionPointKey},
@@ -31,7 +31,7 @@ pub const APPROVAL_ASSESSMENT: &str = "approval_assessment";
 /// How the requested role in [`Point`] was resolved at preparation time.
 /// The requested model is recorded in [`super::Request::model`]. The trace
 /// explains every provider skip and fallback without credential values.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "resolution", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoleResolution {
     /// The resolver selected a transport. Dispatch can still fail.
@@ -93,7 +93,7 @@ pub(super) fn settings(config: &Config) -> Result<(Points, ResolverInput), Error
     }
     let host = config.host_settings()?;
     let points = host
-        .section::<Settings>("decision")?
+        .section::<Settings>(&DECISION)?
         .unwrap_or_default()
         .points;
     // A direct registry still needs no role definitions or language providers.

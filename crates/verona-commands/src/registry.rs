@@ -69,7 +69,7 @@ struct Entry {
 
 /// The result of invoking a slash command. A host displays help, runs a
 /// rendered command in its session, or presents the ordered MCP messages.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Invocation {
     /// The built-in /help command lists the same active namespace as the client.

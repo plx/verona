@@ -422,7 +422,7 @@ impl ReadTool {
             if !output.is_empty() {
                 output.push('\n');
             }
-            write!(output, "[{notice}]").ok();
+            let _ = write!(output, "[{notice}]");
         }
 
         Ok(ToolResult::text(output)
@@ -607,16 +607,15 @@ impl Page {
         for (index, line) in selected.iter().enumerate() {
             line_text.clear();
             let number = start + index + 1;
-            write!(line_text, "{number:>width$}\t").ok();
+            let _ = write!(line_text, "{number:>width$}\t");
             if let Some(cut) = cut_line(line, limits.max_line_chars) {
                 line_text.push_str(cut.kept);
-                write!(
+                let _ = write!(
                     line_text,
                     "… [{} more {}]",
                     cut.dropped,
                     plural(cut.dropped, "character", "characters")
-                )
-                .ok();
+                );
                 page.lines_cut += 1;
             } else {
                 line_text.push_str(line);
@@ -651,25 +650,23 @@ impl Page {
             let last = self.first + self.count - 1;
             let mut notice = format!("Showing lines {}-{last} of {total}", self.first);
             if self.stopped_at_bytes {
-                write!(
+                let _ = write!(
                     notice,
                     "; output stopped at the {} limit",
                     Bytes(limits.max_bytes)
-                )
-                .ok();
+                );
             } else if last < total && request.limit == limits.max_lines {
                 // The line cap ended the page: either no `limit` was given,
                 // or a larger one was lowered to the cap.
-                write!(
+                let _ = write!(
                     notice,
                     "; one read returns at most {} lines",
                     limits.max_lines
-                )
-                .ok();
+                );
             }
             notice.push('.');
             if last < total {
-                write!(notice, " Use offset={} to read more.", last + 1).ok();
+                let _ = write!(notice, " Use offset={} to read more.", last + 1);
             }
             notices.push(notice);
         }
@@ -775,9 +772,9 @@ async fn not_found(env: &dyn Environment, shown: &str, path: &Path) -> ToolResul
     if !suggestions.is_empty() {
         let names: Vec<String> = suggestions
             .iter()
-            .map(|path| display_path(env, path))
+            .map(|path| env.roots().display(path))
             .collect();
-        write!(message, " Did you mean {}?", names.join(" or ")).ok();
+        let _ = write!(message, " Did you mean {}?", names.join(" or "));
     }
     ToolResult::error(message)
 }
@@ -811,15 +808,6 @@ async fn similar_siblings(env: &dyn Environment, path: &Path) -> Vec<PathBuf> {
         .map(|entry| entry.path)
         .take(MAX_SUGGESTIONS)
         .collect()
-}
-
-/// A path as the model should see it: relative to the primary root when it
-/// lies under it, absolute otherwise.
-fn display_path(env: &dyn Environment, path: &Path) -> String {
-    match path.strip_prefix(env.roots().primary()) {
-        Ok(relative) if !relative.as_os_str().is_empty() => relative.display().to_string(),
-        _ => path.display().to_string(),
-    }
 }
 
 /// The result for an environment error, written for the model.
@@ -931,7 +919,7 @@ mod tests {
 
     fn numbered(range: std::ops::RangeInclusive<usize>) -> String {
         range.fold(String::new(), |mut out, n| {
-            writeln!(out, "line {n}").ok();
+            let _ = writeln!(out, "line {n}");
             out
         })
     }
@@ -1317,7 +1305,7 @@ mod tests {
         assert!(!String::from_utf8_lossy(&bytes).contains("third page text"));
         assert!(!String::from_utf8_lossy(&bytes).contains("first page text"));
         assert_eq!(
-            crate::documents::extract_pdf_text(data).unwrap().trim(),
+            documents::extract_pdf_text(data).unwrap().trim(),
             "second page text"
         );
         let tracked = fx.record("manual").unwrap();

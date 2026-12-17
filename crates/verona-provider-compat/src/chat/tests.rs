@@ -12,6 +12,7 @@ use verona_content::{
 use verona_provider::{
     adapter::{Change, Secret},
     event::{DecodedResponse, ResponseAccumulator, StopReason},
+    http::HttpStatusError,
     request::{RequestItem, SystemBlock, ToolChoice, ToolDefinition},
 };
 use wiremock::{
@@ -201,6 +202,22 @@ fn adjacency_omissions_and_every_source_survive_lowering() {
 }
 
 #[test]
+fn request_settings_stay_under_the_provider_name() {
+    let chat = client("https://example.test/v1");
+    let mut input = request();
+    let dialect = chat.dialect(&input.model);
+    assert_eq!(dialect, WireDialect::ChatCompletions);
+    let key = dialect.extras_key("custom");
+    assert_eq!(key, chat.info().id);
+    input.extras.insert(
+        key.to_owned(),
+        serde_json::Map::from_iter([("temperature".to_owned(), json!(0.25))]),
+    );
+    let body: Value = serde_json::from_slice(&chat.lower(&input).unwrap().body).unwrap();
+    assert_eq!(body["temperature"], 0.25);
+}
+
+#[test]
 fn deployment_identity_and_transport_fields_are_host_owned() {
     for bad in [
         "file:///secret",
@@ -295,6 +312,132 @@ async fn cancellation_and_status_errors_do_not_replay_or_echo_private_diagnostic
         .unwrap_err();
     assert!(!format!("{err:?}").contains("private"));
     assert!(matches!(err,ProviderError::RateLimited{retry_after:Some(t),..} if t.as_secs()==7));
+}
+
+fn stream_failure(code: Option<&str>) -> ErrorDetail {
+    ErrorDetail {
+        code: code.map(str::to_owned),
+        ..ErrorDetail::new("Chat Completions stream failed")
+    }
+}
+
+fn rejected(status: u16, error: &Value) -> ProviderError {
+    http_error(HttpError::Status(Box::new(HttpStatusError {
+        status: reqwest::StatusCode::from_u16(status).unwrap(),
+        headers: HeaderMap::new(),
+        request_id: Some("req-1".into()),
+        retry_after: None,
+        should_retry: None,
+        body: json!({ "error": error }).to_string(),
+    })))
+}
+
+#[tokio::test]
+async fn error_frames_are_classified_by_code_like_rejected_requests() {
+    type Variant = fn(ErrorDetail) -> ProviderError;
+    let cases: [(&str, u16, Variant); 3] = [
+        (
+            "context_length_exceeded",
+            400,
+            ProviderError::ContextTooLong,
+        ),
+        ("insufficient_quota", 429, ProviderError::InvalidRequest),
+        (
+            "billing_hard_limit_reached",
+            429,
+            ProviderError::InvalidRequest,
+        ),
+    ];
+    for (code, status, variant) in cases {
+        for key in ["code", "type"] {
+            let error = json!({ key: code, "message": "private" });
+            let frame = format!("data: {}\n\n", json!({ "error": error }));
+            let streamed = collect(decode(&frame, 9)).await.unwrap_err();
+            assert_eq!(streamed, variant(stream_failure(Some(code))), "{frame}");
+            assert!(!streamed.is_retryable());
+            assert!(!format!("{streamed:?}").contains("private"));
+            let detail = ErrorDetail {
+                status: Some(status),
+                code: Some(code.into()),
+                request_id: Some("req-1".into()),
+                ..ErrorDetail::new("Chat Completions request failed")
+            };
+            assert_eq!(rejected(status, &error), variant(detail));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_error_frame_after_partial_output_interrupts_without_a_retry() {
+    let body = chunk(&json!({"content":"partial"}), None)
+        + "data: {\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"private\"}}\n\n";
+    let error = collect(decode(&body, 13)).await.unwrap_err();
+    assert!(!error.is_retryable());
+    assert!(!format!("{error:?}").contains("private"));
+    let ProviderError::StreamInterrupted { cause, decoded } = error else {
+        panic!("expected interruption")
+    };
+    assert_eq!(
+        *cause,
+        ProviderError::ContextTooLong(stream_failure(Some("context_length_exceeded")))
+    );
+    assert_eq!(decoded.blocks, [ContentBlock::text("partial")]);
+    assert!(decoded.stop.is_none());
+}
+
+#[tokio::test]
+async fn unrecognized_error_payloads_remain_retryable_server_errors() {
+    for frame in [
+        "event: error\ndata: {\"message\":\"private\"}\n\n",
+        "event: error\ndata: {\"error\":{\"type\":\"server_error\",\"message\":\"private\"}}\n\n",
+        "event: error\ndata: private\n\n",
+        "data: {\"error\":\"private\"}\n\n",
+        "data: {\"error\":{\"code\":\"server_error\",\"message\":\"private\"}}\n\n",
+    ] {
+        let error = collect(decode(frame, 5)).await.unwrap_err();
+        assert_eq!(
+            error,
+            ProviderError::Server(stream_failure(None)),
+            "{frame}"
+        );
+        assert!(error.is_retryable());
+    }
+    // A null error member is not an error.
+    let body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"error\":null}\n\ndata: [DONE]\n\n";
+    let out = collect(decode(body, 5)).await.unwrap();
+    assert_eq!(out.blocks, [ContentBlock::text("ok")]);
+    assert_eq!(out.stop, Some(StopReason::EndTurn));
+}
+
+#[tokio::test]
+async fn malformed_chunks_report_the_parse_category_and_position() {
+    for (data, message) in [
+        (
+            r#"{"choices":"private"}"#,
+            "invalid Chat Completions chunk: data error at line 1 column 20",
+        ),
+        (
+            r#"{"choices":[{"index":0,"delta":{"content":7}}]}"#,
+            "invalid Chat Completions chunk: data error at line 1 column 43",
+        ),
+        (
+            r#"{"choices":[}"#,
+            "invalid Chat Completions chunk: syntax error at line 1 column 13",
+        ),
+        (
+            r#"{"choices":"#,
+            "invalid Chat Completions chunk: EOF error at line 1 column 11",
+        ),
+    ] {
+        let error = collect(decode(&format!("data: {data}\n\n"), 4))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ProviderError::Server(ErrorDetail::new(message)),
+            "{data}"
+        );
+    }
 }
 
 #[tokio::test]

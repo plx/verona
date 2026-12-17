@@ -1,5 +1,10 @@
 //! End-to-end setup diagnostics with isolated keys, config and storage (#293).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process, with the parent's PATH"
+)]
+
 use serde_json::Value;
 use std::{
     fs,
@@ -126,6 +131,115 @@ fn healthy_install_resolves_every_role_offline_and_keeps_secrets_out_of_both_for
 }
 
 #[test]
+fn host_only_sections_are_not_reported_as_unknown_keys() {
+    let setup = Setup::new();
+    setup.user_file(
+        r#"
+[sandbox]
+enabled = false
+
+[credentials.anthropic]
+env = ["FIXTURE_PROVIDER_TOKEN"]
+
+[sandboxx]
+enabled = true
+"#,
+    );
+    let doctor = || {
+        let mut command = setup.doctor();
+        command
+            .env("FIXTURE_PROVIDER_TOKEN", "fixture")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1");
+        command
+    };
+    let checks = report(&mut doctor(), 0);
+    let unknown: Vec<&str> = checks
+        .iter()
+        .filter(|c| c["name"] == "config")
+        .filter_map(|c| c["message"].as_str())
+        .filter(|message| message.starts_with("Unknown configuration key"))
+        .collect();
+    assert_eq!(unknown, ["Unknown configuration key sandboxx."]);
+    assert_eq!(check(&checks, "sandbox")["status"], "warning");
+    assert_eq!(check(&checks, "credentials.anthropic")["status"], "ok");
+
+    let output = doctor().output().expect("run text doctor");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert_eq!(
+        text.matches("Unknown configuration key").count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.contains("Unknown configuration key sandboxx."),
+        "{text}"
+    );
+}
+
+#[test]
+fn host_only_sections_in_checkout_files_are_reported_with_their_file() {
+    let setup = Setup::new();
+    setup.user_file("[credentials.anthropic]\nenv = ['FIXTURE_PROVIDER_TOKEN']\n");
+    fs::write(
+        setup.0.join("project/.verona/config.toml"),
+        "[sandbox]\nenabled = true\n",
+    )
+    .expect("project config");
+    fs::write(
+        setup.0.join("project/.verona/config.local.toml"),
+        "[credentials.anthropic]\nenv = ['CHECKOUT_TOKEN']\n",
+    )
+    .expect("checkout-local config");
+    let doctor = || {
+        let mut command = setup.doctor();
+        command
+            .env("FIXTURE_PROVIDER_TOKEN", "fixture")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1");
+        command
+    };
+    let checks = report(&mut doctor(), 0);
+    let host_only: Vec<(&str, &str)> = checks
+        .iter()
+        .filter(|c| c["name"] == "config" && c["status"] == "warning")
+        .map(|c| {
+            (
+                c["message"].as_str().expect("message"),
+                c["fix"].as_str().expect("fix"),
+            )
+        })
+        .collect();
+    assert_eq!(host_only.len(), 2, "{checks:?}");
+    let (sandbox, fix) = host_only[0];
+    assert!(
+        sandbox.starts_with("Host-only section [sandbox] is ignored in ")
+            && sandbox.ends_with("/.verona/config.toml:1:2 (project layer)."),
+        "{sandbox}"
+    );
+    assert_eq!(
+        fix,
+        "Move [sandbox] to the user or personal configuration file."
+    );
+    let (credentials, _) = host_only[1];
+    assert!(
+        credentials.starts_with("Host-only section [credentials] is ignored in ")
+            && credentials.ends_with("/.verona/config.local.toml:1:2 (local layer)."),
+        "{credentials}"
+    );
+    // The checkout's key source is not used.
+    assert_eq!(check(&checks, "credentials.anthropic")["status"], "ok");
+
+    let output = doctor().output().expect("run text doctor");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert_eq!(text.matches("Host-only section").count(), 2, "{text}");
+    assert!(
+        text.contains("Move [credentials] to the user or personal configuration file."),
+        "{text}"
+    );
+}
+
+#[test]
 fn config_errors_report_location_and_independent_storage_failures_with_json_exit_one() {
     let setup = Setup::new();
     setup.user_file("[roles.bad\npassword = 'secret-settings-value'\n");
@@ -189,6 +303,65 @@ fn project_helpers_and_servers_are_diagnosed_without_execution() {
 }
 
 #[test]
+fn project_manifest_enablement_follows_the_session_startup_rule() {
+    let setup = Setup::new();
+    let manifest = setup.0.join("project/.mcp.json");
+    let disabled = "Disabled in configuration.";
+    for trusted in [false, true] {
+        if trusted {
+            let decision = Command::new(env!("CARGO_BIN_EXE_verona"))
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", setup.0.join("home"))
+                .env("VERONA_HOME", setup.0.join("store"))
+                .arg("trust")
+                .arg("-C")
+                .arg(setup.0.join("project"))
+                .arg("--yes")
+                .output()
+                .expect("run trust");
+            assert!(decision.status.success(), "{decision:?}");
+        }
+        let enabled = if trusted {
+            ("ok", "Enabled. Connectivity is checked at session startup.")
+        } else {
+            ("warning", "Project server awaits checkout approval.")
+        };
+        for (declaration, exit, (status, message)) in [
+            (serde_json::json!({"command":"a"}), 0, enabled),
+            (
+                serde_json::json!({"command":"a","enabled":false}),
+                0,
+                ("ok", disabled),
+            ),
+            (
+                serde_json::json!({"command":"a","disabled":true}),
+                0,
+                ("ok", disabled),
+            ),
+            (
+                serde_json::json!({"command":"a","enabled":"no"}),
+                1,
+                ("failed", "The enabled or disabled flag is not a boolean."),
+            ),
+        ] {
+            fs::write(
+                &manifest,
+                serde_json::json!({"mcpServers":{"x":declaration}}).to_string(),
+            )
+            .expect("project MCP manifest");
+            let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), exit);
+            let server = check(&checks, "server.x");
+            assert_eq!(
+                (&server["status"], &server["message"]),
+                (&Value::from(status), &Value::from(message)),
+                "trusted={trusted} {declaration}"
+            );
+        }
+    }
+}
+
+#[test]
 fn broken_session_directories_and_catalog_are_reported_even_if_their_parent_is_writable() {
     let setup = Setup::new();
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
@@ -204,6 +377,32 @@ fn broken_session_directories_and_catalog_are_reported_even_if_their_parent_is_w
     assert_eq!(check(&checks, "storage.sessions")["status"], "failed");
     assert_eq!(check(&checks, "storage.catalog")["status"], "failed");
     assert_eq!(check(&checks, "storage.objects")["status"], "ok");
+}
+
+#[test]
+fn unreadable_git_metadata_fails_the_project_storage_check() {
+    let setup = Setup::new();
+    // A directory gives an I/O error other than "not found" when read, even
+    // for root, which file permissions would not stop.
+    fs::create_dir_all(setup.0.join("project/.git/config")).expect("obstruct Git config");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    let project = check(&checks, "storage.project");
+    assert_eq!(project["status"], "failed");
+    assert!(
+        project["message"]
+            .as_str()
+            .expect("message")
+            .contains(".git/config"),
+        "{project}"
+    );
+    assert_eq!(
+        project["fix"],
+        "Check that the project and its Git metadata are readable."
+    );
+    assert!(
+        checks.iter().all(|c| c["name"] != "storage.sessions"),
+        "no project paths without a project: {checks:?}"
+    );
 }
 
 #[test]
@@ -250,11 +449,26 @@ fn openai_only_install_has_healthy_roles_and_marks_anthropic_optional() {
         setup
             .doctor()
             .env("OPENAI_API_KEY", "fixture-key")
-            .env("OPENAI_BASE_URL", "file:///fixture"),
+            .env("OPENAI_BASE_URL", "file:///fixture")
+            .env("GEMINI_BASE_URL", "file:///fixture"),
         1,
     );
     assert_eq!(check(&bad, "transport.openai")["status"], "failed");
     assert_eq!(check(&bad, "role.main")["status"], "failed");
+    for (transport, variable) in [
+        ("transport.openai", "OPENAI_BASE_URL"),
+        ("transport.google", "GEMINI_BASE_URL"),
+    ] {
+        let transport = check(&bad, transport);
+        assert_eq!(transport["status"], "failed");
+        let fix = transport["fix"].as_str().expect("fix");
+        assert!(fix.contains(variable), "{fix}");
+    }
+    let fix = check(&bad, "transport.google")["fix"]
+        .as_str()
+        .expect("fix");
+    assert!(!fix.contains("GOOGLE_BASE_URL"), "{fix}");
+    assert!(!bad.iter().any(|c| c["name"] == "transport.anthropic"));
 }
 
 #[test]
@@ -336,6 +550,58 @@ fn layouts_report_loaded_disabled_and_discovery_only_sources_without_printing_co
 }
 
 #[test]
+fn claude_state_declarations_are_read_with_the_session_startup_rules() {
+    let setup = Setup::new();
+    fs::create_dir_all(setup.0.join("home")).unwrap();
+    for (servers, status, message) in [
+        (
+            serde_json::json!({"off":{"command":"a","enabled":false},"on":{"command":"a"}}),
+            "ok",
+            "declared servers: off, on",
+        ),
+        (
+            serde_json::json!({"bad":{"command":"a","enabled":"private-value"}}),
+            "warning",
+            "flag is not a boolean",
+        ),
+        (
+            serde_json::json!({"bad":"private-value"}),
+            "warning",
+            "declaration is not an object",
+        ),
+    ] {
+        fs::write(
+            setup.0.join("home/.claude.json"),
+            serde_json::json!({"mcpServers":servers}).to_string(),
+        )
+        .unwrap();
+        let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+        let state = check(&checks, "layouts.claude.mcp");
+        assert_eq!(state["status"], status);
+        assert!(
+            state["message"].as_str().unwrap().contains(message),
+            "{state}"
+        );
+        assert!(
+            !serde_json::to_string(&checks)
+                .unwrap()
+                .contains("private-value")
+        );
+    }
+    fs::write(setup.0.join("home/.claude.json"), b"{\"mcpServers\":\xff}").unwrap();
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let state = check(&checks, "layouts.claude.mcp");
+    assert_eq!(state["status"], "warning");
+    assert!(
+        state["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot read configuration as UTF-8"),
+        "{state}"
+    );
+}
+
+#[test]
 fn harness_home_overrides_select_the_matching_configuration_and_instruction_files() {
     let setup = Setup::new();
     let custom = setup.0.join("custom");
@@ -372,4 +638,74 @@ fn harness_home_overrides_select_the_matching_configuration_and_instruction_file
                 .contains("Loaded in prompt")
         );
     }
+}
+
+// The CLI accepts these handlers but cannot end a session to run them (#795).
+#[test]
+fn session_end_hooks_are_a_warning_and_invalid_hook_settings_still_fail() {
+    let setup = Setup::new();
+    let handler = |name: &str, point: &str| {
+        format!(
+            "[[hooks.handlers]]\nname='{name}'\npoint='{point}'\ntype='command'\n\
+             command='/bin/true'\ntimeout_secs=5\n"
+        )
+    };
+    let doctor = || {
+        let mut command = setup.doctor();
+        command.env("ANTHROPIC_API_KEY", "fixture");
+        command
+    };
+    setup.user_file(&handler("prompt-log", "user_message"));
+    let checks = report(&mut doctor(), 0);
+    assert!(!checks.iter().any(|c| c["name"] == "hooks"), "{checks:?}");
+
+    setup.user_file(&format!(
+        "{}{}",
+        handler("prompt-log", "user_message"),
+        handler("cleanup", "session_end")
+    ));
+    let checks = report(&mut doctor(), 0);
+    let hooks = check(&checks, "hooks");
+    assert_eq!(hooks["status"], "warning");
+    let message = hooks["message"].as_str().expect("message");
+    for expected in ["session_end", "`cleanup`", "verona CLI", "issues/399"] {
+        assert!(message.contains(expected), "{message}");
+    }
+    assert!(!message.contains("prompt-log"), "{message}");
+    let text = doctor().output().expect("text doctor");
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).expect("UTF-8 output");
+    assert!(
+        text.contains(&format!("[warning] hooks: {message}\n")),
+        "{text}"
+    );
+
+    setup.user_file("");
+    fs::create_dir_all(setup.0.join("home/.claude")).expect("create Claude home");
+    fs::write(
+        setup.0.join("home/.claude/settings.json"),
+        serde_json::json!({"hooks":{
+            "SessionEnd":[{"hooks":[{"type":"command","command":"echo done"}]}]
+        }})
+        .to_string(),
+    )
+    .expect("write Claude settings");
+    let checks = report(&mut doctor(), 0);
+    let hooks = check(&checks, "hooks");
+    assert_eq!(hooks["status"], "warning");
+    let message = hooks["message"].as_str().expect("message");
+    assert!(
+        message.contains("`claude.user.SessionEnd.0.0`"),
+        "{message}"
+    );
+    assert!(!message.contains("echo"), "{message}");
+
+    setup.user_file(&format!(
+        "{}failure_policy='block'\n",
+        handler("cleanup", "session_end")
+    ));
+    let checks = report(&mut doctor(), 1);
+    let failures: Vec<_> = checks.iter().filter(|c| c["name"] == "hooks").collect();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0]["status"], "failed");
 }

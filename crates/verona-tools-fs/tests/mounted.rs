@@ -1,5 +1,9 @@
 //! Drive the file and shell tools through both #189 backends using real guests.
 #![cfg(unix)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the opt-in guest tests read their worker paths and Docker image from the environment"
+)]
 
 use std::{
     os::unix::fs::MetadataExt,
@@ -134,11 +138,12 @@ async fn exercise(runtime: Runtime, kind: EnvironmentKind) {
             .await
             .contains("guest")
     );
-    for (tool, args) in [
-        (&ListTool::new() as &dyn Tool, json!({"path":"nested"})),
+    let searches: [(&dyn Tool, Value); 3] = [
+        (&ListTool::new(), json!({"path":"nested"})),
         (&GlobTool::new(), json!({"pattern":"**/*.txt"})),
         (&GrepTool::new(), json!({"pattern":"guest"})),
-    ] {
+    ];
+    for (tool, args) in searches {
         let result = call(tool, &ctx, args).await;
         assert!(result.contains("message.txt"), "{}: {result}", tool.name());
     }

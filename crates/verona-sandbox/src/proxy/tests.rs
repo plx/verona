@@ -3,7 +3,7 @@
 use super::*;
 use crate::{NetworkRule, Sandbox};
 use serde_json::json;
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
@@ -146,6 +146,10 @@ async fn redirects_size_and_connection_limits_are_enforced_on_the_proxy() {
 
 #[tokio::test]
 #[ignore = "requires the isolated verona-nono worker and curl"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "VERONA_TEST_NONO names the sandbox worker for this opt-in test"
+)]
 async fn shell_reads_one_domain_and_cannot_switch_hosts() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

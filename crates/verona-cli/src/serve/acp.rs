@@ -3,6 +3,7 @@ use super::{Engine, ErrorInfo, ErrorKind, Host, SessionHandle, Subscribe, Subscr
 use async_trait::async_trait;
 use std::{path::Path, time::Duration};
 use verona_acp::{McpServers, Position, SessionHost, StopReason};
+use verona_config::schema::MCP;
 use verona_core::r#loop::LoopStop;
 use verona_credentials::{environment::SecretEnvironment, resolve::CredentialsConfig};
 use verona_model::{
@@ -27,7 +28,7 @@ impl Host {
         let allowed = config.execution_settings()?;
         let configured = allowed
             .values()
-            .get("mcp")
+            .get(MCP.name)
             .and_then(|mcp| mcp.get("servers"));
         anyhow::ensure!(
             !servers
@@ -36,7 +37,7 @@ impl Host {
             "client MCP server conflicts with Verona configuration"
         );
         let credentials = host
-            .section::<CredentialsConfig>("credentials")
+            .get_section::<CredentialsConfig>()
             .map_err(|_| anyhow::anyhow!("invalid host credential settings"))?
             .unwrap_or_default();
         Ok(SecretEnvironment::from_config(&credentials))
@@ -55,7 +56,7 @@ impl SessionHost for Host {
         let secrets = self
             .client_mcp_environment(cwd, servers)
             .map_err(|e| ErrorInfo::new(ErrorKind::InvalidCommand, e.to_string()))?;
-        let engine = self.engine()?;
+        let engine = self.engine().await?;
         if servers.names().any(|name| engine.has_mcp_server(name)) {
             return Err(ErrorInfo::new(
                 ErrorKind::InvalidCommand,
@@ -140,9 +141,6 @@ impl SessionHost for Host {
             ) => StopReason::MaxTokens,
             LoopStop::Stopped(ProviderStop::Refusal { .. } | ProviderStop::ContentFilter) => {
                 StopReason::Refusal
-            }
-            LoopStop::Stopped(ProviderStop::StopSequence { .. } | ProviderStop::EndTurn) => {
-                StopReason::EndTurn
             }
             LoopStop::Stopped(other) => {
                 return Err(ErrorInfo::new(

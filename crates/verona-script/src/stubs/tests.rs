@@ -78,7 +78,12 @@ fn browse_one_source_and_resolve_qualified_names_from_the_frozen_registry() {
             .unwrap();
     }
     let tree = ToolStubs::from_registry(&registry).unwrap();
-    registry.remove_origin(&mcp);
+    // The tree is a snapshot: removing the server's tools afterwards leaves it whole.
+    for (origin, name) in &sources {
+        if *origin == mcp {
+            assert!(registry.unregister(&origin.qualify(name)).is_some());
+        }
+    }
     assert_eq!(
         tree.origins().cloned().collect::<Vec<_>>(),
         [ToolOrigin::Builtin, extension, mcp.clone()]
@@ -427,6 +432,10 @@ mod worker {
         host_calls: 4,
     };
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "VERONA_TEST_MONTY names the pinned worker for these opt-in tests"
+    )]
     fn runtime() -> MontyRuntime {
         let path = env::var_os("VERONA_TEST_MONTY").expect("run tests/worker/check.py");
         MontyRuntime::new(path, [12; 32]).unwrap()

@@ -20,7 +20,7 @@
 //! # Ok(())
 //! # }
 //! ```
-#![allow(
+#![expect(
     deprecated,
     reason = "Only this adapter speaks the deprecated MCP client methods"
 )]
@@ -42,7 +42,7 @@ use rmcp::{
         ListRootsResult, ProtocolVersion, Role, Root, RootsCapabilities, SamplingCapability,
         SamplingMessage, SamplingMessageContentBlock,
     },
-    service::{NotificationContext, RequestContext},
+    service::RequestContext,
 };
 use tokio::sync::{Mutex, MutexGuard, watch};
 use url::Url;
@@ -181,25 +181,16 @@ impl Drop for Active<'_> {
 }
 
 pub(super) struct Handler {
-    changes: watch::Sender<()>,
     options: Arc<LegacyOptions>,
     timeout: Duration,
 }
 
 impl Handler {
-    pub(super) fn new(
-        changes: watch::Sender<()>,
-        options: Arc<LegacyOptions>,
-        timeout: Duration,
-    ) -> Self {
+    pub(super) fn new(options: Arc<LegacyOptions>, timeout: Duration) -> Self {
         if let Some(sampling) = &options.sampling {
             sampling.active.send_replace(None);
         }
-        Self {
-            changes,
-            options,
-            timeout,
-        }
+        Self { options, timeout }
     }
 }
 
@@ -224,10 +215,6 @@ impl ClientHandler for Handler {
             info.protocol_version = ProtocolVersion::LATEST_WITH_INITIALIZE;
         }
         info
-    }
-
-    async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
-        self.changes.send_replace(());
     }
 
     async fn list_roots(

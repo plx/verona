@@ -263,7 +263,7 @@ impl AgentLoop {
         let mut config = model_config(
             &ModelConfig::new(choice.model.as_str()),
             choice,
-            &provider.adapter.info().id,
+            &*provider.adapter,
         )?;
         // No role parameter can add tools or override the isolated input.
         if model.kind != ModelKind::Llm
@@ -336,12 +336,7 @@ impl AgentLoop {
 }
 
 fn answer(response: &DecodedResponse) -> Option<String> {
-    if !response.is_complete()
-        || !matches!(
-            response.stop,
-            Some(StopReason::EndTurn | StopReason::StopSequence { .. })
-        )
-    {
+    if !response.is_complete() || !response.stop.as_ref().is_some_and(StopReason::ends_turn) {
         return None;
     }
     let mut text = String::new();

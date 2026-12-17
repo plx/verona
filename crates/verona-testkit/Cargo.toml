@@ -12,6 +12,7 @@ publish.workspace = true
 verona-provider = { workspace = true }
 verona-content = { workspace = true }
 verona-model = { workspace = true }
+verona-types = { workspace = true }
 insta = { workspace = true }
 turmoil = { workspace = true }
 tokio = { workspace = true, features = ["net"] }

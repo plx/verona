@@ -252,12 +252,6 @@ impl SchemaSubset {
         self.unsupported.iter().map(AsRef::as_ref)
     }
 
-    /// Whether this subset inlines `$ref`s before stripping.
-    #[must_use]
-    pub fn inlines_refs(&self) -> bool {
-        self.inline_refs
-    }
-
     /// Returns `schema` with every unsupported keyword removed, and a record
     /// of what was removed.
     ///
@@ -331,7 +325,7 @@ impl SchemaSubset {
 }
 
 /// A schema after [`SchemaSubset::apply`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilteredSchema {
     /// The schema to send to the provider.
     pub schema: Value,
@@ -382,7 +376,7 @@ mod tests {
 
     /// Arguments with nested structs, options, and integer formats.
     #[derive(Deserialize, JsonSchema)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the tests read only the derived schema")]
     struct EditArgs {
         /// File to edit.
         path: String,
@@ -394,7 +388,7 @@ mod tests {
 
     /// One replacement.
     #[derive(Deserialize, JsonSchema)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the tests read only the derived schema")]
     struct Edit {
         old_string: String,
         new_string: String,
@@ -402,7 +396,7 @@ mod tests {
 
     /// A recursive type, which cannot be inlined.
     #[derive(Deserialize, JsonSchema)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the tests read only the derived schema")]
     struct Tree {
         name: String,
         children: Vec<Tree>,

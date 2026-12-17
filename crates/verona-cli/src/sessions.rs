@@ -79,14 +79,14 @@ impl Status {
 fn record(row: &SessionRecord) -> Value {
     json!({
         "session":row.session_id, "title":row.title, "status":row.status, "head":row.head,
-        "created_at_ms":row.created_at.map(|t|t.0),
-        "last_used_at_ms":row.last_used_at.map(|t|t.0), "working_directory":row.working_dir,
+        "created_at_ms":row.created_at,
+        "last_used_at_ms":row.last_used_at, "working_directory":row.working_dir,
     })
 }
 
 pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
     let cwd = crate::settings::working_directory(args.cwd.as_deref())?;
-    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?);
+    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?)?;
     match &args.command {
         Some(Action::Show { id }) => {
             show(project.dir(), *id, args.json, &mut std::io::stdout().lock())?;
@@ -169,10 +169,9 @@ fn list_current(project: &Path) -> Result<Vec<SessionRecord>> {
     }
     let mut rows = Vec::new();
     for id in ProjectStore::session_ids_in(project)? {
-        let key = id.to_string();
         let file = session_file(&id);
         let journal = SqliteJournal::open_read_only(&project.join(&file), &options)?;
-        let head = journal.head(&key)?;
+        let head = journal.head(&id)?;
         if head == Seq::ZERO {
             continue;
         }
@@ -190,7 +189,7 @@ fn list_current(project: &Path) -> Result<Vec<SessionRecord>> {
                 working_dir: None,
             });
         if row.head != head {
-            for event in journal.read(&key, row.head)? {
+            for event in journal.read(&id, row.head)? {
                 anyhow::ensure!(
                     row.head.next() == Some(event.seq),
                     "gap in journal for session {id}"

@@ -14,10 +14,10 @@ use lsp_types::{
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::BufReader;
-use tokio::process::{Child, Command};
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
+use tokio_util::task::AbortOnDropHandle;
+use verona_exec::process::{ChildWrapper, CommandWrap};
 
 use crate::transport::{Connection, read_frame, write_frames};
 mod incoming;
@@ -70,14 +70,15 @@ pub enum Error {
     Protocol(&'static str),
 }
 
-/// An initialized stdio session. Dropping it terminates the process.
-/// Call [`Self::shutdown`] to request a graceful exit.
+/// An initialized stdio session. Dropping it kills the server's process
+/// tree. Call [`Self::shutdown`] to request a graceful exit.
 #[derive(Debug)]
 pub struct Client {
     connection: Arc<Connection>,
     activity: watch::Sender<Activity>,
-    child: Child,
-    tasks: [JoinHandle<()>; 2],
+    child: Box<dyn ChildWrapper>,
+    // Held so that dropping the client aborts the reader and writer.
+    _tasks: [AbortOnDropHandle<()>; 2],
     limit: Duration,
     capabilities: ServerCapabilities,
     documents: HashMap<Uri, String>,
@@ -89,23 +90,27 @@ impl Client {
     /// Spawn a host-configured executable with piped stdin and stdout, and perform
     /// the initialize/initialized handshake. The server inherits stderr.
     ///
+    /// Build `command` with [`verona_exec::process::long_lived_command`], which
+    /// removes credential variables from its environment and starts the server
+    /// in its own process tree, so that dropping the client also stops the
+    /// processes the server started.
+    ///
     /// # Errors
     ///
     /// Returns a process, transport or protocol error if initialization fails.
-    pub async fn spawn(command: &mut Command, options: ClientOptions) -> Result<Self, Error> {
-        verona_credentials::environment::SecretEnvironment::default().scrub(command.as_std_mut());
-        let mut child = command
+    pub async fn spawn(mut command: CommandWrap, options: ClientOptions) -> Result<Self, Error> {
+        command
+            .command_mut()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true)
-            .spawn()?;
+            .stderr(Stdio::inherit());
+        let mut child = command.spawn()?;
         let stdin = child
-            .stdin
+            .stdin()
             .take()
             .ok_or(Error::Protocol("missing server stdin"))?;
         let stdout = child
-            .stdout
+            .stdout()
             .take()
             .ok_or(Error::Protocol("missing server stdout"))?;
         let (connection, outgoing) = Connection::new();
@@ -137,7 +142,10 @@ impl Client {
             connection,
             activity,
             child,
-            tasks: [reader, writer],
+            _tasks: [
+                AbortOnDropHandle::new(reader),
+                AbortOnDropHandle::new(writer),
+            ],
             limit: options.timeout,
             capabilities: ServerCapabilities::default(),
             documents: HashMap::new(),
@@ -432,14 +440,6 @@ impl Client {
             return Err(Error::Protocol("language server exited unsuccessfully"));
         }
         Ok(())
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        for task in &self.tasks {
-            task.abort();
-        }
     }
 }
 

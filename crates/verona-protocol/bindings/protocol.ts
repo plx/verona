@@ -583,7 +583,19 @@ text: string, } | { "kind": "attachment",
 /**
  * The user's reference, for example `src/lib.rs#L2-L7`.
  */
-reference: string, } | { "kind": "image",
+reference: string, } | { "kind": "attachment_path",
+/**
+ * The path, for example `/work/notes#L12`. A relative path is
+ * resolved against the environment's primary root, normally the
+ * project directory.
+ */
+path: string,
+/**
+ * The lines of a text file to attach, like a `#L2-L7` selection in
+ * an `attachment` reference. Absent, the whole file or directory
+ * is attached.
+ */
+lines?: LineRange | null, } | { "kind": "image",
 /**
  * The IANA media type, such as `image/png`.
  */
@@ -604,6 +616,16 @@ stop: StopReason, } | { "kind": "interrupted" } | { "kind": "failed",
 error: ErrorInfo, };
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
+
+export type LineRange = {
+/**
+ * The first line, counted from 1.
+ */
+start: number,
+/**
+ * The last line, which is not before `start`.
+ */
+end: number, };
 
 export type Notice = {
 /**

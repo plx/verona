@@ -11,8 +11,10 @@ Enable the `vertex` feature on `verona-provider-cloud`. The
    permissions and account terms before sending inference requests.
 2. Configure [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials)
    on the trusted host. Keep credential files outside project workspaces.
-3. Create `Vertex::new("example-project", "us-central1")` with the project
-   ID or numeric project number and location. For an existing
+3. Check the project ID or numeric project number with `GcpProject::new`
+   and the location with `Location::new`, then create
+   `Vertex::new(&project, &location)`. The two have distinct types, so
+   swapped arguments do not compile. For an existing
    [Google SDK credential provider](https://docs.rs/google-cloud-auth/1.19.0/google_cloud_auth/credentials/struct.Credentials.html)
    and custom HTTP settings use `Vertex::with_credentials`. Only the public
    Google Cloud service is supported. A regional location stays regional.
@@ -26,7 +28,7 @@ Enable the `vertex` feature on `verona-provider-cloud`. The
 
 | Model family | Streaming operation | Request and history |
 | --- | --- | --- |
-| `claude-…`, including dated `@YYYYMMDD` IDs | [Messages on Vertex](https://platform.claude.com/docs/en/build-with-claude/claude-on-vertex-ai) via `streamRawPredict` | The URL names the model. The body carries `anthropic_version` and `stream: true`. Use the usual `anthropic` extras for supported beta flags. |
+| `claude-…`, including dated `@YYYYMMDD` IDs | [Messages on Vertex](https://platform.claude.com/docs/en/build-with-claude/claude-on-vertex-ai) via `streamRawPredict` | The URL names the model. The body carries `anthropic_version` and `stream: true`. Use the usual `anthropic` extras for supported beta flags and other Messages fields. |
 | `gemini-…` | [GenerateContent](https://cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/projects.locations.publishers.models/streamGenerateContent) via `streamGenerateContent?alt=sse` | Google native parts carry calls, results and thought signatures. Replaying a copied answer or switching models omits bound signatures. |
 
 On [Google-managed Claude](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed),
@@ -37,7 +39,11 @@ remain available on supported models. Do not request the
 [`inline-tools` beta](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages)
 on this route.
 
-The adapter selects a protocol from the ID. This does not establish model
+The adapter selects a protocol from the ID and reports it as its wire
+dialect for that model: Messages for Claude and Gemini for Gemini. The
+engine therefore puts role parameters such as `temperature` under the
+`anthropic` extras for a Claude model. Gemini models accept no extras, and
+extras under `vertex` are rejected. This does not establish model
 availability in any region. Keep canonical history, including original
 bindings, across turns. The transport limits credential lookup to 30
 seconds and sends at most one inference request without following redirects.

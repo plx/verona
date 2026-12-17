@@ -1,5 +1,10 @@
 //! Command exit status and output streams through the real binary (#643).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process"
+)]
+
 use std::process::{Command, Output};
 
 fn invoke(args: &[&str], code: i32) -> Output {
@@ -62,10 +67,37 @@ fn usage_errors_exit_usage() {
         &["frobnicate"][..],
         &["run", "--bogus"],
         &["run", "-c", "novalue"],
+        &["run", "-c", " =x"],
+        &["run", "-c", "a b=x"],
+        &["config", "explain", "a b"],
     ] {
         let output = invoke(args, 2);
         assert_eq!(output.stdout, b"");
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(args.last().unwrap()), "{args:?} {error}");
+    }
+}
+
+/// An invalid traces endpoint is a usage error before any configuration,
+/// credential or MCP work. The message names the flag and the rule but never
+/// the value, which can carry a password.
+#[test]
+fn invalid_otel_traces_endpoint_exits_usage_without_echoing_it() {
+    let userinfo = "https://user:secret@collector.example/v1/traces";
+    for args in [
+        &["serve", "--otel-traces-endpoint", "not-a-url"][..],
+        &["run", "--otel-traces-endpoint", "not-a-url", "hi"],
+        &["run", "--otel-traces-endpoint", userinfo, "hi"],
+    ] {
+        let output = invoke(args, 2);
+        assert_eq!(output.stdout, b"", "{args:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("--otel-traces-endpoint"), "{args:?} {error}");
+        assert!(
+            error.contains("expected an HTTP(S) traces endpoint"),
+            "{args:?} {error}"
+        );
+        assert!(!error.contains(args[2]), "{args:?} {error}");
+        assert!(!error.contains("secret"), "{args:?} {error}");
     }
 }

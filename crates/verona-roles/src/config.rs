@@ -150,8 +150,8 @@ pub struct RolesConfig {
 /// that is not defined, and [`RolesConfigError::FallbackCycle`] when
 /// fallbacks form a cycle. Each names the key at fault and where it was set.
 pub fn load_roles(config: &Config) -> Result<RolesConfig, RolesConfigError> {
-    let roles: RolesSection = config.section(ROLES.name)?.unwrap_or_default();
-    let providers: ProvidersSection = config.section(PROVIDERS.name)?.unwrap_or_default();
+    let roles: RolesSection = config.section(&ROLES)?.unwrap_or_default();
+    let providers: ProvidersSection = config.section(&PROVIDERS)?.unwrap_or_default();
 
     check_fallbacks(config, &roles)?;
     let warnings = check_references(config, &roles, &providers);
@@ -217,9 +217,10 @@ impl RolesConfigError {
         }
     }
 
-    /// Where the faulty value was set, when it is known.
+    /// Where the faulty value was set, when it is known. Not
+    /// [`std::error::Error::source`], which gives the underlying error.
     #[must_use]
-    pub fn source(&self) -> Option<&Source> {
+    pub fn location(&self) -> Option<&Source> {
         match self {
             Self::Config(ConfigError::Invalid { at, .. })
             | Self::UnknownFallback { at, .. }
@@ -301,7 +302,7 @@ fn cycle_text(cycle: &[RoleId]) -> String {
 }
 
 fn role_key(role: &RoleId) -> KeyPath {
-    KeyPath::new([ROLES.name, role.as_str()])
+    ROLES.key([role.as_str()])
 }
 
 fn fallback_key(role: &RoleId) -> KeyPath {
@@ -310,9 +311,7 @@ fn fallback_key(role: &RoleId) -> KeyPath {
 
 /// The key of the fallback that closes a cycle: that of its last role.
 fn cycle_key(cycle: &[RoleId]) -> KeyPath {
-    cycle
-        .last()
-        .map_or_else(|| KeyPath::new([ROLES.name]), fallback_key)
+    cycle.last().map_or_else(|| ROLES.path(), fallback_key)
 }
 
 /// Checks that every fallback names a defined role and that no chain of
@@ -381,7 +380,7 @@ fn check_references(
             key,
         });
     };
-    let providers_key = KeyPath::new([PROVIDERS.name]);
+    let providers_key = PROVIDERS.path();
     let priority_key = providers_key.child(PRIORITY_KEY);
 
     for (provider, prefs) in &providers.providers {
@@ -500,7 +499,7 @@ mod tests {
             panic!("expected a cycle, got {err}");
         };
         assert_eq!(cycle, &[RoleId::from("a"), "b".into(), "c".into()]);
-        assert_eq!(err.key(), Some(KeyPath::new(["roles", "c", "fallback"])));
+        assert_eq!(err.key(), Some(ROLES.key(["c", "fallback"])));
         assert!(err.to_string().contains("a -> b -> c -> a"), "{err}");
     }
 
@@ -549,10 +548,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(
-            roles.warnings[1].key,
-            KeyPath::new(["providers", "priority", "global"])
-        );
+        assert_eq!(roles.warnings[1].key, PROVIDERS.key(["priority", "global"]));
     }
 
     #[test]
@@ -563,9 +559,6 @@ mod tests {
             "[providers.priority]\ndefault = { model = \"x\" }\n",
         )])
         .expect_err("priority is reserved");
-        assert_eq!(
-            err.key(),
-            Some(KeyPath::new(["providers", "priority", "default"]))
-        );
+        assert_eq!(err.key(), Some(PROVIDERS.key(["priority", "default"])));
     }
 }

@@ -45,14 +45,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use verona_model::id::{OperationId, SessionId};
 
+use crate::event::ApprovalId;
 use crate::event::model_schema::{OperationIdSchema, SessionIdSchema};
-use crate::event::{ApprovalId, string_id};
 
-string_id!(
+verona_types::string_id! {
     /// A client-chosen id for one command, unique among that client's
     /// commands. Any string will do; a UUID is a good choice.
-    CommandId
-);
+    #[cfg_attr(test, derive(ts_rs::TS))]
+    #[derive(JsonSchema)]
+    pub struct CommandId(String);
+}
 
 /// One command from a client.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -249,6 +251,21 @@ pub enum InputPart {
         /// The user's reference, for example `src/lib.rs#L2-L7`.
         reference: String,
     },
+    /// A file or directory named by a literal path. It resolves in the session
+    /// environment like a path or line selection in an `attachment` reference,
+    /// but the path is never read as mention syntax, so `#L12`, a leading `@`
+    /// and `://` are part of the name.
+    AttachmentPath {
+        /// The path, for example `/work/notes#L12`. A relative path is
+        /// resolved against the environment's primary root, normally the
+        /// project directory.
+        path: String,
+        /// The lines of a text file to attach, like a `#L2-L7` selection in
+        /// an `attachment` reference. Absent, the whole file or directory
+        /// is attached.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<LineRange>,
+    },
     /// An image.
     Image {
         /// The IANA media type, such as `image/png`.
@@ -263,6 +280,73 @@ impl InputPart {
     #[must_use]
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text { text: text.into() }
+    }
+}
+
+/// An inclusive range of lines in a text file, counted from 1. `start` is at
+/// least 1 and `end` is not before it, so `{"start":10,"end":20}` names lines
+/// 10 through 20 and `{"start":7,"end":7}` names line 7 alone.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LineRange {
+    /// The first line, counted from 1.
+    #[schemars(range(min = 1))]
+    start: u64,
+    /// The last line, which is not before `start`.
+    #[schemars(range(min = 1))]
+    end: u64,
+}
+
+impl LineRange {
+    /// Lines `start` through `end`, both included. `None` when `start` is 0
+    /// or `end` is before `start`; deserializing refuses those too.
+    ///
+    /// ```
+    /// use verona_protocol::command::LineRange;
+    ///
+    /// let lines = LineRange::new(10, 20).expect("a valid range");
+    /// assert_eq!((lines.start(), lines.end()), (10, 20));
+    /// assert_eq!(LineRange::new(0, 3), None);
+    /// assert_eq!(LineRange::new(20, 10), None);
+    /// ```
+    #[must_use]
+    pub const fn new(start: u64, end: u64) -> Option<Self> {
+        if start == 0 || end < start {
+            None
+        } else {
+            Some(Self { start, end })
+        }
+    }
+
+    /// The first line, counted from 1.
+    #[must_use]
+    pub const fn start(self) -> u64 {
+        self.start
+    }
+
+    /// The last line, counted from 1.
+    #[must_use]
+    pub const fn end(self) -> u64 {
+        self.end
+    }
+}
+
+impl<'de> Deserialize<'de> for LineRange {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// The unchecked wire form.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Unchecked {
+            start: u64,
+            end: u64,
+        }
+        let Unchecked { start, end } = Unchecked::deserialize(deserializer)?;
+        Self::new(start, end).ok_or_else(|| {
+            serde::de::Error::custom(format_args!(
+                "line range {start}-{end} must start at line 1 or later and not end before it starts"
+            ))
+        })
     }
 }
 
@@ -452,6 +536,14 @@ mod tests {
                         },
                         InputPart::Attachment {
                             reference: "image.png".into(),
+                        },
+                        InputPart::AttachmentPath {
+                            path: "/work/notes#L12".into(),
+                            lines: None,
+                        },
+                        InputPart::AttachmentPath {
+                            path: "/work/src/lib.rs".into(),
+                            lines: LineRange::new(2, 7),
                         },
                     ],
                 },
@@ -673,6 +765,45 @@ mod tests {
         });
         assert!(serde_json::from_value::<ClientCommand>(json.clone()).is_err());
         assert!(!jsonschema::is_valid(&command_schema(), &json));
+    }
+
+    #[test]
+    fn a_line_range_starts_at_line_one_and_does_not_end_before_it_starts() {
+        let one = LineRange::new(7, 7).expect("one line");
+        assert_eq!((one.start(), one.end()), (7, 7));
+        assert_eq!(
+            serde_json::to_value(LineRange::new(10, 20)).unwrap(),
+            json!({"start": 10, "end": 20})
+        );
+        let schema = command_schema();
+        for (start, end) in [(0, 0), (0, 3), (20, 10)] {
+            assert_eq!(LineRange::new(start, end), None);
+            let part = json!({"kind": "attachment_path", "path": "a.rs",
+                "lines": {"start": start, "end": end}});
+            let error = serde_json::from_value::<InputPart>(part.clone()).unwrap_err();
+            assert!(error.to_string().contains("line range"), "{error}");
+            let command = json!({"id": "cmd-1", "command": {"type": "send_message",
+                "session": SequentialIdGen::new().next_id::<SessionId>().to_string(),
+                "content": [part]}});
+            // The schema states the lower bound; only the parser can order the ends.
+            assert_eq!(jsonschema::is_valid(&schema, &command), start != 0);
+        }
+        let extra = json!({"start": 1, "end": 2, "column": 4});
+        assert!(serde_json::from_value::<LineRange>(extra).is_err());
+    }
+
+    #[test]
+    fn a_literal_path_without_lines_keeps_its_earlier_wire_form() {
+        let earlier = json!({"kind": "attachment_path", "path": "/w/notes#L12"});
+        let part: InputPart = serde_json::from_value(earlier.clone()).unwrap();
+        assert_eq!(
+            part,
+            InputPart::AttachmentPath {
+                path: "/w/notes#L12".into(),
+                lines: None
+            }
+        );
+        assert_eq!(serde_json::to_value(&part).unwrap(), earlier);
     }
 
     #[test]

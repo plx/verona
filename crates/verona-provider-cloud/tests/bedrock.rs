@@ -11,10 +11,10 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use verona_content::item::{Item, Role};
 use verona_provider::{
-    adapter::{CancelToken, Credentials, ProviderAdapter, ProviderStream, Secret},
+    adapter::{CancelToken, Credentials, ProviderAdapter, ProviderStream, Secret, WireDialect},
     error::ProviderError,
     event::{ProviderEvent, ResponseAccumulator, StopReason},
-    request::{CanonicalRequest, RequestItem},
+    request::{CanonicalRequest, ModelId, RequestItem},
 };
 use verona_provider_cloud::bedrock::Bedrock;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
@@ -68,6 +68,10 @@ fn response(events: &[Value]) -> ResponseTemplate {
 }
 
 fn response_with_failure(events: &[Value], failure: Option<&str>) -> ResponseTemplate {
+    response_with_exception(events, failure.map(|kind| (kind, "fixture-private")))
+}
+
+fn response_with_exception(events: &[Value], failure: Option<(&str, &str)>) -> ResponseTemplate {
     let mut body = Vec::new();
     for event in events {
         let payload = serde_json::to_vec_pretty(event).expect("encode message");
@@ -80,8 +84,8 @@ fn response_with_failure(events: &[Value], failure: Option<&str>) -> ResponseTem
         .add_header(header(":content-type", "application/json"));
         write_message_to(&message, &mut body).expect("encode AWS frame");
     }
-    if let Some(failure) = failure {
-        let message = Message::new(br#"{"message":"fixture-private"}"#.to_vec())
+    if let Some((failure, text)) = failure {
+        let message = Message::new(json!({ "message": text }).to_string().into_bytes())
             .add_header(header(":message-type", "exception"))
             .add_header(header(":exception-type", failure))
             .add_header(header(":content-type", "application/json"));
@@ -162,6 +166,37 @@ async fn replays_a_signed_messages_exchange_with_exact_prepared_bytes() {
 }
 
 #[tokio::test]
+async fn speaks_messages_and_reads_request_settings_from_the_messages_extras() {
+    let server = MockServer::start().await;
+    let adapter = client(&server.uri());
+    let dialect = adapter.dialect(&ModelId::new(PROFILE));
+    assert_eq!(dialect, WireDialect::Messages);
+    let id = adapter.info().id;
+    let key = dialect.extras_key(&id);
+    assert_eq!(key, "anthropic");
+
+    // The Anthropic lowerer sends unrecognized extras as top-level fields.
+    let mut input = request(PROFILE);
+    input
+        .extras
+        .entry(key.to_owned())
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    let body: Value = serde_json::from_slice(&adapter.lower(&input).unwrap().body).unwrap();
+    assert_eq!(body["temperature"], 0.25);
+
+    // The adapter id is not an extras namespace.
+    let mut input = request(PROFILE);
+    input
+        .extras
+        .entry("bedrock".into())
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    assert!(adapter.lower(&input).is_err());
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
 async fn refuses_an_unknown_model_reserved_fields_and_non_sdk_credentials_before_dispatch() {
     let server = MockServer::start().await;
     let client = client(&server.uri());
@@ -230,6 +265,46 @@ async fn service_failures_are_classified_once_without_leaking_signed_requests() 
             503 => assert!(matches!(failure, ProviderError::Overloaded { .. })),
             _ => unreachable!(),
         }
+    }
+}
+
+#[tokio::test]
+async fn only_a_validation_exception_saying_the_prompt_is_too_long_is_context_too_long() {
+    let events = fixture();
+    let partial = &events["events"].as_array().unwrap()[..3];
+    for (text, context) in [
+        ("Prompt is too long: 1000001 tokens > 1000000 maximum", true),
+        ("prompt is too long", true),
+        ("messages: roles must alternate", false),
+    ] {
+        let expected = |failure: &ProviderError| match failure {
+            ProviderError::ContextTooLong(_) => context,
+            ProviderError::InvalidRequest(_) => !context,
+            _ => false,
+        };
+
+        // Rejected before the stream opens.
+        let reply = ResponseTemplate::new(400)
+            .insert_header("x-amzn-requestid", "failed-1")
+            .insert_header("x-amzn-errortype", "ValidationException")
+            .set_body_json(json!({ "message": text }));
+        let rejecting = server(reply).await;
+        let mut frames = stream(&client(&rejecting.uri()), CancelToken::new());
+        let failure = frames.next().await.unwrap().unwrap_err();
+        assert!(expected(&failure), "{text}: {failure:?}");
+
+        // Reported as an exception part way through the stream.
+        let reply = response_with_exception(partial, Some(("validationException", text)));
+        let interrupting = server(reply).await;
+        let mut frames = stream(&client(&interrupting.uri()), CancelToken::new());
+        let mut cause = None;
+        while let Some(frame) = frames.next().await {
+            if let Err(ProviderError::StreamInterrupted { cause: inner, .. }) = frame {
+                cause = Some(*inner);
+            }
+        }
+        let cause = cause.expect("an exception after the first delta");
+        assert!(expected(&cause), "mid-stream {text}: {cause:?}");
     }
 }
 

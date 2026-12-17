@@ -10,7 +10,10 @@ use std::{
 };
 
 use verona_exec::env::{EnvError, Environment, FileKind};
-use verona_tools_fs::state::{FileSnapshot, FileStateTracker, ReadRange, WriteCheck};
+use verona_tools_fs::{
+    state::{FileSnapshot, FileStateTracker, ReadRange, WriteCheck},
+    text::{self, DecodeError, Decoded, EncodeError},
+};
 
 pub mod selection;
 pub mod tool;
@@ -45,6 +48,36 @@ pub struct PlannedPath<'a> {
     pub absolute: PathBuf,
     /// Outermost ancestor that an earlier hunk will unlink, if any.
     pub removed_ancestor: Option<PathBuf>,
+}
+
+/// The physical target of a patch path: where it leads with every symbolic
+/// link followed.
+///
+/// A host authorizes a patch by its spellings and their physical targets.
+/// The two are different types, so they cannot be passed in each other's
+/// place. Only [`Environment::physical_path`], during application, and
+/// [`PatchAccess::new`](tool::PatchAccess::new), from the paths the host
+/// checked, make one.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Physical(PathBuf);
+
+impl Physical {
+    /// Where `path` leads in `env`, with every symbolic link followed.
+    async fn of(env: &dyn Environment, path: &Path) -> Result<Self, EnvError> {
+        env.physical_path(path).await.map(Self)
+    }
+
+    /// The physical path.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Physical {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
 }
 
 /// A filesystem mutation that completed, including those preceding a failure.
@@ -138,6 +171,11 @@ impl Patch {
     /// A whole-file overwrite or deletion requires a full read. A contextual
     /// update preserves the extent of a partial read.
     ///
+    /// An update decodes the file as the edit tool does and writes it back in
+    /// the same encoding and byte order mark, including when it moves the
+    /// file. Lines the patch does not change keep their bytes. An added file
+    /// is UTF-8.
+    ///
     /// # Errors
     /// Returns the failing operation and every completed mutation. Files are
     /// written atomically individually. A subsequent failing hunk leaves
@@ -146,7 +184,7 @@ impl Patch {
         &self,
         env: &dyn Environment,
         files: &FileStateTracker,
-        allows: impl Fn(&Path, &Path) -> bool,
+        allows: impl Fn(&Path, &Physical) -> bool,
     ) -> Result<Vec<Change>, Failure> {
         let mut apply = Applier {
             env,
@@ -168,7 +206,7 @@ impl Patch {
 struct Current {
     given: PathBuf,
     path: PathBuf,
-    physical: PathBuf,
+    physical: Physical,
     contents: Option<Vec<u8>>,
     seen: ReadRange,
 }
@@ -180,12 +218,10 @@ struct Applier<'a, F> {
     completed: Vec<Change>,
 }
 
-impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
-    async fn resolve(&self, given: &Path) -> Result<(PathBuf, PathBuf), String> {
+impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
+    async fn resolve(&self, given: &Path) -> Result<(PathBuf, Physical), String> {
         let path = self.env.resolve(given).map_err(|e| e.to_string())?;
-        let physical = self
-            .env
-            .physical_path(&path)
+        let physical = Physical::of(self.env, &path)
             .await
             .map_err(|e| e.to_string())?;
         if !(self.allows)(given, &physical) {
@@ -267,12 +303,12 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
             self.recheck(source).await?;
         }
         self.env
-            .write_atomic(&current.physical, bytes)
+            .write_atomic(current.physical.as_path(), bytes)
             .await
             .map_err(|e| e.to_string())?;
         let modified = self
             .env
-            .metadata(&current.physical)
+            .metadata(current.physical.as_path())
             .await
             .ok()
             .and_then(|m| m.modified);
@@ -310,13 +346,11 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
             )
             && let Some(parent) = ancestor.parent()
         {
-            let physical_parent = self
-                .env
-                .physical_path(parent)
+            let physical_parent = Physical::of(self.env, parent)
                 .await
                 .map_err(|e| e.to_string())?;
             let suffix = path.strip_prefix(parent).map_err(|e| e.to_string())?;
-            let projected = physical_parent.join(suffix);
+            let projected = Physical(physical_parent.0.join(suffix));
             if !(self.allows)(given, &projected) {
                 return Err(format!("Permission denied for {}", given.display()));
             }
@@ -365,9 +399,15 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
                         .contents
                         .as_deref()
                         .ok_or_else(|| format!("{} does not exist", path.display()))?;
-                    let text = std::str::from_utf8(bytes)
-                        .map_err(|_| format!("{} is not UTF-8", path.display()))?;
-                    let updated = file_update::updated_text(&path.to_string_lossy(), text, chunks)?;
+                    let decoded = decode_for_update(path, bytes)?;
+                    let updated =
+                        file_update::updated_text(&path.to_string_lossy(), &decoded.text, chunks)?;
+                    // Unchanged lines keep their own endings, so encode the
+                    // text as it is. A moved file keeps the source's encoding.
+                    let updated = decoded
+                        .format
+                        .encode_verbatim(&updated)
+                        .map_err(|error| encode_error(path, &error))?;
                     if let Some(dest) = move_path {
                         let target = self.current(dest, true).await?;
                         if target.path != source.path && target.physical == source.physical {
@@ -375,7 +415,7 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
                         }
                         self.write(
                             &target,
-                            updated.as_bytes(),
+                            &updated,
                             source.seen,
                             (target.path != source.path).then_some(&source),
                         )
@@ -384,12 +424,45 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
                             self.remove(&source).await?;
                         }
                     } else {
-                        self.write(&source, updated.as_bytes(), source.seen, None)
-                            .await?;
+                        self.write(&source, &updated, source.seen, None).await?;
                     }
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Decodes the file an update hunk changes, as the edit tool does.
+///
+/// Binary content, an unsupported encoding and a lossy decode are refused
+/// with the edit tool's messages, so the model gets the same answer from
+/// either tool.
+fn decode_for_update(given: &Path, bytes: &[u8]) -> Result<Decoded, String> {
+    let display = given.display();
+    let decoded = text::decode(bytes).map_err(|error| match error {
+        DecodeError::Binary(info) => {
+            format!("{display} is a binary file ({info}), so it cannot be edited as text.")
+        }
+        DecodeError::UnsupportedEncoding(encoding) => {
+            format!("{display} is encoded as {encoding}, which the edit tools cannot write.")
+        }
+        other => format!("{display} cannot be edited as text: {other}."),
+    })?;
+    if decoded.lossy {
+        return Err(format!(
+            "{display} has bytes that are not valid {}, and editing it as text would change them. Change it another way, such as with a shell command.",
+            decoded.format.encoding
+        ));
+    }
+    Ok(decoded)
+}
+
+/// Refuses an update whose text the file's encoding cannot hold, with the
+/// message the edit and write tools give.
+fn encode_error(given: &Path, error: &EncodeError) -> String {
+    format!(
+        "{} was not changed: {error}. The file keeps its encoding when it is written, so use only characters that encoding has.",
+        given.display()
+    )
 }

@@ -47,6 +47,7 @@
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -355,7 +356,10 @@ impl Body {
 /// upstream echoes back does not leak. Explicit [`Redactor::secret`]s are
 /// scrubbed everywhere. Scrubbing works chunk by chunk, so a secret split
 /// across two response chunks is not caught.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` output names the redacted headers and query parameters but
+/// shows only how many explicit secrets there are, never their values.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Redactor {
     headers: BTreeSet<String>,
     query_params: BTreeSet<String>,
@@ -377,6 +381,16 @@ impl Default for Redactor {
                 .collect(),
             secrets: Vec::new(),
         }
+    }
+}
+
+impl fmt::Debug for Redactor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Redactor")
+            .field("headers", &self.headers)
+            .field("query_params", &self.query_params)
+            .field("secrets", &self.secrets.len())
+            .finish()
     }
 }
 
@@ -522,7 +536,7 @@ fn percent_decode(input: &str) -> String {
             _ => None,
         };
         if let Some((high, low)) = escaped {
-            output.push(high << 4 | low);
+            output.push((high << 4) | low);
             index += 3;
         } else {
             output.push(if byte == b'+' { b' ' } else { byte });
@@ -543,10 +557,20 @@ fn learn_secret(learned: &mut Vec<String>, value: &str) {
 }
 
 /// Replaces secrets with [`REDACTED`] in one exchange.
-#[derive(Debug, Clone, Default)]
+///
+/// Its `Debug` output shows only how many secrets it holds.
+#[derive(Clone, Default)]
 struct Scrubber {
     /// Longest first, so a secret that contains another is replaced whole.
     secrets: Vec<Vec<u8>>,
+}
+
+impl fmt::Debug for Scrubber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Scrubber")
+            .field("secrets", &self.secrets.len())
+            .finish()
+    }
 }
 
 impl Scrubber {
@@ -641,6 +665,10 @@ impl Mode {
     ///
     /// [`CassetteError::RecordingInCi`] when recording is asked for and
     /// [`CI_ENV`] is set.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test harness's switches: VERONA_RECORD asks to record and CI forbids it"
+    )]
     pub fn from_env() -> Result<Self, CassetteError> {
         Self::resolve(
             std::env::var(RECORD_ENV).ok().as_deref(),
@@ -1288,6 +1316,10 @@ impl CassetteSession {
     /// set, the errors of [`Cassette::load`] when replaying, and
     /// [`CassetteError::Server`] or [`CassetteError::Client`] if the server
     /// or client cannot start.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test harness refuses to record when CI is set"
+    )]
     pub async fn start_with_mode(
         mode: Mode,
         path: impl AsRef<Path>,
@@ -1836,6 +1868,36 @@ mod tests {
             request.body,
             Body::Text(format!("{{\"error\":\"bad key {REDACTED}\"}}"))
         );
+    }
+
+    #[test]
+    fn debug_output_counts_secrets_without_showing_them() {
+        const SECRET: &str = "sk-test-0123456789abcdef";
+        let redactor = Redactor::new().header("X-Custom-Auth").secret(SECRET);
+        let config = CassetteConfig {
+            redactor: redactor.clone(),
+            ..CassetteConfig::default()
+        };
+        for debug in [
+            format!("{redactor:?}"),
+            format!("{redactor:#?}"),
+            format!("{config:?}"),
+            format!("{config:#?}"),
+        ] {
+            assert!(!debug.contains(SECRET), "secret in {debug}");
+            assert!(debug.contains("secrets: 1"), "no count in {debug}");
+            assert!(debug.contains("\"x-custom-auth\""), "no header in {debug}");
+            assert!(debug.contains("\"api_key\""), "no query param in {debug}");
+        }
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer learned-token-0123456789"),
+        );
+        let (_, scrubber) = redactor.request(&Method::POST, "/", &headers, b"");
+        // The explicit secret, the header value and the token after `Bearer`.
+        assert_eq!(format!("{scrubber:?}"), "Scrubber { secrets: 3 }");
     }
 
     #[test]

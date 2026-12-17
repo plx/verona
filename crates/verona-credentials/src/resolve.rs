@@ -45,6 +45,7 @@ use crate::{
     secret::ApiKey,
 };
 use verona_config::paths::{PathsError, StorageLayout};
+use verona_config::schema::{CREDENTIALS, Section, SectionSpec};
 
 /// Default environment variable names, by provider id.
 ///
@@ -90,6 +91,11 @@ pub fn default_env_vars(provider: &str) -> &'static [&'static str] {
 pub struct CredentialsConfig {
     /// Settings for each provider, keyed by provider id such as `anthropic`.
     pub providers: BTreeMap<String, ProviderCredentials>,
+}
+
+/// The host's `[credentials]` section.
+impl Section for CredentialsConfig {
+    const SPEC: &'static SectionSpec = &CREDENTIALS;
 }
 
 impl CredentialsConfig {
@@ -150,6 +156,10 @@ pub trait EnvSource {
 pub struct ProcessEnv;
 
 impl EnvSource for ProcessEnv {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ProcessEnv is how verona-credentials reads the credential variables"
+    )]
     fn var(&self, name: &str) -> Option<String> {
         std::env::var(name).ok()
     }
@@ -537,6 +547,10 @@ impl<E: EnvSource> CredentialResolver<E> {
     /// credentials; call [`CredentialResolver::resolve`] to see why. Like
     /// `resolve`, this may read a file or run a helper command.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the CredentialCheck impl forwards here, so callers need not import the trait"
+    )]
     pub fn has_credentials(&self, provider: &str) -> bool {
         self.resolve(provider).is_ok()
     }
@@ -577,6 +591,10 @@ fn non_blank(mut raw: String) -> Option<ApiKey> {
 }
 
 /// Runs a helper and returns its standard output.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 decides: the credential helper's deadline. #751 spawns the helper through the shared process-tree primitive"
+)]
 fn run_helper(
     provider: &str,
     program: &str,
@@ -662,6 +680,10 @@ fn run_helper(
 
 /// Kills the helper's whole process group, then the helper itself in case
 /// the group kill could not run, and reaps it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#751 kills the helper's process group without running kill"
+)]
 fn kill(child: &mut std::process::Child) {
     let _ = Command::new("kill")
         .args(["-s", "KILL", "--", &format!("-{}", child.id())])
@@ -1007,6 +1029,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test checks that the helper was killed long before it would exit"
+    )]
     fn helper_timeout_kills_the_helper() {
         let settings = ProviderCredentials {
             helper: Some(sh("sleep 5")),

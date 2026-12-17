@@ -1,5 +1,10 @@
 //! Inspector CLI tests over an on-disk scripted session. Owned by #114.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process"
+)]
+
 #[path = "inspect/decisions.rs"]
 mod decisions;
 #[path = "inspect/diffs.rs"]
@@ -53,6 +58,7 @@ impl Fixture {
     fn project(&self) -> PathBuf {
         StorageLayout::under_home(self.0.join("home"))
             .project_data(&ProjectIdentity::resolve(&self.0).expect("resolve fixture project"))
+            .expect("project data")
             .dir()
             .to_owned()
     }
@@ -292,7 +298,7 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
     finish(&mut session, inner);
     let head = session.head();
     // Reading objects must work without (re)initializing a writable store.
-    let tmp = store.objects().root().join("tmp");
+    let tmp = verona_store::layout::objects_staging_dir(store.dir());
     fs::remove_dir(&tmp).expect("empty writer temp directory");
 
     let input = fixture.json(&["invocation", &invocation]);
@@ -352,7 +358,7 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
         fixture.json(&["context", "--session", &session_id]),
         current
     );
-    assert_eq!(store.head(&session_id).unwrap(), head);
+    assert_eq!(store.head(&session.id()).unwrap(), head);
 }
 
 fn check_plain_text(fixture: &Fixture, attempts: &[Value]) {

@@ -4,10 +4,11 @@ use super::{
     Config, KeyPath, Layer, LayerData, PermissionMode, SettingsError, insert, merge, parse_mode,
 };
 use verona_config::layer::Source;
+use verona_config::schema::{CHECKS, PERMISSIONS, default_permission_mode_key};
 
 pub(super) fn mode(config: &Config) -> Result<PermissionMode, SettingsError> {
     Ok(config
-        .get(&KeyPath::new(["permissions", "default_mode"]))
+        .get(&default_permission_mode_key())
         .map(parse_mode)
         .transpose()?
         .unwrap_or_default())
@@ -18,14 +19,14 @@ pub(super) fn mode(config: &Config) -> Result<PermissionMode, SettingsError> {
 pub(super) fn policy(config: &Config, host: &Config) -> Result<Vec<toml::Table>, SettingsError> {
     let layers = config.layers();
     let mut values = vec![toml::Table::new(); layers.len()];
-    let mode_path = KeyPath::new(["permissions", "default_mode"]);
-    let allow = KeyPath::new(["permissions", "allow"]);
+    let mode_path = default_permission_mode_key();
+    let allow = PERMISSIONS.key(["allow"]);
     let requested = mode(config)?;
     let clipped = !config.workspace_trusted() && requested.limited_by(mode(host)?) != requested;
     let privileged = |key: &KeyPath| {
         (clipped && key == &mode_path) || (!config.workspace_trusted() && key == &allow)
     };
-    let permissions = KeyPath::new(["permissions"]);
+    let permissions = PERMISSIONS.path();
     for (key, provenance) in config
         .provenance_under(&permissions)
         .filter(|(key, _)| !privileged(key))
@@ -36,7 +37,7 @@ pub(super) fn policy(config: &Config, host: &Config) -> Result<Vec<toml::Table>,
     {
         let restrict_rules = !config.workspace_trusted()
             && matches!(provenance.effective.layer, Layer::Project | Layer::Local)
-            && key == &KeyPath::new(["permissions", "rules"]);
+            && key == &PERMISSIONS.key(["rules"]);
         record_leaf(
             layers,
             &mut values,
@@ -51,7 +52,7 @@ pub(super) fn policy(config: &Config, host: &Config) -> Result<Vec<toml::Table>,
         if let Some(command) = crate::checks::command(layer.values())? {
             insert(
                 &mut values[index],
-                KeyPath::new(["checks", "after_edit"]).segments(),
+                CHECKS.key(["after_edit"]).segments(),
                 command.into(),
             );
             break;
@@ -85,7 +86,7 @@ pub(super) fn limit_recorded_mode(
     values: &mut toml::Table,
     ceiling: PermissionMode,
 ) -> Result<(), SettingsError> {
-    let key = KeyPath::new(["permissions", "default_mode"]);
+    let key = default_permission_mode_key();
     let requested = key
         .lookup(values)
         .map(parse_mode)
@@ -104,18 +105,18 @@ pub(super) fn refresh(
     mut saved: toml::Table,
     config: Option<&Config>,
 ) -> Result<(toml::Table, bool), SettingsError> {
-    let previous_mode = KeyPath::new(["permissions", "default_mode"])
+    let previous_mode = default_permission_mode_key()
         .lookup(&saved)
         .map(parse_mode)
         .transpose()?
         .unwrap_or_default();
-    saved.remove("checks");
-    saved.remove("permissions");
+    saved.remove(CHECKS.name);
+    saved.remove(PERMISSIONS.name);
     let Some(config) = config else {
         let restricted = previous_mode.limited_by(PermissionMode::default());
-        super::insert(
+        insert(
             &mut saved,
-            KeyPath::new(["permissions", "default_mode"]).segments(),
+            default_permission_mode_key().segments(),
             toml::Value::try_from(restricted)?,
         );
         return Ok((saved, false));
@@ -126,7 +127,7 @@ pub(super) fn refresh(
         .iter()
         .zip(policy(config, &config.host_settings()?)?)
     {
-        if values.contains_key("checks") {
+        if values.contains_key(CHECKS.name) {
             checkout_check = matches!(layer.layer(), Layer::Project | Layer::Local);
         }
         merge(&mut saved, &values);

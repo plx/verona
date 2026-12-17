@@ -15,7 +15,7 @@ use verona_model::{
     state::InboxProjection,
 };
 use verona_prompt::{
-    attachments::{Attachment, AttachmentLimits, AttachmentResolver},
+    attachments::{Attachment, AttachmentError, AttachmentLimits, AttachmentResolver, Mention},
     notices::{Notice, notice_registry},
     template::TemplateRef,
 };
@@ -100,9 +100,17 @@ impl Incoming {
         let mut blocks = Vec::new();
         let mut attachments = Vec::new();
         let mut resolver = None;
+        let environment = || {
+            env.ok_or_else(|| {
+                invalid("attachment resolution requires a session execution environment".into())
+            })
+        };
         for part in &parts {
-            match part {
-                InputPart::Text { text } => blocks.push(ContentBlock::text(text)),
+            let (env, mention) = match part {
+                InputPart::Text { text } => {
+                    blocks.push(ContentBlock::text(text));
+                    continue;
+                }
                 InputPart::Image { media_type, data } => {
                     blocks.push(ContentBlock::Image(ImageBlock {
                         source: MediaSource::Base64 {
@@ -110,32 +118,51 @@ impl Incoming {
                             data: data.clone(),
                         },
                     }));
+                    continue;
                 }
                 InputPart::Attachment { reference } => {
-                    let env = env.ok_or_else(|| {
-                        invalid(
-                            "attachment resolution requires a session execution environment".into(),
-                        )
-                    })?;
-                    let mention = reference.parse().map_err(
-                        |e: verona_prompt::attachments::AttachmentError| invalid(e.to_string()),
-                    )?;
-                    let resolver = match &mut resolver {
-                        Some(r) => r,
-                        empty => empty.insert(
-                            AttachmentResolver::new(env.as_ref(), AttachmentLimits::default())
-                                .map_err(|e| invalid(e.to_string()))?,
-                        ),
+                    let env = environment()?;
+                    let mention = reference
+                        .parse()
+                        .map_err(|e: AttachmentError| invalid(e.to_string()))?;
+                    (env, mention)
+                }
+                // A literal path is never read as mention syntax. Its lines
+                // resolve as a selection, like `path#L2-L7` in a reference.
+                InputPart::AttachmentPath { path, lines } => {
+                    let env = environment()?;
+                    let path = path.into();
+                    let mention = match lines {
+                        None => Mention::Path { path },
+                        Some(lines) => {
+                            let line = |n: u64| {
+                                usize::try_from(n)
+                                    .map_err(|_| invalid(AttachmentError::Range.to_string()))
+                            };
+                            Mention::Selection {
+                                path,
+                                start: line(lines.start())?,
+                                end: line(lines.end())?,
+                            }
+                        }
                     };
-                    let attachment = resolver
-                        .resolve(&mention)
-                        .await
-                        .map_err(|e| invalid(e.to_string()))?;
-                    blocks.extend(attachment.blocks.iter().cloned());
-                    attachments.push(attachment);
+                    (env, mention)
                 }
                 _ => return Err(invalid("unsupported input part".into())),
-            }
+            };
+            let resolver = match &mut resolver {
+                Some(r) => r,
+                empty => empty.insert(
+                    AttachmentResolver::new(env.as_ref(), AttachmentLimits::default())
+                        .map_err(|e| invalid(e.to_string()))?,
+                ),
+            };
+            let attachment = resolver
+                .resolve(&mention)
+                .await
+                .map_err(|e| invalid(e.to_string()))?;
+            blocks.extend(attachment.blocks.iter().cloned());
+            attachments.push(attachment);
         }
         let mut incoming = Self::plain(Item::user(blocks));
         if !attachments.is_empty() {
@@ -221,4 +248,160 @@ pub(crate) fn ready_for_notice(s: &Session) -> Result<bool, SessionError> {
         false,
         items.iter().flatten().map(|i| &i.request.item),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use verona_exec::local::LocalEnvironment;
+    use verona_prompt::attachments::Origin;
+    use verona_protocol::command::LineRange;
+
+    fn text(incoming: &Incoming) -> String {
+        incoming
+            .item
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text(block) => Some(block.text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_literal_path_attaches_the_named_file_and_a_mention_still_selects_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes"), "first line\nsecond line\n").unwrap();
+        std::fs::write(dir.path().join("notes#L12"), "literal one\nliteral two\n").unwrap();
+        let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(dir.path()).unwrap());
+
+        let parts = vec![InputPart::AttachmentPath {
+            path: "notes#L12".into(),
+            lines: None,
+        }];
+        let literal = Incoming::user(parts.clone(), Some(&env)).await.unwrap();
+        let [attachment] = literal.attachments.as_slice() else {
+            panic!("one attachment: {:?}", literal.attachments);
+        };
+        assert_eq!(
+            attachment.mention,
+            Mention::Path {
+                path: "notes#L12".into()
+            }
+        );
+        let Origin::Workspace { path, .. } = &attachment.origin else {
+            panic!("workspace origin: {:?}", attachment.origin);
+        };
+        assert!(path.ends_with("notes#L12"), "{}", path.display());
+        let shown = text(&literal);
+        assert!(shown.contains("literal one\nliteral two"), "{shown}");
+        assert!(!shown.contains("first line"), "{shown}");
+        assert_eq!(literal.submitted_parts, Some(parts));
+
+        let selection = Incoming::user(
+            vec![InputPart::Attachment {
+                reference: "notes#L1".into(),
+            }],
+            Some(&env),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            selection.attachments[0].mention,
+            Mention::Selection {
+                path: "notes".into(),
+                start: 1,
+                end: 1
+            }
+        );
+        let shown = text(&selection);
+        assert!(shown.contains("first line"), "{shown}");
+        assert!(
+            !shown.contains("second line") && !shown.contains("literal"),
+            "{shown}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_literal_path_with_lines_attaches_them_like_a_mention_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes"), "one\ntwo\nthree\nfour\n").unwrap();
+        std::fs::write(dir.path().join("notes#L12"), "literal one\nliteral two\n").unwrap();
+        // Two selected lines that together pass the default text limit.
+        let long = |c: &str| c.repeat(60 * 1024);
+        let big = format!("head\n{}\n{}\ntail\n", long("a"), long("b"));
+        std::fs::write(dir.path().join("big"), big).unwrap();
+        let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(dir.path()).unwrap());
+        let attach = |parts: Vec<InputPart>| {
+            let env = env.clone();
+            async move { Incoming::user(parts, Some(&env)).await }
+        };
+        let literal = |path: &str, start, end| InputPart::AttachmentPath {
+            path: path.into(),
+            lines: LineRange::new(start, end),
+        };
+
+        let parts = vec![literal("notes", 2, 3)];
+        let lines = attach(parts.clone()).await.unwrap();
+        let shown = text(&lines);
+        assert!(shown.contains("two\nthree\n"), "{shown}");
+        assert!(!shown.contains("one") && !shown.contains("four"), "{shown}");
+        assert_eq!(lines.submitted_parts, Some(parts));
+        let reference = |reference: &str| {
+            vec![InputPart::Attachment {
+                reference: reference.into(),
+            }]
+        };
+        // The same excerpt, source label, receipt and limits as `notes#L2-L3`.
+        let selection = attach(reference("notes#L2-L3")).await.unwrap();
+        assert_eq!(lines.attachments, selection.attachments);
+        assert_eq!(lines.item, selection.item);
+        let big = attach(vec![literal("big", 2, 3)]).await.unwrap();
+        assert!(big.attachments[0].truncated);
+        assert_eq!(
+            big.attachments,
+            attach(reference("big#L2-L3")).await.unwrap().attachments
+        );
+
+        // The range applies to the file the literal path names.
+        let named = attach(vec![literal("notes#L12", 2, 2)]).await.unwrap();
+        assert_eq!(
+            named.attachments[0].mention,
+            Mention::Selection {
+                path: "notes#L12".into(),
+                start: 2,
+                end: 2
+            }
+        );
+        let shown = text(&named);
+        assert!(shown.contains("literal two"), "{shown}");
+        assert!(!shown.contains("literal one"), "{shown}");
+
+        // A range past the end of the file is refused like a selection.
+        let past = attach(vec![literal("notes", 4, 5)]).await.unwrap_err();
+        assert_eq!(past.kind, ErrorKind::InvalidCommand);
+        assert_eq!(
+            past.message,
+            attach(reference("notes#L4-L5")).await.unwrap_err().message
+        );
+    }
+
+    #[tokio::test]
+    async fn a_literal_path_needs_an_environment_and_an_existing_file() {
+        let parts = vec![InputPart::AttachmentPath {
+            path: "notes#L12".into(),
+            lines: None,
+        }];
+        let error = Incoming::user(parts.clone(), None).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidCommand);
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes"), "first line\n").unwrap();
+        let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(dir.path()).unwrap());
+        // `notes` exists, but the literal path names a different, missing file.
+        let error = Incoming::user(parts, Some(&env)).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidCommand);
+        assert!(error.message.contains("notes#L12"), "{error:?}");
+    }
 }

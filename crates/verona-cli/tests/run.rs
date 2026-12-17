@@ -1,4 +1,10 @@
 //! Execute the headless CLI against scripted Anthropic events (#118).
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary, git and kill as child processes, and the opt-in tests and regression reports read their switches from the environment"
+)]
+
 #[path = "run/ask_user.rs"]
 mod ask_user;
 #[path = "run/chat.rs"]
@@ -136,6 +142,18 @@ fn response() -> String {
     )
 }
 
+/// The same answer, ended by the stop sequence `</answer>`.
+fn stop_sequence_response() -> String {
+    let stream = response_with(
+        &json!({"type":"text","text":""}),
+        &json!({"type":"text_delta","text":"Hello."}),
+        "stop_sequence",
+    );
+    let unreported = r#""stop_sequence":null"#;
+    assert_eq!(stream.matches(unreported).count(), 1);
+    stream.replace(unreported, r#""stop_sequence":"</answer>""#)
+}
+
 fn response_with(block: &Value, delta: &Value, stop: &str) -> String {
     let events = [
         json!({"type":"message_start","message":{"id":"m1","model":"claude-opus-5-5","role":"assistant","content":[],"usage":{"input_tokens":8,"output_tokens":1}}}),
@@ -252,6 +270,31 @@ async fn stdin_tools_instructions_and_all_three_outputs_use_the_real_binary() {
             assert!(tools.iter().any(|t| t == expected), "{tools:?}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_stop_sequence_completes_the_headless_turn() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(stop_sequence_response(), "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let f = Fixture::new();
+    let out = f.run(&server.uri(), "json").await;
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["status"], "completed");
+    assert_eq!(result["text"], "Hello.");
+    assert_eq!(result["error"], Value::Null);
 }
 
 #[tokio::test]
@@ -704,8 +747,9 @@ fn project_store(fixture: &Fixture) -> verona_store::layout::ProjectStore {
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
     let layout = StorageLayout::under_home(fixture.0.join("home"));
-    let project =
-        layout.project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture project"));
+    let project = layout
+        .project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture project"))
+        .expect("project data");
     ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open fixture store")
 }
 

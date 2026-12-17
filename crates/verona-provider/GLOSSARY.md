@@ -1,0 +1,68 @@
+# Glossary: verona-provider
+
+Shared terms, including the four meanings of "provider", and the Types table
+are in the [root glossary](../../GLOSSARY.md).
+
+## Terms
+
+- **Lowering**: turning a `CanonicalRequest`
+  (`crates/verona-provider/src/request.rs`) into a `LoweredRequest`
+  (`crates/verona-provider/src/adapter.rs`), the exact body and headers an
+  adapter would send (spec 13.2). It does no I/O. A lowered request is only
+  prepared; the first `ProviderEvent::ResponseStart` shows a provider accepted
+  it (spec 13.1).
+- **Preparation failure**: lowering failed and nothing was sent, a
+  `LowerError` (`crates/verona-provider/src/error.rs`). The Anthropic and
+  OpenAI `Rejection` types convert into it. A `ProviderError` means sending or
+  streaming failed.
+- **Source reference**: `SourceRef` (`crates/verona-provider/src/request.rs`),
+  the request meaning of
+  [source reference](../../GLOSSARY.md#other-words-with-more-than-one-meaning):
+  the string the caller gives each system block, tool definition and item.
+  `SourceMap` maps JSON Pointers in the lowered body back to them. Its doc
+  calls it opaque, yet `verona-core` spells ids such as `preamble:tool:{name}`
+  by hand (`crates/verona-core/src/prepare.rs`), and the OpenAI lowerer
+  compares sources with `ToolLoad::SEARCH_SOURCE`. #777 renames the type and
+  gives the grammar one constructor and one parser.
+- **Transformation**: a `Transformation` holding a `Change`
+  (`crates/verona-provider/src/adapter.rs`). Lowering records one for every
+  truncation, omission, dropped cache breakpoint or conversion.
+- **Provenance**: `Provenance::Original` or `Provenance::Copy` on a
+  `RequestItem` (`crates/verona-provider/src/request.rs`). Only an original
+  item replays its provider-bound blocks (spec 4.5).
+- **Adapter version**: `AdapterInfo.version`
+  (`crates/verona-provider/src/adapter.rs`). It changes whenever the same
+  canonical request would lower to a different body (`ADAPTER_VERSION`,
+  `crates/verona-provider-anthropic/src/lower.rs`).
+- **Extras key**: the key of `CanonicalRequest.extras` a lowerer reads. The
+  Messages lowerer reads `"anthropic"`, also for Bedrock and Vertex; the
+  Responses and Chat Completions lowerers read the adapter id. The Messages
+  and Responses lowerers send a `ToolSpec::Native` only when its `provider` is
+  that key. `WireDialect::extras_key` names it.
+- **Wire dialect**: the format an adapter speaks for a model: Messages,
+  Responses, Chat Completions or Gemini (`WireDialect`,
+  `crates/verona-provider/src/adapter.rs`), as `ProviderAdapter::dialect`
+  reports it. `Dialect` (`crates/verona-provider/src/output_schema.rs`)
+  covers only the structured-output grammar.
+- **Block index**: the `index: usize` of `ProviderEvent::BlockStart`,
+  `BlockDelta` and `BlockStop` (`crates/verona-provider/src/event.rs`),
+  counted from zero in the order blocks start. It is not a wire index, such as
+  the Responses `output_index`. #788 adds `BlockIndex`.
+- **Response id and request id**: the response id is the provider's id for one
+  response, `ProviderEvent::ResponseStart.response_id`. The request id comes
+  from a header in `DEFAULT_REQUEST_ID_HEADERS`
+  (`crates/verona-provider/src/http.rs`) and travels in
+  `ErrorDetail.request_id`. Both are `Option<String>`.
+- **Retry attempt**: one try under `RetryPolicy::run`
+  (`crates/verona-provider/src/retry.rs`), reported as an `AttemptRecord`; see
+  [attempt](../../GLOSSARY.md#other-words-with-more-than-one-meaning). Once
+  the `OutputGate` is marked, the run stops retrying unless
+  `RetryPolicy.retry_after_output` is set.
+- **Admission**: `RateLimits::acquire`
+  (`crates/verona-provider/src/ratelimit.rs`) queues a request under its
+  `RateLimitKey` and grants a `Reservation`. `TokenBudget::for_request`
+  reserves the body's bytes divided by `DEFAULT_BYTES_PER_TOKEN` as input, not
+  a tokenizer count, plus the output cap or 1,024.
+- **Capabilities**: `Capabilities` (`crates/verona-provider/src/adapter.rs`),
+  what a model supports through one adapter. The catalog's `Features`
+  (`crates/verona-catalog/src/model.rs`) is what the model supports at all.

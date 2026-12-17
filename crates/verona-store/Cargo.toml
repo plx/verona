@@ -11,8 +11,10 @@ publish.workspace = true
 [dependencies]
 base64 = { workspace = true }
 tempfile = { workspace = true }
+verona-config = { workspace = true }
 verona-content = { workspace = true }
 verona-model = { workspace = true }
+verona-types = { workspace = true }
 rusqlite = { workspace = true }
 rusqlite_migration = { workspace = true }
 blake3 = { workspace = true }

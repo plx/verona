@@ -15,7 +15,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
-use std::fs::FileType;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -28,8 +27,8 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::glob::{
-    display_path, environment, limit_arg, parse_args, refuse_agent_ignored, resolve_dir,
-    run_blocking, walk_errors_notice, walk_options,
+    environment, limit_arg, parse_args, refuse_agent_ignored, resolve_dir, run_blocking,
+    walk_errors_notice, walk_options,
 };
 use crate::ignore::IgnoreOptions;
 
@@ -224,7 +223,6 @@ impl Tool for ListTool {
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
         let ignore = walk_options(&self.config.ignore, args.include_ignored);
         refuse_agent_ignored(env.as_ref(), &dir, path_arg, &ignore).await?;
-        let root = env.roots().primary().to_path_buf();
         ctx.check_cancelled()?;
 
         let scan = ListScan {
@@ -240,7 +238,7 @@ impl Tool for ListTool {
 
         let mut text = String::new();
         if listing.shown.is_empty() {
-            let _ = write!(text, "`{}` is empty.", display_path(&root, &dir));
+            let _ = write!(text, "`{}` is empty.", env.roots().display(&dir));
             if !args.include_ignored {
                 text.push_str(
                     " Hidden and ignored entries were skipped; set `include_ignored` to list them too.",
@@ -250,8 +248,8 @@ impl Tool for ListTool {
         let mut lines = Vec::with_capacity(listing.shown.len());
         let mut structured = Vec::with_capacity(listing.shown.len());
         for entry in &listing.shown {
-            let path = display_path(&root, &entry.path);
-            lines.push(format!("{path}{}", marker(entry.kind)));
+            let path = env.roots().display(&entry.path);
+            lines.push(format!("{path}{}", kind_suffix(entry.kind)));
             structured.push(json!({
                 "path": path,
                 "kind": kind_name(entry.kind),
@@ -274,7 +272,7 @@ impl Tool for ListTool {
                     .omitted
                     .iter()
                     .take(MAX_NAMED_DIRS)
-                    .map(|(path, count)| format!("{count} in {}/", display_path(&root, path)))
+                    .map(|(path, count)| format!("{count} in {}/", env.roots().display(path)))
                     .collect();
                 text.push_str(&named.join(", "));
                 let rest = listing.omitted.len().saturating_sub(MAX_NAMED_DIRS);
@@ -306,8 +304,13 @@ impl Tool for ListTool {
     }
 }
 
-/// The suffix that marks an entry's kind in the text listing.
-const fn marker(kind: FileKind) -> &'static str {
+/// The suffix that marks an entry's kind in a text listing: `/` for a
+/// directory, `@` for a symbolic link, and nothing for anything else.
+///
+/// Other listings shown to the model, such as a directory attachment, call
+/// it too, so the marks agree everywhere.
+#[must_use]
+pub const fn kind_suffix(kind: FileKind) -> &'static str {
     match kind {
         FileKind::Dir => "/",
         FileKind::Symlink => "@",
@@ -322,19 +325,6 @@ const fn kind_name(kind: FileKind) -> &'static str {
         FileKind::Dir => "dir",
         FileKind::Symlink => "symlink",
         FileKind::Other => "other",
-    }
-}
-
-/// The kind of a walked entry, without following links.
-fn file_kind(file_type: FileType) -> FileKind {
-    if file_type.is_symlink() {
-        FileKind::Symlink
-    } else if file_type.is_dir() {
-        FileKind::Dir
-    } else if file_type.is_file() {
-        FileKind::File
-    } else {
-        FileKind::Other
     }
 }
 
@@ -402,7 +392,7 @@ impl ListScan {
             };
             walked.entries.push(Entry {
                 depth: entry.depth(),
-                kind: file_kind(file_type),
+                kind: FileKind::from(file_type),
                 path: entry.into_path(),
             });
         }

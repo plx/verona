@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 verona-model = { workspace = true }
+verona-types = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
