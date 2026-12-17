@@ -143,8 +143,11 @@ impl Prepared {
             .map(|_| response.usage.total_input_tokens())
             .zip(response.usage.output_tokens)
             .and_then(|(input, output)| Some((input.try_into().ok()?, output.try_into().ok()?)));
+        // A role's `stop_sequences` reach this request, so an answer that
+        // ended on one is as final as one that ended the turn. The checks
+        // below still reject text a stop sequence cut short.
         if !response.is_complete()
-            || response.stop != Some(StopReason::EndTurn)
+            || !response.stop.as_ref().is_some_and(StopReason::ends_turn)
             || response
                 .model
                 .as_ref()

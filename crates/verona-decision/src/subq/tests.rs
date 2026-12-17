@@ -65,6 +65,10 @@ fn cases() -> Vec<(DecisionState, Vec<DecisionQuestion>)> {
 // checked-in cassette or run as a side effect of a normal test or replay.
 #[tokio::test]
 #[ignore = "requires explicit live Snap authorization, a stop time and a new output directory"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a live capture must stop before its real stop time"
+)]
 async fn capture_snap_contract() {
     use std::time::{SystemTime, UNIX_EPOCH};
     assert_eq!(

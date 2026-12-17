@@ -195,6 +195,8 @@ parallel tool calls are unsupported here. Only enable the fallback for
 data and spending the host permits. The model returns a JSON probability
 array in label order. Its highest probability serves as uncalibrated
 confidence. A malformed answer or unexpected tool call supplies no advice.
+The request carries the role's `stop_sequences`, and an answer that ends on
+one counts when the text before it is the whole array.
 
 Each preparation records the requested role, selected role, backend,
 provider, model and reasons for skipped candidates. A language fallback

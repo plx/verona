@@ -205,11 +205,7 @@ impl Family {
         self.root = None;
     }
     fn peer(&mut self, local: &Session, id: SessionId) -> Result<Option<&mut Peer>, LoopError> {
-        let head = local
-            .env()
-            .journal
-            .head(&id.to_string())
-            .map_err(ApiError::from)?;
+        let head = local.env().journal.head(&id).map_err(ApiError::from)?;
         if head == Seq::ZERO {
             return Ok(None); // A reservation can precede publication of the child.
         }

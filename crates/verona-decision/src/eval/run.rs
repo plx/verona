@@ -347,6 +347,10 @@ impl Job {
 impl Observation {
     /// Run any decision backend against explicit questions and retain only
     /// validated, typed evidence. The caller owns deadlines and correlation.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: the query's elapsed time"
+    )]
     pub async fn query(
         id: &str,
         backend: &dyn DecisionBackend,

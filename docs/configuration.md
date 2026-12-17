@@ -91,6 +91,8 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[chat_completions]` | `verona-provider-compat` | Host-only Chat Completions deployments, headers and model limits. |
 | `[web_search]` | `verona-tools-web` | Host permission for provider search and an optional SearXNG endpoint. |
 | `[mcp]` | `verona-mcp` | MCP server transports, enablement and tool filters. |
+| `[sandbox]` | `verona-sandbox` | Host-only shell confinement: the worker path, network domain rules and the write retry directory. |
+| `[credentials]` | `verona-credentials` | Host-only API key sources for each provider: environment variables, files and helper commands. |
 
 <!-- END generated configuration sections -->
 
@@ -252,7 +254,7 @@ see the [settings guide](../crates/verona-hooks/README.md#settings-files).
 
 ## Editing tools by model
 
-By default GPT, ChatGPT and numbered OpenAI reasoning models receive `apply_patch`. Claude and other model families receive `edit` and `multi_edit`. Both interfaces include `write`. `apply_patch`, `edit` and `multi_edit` all write inserted lines in the file's most common line ending. Each invocation records the interface sent to the selected model.
+By default GPT, ChatGPT and numbered OpenAI reasoning models receive `apply_patch`. Claude and other model families receive `edit` and `multi_edit`. Both interfaces include `write`. `apply_patch`, `edit` and `multi_edit` all keep the encoding and byte order mark of a file they change, refuse a binary file or one they cannot decode without loss, and write inserted lines in the file's most common line ending. A file that `apply_patch` adds is UTF-8. Each invocation records the interface sent to the selected model.
 
 ```toml
 [editing]
@@ -380,9 +382,13 @@ searxng_url = "https://search.example.org/search"
 `hosted = true` lets a supported provider search during inference. Searches
 may incur provider charges and disclose queries to the provider and its
 search service. The provider cannot pause for individual approvals. Plan
-mode, any potentially applicable ask or deny rule for `web_search`, and a
-managed allow-only policy without an unrestricted managed grant all
+mode and any potentially applicable ask or deny rule for `web_search`
 prevent hosted execution. This includes conditional rules and tool globs.
+A managed allow-only policy without an unrestricted managed grant also
+prevents it. The `verona` CLI has no managed settings source, so managed
+rules and the managed ceiling apply only when a host that embeds Verona
+sets them through `SchedulerConfig::rules`. Managed policy is tracked in
+[#138](https://github.com/plx/verona/issues/138).
 
 Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
 for recognized Opus, Sonnet and Haiku 4 and 5 models, with up to three
@@ -464,9 +470,11 @@ grants no additional skill permissions. The allowance applies to subsequent
 calls from the agent while that exact activation remains in
 context. Closing its scope ends the grant. A top-level activation can last
 for the session. On resume, removing your approval disables the allowance.
-Ask and deny rules, plan mode, managed policy and path protections still
-apply. As with other shell allowances, command matching requires
-`bash -c`, `sh -c` or `dash -c`.
+Ask and deny rules, plan mode and path protections still apply. So does
+managed policy when a host sets it through `SchedulerConfig::rules`. The
+`verona` CLI has no managed settings source
+([#138](https://github.com/plx/verona/issues/138)). As with other shell
+allowances, command matching requires `bash -c`, `sh -c` or `dash -c`.
 
 Embedders can load the same policy with
 `verona_skills::grants::Policy::from_config` and install it in
@@ -850,7 +858,7 @@ agents = true
 | `codex` | User `AGENTS.override.md` or `AGENTS.md`, project `AGENTS.override.md`, user and project `.codex/config.toml` MCP configuration candidates, and legacy `.codex/skills` directories |
 | `agents` | User and project `.agents/skills` directories |
 
-Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The report reads MCP server names from Codex configuration and from Claude’s user and current-project settings. Other projects’ entries and configuration values stay out of the report. Discovery leaves project server startup to the MCP client and its approval flow.
+Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The report reads MCP server names from Codex configuration and from Claude’s user and current-project settings. It reads Claude’s state file and the project `.mcp.json` with the same rules as session startup. The `.mcp.json` check reports a server with `"enabled": false` or `"disabled": true` as disabled. A declaration that startup would reject, such as one whose `enabled` value is not a boolean, fails the `.mcp.json` check and produces a warning for the state file. Other projects’ entries and configuration values stay out of the report. Discovery leaves project server startup to the MCP client and its approval flow.
 
 ### Structured question defaults
 

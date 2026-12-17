@@ -93,7 +93,7 @@ use crate::scheduler::{ScheduleError, SchedulerConfig};
 use crate::session::{EventDraft, Session, SessionError};
 use crate::stream::{self, InvocationEvents};
 use crate::structured::{OutputContract, OutputError};
-use verona_tools::validate::CompiledSchema;
+use verona_tools::validate::{CompiledSchema, SchemaCache};
 
 /// The frozen intent being sent, including the tool or compaction policy
 /// that owns any auxiliary response. A role alone cannot identify its audience.
@@ -505,6 +505,8 @@ pub struct AgentLoop {
     pub(crate) family: crate::budgets::family::Family,
     state: LoopState,
     output_schema: Option<CompiledSchema>,
+    /// Compiled tool input schemas for checking tool call arguments (#796).
+    pub(crate) argument_schemas: SchemaCache,
     cache_plan: Option<(
         verona_roles::prefs::ProviderId,
         verona_roles::prefs::ModelId,
@@ -659,6 +661,7 @@ impl AgentLoop {
             providers,
             state: LoopState::Idle,
             output_schema,
+            argument_schemas: SchemaCache::new(),
             cache_plan: None,
             events: InvocationEvents::new(),
             scheduler,
@@ -1721,7 +1724,7 @@ mod tests {
         fn journal_head(&self) -> Seq {
             self.env
                 .journal
-                .head(&self.agent.session().id().to_string())
+                .head(&self.agent.session().id())
                 .expect("head")
         }
 
