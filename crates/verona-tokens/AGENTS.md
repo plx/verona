@@ -1,0 +1,45 @@
+# Agent notes: verona-tokens
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns offline token estimation (`TokenEstimator`, `EstimatorRegistry`,
+  `fit_to_budget` in `crates/verona-tokens/src/estimator.rs`), the Claude
+  and OpenAI tokenizers, `CountCache` and calibration (`InputEstimate`).
+- `verona-provider` depends on this crate, so outside tests it uses no
+  provider or catalog type. The Anthropic count endpoint is
+  `AnthropicClient::token_estimator`, in that adapter.
+
+## Rules
+
+- An estimator whose count changes for any text gets a new
+  `TokenizerFamily` id, which keys the cache and calibration. The ids in
+  `FAMILIES` and `ENCODINGS` spell out the pinned `ctok-rs` and
+  `tiktoken-rs` versions, so a PR that bumps a pin renames them.
+- Never compare or add a baseline count and an estimated, billed or budget
+  count without `InputEstimate::at_baseline`. Today all are `u64` (#773).
+- `InputEstimate` and `Reconciliation` keep a serde form older journals
+  read; `verona-core` drops calibration it cannot parse.
+- Every estimator counts `""` as zero, and `HeuristicEstimator` over-counts
+  and never shrinks as text grows. `Precision` stays ordered by trust.
+- Pick a tokenizer from a typed provider and the model, never by comparing
+  with `"anthropic"` or `"openai"`. Today `EstimatorRegistry::family_for`
+  does, and `verona-core` passes the adapter id, so Bedrock, Vertex and
+  Azure get the heuristic (#785).
+
+## Types
+
+- `ContentDigest` (`crates/verona-tokens/src/cache.rs`) is one of five
+  digest types until #760. `TokenizerFamily` is not the catalog's
+  `ModelFamily`. `InputEstimate.provider` is a registration key, a `String`
+  until #759.
+
+## Tests
+
+- `cargo test -p verona-tokens`
+- `cargo clippy -p verona-tokens --all-targets -- -D warnings`
+- A change to Claude counts needs the live drift test, which CI runs only
+  on an opt-in schedule ([token drift](../../docs/testing/token-drift.md)).
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

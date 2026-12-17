@@ -1,0 +1,57 @@
+# Agent notes: verona-testkit
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns shared test tooling: cassettes and replay, golden snapshots and
+  `Fixtures`, the scripted provider and simulation. A test helper that
+  several crates need lives here, or behind a `test-support` feature in a
+  lower crate this one cannot reach, never in a copy per crate (#756).
+- Some sources here compile only in other crates. `tests/e2e/` and
+  `tests/decision-evaluation/contexts.rs` build as `verona-core` tests;
+  `tests/decision-evaluation/runner.rs`, `tests/prompt-regressions/` and
+  `decision-import/` build as `verona-cli` code, and
+  `decision-import/mod.rs` ships in the `verona` binary.
+
+## Rules
+
+- CI never records, and replay never leaves the machine. Keep
+  `CassetteSession` refusing to record while `CI_ENV` is set, and
+  `ReplayServer` answering only from its cassette.
+- Read a new or re-recorded cassette line by line for credentials:
+  scrubbing works chunk by chunk and misses a secret split across chunks.
+- No secret the tooling holds shows in `Debug`, a panic or a snapshot.
+- Checked-in cassettes keep loading. A PR that raises `CASSETTE_VERSION`
+  converts `crates/verona-testkit/tests/provider_smoke/fixtures/` and
+  `crates/verona-decision/tests/cassettes/`.
+- `VERONA_ID_PREFIXES` (`crates/verona-testkit/src/golden.rs`) lists every
+  `define_id!` prefix. Today it lists 15 of 21 (#743).
+- End a `ScriptedProvider` test with `assert_finished`, and a
+  `ReplayServer` or `CassetteSession` test with `finish()`. Nothing checks
+  on drop.
+- Take temporary directories from `tempfile`. Today
+  `crates/verona-testkit/src/cassette.rs` and `tests/e2e/scenarios.rs`
+  build them by hand (#756).
+
+## Types
+
+- `TestClock` reads `u64` milliseconds and is not `verona-core`'s `Clock`;
+  the e2e scenarios wrap it by hand until #762.
+- `cassette::Redactor` scrubs secrets; `golden::Redactor` replaces ids and
+  timestamps.
+
+## Tests
+
+- `cargo test -p verona-testkit`. Borrowed sources run with the crate that
+  compiles them: `cargo test -p verona-core --test e2e` or
+  `--test engine_api`, and `cargo test -p verona-cli --test run`,
+  `--test decision_eval` or `--test decision_import`.
+- `cargo clippy -p verona-testkit --all-targets -- -D warnings`
+- `cargo test -p verona-testkit --test parser_fuzz_shell` crashes with
+  SIGSEGV about one run in ten. Rerun it before you blame your change
+  (#720).
+- Long fuzzing and live provider smoke run only in
+  `.github/workflows/parser-fuzz.yml` and `provider-smoke.yml`.
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

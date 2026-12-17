@@ -329,8 +329,8 @@ fn catalog(
     Ok(
         if let Some(reference) = recorded.and_then(|r| r.settings.catalog_ref()) {
             let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
-            let object =
-                verona_store::objects::FsObjectStore::read_existing(&paths.objects_dir(), &digest)?;
+            let objects = verona_store::layout::objects_dir(paths.dir());
+            let object = verona_store::objects::FsObjectStore::read_existing(&objects, &digest)?;
             verona_catalog::model::Catalog::thaw(&object.bytes)?
         } else {
             chat.catalog(
@@ -345,7 +345,7 @@ fn catalog(
 fn trace_sessions(builder: EngineBuilder, logging: &LoggingArgs) -> Result<EngineBuilder> {
     let exporter = logging
         .otel_traces_endpoint
-        .as_deref()
+        .as_ref()
         .map(verona_telemetry::export::Exporter::otlp)
         .transpose()?;
     Ok(builder.telemetry(exporter))

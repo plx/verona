@@ -1,0 +1,62 @@
+# Agent notes: verona-core
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns the engine (`Engine`, `crates/verona-core/src/api/engine.rs`), the
+  session writer (`Session`, `crates/verona-core/src/session.rs`), the loop,
+  the scheduler, scope tools and recovery, and converts domain types to
+  `verona-protocol`'s wire mirrors.
+- Owns `crates/verona-core/tests/workspace_layout.rs`. Editing it changes a
+  workspace rule, so update the root `AGENTS.md` in the same PR.
+- Does not own the qualified tool name grammar (`ToolOrigin`,
+  `crates/verona-tools/src/registry.rs`): never spell `mcp__` by hand.
+  Today `crates/verona-core/src/prepare.rs` does (#767).
+
+## Rules
+
+- Commit journal changes only through `Session::commit`. Return
+  `SessionError::HeadMoved`; never retry it. Journal a frozen request
+  before sending it.
+- Never block a runtime worker on a store call, file lock, replay or
+  process, or hold a `std::sync::Mutex` guard across one. Today
+  `Session::commit_recorded` appends inline, and `Engine::open` holds the
+  `sessions` lock while it replays (#793).
+- Take the times and ids the journal records from `SessionEnv`. Today
+  `SessionHandle::notify` and `send_interruptible_prompt` mint client
+  command ids from `SystemIdGen`, and no issue changes that.
+- Choose adapter behavior from what the adapter declares, never from its
+  id. Today `StoreMaterializer::with_adapter`, the cache TTL in
+  `AgentLoop::prepare_at` and `model_config` go by the id (#731).
+- Recognize a tool by its registered instance or metadata, never by name
+  alone. Today `tool_info`, `changed_file`, `edit_denial` and
+  `AgentLoop::observe_local_file` match name literals (#765, #766).
+- Pass every `ToolResult` through `redact::result` before the journal or
+  the spill store sees it.
+- Convert a wire mirror with one `From` impl whose match names every
+  variant. Today `crates/verona-core/src/api/transcript.rs` converts
+  `Rendering`, `Disposition` and effort through serde JSON (#758, #777; no
+  issue changes `Disposition`).
+- Decide whether a run completed in one place: `StopReason::ends_turn`.
+- Keep a failure's cause. Today `edit_denial` reports a failed object read
+  as "was not offered" (#791).
+
+## Types
+
+- `Clock` lives in `crates/verona-core/src/session.rs` until #762 moves it
+  below the leaf crates.
+- The client's command id is `verona-protocol`'s `CommandId`, imported as
+  `ClientCommandId`, and `Approvals` keys approvals by `String`. #780 types
+  both.
+
+## Tests
+
+- `crates/verona-core/tests/`. The `e2e` test and
+  `tests/engine_api/decision_evaluation.rs` compile sources from
+  `crates/verona-testkit/tests/`; `wire_stdio` runs an engine as a child
+  process.
+- `cargo test -p verona-core`
+- `cargo clippy -p verona-core --all-targets -- -D warnings`
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).
