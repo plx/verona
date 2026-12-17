@@ -40,9 +40,9 @@ Embedded hosts can also authorize a remote MCP server with its approved OAuth is
 
 Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.
 
-`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks and the configured after-edit command. It prints warnings for unknown sections, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
+`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks and the configured after-edit command. It prints warnings for unknown sections and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
 
-All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
+All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces or dots, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the first `=`. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
 
 ## Named profiles and live changes
 
@@ -91,6 +91,8 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[chat_completions]` | `verona-provider-compat` | Host-only Chat Completions deployments, headers and model limits. |
 | `[web_search]` | `verona-tools-web` | Host permission for provider search and an optional SearXNG endpoint. |
 | `[mcp]` | `verona-mcp` | MCP server transports, enablement and tool filters. |
+| `[sandbox]` | `verona-sandbox` | Host-only shell confinement: the worker path, network domain rules and the write retry directory. |
+| `[credentials]` | `verona-credentials` | Host-only API key sources for each provider: environment variables, files and helper commands. |
 
 <!-- END generated configuration sections -->
 
@@ -105,7 +107,7 @@ Set `lsp.tools = true` in host settings to enable [symbol queries](../crates/ver
 
 ### MCP servers
 
-Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables from the child's environment after applying the table. Use `url` for a Streamable HTTP endpoint.
+Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. Use `url` for a Streamable HTTP endpoint.
 
 ```toml
 [mcp.servers.notes]
@@ -135,7 +137,7 @@ With the Claude source enabled, Verona also reads `mcpServers` from the host's C
 
 Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root.
 
-Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. Verona refuses calls when the latest catalogue removes a tool or changes its input schema. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
+Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A notification that reaches Verona before a tool’s result is seen by the check that follows that result. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. Verona refuses calls when the latest catalogue removes a tool or changes its input schema. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
 
 ### Reviewing MCP tool changes
 
@@ -203,8 +205,13 @@ timeout_secs = 10
 The [command protocol](../crates/verona-hooks/README.md#command-hooks)
 supports `session_start`, `session_end`, `user_message`, `before_tool`,
 `after_tool` and `stop`. The CLI starts handlers on the first run of a new
-session. Session end requires explicit termination by the host. Closing a
-client or stopping a turn leaves the session resumable.
+session. Only an explicit end of the session runs `session_end` handlers,
+and `verona run` and `verona serve` cannot end a session yet
+([#399](https://github.com/plx/verona/issues/399)). They accept
+`session_end` handlers, including imported Claude Code `SessionEnd` hooks,
+but never run them. `verona config validate` and `verona doctor` name
+these handlers in a warning. Closing a client or stopping a turn leaves the
+session resumable.
 
 Use `type = "verify_until_green"` without a point to check a natural turn
 ending. A failed check requests another invocation with a short diagnostic.
@@ -247,7 +254,7 @@ see the [settings guide](../crates/verona-hooks/README.md#settings-files).
 
 ## Editing tools by model
 
-By default GPT, ChatGPT and numbered OpenAI reasoning models receive `apply_patch`. Claude and other model families receive `edit` and `multi_edit`. Both interfaces include `write`. Each invocation records the interface sent to the selected model.
+By default GPT, ChatGPT and numbered OpenAI reasoning models receive `apply_patch`. Claude and other model families receive `edit` and `multi_edit`. Both interfaces include `write`. `apply_patch`, `edit` and `multi_edit` all keep the encoding and byte order mark of a file they change, refuse a binary file or one they cannot decode without loss, and write inserted lines in the file's most common line ending. A file that `apply_patch` adds is UTF-8. Each invocation records the interface sent to the selected model.
 
 ```toml
 [editing]
@@ -386,9 +393,13 @@ searxng_url = "https://search.example.org/search"
 `hosted = true` lets a supported provider search during inference. Searches
 may incur provider charges and disclose queries to the provider and its
 search service. The provider cannot pause for individual approvals. Plan
-mode, any potentially applicable ask or deny rule for `web_search`, and a
-managed allow-only policy without an unrestricted managed grant all
+mode and any potentially applicable ask or deny rule for `web_search`
 prevent hosted execution. This includes conditional rules and tool globs.
+A managed allow-only policy without an unrestricted managed grant also
+prevents it. The `verona` CLI has no managed settings source, so managed
+rules and the managed ceiling apply only when a host that embeds Verona
+sets them through `SchedulerConfig::rules`. Managed policy is tracked in
+[#138](https://github.com/plx/verona/issues/138).
 
 Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
 for recognized Opus, Sonnet and Haiku 4 and 5 models, with up to three
@@ -426,7 +437,10 @@ deny = ["Bash(git clean:*)"]
 | `Bash` or `Bash(*)` | The `shell` tool |
 | `Bash(git:*)` or `Bash(git *)` | Shell command pattern `git *`, including bare `git` |
 | `Bash(printf 'two words')` | Shell command with a single argument containing a space |
-| `Read(~/notes/**)` in an allow list | The `read` tool on the home-relative `notes` directory and its descendants |
+| `Read` | The `read` and `view_image` tools |
+| `Read(~/notes/**)` in an allow list | The `read` and `view_image` tools on the home-relative `notes` directory and its descendants |
+| `Read(notes/**)` in an ask list | The `read`, `view_image`, `grep`, `glob` and `list` tools on any `notes` directory and its descendants |
+| `Edit` | The `edit`, `multi_edit`, `write` and `apply_patch` tools |
 | `Edit(/src/**)` in a project ask list | The `edit`, `multi_edit`, `write` and `apply_patch` tools on the workspace's `src` directory and its descendants |
 | `Edit(//tmp/notes/**)` | File edits anchored at the absolute directory `/tmp/notes` |
 | `mcp__issues__list_*` | Registered MCP tool names matching the `list_` prefix on the `issues` server |
@@ -467,9 +481,11 @@ grants no additional skill permissions. The allowance applies to subsequent
 calls from the agent while that exact activation remains in
 context. Closing its scope ends the grant. A top-level activation can last
 for the session. On resume, removing your approval disables the allowance.
-Ask and deny rules, plan mode, managed policy and path protections still
-apply. As with other shell allowances, command matching requires
-`bash -c`, `sh -c` or `dash -c`.
+Ask and deny rules, plan mode and path protections still apply. So does
+managed policy when a host sets it through `SchedulerConfig::rules`. The
+`verona` CLI has no managed settings source
+([#138](https://github.com/plx/verona/issues/138)). As with other shell
+allowances, command matching requires `bash -c`, `sh -c` or `dash -c`.
 
 Embedders can load the same policy with
 `verona_skills::grants::Policy::from_config` and install it in
@@ -795,7 +811,8 @@ Keep it private along with the original `DecisionState` and truncation records.
 `evaluate` accepts a cancellation token and returns attempt status, request
 IDs, elapsed time, model identity, token counts, validated wire scores and
 normalized answers. Snap reports no invoice amount, so `cost_usd` stays
-unknown. `SubqUsage::estimated_normal_usd` estimates text cost at the
+unknown. `SubqUsage::estimated_normal_usd` estimates text cost at
+`SubqUsage::REFERENCE_RATE`, the
 [December 2026 reference price](https://subq.ai/snap) of $0.04 per million
 input tokens. Check [current pricing](https://docs.subq.ai/using-the-api/models/)
 and [rate limits](https://docs.subq.ai/using-the-api/rate-limits/) before sending data.
@@ -852,7 +869,7 @@ agents = true
 | `codex` | User `AGENTS.override.md` or `AGENTS.md`, project `AGENTS.override.md`, user and project `.codex/config.toml` MCP configuration candidates, and legacy `.codex/skills` directories |
 | `agents` | User and project `.agents/skills` directories |
 
-Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The report reads MCP server names from Codex configuration and from Claude’s user and current-project settings. Other projects’ entries and configuration values stay out of the report. Discovery leaves project server startup to the MCP client and its approval flow.
+Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The report reads MCP server names from Codex configuration and from Claude’s user and current-project settings. It reads Claude’s state file and the project `.mcp.json` with the same rules as session startup. The `.mcp.json` check reports a server with `"enabled": false` or `"disabled": true` as disabled. A declaration that startup would reject, such as one whose `enabled` value is not a boolean, fails the `.mcp.json` check and produces a warning for the state file. Other projects’ entries and configuration values stay out of the report. Discovery leaves project server startup to the MCP client and its approval flow.
 
 ### Structured question defaults
 
