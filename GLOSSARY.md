@@ -18,12 +18,12 @@ session model; this file points to it instead of repeating it.
 - An entry says what the code does today. Where that is not the intended
   rule, it names the issue that changes it. Until that issue lands, use the
   type the code uses now.
-- Shared vocabulary types belong in `verona-types`. It defines two macros,
-  `string_id!` for a tagging name and `validated_string!` for a validated
-  string, and two closed vocabularies, `ReasoningEffort` and
-  `PermissionMode`. Its crate documentation (`crates/verona-types/src/lib.rs`)
-  defines both string shapes. The issues in the Planned change column move
-  more types there.
+- Shared vocabulary types belong in `verona-types`. It defines the
+  [money](#money) types, two closed vocabularies, `ReasoningEffort` and
+  `PermissionMode`, and two macros: `string_id!` for a tagging name and
+  `validated_string!` for a validated string. Its crate documentation
+  (`crates/verona-types/src/lib.rs`) defines both string shapes. The issues
+  in the Planned change column move more types there.
 - The generated ids that spec section 2 names are defined by `define_id!` in
   `verona_model::id` and stay there.
 - When a concept is missing, and it crosses crates or shares a word with
@@ -360,6 +360,29 @@ forms, and keeps stored forms byte-identical.
   `UnixMillis`. #774 reads durations at configuration and tool boundaries into
   bounded `Duration` values.
 
+### Money
+
+- **Amount**: a number of US dollars, `Usd`
+  (`crates/verona-types/src/money.rs`), finite and not negative. A catalog
+  cost (`Pricing::token_cost_usd` and `UsageTotals.cost_usd`,
+  `crates/verona-catalog/src/usage.rs`), a decision backend's charge
+  (`DecisionUsage.cost_usd`, `crates/verona-decision/src/backend.rs`) and a
+  reference estimate (`Observation.estimated_usd`,
+  `crates/verona-decision/src/eval/run.rs`) are amounts. A cost that is
+  unknown, or too large for an `f64`, is `None`, never zero.
+- **Rate**: a price in US dollars per million tokens, `UsdPerMTok`, also
+  finite and not negative. `Pricing` (`crates/verona-catalog/src/model.rs`)
+  holds rates, `UsdPerMTok::cost` prices a token count, and
+  `SubqUsage::REFERENCE_RATE` (`crates/verona-decision/src/subq.rs`) is
+  SubQ's reference price.
+- **Micro-USD**: whole millionths of a US dollar, `MicroUsd`, the unit of the
+  `cost_microusd` budget (`Quota`, `crates/verona-core/src/budgets.rs`).
+  `Usd::floor_micro_usd` rounds an amount down to whole micro-USD.
+- Money names carry their unit, as in `cost_usd` and `cost_microusd`, and
+  each serializes as the bare number it holds. A provider's wire struct, such
+  as Jev's `Usage` (`crates/verona-decision/src/jev.rs`), keeps its `f64` and
+  converts it to a `Usd` where it is decoded.
+
 ### Secrets
 
 - **Secret**: a value that grants access, such as an API key or an OAuth
@@ -695,7 +718,8 @@ by line, so every row keeps this format:
   the macro. A `string_id!` call spells out `pub struct Name(String);`, but
   `define_id!` takes the name as its first argument, so a text search for
   `struct SessionId` finds nothing. A `pub use` re-export is not a
-  definition and is not listed.
+  definition and is not listed, and neither is a `#[deprecated]` alias at a
+  type's old path.
 - Two rows share a type name only when they are different concepts, as the
   two `CommandId` rows are. Each of their files may define the type.
 
@@ -715,7 +739,7 @@ by line, so every row keeps this format:
 | Tool declared in a canonical request | `ToolDefinition` | `crates/verona-provider/src/request.rs` |  |  |  |
 | Model-facing content block of a tool result | `ToolContent` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) | a JSON object tagged by `type`, such as `text`; the protocol form is tagged by `kind` |  |
 | One file's change as a unified diff, shown to the client | `FileDiff` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) |  |  |
-| Line-ending style of a text file | `LineEnding` | `crates/verona-tools-fs/src/text.rs` | `crates/verona-tools-patch/src/text_file.rs` (duplicate, removed by #746) |  | #746 |
+| Line-ending style of a text file | `LineEnding` | `crates/verona-tools-fs/src/text.rs` |  |  |  |
 | Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-protocol/src/event.rs` |  | the provider's id, such as `toolu_01A…` | #764 |
 | Tool call id of a tool the provider runs | `String` | `crates/verona-content/src/block.rs` |  | the provider's id | #764 |
 | Approval request id | `ApprovalId` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (duplicate, removed by #780) | any string; the engine uses the operation id's text | #780 |
@@ -724,7 +748,6 @@ by line, so every row keeps this format:
 | An approval a person chose to remember as a rule | `RememberedRule` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) |  |  |
 | Where a remembered rule is kept | `RememberScope` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form) | `session`, `project`, `shared-project` or `user` |  |
 | Permission mode, the baseline for tool calls no rule settles | `PermissionMode` | `crates/verona-types/src/permission.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form); `crates/verona-cli/src/args.rs` (the CLI flag's form) | `default`, `accept-edits`, `plan` or `bypass` |  |
-| The permission mode's old name, a deprecated alias of `PermissionMode` | `Mode` | `crates/verona-permissions/src/mode.rs` |  | `default`, `accept-edits`, `plan` or `bypass` |  |
 | Generated command id in the event envelope | `CommandId` | `crates/verona-model/src/id.rs` |  | `cmd_` followed by 32 lowercase hex digits |  |
 | Client-chosen command id | `CommandId` | `crates/verona-protocol/src/command.rs` |  | any string | #780 |
 | Generated ids that spec section 2 names, one per prefix in the `verona_model::id` module docs | `define_id!` | `crates/verona-model/src/id.rs` |  | the type's prefix and `_`, followed by 32 lowercase hex digits |  |
@@ -750,13 +773,14 @@ by line, so every row keeps this format:
 | Media type | `MediaType` | `crates/verona-store/src/objects.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |
 | Billed token counts for one response | `Usage` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) |  |  |
-| Reasoning effort level, in role preferences and canonical requests | `ReasoningEffort` | `crates/verona-types/src/effort.rs` | `crates/verona-provider/src/request.rs` (deprecated alias); `crates/verona-protocol/src/command.rs` (the client protocol's form, named `Effort`) | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` |  |
-| Reasoning effort level as the client protocol gives it, a mirror of `ReasoningEffort` that converts with `From` | `Effort` | `crates/verona-protocol/src/command.rs` | `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form, `low` to `max`); `crates/verona-roles/src/prefs.rs` (deprecated alias of `ReasoningEffort`) | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` |  |
+| An amount of US dollars, finite and not negative | `Usd` | `crates/verona-types/src/money.rs` |  | a bare number, such as `0.75` |  |
+| A price in US dollars per million tokens, finite and not negative | `UsdPerMTok` | `crates/verona-types/src/money.rs` |  | a bare number, such as `3.0` |  |
+| Whole millionths of a US dollar, the unit of cost budgets | `MicroUsd` | `crates/verona-types/src/money.rs` |  | a bare integer, such as `500000` |  |
+| Reasoning effort level, in role preferences and canonical requests | `ReasoningEffort` | `crates/verona-types/src/effort.rs` |  | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` |  |
+| Reasoning effort level as the client protocol gives it, a mirror of `ReasoningEffort` that converts with `From` | `Effort` | `crates/verona-protocol/src/command.rs` | `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form, `low` to `max`) | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` |  |
 | What a model is used for: a catalog model's kind and the kind of model a role needs | `ModelKind` | `crates/verona-catalog/src/model.rs` |  | `llm` or `decision` |  |
-| A role's kind under its old name, a deprecated alias of `ModelKind` | `RoleKind` | `crates/verona-roles/src/role.rs` |  | `llm` or `decision` |  |
-| Observed change to a workspace file the model has read, which a notice reports | `FileChange` | `crates/verona-tools-fs/src/watch.rs` | `crates/verona-prompt/src/notices.rs` (deprecated alias) | `created`, `modified` or `removed` |  |
+| Observed change to a workspace file the model has read, which a notice reports | `FileChange` | `crates/verona-tools-fs/src/watch.rs` |  | `created`, `modified` or `removed` |  |
 | Typed reference to the record something came from | `SourceRef` | `crates/verona-model/src/refs.rs` |  | a JSON object whose `type` names the kind, such as `entry` |  |
 | Source of one element of a canonical request | `RequestSourceRef` | `crates/verona-provider/src/request.rs` |  | `preamble:` and a `PreambleSource`, such as `preamble:system:0`, or a context entry id |  |
-| A request source reference's old name, a deprecated alias of `RequestSourceRef` | `SourceRef` | `crates/verona-provider/src/request.rs` |  | as `RequestSourceRef` |  |
 | Why a model stopped one response | `StopReason` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) | snake_case variant names, such as `end_turn` or `stop_sequence` |  |
 | How an ACP prompt turn ended, a different concept with the same type name | `StopReason` | `crates/verona-acp/src/lib.rs` |  | `end_turn`, `cancelled`, `max_turn_requests`, `max_tokens` or `refusal` |  |

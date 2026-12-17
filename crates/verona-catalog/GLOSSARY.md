@@ -7,7 +7,7 @@ Types table are in the [root glossary](../../GLOSSARY.md).
 
 - **Model entry**: `Model` (`crates/verona-catalog/src/model.rs`), one model
   of one provider, looked up by `Catalog::get(provider, model)`.
-  `Model::answers_to` matches the id or one of its `aliases`; `Catalog::get`
+  `Catalog::get` matches the id or one of the model's `aliases`, and
   prefers an id match over an alias.
 - **Model kind**: `ModelKind` (`crates/verona-catalog/src/model.rs`), `llm` or
   `decision`: what a catalog model is used for, and the kind of model a role
@@ -22,9 +22,10 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   structured output. What an adapter can send is its `Capabilities`
   (`crates/verona-provider/src/adapter.rs`).
 - **Pricing and cost**: `Pricing` holds US dollars per million tokens as
-  `f64`. `Pricing::token_cost_usd` and `UsageTotals.cost_usd`
-  (`crates/verona-catalog/src/usage.rs`) return `None` when a count or price
-  is missing. #787 gives money a unit type.
+  `UsdPerMTok` rates. `Pricing::token_cost_usd` and `UsageTotals.cost_usd`
+  (`crates/verona-catalog/src/usage.rs`) give a `Usd`, or `None` when a
+  count or price is missing. See Money in the
+  [root glossary](../../GLOSSARY.md#money).
 - **Snapshot**: the trimmed models.dev copy compiled into the crate,
   `SNAPSHOT_JSON` dated `SNAPSHOT_DATE` and loaded by `bundled`
   (`crates/verona-catalog/src/snapshot.rs`). The loader also reads four Verona

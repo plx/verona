@@ -28,7 +28,7 @@ verona_types::string_id! {
 
 /// Moved to [`verona_types::ReasoningEffort`].
 #[deprecated(note = "use verona_types::ReasoningEffort (#777)")]
-pub type Effort = verona_types::ReasoningEffort;
+pub type Effort = ReasoningEffort;
 
 /// A request parameter value, such as a temperature or an output limit.
 ///

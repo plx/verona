@@ -29,7 +29,10 @@ pub enum PermissionMode {
     /// an allow rule covers it.
     Plan,
     /// Everything runs unless a deny or ask rule covers it. Allow rules have
-    /// no effect. A managed ceiling can turn this mode off.
+    /// no effect. A managed ceiling (`verona_permissions::rule::Ceiling`) can
+    /// turn this mode off. Only a host that embeds Verona can set one, through
+    /// `SchedulerConfig::rules`: the `verona` CLI has no managed settings
+    /// source (#138).
     Bypass,
 }
 

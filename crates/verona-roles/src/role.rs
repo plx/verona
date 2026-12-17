@@ -69,7 +69,7 @@ impl Borrow<str> for RoleId {
 /// Moved to [`verona_catalog::model::ModelKind`], which says what kind of
 /// model a role needs.
 #[deprecated(note = "use verona_catalog::model::ModelKind (#777)")]
-pub type RoleKind = verona_catalog::model::ModelKind;
+pub type RoleKind = ModelKind;
 
 /// What a model must support to serve a role.
 ///
