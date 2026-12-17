@@ -7758,6 +7758,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "url",
@@ -7870,6 +7871,7 @@ dependencies = [
  "ts-rs",
  "verona-content",
  "verona-model",
+ "verona-types",
 ]
 
 [[package]]
@@ -8011,6 +8013,7 @@ dependencies = [
  "toml",
  "verona-catalog",
  "verona-config",
+ "verona-types",
 ]
 
 [[package]]
@@ -8080,6 +8083,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "verona-config",
  "verona-content",
  "verona-model",
 ]
@@ -8269,6 +8273,15 @@ dependencies = [
  "verona-provider",
  "verona-tools",
  "wiremock",
+]
+
+[[package]]
+name = "verona-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

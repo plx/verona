@@ -4,10 +4,18 @@
 //! every crate, not just `verona-core`:
 //!
 //! - Leaf crates never depend on `verona-core`.
+//! - `verona-types` depends on nothing in the workspace, and only on the
+//!   no-I/O dependencies in [`TYPES_ALLOWED`], so every crate may depend on
+//!   it.
 //! - `verona-model` and `verona-content` depend on nothing in the workspace
-//!   except each other, and only on dependencies that do no I/O.
+//!   except each other and `verona-types`, and only on the no-I/O
+//!   dependencies in [`PURE_ALLOWED`].
+//! - Every external entry on those two lists is used by a crate the list
+//!   governs, so the lists cannot go stale.
 //! - `verona-cli` is the only binary crate, and its binary is named `verona`.
 //! - Every crate opts into the workspace lints.
+//! - Every crate has an `AGENTS.md` under 3 KiB, a `REVIEW.md`, and a
+//!   `CLAUDE.md` that holds only `@AGENTS.md`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -15,19 +23,39 @@ use std::process::Command;
 
 use serde_json::Value;
 
+/// The crates that [`PURE_ALLOWED`] governs.
+const PURE_CRATES: &[&str] = &["verona-model", "verona-content"];
+
 /// Dependencies the pure crates (`verona-model`, `verona-content`) may use.
 /// None of them does I/O. Extend this list deliberately.
+///
+/// The workspace entries are permissions: a pure crate may depend on them
+/// whether or not one does yet. Every other entry must be used by a pure
+/// crate.
 const PURE_ALLOWED: &[&str] = &[
     "serde",
     "serde_json",
     "uuid",
-    "ulid",
     "blake3",
     "thiserror",
     "proptest",
     "verona-model",
     "verona-content",
+    "verona-types",
 ];
+
+/// The crate that [`TYPES_ALLOWED`] governs.
+const TYPES_CRATE: &str = "verona-types";
+
+/// Dependencies of any kind that `verona-types` may use. None of them does
+/// I/O, and none is in the workspace. A later issue that needs another
+/// no-I/O dependency here (for example `blake3`, `url` or `secrecy`) adds it
+/// to this list in its own PR.
+const TYPES_ALLOWED: &[&str] = &["serde", "serde_json", "thiserror"];
+
+/// A crate's `AGENTS.md` stays under this size, so that the root file and a
+/// crate's file fit well inside the 32 KiB that Codex and Verona load.
+const AGENT_NOTES_MAX_BYTES: u64 = 3 * 1024;
 
 fn metadata() -> Value {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
@@ -67,6 +95,42 @@ fn dep_names(pkg: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
+/// The workspace package named `wanted`.
+fn package<'a>(meta: &'a Value, wanted: &str) -> &'a Value {
+    packages(meta)
+        .iter()
+        .find(|pkg| name(pkg) == wanted)
+        .unwrap_or_else(|| panic!("{wanted} is not a workspace member"))
+}
+
+/// Fails if an external entry of `allowed` is a dependency of none of
+/// `governed`. Entries that name a workspace crate are permissions and may
+/// go unused.
+fn assert_no_stale_entries(meta: &Value, list: &str, allowed: &[&str], governed: &[&str]) {
+    let members: BTreeSet<&str> = packages(meta).iter().map(name).collect();
+    let used: BTreeSet<&str> = governed
+        .iter()
+        .flat_map(|crate_name| dep_names(package(meta, crate_name)))
+        .collect();
+    for entry in allowed {
+        if members.contains(entry) {
+            continue;
+        }
+        assert!(
+            used.contains(entry),
+            "{entry} is on {list}, but none of {governed:?} depends on it; remove it from the list"
+        );
+    }
+}
+
+/// The directory that holds `pkg`'s manifest.
+fn crate_dir(pkg: &Value) -> PathBuf {
+    Path::new(pkg["manifest_path"].as_str().expect("manifest path"))
+        .parent()
+        .expect("manifest has a parent directory")
+        .to_path_buf()
+}
+
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -89,7 +153,7 @@ fn every_crate_in_crates_dir_is_a_workspace_member() {
         })
         .collect();
     assert!(
-        dirs.len() >= 39,
+        dirs.len() >= 40,
         "expected the full crate map, found {dirs:?}"
     );
     for dir in &dirs {
@@ -118,18 +182,36 @@ fn leaf_crates_never_depend_on_core() {
 #[test]
 fn model_and_content_stay_pure() {
     let meta = metadata();
-    for pkg in packages(&meta) {
-        let n = name(pkg);
-        if n != "verona-model" && n != "verona-content" {
-            continue;
-        }
-        for dep in dep_names(pkg) {
+    for n in PURE_CRATES {
+        for dep in dep_names(package(&meta, n)) {
             assert!(
                 PURE_ALLOWED.contains(&dep),
                 "{n} depends on {dep}, which is not on the no-I/O allowlist"
             );
         }
     }
+}
+
+#[test]
+fn types_depends_on_nothing_in_the_workspace() {
+    let meta = metadata();
+    for dep in dep_names(package(&meta, TYPES_CRATE)) {
+        assert!(
+            !dep.starts_with("verona-"),
+            "{TYPES_CRATE} depends on {dep}, but it may depend on nothing in the workspace"
+        );
+        assert!(
+            TYPES_ALLOWED.contains(&dep),
+            "{TYPES_CRATE} depends on {dep}, which is not on TYPES_ALLOWED"
+        );
+    }
+}
+
+#[test]
+fn allowlists_name_only_dependencies_in_use() {
+    let meta = metadata();
+    assert_no_stale_entries(&meta, "PURE_ALLOWED", PURE_ALLOWED, PURE_CRATES);
+    assert_no_stale_entries(&meta, "TYPES_ALLOWED", TYPES_ALLOWED, &[TYPES_CRATE]);
 }
 
 #[test]
@@ -163,6 +245,29 @@ fn every_crate_uses_workspace_lints() {
             Some(true),
             "{} does not set lints.workspace = true",
             name(pkg)
+        );
+    }
+}
+
+#[test]
+fn every_crate_has_agent_and_review_notes() {
+    let meta = metadata();
+    for pkg in packages(&meta) {
+        let n = name(pkg);
+        let dir = crate_dir(pkg);
+        assert!(dir.join("REVIEW.md").is_file(), "{n} has no REVIEW.md");
+        let agents = std::fs::metadata(dir.join("AGENTS.md"))
+            .unwrap_or_else(|e| panic!("{n} has no readable AGENTS.md: {e}"));
+        assert!(
+            agents.is_file() && agents.len() < AGENT_NOTES_MAX_BYTES,
+            "{n}'s AGENTS.md must be a file under {AGENT_NOTES_MAX_BYTES} bytes"
+        );
+        let claude = std::fs::read_to_string(dir.join("CLAUDE.md"))
+            .unwrap_or_else(|e| panic!("{n} has no readable CLAUDE.md: {e}"));
+        assert_eq!(
+            claude.trim_end(),
+            "@AGENTS.md",
+            "{n}'s CLAUDE.md must hold only `@AGENTS.md`, as the root CLAUDE.md does"
         );
     }
 }

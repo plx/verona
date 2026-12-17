@@ -340,8 +340,8 @@ async fn compact_binds_a_window_preserves_unknown_fields_and_rebases_sources() {
         .mount(&server)
         .await;
     let receipt = post.send(CancellationToken::new()).await.expect("window");
-    assert_eq!(receipt.request_id.as_deref(), Some("request-a"));
-    assert_eq!(receipt.id, "compact_1");
+    assert_eq!(receipt.request_id(), Some("request-a"));
+    assert_eq!(receipt.id(), "compact_1");
     assert!(!format!("{receipt:?}").contains("opaque"));
     request
         .items

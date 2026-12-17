@@ -376,7 +376,6 @@ impl StreamingPatchParser {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use super::*;
 

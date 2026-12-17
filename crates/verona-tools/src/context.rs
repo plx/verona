@@ -328,7 +328,6 @@ impl fmt::Debug for ToolContext {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::future::Future;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, PoisonError};
     use std::task::{Context, Poll, Wake, Waker};

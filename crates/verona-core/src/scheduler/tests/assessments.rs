@@ -10,7 +10,6 @@ use verona_decision::{
     mode::DecisionPointKey,
     question::DecisionQuestion,
 };
-use verona_provider::request::CanonicalRequest;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Case {
