@@ -382,7 +382,7 @@ mod tests {
 
     /// Arguments with nested structs, options, and integer formats.
     #[derive(Deserialize, JsonSchema)]
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "the tests read only the derived schema")]
     struct EditArgs {
         /// File to edit.
         path: String,
@@ -394,7 +394,7 @@ mod tests {
 
     /// One replacement.
     #[derive(Deserialize, JsonSchema)]
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "the tests read only the derived schema")]
     struct Edit {
         old_string: String,
         new_string: String,
@@ -402,7 +402,7 @@ mod tests {
 
     /// A recursive type, which cannot be inlined.
     #[derive(Deserialize, JsonSchema)]
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "the tests read only the derived schema")]
     struct Tree {
         name: String,
         children: Vec<Tree>,

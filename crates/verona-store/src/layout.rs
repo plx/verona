@@ -8,14 +8,18 @@
 //! <project dir>/
 //!   sessions/<session_id>.db    One journal and its projections. One writer.
 //!   objects/                    Immutable content, addressed by digest.
+//!     tmp/                      Objects being written, before they are linked in.
 //!   catalog.db                  A derived index of sessions and links.
 //! ```
 //!
-//! `verona-config` names the project directory (`ProjectDataPaths`), and
-//! [`ProjectStore`] keeps the files inside it. Each session's database is an
-//! ordinary [`SqliteJournal`] holding one session, so a session can be
-//! exported, moved, or discarded as a unit, and concurrent sessions never
-//! contend for one write lock.
+//! `verona-config` names only the project directory
+//! ([`ProjectDataPaths`](verona_config::paths::ProjectDataPaths)). This
+//! module names everything inside it: [`sessions_dir`], [`session_file`],
+//! [`objects_dir`], [`objects_staging_dir`] and [`catalog_file`] compute the
+//! paths without touching the filesystem, and [`ProjectStore`] creates and
+//! keeps the files. Each session's database is an ordinary [`SqliteJournal`]
+//! holding one session, so a session can be exported, moved, or discarded as
+//! a unit, and concurrent sessions never contend for one write lock.
 //!
 //! [`ProjectStore`] implements [`Journal`] by routing each session to its own
 //! file. Callers that hold a `dyn Journal` therefore do not depend on this
@@ -30,11 +34,12 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use verona_config::paths::create_private_dir;
 use verona_model::{event::RawEvent, id::SessionId};
 
 use crate::catalog::{Catalog, CatalogError, CatalogIndexer, CatalogSource};
@@ -50,11 +55,22 @@ pub const SESSIONS_DIR: &str = "sessions";
 /// The directory, inside a project directory, that holds the object store.
 pub const OBJECTS_DIR: &str = "objects";
 
+/// The directory, inside the object store, where [`FsObjectStore`] writes an
+/// object before linking it into place.
+const OBJECTS_STAGING_DIR: &str = "tmp";
+
 /// The catalog database's file name, inside a project directory.
 pub const CATALOG_FILE: &str = "catalog.db";
 
 /// The extension of a session database's file name.
 pub const SESSION_FILE_EXTENSION: &str = "db";
+
+/// The directory that holds a project's session databases,
+/// `<project>/sessions`.
+#[must_use]
+pub fn sessions_dir(project: &Path) -> PathBuf {
+    project.join(SESSIONS_DIR)
+}
 
 /// The path of a session's database, relative to the project directory:
 /// `sessions/<session_id>.db`.
@@ -64,6 +80,30 @@ pub const SESSION_FILE_EXTENSION: &str = "db";
 #[must_use]
 pub fn session_file(session: &SessionId) -> PathBuf {
     Path::new(SESSIONS_DIR).join(format!("{session}.{SESSION_FILE_EXTENSION}"))
+}
+
+/// The root of a project's object store, `<project>/objects`.
+#[must_use]
+pub fn objects_dir(project: &Path) -> PathBuf {
+    project.join(OBJECTS_DIR)
+}
+
+/// Where a project's object store stages new objects,
+/// `<project>/objects/tmp`.
+#[must_use]
+pub fn objects_staging_dir(project: &Path) -> PathBuf {
+    staging_dir(&objects_dir(project))
+}
+
+/// The staging directory of an object store rooted at `objects`.
+pub(crate) fn staging_dir(objects: &Path) -> PathBuf {
+    objects.join(OBJECTS_STAGING_DIR)
+}
+
+/// A project's catalog database, `<project>/catalog.db`.
+#[must_use]
+pub fn catalog_file(project: &Path) -> PathBuf {
+    project.join(CATALOG_FILE)
 }
 
 /// An error from opening or scanning a project's files.
@@ -132,7 +172,8 @@ impl ProjectStore {
 
     /// Opens the project at `dir`, creating its directories and catalog if
     /// needed. On Unix, new directories are readable only by the owner,
-    /// because sessions hold conversation content.
+    /// because sessions hold conversation content (see
+    /// [`create_private_dir`]).
     ///
     /// # Errors
     ///
@@ -144,16 +185,21 @@ impl ProjectStore {
         options: StoreOptions,
     ) -> Result<Self, LayoutError> {
         let dir = dir.into();
-        create_dir(&dir)?;
-        create_dir(&dir.join(SESSIONS_DIR))?;
-        let objects_dir = dir.join(OBJECTS_DIR);
-        create_dir(&objects_dir)?;
-        let objects = FsObjectStore::open(&objects_dir).map_err(|source| LayoutError::Io {
+        let objects_root = objects_dir(&dir);
+        for path in [
+            &dir,
+            &sessions_dir(&dir),
+            &objects_root,
+            &objects_staging_dir(&dir),
+        ] {
+            create_dir(path)?;
+        }
+        let objects = FsObjectStore::open(&objects_root).map_err(|source| LayoutError::Io {
             action: "open object store",
-            path: objects_dir,
+            path: objects_root,
             source,
         })?;
-        let catalog = Catalog::open(&dir.join(CATALOG_FILE), &options)?;
+        let catalog = Catalog::open(&catalog_file(&dir), &options)?;
         Ok(Self {
             dir,
             options,
@@ -173,7 +219,7 @@ impl ProjectStore {
     /// The directory that holds the session databases.
     #[must_use]
     pub fn sessions_dir(&self) -> PathBuf {
-        self.dir.join(SESSIONS_DIR)
+        sessions_dir(&self.dir)
     }
 
     /// The path of a session's database, whether or not it exists.
@@ -185,7 +231,7 @@ impl ProjectStore {
     /// The path of the catalog database.
     #[must_use]
     pub fn catalog_path(&self) -> PathBuf {
-        self.dir.join(CATALOG_FILE)
+        catalog_file(&self.dir)
     }
 
     /// The project's object store, shared by its sessions.
@@ -258,7 +304,7 @@ impl ProjectStore {
     ///
     /// Returns an error when the sessions directory cannot be read.
     pub fn session_ids_in(project: &Path) -> Result<Vec<SessionId>, LayoutError> {
-        let dir = project.join(SESSIONS_DIR);
+        let dir = sessions_dir(project);
         let io_error = |source| LayoutError::Io {
             action: "read sessions directory",
             path: dir.clone(),
@@ -416,16 +462,9 @@ impl Journal for ProjectStore {
     }
 }
 
-/// Creates `dir` and any missing parents, owner-only on Unix.
+/// [`create_private_dir`], reporting a failure as [`LayoutError::Io`].
 fn create_dir(dir: &Path) -> Result<(), LayoutError> {
-    let mut builder = DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir).map_err(|source| LayoutError::Io {
+    create_private_dir(dir).map_err(|source| LayoutError::Io {
         action: "create directory",
         path: dir.to_path_buf(),
         source,
@@ -554,7 +593,7 @@ mod tests {
 
         // One object store under the project, shared by every session.
         let objects = store.objects();
-        assert_eq!(objects.root(), tmp.project().join(OBJECTS_DIR));
+        assert_eq!(objects.root(), objects_dir(&tmp.project()));
         let put = objects
             .put(
                 &MediaType::new("text/plain").expect("media type"),
@@ -563,6 +602,60 @@ mod tests {
             .expect("put");
         let reopened = open(&tmp.project());
         assert!(reopened.objects().exists(&put.meta.digest).expect("exists"));
+    }
+
+    #[test]
+    fn the_layout_keeps_its_names() {
+        // Existing project directories must keep opening, so these names
+        // cannot change.
+        let project = Path::new("projects").join("demo");
+        assert_eq!(sessions_dir(&project), project.join("sessions"));
+        assert_eq!(objects_dir(&project), project.join("objects"));
+        assert_eq!(
+            objects_staging_dir(&project),
+            project.join("objects").join("tmp")
+        );
+        assert_eq!(catalog_file(&project), project.join("catalog.db"));
+        let id: SessionId = SequentialIdGen::new().next_id();
+        assert_eq!(
+            project.join(session_file(&id)),
+            sessions_dir(&project).join(format!("{id}.db"))
+        );
+    }
+
+    #[test]
+    fn opening_a_project_creates_its_layout_owner_only() {
+        let tmp = TempDir::new();
+        let project = tmp.project();
+        let store = open(&project);
+
+        assert_eq!(store.dir(), project);
+        assert_eq!(store.sessions_dir(), sessions_dir(&project));
+        assert_eq!(store.catalog_path(), catalog_file(&project));
+        assert_eq!(store.objects().root(), objects_dir(&project));
+        assert!(catalog_file(&project).is_file());
+        for dir in [
+            project.clone(),
+            sessions_dir(&project),
+            objects_dir(&project),
+            objects_staging_dir(&project),
+        ] {
+            assert!(dir.is_dir(), "{dir:?}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&dir).expect("metadata").permissions().mode();
+                assert_eq!(mode & 0o077, 0, "{dir:?} is owner-only: {mode:o}");
+            }
+        }
+
+        // An object is staged in the staging directory, which it leaves.
+        store
+            .objects()
+            .put(&MediaType::new("text/plain").expect("media type"), b"x")
+            .expect("put");
+        let staged = fs::read_dir(objects_staging_dir(&project)).expect("read staging dir");
+        assert_eq!(staged.count(), 0);
     }
 
     #[test]
