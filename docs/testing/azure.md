@@ -20,21 +20,23 @@ usage and which reasoning data can be replayed after reopening the history.
 
 ## Configure a deployment
 
-Pass an HTTPS resource origin such as `https://example.openai.azure.com`
-or `https://example.services.ai.azure.com`. The client adds
+Check an HTTPS resource origin such as `https://example.openai.azure.com`
+or `https://example.services.ai.azure.com` with `ResourceOrigin::new`. It
+rejects credentials, paths, queries, fragments, ports and other hosts.
+The client adds
 [`/openai/v1/responses`](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle)
 and streams requests with `store: false`. Numeric loopback HTTP is also
 available for local tests. Use only synthetic credentials there.
 
 Azure takes a [deployment name](https://learn.microsoft.com/en-us/azure/developer/ai/how-to/switching-endpoints)
 in the `model` field. Use that same name when building the client and the
-canonical request. The adapter accepts ASCII letters, digits, underscores,
-periods and hyphens. The response can identify a different model snapshot.
-The provider ID includes the resource and deployment, so the next request
-can reuse bound reasoning only within that deployment. Use the ID returned
-by `client.info()` for provider-specific options and the provider field
-on uploaded file handles. Handles from another resource or deployment
-are rejected during preparation. The transport also supports
+canonical request. `DeploymentName::new` accepts ASCII letters, digits,
+underscores, periods and hyphens. The response can identify a different
+model snapshot. The provider ID includes the resource and deployment, so
+the next request can reuse bound reasoning only within that deployment.
+Use the ID returned by `client.info()` for provider-specific options and
+the provider field on uploaded file handles. Handles from another resource
+or deployment are rejected during preparation. The transport also supports
 [remote images and PDF documents](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses)
 for models that accept those inputs.
 
@@ -44,9 +46,10 @@ use verona_provider::{
     adapter::{CancelToken, Credentials, ProviderAdapter},
     request::{CanonicalRequest, RequestItem},
 };
-use verona_provider_cloud::azure::Azure;
+use verona_provider_cloud::azure::{Azure, DeploymentName, ResourceOrigin};
 
-let client = Azure::new("https://example.openai.azure.com", "team-chat")?
+let origin = ResourceOrigin::new("https://example.openai.azure.com")?;
+let client = Azure::new(origin, DeploymentName::new("team-chat")?)?
     .with_developer_identity()?;
 let mut request = CanonicalRequest::new("team-chat");
 request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));

@@ -207,6 +207,13 @@ async fn actions(
             Some(json!({"title":command.title,"requires_command":true}))
         }
         CodeActionOrCommand::CodeAction(action) => {
+            // Leave out an action whose edits cannot be previewed in full and
+            // keep the rest of the list. Its edits touch a file the model may
+            // not read, create, rename or delete a file, or exceed the preview
+            // limits. The model can use a proposal only by repeating its edits
+            // with its own editing tools, so a title without complete edits
+            // gives it nothing to apply, and a partial preview could describe
+            // a broken change. Asking again would not change the outcome.
             let edits = action
                 .edit
                 .map(|edit| preview(scope, edit))
