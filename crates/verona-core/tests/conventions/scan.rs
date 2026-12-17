@@ -317,15 +317,15 @@ fn is_compile_time_macro(name: &str) -> bool {
 fn macro_type_names(tokens: &TokenStream) -> Vec<(String, usize, Option<bool>)> {
     let mut names = Vec::new();
     let mut public = None;
-    let mut named = false;
+    let mut part_has_type = false;
     let mut trees = tokens.clone().into_iter().peekable();
     while let Some(tree) = trees.next() {
         match tree {
             TokenTree::Punct(punct) if punct.as_char() == ';' => {
                 public = None;
-                named = false;
+                part_has_type = false;
             }
-            TokenTree::Ident(ident) if !named => {
+            TokenTree::Ident(ident) if !part_has_type => {
                 let text = ident.to_string();
                 if text == "pub" {
                     let restricted = matches!(
@@ -335,7 +335,7 @@ fn macro_type_names(tokens: &TokenStream) -> Vec<(String, usize, Option<bool>)> 
                     public = Some(!restricted);
                 } else if text.starts_with(|c: char| c.is_ascii_uppercase()) {
                     names.push((text, line(ident.span()), public));
-                    named = true;
+                    part_has_type = true;
                 }
             }
             _ => {}
