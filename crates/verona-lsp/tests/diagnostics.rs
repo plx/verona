@@ -1,0 +1,178 @@
+//! Post-edit diagnostics tell a failed collection from a file that expects no
+//! report (#830).
+
+use std::fs;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+use tempfile::TempDir;
+use verona_lsp::diagnostics::{CollectionError, EditDiagnostics};
+use verona_lsp::registry::Registry;
+
+const SERVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/server.py");
+const MISSING: &str = "verona-test-missing-language-server";
+const OVER_LIMIT: usize = 2 * 1024 * 1024 + 1;
+
+fn workspace() -> (TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("create workspace");
+    let root = dir.path().canonicalize().expect("resolve workspace");
+    (dir, root)
+}
+
+fn feedback(root: &Path, command: &str, args: &[&str], timeout_ms: usize) -> EditDiagnostics {
+    let definitions = serde_json::from_value(json!({
+        "fixture": {"command": command, "args": args, "languages": {"fixture": ["diag"]}}
+    }))
+    .expect("decode fixture server definition");
+    let registry = Registry::new(definitions).expect("index fixture language");
+    let mut settings = registry.diagnostics();
+    settings.quiet_ms = 10;
+    settings.timeout_ms = NonZeroUsize::new(timeout_ms).expect("nonzero deadline");
+    EditDiagnostics::new(registry.with_diagnostics(settings), [root.to_owned()])
+        .expect("valid workspace")
+}
+
+#[tokio::test]
+async fn unhandled_irregular_oversized_and_non_utf8_files_expect_no_report() {
+    let (_dir, root) = workspace();
+    // Starting this server fails, so `Ok(None)` also shows that none was started.
+    let mut feedback = feedback(&root, MISSING, &[], 5000);
+    let notes = root.join("notes.txt");
+    fs::write(&notes, "plain text\n").unwrap();
+    let large = root.join("large.diag");
+    fs::write(&large, vec![b'a'; OVER_LIMIT]).unwrap();
+    let folder = root.join("folder.diag");
+    fs::create_dir(&folder).unwrap();
+    let not_utf8 = root.join("not-utf8.diag");
+    fs::write(&not_utf8, b"plain \xff text\n").unwrap();
+    for path in [notes, large, folder, not_utf8] {
+        let observed = feedback.before(path.clone()).await;
+        assert!(
+            matches!(observed, Ok(None)),
+            "{}: {observed:?}",
+            path.display()
+        );
+    }
+
+    // An edit that makes the file too large, or that removes it, leaves
+    // nothing to report afterwards.
+    let grown = root.join("grown.diag");
+    let baseline = feedback
+        .before(grown.clone())
+        .await
+        .unwrap()
+        .expect("a new file starts with an empty baseline");
+    fs::write(&grown, vec![b'a'; OVER_LIMIT]).unwrap();
+    let observed = feedback.after(baseline).await;
+    assert!(matches!(observed, Ok(None)), "{observed:?}");
+    let removed = root.join("removed.diag");
+    let baseline = feedback
+        .before(removed)
+        .await
+        .unwrap()
+        .expect("a new file starts with an empty baseline");
+    let observed = feedback.after(baseline).await;
+    assert!(matches!(observed, Ok(None)), "{observed:?}");
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_start_or_initialize_fails_to_synchronize() {
+    let (_dir, root) = workspace();
+    let file = root.join("main.diag");
+    fs::write(&file, "fine\n").unwrap();
+    let exits = ["-c", "import sys; sys.exit(3)"];
+    for (command, args) in [(MISSING, &[][..]), ("python3", &exits[..])] {
+        let mut feedback = feedback(&root, command, args, 5000);
+        let error = feedback
+            .before(file.clone())
+            .await
+            .expect_err("a baseline needs the server");
+        assert!(
+            matches!(error, CollectionError::Synchronize(_)),
+            "{error:?}"
+        );
+        assert!(std::error::Error::source(&error).is_some(), "{error:?}");
+
+        let created = root.join(format!("created-{command}.diag"));
+        let baseline = feedback
+            .before(created.clone())
+            .await
+            .unwrap()
+            .expect("a new file starts with an empty baseline");
+        fs::write(&created, "fine\n").unwrap();
+        let error = feedback
+            .after(baseline)
+            .await
+            .expect_err("the edited file needs the server");
+        assert!(
+            matches!(error, CollectionError::Synchronize(_)),
+            "{error:?}"
+        );
+    }
+    let mut feedback = feedback(&root, MISSING, &[], 5000);
+    let error = feedback.before(file).await.unwrap_err();
+    assert_eq!(
+        format!("{error}: {}", std::error::Error::source(&error).unwrap()),
+        format!(
+            "could not synchronize the document with its language server: \
+             language server executable not found: {MISSING}"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_never_publishes_fails_instead_of_reporting_nothing() {
+    let (_dir, root) = workspace();
+    let mut feedback = feedback(&root, "python3", &[SERVER, "--never-publish"], 1000);
+    let file = root.join("main.diag");
+    let baseline = feedback
+        .before(file.clone())
+        .await
+        .unwrap()
+        .expect("a new file starts with an empty baseline");
+    fs::write(&file, "bad_type x\n").unwrap();
+    let error = feedback
+        .after(baseline)
+        .await
+        .expect_err("no publication after the edit");
+    assert!(
+        matches!(
+            error,
+            CollectionError::Timeout(_) | CollectionError::Wait(_)
+        ),
+        "{error:?}"
+    );
+    let error = feedback
+        .before(file)
+        .await
+        .expect_err("no publication for the baseline");
+    assert!(
+        matches!(
+            error,
+            CollectionError::Timeout(_) | CollectionError::Wait(_)
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_same_fixture_reports_new_diagnostics_when_it_publishes() {
+    let (_dir, root) = workspace();
+    let mut feedback = feedback(&root, "python3", &[SERVER, "--edit-diagnostics"], 5000);
+    let file = root.join("main.diag");
+    fs::write(&file, "fine\n").unwrap();
+    let baseline = feedback
+        .before(file.clone())
+        .await
+        .unwrap()
+        .expect("settled baseline");
+    fs::write(&file, "fine\nbad_type x\n").unwrap();
+    let report = feedback
+        .after(baseline)
+        .await
+        .unwrap()
+        .expect("settled report");
+    assert_eq!(report.messages, ["2:1 error: type mismatch in edited file"]);
+    assert_eq!(report.omitted, 0);
+}

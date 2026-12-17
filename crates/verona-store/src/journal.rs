@@ -1074,7 +1074,7 @@ mod tests {
 
     mod stored_form {
         use serde_json::json;
-        use verona_model::id::{EventId, IdGen, SequentialIdGen};
+        use verona_model::id::{IdGen, SequentialIdGen};
 
         use super::*;
 

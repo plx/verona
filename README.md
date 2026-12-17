@@ -35,16 +35,18 @@ just hooks     # install the hk pre-commit and pre-push hooks
 
 Common commands (run `just` for the full list):
 
-| Command        | What it does                                         |
-| -------------- | ---------------------------------------------------- |
-| `just build`   | Build every crate                                    |
-| `just test`    | Run the test suite                                   |
-| `just clippy`  | Run clippy with warnings as errors                   |
-| `just fmt`     | Format all Rust code                                 |
-| `just ci`      | Run what CI runs: fmt check, clippy, tests, docs     |
-| `just ready`   | Format, apply clippy fixes, then run `just ci`       |
-| `just audit`  | Check dependency licenses, RustSec advisories and bans |
-| `just lint`    | Run every hk check against all files                 |
+| Command             | What it does                                           |
+| ------------------- | ------------------------------------------------------ |
+| `just build`        | Build every crate                                      |
+| `just test`         | Run the test suite                                     |
+| `just clippy`       | Run clippy with warnings as errors                     |
+| `just fmt`          | Format all Rust code                                   |
+| `just ci`           | Run what CI runs: fmt check, clippy, tests, docs       |
+| `just ready`        | Format, apply clippy fixes, then run `just ci`         |
+| `just audit`        | Check dependency licenses, RustSec advisories and bans |
+| `just lint`         | Run every hk check against all files                   |
+| `just dupes`        | Fail on new copies of code across crates (needs Node)  |
+| `just dupes-report` | List every copy of code across crates                  |
 
 The engine interleaving tests run offline with a virtual clock. They exercise a user message racing an interrupt while a tool completes cleanup. The following command replays a failing seed and checks every journal prefix.
 
@@ -66,7 +68,9 @@ Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
 CI runs the same `hk check --all` alongside separate fmt, clippy, test (Linux
 and macOS), docs, MSRV, dependency audit and `compile_fail` error code jobs.
 The `compile_fail` job runs the doctests on a pinned nightly, because only
-nightly rustdoc checks the error code that a `compile_fail` example names. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
+nightly rustdoc checks the error code that a `compile_fail` example names. On
+pull requests, a duplicate-code job fails when the change adds a copy of code
+that another crate already has; `just dupes` runs the same check locally. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
 
 ## License
 
