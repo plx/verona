@@ -1,0 +1,42 @@
+# Agent notes: verona-provider
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns the adapter contract (`ProviderAdapter`), `ProviderError`, SSE and
+  WebSocket decoding, retry and admission. `verona-catalog` depends on this
+  crate, so no per-model table goes here.
+- Owns status-to-`ProviderError` mapping; adapters add only codes they
+  recognize. Today each adapter has its own table (#748).
+- Owns `HttpClient` and `BlockingHttpClient`
+  (`crates/verona-provider/src/http.rs`), which build every `reqwest` client
+  but the sandbox proxy's. Today `HttpResponse::bytes` and `text` read
+  without a byte limit (#749).
+
+## Rules
+
+- Every decoder is an `SseDecoder` run by the reader in
+  `crates/verona-provider/src/sse.rs`, which enforces the contract on
+  `ProviderAdapter::stream`. Nothing retries inside a stream.
+- A credential goes only into a sensitive header value, never into
+  `LoweredRequest.headers`, a URL or an `ErrorDetail`.
+- Keep the serde form of what `verona-core` stores: `AdapterInfo`,
+  `SourceMap`, `Transformation`, `DecodedResponse`.
+- A WebSocket error keeps its cause, as `HttpError` does. Today `network`
+  in `crates/verona-provider/src/ws.rs` drops it (#791).
+
+## Types
+
+- Use `ModelId` (this crate keeps a copy until #759), `Usage`,
+  `ReasoningEffort` (#777) and `Secret` (a plain `String` until #755).
+  Adapter ids stay `String` until #785.
+
+## Tests
+
+- `cargo test -p verona-provider`
+- `cargo clippy -p verona-provider --all-targets -- -D warnings`
+- A contract change reaches every adapter: test the `verona-provider-*`
+  crates too, and cloud with `--all-features`, which `just ci` skips.
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

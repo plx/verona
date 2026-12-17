@@ -10,8 +10,11 @@
 //! policy. A caller may choose its redirect policy
 //! ([`HttpClient::with_redirect_policy`]), and code that must block uses
 //! `BlockingHttpClient` (the `blocking` feature), but neither can drop the
-//! policy's settings. On top of reqwest, [`HttpClient::execute`] adds two
-//! timeouts that fit streaming model responses better than reqwest's own:
+//! policy's settings. `clippy.toml` bans reqwest's client constructors
+//! everywhere else; a client that cannot take this policy, such as the
+//! sandbox egress client, carries the `#[expect]` exception it describes. On
+//! top of reqwest, [`HttpClient::execute`] adds two timeouts that fit
+//! streaming model responses better than reqwest's own:
 //!
 //! - a *first-byte* timeout, from sending the request until the response
 //!   headers arrive, and
@@ -327,6 +330,10 @@ impl HttpClient {
     ///
     /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
     /// for example an unparsable proxy URL or user agent.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "HttpClient is where reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn new(config: HttpConfig) -> Result<Self, HttpError> {
         Self::build(config, reqwest::Client::builder())
     }
@@ -341,6 +348,10 @@ impl HttpClient {
     /// # Errors
     ///
     /// As for [`Self::new`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "HttpClient is where reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn with_redirect_policy(
         config: HttpConfig,
         redirects: reqwest::redirect::Policy,
@@ -353,6 +364,10 @@ impl HttpClient {
     ///
     /// # Errors
     /// As for [`Self::new`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "HttpClient is where reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn single_request(config: HttpConfig) -> Result<Self, HttpError> {
         Self::single_request_with(config, reqwest::Client::builder())
     }
@@ -533,6 +548,10 @@ impl BlockingHttpClient {
     ///
     /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
     /// for example an unparsable proxy URL or user agent.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "BlockingHttpClient is where blocking reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn new(
         config: HttpConfig,
         redirects: reqwest::redirect::Policy,
@@ -679,6 +698,10 @@ impl HttpResponse {
         self.inner
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 gives HttpClient an injected clock for parse_retry_after"
+    )]
     async fn into_status_error(mut self, max_body: usize) -> HttpError {
         let status = self.inner.status();
         let headers = self.inner.headers().clone();
@@ -841,6 +864,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a delay in seconds does not depend on the current time"
+    )]
     fn retry_after_seconds() {
         let h = headers(&[("retry-after", "7")]);
         assert_eq!(
@@ -850,6 +877,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a delay in milliseconds does not depend on the current time"
+    )]
     fn retry_after_ms_wins() {
         let h = headers(&[("retry-after", "7"), ("retry-after-ms", "1500")]);
         assert_eq!(
@@ -868,6 +899,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "invalid values are ignored whatever the current time"
+    )]
     fn retry_after_garbage_is_ignored() {
         for value in [
             "soon",

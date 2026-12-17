@@ -1,0 +1,37 @@
+# Review notes: verona-provider-compat
+
+Apply the [root checklist](../../REVIEW.md) first. These items cover Chat
+Completions, local servers, Open Responses and native Gemini.
+
+- An error keeps only the status, request id, retry hint and recognized
+  codes, never the provider's message, the endpoint or a header value,
+  because a compatible service can echo private input (`http_error` in
+  `src/chat.rs`, `response` in `src/gemini/error.rs`). A new error path has
+  a test like
+  `aborted_or_contradictory_streams_never_yield_a_completed_tool_call`
+  (`src/chat/tests.rs`) that sends a private string and checks the error
+  does not contain it.
+- Chat Completions classifies an error payload with one function on the HTTP
+  and stream paths, as Gemini does with `gemini::error::response`. Today
+  `Decoder::decode` (`src/chat/decode.rs`) reports every error frame and
+  unparsable chunk as a retryable `Server` error and drops the serde error
+  (#741).
+- A change that lowers any request to different bytes bumps that adapter's
+  version: `chat-completions-v1`, `LocalServer::version`,
+  `gemini::ADAPTER_VERSION` (which Vertex embeds), or `open-responses-v1`,
+  which does not follow the OpenAI `lower_for` it lowers through.
+- The host's provider name is the adapter id, the extras key, the quota
+  scope and, for Open Responses, the binding namespace.
+  `ChatClient::with_http` and `OpenResponsesClient::with_http` validate it,
+  and Open Responses refuses `openai` in any case, so its bound content
+  never shares OpenAI's namespace.
+- A `Conversation`'s previous response id and compacted window stay in
+  memory, private to one session and epoch, and never enter the journal
+  (`src/responses/chain.rs`, `src/responses/prepare.rs`).
+- Local discovery and `LocalServer::client` (`src/chat/local.rs`) reach only
+  loopback addresses, with proxies and redirects off, and discovery sends no
+  key or custom header. Today each client checks its base URL by hand, with its
+  own rule for plain `http` (#768).
+- A change to Open Responses lowering or transport runs the ignored
+  `official_` acceptance tests, which CI does not run
+  ([how](../../docs/testing/open-responses.md#reproduce-the-acceptance-run)).
