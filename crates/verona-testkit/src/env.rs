@@ -10,6 +10,7 @@
 //! | --- | --- |
 //! | `VERONA_RECORD` | [`CassetteSession`](crate::cassette::CassetteSession) records instead of replaying. |
 //! | `VERONA_UPDATE_CONFIG_REFERENCE` | verona-config's `reference` test rewrites the section table in `docs/configuration.md`. |
+//! | `VERONA_UPDATE_CONVENTIONS_BASELINE` | verona-core's `conventions` test rewrites `conventions.baseline` to the debt that remains. |
 //! | `VERONA_UPDATE_DECISION_PAIRS` | verona-core's `engine_api` test rewrites the frozen decision evaluation pairs. |
 //! | `VERONA_UPDATE_PROTOCOL_BINDINGS` | verona-protocol's bindings test rewrites the client bindings in `crates/verona-protocol/bindings`. |
 //! | `VERONA_UPDATE_SNAPSHOTS` | verona-prompt's `system_prompt` test rewrites its snapshots. |
