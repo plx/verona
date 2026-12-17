@@ -8,7 +8,6 @@ use anyhow::{Context, Result};
 use std::{
     path::Path,
     sync::{Arc, OnceLock},
-    time::SystemTime,
 };
 use verona_config::{
     paths::{ProjectDataPaths, ProjectSource, StorageLayout},
@@ -47,6 +46,7 @@ use verona_tools_fs::{
     state::FileStateTracker,
     write::WriteTool,
 };
+use verona_types::time::Timestamp;
 
 pub(super) async fn engine(
     args: &RunArgs,
@@ -523,10 +523,6 @@ impl PromptModel {
     clippy::print_stderr,
     reason = "skill problems go to stderr, which keeps them out of the run output on stdout"
 )]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "#762 reads the prompt's date from the injected clock"
-)]
 fn preamble(
     cwd: &Path,
     layout: &StorageLayout,
@@ -588,7 +584,7 @@ fn preamble(
             environment: EnvironmentFacts {
                 working_directory: cwd.to_owned(),
                 platform: std::env::consts::OS.into(),
-                date: httpdate::fmt_http_date(SystemTime::now()),
+                date: prompt_date(store.clock().now())?,
                 git: git_state(cwd),
             },
         },
@@ -630,6 +626,14 @@ fn preamble(
         ));
     }
     Ok(preamble)
+}
+
+/// The date the system prompt shows for `now`, an IMF-fixdate such as
+/// `Sun, 06 Nov 1994 08:49:37 GMT` (RFC 9110).
+fn prompt_date(now: Timestamp) -> Result<String> {
+    jiff::Timestamp::from_millisecond(now.as_millis())
+        .and_then(|at| jiff::fmt::rfc2822::DateTimePrinter::new().timestamp_to_rfc9110_string(&at))
+        .context("the clock reads a time the prompt cannot show as a date")
 }
 
 /// The Git facts for the system prompt. Only a completed search that found
@@ -683,4 +687,32 @@ fn controls(args: &RunArgs, provider: &str) -> Vec<Control> {
         controls.push(Control::PermissionMode { mode });
     }
     controls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_prompt_date_is_the_clock_time_as_an_http_date() {
+        let cases = [
+            (
+                Timestamp::from_unix_secs(784_111_777),
+                "Sun, 06 Nov 1994 08:49:37 GMT",
+            ),
+            (Timestamp::from_millis(999), "Thu, 01 Jan 1970 00:00:00 GMT"),
+            (Timestamp::from_millis(-1), "Wed, 31 Dec 1969 23:59:59 GMT"),
+            // The last second jiff can hold.
+            (
+                Timestamp::from_unix_secs(253_402_207_200),
+                "Thu, 30 Dec 9999 22:00:00 GMT",
+            ),
+        ];
+        for (now, date) in cases {
+            assert_eq!(prompt_date(now).unwrap(), date);
+        }
+        for now in [Timestamp::MIN, Timestamp::MAX] {
+            assert!(prompt_date(now).is_err(), "{now:?}");
+        }
+    }
 }

@@ -309,6 +309,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_model::refs::Timestamp;
     use verona_protocol::command::LineRange;
     use verona_protocol::event::{
         DurableEvent, EphemeralEvent, ErrorKind, FileDiff, InvocationOutcome, StopReason, Usage,
@@ -342,7 +343,7 @@ mod tests {
             ids.next_id(),
             Seq::new(1),
             ids.next_id(),
-            0,
+            Timestamp::UNIX_EPOCH,
             started(ids.next_id()),
         ));
         let mut events = Events::default();
@@ -378,7 +379,7 @@ mod tests {
                 }).unwrap())
             };
             let start = ClientEvent::Durable(DurableEvent::new(
-                session, Seq::new(1), ids.next_id(), 0, started(invocation),
+                session, Seq::new(1), ids.next_id(), Timestamp::UNIX_EPOCH, started(invocation),
             ));
             let previews: Vec<_> = parts.iter().enumerate().map(|(index, part)| {
                 let event = if index == 0 {
@@ -392,7 +393,7 @@ mod tests {
             }).collect();
             let full = parts.concat();
             let finish = ClientEvent::Durable(DurableEvent::new(
-                session, Seq::new(9), ids.next_id(), 0, Durable::InvocationFinished {
+                session, Seq::new(9), ids.next_id(), Timestamp::UNIX_EPOCH, Durable::InvocationFinished {
                     invocation, outcome: InvocationOutcome::Completed { stop: StopReason::EndTurn },
                     output: vec![OutputPart::Text { text: full.clone() }], usage: Usage::default(),
                 },
