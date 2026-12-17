@@ -1,0 +1,51 @@
+# Agent notes: verona-decision
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns decision questions, answers, modes and `consult`, the backends
+  (rules, local, SubQ, Jev, scripted) and the offline approval `eval`
+  data. Decision points and when to consult are `verona-core`'s
+  (`crates/verona-core/src/decisions.rs`).
+- HTTP goes through `verona_provider::http::HttpClient`, and bounded body
+  reads through its shared reader. Today each backend writes its own capped
+  read loop (#749).
+
+## Rules
+
+- A decision never grants a permission or answers an approval, and
+  `consult` never fails: a backend error or a contract-breaking answer
+  escalates to the LLM.
+- `[decision.local]`, `[decision.subq]` and `[decision.jev]` come from host
+  settings only. Only the `replay` feature points a backend at loopback.
+- A new `[decision]` key is added to `DecisionSection`
+  (`crates/verona-decision/src/local.rs`), which denies unknown fields, or
+  every backend fails to load.
+- Remote replies are bounded and untrusted: errors name the HTTP status,
+  never the provider's text.
+- Keep `serde_json`'s `float_roundtrip` feature: stored probabilities must
+  stay on the same side of their threshold.
+- Build a backend that resolves a credential outside async code. Never copy
+  a key into a `String`. Today `crates/verona-decision/src/subq.rs` and
+  `jev.rs` copy the `ApiKey` into a provider `Secret` (#755).
+- Test-only API, such as `ScriptedBackend::then_fail`, sits behind the
+  `test-support` feature.
+
+## Types
+
+- `DecisionPointKey` and `Threshold` validate; `eval` thresholds are raw
+  `f64` until #775. Costs are `Usd`; a wire struct keeps its `f64` and
+  converts with `Usd::new` where it is decoded.
+
+## Tests
+
+- `crates/verona-decision/tests/local.rs`; unit tests sit in `src/`. The
+  SubQ cassette `crates/verona-decision/tests/cassettes/subq/snap.json`
+  changes only through the ignored, authorized `capture_snap_contract`.
+- `cargo test -p verona-decision`
+- `cargo clippy -p verona-decision --all-targets -- -D warnings`
+- After a SubQ or Jev wire change, also run the cassette replay that uses
+  the `replay` feature: `cargo test -p verona-testkit --test provider_smoke`
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

@@ -376,7 +376,7 @@ impl Engine {
             }
             return Ok(handle);
         }
-        if env.journal.head(&id.to_string()).map_err(storage)? == Seq::ZERO {
+        if env.journal.head(&id).map_err(storage)? == Seq::ZERO {
             return Err(ErrorInfo::new(
                 ErrorKind::UnknownSession,
                 format!("session {id} has no events"),
