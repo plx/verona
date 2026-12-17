@@ -167,12 +167,11 @@ before they ask for review.
   enum must keep `#[non_exhaustive]` (a `verona-protocol` type) or the arm
   fails closed. Such an arm has a comment saying what a new variant does there,
   as the wildcard arms over protocol enums in `crates/verona-acp/src/events.rs`
-  do once #758 has commented them. Today `result_blocks` in
-  `crates/verona-core/src/loop.rs` drops any new `ToolContent` variant from
-  what the model sees. (#758)
+  do. ([AGENTS.md](AGENTS.md#types-and-shared-definitions))
 - A new `#[non_exhaustive]` is on a `verona-protocol` type, which Rust code
   outside the workspace matches, or on a struct to force construction through a
-  constructor, with a comment saying so. (#758)
+  constructor, with a comment saying so.
+  ([AGENTS.md](AGENTS.md#types-and-shared-definitions))
 - A lint exception is `#[expect(lint, reason = "...")]` on the smallest item
   that needs it, never `#[allow]` and never crate-wide. An `expect` fails the
   build once its lint stops firing; an `allow` goes stale. Clippy's
@@ -322,9 +321,8 @@ back here. A crate with no specific risks says so in one line.
   redaction, finish checks, sources compiled by other crates.
 - [`verona-core`](crates/verona-core/REVIEW.md): commit path and replay,
   command idempotency, freeze before dispatch, authorization before
-  effects, tool output redaction, mirror conversions and wildcard arms,
-  blocking work and mutexes, adapter metadata, tool identity, turn
-  completion, layout rules.
+  effects, tool output redaction, mirror conversions, blocking work and
+  mutexes, adapter metadata, tool identity, turn completion, layout rules.
 - [`verona-cli`](crates/verona-cli/REVIEW.md): host-only and trusted
   settings, one secret list, stdout for frames, `anyhow` and error chains,
   exit codes and JSON status, argument parsing, doctor through library

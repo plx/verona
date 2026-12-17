@@ -80,6 +80,11 @@ dependencies for `verona-types` and for the two pure crates.
   carries two meanings.
 - Convert a wire mirror of a type with one `From` impl, not field by field.
 - A secret never sits in a `String` field of a type that derives `Debug`.
+- Use `#[non_exhaustive]` only on types that Rust code outside the workspace
+  matches, which today means `verona-protocol`. Elsewhere it only forces
+  wildcard arms, which take in a new variant without a compile error. A
+  struct may use it to force construction through a constructor, with a
+  comment saying so.
 - Migrations use the deprecation ledger. The old path keeps working as an
   item marked `#[deprecated(note = "... #N")]`: a `pub type` alias for a
   type, such as `pub type Old = new_home::Type;`, a wrapper fn for a
@@ -98,14 +103,6 @@ The conventions test, `crates/verona-core/tests/conventions/`, checks these
 rules where they span crates, and its module docs list the rules it checks.
 Fix a finding instead of adding it to the test's baseline. The baseline
 only shrinks, and every `ALLOWED` entry needs a reason.
-
-## Types and shared definitions
-
-- Use `#[non_exhaustive]` only on types that Rust code outside the workspace
-  matches, which today means `verona-protocol`. Elsewhere it only forces
-  wildcard arms, which take in a new variant without a compile error. A
-  struct may use it to force construction through a constructor, with a
-  comment saying so.
 
 ## Layout
 
