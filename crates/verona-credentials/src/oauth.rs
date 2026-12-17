@@ -328,6 +328,10 @@ fn refresh_error(
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 replaces this seconds helper with an injected clock"
+)]
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

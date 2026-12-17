@@ -126,6 +126,53 @@ fn healthy_install_resolves_every_role_offline_and_keeps_secrets_out_of_both_for
 }
 
 #[test]
+fn host_only_sections_are_not_reported_as_unknown_keys() {
+    let setup = Setup::new();
+    setup.user_file(
+        r#"
+[sandbox]
+enabled = false
+
+[credentials.anthropic]
+env = ["FIXTURE_PROVIDER_TOKEN"]
+
+[sandboxx]
+enabled = true
+"#,
+    );
+    let doctor = || {
+        let mut command = setup.doctor();
+        command
+            .env("FIXTURE_PROVIDER_TOKEN", "fixture")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1");
+        command
+    };
+    let checks = report(&mut doctor(), 0);
+    let unknown: Vec<&str> = checks
+        .iter()
+        .filter(|c| c["name"] == "config")
+        .filter_map(|c| c["message"].as_str())
+        .filter(|message| message.starts_with("Unknown configuration key"))
+        .collect();
+    assert_eq!(unknown, ["Unknown configuration key sandboxx."]);
+    assert_eq!(check(&checks, "sandbox")["status"], "warning");
+    assert_eq!(check(&checks, "credentials.anthropic")["status"], "ok");
+
+    let output = doctor().output().expect("run text doctor");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert_eq!(
+        text.matches("Unknown configuration key").count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.contains("Unknown configuration key sandboxx."),
+        "{text}"
+    );
+}
+
+#[test]
 fn config_errors_report_location_and_independent_storage_failures_with_json_exit_one() {
     let setup = Setup::new();
     setup.user_file("[roles.bad\npassword = 'secret-settings-value'\n");

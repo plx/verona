@@ -91,6 +91,8 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[chat_completions]` | `verona-provider-compat` | Host-only Chat Completions deployments, headers and model limits. |
 | `[web_search]` | `verona-tools-web` | Host permission for provider search and an optional SearXNG endpoint. |
 | `[mcp]` | `verona-mcp` | MCP server transports, enablement and tool filters. |
+| `[sandbox]` | `verona-sandbox` | Host-only shell confinement: the worker path, network domain rules and the write retry directory. |
+| `[credentials]` | `verona-credentials` | Host-only API key sources for each provider: environment variables, files and helper commands. |
 
 <!-- END generated configuration sections -->
 
@@ -380,9 +382,13 @@ searxng_url = "https://search.example.org/search"
 `hosted = true` lets a supported provider search during inference. Searches
 may incur provider charges and disclose queries to the provider and its
 search service. The provider cannot pause for individual approvals. Plan
-mode, any potentially applicable ask or deny rule for `web_search`, and a
-managed allow-only policy without an unrestricted managed grant all
+mode and any potentially applicable ask or deny rule for `web_search`
 prevent hosted execution. This includes conditional rules and tool globs.
+A managed allow-only policy without an unrestricted managed grant also
+prevents it. The `verona` CLI has no managed settings source, so managed
+rules and the managed ceiling apply only when a host that embeds Verona
+sets them through `SchedulerConfig::rules`. Managed policy is tracked in
+[#138](https://github.com/plx/verona/issues/138).
 
 Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
 for recognized Opus, Sonnet and Haiku 4 and 5 models, with up to three
@@ -464,9 +470,11 @@ grants no additional skill permissions. The allowance applies to subsequent
 calls from the agent while that exact activation remains in
 context. Closing its scope ends the grant. A top-level activation can last
 for the session. On resume, removing your approval disables the allowance.
-Ask and deny rules, plan mode, managed policy and path protections still
-apply. As with other shell allowances, command matching requires
-`bash -c`, `sh -c` or `dash -c`.
+Ask and deny rules, plan mode and path protections still apply. So does
+managed policy when a host sets it through `SchedulerConfig::rules`. The
+`verona` CLI has no managed settings source
+([#138](https://github.com/plx/verona/issues/138)). As with other shell
+allowances, command matching requires `bash -c`, `sh -c` or `dash -c`.
 
 Embedders can load the same policy with
 `verona_skills::grants::Policy::from_config` and install it in

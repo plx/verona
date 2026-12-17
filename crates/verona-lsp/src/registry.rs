@@ -6,7 +6,10 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
-use verona_config::load::{Config, ConfigError};
+use verona_config::{
+    load::{Config, ConfigError},
+    schema::LSP,
+};
 
 /// A server command and the file extensions handled by each LSP language ID.
 #[derive(Clone, Debug, Deserialize)]
@@ -68,11 +71,11 @@ impl Registry {
     pub fn from_config(config: &Config) -> Result<Self, RegistryError> {
         let host = config.host_settings()?;
         let credentials = host
-            .section::<verona_credentials::resolve::CredentialsConfig>("credentials")?
+            .get_section::<verona_credentials::resolve::CredentialsConfig>()?
             .unwrap_or_default();
         let custom = config
             .execution_settings()?
-            .section::<Section>("lsp")?
+            .section::<Section>(&LSP)?
             .unwrap_or_default();
         let mut definitions = BTreeMap::new();
         for (server, languages) in [
@@ -103,7 +106,7 @@ impl Registry {
         }
         definitions.extend(custom.servers);
         let mut registry = Self::new(definitions)?;
-        registry.tools = host.section::<Section>("lsp")?.is_some_and(|s| s.tools);
+        registry.tools = host.section::<Section>(&LSP)?.is_some_and(|s| s.tools);
         registry.diagnostics = custom.diagnostics;
         registry.secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);

@@ -92,6 +92,11 @@ dependencies for `verona-types` and for the two pure crates.
 - A dependency rule that forces duplication or type erasure is raised on
   the issue and revised. Do not work around it.
 
+The conventions test, `crates/verona-core/tests/conventions/`, checks these
+rules where they span crates, and its module docs list the rules it checks.
+Fix a finding instead of adding it to the test's baseline. The baseline
+only shrinks, and every `ALLOWED` entry needs a reason.
+
 ## Layout
 
 - The workspace uses `members = ["crates/*"]`, so a new crate needs no root

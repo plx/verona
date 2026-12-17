@@ -19,12 +19,21 @@ use crate::{
 
 type Reply = Result<Value, ErrorObjectOwned>;
 type PendingReply = BoxFuture<'static, Reply>;
+type Opening<'a, S> = BoxFuture<'a, Result<S, Rejection>>;
 
 fn complete(value: Value) -> PendingReply {
     future::ready(Ok(value)).boxed()
 }
 pub(super) fn failure(id: &Value, error: &ErrorObjectOwned) -> Value {
     json!({"jsonrpc":TwoPointZero, "id":id, "error":error})
+}
+
+/// Formats one request's reply. A notification, which has no ID, gets none.
+fn respond(id: Option<Value>, result: Reply) -> Option<Value> {
+    id.map(|id| match result {
+        Ok(value) => json!({"jsonrpc":TwoPointZero, "id":id, "result":value}),
+        Err(error) => failure(&id, &error),
+    })
 }
 
 pub(super) fn standard(code: ErrorCode) -> ErrorObjectOwned {
@@ -47,34 +56,130 @@ fn unavailable(message: &str) -> ErrorObjectOwned {
     ErrorObjectOwned::owned(-32001, message, None::<()>)
 }
 
-impl<E: WireEngine> Connection<'_, E> {
-    pub(super) fn frame(&mut self, value: Value) -> BoxFuture<'static, Option<Value>> {
-        match value {
-            Value::Array(batch) if !batch.is_empty() => {
-                // Apply connection-local setup in batch order. Commands awaiting
-                // the writer can then finish independently, even within one batch.
-                let requests: Vec<_> = batch.into_iter().map(|item| self.request(item)).collect();
-                async move {
-                    let replies: Vec<_> = future::join_all(requests)
-                        .await
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                    (!replies.is_empty()).then_some(Value::Array(replies))
-                }
-                .boxed()
-            }
-            other => self.request(other),
+/// What a frame still needs once the connection has applied what it can.
+pub(super) enum Step<'a, S> {
+    /// Every request is dispatched. This yields the frame's reply, if any.
+    Reply(BoxFuture<'a, Option<Value>>),
+    /// A session is opening, and the rest of the frame waits for it.
+    Open(BoxFuture<'a, Opened<'a, S>>),
+}
+
+/// A finished open, with the remainder of the frame that waited for it.
+pub(super) struct Opened<'a, S> {
+    id: Option<Value>,
+    result: Result<S, Rejection>,
+    frame: Frame<'a>,
+}
+
+/// A frame's dispatched replies and the requests not yet dispatched.
+pub(super) struct Frame<'a> {
+    batch: bool,
+    replies: Vec<BoxFuture<'a, Option<Value>>>,
+    rest: std::vec::IntoIter<Value>,
+}
+
+impl<'a> Frame<'a> {
+    fn finish(mut self) -> BoxFuture<'a, Option<Value>> {
+        if !self.batch {
+            return self
+                .replies
+                .pop()
+                .unwrap_or_else(|| future::ready(None).boxed());
         }
+        async move {
+            let replies: Vec<_> = future::join_all(self.replies)
+                .await
+                .into_iter()
+                .flatten()
+                .collect();
+            (!replies.is_empty()).then_some(Value::Array(replies))
+        }
+        .boxed()
+    }
+}
+
+/// One request after its connection-local setup.
+enum Request<'a, S> {
+    /// The reply, which may still wait for a writer.
+    Reply(BoxFuture<'a, Option<Value>>),
+    /// A session to open before the frame continues.
+    Open {
+        id: Option<Value>,
+        open: Opening<'a, S>,
+    },
+}
+
+/// A method's outcome after its connection-local setup.
+enum Dispatched<'a, S> {
+    Reply(PendingReply),
+    Open(Opening<'a, S>),
+}
+
+impl<'a, E: WireEngine> Connection<'a, E> {
+    /// Applies a frame's connection-local setup in order, up to the first
+    /// request that opens a session.
+    pub(super) fn frame(&mut self, value: Value) -> Step<'a, E::Session> {
+        let (batch, requests) = match value {
+            Value::Array(batch) if !batch.is_empty() => (true, batch),
+            other => (false, vec![other]),
+        };
+        self.proceed(Frame {
+            batch,
+            replies: Vec::new(),
+            rest: requests.into_iter(),
+        })
     }
 
-    fn request(&mut self, value: Value) -> BoxFuture<'static, Option<Value>> {
+    /// Attaches a session that finished opening and continues its frame.
+    pub(super) fn resume(&mut self, opened: Opened<'a, E::Session>) -> Step<'a, E::Session> {
+        let Opened {
+            id,
+            result,
+            mut frame,
+        } = opened;
+        let result = result
+            .map(|handle| {
+                let session = handle.id();
+                self.sessions.insert(session, handle);
+                json!(SessionRef { session })
+            })
+            .map_err(|e| rejected(&e));
+        frame
+            .replies
+            .push(future::ready(respond(id, result)).boxed());
+        self.proceed(frame)
+    }
+
+    fn proceed(&mut self, mut frame: Frame<'a>) -> Step<'a, E::Session> {
+        // Apply connection-local setup in batch order. Commands awaiting the
+        // writer can then finish independently, even within one batch. An open
+        // holds back the rest of its frame, which may name the new session.
+        while let Some(item) = frame.rest.next() {
+            match self.request(item) {
+                Request::Reply(reply) => frame.replies.push(reply),
+                Request::Open { id, open } => {
+                    return Step::Open(
+                        async move {
+                            let result = open.await;
+                            Opened { id, result, frame }
+                        }
+                        .boxed(),
+                    );
+                }
+            }
+        }
+        Step::Reply(frame.finish())
+    }
+
+    fn request(&mut self, value: Value) -> Request<'a, E::Session> {
         let bad = || {
-            future::ready(Some(failure(
-                &Value::Null,
-                &standard(ErrorCode::InvalidRequest),
-            )))
-            .boxed()
+            Request::Reply(
+                future::ready(Some(failure(
+                    &Value::Null,
+                    &standard(ErrorCode::InvalidRequest),
+                )))
+                .boxed(),
+            )
         };
         let Value::Object(mut request) = value else {
             return bad();
@@ -96,17 +201,13 @@ impl<E: WireEngine> Connection<'_, E> {
         } else {
             Err(invalid("params must be an object or array"))
         };
-        async move {
-            let result = match result {
-                Ok(pending) => pending.await,
-                Err(error) => Err(error),
-            };
-            id.map(|id| match result {
-                Ok(value) => json!({"jsonrpc":TwoPointZero, "id":id, "result":value}),
-                Err(error) => failure(&id, &error),
-            })
+        match result {
+            Ok(Dispatched::Open(open)) => Request::Open { id, open },
+            Ok(Dispatched::Reply(pending)) => {
+                Request::Reply(async move { respond(id, pending.await) }.boxed())
+            }
+            Err(error) => Request::Reply(future::ready(respond(id, Err(error))).boxed()),
         }
-        .boxed()
     }
 
     fn initialize(&mut self, params: Value) -> Reply {
@@ -154,9 +255,15 @@ impl<E: WireEngine> Connection<'_, E> {
         Ok(value)
     }
 
-    fn dispatch(&mut self, method: &str, params: Value) -> Result<PendingReply, ErrorObjectOwned> {
+    fn dispatch(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Dispatched<'a, E::Session>, ErrorObjectOwned> {
         if method == "initialize" {
-            return self.initialize(params).map(complete);
+            return self
+                .initialize(params)
+                .map(|value| Dispatched::Reply(complete(value)));
         }
         let hello = self
             .initialized
@@ -166,14 +273,14 @@ impl<E: WireEngine> Connection<'_, E> {
             "session/subscribe" => {
                 let sub: Subscribe = decode(params)?;
                 self.follow(sub)?;
-                return Ok(complete(json!(SessionRef {
+                return Ok(Dispatched::Reply(complete(json!(SessionRef {
                     session: sub.session
-                })));
+                }))));
             }
             "session/unsubscribe" => {
                 let target: SessionRef = decode(params)?;
                 self.stop(target.session);
-                return Ok(complete(json!(target)));
+                return Ok(Dispatched::Reply(complete(json!(target))));
             }
             _ if !hello.commands.iter().any(|name| name == method) => {
                 return Err(standard(ErrorCode::MethodNotFound));
@@ -194,12 +301,9 @@ impl<E: WireEngine> Connection<'_, E> {
             id: decode(id)?,
             command: decode(Value::Object(fields))?,
         };
-        let session = match &command.command {
+        match &command.command {
             Command::StartSession { .. } | Command::ResumeSession { .. } => {
-                let handle = self.engine.open(command).map_err(|e| rejected(&e))?;
-                let id = handle.id();
-                self.sessions.insert(id, handle);
-                id
+                Ok(Dispatched::Open(self.engine.open(command)))
             }
             _ => {
                 let id = command
@@ -227,14 +331,15 @@ impl<E: WireEngine> Connection<'_, E> {
                     .try_acquire_owned()
                     .map_err(|_| standard(ErrorCode::ServerIsBusy))?;
                 let handle = handle.clone();
-                return Ok(async move {
-                    let _permit = permit;
-                    handle.submit(command).await.map_err(|e| rejected(&e))?;
-                    Ok(json!(SessionRef { session: id }))
-                }
-                .boxed());
+                Ok(Dispatched::Reply(
+                    async move {
+                        let _permit = permit;
+                        handle.submit(command).await.map_err(|e| rejected(&e))?;
+                        Ok(json!(SessionRef { session: id }))
+                    }
+                    .boxed(),
+                ))
             }
-        };
-        Ok(complete(json!(SessionRef { session })))
+        }
     }
 }

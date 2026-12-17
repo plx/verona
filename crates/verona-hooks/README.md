@@ -1,15 +1,17 @@
 # Lifecycle hooks
 
 Rust hosts can register in-process handlers with `verona_hooks::Registry`.
-Install the registry on an `AgentLoop` before submitting user input or
-pass it to `EngineBuilder::with_hooks`. The CLI builds this registry from
+A host that drives the `Engine` passes the registry to
+`EngineBuilder::with_hooks`, as the CLI does. A host that drives one
+`AgentLoop` installs it with `AgentLoop::install_hooks` before submitting
+user input. The CLI builds this registry from
 [authorized settings](../../docs/configuration.md#lifecycle-hooks).
 Library hosts opt in explicitly.
 
 ```rust
 use std::sync::Arc;
 use async_trait::async_trait;
-use verona_core::r#loop::AgentLoop;
+use verona_core::{api::EngineBuilder, r#loop::AgentLoop};
 use verona_hooks::{Event, Handler, Outcome, Point, Registry, Request};
 
 struct RequireReport;
@@ -29,10 +31,20 @@ impl Handler for RequireReport {
     }
 }
 
-async fn install(agent: &mut AgentLoop) -> Result<(), Box<dyn std::error::Error>> {
+fn hooks() -> Result<Registry, &'static str> {
     let mut hooks = Registry::default();
     hooks.register(Point::BeforeTool, "require-report", Arc::new(RequireReport))?;
-    agent.install_hooks(hooks).await?;
+    Ok(hooks)
+}
+
+// An `Engine` host hands the registry to the builder, as the CLI does.
+fn with_hooks(builder: EngineBuilder) -> Result<EngineBuilder, &'static str> {
+    Ok(builder.with_hooks(hooks()?))
+}
+
+// A host that drives one `AgentLoop` installs the registry on it.
+async fn install(agent: &mut AgentLoop) -> Result<(), Box<dyn std::error::Error>> {
+    agent.install_hooks(hooks()?).await?;
     Ok(())
 }
 ```

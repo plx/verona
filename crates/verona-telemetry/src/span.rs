@@ -10,7 +10,8 @@
 //! # Span names and fields
 //!
 //! All spans are at `INFO`. A field marked *later* is declared empty and
-//! recorded with [`record_outcome`] or [`record_usage`] when the work ends.
+//! recorded when the work ends: `outcome` with [`record_outcome`], and the
+//! token counts from the usage the journal records for the invocation.
 //!
 //! | Span | Helper | Fields |
 //! | --- | --- | --- |
@@ -181,11 +182,8 @@ pub fn record_outcome(span: &Span, outcome: Outcome) {
     span.record(fields::OUTCOME, outcome.as_str());
 }
 
-/// Records token usage on an invocation span.
-pub fn record_usage(span: &Span, input_tokens: u64, output_tokens: u64) {
-    record_counts(span, Some(input_tokens), Some(output_tokens));
-}
-
+/// Records token counts on an invocation span. A count the provider did not
+/// report stays empty.
 pub(crate) fn record_counts(span: &Span, input: Option<u64>, output: Option<u64>) {
     if let Some(input) = input {
         span.record(fields::INPUT_TOKENS, input);
@@ -283,7 +281,7 @@ mod tests {
             let _a = attempt.enter();
             let invocation = invocation_span("inv-4", "anthropic", "claude-opus-5-5");
             let _i = invocation.enter();
-            record_usage(&invocation, 1200, 34);
+            record_counts(&invocation, Some(1200), Some(34));
             record_outcome(&invocation, Outcome::Ok);
             tracing::info!("response complete");
         });
@@ -301,6 +299,18 @@ mod tests {
         ] {
             assert!(out.contains(needle), "missing {needle}: {out}");
         }
+    }
+
+    #[test]
+    fn unreported_counts_stay_empty() {
+        let out = capture(&json(), None, || {
+            let invocation = invocation_span("inv-5", "openai", "gpt-6.2");
+            let _i = invocation.enter();
+            record_counts(&invocation, None, Some(34));
+            tracing::info!("response complete");
+        });
+        assert!(out.contains(r#""output_tokens":34"#), "{out}");
+        assert!(!out.contains("input_tokens"), "{out}");
     }
 
     #[test]
