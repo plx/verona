@@ -9,8 +9,8 @@ to `verona-types`.
   ([AGENTS.md](../../AGENTS.md#dependency-direction))
 - A type here is shared vocabulary that the data-model spec does not name. The
   ids of spec section 2 stay in `verona_model::id`. A spec-named type whose
-  definition moves here stays reachable at its `verona_model` path, as #762
-  plans for `Timestamp` (a plain re-export from `verona_model::refs`). #760
+  definition moves here stays reachable at its `verona_model` path, as
+  `Timestamp` is (a plain re-export from `verona_model::refs`). #760
   does not move `ObjectRef`: it stays in `verona_model` and wraps a new digest
   type from this crate.
   ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))
@@ -29,6 +29,13 @@ to `verona-types`.
   `$crate`), so they expand in any crate whatever it imports. A calling
   crate needs only a `serde` dependency. Callers use the two public
   macros, not the hidden `__string_newtype_common!`.
+- `SystemClock` (`src/time.rs`) stays the crate's only read of anything
+  outside the process, and the only sanctioned reader of the wall clock for
+  a timestamp. `verona-model` and `verona-content` never name it
+  (`pure_crates_never_name_the_system_clock` in
+  `crates/verona-core/tests/workspace_layout.rs`). A `Timestamp` helper
+  states what it does at the ends of the `i64` range and has unit tests
+  there and before the epoch. ([crate docs](src/lib.rs))
 - A money type serializes exactly as the `f64` or `u64` it replaced, so
   frozen catalogs, budgets and decision records keep their bytes. `Usd` and
   `UsdPerMTok` check finite and non-negative in `new`, `TryFrom` and serde,

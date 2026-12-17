@@ -117,7 +117,7 @@ macro_rules! payloads {
         ///
         /// Each variant is the record for one kind, written as the event's
         /// `data`. A kind with no variant here is read as a raw event.
-        #[derive(Debug, Clone, PartialEq)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
         pub enum Payload {
             $( $(#[doc = $doc])+ $variant($record), )+
         }
@@ -2114,7 +2114,7 @@ mod tests {
 
     /// One generated journal step: a typed payload, or a raw event when
     /// `None`. Ids come from small pools so that steps refer to each other.
-    #[allow(clippy::too_many_lines, reason = "one arm per kind of step")]
+    #[expect(clippy::too_many_lines, reason = "one arm per kind of step")]
     fn step() -> impl Strategy<Value = Option<Payload>> {
         let n = || 1_u128..5;
         let layers = [
