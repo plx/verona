@@ -781,7 +781,7 @@ by line, so every row keeps this format:
 | One file's change as a unified diff, shown to the client | `FileDiff` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) |  |  |
 | Line-ending style of a text file | `LineEnding` | `crates/verona-tools-fs/src/text.rs` |  |  |  |
 | Line number, counting from 1 | `LineNumber` | `crates/verona-types/src/line.rs` |  | a plain integer, at least 1 |  |
-| Inclusive range of line numbers | `LineRange` | `crates/verona-types/src/line.rs` |  | an object with `start` and `end`, such as `{"start":2,"end":7}`; an attachment selection writes `#L2-L7` |  |
+| Inclusive range of line numbers | `LineRange` | `crates/verona-types/src/line.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form) | an object with `start` and `end`, such as `{"start":2,"end":7}`; an attachment selection writes `#L2-L7` |  |
 | Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-protocol/src/event.rs` |  | the provider's id, such as `toolu_01A…` | #764 |
 | Tool call id of a tool the provider runs | `String` | `crates/verona-content/src/block.rs` |  | the provider's id | #764 |
 | Approval request id | `ApprovalId` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (duplicate, removed by #780) | any string; the engine uses the operation id's text | #780 |
