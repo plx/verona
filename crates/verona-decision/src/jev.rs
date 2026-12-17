@@ -115,7 +115,7 @@ impl JevBackend {
     pub fn for_replay(port: u16) -> Result<Self, JevError> {
         let mut client = Self::new(JevConfig::default(), ApiKey::new("replay-only"))?;
         (client.http, client.endpoint) =
-            crate::system_one::replay(ENDPOINT, port).map_err(|_| JevError::Http)?;
+            system_one::replay(ENDPOINT, port).map_err(|_| JevError::Http)?;
         Ok(client)
     }
 
