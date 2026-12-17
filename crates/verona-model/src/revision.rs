@@ -214,7 +214,7 @@ mod tests {
         json!({ "session_id": SES, "event_id": EVT })
     }
 
-    #[allow(clippy::needless_pass_by_value, reason = "reads better at call sites")]
+    #[expect(clippy::needless_pass_by_value, reason = "reads better at call sites")]
     fn revision(head: Value, previous: Value, basis: Value, added: &[&str]) -> Value {
         json!({
             "id": REV,

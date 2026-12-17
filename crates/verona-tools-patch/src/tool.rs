@@ -1,6 +1,10 @@
 //! Model-callable patch tool backed by the scheduler's per-call authorizations (#202).
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -13,25 +17,35 @@ use verona_tools::{
 };
 use verona_tools_fs::state::FileStateTracker;
 
-use crate::{Change, Patch};
+use crate::{Change, Patch, Physical};
 
 /// The environment and physical targets checked for this individual operation.
 /// A path that changes target before a mutation requires new authorization.
 #[derive(Debug)]
 pub struct PatchAccess {
     env: Arc<dyn Environment>,
-    paths: BTreeMap<PathBuf, PathBuf>,
+    /// Each spelling in the patch, and the physical target the host allowed.
+    paths: BTreeMap<PathBuf, Physical>,
 }
 
 impl PatchAccess {
     /// Workspace spellings and authorized targets for per-file edit observers.
-    pub fn targets(&self) -> impl Iterator<Item = (&PathBuf, &PathBuf)> {
-        self.paths.iter()
+    pub fn targets(&self) -> impl Iterator<Item = (&Path, &Physical)> {
+        self.paths
+            .iter()
+            .map(|(given, physical)| (given.as_path(), physical))
     }
 
     /// Bind the authorized patch path spellings to the physical targets checked by the host.
+    ///
+    /// `paths` maps each spelling in the patch to the canonical path the
+    /// host's path policy allowed for it.
     #[must_use]
     pub fn new(env: Arc<dyn Environment>, paths: BTreeMap<PathBuf, PathBuf>) -> Self {
+        let paths = paths
+            .into_iter()
+            .map(|(given, canonical)| (given, Physical(canonical)))
+            .collect();
         Self { env, paths }
     }
 }
@@ -71,9 +85,8 @@ impl Tool for PatchTool {
         let operations =
             Patch::parse(text).map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
         let applied = operations
-            .apply(access.env.as_ref(), &self.0, |given, real| {
-                !ctx.cancellation().is_cancelled()
-                    && access.paths.get(given).is_some_and(|p| p == real)
+            .apply(access.env.as_ref(), &self.0, |given, physical| {
+                !ctx.cancellation().is_cancelled() && access.paths.get(given) == Some(physical)
             })
             .await;
         let (changes, error) = match applied {
@@ -87,10 +100,7 @@ impl Tool for PatchTool {
                 Change::Written(p) => ("wrote", p),
                 Change::Removed(p) => ("removed", p),
             };
-            let name = path
-                .strip_prefix(access.env.roots().primary())
-                .unwrap_or(&path);
-            lines.push(format!("{action} {}", name.display()));
+            lines.push(format!("{action} {}", access.env.roots().display(&path)));
             files.push(json!({"action":action,"path":path}));
         }
         if let Some(message) = &error {

@@ -91,6 +91,10 @@ impl HarnessHomes {
     /// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` directory overrides from the
     /// process environment. With no home, only the overrides are set.
     #[must_use]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#752 removes from_env: the caller passes in the CLAUDE_CONFIG_DIR and CODEX_HOME overrides"
+    )]
     pub fn from_env(home: Option<PathBuf>) -> Self {
         let mut homes = home.map_or_default(Self::under);
         if let Some(path) = env::var_os("CLAUDE_CONFIG_DIR")
