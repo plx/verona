@@ -9,7 +9,6 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-verona-content = { workspace = true }
 verona-types = { workspace = true }
 async-trait = { workspace = true }
 blake3 = { workspace = true }

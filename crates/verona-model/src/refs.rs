@@ -40,6 +40,11 @@
 //! assert!(serde_json::from_str::<ActorRef>(r#"{"type":"command"}"#).is_err());
 //! ```
 
+#![expect(
+    clippy::same_name_method,
+    reason = "serde's remote = \"Self\" derive gives ActorRef and SourceRef inherent serialize and deserialize methods, which their trait impls wrap to keep unknown variants; the derive emits them outside any item an attribute here could mark"
+)]
+
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -48,28 +53,11 @@ use crate::id::{
     EntryId, EventId, ExportId, InvocationId, MessageId, NoteId, ObjectRef, OperationId, SessionId,
 };
 
-/// A moment in time, as milliseconds since the Unix epoch in UTC (spec 3.2).
-///
-/// Timestamps help with display, duration, and diagnosis. They never decide
-/// event order or context membership (spec 2); the session sequence number
-/// does that.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Timestamp(i64);
-
-impl Timestamp {
-    /// Builds a timestamp from milliseconds since the Unix epoch.
-    #[must_use]
-    pub const fn from_millis(millis: i64) -> Self {
-        Self(millis)
-    }
-
-    /// Milliseconds since the Unix epoch.
-    #[must_use]
-    pub const fn as_millis(self) -> i64 {
-        self.0
-    }
-}
+// A moment in time, as milliseconds since the Unix epoch in UTC (spec 3.2).
+// It is defined in `verona_types::time` so that every crate can reach it, and
+// re-exported here so that spec-facing code names it at this path.
+#[doc(inline)]
+pub use verona_types::time::Timestamp;
 
 /// A reference to an event in a session's journal (spec 3.2).
 ///

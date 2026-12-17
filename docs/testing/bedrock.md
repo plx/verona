@@ -67,8 +67,10 @@ The adapter disables SDK retries. Each retry decision belongs to the caller.
 models require an explicit inference profile. The adapter preserves the
 supplied prefix and never opts into cross-region routing automatically.
 Use the `anthropic` extras namespace for Messages options, including the
-`betas` array. The adapter places the version and beta flags in the request
-body, passes the deployment in the operation path and uses
+`betas` array. The adapter reports the Messages wire dialect, so the engine
+puts role parameters such as `temperature` there too. Extras under
+`bedrock` are rejected. The adapter places the version and beta flags in
+the request body, passes the deployment in the operation path and uses
 [InvokeModelWithResponseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithResponseStream.html).
 It accepts inline images, rejects document blocks and limits the encoded
 body to 25,000,000 bytes. Account or model restrictions can be tighter.

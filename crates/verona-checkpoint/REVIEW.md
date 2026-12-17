@@ -15,9 +15,9 @@ to `verona-checkpoint`.
   (`GitCheckpoints::open`). ([README](README.md))
 - `restore_files` checks every object and obstruction before it deletes
   anything, and never removes a skipped or excluded file. A path joins the
-  workspace root only after `tree::relative` accepts it: normal components
-  only, and no `.git`. Today `Snapshot.skipped` is deserialized without that
-  check (#771).
+  workspace root only as a `CheckpointPath`: normal components only, and no
+  `.git`. `tree::relative` makes one from Git's names, and a stored
+  `Snapshot.skipped` runs the same check when it is read.
 - A capture failure keeps its cause. `Workspace::capture` returns `Option` by
   design, because a missing reference means drift is unknown (spec 8.7), but
   the error is logged or exposed, not dropped. Today `Evidence::capture` calls

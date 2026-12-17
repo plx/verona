@@ -157,9 +157,8 @@ fn diagnose(args: &DoctorArgs) -> Report {
             return report;
         }
     };
-    match ProjectIdentity::resolve(&cwd) {
-        Ok(project) => {
-            let paths = layout.project_data(&project);
+    match ProjectIdentity::resolve(&cwd).and_then(|project| layout.project_data(&project)) {
+        Ok(paths) => {
             let dir = paths.dir();
             report.path("project", dir);
             report.path("sessions", &sessions_dir(dir));
@@ -331,6 +330,18 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
                 format!("Ignored environment variable {var}."),
                 None,
             ),
+            WarningKind::HostOnlySection { section } => report.add(
+                "config",
+                Status::Warning,
+                format!(
+                    "Host-only section [{}] is ignored in {}.",
+                    section.name, warning.source
+                ),
+                Some(&format!(
+                    "Move [{}] to the user or personal configuration file.",
+                    section.name
+                )),
+            ),
         }
     }
     if settings::rules(config).is_err()
@@ -343,7 +354,7 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
             "Correct permissions.rules and permissions.default_mode in your settings.",
         );
     }
-    if let Some(section) = config.values().get("mcp") {
+    if let Some(section) = config.values().get(MCP.name) {
         match section.get("servers").and_then(|v| v.as_table()) {
             Some(servers) => {
                 for (name, entry) in servers {
