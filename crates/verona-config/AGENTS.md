@@ -18,8 +18,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Rules
 
 - Register every section a crate reads in `BUILTIN_SECTIONS`
-  (`crates/verona-config/src/schema.rs`) with its owner. Today `sandbox`
-  and `credentials` are read but not registered (#732).
+  (`crates/verona-config/src/schema.rs`) with its owner, and read it
+  through its `SectionSpec`.
 - Only "not found" becomes absence. Today `ProjectSource::infer` reads an
   unreadable `.git/config` as no origin, which moves the project's storage
   (#740).

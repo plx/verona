@@ -37,8 +37,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   exception to `HttpClient`: pinned public addresses, no proxy, no
   redirect, one attempt (#749 adds the reason comment).
 - `Settings` is a registered section in `BUILTIN_SECTIONS`
-  (`crates/verona-config/src/schema.rs`). Today it is not, so a documented
-  `[sandbox]` table draws an unknown-key warning (#732).
+  (`crates/verona-config/src/schema.rs`).
 
 ## Types
 

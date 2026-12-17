@@ -13,6 +13,17 @@
 //!   for the mistakes models commonly make, and reports each fix it kept as a
 //!   [`Repair`]. A repair is kept only when the repaired arguments then pass
 //!   validation in full.
+//!
+//! The `verona-core` scheduler is where model tool calls are checked. While
+//! it resolves a response's calls, after fallback dispatch and before the
+//! `BeforeTool` hooks and permission checks, it validates each local call
+//! against the input schema its invocation presented, with one
+//! [`SchemaCache`] per agent loop. It runs repaired calls with the repaired
+//! arguments and gives the model [`Checked::note`] with the result. It
+//! refuses calls that still fail, with the [`ArgumentErrors`] text. A hook's
+//! rewrite is checked again with [`CompiledSchema::validate`], without
+//! repair. Scope tools, script calls and structured output keep their own
+//! checks, and a schema that does not compile leaves its calls unchecked.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write as _};
@@ -445,7 +456,11 @@ impl fmt::Display for Repair {
 }
 
 /// The kinds of fix the repair pass makes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// It serializes in snake case, such as `"parsed_json_string"`, which is how
+/// an operation's authorization records a repair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum RepairKind {
     /// A string holding a JSON object or array, where the schema expects an
@@ -1091,5 +1106,24 @@ mod tests {
         assert_eq!(cache.len(), 2);
         assert!(cache.get_or_compile(&json!({"type": 1})).is_err());
         assert_eq!(cache.len(), 2);
+    }
+
+    #[test]
+    fn repair_kinds_serialize_in_snake_case() {
+        let kinds = [
+            RepairKind::ParsedJsonString,
+            RepairKind::NumberFromString,
+            RepairKind::BooleanFromString,
+            RepairKind::DroppedNull,
+        ];
+        assert_eq!(
+            serde_json::to_value(kinds).unwrap(),
+            json!([
+                "parsed_json_string",
+                "number_from_string",
+                "boolean_from_string",
+                "dropped_null"
+            ])
+        );
     }
 }

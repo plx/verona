@@ -14,6 +14,9 @@
 //!   governs, so the lists cannot go stale.
 //! - `verona-cli` is the only binary crate, and its binary is named `verona`.
 //! - Every crate opts into the workspace lints.
+//! - Test helpers stay out of production builds: only `verona-testkit` may
+//!   enable a test feature through a normal or build dependency, or depend on
+//!   `verona-testkit` that way.
 //! - Every crate has an `AGENTS.md` under 3 KiB, a `REVIEW.md`, and a
 //!   `CLAUDE.md` that holds only `@AGENTS.md`.
 //! - A lint exception is an `expect` attribute, never `allow`. Clippy's
@@ -46,6 +49,14 @@ const PURE_ALLOWED: &[&str] = &[
     "verona-content",
     "verona-types",
 ];
+
+/// Features that switch on test helpers or replay fixtures. Only a
+/// `[dev-dependencies]` entry may enable one.
+const TEST_FEATURES: &[&str] = &["test-support", "replay", "testing", "test-util"];
+
+/// The test kit. It is only ever a dev-dependency, so it may use the test
+/// features of the crates it wraps.
+const TESTKIT: &str = "verona-testkit";
 
 /// The crate that [`TYPES_ALLOWED`] governs.
 const TYPES_CRATE: &str = "verona-types";
@@ -475,6 +486,40 @@ fn lint_exceptions_are_expectations() {
         found.is_empty(),
         "write #[expect(lint, reason = \"...\")] on the smallest enclosing item instead:\n{}",
         found.join("\n")
+    );
+}
+
+#[test]
+fn only_dev_dependencies_enable_test_features() {
+    let meta = metadata();
+    let mut found = Vec::new();
+    for pkg in packages(&meta) {
+        let n = name(pkg);
+        if n == TESTKIT {
+            continue;
+        }
+        for dep in pkg["dependencies"].as_array().expect("dependencies array") {
+            let kind = dep["kind"].as_str().unwrap_or("normal");
+            if kind == "dev" {
+                continue;
+            }
+            let dep_name = dep["name"].as_str().expect("dependency name");
+            if dep_name == TESTKIT {
+                found.push(format!("{n} has a {kind} dependency on {TESTKIT}"));
+            }
+            for feature in dep["features"].as_array().expect("features array") {
+                let feature = feature.as_str().expect("feature name");
+                if TEST_FEATURES.contains(&feature) {
+                    found.push(format!(
+                        "{n} enables {dep_name}/{feature} through a {kind} dependency"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "move these to [dev-dependencies]: {found:#?}"
     );
 }
 

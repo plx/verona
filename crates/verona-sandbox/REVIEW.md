@@ -40,6 +40,5 @@ to `verona-sandbox`.
   requires every address to be public on port 443, pins them, follows no
   redirect and does not retry. Its `reqwest` client is the deliberate exception
   to `HttpClient` (#749).
-- `Settings` is the `[sandbox]` section. Today it is not a registered section,
-  so a documented `[sandbox]` table draws an "unknown configuration key"
-  warning (#732). ([GLOSSARY.md](GLOSSARY.md))
+- `Settings` is the `[sandbox]` section, registered in `BUILTIN_SECTIONS`
+  (`crates/verona-config/src/schema.rs`). ([GLOSSARY.md](GLOSSARY.md))

@@ -153,7 +153,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::model::{ModelKind, Pricing};
+    use crate::model::{ModelKind, Pricing, rate};
 
     const BASE: &str = r#"{
         "acme": {
@@ -206,16 +206,28 @@ mod tests {
         assert_eq!(
             model.pricing,
             Some(Pricing {
-                input: 1.0,
-                output: 2.0,
+                input: rate(1.0),
+                output: rate(2.0),
                 cache_read: None,
-                cache_write: Some(1.5),
+                cache_write: Some(rate(1.5)),
             })
         );
         assert!(!model.features.caching);
         assert!(model.is_deprecated());
         assert_eq!(catalog.snapshot_date(), Some("2026-12-10"));
         assert_eq!(catalog.get("acme", "rocket-0").unwrap().context_window, 500);
+    }
+
+    #[test]
+    fn an_override_with_a_negative_price_fails_to_load() {
+        let overrides =
+            Overrides::from_json(r#"{"acme": {"models": {"rocket-1": {"cost": {"output": -2}}}}}"#)
+                .unwrap();
+        let error = load_with_overrides(BASE, None, &overrides).unwrap_err();
+        assert!(
+            matches!(&error, CatalogError::InvalidModel { model, .. } if model == "rocket-1"),
+            "{error:?}"
+        );
     }
 
     #[test]
