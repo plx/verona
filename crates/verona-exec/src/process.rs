@@ -33,7 +33,6 @@
 //! (for example `node` under `npx`) stops with it.
 
 use std::ffi::{OsStr, OsString};
-use std::future::Future;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -673,7 +672,10 @@ impl TreeGuard {
 
     /// Stop the tree: `SIGTERM` and up to `grace` for the main process to
     /// exit, then kill everything that is left.
-    #[cfg_attr(not(unix), allow(clippy::unused_async))]
+    #[cfg_attr(
+        not(unix),
+        allow(clippy::unused_async, reason = "only the Unix version awaits")
+    )]
     async fn terminate(&mut self, grace: Duration) {
         #[cfg(unix)]
         if !grace.is_zero() && self.child.signal(SIGTERM).is_ok() {
@@ -700,7 +702,7 @@ impl Drop for TreeGuard {
 #[cfg(all(test, unix))]
 mod tests {
     use std::future::pending;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::*;
     use crate::output::CapturedOutput;

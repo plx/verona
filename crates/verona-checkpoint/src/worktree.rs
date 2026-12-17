@@ -57,10 +57,7 @@ pub fn create_session(
             .into(),
     );
     let writer = store.reserve_session(id)?;
-    ensure!(
-        store.head(&id.to_string())? == Seq::ZERO,
-        "session already exists"
-    );
+    ensure!(store.head(&id)? == Seq::ZERO, "session already exists");
     let parent = root.parent().context("expected worktree parent")?;
     fs::create_dir_all(parent)?;
     ensure!(
@@ -90,7 +87,7 @@ pub fn create_session(
         Err(error) => {
             // A failed commit can have an uncertain outcome. Never remove
             // a checkout already assigned in a session's journal.
-            if store.head(&id.to_string())? != Seq::ZERO {
+            if store.head(&id)? != Seq::ZERO {
                 return Err(error).context("session journal changed, worktree retained");
             }
             remove_owned(&owner.root, id)
