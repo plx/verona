@@ -125,6 +125,11 @@ ends that handler chain and supplies the reason to the next model call as
 external context. An ordinary `Continue` advances to the next handler.
 An `AddContext` alone waits for a future run.
 
+A stop sequence is a natural end of turn too. The handler sees
+`Stop::EndTurn` for it, so stop checks and `VerifyUntilGreen` run and can
+require a continuation. `Stop::Provider` is reserved for a provider stop
+that cuts the turn short, such as the output limit or a refusal.
+
 To check work until a local command succeeds, install a trusted verifier
 before the first input. For example, this host permits at most two extra
 turns during a run.

@@ -1,0 +1,33 @@
+# Review notes: verona-prompt
+
+Apply the [root checklist](../../REVIEW.md) first. These items are specific
+to `verona-prompt`.
+
+- Harness-authored text comes from a template under `templates/`, rendered
+  through a `TemplateRegistry` in the strict environment
+  (`new_environment`), so an undefined variable is an error. The result's
+  `TemplateRef` (id and BLAKE3 of the exact source) is what the journal
+  records, and its `blake3:<hex>` text form stays byte-identical.
+- A template edit changes what the model reads. The PR updates
+  `tests/snapshots/` (`VERONA_UPDATE_SNAPSHOTS=1` rewrites the system
+  prompt files; `harness_notices.txt` is edited by hand), and the reviewer
+  reads that diff.
+- `assemble` (`src/system.rs`) is pure: it reads no clock, environment,
+  file or git, and the caller passes `EnvironmentFacts`. Blocks stay in
+  `SystemBlockKind` order, most stable first, so the cached prefix
+  survives.
+- A fact the prompt states is true. `EnvironmentFacts::git: None` renders as
+  "not in a git repository". Today the CLI passes `None` for any git failure
+  (#740).
+- A notice starts with `AUTHORITY_LABEL` and is a harness-authored user
+  item. `Notice::at_tail` returns `None` while an invocation is in flight
+  or a tool call awaits its result, so a notice never lands between a call
+  and its result. `FileChange` serializes into model-visible text, so its
+  snake_case names stay byte-identical.
+- An attachment reads a local path only through the caller's `Environment`,
+  never `std::fs`. A URL is HTTP(S) without user info, every redirect passes
+  `checked_url` (at most 10 hops), the request has a 30 s timeout, and the body
+  read stops at `source_bytes + 1`. The resolver holds no credentials. Replay
+  uses the stored `Attachment` and never reads the path or URL again. Today the
+  client bypasses the shared HTTP policy (#749), and a literal path that
+  contains `#L` and a digit parses as a selection (#734).

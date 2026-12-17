@@ -1,0 +1,51 @@
+# Agent notes: verona-config
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns layered configuration, the section schema, storage roots, project
+  identity, the home directory and the snapshot of the process
+  environment that Verona interprets. Other readers: `verona-credentials`
+  (secrets), `verona-telemetry` (`VERONA_LOG`, `RUST_LOG`, `NO_COLOR`), and
+  code that copies named variables into a child whose environment it
+  cleared (checkpoint Git, exec login capture). `verona-instructions`
+  takes its values from its caller. Today four crates resolve the home four
+  ways, and no snapshot exists yet (#752).
+- `verona-store` owns the names inside a project directory
+  (`crates/verona-store/src/layout.rs`); name none of them here.
+
+## Rules
+
+- Register every section a crate reads in `BUILTIN_SECTIONS`
+  (`crates/verona-config/src/schema.rs`) with its owner. Today `sandbox`
+  and `credentials` are read but not registered (#732).
+- Only "not found" becomes absence. Today `ProjectSource::infer` reads an
+  unreadable `.git/config` as no origin, which moves the project's storage
+  (#740).
+- Settings a repository must not control come from `Config::host_settings`,
+  and settings that run a command or start a server from
+  `Config::execution_settings`. Only the host calls `set_workspace_trusted`.
+- `Loader::project_root` and `ProjectIdentity::resolve` take the config
+  root, never the working directory (PR #487).
+- `project_key`, `ProjectSource::project_id` and their hash contexts name
+  every user's directories; `project_key_is_stable` pins them.
+- A `VERONA_*` variable read directly goes in `RESERVED_ENV_VARS`
+  (`crates/verona-config/src/layer.rs`).
+
+## Types
+
+- `KeyPath` for configuration keys. Today the CLI parses `-c` keys with
+  its own grammar (#735).
+- Project id and key are `String` until #784. #770 adds `ConfigRoot` and
+  `AbsolutePath`.
+
+## Tests
+
+- `crates/verona-config/tests/`, where `reference.rs` checks the section
+  table in `docs/configuration.md`.
+- `cargo test -p verona-config`
+- `cargo clippy -p verona-config --all-targets -- -D warnings`
+- `just config-reference` after a section change; review its diff.
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

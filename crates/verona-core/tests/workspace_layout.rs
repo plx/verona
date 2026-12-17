@@ -16,6 +16,8 @@
 //! - Every crate opts into the workspace lints.
 //! - Some member uses every `[workspace.dependencies]` entry, unless
 //!   `WORKSPACE_DEPENDENCY_ALLOWED` lists it with a reason.
+//! - Every crate has an `AGENTS.md` under 3 KiB, a `REVIEW.md`, and a
+//!   `CLAUDE.md` that holds only `@AGENTS.md`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -62,6 +64,9 @@ const WORKSPACE_DEPENDENCY_ALLOWED: &[(&str, &str)] = &[(
     "verona-provider-cloud",
     "docs/testing/bedrock.md tells workspace members to depend on it with `workspace = true`",
 )];
+/// A crate's `AGENTS.md` stays under this size, so that the root file and a
+/// crate's file fit well inside the 32 KiB that Codex and Verona load.
+const AGENT_NOTES_MAX_BYTES: u64 = 3 * 1024;
 
 fn metadata() -> Value {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
@@ -127,6 +132,14 @@ fn assert_no_stale_entries(meta: &Value, list: &str, allowed: &[&str], governed:
             "{entry} is on {list}, but none of {governed:?} depends on it; remove it from the list"
         );
     }
+}
+
+/// The directory that holds `pkg`'s manifest.
+fn crate_dir(pkg: &Value) -> PathBuf {
+    Path::new(pkg["manifest_path"].as_str().expect("manifest path"))
+        .parent()
+        .expect("manifest has a parent directory")
+        .to_path_buf()
 }
 
 fn workspace_root() -> PathBuf {
@@ -305,4 +318,27 @@ fn every_workspace_dependency_is_used() {
         "a workspace member now uses these WORKSPACE_DEPENDENCY_ALLOWED entries: {stale:?}. \
          Remove them from the list"
     );
+}
+
+#[test]
+fn every_crate_has_agent_and_review_notes() {
+    let meta = metadata();
+    for pkg in packages(&meta) {
+        let n = name(pkg);
+        let dir = crate_dir(pkg);
+        assert!(dir.join("REVIEW.md").is_file(), "{n} has no REVIEW.md");
+        let agents = std::fs::metadata(dir.join("AGENTS.md"))
+            .unwrap_or_else(|e| panic!("{n} has no readable AGENTS.md: {e}"));
+        assert!(
+            agents.is_file() && agents.len() < AGENT_NOTES_MAX_BYTES,
+            "{n}'s AGENTS.md must be a file under {AGENT_NOTES_MAX_BYTES} bytes"
+        );
+        let claude = std::fs::read_to_string(dir.join("CLAUDE.md"))
+            .unwrap_or_else(|e| panic!("{n} has no readable CLAUDE.md: {e}"));
+        assert_eq!(
+            claude.trim_end(),
+            "@AGENTS.md",
+            "{n}'s CLAUDE.md must hold only `@AGENTS.md`, as the root CLAUDE.md does"
+        );
+    }
 }
