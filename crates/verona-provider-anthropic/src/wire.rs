@@ -589,6 +589,7 @@ pub enum Effort {
     Max,
 }
 
+// jscpd:ignore-start The wire enum needs its own exhaustive From, as the protocol's has (#778).
 impl From<Effort> for ReasoningEffort {
     fn from(effort: Effort) -> Self {
         match effort {
@@ -600,6 +601,7 @@ impl From<Effort> for ReasoningEffort {
         }
     }
 }
+// jscpd:ignore-end
 
 /// A complete, non-streaming response, and the shape a stream's
 /// `message_start` event carries before its content arrives.
