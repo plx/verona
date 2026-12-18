@@ -10,17 +10,17 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   and the installer use `kill_on_drop`, which leaves grandchildren (#750).
 - The process environment is `verona-config`'s. Today `search_path`
   (`crates/verona-lsp/src/registry.rs`) reads `PATH` itself (#752).
-- Path authorization is `verona-permissions`'. Today
-  `AuthorizedFile::new` accepts any `PathBuf` (#771).
+- Path authorization is `verona-permissions`': `AuthorizedFile::new`
+  takes only a `CheckedPath`.
 
 ## Rules
 
-- Only the host chooses what runs: definitions from the execution settings,
-  `lsp.tools` from host settings, commands without a shell, installers only
-  with `with_installation(true)`.
-- The tool reads only the approved file, canonicalized before and after
-  opening, hides results outside the read filter, and never applies an
-  edit or runs a server command.
+- Only the host chooses what runs: definitions and `[lsp.diagnostics]`
+  from the execution settings, `lsp.tools` from host settings, commands
+  without a shell, installers only with `with_installation(true)`.
+- The tool reads only the approved file, canonicalized again after it is
+  read, hides results outside the read filter, and never applies an edit or
+  runs a server command.
 - Convert positions only in `crates/verona-lsp/src/symbols/positions.rs`:
   LSP counts from 0, the tool shows both from 1, and columns stay in UTF-16
   units. The model names a symbol, never a position.
@@ -31,7 +31,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `CheckedPath` is what `AuthorizedFile` must come from (#771).
+- `AuthorizedFile` is built only from a `CheckedPath`.
   `[lsp.diagnostics]` durations are integers until #774.
 
 ## Tests

@@ -57,7 +57,7 @@ config-reference:
 protocol-bindings:
     VERONA_UPDATE_PROTOCOL_BINDINGS=1 cargo test --locked -p verona-protocol --lib bindings::checked_in_client_bindings_match_the_protocol
 
-# Print every finding of the conventions test, including the measured-only rules.
+# Print every finding of the conventions test, the measured-only rules and blocked R1 ids included.
 conventions-report:
     cargo test --locked -p verona-core --test conventions -- --ignored --exact report --nocapture
 

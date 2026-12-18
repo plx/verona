@@ -11,7 +11,7 @@ use verona_protocol::command::Control;
 use verona_tools::result::ToolResult;
 use verona_tools_session::plan::handoff::{self, TARGET};
 
-use super::{AgentLoop, LoopError, Pending, ResultContext};
+use super::{AgentLoop, LoopError, Pending, Refusal, ResultContext};
 
 impl AgentLoop {
     // Deny rules already ran. Even a matching Allow must not substitute
@@ -22,21 +22,26 @@ impl AgentLoop {
         id: OperationId,
         args: &Value,
         decision: &Decision,
-    ) -> Result<(Option<ApprovalOutcome>, Option<String>), LoopError> {
+    ) -> Result<(Option<ApprovalOutcome>, Option<Refusal>), LoopError> {
         if decision.requested_mode != Mode::Plan {
-            return Ok((None, Some("Plan submission requires plan mode.".into())));
+            return Ok((
+                None,
+                Some(Refusal::permission("Plan submission requires plan mode.")),
+            ));
         }
         if crate::api::child_permission_ceiling(&self.session)?
             .is_some_and(|ceiling| TARGET.limited_by(ceiling) != TARGET)
         {
             return Ok((
                 None,
-                Some("The parent session restricts this change.".into()),
+                Some(Refusal::permission(
+                    "The parent session restricts this change.",
+                )),
             ));
         }
         let summary = match handoff::summary(&self.session.plan()?, args) {
             Ok(text) => text,
-            Err(error) => return Ok((None, Some(error.to_string()))),
+            Err(error) => return Ok((None, Some(Refusal::other(error.to_string())))),
         };
         let request = ApprovalRequest {
             id: id.to_string().into(),
@@ -56,19 +61,20 @@ impl AgentLoop {
             )
             .await
         else {
-            return Ok((None, Some("Plan review interrupted.".into())));
+            return Ok((None, Some(Refusal::permission("Plan review interrupted."))));
         };
         if answer.source.is_fallback() {
             answer.decision =
                 ApprovalDecision::deny("Plan approval requires an explicit user answer.");
         }
         let denied = if self.session.state().controls.revision != revision {
-            Some("Session controls changed while awaiting plan approval.".into())
+            Some("Session controls changed while awaiting plan approval.")
         } else if answer.is_allowed() {
             None
         } else {
-            Some(answer.deny_message().unwrap_or("Plan declined.").to_owned())
-        };
+            Some(answer.deny_message().unwrap_or("Plan declined."))
+        }
+        .map(Refusal::permission);
         Ok((Some(answer), denied))
     }
 

@@ -36,8 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `TestClock` reads `u64` milliseconds and is not `verona-core`'s `Clock`;
-  the e2e scenarios wrap it by hand until #762.
+- `TestClock` is a `Clock` (`verona_types::time`) that also reads `u64`
+  milliseconds, matching `SequentialIdGen`'s start.
 - `cassette::Redactor` scrubs secrets; `golden::Redactor` replaces ids and
   timestamps.
 
