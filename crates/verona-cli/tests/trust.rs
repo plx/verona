@@ -38,13 +38,9 @@ fn decision(root: &Path, home: &Path, flags: &[&str], answer: &str) -> (bool, St
 
 #[test]
 fn inspect_prompt_accept_decline_and_revoke_the_checkout() {
-    use verona_model::id::{IdGen, SessionId, SystemIdGen};
-    let root = std::env::temp_dir().join(format!(
-        "verona-trust-cli-{}",
-        SystemIdGen.next_id::<SessionId>()
-    ));
-    let project = root.join("work");
-    let home = root.join("host");
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("work");
+    let home = root.path().join("host");
     fs::create_dir_all(project.join(".git")).unwrap();
     fs::create_dir_all(project.join("nested")).unwrap();
     fs::create_dir_all(project.join(".verona")).unwrap();
@@ -68,5 +64,5 @@ fn inspect_prompt_accept_decline_and_revoke_the_checkout() {
     assert!(status().contains(" is trusted."));
     assert!(decision(&project, &home, &["--revoke"], "").0);
     assert!(status().contains("declined"));
-    fs::remove_dir_all(root).unwrap();
+    root.close().unwrap();
 }

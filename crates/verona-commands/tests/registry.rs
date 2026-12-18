@@ -125,7 +125,7 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
         )
         .unwrap();
     let name = "mcp__fixture__summarize";
-    let entry = registry.list().find(|e| e.name == name).unwrap();
+    let entry = registry.list().find(|e| e.name.as_str() == name).unwrap();
     assert_eq!(entry.argument_hint.as_deref(), Some("<subject> [tone]"));
     assert_eq!(
         entry.source,
@@ -173,7 +173,7 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
             )
             .is_err()
     );
-    assert!(registry.list().any(|e| e.name == name));
+    assert!(registry.list().any(|e| e.name.as_str() == name));
     assert!(
         registry
             .register_file(local(name, Origin::User, "collision"))
@@ -187,10 +187,14 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
             .register_mcp("fixture", vec![prompt("taken")], server.clone())
             .is_err()
     );
-    assert!(registry.list().any(|e| e.name == name));
+    assert!(registry.list().any(|e| e.name.as_str() == name));
     registry
         .register_mcp("fixture", vec![prompt("updated")], server)
         .unwrap();
     assert!(registry.invoke(name, &good, "an issue").await.is_err());
-    assert!(registry.list().any(|e| e.name == "mcp__fixture__updated"));
+    assert!(
+        registry
+            .list()
+            .any(|e| e.name.as_str() == "mcp__fixture__updated")
+    );
 }

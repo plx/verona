@@ -588,10 +588,9 @@ impl AgentLoop {
         let output_schema = contract.map(OutputContract::compile).transpose()?;
         let mut catalog_ref = recorded.catalog_ref;
         if let Some(reference) = catalog_ref {
-            let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
             let bytes = session
                 .store()
-                .get(&digest)
+                .get(reference.as_digest())
                 .map_err(SettingsError::from)?
                 .bytes;
             // Roles resolve against the catalog the session recorded. Bound
@@ -2765,9 +2764,7 @@ mod tests {
             .expect("retained failure");
         let bytes = reopened
             .store()
-            .get(&verona_store::objects::Digest::from_bytes(
-                *error_ref.digest(),
-            ))
+            .get(error_ref.as_digest())
             .expect("failure object")
             .bytes;
         let failure: FailureRecord = serde_json::from_slice(&bytes).expect("decode failure");

@@ -22,7 +22,7 @@ use verona_model::id::{ObjectRef, SessionId};
 use verona_store::{
     journal::SqliteJournal,
     layout::{OBJECTS_DIR, ProjectStore, SESSIONS_DIR, session_file},
-    objects::{Digest, FsObjectStore, ObjectStore},
+    objects::{FsObjectStore, ObjectStore},
     schema::StoreOptions,
 };
 use verona_telemetry::usage::UsageReport;
@@ -126,7 +126,7 @@ fn add_project(
                 Some(cached) if cached.0 == version => cached,
                 _ => {
                     let object = objects
-                        .get(&Digest::from_bytes(*version.digest()))
+                        .get(version.as_digest())
                         .with_context(|| format!("reading catalog {version} for session {id}"))?;
                     let frozen = Catalog::thaw(&object.bytes)
                         .with_context(|| format!("decoding catalog {version} for session {id}"))?;

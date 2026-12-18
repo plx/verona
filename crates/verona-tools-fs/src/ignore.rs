@@ -716,39 +716,27 @@ impl IgnoreMatcher {
 mod tests {
     use std::collections::BTreeSet;
     use std::fs;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use verona_exec::local::LocalEnvironment;
 
     use super::*;
 
-    /// A temporary directory, removed on drop.
-    struct TempDir(PathBuf);
+    /// A temporary workspace, removed on drop.
+    struct Workspace(tempfile::TempDir);
 
-    impl TempDir {
+    impl Workspace {
         fn new() -> Self {
-            static COUNTER: AtomicUsize = AtomicUsize::new(0);
-            let name = format!(
-                "verona-ignore-test-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed)
-            );
-            let path = std::env::temp_dir().join(name);
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).expect("create temp dir");
-            Self(path)
+            Self(tempfile::tempdir().expect("create temp dir"))
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
         }
 
         fn write(&self, relative: &str, contents: &str) {
-            let path = self.0.join(relative);
+            let path = self.path().join(relative);
             fs::create_dir_all(path.parent().expect("has parent")).expect("create parent");
             fs::write(path, contents).expect("write file");
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -761,9 +749,9 @@ mod tests {
     }
 
     /// A repository exercising every kind of rule.
-    fn sample_repo() -> TempDir {
-        let dir = TempDir::new();
-        fs::create_dir_all(dir.0.join(".git/info")).expect("create .git");
+    fn sample_repo() -> Workspace {
+        let dir = Workspace::new();
+        fs::create_dir_all(dir.path().join(".git/info")).expect("create .git");
         dir.write(".git/HEAD", "ref: refs/heads/main\n");
         dir.write(".git/info/exclude", "*.excluded\n");
         dir.write(".gitignore", "target/\n*.log\n!keep.log\n/root-only.txt\n");
@@ -796,7 +784,7 @@ mod tests {
     #[test]
     fn gitignore_rules() {
         let repo = sample_repo();
-        let mut matcher = hermetic().matcher(&repo.0);
+        let mut matcher = hermetic().matcher(repo.path());
         assert_eq!(status(&mut matcher, "README.md"), IgnoreStatus::Included);
         assert_eq!(status(&mut matcher, "src/main.rs"), IgnoreStatus::Included);
         assert_eq!(status(&mut matcher, "app.log"), IgnoreStatus::Ignored);
@@ -830,7 +818,7 @@ mod tests {
     #[test]
     fn dot_ignore_rules() {
         let repo = sample_repo();
-        let mut matcher = hermetic().matcher(&repo.0);
+        let mut matcher = hermetic().matcher(repo.path());
         assert_eq!(
             status(&mut matcher, "scratch/tmp.txt"),
             IgnoreStatus::Ignored
@@ -845,7 +833,7 @@ mod tests {
             dot_ignore: false,
             ..hermetic()
         };
-        let mut matcher = options.matcher(&repo.0);
+        let mut matcher = options.matcher(repo.path());
         assert_eq!(
             status(&mut matcher, "scratch/tmp.txt"),
             IgnoreStatus::Included
@@ -859,7 +847,7 @@ mod tests {
     #[test]
     fn agent_ignore_rules() {
         let repo = sample_repo();
-        let mut matcher = hermetic().matcher(&repo.0);
+        let mut matcher = hermetic().matcher(repo.path());
         assert_eq!(
             status(&mut matcher, "secrets/key.txt"),
             IgnoreStatus::AgentIgnored
@@ -878,7 +866,7 @@ mod tests {
             agent_ignore_file: Some(".agentignore".to_owned()),
             ..hermetic()
         };
-        let mut matcher = options.matcher(&repo.0);
+        let mut matcher = options.matcher(repo.path());
         assert_eq!(
             status(&mut matcher, "README.md"),
             IgnoreStatus::AgentIgnored
@@ -893,7 +881,7 @@ mod tests {
             agent_ignore_file: None,
             ..hermetic()
         };
-        let mut matcher = options.matcher(&repo.0);
+        let mut matcher = options.matcher(repo.path());
         assert_eq!(
             status(&mut matcher, "secrets/key.txt"),
             IgnoreStatus::Included
@@ -903,7 +891,7 @@ mod tests {
     #[test]
     fn hidden_and_vcs_paths() {
         let repo = sample_repo();
-        let mut matcher = hermetic().matcher(&repo.0);
+        let mut matcher = hermetic().matcher(repo.path());
         assert_eq!(
             status(&mut matcher, ".github/workflows/ci.yml"),
             IgnoreStatus::Ignored
@@ -914,7 +902,7 @@ mod tests {
             skip_hidden: false,
             ..hermetic()
         };
-        let mut matcher = options.matcher(&repo.0);
+        let mut matcher = options.matcher(repo.path());
         assert_eq!(
             status(&mut matcher, ".github/workflows/ci.yml"),
             IgnoreStatus::Included
@@ -927,16 +915,16 @@ mod tests {
             skip_vcs_dirs: false,
             ..hermetic()
         };
-        let mut matcher = options.matcher(&repo.0);
+        let mut matcher = options.matcher(repo.path());
         assert_eq!(status(&mut matcher, ".git/HEAD"), IgnoreStatus::Included);
     }
 
     #[test]
     fn gitignore_needs_a_repository_by_default() {
-        let dir = TempDir::new();
+        let dir = Workspace::new();
         dir.write(".gitignore", "*.log\n");
         dir.write(".ignore", "*.tmp\n");
-        let mut matcher = hermetic().matcher(&dir.0);
+        let mut matcher = hermetic().matcher(dir.path());
         assert_eq!(status(&mut matcher, "a.log"), IgnoreStatus::Included);
         assert_eq!(status(&mut matcher, "a.tmp"), IgnoreStatus::Ignored);
 
@@ -944,14 +932,14 @@ mod tests {
             require_git: false,
             ..hermetic()
         };
-        let mut matcher = options.matcher(&dir.0);
+        let mut matcher = options.matcher(dir.path());
         assert_eq!(status(&mut matcher, "a.log"), IgnoreStatus::Ignored);
     }
 
     #[test]
     fn rules_from_parent_directories_apply() {
         let repo = sample_repo();
-        let root = repo.0.join("src");
+        let root = repo.path().join("src");
         let mut matcher = hermetic().matcher(&root);
         assert_eq!(
             status(&mut matcher, "server.pem"),
@@ -970,9 +958,9 @@ mod tests {
     #[test]
     fn path_forms() {
         let repo = sample_repo();
-        let mut matcher = hermetic().matcher(&repo.0);
-        assert_eq!(matcher.root(), repo.0);
-        let absolute = repo.0.join("app.log");
+        let mut matcher = hermetic().matcher(repo.path());
+        assert_eq!(matcher.root(), repo.path());
+        let absolute = repo.path().join("app.log");
         assert_eq!(matcher.check(&absolute, false), IgnoreStatus::Ignored);
         assert_eq!(
             status(&mut matcher, "./src/../app.log"),
@@ -992,9 +980,9 @@ mod tests {
 
     #[test]
     fn invalid_patterns_are_reported() {
-        let dir = TempDir::new();
+        let dir = Workspace::new();
         dir.write(".ignore", "{a,b\nok.txt\n");
-        let mut matcher = hermetic().matcher(&dir.0);
+        let mut matcher = hermetic().matcher(dir.path());
         assert_eq!(status(&mut matcher, "ok.txt"), IgnoreStatus::Ignored);
         let errors = matcher.take_errors();
         assert_eq!(errors.len(), 1, "{errors:?}");
@@ -1005,31 +993,32 @@ mod tests {
     fn agent_ignores_agrees_with_the_matcher() {
         let repo = sample_repo();
         let options = hermetic();
-        let roots = Roots::new(&repo.0).expect("roots");
-        let mut matcher = options.matcher(&repo.0);
-        for (path, is_dir) in all_paths(&repo.0) {
+        let roots = Roots::new(repo.path()).expect("roots");
+        let mut matcher = options.matcher(repo.path());
+        for (path, is_dir) in all_paths(repo.path()) {
             assert_eq!(
-                options.agent_ignores(&roots, &repo.0.join(&path), is_dir),
+                options.agent_ignores(&roots, &repo.path().join(&path), is_dir),
                 matcher.check(&path, is_dir) == IgnoreStatus::AgentIgnored,
                 "{}",
                 path.display()
             );
         }
         // A root itself, and a path in no root, are not excluded.
-        assert!(!options.agent_ignores(&roots, &repo.0, true));
+        assert!(!options.agent_ignores(&roots, repo.path(), true));
         assert!(!options.agent_ignores(&roots, Path::new("/definitely/not/here"), false));
         let off = IgnoreOptions {
             agent_ignore_file: None,
             ..hermetic()
         };
-        assert!(!off.agent_ignores(&roots, &repo.0.join("secrets/key.txt"), false));
+        assert!(!off.agent_ignores(&roots, &repo.path().join("secrets/key.txt"), false));
 
         // The deepest root that holds a path decides, with the rules above it
         // when `parents` is set.
-        let roots = Roots::new(std::env::temp_dir().join("verona-elsewhere"))
-            .and_then(|roots| roots.with_additional(repo.0.join("src")))
+        let elsewhere = Workspace::new();
+        let roots = Roots::new(elsewhere.path())
+            .and_then(|roots| roots.with_additional(repo.path().join("src")))
             .expect("roots");
-        let pem = repo.0.join("src/server.pem");
+        let pem = repo.path().join("src/server.pem");
         assert!(options.agent_ignores(&roots, &pem, false));
         let options = IgnoreOptions {
             parents: false,
@@ -1058,7 +1047,7 @@ mod tests {
     #[tokio::test]
     async fn refusals_cover_every_spelling_of_an_excluded_path() {
         let repo = sample_repo();
-        let env = LocalEnvironment::new(&repo.0).expect("environment");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
         let options = hermetic();
         let read = |path: &'static str| refusal(&options, &env, path, false, AgentAccess::Read);
 
@@ -1116,12 +1105,16 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let repo = sample_repo();
-        symlink(repo.0.join("secrets/key.txt"), repo.0.join("alias")).expect("link");
-        symlink("secrets", repo.0.join("door")).expect("link");
-        symlink("secrets/ghost.txt", repo.0.join("ghost")).expect("link");
-        symlink("../README.md", repo.0.join("secrets/out")).expect("link");
-        symlink("README.md", repo.0.join("readme-link")).expect("link");
-        let env = LocalEnvironment::new(&repo.0).expect("environment");
+        symlink(
+            repo.path().join("secrets/key.txt"),
+            repo.path().join("alias"),
+        )
+        .expect("link");
+        symlink("secrets", repo.path().join("door")).expect("link");
+        symlink("secrets/ghost.txt", repo.path().join("ghost")).expect("link");
+        symlink("../README.md", repo.path().join("secrets/out")).expect("link");
+        symlink("README.md", repo.path().join("readme-link")).expect("link");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
         let options = hermetic();
 
         for (path, exclusion) in [
@@ -1173,11 +1166,11 @@ mod tests {
         let repo = sample_repo();
         // An allowed link to a link inside an excluded directory, which leads
         // back out to an allowed file.
-        symlink("../README.md", repo.0.join("secrets/out")).expect("link");
-        symlink("secrets/out", repo.0.join("chain")).expect("link");
+        symlink("../README.md", repo.path().join("secrets/out")).expect("link");
+        symlink("secrets/out", repo.path().join("chain")).expect("link");
         // A relative target is read from the link's own directory.
-        symlink("../secrets", repo.0.join("src/up")).expect("link");
-        let env = LocalEnvironment::new(&repo.0).expect("environment");
+        symlink("../secrets", repo.path().join("src/up")).expect("link");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
         let root = env.roots().primary().to_path_buf();
         let hop = |path: &str, kind, leads_on| Hop {
             path: normalize_lexically(&root.join(path)),
@@ -1231,7 +1224,8 @@ mod tests {
         repo.write(".veronaignore", "secrets/\n.env\n*.pem\n/notes.txt\n");
         repo.write("notes.txt", "x\n");
         repo.write("src/notes.txt", "x\n");
-        let link = |target: &str, name: &str| symlink(target, repo.0.join(name)).expect("link");
+        let link =
+            |target: &str, name: &str| symlink(target, repo.path().join(name)).expect("link");
         link("../README.md", "secrets/out");
         link("secrets/out", "chain");
         link("README.md", "readme-link");
@@ -1248,7 +1242,7 @@ mod tests {
         for n in 1..=MAX_LINK_HOPS {
             link(&format!("hop-{}", n - 1), &format!("hop-{n}"));
         }
-        let env = LocalEnvironment::new(&repo.0).expect("environment");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
         let options = hermetic();
 
         let last_allowed = format!("hop-{}", MAX_LINK_HOPS - 1);
@@ -1324,19 +1318,19 @@ mod tests {
                     ..hermetic()
                 };
                 let walked: BTreeSet<PathBuf> = options
-                    .walk_builder(&repo.0)
+                    .walk_builder(repo.path())
                     .build()
                     .map(|entry| {
                         let entry = entry.expect("walk entry");
                         entry
                             .path()
-                            .strip_prefix(&repo.0)
+                            .strip_prefix(repo.path())
                             .expect("under root")
                             .to_path_buf()
                     })
                     .collect();
-                let mut matcher = options.matcher(&repo.0);
-                for (path, is_dir) in all_paths(&repo.0) {
+                let mut matcher = options.matcher(repo.path());
+                for (path, is_dir) in all_paths(repo.path()) {
                     let status = matcher.check(&path, is_dir);
                     assert_eq!(
                         walked.contains(&path),

@@ -13,7 +13,6 @@ use verona_model::{
     refs::Timestamp,
     session::SessionChildOf,
 };
-use verona_store::objects::Digest;
 use verona_types::Usd;
 
 use super::{Limits, Meter, Metric, Quota, Spend};
@@ -160,7 +159,7 @@ impl Peer {
                 let object = self
                     .session
                     .store()
-                    .get(&Digest::from_bytes(*reference.digest()))
+                    .get(reference.as_digest())
                     .map_err(SettingsError::from)?;
                 Catalog::thaw(&object.bytes).map_err(RoleError::from)?
             } else {

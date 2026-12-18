@@ -397,8 +397,12 @@ async fn a_valid_call_writes_the_same_request_bytes_as_before() {
         .operations
         .get(outcome.operations[0])
         .unwrap();
-    let digest = Digest::from_bytes(*op.request_ref.digest());
-    let bytes = agent.session().store().get(&digest).unwrap().bytes;
+    let bytes = agent
+        .session()
+        .store()
+        .get(op.request_ref.as_digest())
+        .unwrap()
+        .bytes;
     let written = String::from_utf8(bytes).unwrap();
     // Only the session's own identifiers differ from the legacy object.
     let revision: EventRef = serde_json::from_value(

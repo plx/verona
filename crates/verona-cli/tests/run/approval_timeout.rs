@@ -56,7 +56,7 @@ async fn a_configured_timeout_denies_an_unanswered_approval() {
             .unwrap()
             .success()
     );
-    assert!(!fixture.0.join("late.txt").exists());
+    assert!(!fixture.root.join("late.txt").exists());
     let requests = model.received_requests().await.unwrap();
     let after: Value = requests[1].body_json().unwrap();
     assert!(

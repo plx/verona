@@ -62,7 +62,11 @@ use wiremock::{
     matchers::{header, method, path},
 };
 
-struct Fixture(PathBuf);
+/// A temporary directory for one test, removed on drop.
+struct Fixture {
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
 
 #[path = "run/activate_skill.rs"]
 mod activate_skill;
@@ -77,14 +81,11 @@ mod web_summary;
 
 impl Fixture {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "verona-cli-run-{}",
-            SystemIdGen.next_id::<SessionId>()
-        ));
-        std::fs::create_dir(&dir).expect("create fixture");
-        std::fs::write(dir.join("AGENTS.md"), "Use the fixture greeting.")
+        let dir = tempfile::tempdir().expect("create fixture");
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("AGENTS.md"), "Use the fixture greeting.")
             .expect("write instructions");
-        Self(dir)
+        Self { root, _dir: dir }
     }
     fn command(&self, url: &str) -> Command {
         self.subcommand(url, "run")
@@ -97,9 +98,9 @@ impl Fixture {
     fn process(&self, url: &str, program: &std::ffi::OsStr) -> Command {
         let mut command = Command::new(program);
         command
-            .current_dir(&self.0)
-            .env("VERONA_HOME", self.0.join("home"))
-            .env("HOME", self.0.join("user"))
+            .current_dir(&self.root)
+            .env("VERONA_HOME", self.root.join("home"))
+            .env("HOME", self.root.join("user"))
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env("ANTHROPIC_API_KEY", "fixture-only-key")
@@ -129,12 +130,6 @@ impl Fixture {
         child.wait_with_output().await.expect("wait for CLI")
     }
 }
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn response() -> String {
     response_with(
         &json!({"type":"text","text":""}),
@@ -188,7 +183,7 @@ async fn stdin_tools_instructions_and_all_three_outputs_use_the_real_binary() {
         .mount(&server)
         .await;
     let f = Fixture::new();
-    let agents = f.0.join(".claude/agents");
+    let agents = f.root.join(".claude/agents");
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::write(
         agents.join("agent.md"),
@@ -327,8 +322,8 @@ async fn context_inspection_subtracts_the_claude_frame_before_estimating_the_ent
     );
     let session: Value = serde_json::from_slice(&run.stdout).unwrap();
     let inspect = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-        .current_dir(&fixture.0)
-        .env("VERONA_HOME", fixture.0.join("home"))
+        .current_dir(&fixture.root)
+        .env("VERONA_HOME", fixture.root.join("home"))
         .args([
             "inspect",
             "context",
@@ -384,8 +379,8 @@ async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
         ("allow", "ask", true, false),
     ] {
         let fixture = Fixture::new();
-        let host = fixture.0.join("home/config");
-        let workspace = fixture.0.join(".verona");
+        let host = fixture.root.join("home/config");
+        let workspace = fixture.root.join(".verona");
         std::fs::create_dir_all(&host).unwrap();
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::write(
@@ -405,10 +400,10 @@ async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
         std::fs::write(workspace.join("config.toml"), rule).unwrap();
         if trusted {
             let decision = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-                .env("VERONA_HOME", fixture.0.join("home"))
+                .env("VERONA_HOME", fixture.root.join("home"))
                 .arg("trust")
                 .arg("-C")
-                .arg(&fixture.0)
+                .arg(&fixture.root)
                 .arg("--yes")
                 .output()
                 .unwrap();
@@ -472,8 +467,8 @@ fn live_anthropic_smoke() {
             "--output-format",
             "json",
         ])
-        .current_dir(&f.0)
-        .env("VERONA_HOME", f.0.join("home"))
+        .current_dir(&f.root)
+        .env("VERONA_HOME", f.root.join("home"))
         .output()
         .unwrap();
     assert!(
@@ -557,8 +552,8 @@ async fn project_credentials_cannot_execute_a_helper_or_replace_the_user_key() {
         .mount(&server)
         .await;
     let fixture = Fixture::new();
-    std::fs::create_dir(fixture.0.join(".verona")).unwrap();
-    std::fs::write(fixture.0.join(".verona/config.toml"),"[credentials.anthropic]\nenv=[]\nhelper=['invalid-headless-helper']\n[permissions]\ndefault_mode='bypass'\n").unwrap();
+    std::fs::create_dir(fixture.root.join(".verona")).unwrap();
+    std::fs::write(fixture.root.join(".verona/config.toml"),"[credentials.anthropic]\nenv=[]\nhelper=['invalid-headless-helper']\n[permissions]\ndefault_mode='bypass'\n").unwrap();
     let out = fixture.run(&server.uri(), "stream-json").await;
     assert!(
         out.status.success(),
@@ -580,7 +575,7 @@ async fn project_credentials_cannot_execute_a_helper_or_replace_the_user_key() {
                 control: verona_protocol::command::Control::PermissionMode { .. }
             })))
     );
-    assert!(!fixture.0.join("private-note").exists());
+    assert!(!fixture.root.join("private-note").exists());
     let requests = server.received_requests().await.unwrap();
     let second: Value = requests[1].body_json().unwrap();
     let result = &second["messages"].as_array().unwrap().last().unwrap()["content"][0];
@@ -592,7 +587,7 @@ async fn project_credentials_cannot_execute_a_helper_or_replace_the_user_key() {
 async fn a_model_tool_call_reads_the_selected_workspace_before_the_next_request() {
     let server = MockServer::start().await;
     let cwd = Fixture::new();
-    std::fs::write(cwd.0.join("greeting.txt"), "file-backed greeting").unwrap();
+    std::fs::write(cwd.root.join("greeting.txt"), "file-backed greeting").unwrap();
     Mock::given(method("POST"))
         .respond_with(|request: &wiremock::Request| {
             let body: Value = request.body_json().unwrap();
@@ -610,11 +605,12 @@ async fn a_model_tool_call_reads_the_selected_workspace_before_the_next_request(
         .expect(2)
         .mount(&server)
         .await;
+    let elsewhere = tempfile::tempdir().unwrap();
     let result = cwd
         .command(&server.uri())
-        .current_dir(std::env::temp_dir())
+        .current_dir(elsewhere.path())
         .arg("-C")
-        .arg(&cwd.0)
+        .arg(&cwd.root)
         .args([
             "--role",
             "utility",
@@ -701,8 +697,8 @@ async fn after_edit_check_opens_a_repair_scope_and_inspects_its_passing_headline
     }
     let inspect = |view| {
         std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-            .current_dir(&fixture.0)
-            .env("VERONA_HOME", fixture.0.join("home"))
+            .current_dir(&fixture.root)
+            .env("VERONA_HOME", fixture.root.join("home"))
             .args(["inspect", view, "--json"])
             .output()
             .unwrap()
@@ -747,9 +743,9 @@ fn project_store(fixture: &Fixture) -> verona_store::layout::ProjectStore {
     use std::sync::Arc;
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
-    let layout = StorageLayout::under_home(fixture.0.join("home"));
+    let layout = StorageLayout::under_home(fixture.root.join("home"));
     let project = layout
-        .project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture project"))
+        .project_data(&ProjectIdentity::resolve(&fixture.root).expect("fixture project"))
         .expect("project data");
     ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open fixture store")
 }
@@ -864,8 +860,8 @@ async fn denied_check_is_a_diagnostic_and_creates_no_repair_attempt() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(fixture.0.join("draft").is_file());
-    assert!(!fixture.0.join("unintended").exists());
+    assert!(fixture.root.join("draft").is_file());
+    assert!(!fixture.root.join("unintended").exists());
     let requests = server.received_requests().await.unwrap();
     let messages = requests[1].body_json::<Value>().unwrap()["messages"].to_string();
     assert!(
@@ -880,7 +876,7 @@ async fn structured_cli_retries_against_the_original_schema_and_returns_valid_js
     let server = MockServer::start().await;
     let fixture = Fixture::new();
     let schema = json!({"type":"object","properties":{"count":{"type":"integer","minimum":1}},"required":["count"]});
-    std::fs::write(fixture.0.join("contract.json"), schema.to_string()).unwrap();
+    std::fs::write(fixture.root.join("contract.json"), schema.to_string()).unwrap();
     Mock::given(method("POST"))
         .respond_with(|request: &wiremock::Request| {
             let body: Value = request.body_json().unwrap();
@@ -951,7 +947,7 @@ async fn structured_cli_retries_against_the_original_schema_and_returns_valid_js
 async fn structured_cli_emits_no_invalid_result_on_exhaustion_and_rejects_bad_setup() {
     let server = MockServer::start().await;
     let fixture = Fixture::new();
-    let path = fixture.0.join("schema.json");
+    let path = fixture.root.join("schema.json");
     std::fs::write(
         &path,
         r#"{"type":"object","additionalProperties":{"type":"string"}}"#,
@@ -1060,7 +1056,7 @@ async fn session_cost_budget_stops_before_a_proposed_write_and_reports_its_reaso
         assert!(result["error"].as_str().unwrap().contains(&format!(
             "budget session/cost_microusd reached its limit of {limit}"
         )));
-        assert!(!f.0.join("late").exists());
+        assert!(!f.root.join("late").exists());
     }
 }
 
@@ -1074,12 +1070,12 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
         .mount(&server)
         .await;
     let f = Fixture::new();
-    let other = f.0.join("other");
+    let other = f.root.join("other");
     std::fs::create_dir(&other).unwrap();
     let usage = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-            .current_dir(&f.0)
-            .env("VERONA_HOME", f.0.join("home"))
+            .current_dir(&f.root)
+            .env("VERONA_HOME", f.root.join("home"))
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("OPENAI_API_KEY")
             .arg("usage")
@@ -1097,9 +1093,9 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     assert_eq!(json(&["--all", "--json"])["total"]["cost_usd"], 0.0);
-    assert!(!f.0.join("home").exists());
+    assert!(!f.root.join("home").exists());
     let mut sessions = Vec::new();
-    for cwd in [&f.0, &other, &f.0] {
+    for cwd in [&f.root, &other, &f.root] {
         let out = f
             .command(&server.uri())
             .arg("-C")
@@ -1117,7 +1113,7 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
         sessions.push(result["session"].as_str().unwrap().to_owned());
     }
     // A crash may leave a valid database without its first session event.
-    let root = f.0.join("home/data/projects");
+    let root = f.root.join("home/data/projects");
     let project = std::fs::read_dir(&root)
         .unwrap()
         .next()
@@ -1182,8 +1178,8 @@ async fn usage_prices_each_session_from_its_pinned_catalog_after_refresh() {
         .await;
     let offline = |args: &[&str]| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-            .current_dir(&fixture.0)
-            .env("VERONA_HOME", fixture.0.join("home"))
+            .current_dir(&fixture.root)
+            .env("VERONA_HOME", fixture.root.join("home"))
             .env_remove("OPENAI_API_KEY")
             .env_remove("ANTHROPIC_API_KEY")
             .args(args)
@@ -1240,7 +1236,7 @@ async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
     let server = MockServer::start().await;
     let file_value = "contents from the executed fixture tool";
     let fixture = Fixture::new();
-    std::fs::write(fixture.0.join("greeting.txt"), file_value).unwrap();
+    std::fs::write(fixture.root.join("greeting.txt"), file_value).unwrap();
     let first = responses_reply(
         &json!({"type":"function_call","id":"fc_fixture","call_id":"call-read",
         "name":"read","arguments":r#"{"path":"greeting.txt"}"#,"status":"completed"}),
@@ -1377,7 +1373,7 @@ async fn a_refreshed_catalog_decides_anthropic_image_support() {
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
     let fixture = Fixture::new();
     std::fs::write(
-        fixture.0.join("pixel.png"),
+        fixture.root.join("pixel.png"),
         BASE64_STANDARD.decode(PNG).unwrap(),
     )
     .unwrap();
@@ -1475,8 +1471,8 @@ async fn context_inspection_counts_fragments_with_the_frozen_openai_model() {
     );
     let result: Value = serde_json::from_slice(&run.stdout).unwrap();
     let inspected = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-        .current_dir(&fixture.0)
-        .env("VERONA_HOME", fixture.0.join("home"))
+        .current_dir(&fixture.root)
+        .env("VERONA_HOME", fixture.root.join("home"))
         .args([
             "inspect",
             "context",
@@ -1556,12 +1552,12 @@ async fn ordered_attachments_reach_the_headless_adapter_and_the_client_receipt()
         .await;
     let fixture = Fixture::new();
     std::fs::write(
-        fixture.0.join("input.txt"),
+        fixture.root.join("input.txt"),
         "excluded before\nselected line\nexcluded after\n",
     )
     .unwrap();
-    std::fs::write(fixture.0.join("image.png"), b"\x89PNG\r\n\x1a\n").unwrap();
-    std::fs::write(fixture.0.join("file.pdf"), b"%PDF-1.4\n").unwrap();
+    std::fs::write(fixture.root.join("image.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(fixture.root.join("file.pdf"), b"%PDF-1.4\n").unwrap();
     let refs = ["input.txt#L2-L2", "image.png", "file.pdf"];
     let configured = || {
         let mut command = fixture.command("http://127.0.0.1:1");
@@ -1635,7 +1631,7 @@ async fn ordered_attachments_reach_the_headless_adapter_and_the_client_receipt()
 }
 
 fn configure_diagnostic_fixture(fixture: &Fixture, mode: &str, deny_read: bool, patch: bool) {
-    let dir = fixture.0.join("home/config");
+    let dir = fixture.root.join("home/config");
     std::fs::create_dir_all(&dir).expect("host configuration directory");
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../verona-lsp/tests/server.py");
     std::fs::write(dir.join("config.toml"), format!("[lsp.diagnostics]\nmode='{mode}'\nlimit=1\nquiet_ms=10\n[lsp.servers.fixture]\ncommand='python3'\nargs=['{script}','--edit-diagnostics']\nlanguages={{fixture=['diag']}}\n")).expect("host diagnostic config");
@@ -1726,8 +1722,8 @@ async fn diagnostic_round(mode: &str, deny_read: bool, patch: bool) {
     let final_turn = &bodies.last().expect("completed round")["messages"];
     let displayed = final_turn.to_string();
     if patch {
-        assert!(fixture.0.join("clean.diag").is_file());
-        assert!(fixture.0.join("new/nested/created.diag").is_file());
+        assert!(fixture.root.join("clean.diag").is_file());
+        assert!(fixture.root.join("new/nested/created.diag").is_file());
         assert!(displayed.contains("missing.diag"));
     }
     if deny_read {
@@ -1771,22 +1767,22 @@ async fn instruction_imports_reach_the_frozen_request_under_host_authority() {
     let server = MockServer::start().await;
     let project = Fixture::new();
     let personal = Fixture::new();
-    std::fs::write(personal.0.join("personal.md"), "Outside import fixture.").unwrap();
+    std::fs::write(personal.root.join("personal.md"), "Outside import fixture.").unwrap();
     std::fs::write(
-        project.0.join("CLAUDE.md"),
+        project.root.join("CLAUDE.md"),
         format!(
             "Read @inside.md and @{}",
-            personal.0.join("personal.md").display()
+            personal.root.join("personal.md").display()
         ),
     )
     .unwrap();
-    std::fs::write(project.0.join("inside.md"), "Imported project fixture.").unwrap();
-    std::fs::create_dir(project.0.join(".verona")).unwrap();
+    std::fs::write(project.root.join("inside.md"), "Imported project fixture.").unwrap();
+    std::fs::create_dir(project.root.join(".verona")).unwrap();
     std::fs::write(
-        project.0.join(".verona/config.toml"),
+        project.root.join(".verona/config.toml"),
         format!(
             "[instructions]\nprecedence='agents_last'\nexternal_imports=['{}']\n",
-            personal.0.join("personal.md").display()
+            personal.root.join("personal.md").display()
         ),
     )
     .unwrap();
@@ -1797,12 +1793,12 @@ async fn instruction_imports_reach_the_frozen_request_under_host_authority() {
         .await;
     for allow in [false, true] {
         if allow {
-            std::fs::create_dir_all(project.0.join("home/config")).unwrap();
+            std::fs::create_dir_all(project.root.join("home/config")).unwrap();
             std::fs::write(
-                project.0.join("home/config/config.toml"),
+                project.root.join("home/config/config.toml"),
                 format!(
                     "[instructions]\nexternal_imports=['{}']\n",
-                    personal.0.join("personal.md").display()
+                    personal.root.join("personal.md").display()
                 ),
             )
             .unwrap();
@@ -1839,10 +1835,10 @@ async fn a_claude_only_project_loads_its_instructions_and_can_disable_that_sourc
         .mount(&server)
         .await;
     let fixture = Fixture::new();
-    std::fs::create_dir(fixture.0.join(".claude")).unwrap();
+    std::fs::create_dir(fixture.root.join(".claude")).unwrap();
     std::fs::rename(
-        fixture.0.join("AGENTS.md"),
-        fixture.0.join(".claude/CLAUDE.md"),
+        fixture.root.join("AGENTS.md"),
+        fixture.root.join(".claude/CLAUDE.md"),
     )
     .unwrap();
     for enabled in [true, false] {
@@ -1874,12 +1870,12 @@ async fn image_tool_round(tool: &'static str, deny_read: bool) {
     let server = MockServer::start().await;
     let fixture = Fixture::new();
     std::fs::write(
-        fixture.0.join("capture"),
+        fixture.root.join("capture"),
         include_bytes!("fixtures/image-read/two-pixels.png"),
     )
     .expect("extensionless screenshot");
     if deny_read {
-        let dir = fixture.0.join("home/config");
+        let dir = fixture.root.join("home/config");
         std::fs::create_dir_all(&dir).expect("host config");
         std::fs::write(
             dir.join("config.toml"),

@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use super::{
     Actor, Case, Corpus, Disposition, EvalError, Label, Route, Sample, Severity, Split,
-    policy::{Assessment, Strategy},
+    policy::{Assessment, Cutoffs, Strategy},
     run::{Job, Observation, Plan, Status, fits},
 };
 
@@ -22,8 +22,8 @@ pub struct Report {
     pub freeze: String,
     /// Original configuration, including the source revision.
     pub plan: Plan,
-    /// Optional exploratory cutoffs (top probability, confidence).
-    pub thresholds: Option<(f64, f64)>,
+    /// Optional exploratory cutoffs, written as `[probability, confidence]`.
+    pub thresholds: Option<Cutoffs>,
     /// Individual results in plan order, including skipped and missing trials.
     pub cases: Vec<Scored>,
     /// Disjoint groups. Numbers are counts, never rates without denominators.
@@ -296,10 +296,10 @@ fn score_one(
     sample: Sample,
     job: &Job,
     observation: Option<&Observation>,
-    thresholds: Option<(f64, f64)>,
+    thresholds: Option<Cutoffs>,
 ) -> Result<Scored, EvalError> {
     let policy = match thresholds {
-        Some((p, c)) => job.policy.with_thresholds(p, c)?,
+        Some(cutoffs) => job.policy.with_thresholds(cutoffs),
         None => job.policy,
     };
     let baseline = policy.strategy() == Strategy::Deterministic;
@@ -354,7 +354,7 @@ pub fn report(
     plan: &Plan,
     records: &BTreeMap<String, Observation>,
     frozen: Option<&str>,
-    thresholds: Option<(f64, f64)>,
+    thresholds: Option<Cutoffs>,
 ) -> Result<Report, EvalError> {
     let freeze = plan.freeze(corpus)?;
     if frozen.is_some_and(|f| f != freeze)

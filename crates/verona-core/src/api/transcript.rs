@@ -21,12 +21,12 @@ use verona_model::{
 use verona_protocol::{
     command::{CommandId, Effort, InputPart},
     event::{
-        ClientEvent, Disposition, Durable, DurableEvent, FileDiff, Rendering, ToolCallStatus,
-        ToolContent, ToolOutput,
+        ClientEvent, Durable, DurableEvent, FileDiff, Rendering, ToolCallStatus, ToolContent,
+        ToolOutput,
     },
 };
 use verona_provider::event::DecodedResponse;
-use verona_store::objects::{Digest, ObjectStore};
+use verona_store::objects::ObjectStore;
 use verona_tools::result::{ClientRendering, ToolContent as ResultContent, ToolResult};
 
 use super::ApiError;
@@ -36,7 +36,7 @@ pub(super) fn read_object<T: DeserializeOwned>(
     store: &dyn ObjectStore,
     reference: ObjectRef,
 ) -> Result<T, ApiError> {
-    let object = store.get(&Digest::from_bytes(*reference.digest()))?;
+    let object = store.get(reference.as_digest())?;
     Ok(serde_json::from_slice(&object.bytes)?)
 }
 
@@ -329,7 +329,7 @@ fn unknown_tool(
         return Ok(None);
     }
     let result = if let Some(reference) = unknown.reason_ref {
-        let object = store.get(&Digest::from_bytes(*reference.digest()))?;
+        let object = store.get(reference.as_digest())?;
         if let Ok(result) = serde_json::from_slice::<ToolResult>(&object.bytes) {
             output(result)
         } else if object.meta.media_type == verona_store::objects::MediaType::TEXT_UTF8 {
@@ -391,7 +391,7 @@ fn scope_change(
         let Some(scope) = state.scopes.get(attempt.scope_id) else {
             return Ok(None);
         };
-        let object = store.get(&Digest::from_bytes(*scope.shown_goal_ref().digest()))?;
+        let object = store.get(scope.shown_goal_ref().as_digest())?;
         let goal = if object.meta.media_type == verona_store::objects::MediaType::JSON {
             serde_json::from_slice(&object.bytes)?
         } else if super::model_scope_goal(state, scope)
@@ -412,8 +412,6 @@ fn scope_change(
         let Some(attempt) = state.attempts.get(closure.attempt_id) else {
             return Ok(None);
         };
-        let disposition: Disposition =
-            serde_json::from_value(serde_json::to_value(closure.disposition)?)?;
         let headline = closure
             .outcome_id
             .and_then(|id| state.context.outcome(id))
@@ -422,14 +420,14 @@ fn scope_change(
                 Some((p.content_ref?, item_headline(outcome, p, t)))
             })
             .map(|(reference, is_item)| {
-                let object = store.get(&Digest::from_bytes(*reference.digest()))?;
+                let object = store.get(reference.as_digest())?;
                 headline_text(String::from_utf8(object.bytes)?, is_item)
             })
             .transpose()?;
         Ok(Some(Durable::ScopeClosed {
             scope: attempt.scope_id,
             attempt: attempt.id,
-            disposition,
+            disposition: closure.disposition.into(),
             outcome: closure.outcome_id,
             headline,
         }))
