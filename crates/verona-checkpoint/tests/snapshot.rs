@@ -17,7 +17,9 @@ use proptest::prelude::*;
 use tempfile::{TempDir, tempdir};
 use verona_checkpoint::{
     journal::Evidence,
-    snapshot::{CheckpointStore, DEFAULT_UNTRACKED_LIMIT, GitCheckpoints, Snapshot},
+    snapshot::{
+        CheckpointPath, CheckpointStore, DEFAULT_UNTRACKED_LIMIT, GitCheckpoints, Snapshot,
+    },
 };
 use verona_model::{
     id::{IdGen, SequentialIdGen},
@@ -25,6 +27,7 @@ use verona_model::{
     workspace::{Workspace, WorkspaceHistory},
 };
 use verona_store::objects::MemoryObjectStore;
+use verona_tools_fs::ignore::DEFAULT_AGENT_IGNORE_FILE;
 
 fn git(root: &Path, args: &[&str]) -> String {
     let result = Command::new("git")
@@ -416,7 +419,9 @@ fn concurrent_first_captures_share_objects_and_have_independent_indexes() {
 fn utf8_skipped_names_keep_their_original_json() {
     let saved = Snapshot {
         tree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".into(),
-        skipped: ["large", "dir/résumé.pdf"].map(PathBuf::from).to_vec(),
+        skipped: ["large", "dir/résumé.pdf"]
+            .map(|name| CheckpointPath::new(name).unwrap())
+            .to_vec(),
         exclusions: "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391".into(),
     };
     // Descriptors recorded before names gained a byte form read the same.
@@ -441,8 +446,8 @@ fn skipped_names_accept_only_well_formed_bytes() {
         read(r#"{"bytes":"6c61726765"}"#).unwrap(),
         [PathBuf::from("large")]
     );
-    assert_eq!(read(r#"{"bytes":""}"#).unwrap(), [PathBuf::new()]);
     for malformed in [
+        r#"{"bytes":""}"#,
         r#"{"bytes":"6"}"#,
         r#"{"bytes":"6C"}"#,
         r#"{"bytes":"+f"}"#,
@@ -457,6 +462,40 @@ fn skipped_names_accept_only_well_formed_bytes() {
     }
 }
 
+#[test]
+fn stored_skipped_names_must_stay_inside_the_workspace() {
+    let read = |skipped: &str| {
+        serde_json::from_str::<Snapshot>(&format!(
+            r#"{{"tree":"t","skipped":[{skipped}],"exclusions":"e"}}"#
+        ))
+    };
+    // A restore joins each skipped name onto the workspace root, so a stored
+    // descriptor cannot name a path outside it or inside its Git directory.
+    for unsafe_name in [
+        r#""../x""#,
+        r#""a/../../x""#,
+        r#""/etc/passwd""#,
+        r#""./x""#,
+        r#"".git/config""#,
+        r#""dir/.GIT/hooks/pre-commit""#,
+        r#""""#,
+        // `../x` and `.git/config` as raw bytes.
+        r#"{"bytes":"2e2e2f78"}"#,
+        r#"{"bytes":"2e6769742f636f6e666967"}"#,
+    ] {
+        let error = read(unsafe_name).expect_err(unsafe_name);
+        assert!(
+            error.to_string().contains("invalid checkpoint path"),
+            "{unsafe_name}: {error}"
+        );
+    }
+    assert!(read(r#"".gitignore""#).is_ok());
+    assert!(read(r#""dir/.github/x""#).is_ok());
+    for name in ["../x", ".git/config", ""] {
+        assert!(CheckpointPath::new(name).is_err(), "{name}");
+    }
+}
+
 struct Unavailable;
 
 impl CheckpointStore for Unavailable {
@@ -464,7 +503,7 @@ impl CheckpointStore for Unavailable {
         Err(std::io::Error::other("device not ready")).context("listing workspace files")
     }
 
-    fn changed_paths(&self, _: &Snapshot, _: &Snapshot) -> anyhow::Result<Vec<PathBuf>> {
+    fn changed_paths(&self, _: &Snapshot, _: &Snapshot) -> anyhow::Result<Vec<CheckpointPath>> {
         bail!("no snapshots to compare")
     }
 
@@ -688,4 +727,27 @@ proptest! {
         }
         prop_assert_eq!(store.snapshot().unwrap(), target);
     }
+}
+
+#[test]
+fn only_the_root_agent_ignore_file_excludes_paths() {
+    // The file tools honor agent ignore files in every directory and above
+    // the workspace. Checkpoints read the one at the root on purpose.
+    let p = Project::new();
+    let empty = p.store().snapshot().unwrap();
+    fs::write(
+        p.root.parent().unwrap().join(DEFAULT_AGENT_IGNORE_FILE),
+        "outer\n",
+    )
+    .unwrap();
+    p.write(DEFAULT_AGENT_IGNORE_FILE, "secret\n");
+    p.write(&format!("sub/{DEFAULT_AGENT_IGNORE_FILE}"), "nested\n");
+    for name in ["secret", "sub/secret", "sub/nested", "outer"] {
+        p.write(name, "local");
+    }
+    let saved = p.store().snapshot().unwrap();
+    assert_eq!(
+        p.store().changed_paths(&empty, &saved).unwrap(),
+        [".veronaignore", "outer", "sub/.veronaignore", "sub/nested"].map(PathBuf::from)
+    );
 }

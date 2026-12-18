@@ -1,22 +1,40 @@
 //! Authorize every source and destination in a built-in patch before scheduling it (#202).
 
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use verona_content::block::ToolCallBlock;
 use verona_exec::shell_tool::SharedEnvironment;
 use verona_permissions::{
     matcher::{Decision, Matcher, ToolInfo},
-    paths::{Access, PathPolicy},
+    paths::{Access, CheckedPath, PathPolicy},
 };
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
-use super::{AgentLoop, Mode, stricter};
+use super::{AgentLoop, Mode, Refusal, stricter};
 
 pub(super) struct Arguments {
     pub args: Value,
     pub decision: Decision,
-    pub denied: Option<String>,
+    pub denied: Option<Refusal>,
     pub access: Option<PatchAccess>,
+    /// The path policy's answer for the tool's path argument, when it has one
+    /// and the policy allowed it.
+    pub path: Option<CheckedPath>,
+}
+
+/// One source or destination in a patch, in each spelling that permission
+/// rules may name.
+struct CheckedTarget {
+    /// The path as the patch spells it.
+    given: PathBuf,
+    /// The path resolved lexically inside the environment's roots.
+    absolute: PathBuf,
+    /// The canonical path that the path policy allowed.
+    canonical: PathBuf,
 }
 
 fn evaluate(
@@ -27,48 +45,60 @@ fn evaluate(
     env: Option<&SharedEnvironment>,
     mode: Mode,
 ) -> Arguments {
-    let checked = || -> Result<_, String> {
-        let env = env.ok_or("patch requires a configured execution environment")?;
-        let paths = paths.ok_or("patch requires a workspace path policy")?;
+    let checked = || -> Result<_, Refusal> {
+        let env =
+            env.ok_or_else(|| Refusal::other("patch requires a configured execution environment"))?;
+        let paths =
+            paths.ok_or_else(|| Refusal::other("patch requires a workspace path policy"))?;
         let patch = Patch::parse(
             call.arguments["patch"]
                 .as_str()
-                .ok_or("patch must be a string")?,
+                .ok_or_else(|| Refusal::other("patch must be a string"))?,
         )
-        .map_err(|e| e.to_string())?;
-        let mut allowed = BTreeMap::new();
-        let mut lexical = Vec::new();
-        let mut absolute = Vec::new();
-        let mut canonical = Vec::new();
-        for planned in patch.plan_paths(env.as_ref()).map_err(|e| e.to_string())? {
+        .map_err(|e| Refusal::other(e.to_string()))?;
+        let mut targets = Vec::new();
+        for planned in patch
+            .plan_paths(env.as_ref())
+            .map_err(|e| Refusal::environment(&e))?
+        {
             let target = &planned.absolute;
             let checked = match planned.removed_ancestor.as_deref() {
                 Some(removed) => paths.check_after_unlink(target, removed, Access::Write),
                 None => paths.check(target, Access::Write),
             };
-            let actual = checked.map_err(|e| e.to_string())?.canonical;
-            lexical.push(planned.given.to_owned());
-            absolute.push(planned.absolute);
-            canonical.push(actual.clone());
-            allowed.insert(planned.given.to_owned(), actual);
+            let canonical = checked
+                .map_err(|e| Refusal::path(&e))?
+                .canonical()
+                .to_path_buf();
+            targets.push(CheckedTarget {
+                given: planned.given.to_owned(),
+                absolute: planned.absolute,
+                canonical,
+            });
         }
-        Ok((
-            PatchAccess::new(env.clone(), allowed),
-            lexical,
-            absolute,
-            canonical,
-        ))
+        let allowed = targets
+            .iter()
+            .map(|t| (t.given.clone(), t.canonical.clone()))
+            .collect::<BTreeMap<_, _>>();
+        Ok((PatchAccess::new(env.clone(), allowed), targets))
     };
     match checked() {
-        Ok((access, lexical, absolute, canonical)) => {
+        Ok((access, targets)) => {
             // Allow rules must cover every path. A deny on either spelling or
             // either of the underlying file editing tools applies to the call.
+            let spelled = |spelling: fn(&CheckedTarget) -> &Path| -> Vec<&Path> {
+                targets.iter().map(spelling).collect()
+            };
             let arguments =
-                |paths: &[PathBuf]| json!({"patch":call.arguments["patch"],"paths":paths});
-            let args = arguments(&canonical);
+                |paths: &[&Path]| json!({"patch":call.arguments["patch"],"paths":paths});
+            let args = arguments(&spelled(|t| &t.canonical));
             let mut decision = matcher.decide(info, &args, mode);
-            for paths in [&lexical, &absolute, &canonical] {
-                let named = arguments(paths);
+            for paths in [
+                spelled(|t| &t.given),
+                spelled(|t| &t.absolute),
+                spelled(|t| &t.canonical),
+            ] {
+                let named = arguments(&paths);
                 decision = stricter(decision, matcher.decide(info, &named, mode));
                 let underlying = json!({"path":paths});
                 for tool in ["edit", "write"] {
@@ -84,6 +114,7 @@ fn evaluate(
                 decision,
                 denied: None,
                 access: Some(access),
+                path: None,
             }
         }
         Err(reason) => Arguments {
@@ -91,6 +122,7 @@ fn evaluate(
             decision: matcher.decide(info, &call.arguments, mode),
             denied: Some(reason),
             access: None,
+            path: None,
         },
     }
 }
@@ -115,13 +147,19 @@ impl AgentLoop {
             return evaluate(info, call, matcher, paths, env, mode);
         }
         let mut args = call.arguments.clone();
-        let denied = paths.and_then(|p| super::check_argument_path(info, &mut args, p, env).err());
+        let (path, denied) =
+            match paths.map(|p| super::check_argument_path(info, &mut args, p, env)) {
+                None => (None, None),
+                Some(Ok(path)) => (path, None),
+                Some(Err(denied)) => (None, Some(denied)),
+            };
         let decision = super::call_decision(matcher, info, call, &args, mode);
         Arguments {
             args,
             decision,
             denied,
             access: None,
+            path,
         }
     }
 

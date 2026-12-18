@@ -291,6 +291,8 @@ impl InstructionLoader {
     }
 
     /// Include the supplied host-level Claude and Codex instruction roots.
+    /// The home directory in `homes` is also where a leading `~` in an `@`
+    /// import points; without one, such imports are ignored.
     #[must_use]
     pub fn with_harness_homes(mut self, homes: crate::layouts::HarnessHomes) -> Self {
         self.harness_homes = homes;
@@ -344,6 +346,7 @@ impl InstructionLoader {
             &plan,
             discovery,
             &self.import_settings,
+            self.harness_homes.home.as_deref(),
             HashSet::new(),
             self.cap_bytes,
         ))
@@ -378,7 +381,7 @@ impl InstructionLoader {
         let mut searched_dirs = HashSet::new();
         loop {
             let mut discovery =
-                plan.closest_ordered(path, &HashSet::new(), &self.import_settings, &searched_dirs)?;
+                plan.closest_ordered(path, &self.import_settings, &searched_dirs)?;
             discovery.skipped.retain(|s| !loaded.skipped.contains(s));
             let next_dir = discovery.matched_dir.take();
             if loaded.skipped.is_empty() {
@@ -393,6 +396,7 @@ impl InstructionLoader {
                 &plan,
                 discovery,
                 &self.import_settings,
+                self.harness_homes.home.as_deref(),
                 loaded_paths.clone(),
                 self.cap_bytes,
             );

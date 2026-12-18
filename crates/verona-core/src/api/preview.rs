@@ -84,7 +84,7 @@ impl SessionReader {
         let preamble: RequestPreamble = read_object(self.objects.as_ref(), epoch.preamble_ref)?;
         let materializer = StoreMaterializer::new(self.objects.as_ref())
             .with_state(&state)
-            .with_adapter(&adapter.info().id);
+            .with_dialect(adapter.dialect(&config.model));
         let view = RequestView {
             session_id: self.id(),
             epoch: &epoch,

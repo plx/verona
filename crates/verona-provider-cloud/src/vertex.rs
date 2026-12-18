@@ -47,15 +47,16 @@ use url::Url;
 use verona_provider::{
     adapter::{
         AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        ProviderStream, WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig},
     ratelimit::TokenBudget,
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
 };
 use verona_provider_anthropic::{client::AnthropicClient, lower, stream::StreamDecoder};
 use verona_provider_compat::gemini;
+use verona_types::ModelId;
 
 /// Configuration errors never include credential material or input URLs.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
@@ -284,6 +285,15 @@ impl ProviderAdapter for Vertex {
             }
             Some(Publisher::Gemini) => gemini::capabilities_for(model),
             None => Capabilities::default(),
+        }
+    }
+
+    /// Messages for Claude models and Gemini for Gemini models. An ID of
+    /// neither family cannot be lowered; it reports Messages.
+    fn dialect(&self, model: &ModelId) -> WireDialect {
+        match Publisher::for_model(model) {
+            Some(Publisher::Gemini) => WireDialect::Gemini,
+            Some(Publisher::Claude) | None => WireDialect::Messages,
         }
     }
 

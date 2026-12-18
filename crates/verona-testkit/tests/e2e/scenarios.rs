@@ -16,12 +16,11 @@ use verona_core::api::SessionReader;
 use verona_core::r#loop::{AgentLoop, LoopConfig, LoopSetup, LoopStop};
 use verona_core::prepare::{ModelConfig, RequestPreamble};
 use verona_core::scheduler::SchedulerConfig;
-use verona_core::session::{Clock, Session, SessionEnv};
+use verona_core::session::{Session, SessionEnv};
 use verona_exec::local::LocalEnvironment;
 use verona_exec::process::Shell;
 use verona_exec::shell_tool::{SharedEnvironment, ShellTool};
 use verona_model::id::{IdGen, Seq, SessionId, SystemIdGen};
-use verona_model::refs::Timestamp;
 use verona_permissions::rule::{Layer, Rule, ToolSelector};
 use verona_prompt::system::SystemPrompt;
 use verona_protocol::event::ClientEvent;
@@ -53,17 +52,6 @@ impl Drop for Workspace {
     }
 }
 
-#[derive(Debug)]
-struct FixtureClock(verona_testkit::golden::TestClock);
-
-impl Clock for FixtureClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(
-            i64::try_from(self.0.now_millis()).expect("fixture timestamp fits i64"),
-        )
-    }
-}
-
 fn storage(path: &Path) -> SessionEnv {
     SessionEnv::new(
         Arc::new(SqliteJournal::open(&path.join("journal.sqlite")).expect("open fixture journal")),
@@ -90,7 +78,7 @@ impl Scenario {
         let fixtures = Fixtures::new();
         let env = storage(&files.0)
             .with_ids(Arc::new(fixtures.ids))
-            .with_clock(Arc::new(FixtureClock(fixtures.clock)));
+            .with_clock(Arc::new(fixtures.clock));
         let session = Session::create(env).expect("create session");
         let model = Arc::new(ScriptedProvider::new(script));
         let mut registry = ToolRegistry::new();

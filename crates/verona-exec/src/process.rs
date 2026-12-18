@@ -45,6 +45,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::ChildStdin;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
+use tokio_util::task::AbortOnDropHandle;
 use verona_credentials::environment::SecretEnvironment;
 
 use crate::output::{self, CaptureMode, CapturedStreams, OutputLimit};
@@ -587,9 +588,9 @@ pub async fn run(
     // it, so the feeder is aborted however `run` ends, including when its
     // future is dropped.
     let stdin_task = match (&spec.stdin, tree.child.stdin().take()) {
-        (Stdin::Bytes(bytes), Some(pipe)) => {
-            Some(AbortOnDrop(tokio::spawn(feed_stdin(pipe, bytes.clone()))))
-        }
+        (Stdin::Bytes(bytes), Some(pipe)) => Some(AbortOnDropHandle::new(tokio::spawn(
+            feed_stdin(pipe, bytes.clone()),
+        ))),
         _ => None,
     };
     let (stop_capture, stop) = oneshot::channel();
@@ -656,16 +657,6 @@ async fn feed_stdin(mut pipe: ChildStdin, bytes: Vec<u8>) {
     }
 }
 
-/// Aborts a spawned task when dropped.
-#[derive(Debug)]
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// Owns the spawned tree and kills it if dropped before [`disarm`](Self::disarm).
 #[derive(Debug)]
 struct TreeGuard {
@@ -690,7 +681,7 @@ impl TreeGuard {
     /// exit, then kill everything that is left.
     #[cfg_attr(
         not(unix),
-        allow(clippy::unused_async, reason = "only the Unix version awaits")
+        expect(clippy::unused_async, reason = "only the Unix version awaits")
     )]
     async fn terminate(&mut self, grace: Duration) {
         #[cfg(unix)]
@@ -821,12 +812,13 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_process_environment_overrides_cannot_reintroduce_provider_keys() {
-        let spec = CommandSpec::program("/usr/bin/env", Vec::<OsString>::new())
-            .env_clear()
-            .env("OPENAI_API_KEY", "fixture-only")
-            .env("ANTHROPIC_API_KEY", "fixture-only")
-            .env("OPENROUTER_API_KEY", "fixture-only")
-            .env("VERONA_FIXTURE_NORMAL", "retained");
+        let mut spec = CommandSpec::program("/usr/bin/env", Vec::<OsString>::new()).env_clear();
+        for (_, names) in verona_credentials::resolve::DEFAULT_ENV_VARS {
+            for name in *names {
+                spec = spec.env(name, "fixture-only");
+            }
+        }
+        let spec = spec.env("VERONA_FIXTURE_NORMAL", "retained");
         let output = run(&spec, pending()).await.unwrap();
         assert!(output.success());
         assert_eq!(

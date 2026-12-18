@@ -18,6 +18,10 @@ use verona_model::{
 #[path = "invariants/actions.rs"]
 mod actions;
 #[path = "../src/fold/harness.rs"]
+#[expect(
+    clippy::allow_attributes,
+    reason = "the library's unit tests compile this fixture too, so which of its items are dead depends on what both suites use"
+)]
 #[allow(
     dead_code,
     reason = "each suite uses a different part of this test fixture"

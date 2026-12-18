@@ -47,9 +47,9 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn unborn_then_staged_unstaged_and_ignored_changes_preserve_the_index() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    assert!(inspect(root).is_err());
+    assert_eq!(inspect(root).unwrap(), None);
     git(root, &["init", "-b", "main"]);
-    let unborn = inspect(root).unwrap();
+    let unborn = inspect(root).unwrap().expect("a checkout");
     assert_eq!(unborn.branch.as_deref(), Some("main"));
     assert_eq!(unborn.commit, None);
     assert!(unborn.is_clean());
@@ -70,7 +70,7 @@ fn unborn_then_staged_unstaged_and_ignored_changes_preserve_the_index() {
     fs::write(root.join("sub/another"), "?").unwrap();
     fs::write(root.join("ignored"), "ignored").unwrap();
     let before = fs::read(root.join(".git/index")).unwrap();
-    let state = inspect(&root.join("sub")).unwrap();
+    let state = inspect(&root.join("sub")).unwrap().expect("a checkout");
     assert_eq!(state.commit.as_deref(), Some(commit.as_str()));
     assert_eq!(
         state.staged,
@@ -102,10 +102,59 @@ fn unborn_then_staged_unstaged_and_ignored_changes_preserve_the_index() {
             "HEAD",
         ],
     );
-    let other = inspect(&linked).unwrap();
+    let other = inspect(&linked).unwrap().expect("a linked worktree");
     assert_eq!(other.branch, None);
     assert_eq!(other.commit, Some(commit));
     assert!(other.is_clean());
+}
+
+#[test]
+fn only_a_missing_repository_is_none() {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = temp.path().join("outside/sub");
+    fs::create_dir_all(&outside).unwrap();
+    assert_eq!(inspect(&outside).unwrap(), None);
+    // A start that cannot be read is not evidence that no repository exists.
+    assert!(inspect(&temp.path().join("missing")).is_err());
+
+    let bare = temp.path().join("bare.git");
+    fs::create_dir(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-b", "main"]);
+    let error = inspect(&bare).expect_err("a bare repository has no working tree");
+    assert!(
+        format!("{error:#}").contains("no working tree"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn damaged_metadata_is_an_error_not_a_missing_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    git(root, &["init", "-b", "main"]);
+    fs::write(root.join("tracked"), "base\n").unwrap();
+    git(root, &["add", "tracked"]);
+    git(root, &["commit", "-m", "base"]);
+    assert!(inspect(root).unwrap().expect("a checkout").is_clean());
+
+    // Discovery does not read the index, so this damage is reported by the
+    // status walk after the repository has been found.
+    let index = root.join(".git/index");
+    let intact = fs::read(&index).unwrap();
+    fs::write(&index, b"DIRC not an index").unwrap();
+    let error = inspect(root).expect_err("a corrupt index");
+    assert!(
+        format!("{error:#}").starts_with("reading Git status: "),
+        "{error:#}"
+    );
+    fs::write(&index, intact).unwrap();
+
+    let config = root.join(".git/config");
+    let original = fs::read(&config).unwrap();
+    fs::write(&config, "[core\n").unwrap();
+    assert!(inspect(root).is_err(), "a malformed repository config");
+    fs::write(&config, original).unwrap();
+    assert!(inspect(root).unwrap().is_some());
 }
 
 #[test]
@@ -123,7 +172,7 @@ fn conflicted_path_is_counted_once() {
     fs::write(root.join("tracked"), "main\n").unwrap();
     git(root, &["commit", "-am", "main"]);
     assert!(!run(root, &["merge", "topic"]).status.success());
-    let state = inspect(root).unwrap();
+    let state = inspect(root).unwrap().expect("a checkout");
     assert_eq!(state.conflicts, 1);
     assert_eq!(state.staged.total(), 0);
     assert_eq!(state.unstaged.total(), 0);
@@ -144,9 +193,9 @@ fn explicit_exclusions_and_hidden_untracked_directory_counts() {
     );
     git(&root, &["config", "status.showUntrackedFiles", "no"]);
     fs::write(root.join("ignored.txt"), "ignored").unwrap();
-    assert!(inspect(&root).unwrap().is_clean());
+    assert!(inspect(&root).unwrap().expect("a checkout").is_clean());
     fs::write(root.join("keep.txt"), "untracked").unwrap();
-    assert_eq!(inspect(&root).unwrap().untracked, 1);
+    assert_eq!(inspect(&root).unwrap().expect("a checkout").untracked, 1);
 }
 
 proptest::proptest! {
@@ -171,7 +220,7 @@ proptest::proptest! {
         let status=run(root,&["--no-optional-locks", "status","--porcelain=v1","--no-renames","-z","-uall"]);
         assert!(status.status.success());
         let lines:Vec<_>=status.stdout.split(|&c| c==0).filter(|r| !r.is_empty()).collect();
-        let summary = inspect(root).unwrap();
+        let summary = inspect(root).unwrap().expect("a checkout");
         let count = |i:usize, byte:u8| lines.iter().filter(|line| line[i]==byte).count();
         proptest::prop_assert_eq!(summary.staged.modified,count(0,b'M'));
         proptest::prop_assert_eq!(summary.staged.deleted,count(0,b'D'));

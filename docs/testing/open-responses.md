@@ -27,7 +27,9 @@ requests encrypted reasoning for replay, so first verify that a deployment
 supports that field as well as the chosen effort and summary.
 
 A provider name scopes extras, limits and native replay. Use a different
-name when changing deployments. Provider-bound items are omitted on copy
+name when changing deployments. The client reports the Responses wire
+dialect, so the engine builds each request with the Responses conversation
+rules, as it does for OpenAI. Provider-bound items are omitted on copy
 or transfer. Phase labels have no canonical text field. For labeled
 assistant history the client preserves the terminal event alongside the
 visible text. A host can replay the original messages as provider-bound

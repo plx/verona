@@ -18,11 +18,12 @@ session model; this file points to it instead of repeating it.
 - An entry says what the code does today. Where that is not the intended
   rule, it names the issue that changes it. Until that issue lands, use the
   type the code uses now.
-- Shared vocabulary types belong in `verona-types`. It defines the
-  [money](#money) types and two macros: `string_id!` for a tagging name and
-  `validated_string!` for a validated string. Its crate documentation
-  (`crates/verona-types/src/lib.rs`) defines both shapes. The issues in the
-  Planned change column move types there.
+- Shared vocabulary types belong in `verona-types`. Each one's row in the
+  [Types](#types) table names its file. The crate documentation
+  (`crates/verona-types/src/lib.rs`) defines the two shapes of string
+  newtype, which `string_id!` (a tagging name) and `validated_string!` (a
+  validated string) generate. The issues in the Planned change column move
+  types there.
 - The generated ids that spec section 2 names are defined by `define_id!` in
   `verona_model::id` and stay there.
 - When a concept is missing, and it crosses crates or shares a word with
@@ -46,18 +47,23 @@ session model; this file points to it instead of repeating it.
 
 ### Provider
 
-"Provider" means four things. Code spells all four `provider` today. #759
-types the registration key and renames the quota scope's parameter to
-`quota`; #785 gives the adapter id and the binding namespace types of their
-own.
+"Provider" means four things. Only the registration key has a type. The
+adapter id and the binding namespace are `String` fields still named
+`provider`, and #785 gives them types of their own. The quota scope is a
+`&str` named `quota`.
 
-- **Registration key**: the name a provider is registered under, shared by
-  the catalog, the credentials configuration and role preferences, such as
-  `anthropic`. Type: `ProviderId` (`crates/verona-catalog/src/model.rs`, with
-  a copy in `crates/verona-roles/src/prefs.rs`). Some code still holds it as
-  a string: `CredentialsConfig.providers`
+- **Registration key**: the name a provider is registered and configured
+  under, shared by the catalog, the credentials configuration and role
+  preferences, such as `anthropic`. Type: `ProviderId`
+  (`crates/verona-types/src/provider.rs`). Some code still holds it as a
+  string until #759 types it: `CredentialsConfig.providers`
   (`crates/verona-credentials/src/resolve.rs`), `InputEstimate.provider`
-  (`crates/verona-tokens/src/endpoint.rs`) and `Catalog::get`.
+  (`crates/verona-tokens/src/endpoint.rs`), `InvocationUsage.provider`
+  (`crates/verona-catalog/src/usage.rs`) and the protocol's `Control` and
+  `Durable::InvocationStarted` (`crates/verona-protocol/src/`). The loop
+  turns an adapter id into a registration key in one place, when it
+  registers the adapter it was started with (`start_registered`,
+  `crates/verona-core/src/loop.rs`).
 - **Adapter id**: an adapter's own name, `AdapterInfo.id: String`
   (`crates/verona-provider/src/adapter.rs`), journaled as
   `InvocationInput.adapter_id: String`
@@ -65,25 +71,31 @@ own.
   a wire format: `bedrock` lowers requests through the Anthropic lowerer, and
   `azure.<namespace>.<deployment>`
   (`crates/verona-provider-cloud/src/azure.rs`) through the OpenAI one.
+  Code asks `ProviderAdapter::dialect` for the format instead.
   `model_config` (`crates/verona-core/src/roles.rs`) writes role params into
   `CanonicalRequest.extras` (`crates/verona-provider/src/request.rs`) under
-  it, but the Messages lowerer reads `anthropic` whatever the adapter id
-  ("Extras key" in the
+  `WireDialect::extras_key`: `anthropic` for every Messages adapter and the
+  adapter id otherwise ("Extras key" in the
   [verona-provider glossary](crates/verona-provider/GLOSSARY.md)). For the
   adapters the CLI registers, the adapter id and the registration key are the
   same text (`SUPPORTED` in `crates/verona-cli/src/settings/providers.rs`).
-  #731 stops code from reading the wire format off this id, and #785 gives it
+  `EstimatorRegistry::family_for` (`crates/verona-tokens/src/estimator.rs`)
+  takes one as `provider`. Replay takes a recorded invocation's format from
+  `InvocationInput.wire_dialect` and falls back to this id only for an
+  input recorded without one (`recorded_dialect` in
+  `crates/verona-core/src/scope_tools/materialize.rs`). #785 gives the id
   a type.
 - **Binding namespace**: who may read provider-bound content (spec 4.5),
   `ProviderBinding.provider: String` (`crates/verona-content/src/block.rs`).
   A stream decoder fills it with its own provider name, as the OpenAI one
-  does (`crates/verona-provider-openai/src/stream.rs`). The same name, in
-  the `provider` field of `NativePayload`, `OpaqueBlock`, the server tool
-  blocks and `MediaSource::File`, says whose format the value is in, and a
-  lowerer omits such a block when the name is not its own ("Format
+  does (`crates/verona-provider-openai/src/stream.rs`), and writes the same
+  name to `RawEvent.provider` (`crates/verona-provider/src/event.rs`). The
+  same name, in the `provider` field of `NativePayload`, `OpaqueBlock`, the
+  server tool blocks and `MediaSource::File`, says whose format the value is
+  in, and a lowerer omits such a block when the name is not its own ("Format
   provider" in the [verona-content glossary](crates/verona-content/GLOSSARY.md)).
 - **Quota scope**: the key under which requests share rate limits, the
-  `provider: &str` argument of `HttpClient::execute_model`
+  `quota: &str` argument of `HttpClient::execute_model`
   (`crates/verona-provider/src/http.rs`). `RateLimitKey`
   (`crates/verona-provider/src/ratelimit.rs`) joins it with the URL origin
   and a hash of the credential. Callers pass `"anthropic/count_tokens"`
@@ -95,22 +107,33 @@ own.
 
 - **Model id**: the provider's own name for a model, as its API expects it,
   such as `claude-opus-5-5`. Type: `ModelId`
-  (`crates/verona-catalog/src/model.rs`); #759 removes the copies in
-  `crates/verona-provider/src/request.rs` and
-  `crates/verona-roles/src/prefs.rs`. A model id is unique only within its
-  provider: `Catalog::get` takes both, and also matches the model's `aliases`.
+  (`crates/verona-types/src/provider.rs`). A model id is unique only within
+  its provider: `Catalog::get` takes a `ProviderId` and a `ModelId`, and
+  also matches the model's `aliases`.
 - **`provider/model`**: the text form of the pair in messages and
   configuration. Decision backend names split it at the first slash
   (`crates/verona-core/src/decisions/roles.rs`, docs/roles.md), so a model id
-  may contain `/`. `ModelFamily::for_model_id` reads the text after the last
-  slash. #786 plans one parser.
+  may contain `/`. Within a model id, everything through the last slash is
+  its routing prefix.
+- **Model id parts**: the pieces of a model id that `ModelIdParts`
+  (`crates/verona-types/src/model_id.rs`) reads, the one parser of model
+  ids. In order: the **routing prefix** through the last `/`, such as
+  OpenRouter's `anthropic/`; the **platform prefix**, dot-terminated words
+  such as the `us.anthropic.` of the Bedrock profile
+  `us.anthropic.claude-sonnet-4-6`; the **base id**, such as
+  `claude-sonnet-4-6`; and, for a Claude id only, the **suffix**: a date
+  (`-20251001`, `@20251101`), the `-latest` alias or a Bedrock version
+  (`-v1:0`). The base id and suffix together are the id's **name**. A Claude
+  id's name also has a **model line** (`opus`), a **version** (`4-5`) and a
+  **date**, from `ClaudeParts`. `base_model_id`
+  (`crates/verona-catalog/src/anthropic.rs`) returns the base id.
 - **Model family**: the key that selects prompt and tool variants, such as
   `claude` or `gpt`. Type: `ModelFamily`
   (`crates/verona-catalog/src/family.rs`), a validated string.
-  `ModelFamily::for_model_id` takes the model id's first hyphen-separated
-  part, and maps `chatgpt` and the `o<digits>` reasoning models to `gpt`. It
-  is not the tokenizer family, `TokenizerFamily`
-  (`crates/verona-tokens/src/estimator.rs`).
+  `ModelFamily::for_model_id` takes the first hyphen-separated part of the
+  model id's name, after both prefixes, and maps `chatgpt` and the
+  `o<digits>` reasoning models to `gpt`. It is not the tokenizer family,
+  `TokenizerFamily` (`crates/verona-tokens/src/estimator.rs`).
 
 ### Session, project and workspace
 
@@ -265,17 +288,35 @@ The spec defines these. Their ids are in `verona_model::id`.
   this (`crates/verona-context/src/archive.rs`). `tool_search` checks bytes
   against a `maxLength` of the same number
   (`crates/verona-context/src/tool_search.rs`), which #738 fixes.
-- Most model-facing limits name their unit, such as `DEFAULT_MAX_BYTES`,
-  `DEFAULT_MAX_LINES` and `DEFAULT_MAX_LINE_CHARS`
-  (`crates/verona-tools-fs/src/read.rs`). Some do not: `MAX_NAME_LEN`
+- **Byte size**: `ByteSize` (`crates/verona-types/src/byte_size.rs`), a
+  count of bytes in a `u64`. Its `Display` is exact, in the largest unit
+  that divides it: `32 KiB`, `1 MiB`, `1500 bytes`. A measured size, such
+  as a file's length, may be written to one decimal through
+  `ByteSize::approximate` (`1.5 KiB`); a limit never is. A buffer length
+  comes from `ByteSize::to_usize`, which fails when the count does not fit.
+  The file tools' limits are `ByteSize` (`ReadLimits`, `GrepConfig`,
+  `FileLimits`). A limit kept as a `usize` buffer length, such as
+  `MAX_BYTES` (`crates/verona-tools-patch/src/lib.rs`), is written through
+  `ByteSize::from_len`. A message formats a limit from the value it
+  enforces, never from a literal.
+- A limit names its unit: a byte limit ends in `_BYTES` and a character
+  limit in `_CHARS`, such as `DEFAULT_MAX_BYTES` and
+  `DEFAULT_MAX_LINE_CHARS` (`crates/verona-tools-fs/src/read.rs`),
+  `MAX_TEXT_BYTES` (`crates/verona-tools-fs/src/documents/pdf.rs`) and
+  `MAX_TEXT_CHARS` (`crates/verona-tools-session/src/plan.rs`). A parameter
+  does too: `Environment::read_prefix` takes `max_bytes` and
+  `Environment::read_dir_prefix` takes `max_entries`
+  (`crates/verona-exec/src/env.rs`). Some names do not: `MAX_NAME_LEN`
   (`crates/verona-tools/src/registry.rs`) counts bytes and `SUMMARY_LIMIT`
-  (`crates/verona-permissions/src/approval.rs`) counts characters. Sizes are
-  `usize` or `u64`. #774 adds a byte-size type and names character limits
-  apart from byte limits.
+  (`crates/verona-permissions/src/approval.rs`) counts characters. Byte
+  limits outside the file tools, such as `SpillLimits.max_bytes`
+  (`crates/verona-context/src/spill.rs`) and `AttachmentLimits`
+  (`crates/verona-prompt/src/attachments.rs`), are still `usize` or
+  `u64`.
 
 ### Paths
 
-All of these are `PathBuf` or `&Path` today.
+Given and resolved paths are `PathBuf` or `&Path`.
 
 - **Given path**: the path as a tool argument or a user wrote it, relative
   or absolute.
@@ -285,16 +326,21 @@ All of these are `PathBuf` or `&Path` today.
   inside one of the roots. Nothing touches the file system.
 - **Physical or canonical path**: where the path leads with symlinks resolved.
   `Environment::physical_path` returns it before a mutation, and
-  `PathPolicy::check` returns it as `CheckedPath.canonical`
+  `PathPolicy::check` returns it as `CheckedPath::canonical`
   (`crates/verona-permissions/src/paths.rs`). For a path that does not exist
   yet, the deepest existing ancestor is canonical. `CheckedPath`'s fields are
-  public, so any code can build one; #771 makes authorized paths impossible to
-  forge.
-- **Display path**: the path shown to the model, relative to the primary root
-  when it lies under it. The two `display_path` helpers disagree: the one in
-  `crates/verona-tools-fs/src/read.rs` shows the root itself as an absolute
-  path and keeps the platform's separators; the one in
-  `crates/verona-tools-fs/src/glob.rs` shows `.` and uses `/`. #771 plans one.
+  private, so only `PathPolicy::check` and `check_after_unlink` make one. The
+  patch tool holds a physical target as `Physical`
+  (`crates/verona-tools-patch/src/lib.rs`), so it cannot take a given path's
+  place.
+- **Display path**: the path shown to the model, from `Roots::display`
+  (`crates/verona-exec/src/env.rs`). A path under the primary root is shown
+  relative to it with `/` separators, the root itself as `.`, and any other
+  path absolute. Every tool that names a workspace path uses it.
+- **Checkpoint path**: `CheckpointPath`
+  (`crates/verona-checkpoint/src/snapshot.rs`), a workspace-relative path
+  that a file checkpoint stores: plain names only, and no `.git` component in
+  any letter case. A stored snapshot is checked the same way when it is read.
 - **Config root and working directory**: the config root is the enclosing git
   root, or the working directory when there is none (`config_root(cwd)`,
   `crates/verona-cli/src/settings.rs`). Project configuration and commands are
@@ -333,21 +379,37 @@ forms, and keeps stored forms byte-identical.
 
 ### Time
 
-- **Instant**: a moment in wall-clock time. Today it is one of:
-  - `Timestamp` (`crates/verona-model/src/refs.rs`, spec 3.2): milliseconds
-    since the Unix epoch, UTC.
-  - `UnixMillis` (`crates/verona-store/src/journal.rs`): the same
-    milliseconds in a public `i64` field, bridged to `Timestamp` through
-    `.0`, as `SystemClock::now` does (`crates/verona-core/src/session.rs`).
-  - A raw integer in milliseconds, such as `started_ms: u64`
-    (`crates/verona-decision/src/eval/run.rs`), or in seconds, such as the
-    OAuth record's `expires_at` (`crates/verona-credentials/src/oauth.rs`).
-    Two private `fn now() -> u64` helpers return seconds
-    (`crates/verona-credentials/src/oauth.rs`) and milliseconds
-    (`crates/verona-cli/src/decision_eval/mod.rs`).
-- **Clock**: the `Clock` trait (`crates/verona-core/src/session.rs`). Leaf
-  crates cannot depend on `verona-core`, so they read the wall clock
-  directly, as `UnixMillis::now` does.
+- **Instant**: a moment in wall-clock time, `Timestamp`
+  (`crates/verona-types/src/time.rs`, spec 3.2): milliseconds since the Unix
+  epoch, UTC. `verona_model::refs::Timestamp` names the same type. Its
+  helpers convert from `SystemTime` and to and from whole Unix seconds,
+  add a `Duration` and measure the `Duration` between two instants, each
+  with a stated rule at the ends of its range. Use them instead of
+  arithmetic on milliseconds. A field named for its unit, such as
+  `DurableEvent.recorded_at_ms` (`crates/verona-protocol/src/event.rs`)
+  and the decision observation's `started_ms`
+  (`crates/verona-decision/src/eval/run.rs`), holds a `Timestamp` and
+  keeps its name and its number. A value stored in whole seconds, such as
+  the OAuth record's `expires_at` (`crates/verona-credentials/src/oauth.rs`)
+  and `--stop-unix` (`crates/verona-cli/src/decision_eval/mod.rs`), stays
+  seconds where it is stored and becomes a `Timestamp` where it is read.
+- **Clock**: the `Clock` trait (`crates/verona-types/src/time.rs`). Code
+  that records or compares instants takes a `&dyn Clock` or
+  `Arc<dyn Clock>` from its caller. `SystemClock` reads the system's wall
+  clock and is the only sanctioned way to read it for a timestamp; a host
+  makes one and passes it down, and `verona-model` and `verona-content`
+  never name it. `ManualClock`, beside it, returns what it was set to, for
+  tests in any crate; `TestClock` (`crates/verona-testkit/src/golden.rs`)
+  is the fixture clock. A `SessionEnv` and a `ProjectStore` each hold one,
+  and `SessionEnv::for_project` shares the store's. So do the leaf types
+  that read the time, each defaulting to `SystemClock`: `HttpClient` for
+  `retry-after` dates and rate-limit resets, `OAuthAccount` and the MCP
+  `TokenStore` for token freshness, and `CatalogCache` for the cached
+  catalog's age.
+- Until #762's final slice, the paths from before it still compile:
+  `verona_store::journal::UnixMillis` and `verona_core::session::SystemClock`
+  are deprecated aliases, and `verona_core::session::Clock` is a plain
+  re-export, which cannot warn. Use the `verona_types::time` paths.
 - **Duration**: `std::time::Duration` in code. Configuration and tool
   arguments hold milliseconds or seconds as numbers, such as `timeout_ms`
   (`crates/verona-decision/src/jev.rs`) and `timeout_secs`
@@ -355,9 +417,10 @@ forms, and keeps stored forms byte-identical.
   the Claude hook setting `timeout` holds seconds as an `f64`
   (`crates/verona-hooks/src/config/claude.rs`).
 - Timestamps never decide order; `Seq` does (spec 2).
-- #762 moves `Timestamp` and `Clock` into `verona-types` and retires
-  `UnixMillis`. #774 reads durations at configuration and tool boundaries into
-  bounded `Duration` values.
+- #762 also moves monotonic reads to `tokio::time::Instant` where they
+  run on a runtime, so they follow a paused test clock. #774 reads
+  durations at configuration and tool boundaries into bounded `Duration`
+  values.
 
 ### Money
 
@@ -456,8 +519,8 @@ forms, and keeps stored forms byte-identical.
   approval mode is set on its own (`DecisionKind`,
   `crates/verona-model/src/control.rs`, spec 7); or a decision model's
   answer at a decision point (`crates/verona-decision/src/mode.rs`).
-- **Dialect**: the wire format an adapter speaks, which no type carries yet
-  (#731 adds `WireDialect`); the structured-output grammar (`Dialect`,
+- **Dialect**: the wire format an adapter speaks for a model (`WireDialect`,
+  `crates/verona-provider/src/adapter.rs`); the structured-output grammar (`Dialect`,
   `crates/verona-provider/src/output_schema.rs`); the kind of local server
   (`LocalServer`, `crates/verona-provider-compat/src/chat/local.rs`); or the
   language of a structural search (`Dialect`,
@@ -524,7 +587,7 @@ forms, and keeps stored forms byte-identical.
   `crates/verona-provider-anthropic/src/wire.rs` and
   `crates/verona-commands/src/registry/mcp.rs`); or a named role that
   selects a model, such as `main` (`RoleId`,
-  `crates/verona-roles/src/role.rs`).
+  `crates/verona-types/src/role.rs`).
 - **Runtime**: a script backend (the `Runtime` trait,
   `crates/verona-script/src/lib.rs`); the container or micro-VM runtime of a
   mounted environment (`Runtime`, `crates/verona-exec/src/mounted.rs`); or
@@ -558,9 +621,9 @@ forms, and keeps stored forms byte-identical.
 
 A crate with words of its own defines them in `crates/<crate>/GLOSSARY.md`.
 Each one links back here and does not redefine a term from this file.
-`verona-types` and `verona-syntax` have none: the first defines only the
-two macros above, and the second's few terms are defined once, in its
-module docs.
+`verona-types` and `verona-syntax` have none: the first's words are
+shared vocabulary, defined in this file, and the second's few terms are
+defined once, in its module docs.
 
 - [`verona-model`](crates/verona-model/GLOSSARY.md): event forms, reducer,
   path, copy, retention and carry, scope markers, legal cut, transition
@@ -620,8 +683,8 @@ module docs.
   environment handle, tool timeouts, validation and repair, inline limit.
 - [`verona-tools-fs`](crates/verona-tools-fs/GLOSSARY.md): file state
   tracker, read before write, file snapshot, text format, dominant line
-  ending, binary, agent-ignored, near match, structural pattern, file watch,
-  byte caps in KiB.
+  ending, binary, agent-ignored, near match, structural pattern, file
+  watch.
 - [`verona-tools-patch`](crates/verona-tools-patch/GLOSSARY.md): patch,
   hunk, environment ID line, planned path, patch access, change and
   failure, context match, preferred line ending, edit style.
@@ -715,7 +778,7 @@ by line, so every row keeps this format:
      `&str` row, the issues that give the concept its own type or name.
 - A type that a macro generates counts as defined in the file that invokes
   the macro. A `string_id!` call spells out `pub struct Name(String);`, but
-  `define_id!` takes the name as its first argument, so a text search for
+  `define_id!` takes each id's bare name, so a text search for
   `struct SessionId` finds nothing. A `pub use` re-export is not a
   definition and is not listed.
 - Two rows share a type name only when they are different concepts, as the
@@ -723,13 +786,15 @@ by line, so every row keeps this format:
 
 | Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |
 | --- | --- | --- | --- | --- | --- |
-| Provider registration key | `ProviderId` | `crates/verona-catalog/src/model.rs` | `crates/verona-roles/src/prefs.rs` (duplicate, removed by #759) | any string, such as `anthropic` | #759 |
-| Model id, the provider's name for a model | `ModelId` | `crates/verona-catalog/src/model.rs` | `crates/verona-provider/src/request.rs` (duplicate, removed by #759); `crates/verona-roles/src/prefs.rs` (duplicate, removed by #759) | any string, such as `claude-opus-5-5` | #759 |
-| Role name | `RoleId` | `crates/verona-roles/src/role.rs` |  | any string, such as `main` | #759 |
+| Provider registration key | `ProviderId` | `crates/verona-types/src/provider.rs` |  | any string, such as `anthropic` | #759 |
+| Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` |  | any string, such as `claude-opus-5-5` | #759 |
+| Role name | `RoleId` | `crates/verona-types/src/role.rs` |  | any string, such as `main` | #759 |
 | Model family for prompt and tool variants | `ModelFamily` | `crates/verona-catalog/src/family.rs` |  | lowercase ASCII letters, digits, `-` and `_`, such as `claude` |  |
-| Adapter id | `String` | `crates/verona-provider/src/adapter.rs` |  | such as `anthropic` or `azure.<namespace>.<deployment>` | #731, #785 |
+| Parts of a model id: prefixes, base id and suffix | `ModelIdParts` | `crates/verona-types/src/model_id.rs` |  |  |  |
+| Model line, version and date of a Claude model id | `ClaudeParts` | `crates/verona-types/src/model_id.rs` |  |  |  |
+| Adapter id | `String` | `crates/verona-provider/src/adapter.rs` |  | such as `anthropic` or `azure.<namespace>.<deployment>` | #785 |
 | Binding namespace of provider-bound content | `String` | `crates/verona-content/src/block.rs` |  | such as `openai` | #785 |
-| Quota scope for rate limits | `&str` | `crates/verona-provider/src/http.rs` |  | such as `anthropic/count_tokens` | #759 |
+| Quota scope for rate limits | `&str` | `crates/verona-provider/src/http.rs` |  | such as `anthropic/count_tokens` |  |
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Tool name, as a tool gives it | `&str` | `crates/verona-tools/src/tool.rs` |  | ASCII letters, digits, `_` and `-` | #767 |
 | Qualified tool name, as the model calls it | `String` | `crates/verona-tools/src/registry.rs` |  | `read`, `{namespace}__{name}` or `mcp__{server}__{name}` | #767 |
@@ -763,12 +828,12 @@ by line, so every row keeps this format:
 | Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits | #760 |
 | Content digest for caches and file state | `ContentDigest` | `crates/verona-tokens/src/cache.rs` | `crates/verona-tools-fs/src/state.rs` (duplicate, removed by #760) | 64 lowercase hex digits, by `Display` only | #760 |
 | Spill handle | `SpillHandle` | `crates/verona-context/src/spill.rs` |  | `spill:` followed by 64 lowercase hex digits | #760 |
-| Wall-clock instant | `Timestamp` | `crates/verona-model/src/refs.rs` |  | a number: milliseconds since the Unix epoch, UTC | #762 |
-| Wall-clock instant in the journal | `UnixMillis` | `crates/verona-store/src/journal.rs` |  |  | #762 |
-| Injectable clock | `Clock` | `crates/verona-core/src/session.rs` |  |  | #762 |
+| Wall-clock instant | `Timestamp` | `crates/verona-types/src/time.rs` |  | a number: milliseconds since the Unix epoch, UTC |  |
+| Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
 | Credential secret in verona-credentials | `ApiKey` | `crates/verona-credentials/src/secret.rs` |  | never the value; `Display` prints `[REDACTED]` | #755 |
 | Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
 | Media type | `MediaType` | `crates/verona-store/src/objects.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
+| Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | by `Display` exactly, such as `32 KiB` or `1500 bytes`; no serde form |  |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |
 | Billed token counts for one response | `Usage` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) |  |  |
 | An amount of US dollars, finite and not negative | `Usd` | `crates/verona-types/src/money.rs` |  | a bare number, such as `0.75` |  |

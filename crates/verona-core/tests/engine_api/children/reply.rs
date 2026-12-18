@@ -155,7 +155,7 @@ async fn exhausted(script: Script, count: usize, internal: &str) {
     let f = Fixture::new();
     let provider = ScriptedProvider::new(script.turn(Turn::new().text("combined")));
     let engine = engine(&f, &provider, limit(count));
-    let parent = engine.open(start()).expect("open parent");
+    let parent = engine.open(start()).await.expect("open parent");
     let task = SystemIdGen.next_id();
     let child = engine
         .spawn_child(&parent, task, "first task")
@@ -232,7 +232,7 @@ async fn a_rejected_handoff_cannot_promote_the_last_tool_turn_to_an_answer() {
             .turn(Turn::new().text(HANDOFF.repeat(2000))),
     );
     let engine = engine(&f, &provider, limit(2));
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let task = SystemIdGen.next_id();
     let child = engine
         .spawn_child(&parent, task, "check notes")
@@ -274,7 +274,7 @@ async fn a_real_continuation_returns_its_structured_reply() {
     );
     let config = limit(3).with_output_contract(OutputContract::new(json!({"type":"integer"})));
     let engine = engine(&f, &provider, config);
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let child = engine
         .spawn_child(&parent, SystemIdGen.next_id(), "count results")
         .await
@@ -298,7 +298,7 @@ async fn a_child_can_answer_in_a_role_named_compaction() {
         ),
     );
     let engine = engine(&f, &provider, limit(1));
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let role = ChildRole {
         role: "compaction".into(),
         ..Default::default()
