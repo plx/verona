@@ -27,7 +27,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Still `String`: the `provider` fields (#759), tool call ids (#764 adds
+- Still `String`: the `provider` fields, which hold a binding namespace
+  and never a registration key (#785), tool call ids (#764 adds
   `ToolCallId` and `ServerToolCallId`) and `media_type` (#772 adds a
   `MediaType` that compares case-insensitively).
 

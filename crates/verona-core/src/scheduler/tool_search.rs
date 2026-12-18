@@ -7,7 +7,8 @@ use verona_context::tool_search::{self, DISPATCH, Target};
 use verona_model::{capability, id::ObjectRef};
 use verona_provider::request::ToolLoad;
 
-use super::{AgentLoop, LoopError, ToolCallBlock, ToolResult, Value};
+use super::arguments::{ArgumentCheck, Presented};
+use super::{AgentLoop, LoopError, Refusal, ToolCallBlock, ToolResult, Value};
 use crate::{capabilities::Document, controls::read_object};
 
 impl AgentLoop {
@@ -41,28 +42,41 @@ impl AgentLoop {
     /// Resolve only *deferred* names. The target, its arguments and origin pass
     /// through the ordinary scheduler, including approvals, cancellation and
     /// accounting. All calls in a batch see the same pre-search context.
+    ///
+    /// A `call_tool` call's own arguments are checked against the schema
+    /// `presented` for it, with repair, before its target is read (#912).
+    /// Returns what that check repaired or skipped, by call index, and adds
+    /// each call it cannot resolve to `refusals`.
     pub(super) fn resolve_dispatch(
         &self,
+        presented: &Presented,
         calls: &mut Cow<'_, [ToolCallBlock]>,
-    ) -> Result<BTreeMap<usize, String>, LoopError> {
+        refusals: &mut BTreeMap<usize, Refusal>,
+    ) -> Result<BTreeMap<usize, ArgumentCheck>, LoopError> {
         let dispatch = tool_search::installed(&self.setup.preamble.base, DISPATCH);
         let catalog = self.setup.preamble.deferred_tools();
-        let mut errors = BTreeMap::new();
+        let mut envelopes = BTreeMap::new();
         let mut active = None;
         for index in 0..calls.len() {
             if dispatch && calls[index].name == DISPATCH {
+                if let Err(refusal) = self.check_envelope(presented, index, calls, &mut envelopes) {
+                    refusals.insert(index, refusal);
+                    continue;
+                }
+                // Without a presented schema, the envelope's shape is still
+                // checked here.
                 let Ok(target) = serde_json::from_value::<Target>(calls[index].arguments.clone())
                 else {
-                    errors.insert(
+                    refusals.insert(
                         index,
-                        "expected a loaded tool name and an arguments object".into(),
+                        Refusal::other("expected a loaded tool name and an arguments object"),
                     );
                     continue;
                 };
                 if catalog.get(&target.name).is_none() {
-                    errors.insert(
+                    refusals.insert(
                         index,
-                        "call_tool requires a deferred tool in this epoch".into(),
+                        Refusal::other("call_tool requires a deferred tool in this epoch"),
                     );
                     continue;
                 }
@@ -78,15 +92,18 @@ impl AgentLoop {
                 active = Some(self.active_tools()?);
             }
             if !active.as_ref().is_some_and(|names| names.contains(name)) {
-                errors.insert(index, "the tool is deferred and has not been loaded".into());
-            } else if !self.still_offered(definition) {
-                errors.insert(
+                refusals.insert(
                     index,
-                    "the loaded tool changed since the epoch began".into(),
+                    Refusal::other("the tool is deferred and has not been loaded"),
+                );
+            } else if !self.still_offered(definition) {
+                refusals.insert(
+                    index,
+                    Refusal::other("the loaded tool changed since the epoch began"),
                 );
             }
         }
-        Ok(errors)
+        Ok(envelopes)
     }
 
     /// Only names returned by the installed search can select a frozen

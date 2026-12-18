@@ -13,7 +13,7 @@ use verona_tokens::estimator::{
 
 use futures::StreamExt;
 use verona_provider::adapter::Credentials;
-use verona_provider::request::ModelId;
+use verona_types::ModelId;
 
 use super::AnthropicClient;
 use crate::error::map_http_error;

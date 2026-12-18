@@ -123,6 +123,17 @@ and default request `params`. A provider preference takes `model`, `effort`
 Inside the `providers` section, `priority` is reserved for the priority
 order and is not a provider name.
 
+`max_output_tokens`, `parallel_tool_calls` and `stop_sequences` set the
+matching request options. Every other parameter, such as `temperature`, is
+sent as a provider-specific request field. A transport that speaks
+Anthropic Messages, including Claude on Amazon Bedrock and Vertex AI, reads
+these fields from the `anthropic` namespace and sends them as top-level
+Messages fields. Any other transport reads them under its own adapter ID:
+`openai` for OpenAI, the provider name for a configured OpenAI-compatible
+provider. OpenAI and OpenAI-compatible transports accept only the fields
+they know and reject any other before sending the request. Gemini accepts
+none.
+
 
 ## Decision roles
 

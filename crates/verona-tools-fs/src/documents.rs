@@ -12,6 +12,7 @@ use verona_tools::{
     context::ToolContext,
     result::{ClientRendering, ToolContent, ToolError, ToolResult},
 };
+use verona_types::ByteSize;
 
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 
@@ -22,6 +23,14 @@ pub use pdf::{extract_pdf_text, pdf_page_count, pdf_text_matches};
 
 const MAX_INPUT: usize = 32 * 1024 * 1024;
 static WORKERS: Semaphore = Semaphore::const_new(2);
+
+/// The error for a document over [`MAX_INPUT`].
+fn too_large() -> ToolError {
+    ToolError::failed(format!(
+        "document exceeds the {} input limit",
+        ByteSize::from_len(MAX_INPUT)
+    ))
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
@@ -56,7 +65,6 @@ pub(crate) async fn read_bytes(
     path: &Path,
     length: u64,
 ) -> Result<Vec<u8>, ToolError> {
-    let too_large = || ToolError::failed("document exceeds the 32 MiB input limit");
     if length > MAX_INPUT as u64 {
         return Err(too_large());
     }
@@ -91,11 +99,13 @@ impl Input {
         ctx: &ToolContext,
         offset: usize,
         limit: usize,
-        max_text: usize,
+        max_text: ByteSize,
         tracker: &FileStateTracker,
     ) -> Result<ToolResult, ToolError> {
+        // A budget larger than memory can hold leaves the text uncut.
+        let max_text = max_text.to_usize().unwrap_or(usize::MAX);
         if self.bytes.len() > MAX_INPUT {
-            return Err(ToolError::failed("document exceeds the 32 MiB input limit"));
+            return Err(too_large());
         }
         let token = ctx.cancellation().clone();
         let permit = tokio::select! {

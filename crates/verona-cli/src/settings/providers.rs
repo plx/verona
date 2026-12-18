@@ -14,10 +14,10 @@ use verona_provider_anthropic::client::AnthropicClient;
 use verona_provider_compat::gemini::{self, GeminiClient};
 use verona_provider_openai::client::OpenAiClient;
 use verona_roles::{
-    prefs::{ProviderId, SessionOverride},
+    prefs::SessionOverride,
     resolve::{Availability, ModelCatalog, ProviderAvailability, Resolution, Resolver},
-    role::RoleId,
 };
+use verona_types::{ProviderId, RoleId};
 
 /// A provider whose transport is built into this binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +83,10 @@ impl BuiltinProvider {
     }
 
     /// The API root from this provider's base-URL variable, if it is set.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#752 reads the base URLs from verona-config's environment snapshot"
+    )]
     fn base_url(self) -> Result<Option<String>> {
         let var = self.base_url_var();
         std::env::var_os(var)

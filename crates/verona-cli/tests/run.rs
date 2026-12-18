@@ -1,4 +1,10 @@
 //! Execute the headless CLI against scripted Anthropic events (#118).
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary, git and kill as child processes, and the opt-in tests and regression reports read their switches from the environment"
+)]
+
 #[path = "run/ask_user.rs"]
 mod ask_user;
 #[path = "run/chat.rs"]
@@ -741,8 +747,9 @@ fn project_store(fixture: &Fixture) -> verona_store::layout::ProjectStore {
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
     let layout = StorageLayout::under_home(fixture.0.join("home"));
-    let project =
-        layout.project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture project"));
+    let project = layout
+        .project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture project"))
+        .expect("project data");
     ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open fixture store")
 }
 
