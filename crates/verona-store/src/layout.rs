@@ -110,7 +110,6 @@ pub fn catalog_file(project: &Path) -> PathBuf {
 
 /// An error from opening or scanning a project's files.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum LayoutError {
     /// A filesystem operation failed.
     #[error("{action} {path:?}: {source}")]

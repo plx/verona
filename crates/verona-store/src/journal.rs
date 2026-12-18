@@ -177,7 +177,6 @@ pub type WithinAppend<'a> =
 
 /// An error from the journal.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum JournalError {
     /// The session's head was not the one the writer expected, so nothing was
     /// appended. Read the events after `expected`, then decide again.

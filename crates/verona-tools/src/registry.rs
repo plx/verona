@@ -49,7 +49,6 @@ pub const NAMESPACE_SEPARATOR: &str = "__";
 /// order, then by namespace.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[non_exhaustive]
 pub enum ToolOrigin {
     /// Shipped with Verona. Built-in tools keep their bare names.
     Builtin,
@@ -122,7 +121,6 @@ impl fmt::Display for ToolOrigin {
 
 /// Why the registry refused a tool.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum RegistryError {
     /// Another tool already has this qualified name.
     #[error("tool `{name}` from {new} collides with the tool of the same name from {existing}")]

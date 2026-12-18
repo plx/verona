@@ -477,7 +477,13 @@ pub(crate) fn env_error(action: &str, path: &str, error: EnvError) -> ToolError 
         EnvError::PermissionDenied { .. } => ToolError::failed(format!(
             "Could not {action} {path}: permission denied. The file may be read-only."
         )),
-        other => ToolError::failed(format!("Could not {action} {path}: {other}.")),
+        other @ (EnvError::NotFound { .. }
+        | EnvError::Unsupported { .. }
+        | EnvError::Io { .. }
+        | EnvError::Backend(_)
+        | EnvError::Process(_)) => {
+            ToolError::failed(format!("Could not {action} {path}: {other}."))
+        }
     }
 }
 

@@ -864,7 +864,13 @@ fn env_error_result(env: &dyn Environment, shown: &str, error: &EnvError) -> Too
         EnvError::PermissionDenied { .. } => {
             ToolResult::error(format!("{shown} cannot be read: permission denied."))
         }
-        _ => ToolResult::error(format!("{shown} cannot be read: {error}.")),
+        EnvError::InvalidPath { .. }
+        | EnvError::NotFound { .. }
+        | EnvError::NotADirectory { .. }
+        | EnvError::Unsupported { .. }
+        | EnvError::Io { .. }
+        | EnvError::Backend(_)
+        | EnvError::Process(_) => ToolResult::error(format!("{shown} cannot be read: {error}.")),
     }
 }
 

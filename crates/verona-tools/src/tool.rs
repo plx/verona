@@ -181,6 +181,7 @@ impl ToolVariant {
 /// The registry takes it once per tool, under the tool's qualified name, so
 /// the definitions it hands out are byte-for-byte stable.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+// Forces construction through `ToolDefinition::new` outside this crate.
 #[non_exhaustive]
 pub struct ToolDefinition {
     /// The name the model calls the tool by.

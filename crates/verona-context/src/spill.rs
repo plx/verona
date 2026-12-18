@@ -353,7 +353,6 @@ pub struct SpillPage {
 
 /// Why spilling or reading spilled output failed.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SpillError {
     /// The object store failed, or has no object for the handle.
     #[error(transparent)]

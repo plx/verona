@@ -429,9 +429,16 @@ impl Engine {
             .store
             .try_session_writer(id)
             .map(EngineLock)
-            .map_err(|error| match error {
-                verona_store::sessions::SessionError::ActiveWriter(_) => invalid(error.to_string()),
-                other => storage(other),
+            .map_err(|error| {
+                use verona_store::sessions::SessionError;
+                match error {
+                    SessionError::ActiveWriter(_) => invalid(error.to_string()),
+                    SessionError::NotFound(_)
+                    | SessionError::Lease(_)
+                    | SessionError::Object(_)
+                    | SessionError::Journal(_)
+                    | SessionError::Projection(_) => storage(error),
+                }
             })
     }
 
