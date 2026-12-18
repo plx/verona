@@ -121,6 +121,32 @@ impl BuiltinProvider {
             }
         })
     }
+
+    /// This provider's headless transport with `catalog`, and, when the
+    /// transport reads model capabilities from its catalog, how to rebuild
+    /// it for another one. Rebuilt clients share the original's connection
+    /// pool.
+    fn cataloged(
+        self,
+        catalog: &Arc<Catalog>,
+    ) -> Result<(Arc<dyn ProviderAdapter>, Option<Rebuild>)> {
+        fn rebuildable<C: ProviderAdapter + Clone + 'static>(
+            client: C,
+            with_catalog: fn(C, Arc<Catalog>) -> C,
+        ) -> (Arc<dyn ProviderAdapter>, Option<Rebuild>) {
+            let template = client.clone();
+            let rebuild: Rebuild =
+                Box::new(move |catalog| Arc::new(with_catalog(template.clone(), catalog)));
+            (Arc::new(client), Some(rebuild))
+        }
+        Ok(match self {
+            Self::Anthropic => {
+                rebuildable(anthropic(Some(catalog))?, AnthropicClient::with_catalog)
+            }
+            Self::OpenAi => rebuildable(openai(Some(catalog))?, OpenAiClient::with_catalog),
+            Self::Google => (self.adapter(Some(catalog))?, None),
+        })
+    }
 }
 
 /// The ids of the built-in providers, in the default provider order.
@@ -133,17 +159,6 @@ pub(crate) const SUPPORTED: [&str; BuiltinProvider::ALL.len()] = {
     }
     ids
 };
-
-/// The headless transport for `provider`, lowering against `catalog` as
-/// [`BuiltinProvider::adapter`] does.
-pub(crate) fn adapter(
-    provider: &str,
-    catalog: Option<&Arc<Catalog>>,
-) -> Result<Arc<dyn ProviderAdapter>> {
-    BuiltinProvider::from_id(provider)
-        .context("no headless transport registered for this provider")?
-        .adapter(catalog)
-}
 
 /// The Anthropic client, honoring its base-URL variable and lowering
 /// against `catalog` when one is given.
@@ -175,33 +190,6 @@ fn openai(catalog: Option<&Arc<Catalog>>) -> Result<OpenAiClient> {
 /// [`RoleProviders::bind_catalog`].
 type Rebuild = Box<dyn Fn(Arc<Catalog>) -> Arc<dyn ProviderAdapter> + Send + Sync>;
 
-/// The headless transport for `provider` with `catalog`, and, when the
-/// transport reads model capabilities from its catalog, how to rebuild it
-/// for another one. Rebuilt clients share the original's connection pool.
-fn cataloged(
-    provider: &str,
-    catalog: &Arc<Catalog>,
-) -> Result<(Arc<dyn ProviderAdapter>, Option<Rebuild>)> {
-    fn rebuildable<C: ProviderAdapter + Clone + 'static>(
-        client: C,
-        with_catalog: fn(C, Arc<Catalog>) -> C,
-    ) -> (Arc<dyn ProviderAdapter>, Option<Rebuild>) {
-        let template = client.clone();
-        let rebuild: Rebuild =
-            Box::new(move |catalog| Arc::new(with_catalog(template.clone(), catalog)));
-        (Arc::new(client), Some(rebuild))
-    }
-    Ok(match provider {
-        verona_provider_anthropic::lower::PROVIDER => {
-            rebuildable(anthropic(Some(catalog))?, AnthropicClient::with_catalog)
-        }
-        verona_provider_openai::lower::PROVIDER => {
-            rebuildable(openai(Some(catalog))?, OpenAiClient::with_catalog)
-        }
-        _ => (adapter(provider, Some(catalog))?, None),
-    })
-}
-
 /// A single resolution snapshot. A credential helper is evaluated at most once per provider.
 pub(crate) struct HeadlessProviders {
     pub(crate) registry: RoleProviders,
@@ -226,7 +214,9 @@ impl HeadlessProviders {
         for provider in SUPPORTED.into_iter().chain(chat.names()) {
             let transport: Arc<dyn ProviderAdapter> = if let Some(client) = chat.client(provider) {
                 client
-            } else if let Ok((transport, rebuild)) = cataloged(provider, &shared) {
+            } else if let Some(builtin) = BuiltinProvider::from_id(provider)
+                && let Ok((transport, rebuild)) = builtin.cataloged(&shared)
+            {
                 rebuilds.extend(rebuild.map(|rebuild| (provider, rebuild)));
                 transport
             } else {
