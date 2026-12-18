@@ -22,7 +22,7 @@ use verona_model::id::{ObjectRef, SessionId};
 use verona_store::{
     journal::SqliteJournal,
     layout::{OBJECTS_DIR, ProjectStore, SESSIONS_DIR, session_file},
-    objects::{Digest, FsObjectStore, ObjectStore},
+    objects::{FsObjectStore, ObjectStore},
     schema::StoreOptions,
 };
 use verona_telemetry::usage::UsageReport;
@@ -74,7 +74,7 @@ pub(crate) fn run(args: &UsageArgs, out: &mut impl Write) -> Result<()> {
         }
     } else {
         let identity = ProjectIdentity::resolve(args.cwd.as_deref().unwrap_or(Path::new(".")))?;
-        let project = layout.project_data(&identity);
+        let project = layout.project_data(&identity)?;
         add_project(
             &mut report,
             &catalog,
@@ -127,7 +127,7 @@ fn add_project(
                 .is_none_or(|(previous, _)| *previous != version)
             {
                 let object = objects
-                    .get(&Digest::from_bytes(*version.digest()))
+                    .get(version.as_digest())
                     .with_context(|| format!("reading catalog {version} for session {id}"))?;
                 let frozen = Catalog::thaw(&object.bytes)
                     .with_context(|| format!("decoding catalog {version} for session {id}"))?;

@@ -133,7 +133,7 @@ async fn a_rejected_finish_is_still_discoverable_after_success_and_cold_replay()
         .permissions(scheduler)
         .interactive_approvals()
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle.submit(message(&handle)).await.unwrap();
     approve_lifecycle(
         &handle,

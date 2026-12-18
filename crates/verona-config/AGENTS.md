@@ -10,8 +10,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   (secrets), `verona-telemetry` (`VERONA_LOG`, `RUST_LOG`, `NO_COLOR`), and
   code that copies named variables into a child whose environment it
   cleared (checkpoint Git, exec login capture). `verona-instructions`
-  takes its values from its caller. Today four crates resolve the home four
-  ways, and no snapshot exists yet (#752).
+  takes its values from its caller. The snapshot is `EnvSnapshot`
+  (`src/env_snapshot.rs`).
 - `verona-store` owns the names inside a project directory
   (`crates/verona-store/src/layout.rs`); name none of them here.
 

@@ -35,7 +35,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - The proxy's `reqwest` client
   (`crates/verona-sandbox/src/proxy/destination.rs`) is the one deliberate
   exception to `HttpClient`: pinned public addresses, no proxy, no
-  redirect, one attempt (#749 adds the reason comment).
+  redirect, one attempt (its `#[expect]` reason says why).
 - `Settings` is a registered section in `BUILTIN_SECTIONS`
   (`crates/verona-config/src/schema.rs`).
 

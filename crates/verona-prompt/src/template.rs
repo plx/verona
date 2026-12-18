@@ -29,6 +29,7 @@ use minijinja::syntax::SyntaxConfig;
 use minijinja::value::{Kwargs, StringInput};
 use minijinja::{AutoEscape, Environment, ErrorKind, UndefinedBehavior, Value};
 use serde::{Deserialize, Serialize};
+use verona_types::Blake3Digest;
 
 /// The prefix of a digest's text form, naming the hash function.
 const DIGEST_PREFIX: &str = "blake3:";
@@ -78,22 +79,10 @@ impl FromStr for TemplateDigest {
     type Err = DigestParseError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let invalid = || DigestParseError(text.to_owned());
-        let hex = text.strip_prefix(DIGEST_PREFIX).ok_or_else(invalid)?;
-        if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return Err(invalid());
-        }
-        // Every byte is a lowercase hex digit, checked above.
-        let nibble = |digit: u8| match digit {
-            b'0'..=b'9' => digit - b'0',
-            _ => digit - b'a' + 10,
-        };
-        let mut bytes = [0_u8; 32];
-        let (pairs, _) = hex.as_bytes().as_chunks::<2>();
-        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-            *byte = (nibble(*high) << 4) | nibble(*low);
-        }
-        Ok(Self(bytes))
+        // The same form as `Blake3Digest`'s prefixed one, so parse it there.
+        Blake3Digest::parse_prefixed(text)
+            .map(|digest| Self(*digest.as_bytes()))
+            .map_err(|_| DigestParseError(text.to_owned()))
     }
 }
 
@@ -151,7 +140,6 @@ pub struct Rendered {
 
 /// An error from registering or rendering a template.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum TemplateError {
     /// The id is empty, absolute, or has an empty, `.`, or `..` segment.
     #[error("invalid template id {id:?}: {reason}")]
@@ -284,7 +272,7 @@ pub fn truncate_middle(text: &str, max_chars: usize, marker: &str) -> String {
     out
 }
 
-#[allow(
+#[expect(
     clippy::needless_pass_by_value,
     reason = "minijinja filters take their arguments by value"
 )]
@@ -309,7 +297,7 @@ fn truncate_middle_filter(
     Ok(truncate_middle(value.as_str(), max_chars, marker))
 }
 
-#[allow(
+#[expect(
     clippy::needless_pass_by_value,
     reason = "minijinja filters take their arguments by value"
 )]
@@ -454,10 +442,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "minijinja filters take their arguments by value"
-    )]
     fn truncate_middle_filter() {
         let ctx = context!(s => "abcdefghij", n => 1_234_567);
         assert_eq!(
@@ -498,10 +482,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "minijinja filters take their arguments by value"
-    )]
     fn json_filter() {
         let ctx = context!(v => context!(name => "a\"b", tags => vec!["x", "<y>"], n => 3));
         assert_eq!(

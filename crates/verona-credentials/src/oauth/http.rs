@@ -3,8 +3,8 @@
 use std::{io::Read, time::Duration};
 
 use oauth2::{HttpRequest, HttpResponse};
-use reqwest::blocking::Client;
 use url::{Host, Url};
+use verona_provider::http::{BlockingHttpClient, HttpConfig};
 
 use super::OAuthError;
 
@@ -26,19 +26,23 @@ pub(super) fn endpoint(raw: &str) -> Result<Url, OAuthError> {
     Ok(url)
 }
 
-pub(super) struct Http(Client);
+/// The most time one token endpoint request may take, from connecting until
+/// its body has been read.
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Verona's blocking client policy (connect timeout, user agent, proxy) for
+/// `oauth2`'s synchronous interface. Redirects are off, so a request and the
+/// grant it carries reach only the checked endpoint.
+pub(super) struct Http(BlockingHttpClient);
 
 impl Http {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#749 builds the blocking OAuth client through HttpClient's policy"
-    )]
     pub(super) fn new() -> Result<Self, OAuthError> {
-        let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|_| OAuthError::Transport)?;
+        let client = BlockingHttpClient::new(
+            HttpConfig::default(),
+            reqwest::redirect::Policy::none(),
+            TIMEOUT,
+        )
+        .map_err(|_| OAuthError::Transport)?;
         Ok(Self(client))
     }
 }
@@ -76,5 +80,22 @@ impl oauth2::SyncHttpClient for Http {
             return Err(OAuthError::Transport);
         }
         result.body(bytes).map_err(|_| OAuthError::Transport)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_requests_have_a_connect_timeout_and_a_total_bound() {
+        let http = Http::new().unwrap();
+        assert_eq!(http.0.config().connect_timeout, Duration::from_secs(10));
+        let request = http
+            .0
+            .request(reqwest::Method::POST, "https://issuer.example/token")
+            .build()
+            .unwrap();
+        assert_eq!(request.timeout(), Some(&Duration::from_secs(20)));
     }
 }

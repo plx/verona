@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use verona_context::spill::{ReadWindow, SpillHandle, Spiller};
-use verona_provider::request::ToolDefinition;
+use verona_provider::request::{PreambleSource, ToolDefinition};
 use verona_tools::context::{EnvironmentHandle, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::registry::{RegistryError, ToolOrigin};
@@ -16,11 +16,11 @@ use verona_tools::tool::Tool;
 
 use crate::r#loop::LoopSetup;
 use crate::session::Session;
-use verona_store::objects::{Digest, ObjectError};
+use verona_store::objects::ObjectError;
 
 pub(super) const NAME: &str = "read_spill";
 const PAGE_BYTES: u64 = 32 * 1024;
-const SOURCE: &str = "preamble:verona:read_spill";
+const SOURCE: PreambleSource<'static> = PreambleSource::Builtin("read_spill");
 
 pub(super) fn advertised(setup: &LoopSetup) -> bool {
     setup
@@ -28,7 +28,7 @@ pub(super) fn advertised(setup: &LoopSetup) -> bool {
         .base
         .tools
         .iter()
-        .any(|t| t.source.as_str() == SOURCE && t.spec.name() == NAME)
+        .any(|t| t.source.as_preamble() == Some(SOURCE) && t.spec.name() == NAME)
 }
 
 /// Freeze a reader into new tool-using epochs. Existing epochs retain their
@@ -103,9 +103,7 @@ pub(super) fn access(
         .filter_map(|op| op.result_ref)
     {
         // Other operation families can have differently shaped results.
-        let object = session
-            .store()
-            .get(&Digest::from_bytes(*reference.digest()))?;
+        let object = session.store().get(reference.as_digest())?;
         if let Ok(record) = serde_json::from_slice::<RecordedOutput>(&object.bytes)
             && record.truncation.is_some_and(|t| t.handle == args.handle)
         {

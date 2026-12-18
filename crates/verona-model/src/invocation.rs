@@ -17,6 +17,27 @@ use serde::{Deserialize, Serialize};
 use crate::id::{EpochId, InvocationId, ObjectRef, RevisionId, Seq};
 use crate::refs::{EntryRef, EventRef, SourceRef};
 
+/// The wire format an adapter lowered an invocation's request in. Spec 13.1.
+///
+/// An adapter id names an adapter instance, not the format it speaks.
+/// Bedrock and Vertex AI serve Claude over Messages, and Azure OpenAI and
+/// Open Responses servers speak Responses. The format decides which
+/// conversation rules apply when the invocation is replayed, such as when a
+/// protocol group is complete. The set is closed, so every match on it names
+/// every dialect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireDialect {
+    /// Anthropic Messages.
+    Messages,
+    /// OpenAI Responses.
+    Responses,
+    /// OpenAI-compatible Chat Completions.
+    ChatCompletions,
+    /// Google Gemini `GenerateContent`.
+    Gemini,
+}
+
 /// The frozen input of one model invocation. Spec 13.1.
 ///
 /// The frontier, `observed_through_seq`, says which events were available
@@ -51,6 +72,11 @@ pub struct InvocationInput {
     /// The adapter's version. A changed adapter can produce a different
     /// request from the same working context.
     pub adapter_version: String,
+    /// The format the adapter declared for the model and lowered the
+    /// request in. An input recorded before inputs carried it has none, and
+    /// replay falls back to a rule on `adapter_id` (13.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire_dialect: Option<WireDialect>,
     /// Model, effort, limits, and other request parameters.
     pub model_config_ref: ObjectRef,
 
@@ -185,6 +211,7 @@ pub struct InvocationProgressed {
 /// #     control_revision_ref: EventRef { session_id: ids.next_id(), event_id: ids.next_id() },
 /// #     adapter_id: "anthropic".into(),
 /// #     adapter_version: "1".into(),
+/// #     wire_dialect: None,
 /// #     model_config_ref: ObjectRef::of(b"config"),
 /// #     request_ref: ObjectRef::of(b"request"),
 /// #     source_map_ref: None,
@@ -309,6 +336,7 @@ mod tests {
             },
             adapter_id: "anthropic-messages".into(),
             adapter_version: "0.1.0".into(),
+            wire_dialect: Some(WireDialect::Messages),
             model_config_ref: ObjectRef::of(br#"{"model":"claude-opus-5-5"}"#),
             request_ref: ObjectRef::of(b"request"),
             source_map_ref: Some(ObjectRef::of(b"map")),
@@ -324,8 +352,10 @@ mod tests {
         let full = input(&ids);
         let json = round_trip(&full);
         assert_eq!(json["observed_through_seq"], 200);
+        assert_eq!(json["wire_dialect"], "messages");
 
         let minimal = InvocationInput {
+            wire_dialect: None,
             source_map_ref: None,
             omitted_bound_content: vec![],
             cache_marks: None,
@@ -334,6 +364,7 @@ mod tests {
         };
         let json = round_trip(&minimal);
         for absent in [
+            "wire_dialect",
             "source_map_ref",
             "cache_marks",
             "reported_transformations_ref",
@@ -341,6 +372,45 @@ mod tests {
             assert!(json.get(absent).is_none(), "{absent}");
         }
         assert_eq!(json["omitted_bound_content"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn wire_dialects_have_their_names() {
+        for (dialect, name) in [
+            (WireDialect::Messages, "messages"),
+            (WireDialect::Responses, "responses"),
+            (WireDialect::ChatCompletions, "chat_completions"),
+            (WireDialect::Gemini, "gemini"),
+        ] {
+            assert_eq!(round_trip(&dialect), name);
+        }
+        assert!(serde_json::from_str::<WireDialect>(r#""openai""#).is_err());
+    }
+
+    #[test]
+    fn an_input_recorded_without_a_dialect_reads_back_byte_for_byte() {
+        // Written by the harness before inputs recorded their dialect.
+        let old = concat!(
+            r#"{"invocation_id":"inv_00000000000170008000000000000001","#,
+            r#""context_revision_id":"rev_00000000000270008000000000000002","#,
+            r#""epoch_id":"epo_00000000000370008000000000000003","#,
+            r#""preamble_ref":"blake3:944dea60a5facd39a314c69539aaf4b01a620146655ea3ec9077370669b4b5e5","#,
+            r#""observed_through_seq":200,"included_source_refs":[],"#,
+            r#""control_revision_ref":{"session_id":"ses_00000000000070008000000000000000","#,
+            r#""event_id":"evt_00000000000670008000000000000006"},"#,
+            r#""adapter_id":"azure.r.d","adapter_version":"1","#,
+            r#""model_config_ref":"blake3:cc970cfc567a4b5f652c54d5a6127697acfa01c9a1858f7531b6677eabcf5b9a","#,
+            r#""request_ref":"blake3:154b69cbf0aaa75b1d1af2d159ed0593c3449a125287ed064c23bfd7cad0a0f9","#,
+            r#""omitted_bound_content":[]}"#,
+        );
+        let input: InvocationInput = serde_json::from_str(old).unwrap();
+        assert_eq!(input.wire_dialect, None);
+        assert_eq!(serde_json::to_string(&input).unwrap(), old);
+        let record = InvocationRecord::prepared(input);
+        let json = serde_json::to_string(&record).unwrap();
+        assert!(json.contains(old), "{json}");
+        let back: InvocationRecord = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, record);
     }
 
     #[test]

@@ -18,10 +18,7 @@ use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_exec::login::LoginSnapshot;
 use verona_model::{event::SnapshotRecorded, id::Seq};
 use verona_store::{
-    catalog::ModelIndexer,
-    journal::Journal,
-    layout::ProjectStore,
-    objects::{Digest, ObjectStore},
+    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
 };
 
 fn executable(path: &Path, source: &str) {
@@ -99,7 +96,9 @@ async fn resume(f: &Fixture, url: &str, id: SessionId) {
 
 fn store(f: &Fixture) -> ProjectStore {
     let layout = StorageLayout::under_home(f.root.join("home"));
-    let paths = layout.project_data(&ProjectIdentity::resolve(&f.root).expect("fixture identity"));
+    let paths = layout
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture identity"))
+        .expect("project data");
     ProjectStore::open(paths.dir(), Arc::new(ModelIndexer)).expect("project data")
 }
 
@@ -117,7 +116,7 @@ fn snapshots(f: &Fixture, id: SessionId) -> Vec<LoginSnapshot> {
         .map(|record| {
             let object = store
                 .objects()
-                .get(&Digest::from_bytes(*record.snapshot_ref.digest()))
+                .get(record.snapshot_ref.as_digest())
                 .expect("snapshot object");
             serde_json::from_slice(&object.bytes).expect("redacted snapshot")
         })
@@ -276,7 +275,9 @@ async fn a_new_session_observes_a_changed_profile_but_missing_private_data_never
     assert_ne!(first, second);
     super::secret_output::assert_storage_scrubbed(&f.root.join("home/data"), b"private-alias");
     let layout = StorageLayout::under_home(f.root.join("home"));
-    let paths = layout.project_data(&ProjectIdentity::resolve(&f.root).expect("fixture identity"));
+    let paths = layout
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture identity"))
+        .expect("project data");
     let LoginSnapshot::Captured { digest, .. } = &snapshots(&f, first)[1] else {
         panic!("expected a captured login");
     };

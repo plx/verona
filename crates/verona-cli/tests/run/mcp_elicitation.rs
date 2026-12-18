@@ -16,11 +16,7 @@ use verona_model::{
     id::{OperationId, SessionId},
     operation::OperationState,
 };
-use verona_store::{
-    catalog::ModelIndexer,
-    layout::ProjectStore,
-    objects::{Digest, ObjectStore},
-};
+use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::ObjectStore};
 
 type Wire = Client<BufReader<ChildStdout>, ChildStdin>;
 
@@ -138,8 +134,9 @@ fn operations(
     forms: &[(&Value, OperationState)],
 ) {
     let layout = StorageLayout::under_home(f.root.join("home"));
-    let project =
-        layout.project_data(&ProjectIdentity::resolve(&f.root).expect("fixture checkout"));
+    let project = layout
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture checkout"))
+        .expect("project data");
     let store = ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open project");
     let session: SessionId = session
         .as_str()
@@ -166,7 +163,7 @@ fn operations(
         assert!(op.origin_invocation_id.is_none());
         let request = store
             .objects()
-            .get(&Digest::from_bytes(*op.request_ref.digest()))
+            .get(op.request_ref.as_digest())
             .expect("form record");
         assert_eq!(
             serde_json::from_slice::<Value>(&request.bytes).expect("recorded request payload"),

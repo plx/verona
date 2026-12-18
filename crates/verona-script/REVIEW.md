@@ -36,8 +36,9 @@ to `verona-script`.
 - `MontyRuntime::new` accepts only an absolute worker path that reports exactly
   `monty-runtime {MONTY_VERSION}`. Steps run in `spawn_blocking` (`advance`,
   `src/tools.rs`), and `isolated` (`src/monty/worker.rs`) gives each step its
-  own thread and runtime, so a step never blocks a Tokio worker. Today the
-  `--version` probe has no timeout (#751).
+  own thread and runtime, so a step never blocks a Tokio worker. The
+  `--version` probe runs through `verona_process::run` and is killed, with its
+  process group, after `VERSION_PROBE_TIMEOUT`.
 - A change to `src/monty/` or to the engine's script path passes
   `python3 crates/verona-script/tests/worker/check.py`. It installs the pinned
   worker from `tests/worker/requirements.txt` and runs the ignored tests here

@@ -13,7 +13,7 @@ use crate::{
 };
 
 // Enumerate roots only. Both generators walk references to the nested Rust types.
-#[allow(
+#[expect(
     dead_code,
     reason = "never built; only its schema and TypeScript derives are used"
 )]

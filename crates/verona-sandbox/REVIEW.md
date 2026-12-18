@@ -39,6 +39,6 @@ to `verona-sandbox`.
   body or credential from the command passes. It resolves the domain once,
   requires every address to be public on port 443, pins them, follows no
   redirect and does not retry. Its `reqwest` client is the deliberate exception
-  to `HttpClient` (#749).
+  to `HttpClient`, and its `#[expect(clippy::disallowed_methods)]` says why.
 - `Settings` is the `[sandbox]` section, registered in `BUILTIN_SECTIONS`
   (`crates/verona-config/src/schema.rs`). ([GLOSSARY.md](GLOSSARY.md))

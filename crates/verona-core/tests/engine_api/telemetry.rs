@@ -2,6 +2,7 @@
 
 use super::*;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
+use tracing::instrument::WithSubscriber;
 use verona_provider::{
     error::{ErrorDetail, ProviderError},
     event::Usage,
@@ -9,7 +10,7 @@ use verona_provider::{
 use verona_telemetry::export::Exporter;
 use verona_telemetry::init::{FileSink, LogConfig};
 
-fn locally<T>(fixture: &Fixture, open: impl FnOnce() -> T) -> T {
+async fn locally<T>(fixture: &Fixture, open: impl Future<Output = T>) -> T {
     let dispatch = LogConfig {
         filter: Some("verona_telemetry::span=info".into()),
         stderr: None,
@@ -18,9 +19,9 @@ fn locally<T>(fixture: &Fixture, open: impl FnOnce() -> T) -> T {
     }
     .build()
     .expect("local JSON subscriber");
-    // Only opening runs under this subscriber. The engine commits from
-    // other tasks after the thread-local dispatcher has been restored.
-    tracing::dispatcher::with_default(&dispatch, open)
+    // Only opening runs under this subscriber, also its blocking part on
+    // another thread. The engine commits from other tasks.
+    open.with_subscriber(dispatch).await
 }
 
 fn local_events(fixture: &Fixture) -> Vec<Value> {
@@ -186,7 +187,7 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
         .with_commands(commands)
         .telemetry(Some(exporter.clone()))
         .build();
-    let handle = locally(&f, || engine.open(start())).unwrap();
+    let handle = locally(&f, engine.open(start())).await.unwrap();
     let id = handle.id();
     let command = invoke(&handle, "private-id", "task", &["change", "scope_finish"]);
     handle.submit(command.clone()).await.unwrap();
@@ -240,12 +241,14 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
         .configured_builder(ScriptedProvider::new(Script::new()), true)
         .telemetry(Some(exporter.clone()))
         .build();
-    let next = locally(&f, || {
+    let next = locally(
+        &f,
         engine.open(ClientCommand::new(
             "resume",
             Command::ResumeSession { session: id },
-        ))
-    })
+        )),
+    )
+    .await
     .unwrap();
     next.submit(command).await.unwrap();
     drop((next, engine));
@@ -281,7 +284,7 @@ async fn failed_dispatch_and_rejected_tool_are_closed_without_raw_errors_or_untr
         )
         .telemetry(Some(exporter.clone()))
         .build();
-    let handle = locally(&f, || engine.open(start())).unwrap();
+    let handle = locally(&f, engine.open(start())).await.unwrap();
     handle.submit(message(&handle)).await.unwrap();
     assert!(handle.wait_idle().await.is_err());
     drop((handle, engine));

@@ -42,21 +42,21 @@ struct State {
 }
 
 impl ProgressSink for Window {
-    fn report(&self, update: Progress) {
+    fn report(&self, progress: Progress) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let value = update.progress;
+        let value = progress.progress;
         if state.closed
             || !value.is_finite()
             || value < 0.0
             || state.last.is_some_and(|last| value <= last)
-            || update
+            || progress
                 .total
                 .is_some_and(|total| !total.is_finite() || total < value)
         {
             return;
         }
         state.last = Some(value);
-        self.sink.report(update);
+        self.sink.report(progress);
     }
 }
 
@@ -85,6 +85,7 @@ impl ToolContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::test_operation_id;
     use proptest::prelude::*;
 
     #[derive(Default)]
@@ -102,7 +103,7 @@ mod tests {
             sequence in proptest::collection::vec(-25i32..80, 0..128)
         ) {
             let seen = Arc::new(Seen::default());
-            let ctx = ToolContext::new("op").with_progress(seen.clone());
+            let ctx = ToolContext::new(test_operation_id(1)).with_progress(seen.clone());
             let (call, active) = ctx.for_call();
             let mut expected = Vec::new();
             for value in sequence {

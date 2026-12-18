@@ -13,7 +13,9 @@ verona-catalog = { workspace = true }
 verona-content = { workspace = true }
 verona-model = { workspace = true }
 verona-exec = { workspace = true }
+verona-provider = { workspace = true }
 verona-tools-fs = { workspace = true }
+verona-types = { workspace = true }
 base64 = { workspace = true }
 reqwest = { workspace = true }
 blake3 = { workspace = true }

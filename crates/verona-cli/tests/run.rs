@@ -743,8 +743,9 @@ fn project_store(fixture: &Fixture) -> verona_store::layout::ProjectStore {
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
     let layout = StorageLayout::under_home(fixture.root.join("home"));
-    let project =
-        layout.project_data(&ProjectIdentity::resolve(&fixture.root).expect("fixture project"));
+    let project = layout
+        .project_data(&ProjectIdentity::resolve(&fixture.root).expect("fixture project"))
+        .expect("project data");
     ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open fixture store")
 }
 
@@ -1304,6 +1305,140 @@ async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
         );
         assert!(!body.to_string().contains("fixture-openai-key"));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refreshed_catalog_decides_openai_reasoning_support() {
+    let fixture = Fixture::new();
+    let models = MockServer::start().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(responses_reply(&json!({
+            "type":"message","id":"msg_fixture","role":"assistant","status":"completed",
+            "content":[{"type":"output_text","text":"Done.","annotations":[]}]
+        })))
+        .expect(2)
+        .mount(&provider)
+        .await;
+    let run = || async {
+        let out = fixture
+            .command("http://127.0.0.1:1")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env("OPENAI_API_KEY", "fixture-openai-key")
+            .env("OPENAI_BASE_URL", format!("{}/v1", provider.uri()))
+            .args(["--model", "gpt-4.1", "--output-format", "json", "hello"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    // The bundled snapshot describes gpt-4.1 as a nonreasoning model.
+    run().await;
+    let mut feed: Value = serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
+    feed["openai"]["models"]["gpt-4.1"]["reasoning"] = json!(true);
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(feed))
+        .expect(1)
+        .mount(&models)
+        .await;
+    let refresh = fixture
+        .subcommand("http://127.0.0.1:1", "models")
+        .args(["refresh", "--json", "--source", &models.uri()])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        refresh.status.success(),
+        "{}",
+        String::from_utf8_lossy(&refresh.stderr)
+    );
+    run().await;
+    let requests = provider.received_requests().await.unwrap();
+    let include = |index: usize| requests[index].body_json::<Value>().unwrap()["include"].clone();
+    assert_eq!(include(0), Value::Null);
+    assert_eq!(include(1), json!(["reasoning.encrypted_content"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refreshed_catalog_decides_anthropic_image_support() {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    const MODEL: &str = "claude-fixture-9";
+    // A 1x1 PNG.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.root.join("pixel.png"),
+        BASE64_STANDARD.decode(PNG).unwrap(),
+    )
+    .unwrap();
+    let models = MockServer::start().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&provider)
+        .await;
+    // The bundled snapshot does not list the model, so an adapter that read
+    // it would refuse the model's image input. A refresh lists it.
+    let bundled = verona_catalog::snapshot::bundled().unwrap();
+    assert!(bundled.get("anthropic", MODEL).is_none());
+    let mut feed: Value = serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
+    let mut entry = feed["anthropic"]["models"]["claude-haiku-4-5"].clone();
+    entry["id"] = json!(MODEL);
+    entry["name"] = json!("Claude Fixture 9");
+    entry["modalities"]["input"] = json!(["text", "image"]);
+    feed["anthropic"]["models"][MODEL] = entry;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(feed))
+        .expect(1)
+        .mount(&models)
+        .await;
+    let refresh = fixture
+        .subcommand(&provider.uri(), "models")
+        .args(["refresh", "--json", "--source", &models.uri()])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        refresh.status.success(),
+        "{}",
+        String::from_utf8_lossy(&refresh.stderr)
+    );
+    let out = fixture
+        .command(&provider.uri())
+        .args(["--model", MODEL, "--output-format", "json"])
+        .args(["Describe the image.", "--attach", "pixel.png"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = provider.received_requests().await.unwrap();
+    let [request] = &requests[..] else {
+        panic!("expected one Messages request, got {}", requests.len());
+    };
+    let body: Value = request.body_json().unwrap();
+    assert_eq!(body["model"], MODEL);
+    let images = body["messages"][0]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|block| block["type"] == "image")
+        .map(|block| &block["source"])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        images,
+        [&json!({"type":"base64","media_type":"image/png","data":PNG})]
+    );
 }
 
 #[tokio::test]

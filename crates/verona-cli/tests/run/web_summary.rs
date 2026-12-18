@@ -15,10 +15,7 @@ use verona_model::{
     refs::SourceRef,
 };
 use verona_store::{
-    catalog::ModelIndexer,
-    journal::Journal,
-    layout::ProjectStore,
-    objects::{Digest, ObjectStore},
+    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
 };
 
 const QUESTION: &str = "Which day is the event?";
@@ -92,14 +89,16 @@ args=[{domain='127.0.0.1'}]
 fn object<T: serde::de::DeserializeOwned>(store: &ProjectStore, reference: ObjectRef) -> T {
     let object = store
         .objects()
-        .get(&Digest::from_bytes(*reference.digest()))
+        .get(reference.as_digest())
         .expect("journal object");
     serde_json::from_slice(&object.bytes).expect("decode journal object")
 }
 
 fn history(f: &Fixture, roles: &[&str], last: &str, operation: &str) {
     let layout = StorageLayout::under_home(f.root.join("home"));
-    let project = layout.project_data(&ProjectIdentity::resolve(&f.root).expect("project"));
+    let project = layout
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("project"))
+        .expect("project data");
     let store = ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("project store");
     let id = store.session_ids().expect("sessions")[0];
     let events = store.read_events(&id, Seq::ZERO).expect("journal");

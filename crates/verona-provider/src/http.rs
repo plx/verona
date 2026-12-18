@@ -1,11 +1,19 @@
 //! The shared HTTP client every provider adapter sends requests through.
 //!
-//! Owned by #53 (HTTP client and retry mechanics).
+//! Owned by #53 (HTTP client and retry mechanics). The constructor options
+//! and `BlockingHttpClient` are owned by #749 (one client policy).
 //!
 //! [`HttpClient`] wraps one [`reqwest::Client`] built from an [`HttpConfig`]:
-//! rustls for TLS, a connect timeout, the proxy environment variables, and a
-//! `verona/<version>` user agent. On top of reqwest it adds two timeouts that
-//! fit streaming model responses better than reqwest's own:
+//! rustls for TLS, a connect timeout, the proxy choice, and a
+//! `verona/<version>` user agent. Verona builds its HTTP clients through this
+//! policy. A caller may choose its redirect policy
+//! ([`HttpClient::with_redirect_policy`]), and code that must block uses
+//! `BlockingHttpClient` (the `blocking` feature), but neither can drop the
+//! policy's settings. `clippy.toml` bans reqwest's client constructors
+//! everywhere else; a client that cannot take this policy, such as the
+//! sandbox egress client, carries the `#[expect]` exception it describes. On
+//! top of reqwest, [`HttpClient::execute`] adds two timeouts that fit
+//! streaming model responses better than reqwest's own:
 //!
 //! - a *first-byte* timeout, from sending the request until the response
 //!   headers arrive, and
@@ -17,10 +25,15 @@
 //! status becomes [`HttpError::Status`], with the `retry-after` hint and the
 //! `x-should-retry` header already parsed, so [`crate::retry`] can classify it
 //! through [`Retryable`].
+//!
+//! A client reads the wall-clock time from its [`Clock`]
+//! ([`HttpClient::with_clock`], [`SystemClock`] by default), never from the
+//! system directly. It measures a `retry-after` date and a rate-limit reset
+//! time against that clock, so a test can fix the times it sees.
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
@@ -31,6 +44,7 @@ use http::{Method, StatusCode};
 use crate::adapter::Credentials;
 use crate::ratelimit::{RateLimitError, RateLimitKey, RateLimits, Reservation, TokenBudget};
 use crate::retry::Retryable;
+use verona_types::time::{Clock, SystemClock, Timestamp};
 
 /// The user agent sent with every request: `verona/<crate version>`.
 pub const USER_AGENT: &str = concat!("verona/", env!("CARGO_PKG_VERSION"));
@@ -259,14 +273,37 @@ impl Retryable for HttpError {
     }
 }
 
+/// Applies Verona's client policy to a reqwest builder, async or blocking:
+/// rustls, the connect timeout, the user agent and the proxy choice from an
+/// [`HttpConfig`]. It runs after the caller's own settings, so they cannot
+/// drop or override it. Evaluates to the builder, or returns
+/// [`HttpError::Config`] from the enclosing function for a bad proxy URL.
+macro_rules! client_policy {
+    ($builder:expr, $config:expr) => {{
+        let config: &HttpConfig = $config;
+        let builder = $builder
+            .tls_backend_rustls()
+            .connect_timeout(config.connect_timeout)
+            .user_agent(config.user_agent.as_str());
+        match &config.proxy {
+            ProxyConfig::Environment => builder,
+            ProxyConfig::Disabled => builder.no_proxy(),
+            ProxyConfig::Url(url) => {
+                builder.proxy(reqwest::Proxy::all(url.as_str()).map_err(HttpError::Config)?)
+            }
+        }
+    }};
+}
+
 /// The HTTP client shared by every provider adapter.
 ///
-/// Cloning is cheap and shares the connection pool.
+/// Cloning is cheap and shares the connection pool and the clock.
 #[derive(Debug, Clone)]
 pub struct HttpClient {
     inner: reqwest::Client,
     config: Arc<HttpConfig>,
     rate_limits: RateLimits,
+    clock: Arc<dyn Clock>,
 }
 
 impl HttpClient {
@@ -282,6 +319,27 @@ impl HttpClient {
     )]
     pub fn new(config: HttpConfig) -> Result<Self, HttpError> {
         Self::build(config, reqwest::Client::builder())
+    }
+
+    /// Builds a client from `config` that follows redirects as `redirects`
+    /// decides, instead of reqwest's default of up to ten hops.
+    ///
+    /// The redirect policy is the only reqwest setting a caller chooses here.
+    /// The TLS backend, connect timeout, user agent and proxy still come from
+    /// `config`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::new`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "HttpClient is where reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
+    pub fn with_redirect_policy(
+        config: HttpConfig,
+        redirects: reqwest::redirect::Policy,
+    ) -> Result<Self, HttpError> {
+        Self::build(config, reqwest::Client::builder().redirect(redirects))
     }
 
     /// Build a client that never follows redirects or silently retries sends.
@@ -310,23 +368,30 @@ impl HttpClient {
     }
 
     fn build(config: HttpConfig, builder: reqwest::ClientBuilder) -> Result<Self, HttpError> {
-        let mut builder = builder
-            .tls_backend_rustls()
-            .connect_timeout(config.connect_timeout)
-            .user_agent(config.user_agent.clone());
-        builder = match &config.proxy {
-            ProxyConfig::Environment => builder,
-            ProxyConfig::Disabled => builder.no_proxy(),
-            ProxyConfig::Url(url) => {
-                builder.proxy(reqwest::Proxy::all(url.as_str()).map_err(HttpError::Config)?)
-            }
-        };
-        let inner = builder.build().map_err(HttpError::Config)?;
+        let inner = client_policy!(builder, &config)
+            .build()
+            .map_err(HttpError::Config)?;
         Ok(Self {
             inner,
             config: Arc::new(config),
             rate_limits: RateLimits::shared(),
+            clock: Arc::new(SystemClock),
         })
+    }
+
+    /// Reads the wall-clock time from `clock` instead of the system's. The
+    /// client measures a `retry-after` date and a rate-limit reset time
+    /// against it.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The clock this client reads the wall-clock time from.
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
     }
 
     /// Uses an explicit admission registry for model calls. Clients that
@@ -337,9 +402,16 @@ impl HttpClient {
         self
     }
 
-    /// Admits a model request under its provider and credential limits,
+    /// Admits a model request under its quota scope and credential limits,
     /// then observes quota headers before reading a success or error body.
     /// The first-byte timeout starts after admission.
+    ///
+    /// `quota` is the quota scope: requests with the same scope, URL origin
+    /// and credential share one queue and one set of learned limits (see
+    /// [`RateLimitKey`]). It is often the adapter's id, but an endpoint with
+    /// limits of its own gets a scope of its own, such as
+    /// `anthropic/count_tokens`, and so does each Vertex project. It is not
+    /// a provider's registration key.
     ///
     /// # Errors
     ///
@@ -348,11 +420,11 @@ impl HttpClient {
     pub async fn execute_model(
         &self,
         request: reqwest::Request,
-        provider: &str,
+        quota: &str,
         credentials: Credentials,
         budget: TokenBudget,
     ) -> Result<HttpResponse, HttpError> {
-        let key = RateLimitKey::new(provider, request.url(), &credentials);
+        let key = RateLimitKey::new(quota, request.url(), &credentials);
         drop(credentials);
         let reservation = self.rate_limits.acquire(key, budget).await?;
         self.execute_inner(request, Some(reservation)).await
@@ -430,7 +502,7 @@ impl HttpClient {
         .map_err(HttpError::from_send)?;
 
         if let Some(reservation) = reservation {
-            reservation.observe(response.status(), response.headers());
+            reservation.observe(response.status(), response.headers(), self.clock.now());
         }
         let request_id = find_request_id(response.headers(), &self.config.request_id_headers);
         let response = HttpResponse {
@@ -442,9 +514,96 @@ impl HttpClient {
             Ok(response)
         } else {
             Err(response
-                .into_status_error(self.config.max_error_body_bytes)
+                .into_status_error(self.config.max_error_body_bytes, self.clock.as_ref())
                 .await)
         }
+    }
+}
+
+/// A blocking HTTP client with the same policy as [`HttpClient`]: rustls, the
+/// connect timeout, the user agent and the proxy choice from its
+/// [`HttpConfig`].
+///
+/// Use it only where an interface is synchronous, such as
+/// `oauth2::SyncHttpClient`. It has no [`HttpClient::execute`], so the
+/// config's first-byte and idle timeouts, request id headers and error body
+/// limit do not apply. A blocking call cannot be cancelled by dropping a
+/// future either, so the caller sets a total timeout instead, which
+/// [`Self::request`] applies to each request. Requires the `blocking`
+/// feature.
+///
+/// Build and use it outside an async runtime, or on a blocking worker such
+/// as `tokio::task::spawn_blocking`: reqwest's blocking client panics when it
+/// blocks an async runtime thread.
+///
+/// Cloning is cheap and shares the connection pool.
+#[cfg(feature = "blocking")]
+#[derive(Debug, Clone)]
+pub struct BlockingHttpClient {
+    inner: reqwest::blocking::Client,
+    config: Arc<HttpConfig>,
+    timeout: Duration,
+}
+
+#[cfg(feature = "blocking")]
+impl BlockingHttpClient {
+    /// Builds a blocking client from `config` that follows redirects as
+    /// `redirects` decides and gives each request at most `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
+    /// for example an unparsable proxy URL or user agent.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "BlockingHttpClient is where blocking reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
+    pub fn new(
+        config: HttpConfig,
+        redirects: reqwest::redirect::Policy,
+        timeout: Duration,
+    ) -> Result<Self, HttpError> {
+        let builder = reqwest::blocking::Client::builder()
+            .redirect(redirects)
+            .timeout(timeout);
+        let inner = client_policy!(builder, &config)
+            .build()
+            .map_err(HttpError::Config)?;
+        Ok(Self {
+            inner,
+            config: Arc::new(config),
+            timeout,
+        })
+    }
+
+    /// The configuration this client was built from.
+    #[must_use]
+    pub fn config(&self) -> &HttpConfig {
+        &self.config
+    }
+
+    /// The total time allowed for each request.
+    #[must_use]
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// Starts a request that must finish, from connecting until its body has
+    /// been read, within [`Self::timeout`].
+    pub fn request(
+        &self,
+        method: Method,
+        url: impl reqwest::IntoUrl,
+    ) -> reqwest::blocking::RequestBuilder {
+        self.inner.request(method, url).timeout(self.timeout)
+    }
+
+    /// The underlying reqwest client. A request started here rather than with
+    /// [`Self::request`] gets [`Self::timeout`] for each wait instead of in
+    /// total: once for the response headers, then again for each body read.
+    #[must_use]
+    pub fn reqwest(&self) -> &reqwest::blocking::Client {
+        &self.inner
     }
 }
 
@@ -534,11 +693,7 @@ impl HttpResponse {
         self.inner
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 gives HttpClient an injected clock for parse_retry_after"
-    )]
-    async fn into_status_error(mut self, max_body: usize) -> HttpError {
+    async fn into_status_error(mut self, max_body: usize, clock: &dyn Clock) -> HttpError {
         let status = self.inner.status();
         let headers = self.inner.headers().clone();
         let mut body = Vec::new();
@@ -559,7 +714,7 @@ impl HttpResponse {
         body.truncate(max_body);
         HttpError::Status(Box::new(HttpStatusError {
             status,
-            retry_after: parse_retry_after(&headers, SystemTime::now()),
+            retry_after: parse_retry_after(&headers, clock.now()),
             should_retry: parse_should_retry(&headers),
             request_id: self.request_id,
             headers,
@@ -594,10 +749,11 @@ pub fn parse_should_retry(headers: &HeaderMap) -> Option<bool> {
 /// The server's retry hint, relative to `now`.
 ///
 /// `retry-after-ms` (milliseconds) wins over `retry-after`, which may hold
-/// seconds or an HTTP date. A date in the past means "retry now". Values that
-/// do not parse are ignored.
+/// seconds or an HTTP date. A date is measured from `now`, and a date that
+/// is not after `now` means "retry now". Values that do not parse are
+/// ignored.
 #[must_use]
-pub fn parse_retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+pub fn parse_retry_after(headers: &HeaderMap, now: Timestamp) -> Option<Duration> {
     let millis = headers
         .get(RETRY_AFTER_MS_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -611,12 +767,13 @@ pub fn parse_retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duratio
         return Some(Duration::from_secs(seconds));
     }
     let at = parse_http_date(value)?;
-    Some(at.duration_since(now).unwrap_or(Duration::ZERO))
+    Some(at.saturating_duration_since(now))
 }
 
 /// Parses an IMF-fixdate such as `Sun, 06 Nov 1994 08:49:37 GMT`, the only
-/// date format RFC 9110 requires senders to use.
-fn parse_http_date(value: &str) -> Option<SystemTime> {
+/// date format RFC 9110 requires senders to use. A date before 1970 does
+/// not parse.
+fn parse_http_date(value: &str) -> Option<Timestamp> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -644,7 +801,7 @@ fn parse_http_date(value: &str) -> Option<SystemTime> {
     }
     let days = u64::try_from(days_from_civil(year, month, day)).ok()?;
     let secs = days * 86_400 + hour * 3_600 + minute * 60 + second;
-    UNIX_EPOCH.checked_add(Duration::from_secs(secs))
+    Some(Timestamp::from_unix_secs(i64::try_from(secs).ok()?))
 }
 
 /// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
@@ -666,6 +823,9 @@ mod tests {
 
     use super::*;
 
+    /// Any time will do where a hint holds no date.
+    const NOW: Timestamp = Timestamp::from_millis(1_765_000_000_000);
+
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
         for (name, value) in pairs {
@@ -680,27 +840,16 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a delay in seconds does not depend on the current time"
-    )]
     fn retry_after_seconds() {
         let h = headers(&[("retry-after", "7")]);
-        assert_eq!(
-            parse_retry_after(&h, SystemTime::now()),
-            Some(Duration::from_secs(7))
-        );
+        assert_eq!(parse_retry_after(&h, NOW), Some(Duration::from_secs(7)));
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a delay in milliseconds does not depend on the current time"
-    )]
     fn retry_after_ms_wins() {
         let h = headers(&[("retry-after", "7"), ("retry-after-ms", "1500")]);
         assert_eq!(
-            parse_retry_after(&h, SystemTime::now()),
+            parse_retry_after(&h, NOW),
             Some(Duration::from_millis(1500))
         );
     }
@@ -708,17 +857,27 @@ mod tests {
     #[test]
     fn retry_after_http_date() {
         let h = headers(&[("retry-after", "Sun, 06 Nov 1994 08:49:37 GMT")]);
-        let now = UNIX_EPOCH + Duration::from_secs(784_111_777 - 30);
+        let now = Timestamp::from_unix_secs(784_111_777 - 30);
         assert_eq!(parse_retry_after(&h, now), Some(Duration::from_secs(30)));
-        let later = UNIX_EPOCH + Duration::from_secs(784_111_777 + 30);
+        let part = Timestamp::from_millis(784_111_777_000 - 1_250);
+        assert_eq!(
+            parse_retry_after(&h, part),
+            Some(Duration::from_millis(1_250))
+        );
+        let at = Timestamp::from_unix_secs(784_111_777);
+        assert_eq!(parse_retry_after(&h, at), Some(Duration::ZERO));
+        let later = Timestamp::from_unix_secs(784_111_777 + 30);
         assert_eq!(parse_retry_after(&h, later), Some(Duration::ZERO));
+        assert_eq!(
+            parse_retry_after(&h, Timestamp::MIN),
+            Some(Duration::from_millis(
+                784_111_777_000 + i64::MIN.unsigned_abs()
+            ))
+        );
+        assert_eq!(parse_retry_after(&h, Timestamp::MAX), Some(Duration::ZERO));
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "invalid values are ignored whatever the current time"
-    )]
     fn retry_after_garbage_is_ignored() {
         for value in [
             "soon",
@@ -731,19 +890,21 @@ mod tests {
         ] {
             let mut h = HeaderMap::new();
             h.insert(RETRY_AFTER, HeaderValue::from_str(value).expect("valid"));
-            assert_eq!(parse_retry_after(&h, SystemTime::now()), None, "{value}");
+            assert_eq!(parse_retry_after(&h, NOW), None, "{value}");
         }
     }
 
     #[test]
     fn http_date_matches_known_epoch_seconds() {
         let at = parse_http_date("Thu, 01 Jan 1970 00:00:00 GMT").expect("parses");
-        assert_eq!(at, UNIX_EPOCH);
+        assert_eq!(at, Timestamp::UNIX_EPOCH);
         let at = parse_http_date("Thu, 10 Dec 2026 18:00:00 GMT").expect("parses");
         assert_eq!(
-            at.duration_since(UNIX_EPOCH).expect("after epoch"),
+            at.saturating_duration_since(Timestamp::UNIX_EPOCH),
             Duration::from_hours(499_146)
         );
+        let at = parse_http_date("Fri, 31 Dec 9999 23:59:59 GMT").expect("parses");
+        assert_eq!(at, Timestamp::from_unix_secs(253_402_300_799));
     }
 
     #[test]
@@ -819,5 +980,99 @@ mod tests {
             };
             HttpClient::new(config).expect("client builds");
         }
+    }
+
+    /// A loopback server that answers one request with a redirect, and the
+    /// request head it read.
+    fn redirecting_server() -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/start", listener.local_addr().expect("address"));
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut head = Vec::new();
+            let mut buf = [0_u8; 1024];
+            while !head.ends_with(b"\r\n\r\n") {
+                let read = stream.read(&mut buf).expect("read request");
+                if read == 0 {
+                    break;
+                }
+                head.extend_from_slice(&buf[..read]);
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nlocation: /elsewhere\r\n\
+                      content-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .expect("write response");
+            send.send(String::from_utf8_lossy(&head).into_owned())
+                .expect("report request");
+        });
+        (url, receive)
+    }
+
+    fn user_agent_of(head: &str) -> Option<&str> {
+        head.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("user-agent")
+                .then_some(value.trim())
+        })
+    }
+
+    #[tokio::test]
+    async fn a_callers_redirect_policy_keeps_the_client_policy() {
+        let (url, request) = redirecting_server();
+        let config = HttpConfig {
+            connect_timeout: Duration::from_secs(3),
+            proxy: ProxyConfig::Disabled,
+            ..HttpConfig::default()
+        };
+        let client =
+            HttpClient::with_redirect_policy(config, reqwest::redirect::Policy::none()).unwrap();
+        assert_eq!(client.config().connect_timeout, Duration::from_secs(3));
+
+        let response = client.reqwest().get(&url).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+        let head = request.recv().unwrap();
+        assert_eq!(user_agent_of(&head), Some(USER_AGENT), "{head}");
+    }
+
+    #[cfg(feature = "blocking")]
+    #[test]
+    fn the_blocking_client_applies_the_same_policy() {
+        for proxy in [
+            ProxyConfig::Environment,
+            ProxyConfig::Disabled,
+            ProxyConfig::Url("http://127.0.0.1:9".to_owned()),
+        ] {
+            let config = HttpConfig {
+                proxy,
+                ..HttpConfig::default()
+            };
+            let redirects = reqwest::redirect::Policy::none();
+            BlockingHttpClient::new(config, redirects, Duration::from_secs(5))
+                .expect("client builds");
+        }
+
+        let (url, request) = redirecting_server();
+        let config = HttpConfig {
+            connect_timeout: Duration::from_secs(3),
+            proxy: ProxyConfig::Disabled,
+            ..HttpConfig::default()
+        };
+        let redirects = reqwest::redirect::Policy::none();
+        let client = BlockingHttpClient::new(config, redirects, Duration::from_secs(7)).unwrap();
+        assert_eq!(client.config().connect_timeout, Duration::from_secs(3));
+        assert_eq!(client.timeout(), Duration::from_secs(7));
+
+        let started = client.request(Method::GET, &url);
+        let built = started.try_clone().unwrap().build().unwrap();
+        assert_eq!(built.timeout(), Some(&Duration::from_secs(7)));
+        let response = started.send().unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+        let head = request.recv().unwrap();
+        assert_eq!(user_agent_of(&head), Some(USER_AGENT), "{head}");
     }
 }

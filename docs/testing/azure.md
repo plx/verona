@@ -35,15 +35,23 @@ underscores, periods and hyphens. The response can identify a different
 model snapshot. The provider ID includes the resource and deployment, so
 the next request can reuse bound reasoning only within that deployment.
 Use the ID returned by `client.info()` for provider-specific options and
-the provider field on uploaded file handles. Handles from another resource
-or deployment are rejected during preparation. The transport also supports
+the provider field on uploaded file handles. The adapter reports the
+Responses wire dialect, so the engine puts role parameters such as
+`temperature` under that ID and builds each request with the Responses
+conversation rules. Each invocation records that dialect, so scope tools
+and compaction apply the same rules when they work from an Azure
+invocation, including after the session is reopened. An invocation
+recorded before invocations carried a dialect still gets the Messages
+rules. Handles from another resource or deployment are rejected during
+preparation. The transport also supports
 [remote images and PDF documents](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses)
 for models that accept those inputs.
 
 ```rust
+use tokio_util::sync::CancellationToken;
 use verona_content::item::{Item, Role};
 use verona_provider::{
-    adapter::{CancelToken, Credentials, ProviderAdapter},
+    adapter::{Credentials, ProviderAdapter},
     request::{CanonicalRequest, RequestItem},
 };
 use verona_provider_cloud::azure::{Azure, DeploymentName, ResourceOrigin};
@@ -54,7 +62,7 @@ let client = Azure::new(origin, DeploymentName::new("team-chat")?)?
 let mut request = CanonicalRequest::new("team-chat");
 request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));
 let prepared = client.lower(&request)?;
-let events = client.stream(prepared, Credentials::None, CancelToken::new());
+let events = client.stream(prepared, Credentials::None, CancellationToken::new());
 ```
 
 Enable `with_reasoning(true)` when the deployment supports reasoning

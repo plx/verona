@@ -30,17 +30,17 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// (for example through a symbolic link such as `/tmp` on macOS) still
 /// resolve, to the same files.
 ///
-/// Commands run through the user's shell, chosen when the environment is
-/// created: on Unix the shell in `SHELL` when it is a POSIX-style shell such
-/// as bash or zsh, and otherwise `/bin/bash` or `/bin/sh`; on Windows
-/// [`Shell::system`]. [`LocalEnvironment::with_shell`] overrides it.
+/// Commands run through `/bin/bash` or `/bin/sh` on Unix, and through
+/// [`Shell::system`] on Windows. [`LocalEnvironment::with_user_shell`] picks
+/// the user's shell instead when it is a POSIX-style shell such as bash or
+/// zsh, and [`LocalEnvironment::with_shell`] sets any shell. The environment
+/// does not read `SHELL` itself: the host reads it and passes the value in.
 #[derive(Debug, Clone)]
 pub struct LocalEnvironment {
     id: EnvironmentId,
     roots: Roots,
-    /// Each root as it was given, paired with its canonical path, when the
-    /// two differ.
-    aliases: Vec<(PathBuf, PathBuf)>,
+    /// The roots whose spelling as given differs from their canonical path.
+    aliases: Vec<RootAlias>,
     secret_env: verona_credentials::environment::SecretEnvironment,
     /// The shell that runs command lines.
     shell: Shell,
@@ -60,17 +60,17 @@ impl LocalEnvironment {
     /// [`EnvError::NotADirectory`] if it is not a directory, or another
     /// error if it cannot be canonicalized.
     pub fn new(primary: impl AsRef<Path>) -> EnvResult<Self> {
-        let (given, canonical) = canonical_root(primary.as_ref())?;
+        let root = canonical_root(primary.as_ref())?;
         let mut env = Self {
             id: EnvironmentId::new("local"),
-            roots: Roots::new(&canonical)?,
+            roots: Roots::new(&root.canonical)?,
             aliases: Vec::new(),
-            shell: user_shell(),
+            shell: user_shell(None),
             #[cfg(unix)]
             login: crate::login::Login::default(),
             secret_env: verona_credentials::environment::SecretEnvironment::default(),
         };
-        env.add_alias(given, canonical);
+        env.add_alias(root);
         Ok(env)
     }
 
@@ -92,9 +92,9 @@ impl LocalEnvironment {
     ///
     /// Fails as [`LocalEnvironment::new`] does.
     pub fn with_additional_root(mut self, root: impl AsRef<Path>) -> EnvResult<Self> {
-        let (given, canonical) = canonical_root(root.as_ref())?;
-        self.roots = self.roots.with_additional(&canonical)?;
-        self.add_alias(given, canonical);
+        let root = canonical_root(root.as_ref())?;
+        self.roots = self.roots.with_additional(&root.canonical)?;
+        self.add_alias(root);
         Ok(self)
     }
 
@@ -112,21 +112,28 @@ impl LocalEnvironment {
         self
     }
 
-    fn add_alias(&mut self, given: PathBuf, canonical: PathBuf) {
-        if given != canonical && !self.aliases.iter().any(|(alias, _)| *alias == given) {
-            self.aliases.push((given, canonical));
+    /// Runs command lines through the user's shell, `shell`, which the host
+    /// read from `SHELL`. On Unix it is used when it is an absolute path to
+    /// an existing POSIX-style shell, and otherwise `/bin/bash` or `/bin/sh`
+    /// is. On Windows commands always run through [`Shell::system`].
+    #[must_use]
+    pub fn with_user_shell(mut self, shell: Option<&Path>) -> Self {
+        self.shell = user_shell(shell);
+        self
+    }
+
+    fn add_alias(&mut self, root: RootAlias) {
+        if root.given != root.canonical && !self.aliases.iter().any(|a| a.given == root.given) {
+            self.aliases.push(root);
         }
     }
 
     /// Resolves `path` and then checks, following symbolic links, that it
     /// really leads somewhere within the roots.
-    ///
-    /// Returns the resolved path, for error messages and listings, and the
-    /// real path to operate on.
-    async fn locate(&self, path: &Path) -> EnvResult<(PathBuf, PathBuf)> {
+    async fn locate(&self, path: &Path) -> EnvResult<Located> {
         let resolved = self.resolve(path)?;
         let real = self.confine(&resolved).await?;
-        Ok((resolved, real))
+        Ok(Located { resolved, real })
     }
 
     /// Canonicalizes the longest existing prefix of `resolved`, appends the
@@ -176,46 +183,65 @@ impl LocalEnvironment {
     }
 }
 
+/// A root as it was given, made absolute and normalized, and its canonical
+/// path.
+#[derive(Debug, Clone)]
+struct RootAlias {
+    /// The root as the caller spelled it.
+    given: PathBuf,
+    /// The root with every symbolic link resolved.
+    canonical: PathBuf,
+}
+
+/// Where a path leads, in the two forms a file operation needs. They differ
+/// when the path goes through a symbolic link, and using one in place of the
+/// other acts on the wrong file.
+#[derive(Debug)]
+struct Located {
+    /// The path resolved lexically against the roots, with links not
+    /// followed. Errors and listings name it, and an operation on a link
+    /// itself, rather than its target, uses it.
+    resolved: PathBuf,
+    /// The real path, with every symbolic link followed. An operation on the
+    /// file a link leads to uses it.
+    real: PathBuf,
+}
+
 /// How many dangling links [`LocalEnvironment::confine`] follows before
 /// giving up, matching Linux's limit.
 const MAX_LINK_HOPS: usize = 40;
 
-/// Shells that accept the POSIX command language the model writes. A `SHELL`
-/// naming any other shell, such as fish or nushell, is passed over.
+/// Shells that accept the POSIX command language the model writes. A user's
+/// shell that is any other shell, such as fish or nushell, is passed over.
 #[cfg(not(windows))]
 const POSIX_SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash"];
 
-/// The user's shell on this machine.
-#[cfg_attr(
-    not(windows),
-    expect(
-        clippy::disallowed_methods,
-        reason = "#752 has the caller pass in the user's shell"
-    )
-)]
-fn user_shell() -> Shell {
+/// The shell for command lines on this machine, given the user's shell, if
+/// the host passed one.
+fn user_shell(shell: Option<&Path>) -> Shell {
     #[cfg(windows)]
     {
+        let _ = shell;
         Shell::system()
     }
     #[cfg(not(windows))]
     {
-        choose_shell(std::env::var_os("SHELL"), Path::is_file)
+        choose_shell(shell, Path::is_file)
     }
 }
 
-/// Picks the shell from the value of `SHELL`: that shell when it is an
-/// absolute path to a POSIX-style shell that exists, otherwise `/bin/bash`,
-/// `/bin/sh`, or [`Shell::system`], the first that exists.
+/// Picks the user's shell when it is an absolute path to a POSIX-style shell
+/// that exists, otherwise `/bin/bash`, `/bin/sh`, or [`Shell::system`], the
+/// first that exists.
 #[cfg(not(windows))]
-fn choose_shell(shell_var: Option<OsString>, exists: impl Fn(&Path) -> bool) -> Shell {
-    if let Some(program) = shell_var.map(PathBuf::from)
+fn choose_shell(shell: Option<&Path>, exists: impl Fn(&Path) -> bool) -> Shell {
+    if let Some(program) = shell
         && program.is_absolute()
         && program
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| POSIX_SHELLS.contains(&name))
-        && exists(&program)
+        && exists(program)
     {
         return Shell::new(program, ["-c"]);
     }
@@ -238,7 +264,7 @@ async fn dangling_link_target(path: &Path) -> Option<PathBuf> {
 }
 
 /// Makes a root absolute and normalized, then canonicalizes it.
-fn canonical_root(root: &Path) -> EnvResult<(PathBuf, PathBuf)> {
+fn canonical_root(root: &Path) -> EnvResult<RootAlias> {
     let given = std::path::absolute(root)
         .map(|path| normalize_lexically(&path))
         .map_err(|err| EnvError::from_io("resolve root", root, err))?;
@@ -247,7 +273,7 @@ fn canonical_root(root: &Path) -> EnvResult<(PathBuf, PathBuf)> {
     if !canonical.is_dir() {
         return Err(EnvError::NotADirectory { path: given });
     }
-    Ok((given, canonical))
+    Ok(RootAlias { given, canonical })
 }
 
 /// Whether an error means nothing is at the path.
@@ -274,12 +300,12 @@ impl Environment for LocalEnvironment {
     fn resolve(&self, path: &Path) -> EnvResult<PathBuf> {
         match self.roots.resolve(path) {
             Err(EnvError::OutsideRoots { path: resolved }) => {
-                for (alias, canonical) in &self.aliases {
-                    if let Ok(rest) = resolved.strip_prefix(alias) {
+                for alias in &self.aliases {
+                    if let Ok(rest) = resolved.strip_prefix(&alias.given) {
                         return Ok(if rest.as_os_str().is_empty() {
-                            canonical.clone()
+                            alias.canonical.clone()
                         } else {
-                            canonical.join(rest)
+                            alias.canonical.join(rest)
                         });
                     }
                 }
@@ -290,18 +316,18 @@ impl Environment for LocalEnvironment {
     }
 
     async fn read(&self, path: &Path) -> EnvResult<Vec<u8>> {
-        let (resolved, real) = self.locate(path).await?;
-        tokio::fs::read(&real)
+        let located = self.locate(path).await?;
+        tokio::fs::read(&located.real)
             .await
-            .map_err(|err| EnvError::from_io("read", &resolved, err))
+            .map_err(|err| EnvError::from_io("read", &located.resolved, err))
     }
 
-    async fn read_prefix(&self, path: &Path, limit: usize) -> EnvResult<Vec<u8>> {
-        let (resolved, real) = self.locate(path).await?;
-        let fail = |error| EnvError::from_io("read", &resolved, error);
-        let file = tokio::fs::File::open(real).await.map_err(fail)?;
+    async fn read_prefix(&self, path: &Path, max_bytes: usize) -> EnvResult<Vec<u8>> {
+        let located = self.locate(path).await?;
+        let fail = |error| EnvError::from_io("read", &located.resolved, error);
+        let file = tokio::fs::File::open(&located.real).await.map_err(fail)?;
         let mut bytes = Vec::new();
-        file.take(limit as u64)
+        file.take(max_bytes as u64)
             .read_to_end(&mut bytes)
             .await
             .map_err(fail)?;
@@ -309,11 +335,34 @@ impl Environment for LocalEnvironment {
     }
 
     async fn physical_path(&self, path: &Path) -> EnvResult<PathBuf> {
-        self.locate(path).await.map(|(_, real)| real)
+        self.locate(path).await.map(|located| located.real)
+    }
+
+    /// Reads the link on the host, wherever it is: see the trait method.
+    async fn read_link(&self, path: &Path) -> EnvResult<Option<PathBuf>> {
+        if !path.is_absolute() {
+            return Err(EnvError::InvalidPath {
+                path: path.to_path_buf(),
+                reason: "reading a link needs an absolute path".to_owned(),
+            });
+        }
+        let fail = |err| EnvError::from_io("read link", path, err);
+        if !tokio::fs::symlink_metadata(path)
+            .await
+            .map_err(fail)?
+            .file_type()
+            .is_symlink()
+        {
+            return Ok(None);
+        }
+        tokio::fs::read_link(path).await.map(Some).map_err(fail)
     }
 
     async fn remove_file(&self, path: &Path) -> EnvResult<()> {
-        let (resolved, _) = self.locate(path).await?;
+        // `locate` confirms the whole path stays within the roots. The
+        // unlink goes through the resolved path's real parent, not the real
+        // path, so a final symlink is removed and its target is kept.
+        let Located { resolved, .. } = self.locate(path).await?;
         let (Some(parent), Some(name)) = (resolved.parent(), resolved.file_name()) else {
             return Err(EnvError::IsADirectory { path: resolved });
         };
@@ -325,7 +374,7 @@ impl Environment for LocalEnvironment {
     }
 
     async fn write_atomic(&self, path: &Path, contents: &[u8]) -> EnvResult<()> {
-        let (resolved, real) = self.locate(path).await?;
+        let Located { resolved, real } = self.locate(path).await?;
         let fail = |operation, err| EnvError::from_io(operation, &resolved, err);
 
         let permissions = match tokio::fs::metadata(&real).await {
@@ -381,7 +430,9 @@ impl Environment for LocalEnvironment {
     }
 
     async fn metadata(&self, path: &Path) -> EnvResult<Metadata> {
-        let (resolved, real) = self.locate(path).await?;
+        // The file's own metadata comes from where links lead; whether the
+        // path itself is a link comes from the entry, without following it.
+        let Located { resolved, real } = self.locate(path).await?;
         let meta = tokio::fs::metadata(&real)
             .await
             .map_err(|err| EnvError::from_io("read metadata of", &resolved, err))?;
@@ -403,14 +454,14 @@ impl Environment for LocalEnvironment {
         Ok(self.read_dir_prefix(path, usize::MAX).await?.entries)
     }
 
-    async fn read_dir_prefix(&self, path: &Path, limit: usize) -> EnvResult<DirectoryPage> {
-        let (resolved, real) = self.locate(path).await?;
+    async fn read_dir_prefix(&self, path: &Path, max_entries: usize) -> EnvResult<DirectoryPage> {
+        let Located { resolved, real } = self.locate(path).await?;
         let io_err = |err| EnvError::from_io("list", &resolved, err);
         let mut reader = tokio::fs::read_dir(&real).await.map_err(io_err)?;
         let mut entries = Vec::new();
         let mut truncated = false;
         while let Some(entry) = reader.next_entry().await.map_err(io_err)? {
-            if entries.len() == limit {
+            if entries.len() == max_entries {
                 truncated = true;
                 break;
             }
@@ -452,7 +503,7 @@ impl Environment for LocalEnvironment {
     #[cfg(unix)]
     async fn session_login(
         &self,
-        session: &str,
+        session: verona_model::id::SessionId,
         previous: Option<crate::login::LoginSnapshot>,
     ) -> Option<crate::login::LoginBinding> {
         self.login
@@ -466,7 +517,7 @@ impl Environment for LocalEnvironment {
         cancel: CancelSignal<'_>,
     ) -> EnvResult<ProcessOutput> {
         let cwd = spec.cwd.take().unwrap_or_else(|| PathBuf::from("."));
-        let (resolved, real) = self.locate(&cwd).await?;
+        let Located { resolved, real } = self.locate(&cwd).await?;
         let meta = tokio::fs::metadata(&real)
             .await
             .map_err(|err| EnvError::from_io("run in", &resolved, err))?;
@@ -534,13 +585,13 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn the_shell_comes_from_shell_when_it_is_posix() {
+    fn the_user_shell_is_used_when_it_is_posix() {
         let only = |present: &'static [&'static str]| {
             move |path: &Path| present.iter().any(|p| Path::new(p) == path)
         };
         let all = only(&["/bin/zsh", "/usr/bin/fish", "/bin/bash", "/bin/sh"]);
-        let pick = |var: Option<&str>, exists: &dyn Fn(&Path) -> bool| {
-            choose_shell(var.map(OsString::from), exists).program
+        let pick = |shell: Option<&str>, exists: &dyn Fn(&Path) -> bool| {
+            choose_shell(shell.map(Path::new), exists).program
         };
 
         assert_eq!(pick(Some("/bin/zsh"), &all), "/bin/zsh");
@@ -552,9 +603,22 @@ mod tests {
         assert_eq!(pick(None, &only(&["/bin/sh"])), "/bin/sh");
         assert_eq!(pick(None, &only(&[])), Shell::system().program);
         assert_eq!(
-            choose_shell(Some("/bin/zsh".into()), all).args,
+            choose_shell(Some(Path::new("/bin/zsh")), all).args,
             [OsString::from("-c")]
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_user_shell_comes_from_the_builder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+        let default = choose_shell(None, Path::is_file);
+        assert_eq!(env.shell(), default);
+        let chosen = env.clone().with_user_shell(Some(Path::new("/bin/sh")));
+        assert_eq!(chosen.shell().program, "/bin/sh");
+        let relative = env.with_user_shell(Some(Path::new("sh")));
+        assert_eq!(relative.shell(), default);
     }
 
     #[tokio::test]
@@ -849,6 +913,90 @@ mod tests {
         );
         assert!(
             std::fs::symlink_metadata(tmp.path().join("dangling.txt"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_link_reports_targets_as_stored_anywhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = child(&tmp, "work");
+        let outside = child(&tmp, "outside");
+        std::fs::write(work.join("file.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink("../outside", work.join("relative")).unwrap();
+        std::os::unix::fs::symlink("/nowhere/at/all", outside.join("absolute")).unwrap();
+        let env = LocalEnvironment::new(&work).unwrap();
+        let work = env.roots().primary().to_path_buf();
+        let outside = std::fs::canonicalize(&outside).unwrap();
+
+        // A link's target comes back unresolved, even outside the roots.
+        assert_eq!(
+            env.read_link(&work.join("relative")).await.unwrap(),
+            Some(PathBuf::from("../outside"))
+        );
+        assert_eq!(
+            env.read_link(&outside.join("absolute")).await.unwrap(),
+            Some(PathBuf::from("/nowhere/at/all"))
+        );
+        // Links above the last component are followed.
+        assert_eq!(
+            env.read_link(&work.join("relative/absolute"))
+                .await
+                .unwrap(),
+            Some(PathBuf::from("/nowhere/at/all"))
+        );
+        // Anything else is not a link.
+        assert_eq!(env.read_link(&work.join("file.txt")).await.unwrap(), None);
+        assert_eq!(env.read_link(&work).await.unwrap(), None);
+        assert!(matches!(
+            env.read_link(&work.join("missing")).await,
+            Err(EnvError::NotFound { .. })
+        ));
+        assert!(matches!(
+            env.read_link(&work.join("file.txt/child")).await,
+            Err(EnvError::NotADirectory { .. })
+        ));
+        assert!(matches!(
+            env.read_link(Path::new("relative")).await,
+            Err(EnvError::InvalidPath { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn removing_a_symlink_removes_the_link_and_keeps_its_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = child(&tmp, "dir");
+        std::fs::write(dir.join("target.txt"), b"kept").unwrap();
+        std::os::unix::fs::symlink("dir/target.txt", tmp.path().join("link.txt")).unwrap();
+        std::os::unix::fs::symlink("dir", tmp.path().join("dir-link")).unwrap();
+        std::fs::write(dir.join("inner.txt"), b"gone").unwrap();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+
+        let meta = env.metadata(Path::new("link.txt")).await.unwrap();
+        assert_eq!(meta.kind, FileKind::File);
+        assert!(meta.is_symlink);
+        assert!(
+            !env.metadata(Path::new("dir/target.txt"))
+                .await
+                .unwrap()
+                .is_symlink
+        );
+
+        env.remove_file(Path::new("link.txt")).await.unwrap();
+        assert!(std::fs::symlink_metadata(tmp.path().join("link.txt")).is_err());
+        assert_eq!(std::fs::read(dir.join("target.txt")).unwrap(), b"kept");
+
+        // A link earlier in the path is followed: the entry it leads to goes.
+        env.remove_file(Path::new("dir-link/inner.txt"))
+            .await
+            .unwrap();
+        assert!(!dir.join("inner.txt").exists());
+        assert!(
+            std::fs::symlink_metadata(tmp.path().join("dir-link"))
                 .unwrap()
                 .file_type()
                 .is_symlink()

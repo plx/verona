@@ -52,11 +52,15 @@ pub enum RegistryError {
     Missing(PathBuf),
 }
 
-/// Validated definitions indexed by file extension.
+/// Validated definitions indexed by file extension, and the directories
+/// searched for a server program named without a path.
 #[derive(Clone, Debug)]
 pub struct Registry {
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
     pub(crate) definitions: BTreeMap<String, Definition>,
+    /// Where a program named without a path is looked up. Empty unless the
+    /// host supplies it with [`Registry::with_search_path`].
+    pub(crate) search_path: Vec<PathBuf>,
     pub(crate) diagnostics: crate::diagnostics::Settings,
     pub(crate) tools: bool,
     extensions: BTreeMap<String, (String, String)>,
@@ -64,7 +68,8 @@ pub struct Registry {
 
 impl Registry {
     /// Load built-ins and host definitions. An explicitly trusted checkout may
-    /// also supply server definitions. Installation requires manager opt-in.
+    /// also supply server definitions and `[lsp.diagnostics]`. Installation
+    /// requires manager opt-in.
     ///
     /// # Errors
     /// Reports invalid host configuration or overlapping file extensions.
@@ -156,19 +161,32 @@ impl Registry {
         Ok(Self {
             secret_env: verona_credentials::environment::SecretEnvironment::default(),
             definitions,
+            search_path: Vec::new(),
             diagnostics: crate::diagnostics::Settings::default(),
             tools: false,
             extensions,
         })
     }
 
-    /// Host policy for diagnostic feedback after an edit.
+    /// Look up server programs and installers named without a path in
+    /// `dirs`, in order: normally the host's `PATH`, which this crate does
+    /// not read itself. Relative directories are skipped, so the project
+    /// directory never supplies a binary. With no search path, only commands
+    /// given as absolute paths are found.
+    #[must_use]
+    pub fn with_search_path(mut self, dirs: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.search_path = dirs.into_iter().collect();
+        self
+    }
+
+    /// Diagnostic feedback after an edit, from `[lsp.diagnostics]` in the
+    /// execution settings, so a trusted checkout can set it.
     #[must_use]
     pub fn diagnostics(&self) -> crate::diagnostics::Settings {
         self.diagnostics
     }
 
-    /// Replace the host policy for diagnostic feedback after an edit.
+    /// Replace the settings for diagnostic feedback after an edit.
     #[must_use]
     pub fn with_diagnostics(mut self, diagnostics: crate::diagnostics::Settings) -> Self {
         self.diagnostics = diagnostics;
@@ -198,8 +216,9 @@ fn program_path(path: &Path) -> bool {
             && path.components().count() == 1
 }
 
-/// Resolve a program against absolute host PATH entries. Explicit paths must
-/// also be absolute, keeping the project directory out of binary discovery.
+/// Resolve a program against the absolute entries of the host's search path.
+/// Explicit paths must also be absolute, keeping the project directory out of
+/// binary discovery.
 pub(crate) fn locate(program: &Path, search: &[PathBuf]) -> Option<PathBuf> {
     let candidates = if program.is_absolute() {
         vec![program.to_owned()]
@@ -234,12 +253,4 @@ fn executable(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn executable(path: &Path) -> bool {
     path.is_file()
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "#752 has the caller pass in the search path"
-)]
-pub(crate) fn search_path() -> Vec<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect()
 }

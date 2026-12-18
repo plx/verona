@@ -13,16 +13,13 @@ use verona_model::{
     id::{ObjectRef, Seq},
 };
 use verona_store::{
-    catalog::ModelIndexer,
-    journal::Journal,
-    layout::ProjectStore,
-    objects::{Digest, ObjectStore},
+    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
 };
 
 fn object<T: serde::de::DeserializeOwned>(store: &ProjectStore, reference: ObjectRef) -> T {
     let object = store
         .objects()
-        .get(&Digest::from_bytes(*reference.digest()))
+        .get(reference.as_digest())
         .expect("inventory object");
     serde_json::from_slice(&object.bytes).expect("inventory payload")
 }
@@ -302,7 +299,9 @@ async fn changed_inventory_is_journaled_without_replacing_the_epoch() {
     let f = Fixture::new();
     let id = run(&f, &model.uri()).await;
     let layout = StorageLayout::under_home(f.root.join("home"));
-    let data = layout.project_data(&ProjectIdentity::resolve(&f.root).unwrap());
+    let data = layout
+        .project_data(&ProjectIdentity::resolve(&f.root).unwrap())
+        .unwrap();
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).unwrap();
     let records = snapshots(&store, id);
     assert_eq!(records.len(), 2);

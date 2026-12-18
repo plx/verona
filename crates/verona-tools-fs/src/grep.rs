@@ -49,15 +49,17 @@ use ignore::overrides::{Override, OverrideBuilder};
 use ignore::types::{Types, TypesBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use verona_exec::env::{EnvError, Environment, FileKind};
+use tokio_util::sync::CancellationToken;
+use verona_exec::env::{EnvError, Environment, FileKind, Roots};
 use verona_syntax::structural::Query;
-use verona_tools::context::{CancellationToken, ToolContext};
+use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::ByteSize;
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
-use crate::ignore::{IgnoreMatcher, IgnoreOptions, IgnoreStatus};
+use crate::ignore::{AgentAccess, IgnoreMatcher, IgnoreOptions, IgnoreStatus};
 use crate::structural::Dialect;
 use crate::text::{self, DecodeError};
 
@@ -72,7 +74,7 @@ pub const DEFAULT_LIMIT: usize = 200;
 pub const DEFAULT_MAX_LIMIT: usize = 2_000;
 
 /// The default for [`GrepConfig::max_output_bytes`]: 32 KiB.
-pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024;
+pub const DEFAULT_MAX_OUTPUT_BYTES: ByteSize = ByteSize::from_kib(32);
 
 /// The default for [`GrepConfig::max_line_chars`].
 pub const DEFAULT_MAX_LINE_CHARS: usize = 500;
@@ -133,17 +135,17 @@ pub struct GrepConfig {
     /// The largest `limit` the model may ask for. Larger values are lowered
     /// to this one.
     pub max_limit: usize,
-    /// The most bytes of results one call returns. Results past the cap are
-    /// left for the next page.
-    pub max_output_bytes: usize,
+    /// The most output one call returns. Results past the cap are left for
+    /// the next page.
+    pub max_output_bytes: ByteSize,
     /// Lines longer than this many characters are shortened, with a note of
     /// how much was cut.
     pub max_line_chars: usize,
     /// The most context lines the model may ask for on each side of a match.
     pub max_context: usize,
     /// Multiline search reads a whole file into memory, so it skips files
-    /// larger than this many bytes.
-    pub max_multiline_file_bytes: u64,
+    /// larger than this.
+    pub max_multiline_file_bytes: ByteSize,
 }
 
 impl Default for GrepConfig {
@@ -227,11 +229,11 @@ leading `!` excludes instead) or `type` (a ripgrep file type such as rust, py, j
 java or md).
 
 At most `limit` results are returned (default {default_limit} lines in content mode, or files \
-in the other modes), and at most {max_kib} KiB. When more exist, the output says so and gives \
+in the other modes), and at most {max_output_bytes}. When more exist, the output says so and gives \
 the `offset` that returns the next page. Prefer narrowing the search to paging through it. \
 Lines longer than {max_line_chars} characters are shortened.",
         default_limit = config.default_limit,
-        max_kib = config.max_output_bytes / 1024,
+        max_output_bytes = config.max_output_bytes,
         max_line_chars = config.max_line_chars,
     )
 }
@@ -264,6 +266,8 @@ struct GrepArgs {
     context_after: Option<usize>,
     #[serde(default)]
     limit: Option<usize>,
+    /// How many results to skip before the first one shown; 0 skips none.
+    /// It counts results and is not a line number, unlike read's `offset`.
     #[serde(default)]
     offset: usize,
 }
@@ -379,7 +383,16 @@ impl Tool for GrepTool {
             }
         };
 
-        let roots: Vec<PathBuf> = env.roots().iter().map(Path::to_path_buf).collect();
+        // The walker applies agent rules below the path, but not rules that
+        // exclude the path itself or a directory above it, nor where a
+        // symbolic link leads, so the path goes through the check every
+        // path-taking tool makes.
+        self.config
+            .ignore
+            .refuse_agent_ignored(env.as_ref(), &target, is_dir, requested, AgentAccess::Read)
+            .await?;
+
+        let roots = env.roots().clone();
         let mut search = Search::new(&self.config, &args, target, is_dir, roots)?;
         search.read_filter = ctx.read_filter();
         let cancel = ctx.cancellation().clone();
@@ -395,7 +408,15 @@ fn env_error(error: EnvError) -> ToolError {
         EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
             ToolError::permission_denied(error.to_string())
         }
-        other => ToolError::failed(capitalize(&other.to_string())),
+        other @ (EnvError::InvalidPath { .. }
+        | EnvError::NotFound { .. }
+        | EnvError::IsADirectory { .. }
+        | EnvError::NotADirectory { .. }
+        | EnvError::PermissionDenied { .. }
+        | EnvError::Unsupported { .. }
+        | EnvError::Io { .. }
+        | EnvError::Backend(_)
+        | EnvError::Process(_)) => ToolError::failed(capitalize(&other.to_string())),
     }
 }
 
@@ -423,17 +444,18 @@ struct Search {
     before: usize,
     after: usize,
     limit: usize,
+    /// How many results to skip: a count, not a line number.
     offset: usize,
-    max_output_bytes: usize,
+    max_output_bytes: ByteSize,
     max_line_chars: usize,
-    max_multiline_file_bytes: u64,
+    max_multiline_file_bytes: ByteSize,
     ignore: IgnoreOptions,
     types: Types,
     overrides: Override,
     target: PathBuf,
     is_dir: bool,
-    /// The environment's roots, primary first.
-    roots: Vec<PathBuf>,
+    /// The environment's roots.
+    roots: Roots,
 }
 
 impl Search {
@@ -443,7 +465,7 @@ impl Search {
         args: &GrepArgs,
         target: PathBuf,
         is_dir: bool,
-        roots: Vec<PathBuf>,
+        roots: Roots,
     ) -> Result<Self, ToolError> {
         let matcher = if let Some(language) = args.structural {
             if args.case_insensitive || args.literal {
@@ -498,7 +520,7 @@ impl Search {
 
     /// Runs the search and formats the result.
     fn run(self, cancel: &CancellationToken) -> Result<ToolResult, ToolError> {
-        let mut agent = self.check_agent_ignore()?;
+        let mut agent = self.agent_matcher();
         let mut run = Run {
             search: &self,
             collector: Collector::new(&self),
@@ -547,34 +569,17 @@ impl Search {
         Ok(run.finish())
     }
 
-    /// Refuses a search path that the agent ignore file excludes, and
-    /// returns the matcher for checking the files under it.
-    ///
-    /// The walker applies agent rules below the path, but not rules that
-    /// exclude the path itself or a directory above it, and a `glob` match
-    /// overrides them, so the agent rules are checked on their own as well.
-    fn check_agent_ignore(&self) -> Result<Option<IgnoreMatcher>, ToolError> {
-        let Some(root) = self
+    /// The matcher for checking the files under the search path against
+    /// the agent rules on their own, since a `glob` match overrides them in
+    /// the walker. The search path itself was checked before the search.
+    fn agent_matcher(&self) -> Option<IgnoreMatcher> {
+        self.ignore.agent_ignore_file.as_ref()?;
+        let root = self
             .roots
             .iter()
             .filter(|root| self.target.starts_with(root))
-            .max_by_key(|root| root.components().count())
-        else {
-            return Ok(None);
-        };
-        let mut matcher = self.ignore.matcher(root.clone());
-        if matcher.check(&self.target, self.is_dir) == IgnoreStatus::AgentIgnored {
-            let file = self
-                .ignore
-                .agent_ignore_file
-                .as_deref()
-                .unwrap_or("agent ignore");
-            return Err(ToolError::permission_denied(format!(
-                "`{}` is excluded by the {file} file, so the agent may not read it.",
-                self.display(&self.target)
-            )));
-        }
-        Ok(Some(matcher))
+            .max_by_key(|root| root.components().count())?;
+        Some(self.ignore.matcher(root.to_path_buf()))
     }
 
     /// The walker for a directory search.
@@ -602,20 +607,6 @@ impl Search {
             .bom_sniffing(true)
             .encoding(encoding);
         builder.build()
-    }
-
-    /// How a path appears in results: relative to the primary root when it
-    /// is under it, absolute otherwise.
-    fn display(&self, path: &Path) -> String {
-        let relative = self
-            .roots
-            .first()
-            .and_then(|primary| path.strip_prefix(primary).ok());
-        match relative {
-            Some(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
-            Some(relative) => relative.display().to_string(),
-            None => path.display().to_string(),
-        }
     }
 }
 
@@ -733,9 +724,11 @@ enum Admit {
 #[derive(Debug)]
 struct Collector {
     mode: OutputMode,
+    /// How many results to skip before keeping one: a count, not a line
+    /// number.
     offset: usize,
     limit: usize,
-    max_bytes: usize,
+    max_bytes: ByteSize,
     max_line_chars: usize,
     out: String,
     skipped: usize,
@@ -786,7 +779,7 @@ impl Collector {
     /// Adds an admitted result, unless it would pass the byte cap. Returns
     /// whether the search should go on.
     fn commit(&mut self, entry: &str) -> bool {
-        if self.emitted > 0 && self.out.len() + entry.len() > self.max_bytes {
+        if self.emitted > 0 && ByteSize::from_len(self.out.len() + entry.len()) > self.max_bytes {
             self.truncation = Some(Truncation::Bytes);
             return false;
         }
@@ -891,7 +884,7 @@ impl Run<'_> {
     /// Searches one file of `len` bytes. Returns whether the search should go
     /// on to the next file.
     fn search_file(&mut self, path: &Path, len: u64) -> Result<bool, ToolError> {
-        if self.search.multiline && len > self.search.max_multiline_file_bytes {
+        if self.search.multiline && ByteSize::new(len) > self.search.max_multiline_file_bytes {
             self.stats.too_large += 1;
             return Ok(true);
         }
@@ -903,12 +896,12 @@ impl Run<'_> {
             Ok(Sniffed::Text(encoding)) => encoding,
             Err(error) => {
                 self.stats
-                    .record_error(&format!("{}: {error}", self.search.display(path)));
+                    .record_error(&format!("{}: {error}", self.search.roots.display(path)));
                 return Ok(true);
             }
         };
         self.stats.files_searched += 1;
-        let shown = self.search.display(path);
+        let shown = self.search.roots.display(path);
         self.collector.begin_file();
         let mut sink = FileSink {
             collector: &mut self.collector,
@@ -979,8 +972,8 @@ impl Run<'_> {
             let reason = match truncation {
                 Truncation::Limit => format!("Showing {unit} {first}–{last}, and more exist."),
                 Truncation::Bytes => format!(
-                    "Showing {unit} {first}–{last}, cut at the {} KiB output cap; more exist.",
-                    search.max_output_bytes / 1024
+                    "Showing {unit} {first}–{last}, cut at the {} output cap; more exist.",
+                    search.max_output_bytes
                 ),
             };
             notices.push(format!(
@@ -1026,10 +1019,10 @@ impl Run<'_> {
         }
         if stats.too_large > 0 {
             notices.push(format!(
-                "Skipped {} {} over {} KiB, too large for a multiline search.",
+                "Skipped {} {} over {}, too large for a multiline search.",
                 stats.too_large,
                 plural(stats.too_large, "file", "files"),
-                search.max_multiline_file_bytes / 1024
+                search.max_multiline_file_bytes
             ));
         }
         if let Some(error) = &stats.first_error {
@@ -1079,7 +1072,7 @@ impl FileSink<'_> {
     /// several lines and several nodes can intersect the same line.
     fn structural(&mut self, path: &Path, query: &Query, search: &Search) -> io::Result<()> {
         let mut bytes = Vec::new();
-        let cap = search.max_multiline_file_bytes;
+        let cap = search.max_multiline_file_bytes.get();
         let size = File::open(path)?
             .take(cap.saturating_add(1))
             .read_to_end(&mut bytes)?;
@@ -1265,7 +1258,7 @@ mod tests {
     use std::fs;
 
     use verona_exec::local::LocalEnvironment;
-    use verona_tools::context::EnvironmentHandle;
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
 
     use super::*;
 
@@ -1290,7 +1283,7 @@ mod tests {
         fn context(&self) -> ToolContext {
             let env: Arc<dyn Environment> =
                 Arc::new(LocalEnvironment::new(self.path()).expect("local environment"));
-            ToolContext::new("op-1").with_environment(EnvironmentHandle::new(env))
+            ToolContext::new(test_operation_id(1)).with_environment(EnvironmentHandle::new(env))
         }
     }
 
@@ -1653,7 +1646,7 @@ mod tests {
         dir.write("big.txt", body);
         dir.write("wide.txt", format!("match {}\n", "y".repeat(1_000)));
         let config = GrepConfig {
-            max_output_bytes: 1024,
+            max_output_bytes: ByteSize::new(1024),
             max_line_chars: 100,
             ..hermetic_config()
         };
@@ -1685,6 +1678,52 @@ mod tests {
             "y".repeat(94)
         );
         assert_eq!(out, expected);
+    }
+
+    #[tokio::test]
+    async fn byte_caps_that_are_not_whole_kib_are_stated_exactly() {
+        let dir = Workspace::new();
+        let body = (0..100).fold(String::new(), |mut body, n| {
+            let _ = writeln!(body, "match {n:03} {}", "x".repeat(80));
+            body
+        });
+        dir.write("big.txt", body);
+        let tool = GrepTool::with_config(GrepConfig {
+            max_output_bytes: ByteSize::new(1000),
+            max_multiline_file_bytes: ByteSize::new(1500),
+            ..hermetic_config()
+        });
+        assert!(
+            tool.description()
+                .contains("and at most 1000 bytes. When more exist"),
+            "{}",
+            tool.description()
+        );
+
+        let out = run(
+            &tool,
+            &dir,
+            json!({"pattern": "match", "output_mode": "content", "limit": 1000}),
+        )
+        .await
+        .joined_text();
+        let (body, notice) = out.rsplit_once('\n').expect("a notice line");
+        assert!(body.len() <= 1000, "{} bytes", body.len());
+        assert!(
+            notice.starts_with(
+                "[Showing lines 1–10, cut at the 1000 bytes output cap; more exist. Pass \
+                 `offset: 10`"
+            ),
+            "{notice}"
+        );
+
+        let out = run(&tool, &dir, json!({"pattern": "match", "multiline": true}))
+            .await
+            .joined_text();
+        assert!(
+            out.ends_with("[Skipped 1 file over 1500 bytes, too large for a multiline search.]"),
+            "{out}"
+        );
     }
 
     #[tokio::test]
@@ -1774,7 +1813,16 @@ mod tests {
         repo.write(".veronaignore", "secrets/\n*.md\n");
         let out = text(&tool(), &repo, json!({"pattern": "add", "glob": "*.md"})).await;
         assert_eq!(out, "No matches found.");
-        for path in ["secrets", "secrets/key.txt"] {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("secrets", repo.path().join("door")).expect("link");
+            std::os::unix::fs::symlink("secrets/key.txt", repo.path().join("alias")).expect("link");
+        }
+        let mut refused = vec!["secrets", "secrets/key.txt", "src/../secrets/key.txt"];
+        if cfg!(unix) {
+            refused.extend(["door", "door/key.txt", "alias"]);
+        }
+        for path in refused {
             let result = run(&tool(), &repo, json!({"pattern": "add", "path": path})).await;
             assert!(result.is_error, "{path}");
             assert!(
@@ -1813,7 +1861,10 @@ mod tests {
         assert!(result.is_error);
 
         let result = tool()
-            .call(&ToolContext::new("op-1"), json!({"pattern": "add"}))
+            .call(
+                &ToolContext::new(test_operation_id(1)),
+                json!({"pattern": "add"}),
+            )
             .await
             .expect_err("needs an environment");
         assert!(matches!(result, ToolError::Failed { .. }));
@@ -1839,6 +1890,13 @@ mod tests {
         assert_eq!(definition.meta, ToolMeta::read_only());
         assert_eq!(definition.input_schema["required"], json!(["pattern"]));
         assert!(definition.description.contains("default 200"));
+        // Tool descriptions are frozen into session preambles, so the
+        // default cap reads as it always has.
+        assert!(
+            definition
+                .description
+                .contains("and at most 32 KiB. When more exist")
+        );
         let modes = definition.input_schema["properties"]["output_mode"]["enum"].clone();
         let modes: Vec<OutputMode> = serde_json::from_value(modes).expect("modes parse");
         assert_eq!(

@@ -36,16 +36,18 @@
 //!
 //! Loading fails with the file and line on invalid TOML, and when a known
 //! section is not a table. Unknown top-level keys only warn
-//! ([`Config::warnings`]) and stay in [`Config::values`]. A section's
-//! contents are checked when its owner reads it with [`Config::section`] or
-//! [`Config::get_section`], whose errors also name the file and line of the
-//! offending key.
+//! ([`Config::warnings`]) and stay in [`Config::values`]. So does a
+//! [host-only](crate::schema::SectionScope::HostOnly) section set in the
+//! project or checkout-local file, which its owner ignores there because it
+//! reads [`Config::host_settings`]. A section's contents are checked when its
+//! owner reads it with [`Config::section`] or [`Config::get_section`], whose
+//! errors also name the file and line of the offending key.
 //!
 //! Per the spec, the session receives configuration as recorded events; this
 //! module only loads and merges. [`Config::layers`] keeps each layer's own
 //! values for recording.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -53,7 +55,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
-use crate::layer::{KeyPath, Layer, LayerData, Origin, Source, key_at_offset};
+use crate::layer::{KeyPath, Layer, LayerData, Origin, Override, Source, key_at_offset};
 use crate::schema::{Schema, Section, SectionSpec, TopLevel};
 
 /// Selects the named profile when neither the loader nor a flag selected one.
@@ -78,6 +80,12 @@ pub fn project_file(root: &Path) -> PathBuf {
 #[must_use]
 pub fn local_file(root: &Path) -> PathBuf {
     root.join(PROJECT_DIR).join(LOCAL_FILE)
+}
+
+/// Whether `layer` is one that [`Config::host_settings`] keeps: every layer
+/// but the project file and the checkout-local file.
+pub(crate) fn is_host_layer(layer: Layer) -> bool {
+    !matches!(layer, Layer::Project | Layer::Local)
 }
 
 /// Why configuration could not be loaded or read.
@@ -153,6 +161,14 @@ pub enum WarningKind {
         /// Why it was ignored.
         reason: String,
     },
+    /// The project file or the checkout-local file sets a
+    /// [host-only](crate::schema::SectionScope::HostOnly) section, which has
+    /// no effect there. Each file warns once per section, where it sets the
+    /// section. The value is kept in [`Config::values`].
+    HostOnlySection {
+        /// The section.
+        section: SectionSpec,
+    },
 }
 
 impl fmt::Display for Warning {
@@ -164,7 +180,23 @@ impl fmt::Display for Warning {
             WarningKind::IgnoredEnvVar { var, reason } => {
                 write!(f, "ignored environment variable {var}: {reason}")
             }
+            WarningKind::HostOnlySection { section } => write!(
+                f,
+                "{}: host-only section [{}] is ignored in the {} file; \
+                 set it in the user or personal configuration file",
+                self.source,
+                section.name,
+                file_kind(self.source.layer),
+            ),
         }
+    }
+}
+
+/// How the configuration reference names the file of `layer`.
+fn file_kind(layer: Layer) -> &'static str {
+    match layer {
+        Layer::Local => "checkout-local",
+        layer => layer.name(),
     }
 }
 
@@ -216,7 +248,16 @@ pub struct Loader {
     project_root: Option<PathBuf>,
     personal_file: Option<PathBuf>,
     env: Vec<(String, String)>,
-    flags: Vec<String>,
+    flags: Vec<Flag>,
+}
+
+/// A command-line override given to a [`Loader`], kept in the order given.
+#[derive(Debug, Clone)]
+enum Flag {
+    /// Text that the loader parses when it loads.
+    Text(String),
+    /// An override that was parsed already.
+    Parsed(Override),
 }
 
 impl Loader {
@@ -307,21 +348,39 @@ impl Loader {
         self.env(vars)
     }
 
-    /// Adds one command-line override, `key.path=value`.
+    /// Adds one command-line override, `key.path=value`. The loader parses
+    /// it with [`parse_override`] when it loads.
+    ///
+    /// [`parse_override`]: crate::layer::parse_override
     #[must_use]
     pub fn flag(mut self, text: impl Into<String>) -> Self {
-        self.flags.push(text.into());
+        self.flags.push(Flag::Text(text.into()));
         self
     }
 
-    /// Adds command-line overrides, applied in order.
+    /// Adds command-line overrides, applied in order. The loader parses them
+    /// as [`Self::flag`] does.
     #[must_use]
     pub fn flags<I, S>(mut self, texts: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.flags.extend(texts.into_iter().map(Into::into));
+        self.flags
+            .extend(texts.into_iter().map(|text| Flag::Text(text.into())));
+        self
+    }
+
+    /// Adds command-line overrides that were parsed already, such as the
+    /// CLI's `-c` arguments, applied in order. The loader does not parse
+    /// them again. It records each one's display (the key as written, `=`,
+    /// then the value) as the origin of the values it sets.
+    #[must_use]
+    pub fn overrides<I>(mut self, overrides: I) -> Self
+    where
+        I: IntoIterator<Item = Override>,
+    {
+        self.flags.extend(overrides.into_iter().map(Flag::Parsed));
         self
     }
 
@@ -363,7 +422,13 @@ impl Loader {
         let mut layers = vec![LayerData::defaults(self.defaults.clone())];
         layers.extend(files);
         layers.push(LayerData::from_env(self.env.iter().cloned()));
-        let mut flags = LayerData::from_flags(&self.flags)?;
+        let mut flags = LayerData::empty_flags();
+        for flag in &self.flags {
+            match flag {
+                Flag::Text(text) => flags.push_flag(text)?,
+                Flag::Parsed(parsed) => flags.push_override(parsed),
+            }
+        }
         let flag_profile = flags.take_profile_selector()?;
         let selected = flag_profile
             .as_deref()
@@ -422,15 +487,29 @@ impl Config {
                 found = true;
                 base.apply_profile(overlay);
             }
+            // A file's base keys and its selected profile can both set a
+            // host-only section; the file warns once.
+            let mut host_only = BTreeSet::new();
             for piece in base.contributions() {
                 warnings.extend(piece.warnings().iter().cloned());
                 for key in piece.values().keys() {
-                    if !schema.is_known(key) {
-                        let key = KeyPath::new([key.as_str()]);
-                        warnings.push(Warning {
-                            source: piece.source_of(&key),
-                            kind: WarningKind::UnknownKey { key },
-                        });
+                    match schema.section(key) {
+                        None => {
+                            let key = KeyPath::new([key.as_str()]);
+                            warnings.push(Warning {
+                                source: piece.source_of(&key),
+                                kind: WarningKind::UnknownKey { key },
+                            });
+                        }
+                        Some(spec)
+                            if !spec.scope.admits(piece.layer()) && host_only.insert(spec.name) =>
+                        {
+                            warnings.push(Warning {
+                                source: piece.source_of(&spec.path()),
+                                kind: WarningKind::HostOnlySection { section: *spec },
+                            });
+                        }
+                        Some(_) => {}
                     }
                 }
                 merge_layer(
@@ -499,7 +578,7 @@ impl Config {
             self.schema.clone(),
             self.layers
                 .iter()
-                .filter(|layer| !matches!(layer.layer(), Layer::Project | Layer::Local))
+                .filter(|layer| is_host_layer(layer.layer()))
                 .cloned()
                 .collect(),
         )?;

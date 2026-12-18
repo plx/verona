@@ -250,6 +250,16 @@ tool={{name='web_search'}}
             ] {
                 assert!(result.contains(piece), "{result}");
             }
+        } else if hosted && effect == "allow" {
+            // This request offered only the hosted search, so the local
+            // function was not run. No permission decided that.
+            assert!(
+                result.contains(
+                    "web_search was not run: This invocation did not offer local web search."
+                ),
+                "{result}"
+            );
+            assert!(!result.contains("Permission denied"), "{result}");
         } else {
             assert!(result.contains("Permission denied"), "{result}");
         }

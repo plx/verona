@@ -27,12 +27,10 @@ pub(super) fn declaration(function: &str, tool: &ToolDefinition) -> Result<Strin
         Some(schema) => writer.annotation(&subset.apply(schema)?.schema),
         None => "Any".into(),
     };
-    writeln!(
-        writer.text,
-        "async def {function}({parameters}) -> {output}: ..."
-    )
-    .expect("writing to a String cannot fail");
-    Ok(writer.text)
+    Ok(format!(
+        "{}async def {function}({parameters}) -> {output}: ...\n",
+        writer.text
+    ))
 }
 
 struct Writer<'a> {

@@ -4,7 +4,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use verona_context::tool_search::DISPATCH;
-use verona_provider::request::{ToolDefinition, ToolLoad, ToolSpec};
+use verona_provider::request::{PreambleSource, ToolDefinition, ToolLoad, ToolSpec};
 use verona_script::{
     HostReply, Limits, Runtime,
     stubs::ToolStubs,
@@ -14,19 +14,20 @@ use verona_tools::registry::{RegistryError, ToolOrigin};
 
 use super::{
     AgentLoop, Authorizer, End, ExecutionResult, InvocationId, LoopError, Observations,
-    OperationId, Pending, Presented, Resolution, Resolved, ResultContext, SUBMIT_PLAN,
+    OperationId, Pending, Presented, Refusal, Resolution, Resolved, ResultContext, SUBMIT_PLAN,
     ScheduleError, Spiller, ToolCallBlock, ToolError, ToolResult, TurnPolicy, Value, redact,
     scope_tools, tool_outcome,
 };
 use crate::{r#loop::LoopSetup, prepare::RequestPreamble};
 
-const SOURCE: &str = "preamble:verona:scripts:";
-
-fn selection(preamble: &RequestPreamble) -> Option<&str> {
+// The script tools and stub fingerprint an epoch recorded, read from the
+// source of its `run_script` definition.
+fn selection(preamble: &RequestPreamble) -> Option<PreambleSource<'_>> {
     preamble.base.tools.iter().find_map(|tool| {
         (tool.spec.name() == RUN)
-            .then(|| tool.source.as_str().strip_prefix(SOURCE))
+            .then(|| tool.source.as_preamble())
             .flatten()
+            .filter(|source| matches!(source, PreambleSource::Script { .. }))
     })
 }
 
@@ -62,7 +63,10 @@ impl LoopSetup {
                 .into());
             }
             self.preamble.base.tools.push(ToolDefinition::function(
-                format!("{SOURCE}{name}:{fingerprint}"),
+                PreambleSource::Script {
+                    tool: name,
+                    stubs: &fingerprint,
+                },
                 name,
                 tool.description(),
                 tool.input_schema(),
@@ -225,7 +229,7 @@ impl AgentLoop {
                     .map(|e| e.to_string())
             };
             if let Some(reason) = reason {
-                refusals.entry(index).or_insert(reason);
+                refusals.entry(index).or_insert(Refusal::Other(reason));
             }
         }
         let mut auth = Authorizer::new(self, policy.observations)?;
@@ -238,7 +242,7 @@ impl AgentLoop {
             let mut pending = Vec::with_capacity(group.len());
             for &(index, call) in group {
                 let resolution = Resolution {
-                    refusal: refusals.get(&index).map(String::as_str),
+                    refusal: refusals.get(&index),
                     arguments: arguments.get(&index),
                 };
                 let op = auth

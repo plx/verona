@@ -19,9 +19,10 @@ to `verona-skills`.
   catalog `Snapshot` are stored, and their JSON stays byte-identical. The
   tag matters: `verona-core` picks a grant's type by trying each shape in
   turn (`crates/verona-core/src/scheduler.rs`).
-- A name from the model is normalized to NFKC before it is compared with a
-  stored name, as `Metadata::validate` normalizes the manifest's. Today
-  `Snapshot::package` and `ScopedSkill::resolve` compare the raw text (#775).
+- A name from the model is parsed into a `SkillName`, which normalizes it
+  to NFKC as the manifest's name was, before it is compared with a stored
+  name. Lookups take `&SkillName`, and `skill://` paths are written and
+  read only by `resource_uri` and `parse_resource_uri` (`src/load.rs`).
 - Parsing follows the Agent Skills specification revision pinned in
   `README.md`. A parser change passes `just skill-conformance`, which needs
   Python 3.11 and runs in CI's `skill-conformance` job, not in `just ci`. A

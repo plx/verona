@@ -21,7 +21,7 @@ use verona_exec::{
     shell_tool::ShellTool,
 };
 use verona_tools::{
-    context::{EnvironmentHandle, ToolContext},
+    context::{EnvironmentHandle, ToolContext, test_operation_id},
     tool::Tool,
 };
 use verona_tools_fs::{
@@ -90,7 +90,8 @@ async fn exercise(runtime: Runtime, kind: EnvironmentKind) {
         .expect("create mounted environment"),
     );
     assert_eq!(env.kind(), kind);
-    let ctx = ToolContext::new("op-189").with_environment(EnvironmentHandle::new(env.clone()));
+    let ctx = ToolContext::new(test_operation_id(1))
+        .with_environment(EnvironmentHandle::new(env.clone()));
     let records = Arc::new(FileStateTracker::new());
     let read = ReadTool::new(records.clone());
     let file = "nested/message.txt";

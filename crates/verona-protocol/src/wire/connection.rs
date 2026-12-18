@@ -61,7 +61,8 @@ impl<'a, E: WireEngine> Parked<'a, E> {
                     };
                 }
                 Step::Open(mut open) => {
-                    // An engine that is already built usually opens at once.
+                    // An open that is ready at once continues the frame now.
+                    // Verona's engine opens on a blocking thread, so it parks.
                     let Some(opened) = open.as_mut().now_or_never() else {
                         self.opening.push(open);
                         return None;

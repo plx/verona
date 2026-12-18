@@ -304,7 +304,8 @@ async fn editor_cancel_settles_the_prompt_while_the_permission_dialog_is_open() 
 #[tokio::test]
 #[ignore = "just acp-conformance builds the pinned SDK in its own Cargo workspace"]
 async fn pinned_official_editor() {
-    let provider = write_provider(2).await;
+    // An approved turn, then a cancelled turn whose dialog Verona withdraws.
+    let provider = write_provider(3).await;
     let fixture = Fixture::new();
     policy(&fixture.root);
     trust(&fixture, "--yes").await;

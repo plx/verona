@@ -9,8 +9,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use verona_prompt::system::{
-    EnvironmentFacts, GitState, ModelFamily, SystemPrompt, SystemPromptInput, ToolGuidance,
-    assemble, system_registry,
+    EnvironmentFacts, GitFacts, GitState, ModelFamily, SystemPrompt, SystemPromptInput,
+    ToolGuidance, assemble, system_registry,
 };
 
 fn input(family: &str) -> SystemPromptInput {
@@ -41,7 +41,7 @@ fn input(family: &str) -> SystemPromptInput {
             working_directory: PathBuf::from("/home/dev/project"),
             platform: "linux".to_owned(),
             date: "2026-12-10".to_owned(),
-            git: Some(GitState {
+            git: GitFacts::Repository(GitState {
                 branch: Some("main".to_owned()),
                 commit: Some("4f2a9c1".to_owned()),
                 uncommitted_changes: false,
