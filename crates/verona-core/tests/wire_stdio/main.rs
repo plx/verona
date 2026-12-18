@@ -328,6 +328,7 @@ async fn reconnect_during_approval() {
                 controls: vec![],
             },
         ))
+        .await
         .expect("create session");
     let session = original.id();
     let mut pending = original.approvals();

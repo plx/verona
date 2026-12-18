@@ -44,7 +44,7 @@ use crate::{
     keychain::{CredentialStore, StoreError},
     secret::ApiKey,
 };
-use verona_config::paths::{PathsError, StorageLayout};
+use verona_config::paths::{PathsError, StorageLayout, home_dir};
 use verona_config::schema::{CREDENTIALS, Section, SectionSpec};
 
 /// Default environment variable names, by provider id.
@@ -116,8 +116,10 @@ pub struct ProviderCredentials {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<Vec<String>>,
 
-    /// A file whose contents are the key. A leading `~/` expands to the home
-    /// directory; a relative path resolves against the working directory.
+    /// A file whose contents are the key. A leading `~/` expands to the
+    /// resolver's home directory (see [`CredentialResolver::new`]), and is
+    /// left as written when there is none. A relative path resolves against
+    /// the working directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<PathBuf>,
 
@@ -338,7 +340,7 @@ pub trait CredentialCheck {
 /// use verona_credentials::resolve::{CredentialResolver, CredentialsConfig, KeySource};
 ///
 /// let env = BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), "sk-ant".to_owned())]);
-/// let resolver = CredentialResolver::with_env(CredentialsConfig::default(), env);
+/// let resolver = CredentialResolver::with_env(CredentialsConfig::default(), env, None);
 ///
 /// assert!(resolver.has_credentials("anthropic"));
 /// assert!(!resolver.has_credentials("openai"));
@@ -350,6 +352,7 @@ pub trait CredentialCheck {
 pub struct CredentialResolver<E = ProcessEnv> {
     config: CredentialsConfig,
     env: E,
+    home: Option<PathBuf>,
     store: StoreLookup,
     overrides: BTreeMap<String, ApiKey>,
 }
@@ -368,6 +371,7 @@ impl<E> fmt::Debug for CredentialResolver<E> {
         f.debug_struct("CredentialResolver")
             .field("config", &self.config)
             .field("env", &format_args!("<omitted>"))
+            .field("home", &self.home)
             .field("store", &self.store)
             .field("overrides", &self.overrides.keys().collect::<Vec<_>>())
             .finish()
@@ -375,10 +379,12 @@ impl<E> fmt::Debug for CredentialResolver<E> {
 }
 
 impl CredentialResolver<ProcessEnv> {
-    /// Creates a resolver over the process environment.
+    /// Creates a resolver over the process environment, the host's credential
+    /// store, and the home directory that [`verona_config::paths::home_dir`]
+    /// resolves for `~` in key file paths.
     #[must_use]
     pub fn new(config: CredentialsConfig) -> Self {
-        let mut resolver = Self::with_env(config, ProcessEnv);
+        let mut resolver = Self::with_env(config, ProcessEnv, home_dir());
         resolver.store = StoreLookup::Process;
         resolver
     }
@@ -386,12 +392,17 @@ impl CredentialResolver<ProcessEnv> {
 
 impl<E: EnvSource> CredentialResolver<E> {
     /// Creates an isolated resolver over a custom environment source.
-    /// Use [`Self::with_store`] to attach a specific credential store.
+    ///
+    /// `home` is the directory a leading `~` in a key file path expands to;
+    /// with `None`, such a path is used as written. The resolver never reads
+    /// `HOME` from `env`. Use [`Self::with_store`] to attach a specific
+    /// credential store.
     #[must_use]
-    pub fn with_env(config: CredentialsConfig, env: E) -> Self {
+    pub fn with_env(config: CredentialsConfig, env: E, home: Option<PathBuf>) -> Self {
         Self {
             config,
             env,
+            home,
             store: StoreLookup::None,
             overrides: BTreeMap::new(),
         }
@@ -557,9 +568,9 @@ impl<E: EnvSource> CredentialResolver<E> {
 
     fn expand_home(&self, path: &Path) -> PathBuf {
         if let Ok(rest) = path.strip_prefix("~")
-            && let Some(home) = self.env.var("HOME").filter(|h| !h.is_empty())
+            && let Some(home) = &self.home
         {
-            return Path::new(&home).join(rest);
+            return home.join(rest);
         }
         path.to_path_buf()
     }
@@ -755,6 +766,7 @@ mod tests {
                 ("SUBQUADRATIC_API_TOKEN", "q"),
                 ("SUBQ_API_KEY", "fallback"),
             ]),
+            None,
         );
         for (provider, value, var) in [
             ("anthropic", "a", "ANTHROPIC_API_KEY"),
@@ -781,6 +793,7 @@ mod tests {
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
             env(&[("ANTHROPIC_API_KEY", "from-env")]),
+            None,
         )
         .with_override("anthropic", ApiKey::new("from-override"));
         assert_eq!(
@@ -800,6 +813,7 @@ mod tests {
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
             env(&[("ANTHROPIC_API_KEY", "from-env")]),
+            None,
         );
         assert_eq!(
             resolved(&resolver, "anthropic"),
@@ -818,7 +832,7 @@ mod tests {
             helper: Some(sh("echo from-helper")),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         assert_eq!(
             resolved(&resolver, "anthropic"),
             (
@@ -834,7 +848,7 @@ mod tests {
             helper: Some(sh("printf 'from-helper\\n'")),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         assert_eq!(
             resolved(&resolver, "anthropic"),
             ("from-helper".to_owned(), KeySource::Helper("sh".into()))
@@ -852,6 +866,7 @@ mod tests {
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
             env(&[("ANTHROPIC_API_KEY", "")]),
+            None,
         )
         .with_override("anthropic", ApiKey::new(" "));
         assert_eq!(
@@ -869,6 +884,7 @@ mod tests {
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
             env(&[("ANTHROPIC_API_KEY", "default"), ("SECOND_KEY", "second")]),
+            None,
         );
         assert_eq!(
             resolver.env_var_names("anthropic"),
@@ -889,6 +905,7 @@ mod tests {
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
             env(&[("ANTHROPIC_API_KEY", "default")]),
+            None,
         );
         assert!(!resolver.has_credentials("anthropic"));
     }
@@ -898,6 +915,7 @@ mod tests {
         let resolver = CredentialResolver::with_env(
             CredentialsConfig::default(),
             env(&[("OPENAI_API_KEY", "  sk-openai \n")]),
+            None,
         )
         .with_override("anthropic", ApiKey::new(" sk-ant\n"));
         assert_eq!(resolved(&resolver, "openai").0, "sk-openai");
@@ -913,6 +931,7 @@ mod tests {
                 ("OPENAI_API_KEY", ""),
                 ("OPENROUTER_API_KEY", " \t\n"),
             ]),
+            None,
         );
         assert!(resolver.has_credentials("anthropic"));
         assert!(!resolver.has_credentials("openai"));
@@ -926,7 +945,8 @@ mod tests {
 
     #[test]
     fn has_credentials_with_override_and_clear() {
-        let mut resolver = CredentialResolver::with_env(CredentialsConfig::default(), env(&[]));
+        let mut resolver =
+            CredentialResolver::with_env(CredentialsConfig::default(), env(&[]), None);
         assert!(!resolver.has_credentials("anthropic"));
         resolver.set_override("anthropic", ApiKey::new("k"));
         assert!(resolver.has_credentials("anthropic"));
@@ -947,6 +967,7 @@ mod tests {
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
             env(&[("ANTHROPIC_API_KEY", " ")]),
+            None,
         );
         let err = resolver.resolve("anthropic").expect_err("blank everywhere");
         let CredentialError::NotFound { provider, checked } = &err else {
@@ -963,7 +984,7 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains("environment variable ANTHROPIC_API_KEY"));
 
-        let none = CredentialResolver::with_env(CredentialsConfig::default(), env(&[]));
+        let none = CredentialResolver::with_env(CredentialsConfig::default(), env(&[]), None);
         assert_eq!(
             none.resolve("custom").expect_err("nothing").to_string(),
             "no credentials for provider `custom`; checked no sources (none configured)"
@@ -978,7 +999,7 @@ mod tests {
             helper: Some(sh("echo from-helper")),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         assert!(matches!(
             resolver.resolve("anthropic"),
             Err(CredentialError::ReadFile { .. })
@@ -989,12 +1010,7 @@ mod tests {
     #[test]
     fn file_path_expands_home() {
         let file = temp_file("from-home");
-        let dir = file
-            .path()
-            .parent()
-            .expect("parent")
-            .to_str()
-            .expect("utf8");
+        let dir = file.path().parent().expect("parent");
         let name = file
             .path()
             .file_name()
@@ -1005,8 +1021,13 @@ mod tests {
             file: Some(PathBuf::from(format!("~/{name}"))),
             ..ProviderCredentials::default()
         };
-        let resolver =
-            CredentialResolver::with_env(config("anthropic", settings), env(&[("HOME", dir)]));
+        // The explicit home wins; `HOME` in the environment source is not
+        // consulted.
+        let resolver = CredentialResolver::with_env(
+            config("anthropic", settings.clone()),
+            env(&[("HOME", "/nonexistent-home")]),
+            Some(dir.to_path_buf()),
+        );
         assert_eq!(
             resolved(&resolver, "anthropic"),
             (
@@ -1014,6 +1035,16 @@ mod tests {
                 KeySource::File(file.path().to_path_buf())
             )
         );
+        // Without a home, `~` stays as written and is not taken from `HOME`.
+        let resolver = CredentialResolver::with_env(
+            config("anthropic", settings),
+            env(&[("HOME", dir.to_str().expect("utf8"))]),
+            None,
+        );
+        assert!(matches!(
+            resolver.resolve("anthropic"),
+            Err(CredentialError::ReadFile { path, .. }) if path == Path::new("~").join(name)
+        ));
     }
 
     #[test]
@@ -1022,7 +1053,7 @@ mod tests {
             helper: Some(sh("echo leaked-secret; exit 3")),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         let err = resolver.resolve("anthropic").expect_err("helper fails");
         assert!(matches!(err, CredentialError::HelperFailed { .. }), "{err}");
         assert!(!err.to_string().contains("leaked-secret"));
@@ -1040,7 +1071,7 @@ mod tests {
             helper_timeout_secs: Some(0),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         let started = Instant::now();
         let err = resolver.resolve("anthropic").expect_err("times out");
         assert!(
@@ -1062,7 +1093,7 @@ mod tests {
             helper_timeout_secs: Some(1),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         assert!(matches!(
             resolver.resolve("anthropic"),
             Err(CredentialError::HelperTimeout { .. })
@@ -1077,7 +1108,7 @@ mod tests {
             helper: Some(Vec::new()),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", empty), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", empty), env(&[]), None);
         assert!(matches!(
             resolver.resolve("anthropic"),
             Err(CredentialError::EmptyHelper { .. })
@@ -1087,7 +1118,7 @@ mod tests {
             helper: Some(vec!["verona-no-such-helper-program".into()]),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", missing), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", missing), env(&[]), None);
         assert!(matches!(
             resolver.resolve("anthropic"),
             Err(CredentialError::HelperIo { .. })
@@ -1099,6 +1130,7 @@ mod tests {
         let resolver = CredentialResolver::with_env(
             CredentialsConfig::default(),
             env(&[("ANTHROPIC_API_KEY", "sk-ant-visible")]),
+            None,
         )
         .with_override("openai", ApiKey::new("sk-openai-visible"));
         let key = resolver.resolve("anthropic").expect("resolves");

@@ -5,9 +5,10 @@ use verona_catalog::bedrock::claude;
 use verona_provider::{
     adapter::{AdapterInfo, Capabilities, LoweredRequest, MediaLimits},
     error::{LowerError, ProviderError},
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
 };
 use verona_provider_anthropic::lower;
+use verona_types::ModelId;
 
 use super::error::malformed;
 

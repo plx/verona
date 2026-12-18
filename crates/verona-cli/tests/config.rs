@@ -189,6 +189,52 @@ fn overrides_and_explain_accept_quoted_key_segments() {
 }
 
 #[test]
+fn overrides_accept_equals_in_quoted_key_segments() {
+    let p = Project::new();
+    p.write(
+        "work/.verona/config.toml",
+        "[roles.\"a=b\"]\nmodel = \"file\"\n",
+    );
+    let key = r#"roles."a=b".model"#;
+    let flag = r#"roles."a=b".model=x"#;
+    let data = report(&mut p.run(&["explain", key, "-c", flag]), 0);
+    assert_eq!(data["key"], key);
+    let leaves = data["values"].as_array().unwrap();
+    assert_eq!(leaves.len(), 1);
+    assert_eq!(leaves[0]["key"], key);
+    assert_eq!(leaves[0]["value"], "x");
+    assert_eq!(leaves[0]["effective"]["layer"], "flags");
+    assert_eq!(leaves[0]["overridden"][0]["layer"], "project");
+
+    // The value is everything after the `=` that ends the key.
+    let shown = report(&mut p.run(&["show", "-c", "a.b=c=d", "-c", flag]), 0);
+    assert_eq!(shown["a"]["b"], "c=d");
+    assert_eq!(shown["roles"]["a=b"]["model"], "x");
+
+    // `config explain` names an override that it rejects by the override's
+    // text as written, which quotes the segment differently from the key.
+    let flag = "profiles.'a=b'=1";
+    let rejected = report(&mut p.run(&["explain", key, "-c", flag]), 1);
+    let error = rejected["error"].as_str().unwrap();
+    assert!(
+        error.contains(&format!(
+            "command-line override `{flag}` (flags layer): key `profiles.\"a=b\"`"
+        )),
+        "{error}"
+    );
+
+    // A quoted `=` with no `=` after the key is still a usage error.
+    let out = p
+        .run(&["show", "-c", r#""a=b""#])
+        .output()
+        .expect("execute CLI");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(out.stdout, b"");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains(r#"invalid key `"a`"#), "{stderr}");
+}
+
+#[test]
 fn merged_toml_and_json_preserve_arrays_dates_special_floats_and_empty_tables() {
     let p = Project::new();
     p.write(
@@ -234,6 +280,7 @@ fn offline_validation_reports_warnings_and_rejects_runtime_configuration_errors(
         "checks.after_edit=0",
         "credentials.anthropic.env=4",
         "permissions.rules=42",
+        "permissions.approval_timeout_ms=0",
     ] {
         let bad = report(&mut p.run(&["validate", "-c", setting]), 1);
         assert!(bad["error"].is_string(), "{setting}");
@@ -328,14 +375,19 @@ fn validation_warns_when_a_checkout_file_sets_a_host_only_section() {
 fn home_anchored_permission_validation_uses_the_headless_runtime_home() {
     let project = Project::new();
     project.write("home/config/config.toml", "[[permissions.rules]]\neffect='deny'\ntool={name='read'}\nargs=[{path={anchor='home',glob='private/**'}}]\n");
-    let missing = report(project.run(&["validate"]).env_remove("HOME"), 1);
-    assert_eq!(missing["valid"], false);
+    // A relative HOME gives no home directory, so the rule cannot be checked.
+    let relative = report(project.run(&["validate"]).env("HOME", "relative/home"), 1);
+    assert_eq!(relative["valid"], false);
     assert!(
-        missing["error"]
+        relative["error"]
             .as_str()
             .unwrap()
             .contains("home directory")
     );
+    // Without HOME, validation and runs both fall back to the account's home
+    // directory, as the storage roots do.
+    let unset = report(project.run(&["validate"]).env_remove("HOME"), 0);
+    assert_eq!(unset["valid"], true);
     let present = report(&mut project.run(&["validate"]), 0);
     assert_eq!(present["valid"], true);
 }

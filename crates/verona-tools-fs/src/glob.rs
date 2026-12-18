@@ -38,7 +38,7 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
-use crate::ignore::{IgnoreOptions, IgnoreStatus};
+use crate::ignore::{AgentAccess, IgnoreOptions};
 
 /// The order glob results are reported in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -520,36 +520,19 @@ pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<Pat
 /// A walk applies ignore rules only below its starting directory, so naming
 /// an ignored directory would otherwise list its contents. That is fine for
 /// `.gitignore` rules, which only keep files out of searches, but the agent
-/// ignore file asks to keep the agent away altogether. The directory is
-/// checked against the rules of the environment root that contains it.
+/// ignore file asks to keep the agent away altogether. The directory goes
+/// through [`IgnoreOptions::refuse_agent_ignored`], the check every
+/// path-taking tool makes, so a link to an excluded directory is refused
+/// too.
 pub(crate) async fn refuse_agent_ignored(
     env: &dyn Environment,
     dir: &Path,
     path: &str,
     options: &IgnoreOptions,
 ) -> Result<(), ToolError> {
-    if options.agent_ignore_file.is_none() {
-        return Ok(());
-    }
-    let Some(root) = env
-        .roots()
-        .iter()
-        .filter(|root| dir.starts_with(root))
-        .max_by_key(|root| root.components().count())
-        .map(Path::to_path_buf)
-    else {
-        return Ok(());
-    };
-    let dir = dir.to_path_buf();
-    let options = options.clone();
-    let status = run_blocking(move || Ok(options.matcher(root).check(&dir, true))).await?;
-    if status == IgnoreStatus::AgentIgnored {
-        Err(ToolError::permission_denied(format!(
-            "`{path}` is excluded by the agent ignore file."
-        )))
-    } else {
-        Ok(())
-    }
+    options
+        .refuse_agent_ignored(env, dir, true, path, AgentAccess::Read)
+        .await
 }
 
 /// The ignore rules for one call: the configured ones, or with
@@ -754,6 +737,21 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(paths(&result), [".github/workflows/ci.yml"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_to_an_agent_ignored_directory_is_not_walked() {
+        let repo = sample_repo();
+        std::os::unix::fs::symlink("secrets", repo.0.join("door")).expect("link");
+        for path in ["secrets", "door"] {
+            let result = glob(&repo.0, json!({"pattern": "**", "path": path})).await;
+            assert!(
+                result.joined_text().starts_with("Permission denied:"),
+                "{path}: {}",
+                result.joined_text()
+            );
+        }
     }
 
     #[tokio::test]

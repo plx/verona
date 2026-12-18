@@ -33,7 +33,7 @@ async fn closing_a_command_folds_the_conversation_and_ends_its_grant() {
         .with_commands(registry(&[("note", source)]))
         .interactive_approvals()
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle
         .submit(invoke(&handle, "note/1", "note", &["change"]))
         .await

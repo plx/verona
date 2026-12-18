@@ -75,9 +75,17 @@ async fn symbol_tools_obey_host_enablement_and_file_read_rules() {
                 "{history}"
             );
             assert!(!history.contains("denied.sym"), "{history}");
-        } else {
+        } else if enabled {
             assert!(
-                history.contains("Permission denied") && !history.contains("other.sym"),
+                history.contains("Permission denied for lsp") && !history.contains("other.sym"),
+                "{history}"
+            );
+        } else {
+            // A disabled tool is not a permission decision.
+            assert!(
+                history.contains("lsp was not run")
+                    && !history.contains("Permission denied")
+                    && !history.contains("other.sym"),
                 "{history}"
             );
         }

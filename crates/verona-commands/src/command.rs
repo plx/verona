@@ -9,8 +9,8 @@ use verona_prompt::{
     registry::TemplateRegistry,
     template::{TemplateDigest, TemplateError, TemplateOrigin, TemplateRef},
 };
-use verona_roles::role::RoleId;
 use verona_tools::{schema::SchemaError, validate::CompiledSchema};
+use verona_types::RoleId;
 
 /// YAML metadata for a native command. Its filename supplies the command name.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

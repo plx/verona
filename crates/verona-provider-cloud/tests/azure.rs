@@ -27,9 +27,10 @@ use verona_provider::{
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
-    request::{CanonicalRequest, ModelId, Provenance, RequestItem},
+    request::{CanonicalRequest, Provenance, RequestItem},
 };
 use verona_provider_cloud::azure::{Azure, DeploymentName, Error, ResourceOrigin};
+use verona_types::ModelId;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_bytes, header, method, path},

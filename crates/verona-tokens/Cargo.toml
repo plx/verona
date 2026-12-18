@@ -13,6 +13,7 @@ publish.workspace = true
 test-support = []
 
 [dependencies]
+verona-types = { workspace = true }
 async-trait = { workspace = true }
 blake3 = { workspace = true }
 ctok-rs = { workspace = true }
@@ -28,6 +29,7 @@ tokio = { workspace = true }
 verona-catalog = { workspace = true }
 verona-provider = { workspace = true }
 verona-provider-anthropic = { workspace = true }
+verona-types = { workspace = true }
 wiremock = { workspace = true }
 
 [lints]
