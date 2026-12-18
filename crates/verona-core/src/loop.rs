@@ -507,11 +507,7 @@ pub struct AgentLoop {
     output_schema: Option<CompiledSchema>,
     /// Compiled tool input schemas for checking tool call arguments (#796).
     pub(crate) argument_schemas: SchemaCache,
-    cache_plan: Option<(
-        verona_roles::prefs::ProviderId,
-        verona_roles::prefs::ModelId,
-        CachePlan,
-    )>,
+    cache_plan: Option<(verona_types::ProviderId, verona_types::ModelId, CachePlan)>,
     pub(crate) events: InvocationEvents,
 }
 
@@ -576,8 +572,11 @@ impl AgentLoop {
         mut providers: RoleProviders,
     ) -> Result<Self, LoopError> {
         let hooks = crate::hooks::Hooks::new(session.epoch().is_none());
-        let primary = setup.adapter.info().id;
-        if providers.get(&primary.as_str().into()).is_none() {
+        // The caller gives the loop one adapter and no registration key for
+        // it, so the adapter is registered under its adapter id. This is the
+        // one place an adapter id becomes a registration key.
+        let primary = verona_types::ProviderId::new(setup.adapter.info().id);
+        if providers.get(&primary).is_none() {
             providers.register(primary, setup.adapter.clone(), setup.credentials.clone());
         }
         providers.restore_health(&session)?;
@@ -596,8 +595,11 @@ impl AgentLoop {
                 .get(&digest)
                 .map_err(SettingsError::from)?
                 .bytes;
-            providers.catalog =
-                Arc::new(verona_catalog::model::Catalog::thaw(&bytes).map_err(RoleError::from)?);
+            // Roles resolve against the catalog the session recorded. Bound
+            // adapters, such as OpenAI's, lower against it as well.
+            providers.set_catalog(Arc::new(
+                verona_catalog::model::Catalog::thaw(&bytes).map_err(RoleError::from)?,
+            ));
         } else if recorded.loop_config().is_err() {
             let frozen = providers.catalog.freeze().map_err(RoleError::from)?;
             catalog_ref = Some(session.put(&verona_store::objects::MediaType::JSON, &frozen)?);
@@ -1105,7 +1107,7 @@ impl AgentLoop {
             let catalog_model = self
                 .providers
                 .catalog
-                .get(choice.provider.as_str(), choice.model.as_str())
+                .get(&choice.provider, &choice.model)
                 .ok_or_else(|| {
                     LoopError::Compaction(
                         "the selected compaction model has no catalog limits".into(),
@@ -1196,7 +1198,7 @@ impl AgentLoop {
     async fn stream_credentials(
         &mut self,
         invocation: InvocationId,
-        provider_id: &verona_roles::prefs::ProviderId,
+        provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
     ) -> Result<Credentials, ProviderError> {
         let Some(account) = self.providers.oauth_account(provider_id) else {
@@ -1232,7 +1234,7 @@ impl AgentLoop {
         &mut self,
         dispatch: Dispatch,
         lowered: LoweredRequest,
-        provider_id: &verona_roles::prefs::ProviderId,
+        provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
         let invocation = dispatch.invocation;
@@ -2450,7 +2452,7 @@ mod tests {
                     .find(|r| r.seq == durable.seq)
                     .expect("journal row");
                 assert_eq!(durable.id, row.id);
-                assert_eq!(durable.recorded_at_ms, row.recorded_at.as_millis());
+                assert_eq!(durable.recorded_at_ms, row.recorded_at);
                 assert_eq!(
                     row.kind.as_str(),
                     match event.kind() {

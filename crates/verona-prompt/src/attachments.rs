@@ -185,6 +185,17 @@ pub enum AttachmentError {
     Template(#[from] TemplateError),
 }
 
+/// Turns a byte budget for a directory listing into the most entries it can
+/// show, so that no more are read than the listing could hold.
+///
+/// `content::directory` writes each entry on a line of its own: the name as
+/// a JSON string, a kind marker and a newline. The shortest line, a
+/// one-character name with no marker, takes four bytes (`"a"` and `\n`), so
+/// a listing of `text_bytes` shows at most `text_bytes / 4` entries.
+const fn entries_within(text_bytes: usize) -> usize {
+    text_bytes / 4
+}
+
 fn checked_url(raw: &str) -> Result<Url, AttachmentError> {
     let url = Url::parse(raw).map_err(|_| AttachmentError::Url)?;
     if !matches!(url.scheme(), "http" | "https")
@@ -272,7 +283,7 @@ impl<'a> AttachmentResolver<'a> {
                                 &resolved,
                                 self.limits
                                     .directory_entries
-                                    .min(self.limits.text_bytes / 4),
+                                    .min(entries_within(self.limits.text_bytes)),
                             )
                             .await?,
                         self.limits,
@@ -357,5 +368,47 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(request.timeout(), Some(&Duration::from_secs(30)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use verona_exec::env::{DirEntry, DirectoryPage};
+
+    use super::*;
+
+    /// A page of one-character names, the shortest lines a listing has.
+    fn shortest_names(count: u8) -> DirectoryPage {
+        DirectoryPage {
+            entries: (b'a'..b'a' + count)
+                .map(|letter| {
+                    let name = OsString::from(char::from(letter).to_string());
+                    DirEntry {
+                        path: PathBuf::from(&name),
+                        name,
+                        kind: FileKind::File,
+                    }
+                })
+                .collect(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn a_byte_budget_holds_exactly_the_entries_it_allows() {
+        let limits = AttachmentLimits {
+            text_bytes: 12,
+            ..AttachmentLimits::default()
+        };
+        assert_eq!(entries_within(limits.text_bytes), 3);
+        let fits = content::directory(shortest_names(3), limits).expect("lists");
+        assert_eq!(fits.truncation, None);
+        let over = content::directory(shortest_names(4), limits).expect("lists");
+        assert_eq!(
+            over.truncation.as_deref(),
+            Some("Showing 3 of the directory's entries.")
+        );
     }
 }
