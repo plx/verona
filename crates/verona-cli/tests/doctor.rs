@@ -642,7 +642,7 @@ fn harness_home_overrides_select_the_matching_configuration_and_instruction_file
 #[test]
 fn empty_or_relative_harness_home_overrides_are_ignored() {
     let setup = Setup::new();
-    let home = setup.0.join("home");
+    let home = setup.root.join("home");
     fs::create_dir_all(home.join(".codex")).unwrap();
     fs::write(
         home.join(".claude.json"),

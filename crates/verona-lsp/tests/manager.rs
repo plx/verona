@@ -152,14 +152,14 @@ async fn missing_binary_uses_an_installer_only_when_the_host_opts_in() {
 #[tokio::test]
 async fn a_program_named_without_a_path_is_found_only_on_the_search_path_the_host_supplies() {
     let space = Workspace::new();
-    let input = space.0.join("text.txt");
+    let input = space.root.join("text.txt");
     let unsearched = Registry::new([("test".into(), definition())].into()).unwrap();
-    let mut manager = Manager::new(unsearched, [space.0.clone()]).unwrap();
+    let mut manager = Manager::new(unsearched, [space.root.clone()]).unwrap();
     assert!(matches!(
         manager.client(&input).await,
         Err(ManagerError::Registry(RegistryError::Missing(program))) if program == Path::new("python3")
     ));
-    let mut manager = Manager::new(registry(definition()), [space.0.clone()])
+    let mut manager = Manager::new(registry(definition()), [space.root.clone()])
         .unwrap()
         .with_timeout(Duration::from_secs(4));
     manager.open(&input, "found".into()).await.unwrap();

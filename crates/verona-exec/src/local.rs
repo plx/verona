@@ -611,7 +611,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn the_user_shell_comes_from_the_builder() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         let env = LocalEnvironment::new(tmp.path()).unwrap();
         let default = choose_shell(None, Path::is_file);
         assert_eq!(env.shell(), default);
