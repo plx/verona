@@ -123,6 +123,17 @@ and default request `params`. A provider preference takes `model`, `effort`
 Inside the `providers` section, `priority` is reserved for the priority
 order and is not a provider name.
 
+`max_output_tokens`, `parallel_tool_calls` and `stop_sequences` set the
+matching request options. Every other parameter, such as `temperature`, is
+sent as a provider-specific request field. A transport that speaks
+Anthropic Messages, including Claude on Amazon Bedrock and Vertex AI, reads
+these fields from the `anthropic` namespace and sends them as top-level
+Messages fields. Any other transport reads them under its own adapter ID:
+`openai` for OpenAI, the provider name for a configured OpenAI-compatible
+provider. OpenAI and OpenAI-compatible transports accept only the fields
+they know and reject any other before sending the request. Gemini accepts
+none.
+
 
 ## Decision roles
 
@@ -360,7 +371,7 @@ A missing model, a missing price for a used category, or a missing input or outp
 
 `verona models refresh` retrieves the public models.dev feed, validates it and atomically replaces the model catalog in Verona’s cache. It prints the effective catalog’s content digest and model count. Pass `--json` for machine-readable output or `--source URL` for a models.dev-compatible mirror.
 
-To schedule refreshes, invoke `verona models refresh --if-older-than 86400` from a periodic job. A fresh, valid cache avoids the download. Failed downloads and invalid feeds leave the previous catalog in place. Model listing, role resolution, diagnostics and headless runs read the cache offline, falling back to the bundled catalog if the cache is missing or damaged.
+To schedule refreshes, invoke `verona models refresh --if-older-than 86400` from a periodic job. A fresh, valid cache avoids the download. Failed downloads and invalid feeds leave the previous catalog in place. Model listing, role resolution, diagnostics and headless runs read the cache offline, falling back to the bundled catalog if the cache is missing or damaged. The OpenAI transport checks reasoning support against the same catalog. A model that a refresh marks as reasoning gets encrypted reasoning history and accepts effort and summary settings in the next session. A model that a refresh marks as nonreasoning gets neither.
 
 The refresh skips upstream placeholder models with unusable token limits and rejects an empty replacement. It also rejects a feed in which any model, including one it would skip, has a negative price.
 

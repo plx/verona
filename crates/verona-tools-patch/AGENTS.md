@@ -29,16 +29,16 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Never touch a path the agent ignore file covers. Today patch does not
   check it (#745).
 - `MAX_BYTES` bounds the patch and each file, read with `read_prefix`.
-  Today the messages spell "16 MiB" by hand (#774).
+  Messages state it as `ByteSize::from_len(MAX_BYTES)`, never a literal.
 - `EditStyle` names and `EditPolicy` are stored in every epoch, so a change
   to `EditPolicy::select` or its `gpt` default changes reopened sessions.
   Today `EditStyle::offers` matches tool names as strings (#765).
 
 ## Types
 
-- Line endings are `verona_tools_fs::text::LineEnding`. The paths
-  `Patch::apply` passes to `allows(given, physical)` are `PathBuf`s told
-  apart only by position until #771.
+- Line endings are `verona_tools_fs::text::LineEnding`. `Patch::apply`
+  passes `allows(given, physical)` a `&Path` and a `&Physical`, so the two
+  cannot be swapped.
 
 ## Tests
 

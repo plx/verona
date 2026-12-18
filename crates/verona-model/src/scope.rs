@@ -21,6 +21,17 @@
 //! scope.goal_ref = ObjectRef::of(b"a different goal"); // error: private field
 //! ```
 //!
+//! The same code with the assignment replaced by a read through the
+//! accessor compiles, so the example above fails only at the assignment:
+//!
+//! ```no_run
+//! use verona_model::id::ObjectRef;
+//! # fn scope() -> verona_model::scope::Scope { unimplemented!() }
+//!
+//! let mut scope = scope();
+//! let goal: ObjectRef = scope.goal_ref();
+//! ```
+//!
 //! Changing a goal means building a successor scope with
 //! [`Scope::successor`], whose `revises` names the old one (spec 6.2, 8.4).
 

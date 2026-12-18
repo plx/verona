@@ -64,7 +64,8 @@ pub struct Registry {
 
 impl Registry {
     /// Load built-ins and host definitions. An explicitly trusted checkout may
-    /// also supply server definitions. Installation requires manager opt-in.
+    /// also supply server definitions and `[lsp.diagnostics]`. Installation
+    /// requires manager opt-in.
     ///
     /// # Errors
     /// Reports invalid host configuration or overlapping file extensions.
@@ -162,13 +163,14 @@ impl Registry {
         })
     }
 
-    /// Host policy for diagnostic feedback after an edit.
+    /// Diagnostic feedback after an edit, from `[lsp.diagnostics]` in the
+    /// execution settings, so a trusted checkout can set it.
     #[must_use]
     pub fn diagnostics(&self) -> crate::diagnostics::Settings {
         self.diagnostics
     }
 
-    /// Replace the host policy for diagnostic feedback after an edit.
+    /// Replace the settings for diagnostic feedback after an edit.
     #[must_use]
     pub fn with_diagnostics(mut self, diagnostics: crate::diagnostics::Settings) -> Self {
         self.diagnostics = diagnostics;
@@ -236,6 +238,10 @@ fn executable(path: &Path) -> bool {
     path.is_file()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#752 has the caller pass in the search path"
+)]
 pub(crate) fn search_path() -> Vec<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect()
 }

@@ -21,11 +21,11 @@ azure = [
     "dep:url",
     "dep:verona-provider",
     "dep:verona-provider-openai",
+    "dep:verona-types",
 ]
 bedrock = [
     "dep:aws-config",
     "dep:aws-sdk-bedrockruntime",
-    "dep:aws-smithy-eventstream",
     "dep:aws-smithy-types",
     "dep:futures",
     "dep:serde_json",
@@ -33,6 +33,7 @@ bedrock = [
     "dep:verona-catalog",
     "dep:verona-provider",
     "dep:verona-provider-anthropic",
+    "dep:verona-types",
 ]
 vertex = [
     "dep:futures",
@@ -45,12 +46,12 @@ vertex = [
     "dep:verona-provider",
     "dep:verona-provider-anthropic",
     "dep:verona-provider-compat",
+    "dep:verona-types",
 ]
 
 [dependencies]
 aws-config = { workspace = true, optional = true }
 aws-sdk-bedrockruntime = { workspace = true, optional = true }
-aws-smithy-eventstream = { workspace = true, optional = true }
 aws-smithy-types = { workspace = true, optional = true }
 azure_core = { workspace = true, optional = true }
 azure_identity = { workspace = true, optional = true }
@@ -67,9 +68,11 @@ verona-provider = { workspace = true, optional = true }
 verona-provider-anthropic = { workspace = true, optional = true }
 verona-provider-compat = { workspace = true, optional = true }
 verona-provider-openai = { workspace = true, optional = true }
+verona-types = { workspace = true, optional = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
+aws-smithy-eventstream = { workspace = true }
 base64 = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }

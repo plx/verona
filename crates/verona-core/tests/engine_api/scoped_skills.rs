@@ -84,7 +84,7 @@ async fn final_bytes(scoped: bool, extra: usize) -> usize {
         .permissions(permissions())
         .interactive_approvals()
         .build();
-    let handle = engine.open(start()).expect("open");
+    let handle = engine.open(start()).await.expect("open");
     handle.submit(message(&handle)).await.expect("start work");
     if scoped {
         approve_lifecycle(&handle, &["scope_enter", "scope_finish"]).await;
@@ -166,7 +166,7 @@ async fn a_denied_missing_or_already_loaded_skill_never_opens_an_attempt() {
         } else {
             builder.interactive_approvals().build()
         };
-        let handle = engine.open(start()).unwrap();
+        let handle = engine.open(start()).await.unwrap();
         handle.submit(message(&handle)).await.unwrap();
         tokio::time::timeout(Duration::from_secs(10), handle.wait_idle())
             .await
@@ -273,7 +273,7 @@ async fn a_second_opening_in_the_same_response_stays_outside_the_first_scope() {
         .permissions(permissions())
         .interactive_approvals()
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle.submit(message(&handle)).await.unwrap();
     approve_lifecycle(&handle, &["scope_enter", "scope_finish"]).await;
     handle.wait_idle().await.unwrap();
@@ -317,7 +317,7 @@ async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
             .permissions(policy.clone())
             .interactive_approvals()
             .build();
-        let h = engine.open(start()).unwrap();
+        let h = engine.open(start()).await.unwrap();
         h.submit(message(&h)).await.unwrap();
         approve_lifecycle(&h, &["scope_enter"]).await;
         h.wait_idle().await.unwrap();
@@ -341,6 +341,7 @@ async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
             "resume",
             Command::ResumeSession { session: id },
         ))
+        .await
         .unwrap();
     h.submit(ClientCommand::new(
         "msg/2",
