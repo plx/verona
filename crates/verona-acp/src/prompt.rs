@@ -396,6 +396,10 @@ mod tests {
             })
         }
 
+        #[expect(
+            clippy::unwrap_in_result,
+            reason = "a test double fails the test instead of returning an error to the code under test"
+        )]
         fn subscribe(
             &self,
             _: Subscribe,
