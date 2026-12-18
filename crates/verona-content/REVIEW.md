@@ -22,7 +22,7 @@ to `verona-content`.
 - A field that gains a type still reads every value that a provider or an older
   writer recorded: values are checked where they enter, such as client input,
   adapters and MCP results, not when a block is read. Today `provider` and
-  `media_type` are `String` (#759, #772), and #772 plans a lenient read path
+  `media_type` are `String` (#785, #772), and #772 plans a lenient read path
   for recorded media types. The call ids are tagging names, which accept any
   string. ([GLOSSARY.md](GLOSSARY.md))
 - Only `ReasoningBlock` and `OpaqueBlock` carry a `ProviderBinding`: a

@@ -4,6 +4,8 @@
 //! A profile changes routing. Never infer one from the host's region or
 //! silently replace a profile with a different one.
 
+use verona_types::ModelIdParts;
+
 /// A Bedrock deployment and its corresponding Messages model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Claude<'a> {
@@ -36,31 +38,45 @@ const FOUNDATION_IDS: &[&str] = &[
 /// Availability in the caller's AWS region and account is checked by Bedrock.
 #[must_use]
 pub fn claude(id: &str) -> Option<Claude<'_>> {
-    let base = match id.split_once('.') {
-        Some(("global" | "us" | "eu" | "jp" | "au", rest)) => rest,
-        _ => id,
+    let parts = ModelIdParts::parse(id);
+    if !parts.routing().is_empty() {
+        return None;
+    }
+    // A foundation ID's platform prefix is the vendor, `anthropic.`, and a
+    // profile's is a region and the vendor. A catalog name has none.
+    let explicit = match parts.platform().strip_suffix("anthropic.") {
+        Some("" | "global." | "us." | "eu." | "jp." | "au.") => true,
+        None if parts.platform().is_empty() => false,
+        _ => return None,
     };
     FOUNDATION_IDS.iter().find_map(|&foundation| {
-        let messages = crate::anthropic::base_model_id(foundation);
-        if base == foundation {
-            Some(Claude {
+        let foundation_parts = ModelIdParts::parse(foundation);
+        let messages = foundation_parts.base();
+        if explicit {
+            (parts.name() == foundation_parts.name()).then_some(Claude {
                 deployment: id,
                 messages,
             })
-        } else if id == messages
-            || foundation
-                .strip_prefix("anthropic.")
-                .and_then(|v| v.strip_suffix("-v1:0"))
-                == Some(id)
-        {
-            Some(Claude {
+        } else {
+            names_catalog_model(&parts, &foundation_parts).then_some(Claude {
                 deployment: foundation,
                 messages,
             })
-        } else {
-            None
         }
     })
+}
+
+/// Whether `id` is a catalog name of the model `foundation` deploys: its base
+/// ID, or its base ID and the snapshot date the foundation ID carries, as in
+/// `claude-haiku-4-5-20251001`.
+fn names_catalog_model(id: &ModelIdParts<'_>, foundation: &ModelIdParts<'_>) -> bool {
+    let date = foundation.claude().and_then(|claude| claude.date());
+    id.base() == foundation.base()
+        && (id.suffix().is_empty()
+            || id
+                .suffix()
+                .strip_prefix('-')
+                .is_some_and(|suffix| Some(suffix) == date))
 }
 
 #[cfg(test)]

@@ -175,7 +175,8 @@ impl From<OpaqueBlock> for ContentBlock {
 /// produced, and readable only by the provider (and model) that produced it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProviderBinding {
-    /// The provider that produced the block, such as `"anthropic"`.
+    /// The provider that produced the block, such as `"anthropic"`: a
+    /// binding namespace, not a provider's registration key.
     pub provider: String,
     /// The model that produced the block, when only that model can read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -214,7 +215,8 @@ impl ProviderBinding {
 /// Provider-native JSON kept verbatim, with the provider that can read it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativePayload {
-    /// The provider whose format `value` is in, such as `"openai"`.
+    /// The provider whose format `value` is in, such as `"openai"`: a
+    /// binding namespace, not a provider's registration key.
     pub provider: String,
     /// The provider's JSON, exactly as received.
     pub value: Value,
@@ -480,7 +482,8 @@ pub enum MediaSource {
     },
     /// A file already uploaded to a provider's file store.
     File {
-        /// The provider holding the file.
+        /// The provider holding the file: a binding namespace, not a
+        /// provider's registration key.
         provider: String,
         /// The provider's file id.
         file_id: String,
@@ -490,7 +493,8 @@ pub enum MediaSource {
 /// A call to a tool the provider runs on its own servers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerToolCallBlock {
-    /// The provider that ran the tool.
+    /// The provider that ran the tool: a binding namespace, not a
+    /// provider's registration key.
     pub provider: String,
     /// The provider's call id. The matching result refers to it.
     pub id: ServerToolCallId,
@@ -507,7 +511,8 @@ pub struct ServerToolCallBlock {
 /// The result of a provider-run tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerToolResultBlock {
-    /// The provider that ran the tool.
+    /// The provider that ran the tool: a binding namespace, not a
+    /// provider's registration key.
     pub provider: String,
     /// The id of the [`ServerToolCallBlock`] this answers.
     pub call_id: ServerToolCallId,
@@ -537,7 +542,8 @@ pub struct ServerToolResultBlock {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpaqueBlock {
-    /// The provider whose format `raw` is in.
+    /// The provider whose format `raw` is in: a binding namespace, not a
+    /// provider's registration key.
     pub provider: String,
     /// The provider's JSON for the block, exactly as received.
     pub raw: Value,

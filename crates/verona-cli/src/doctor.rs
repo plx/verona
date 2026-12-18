@@ -23,10 +23,10 @@ use verona_credentials::resolve::{CredentialError, CredentialResolver, Credentia
 use verona_model::id::{EventId, IdGen, SystemIdGen};
 use verona_roles::{
     config::{RolesConfig, load_roles},
-    prefs::ProviderId,
     resolve::Resolver,
 };
 use verona_store::layout::{catalog_file, objects_dir, objects_staging_dir, sessions_dir};
+use verona_types::ProviderId;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
