@@ -484,6 +484,7 @@ fn the_host_deadline_is_checked_where_the_settings_are_read() {
     let resolver = CredentialResolver::with_env(
         CredentialsConfig::default(),
         std::collections::BTreeMap::new(),
+        None,
     )
     .with_override("subq", "fixture".into());
     for timeout_ms in [0, 60_001] {
