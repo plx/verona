@@ -12,6 +12,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use tokio::task::{JoinError, JoinSet};
+use tokio_util::sync::CancellationToken;
 use verona_decision::{
     eval::{
         Input, Sample, Source as EvidenceSource,
@@ -23,7 +24,6 @@ use verona_decision::{
     rules::RulesBackend,
 };
 use verona_model::id::PolicyId;
-use verona_provider::adapter::CancelToken;
 
 use super::{
     Backend, Completed, ConsultationError, Context, Disposition, Point, Prepared, Registry,
@@ -252,7 +252,7 @@ impl Queue {
 #[derive(Debug)]
 pub(super) struct Workers {
     tasks: JoinSet<Work>,
-    cancel: CancelToken,
+    cancel: CancellationToken,
     max_requests: u32,
     concurrency: u16,
     submitted: u32,
@@ -263,7 +263,7 @@ impl Workers {
     pub(super) fn new(max_requests: u32, concurrency: u16) -> Self {
         Self {
             tasks: JoinSet::new(),
-            cancel: CancelToken::new(),
+            cancel: CancellationToken::new(),
             max_requests,
             concurrency,
             submitted: 0,
@@ -334,7 +334,7 @@ impl Workers {
 
     pub(super) fn cancel(&mut self) {
         self.cancel.cancel();
-        self.cancel = CancelToken::new();
+        self.cancel = CancellationToken::new();
     }
 }
 

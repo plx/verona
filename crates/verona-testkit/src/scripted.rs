@@ -30,9 +30,10 @@
 //!
 //! ```
 //! use serde_json::json;
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::block::{ContentBlock, ToolCallBlock, ToolResultBlock};
 //! use verona_content::item::{Item, Role};
-//! use verona_provider::adapter::{CancelToken, Credentials, ProviderAdapter};
+//! use verona_provider::adapter::{Credentials, ProviderAdapter};
 //! use verona_provider::event::StopReason;
 //! use verona_provider::request::{CanonicalRequest, RequestItem, ToolDefinition};
 //! use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn, collect};
@@ -63,7 +64,7 @@
 //! # futures::executor::block_on(async {
 //! // Step one: the model asks for the file.
 //! let lowered = provider.lower(&request)?;
-//! let first = collect(provider.stream(lowered, Credentials::None, CancelToken::new())).await?;
+//! let first = collect(provider.stream(lowered, Credentials::None, CancellationToken::new())).await?;
 //! assert_eq!(first.stop, Some(StopReason::ToolUse));
 //! assert_eq!(
 //!     first.blocks[1],
@@ -77,7 +78,7 @@
 //!     Item::user(vec![ToolResultBlock::new("call_1", vec![ContentBlock::text("hello")]).into()]),
 //! ));
 //! let lowered = provider.lower(&request)?;
-//! let second = collect(provider.stream(lowered, Credentials::None, CancelToken::new())).await?;
+//! let second = collect(provider.stream(lowered, Credentials::None, CancellationToken::new())).await?;
 //! assert_eq!(second.blocks, [ContentBlock::text("It says hello.")]);
 //! assert_eq!(second.stop, Some(StopReason::EndTurn));
 //!
@@ -101,11 +102,12 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::stream;
 use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{ContentBlock, ReasoningBlock, TextBlock, ToolCallBlock};
 use verona_content::item::Role;
 use verona_provider::adapter::{
-    AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-    ProviderStream, SourceMap, WireDialect,
+    AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+    SourceMap, WireDialect,
 };
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::event::{
@@ -1151,7 +1153,7 @@ impl ProviderAdapter for ScriptedProvider {
         &self,
         request: LoweredRequest,
         _credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         let plan = match self.next_turn(&request) {
             Ok((number, turn)) => turn.plan(number, &request.model, self.chunking),
@@ -1183,7 +1185,7 @@ struct Playback {
     /// Tracks what was sent, to report it if the stream fails.
     accumulator: ResponseAccumulator,
     sent_any: bool,
-    cancel: CancelToken,
+    cancel: CancellationToken,
     done: bool,
 }
 
@@ -1297,7 +1299,7 @@ mod tests {
 
     fn open(provider: &ScriptedProvider, request: &CanonicalRequest) -> ProviderStream {
         let lowered = provider.lower(request).expect("lowers");
-        provider.stream(lowered, Credentials::None, CancelToken::new())
+        provider.stream(lowered, Credentials::None, CancellationToken::new())
     }
 
     async fn events(
@@ -1662,7 +1664,7 @@ mod tests {
             .text("first")
             .delay(Duration::from_secs(600))
             .text("never"));
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         let lowered = provider.lower(&request()).expect("lowers");
         let mut stream = provider.stream(lowered, Credentials::None, cancel.clone());
         // Start, then the first block's start, delta and stop.
@@ -1692,7 +1694,7 @@ mod tests {
     async fn a_request_cancelled_up_front_yields_cancelled_alone() {
         let provider = one(Turn::new().text("hi"));
         let lowered = provider.lower(&request()).expect("lowers");
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         cancel.cancel();
         let events: Vec<_> = provider
             .stream(lowered, Credentials::None, cancel)
@@ -1824,7 +1826,8 @@ mod tests {
         let second = with_tool_result(request(), "c1");
         let lowered = provider.lower(&first).expect("lowers");
         let _ =
-            collect(provider.stream(lowered.clone(), Credentials::None, CancelToken::new())).await;
+            collect(provider.stream(lowered.clone(), Credentials::None, CancellationToken::new()))
+                .await;
         let _ = respond(&provider, &second).await;
 
         assert_eq!(handle.requests()[0], lowered);

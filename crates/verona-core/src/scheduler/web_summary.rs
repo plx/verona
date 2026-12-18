@@ -211,7 +211,14 @@ impl AgentLoop {
         dispatch.deadline = deadline;
         invocations.push(invocation);
         let (observed, output) = self
-            .send_summary(dispatch, &choice, &provider, prepared.lowered, &estimate)
+            .send_summary(
+                dispatch,
+                &choice,
+                &provider,
+                prepared.lowered,
+                &estimate,
+                op.context.cancellation(),
+            )
             .await?;
         let Some(output) = output else {
             return Ok(Some(Outcome {

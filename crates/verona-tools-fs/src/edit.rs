@@ -1018,7 +1018,7 @@ fn failure_message(failure: &EditFailure, total: usize) -> String {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use verona_tools::context::CancellationToken;
+    use tokio_util::sync::CancellationToken;
     use verona_tools::meta::ConcurrencyClass;
 
     use super::*;

@@ -19,10 +19,11 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
-use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter, Secret};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, Secret};
 use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
@@ -103,7 +104,7 @@ async fn collect(
     tokio::time::timeout(
         Duration::from_secs(20),
         client
-            .stream(request, credentials, CancelToken::new())
+            .stream(request, credentials, CancellationToken::new())
             .collect::<Vec<_>>(),
     )
     .await
@@ -415,7 +416,7 @@ async fn cancelling_while_waiting_for_headers_stops_at_once() {
         .mount(&server)
         .await;
     let client = client_for(&server);
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let events = client.stream(hello(&client), api_key(), cancel.clone());
     let canceller = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -663,7 +664,7 @@ async fn live_smoke_test() {
     let events = tokio::time::timeout(
         Duration::from_secs(120),
         client
-            .stream(lowered, credentials, CancelToken::new())
+            .stream(lowered, credentials, CancellationToken::new())
             .collect::<Vec<_>>(),
     )
     .await

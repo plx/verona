@@ -8,9 +8,10 @@
 //!
 //! ```no_run
 //! use futures::TryStreamExt;
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::item::{Item, Role};
 //! use verona_provider::{
-//!     adapter::{CancelToken, Credentials, ProviderAdapter},
+//!     adapter::{Credentials, ProviderAdapter},
 //!     request::{CanonicalRequest, RequestItem},
 //! };
 //! use verona_provider_cloud::vertex::{GcpProject, Location, Vertex};
@@ -21,7 +22,7 @@
 //! let mut request = CanonicalRequest::new("gemini-2.5-flash");
 //! request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));
 //! let prepared = vertex.lower(&request)?;
-//! let mut events = vertex.stream(prepared, Credentials::None, CancelToken::new());
+//! let mut events = vertex.stream(prepared, Credentials::None, CancellationToken::new());
 //! while let Some(event) = events.try_next().await? {
 //!     // Forward the canonical event.
 //! }
@@ -43,11 +44,12 @@ use google_cloud_auth::credentials::{
     Builder, CacheableResource, Credentials as GoogleCredentials,
 };
 use http::{Extensions, HeaderMap, header::AUTHORIZATION};
+use tokio_util::sync::CancellationToken;
 use url::Url;
 use verona_provider::{
     adapter::{
-        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream, WireDialect,
+        AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+        WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig},
@@ -208,7 +210,7 @@ impl Vertex {
         &self,
         request: &LoweredRequest,
         credentials: Credentials,
-        cancel: &CancelToken,
+        cancel: &CancellationToken,
     ) -> Result<ProviderStream, ProviderError> {
         if !matches!(credentials, Credentials::None) {
             return Err(auth());
@@ -305,7 +307,7 @@ impl ProviderAdapter for Vertex {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         let client = self.clone();
         let open = async move {

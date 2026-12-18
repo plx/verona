@@ -48,9 +48,10 @@ and credential's rate limits. Quota headers on an accepted upgrade and
 
 ```rust
 use futures::TryStreamExt;
+use tokio_util::sync::CancellationToken;
 use verona_content::item::{Item, Role};
 use verona_provider::{
-    adapter::{CancelToken, Credentials},
+    adapter::Credentials,
     event::ResponseAccumulator,
     request::{CanonicalRequest, RequestItem},
 };
@@ -64,7 +65,7 @@ history.items.push(RequestItem::new("q1", Item::text(Role::User, "Count to two."
 
 let turn = conversation.turn(&history, "a1")?;
 // Inspect turn.lowered() here for the exact message and its source map.
-let mut events = turn.stream(CancelToken::new());
+let mut events = turn.stream(CancellationToken::new());
 let mut reply = ResponseAccumulator::new();
 while let Some(event) = events.try_next().await? {
     reply.apply(&event)?;
@@ -83,7 +84,7 @@ sending a result. The frozen message maps the replaced sources to the
 response ID and shifts new input pointers to their actual wire positions.
 
 For standalone compaction call
-`conversation.compact(&history)?.send(CancelToken::new()).await?`
+`conversation.compact(&history)?.send(CancellationToken::new()).await?`
 between turns. The request sends full input, the model, instructions and
 an optional `prompt_cache_key`. It clears the old connection. The client
 bounds the reply at 16 MiB, retains the opaque window in memory and sends

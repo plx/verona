@@ -3,8 +3,9 @@
 //! Owned by #61: Tool trait, registry, metadata, and result model.
 //!
 //! A [`ToolContext`] carries the [`OperationId`] of the call, a
-//! [`CancellationToken`], a [`ProgressSink`] for live updates (#226),
-//! and an optional [`EnvironmentHandle`].
+//! [`CancellationToken`](tokio_util::sync::CancellationToken), a
+//! [`ProgressSink`] for live updates (#226), and an optional
+//! [`EnvironmentHandle`].
 //!
 //! The execution environment trait lives in `verona-exec`, which depends on
 //! this crate, so the handle is type-erased here. A tool that needs the
@@ -14,10 +15,7 @@
 use std::any::Any;
 use std::fmt;
 use std::path::Path;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use verona_model::id::{IdGen, OperationId, SequentialIdGen};
@@ -27,136 +25,19 @@ use crate::result::ToolError;
 mod progress;
 pub use progress::ToolTimeouts;
 
-/// A cloneable flag that asks a tool call to stop.
+/// The old path of a tool call's cancellation token.
 ///
-/// Every clone shares one flag. Cancelling is sticky: once cancelled, a token
-/// stays cancelled. A tool polls [`is_cancelled`](Self::is_cancelled) between
-/// steps or awaits [`cancelled`](Self::cancelled) alongside its work.
+/// Tool calls and provider streams share one token type,
+/// [`tokio_util::sync::CancellationToken`]. Name it there.
+#[deprecated(note = "name tokio_util::sync::CancellationToken directly, #831")]
+pub type CancellationToken = tokio_util::sync::CancellationToken;
+
+/// The old path of the future that waits for a token and owns it.
 ///
-/// ```
-/// use verona_tools::context::CancellationToken;
-///
-/// let token = CancellationToken::new();
-/// let seen_by_tool = token.clone();
-/// assert!(!seen_by_tool.is_cancelled());
-/// token.cancel();
-/// assert!(seen_by_tool.is_cancelled());
-/// ```
-#[derive(Clone, Default)]
-pub struct CancellationToken {
-    inner: Arc<TokenInner>,
-}
-
-#[derive(Default)]
-struct TokenInner {
-    cancelled: AtomicBool,
-    waiters: Mutex<Waiters>,
-}
-
-#[derive(Default)]
-struct Waiters {
-    next_id: u64,
-    wakers: Vec<(u64, Waker)>,
-}
-
-impl CancellationToken {
-    /// A token that is not cancelled.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Cancels the token and wakes every task waiting on it. Cancelling an
-    /// already cancelled token does nothing.
-    pub fn cancel(&self) {
-        if self.inner.cancelled.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let wakers = std::mem::take(&mut self.inner.lock_waiters().wakers);
-        for (_, waker) in wakers {
-            waker.wake();
-        }
-    }
-
-    /// Whether the token has been cancelled.
-    #[must_use]
-    pub fn is_cancelled(&self) -> bool {
-        self.inner.cancelled.load(Ordering::SeqCst)
-    }
-
-    /// A future that completes once the token is cancelled.
-    pub fn cancelled(&self) -> Cancelled {
-        Cancelled {
-            token: self.clone(),
-            waiter: None,
-        }
-    }
-}
-
-impl TokenInner {
-    fn lock_waiters(&self) -> MutexGuard<'_, Waiters> {
-        self.waiters.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl fmt::Debug for CancellationToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CancellationToken")
-            .field("cancelled", &self.is_cancelled())
-            .finish()
-    }
-}
-
-/// The future returned by [`CancellationToken::cancelled`].
-#[derive(Debug)]
-#[must_use = "futures do nothing unless awaited"]
-pub struct Cancelled {
-    token: CancellationToken,
-    waiter: Option<u64>,
-}
-
-impl Future for Cancelled {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.token.is_cancelled() {
-            return Poll::Ready(());
-        }
-        let inner = Arc::clone(&self.token.inner);
-        let mut waiters = inner.lock_waiters();
-        // `cancel` sets the flag before it takes the lock, so checking again
-        // under the lock cannot miss a wake-up.
-        if self.token.is_cancelled() {
-            return Poll::Ready(());
-        }
-        let waker = cx.waker();
-        if let Some(id) = self.waiter {
-            if let Some((_, slot)) = waiters.wakers.iter_mut().find(|(w, _)| *w == id)
-                && !slot.will_wake(waker)
-            {
-                slot.clone_from(waker);
-            }
-        } else {
-            let id = waiters.next_id;
-            waiters.next_id += 1;
-            waiters.wakers.push((id, waker.clone()));
-            self.waiter = Some(id);
-        }
-        Poll::Pending
-    }
-}
-
-impl Drop for Cancelled {
-    fn drop(&mut self) {
-        if let Some(id) = self.waiter {
-            self.token
-                .inner
-                .lock_waiters()
-                .wakers
-                .retain(|(w, _)| *w != id);
-        }
-    }
-}
+/// [`tokio_util::sync::CancellationToken::cancelled_owned`] returns this
+/// type. Its `cancelled` borrows the token instead.
+#[deprecated(note = "name tokio_util::sync::WaitForCancellationFutureOwned directly, #831")]
+pub type Cancelled = tokio_util::sync::WaitForCancellationFutureOwned;
 
 /// The session's read policy for individual entries discovered by a tool
 /// that walks a directory. A directory refused here is pruned from the walk.
@@ -288,7 +169,8 @@ impl fmt::Debug for EnvironmentHandle {
 /// The context of one tool call.
 ///
 /// ```
-/// use verona_tools::context::{CancellationToken, ToolContext, test_operation_id};
+/// use tokio_util::sync::CancellationToken;
+/// use verona_tools::context::{ToolContext, test_operation_id};
 ///
 /// let token = CancellationToken::new();
 /// let operation = test_operation_id(1);
@@ -302,7 +184,7 @@ impl fmt::Debug for EnvironmentHandle {
 pub struct ToolContext {
     operation_id: OperationId,
     traceparent: Option<String>,
-    cancellation: CancellationToken,
+    cancellation: tokio_util::sync::CancellationToken,
     progress: Arc<dyn ProgressSink>,
     environment: Option<EnvironmentHandle>,
     read_filter: Option<Arc<dyn ReadPathFilter>>,
@@ -316,7 +198,7 @@ impl ToolContext {
         Self {
             operation_id,
             traceparent: None,
-            cancellation: CancellationToken::new(),
+            cancellation: tokio_util::sync::CancellationToken::new(),
             progress: Arc::new(NoopProgress),
             environment: None,
             read_filter: None,
@@ -351,7 +233,7 @@ impl ToolContext {
 
     /// Uses this cancellation token.
     #[must_use]
-    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
+    pub fn with_cancellation(mut self, token: tokio_util::sync::CancellationToken) -> Self {
         self.cancellation = token;
         self
     }
@@ -379,7 +261,7 @@ impl ToolContext {
 
     /// The call's cancellation token.
     #[must_use]
-    pub const fn cancellation(&self) -> &CancellationToken {
+    pub const fn cancellation(&self) -> &tokio_util::sync::CancellationToken {
         &self.cancellation
     }
 
@@ -466,9 +348,13 @@ pub fn test_operation_id(n: u64) -> OperationId {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::task::Wake;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
+    use std::task::{Context, Poll, Wake, Waker};
     use std::thread::{self, Thread};
     use std::time::Duration;
+
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
 
@@ -490,6 +376,15 @@ pub(crate) mod tests {
                 Poll::Ready(output) => return output,
                 Poll::Pending => thread::park(),
             }
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingWaker(AtomicUsize);
+
+    impl Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -517,17 +412,22 @@ pub(crate) mod tests {
     #[test]
     fn dropped_waiters_are_removed() {
         let token = CancellationToken::new();
-        let waker = Waker::noop();
-        let mut cx = Context::from_waker(waker);
+        let counter = Arc::new(CountingWaker::default());
+        let waker = Waker::from(Arc::clone(&counter));
+        let mut cx = Context::from_waker(&waker);
+        let mut kept = std::pin::pin!(token.cancelled());
+        assert!(kept.as_mut().poll(&mut cx).is_pending());
         {
             let mut first = std::pin::pin!(token.cancelled());
             let mut second = std::pin::pin!(token.cancelled());
             assert!(first.as_mut().poll(&mut cx).is_pending());
             assert!(first.as_mut().poll(&mut cx).is_pending());
             assert!(second.as_mut().poll(&mut cx).is_pending());
-            assert_eq!(token.inner.lock_waiters().wakers.len(), 2);
         }
-        assert!(token.inner.lock_waiters().wakers.is_empty());
+        token.cancel();
+        // Only the waiter that is still alive is woken.
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert!(kept.as_mut().poll(&mut cx).is_ready());
     }
 
     #[derive(Default)]

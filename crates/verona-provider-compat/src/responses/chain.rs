@@ -7,9 +7,10 @@ use futures::{
     future::{self, Either},
     stream::{self, BoxStream},
 };
+use tokio_util::sync::CancellationToken;
 use verona_content::item::Item;
 use verona_provider::{
-    adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter},
+    adapter::{Credentials, LoweredRequest, ProviderAdapter},
     error::{ErrorDetail, LowerError, ProviderError},
     event::{DecodedResponse, ProviderEvent, StopReason},
     http::HttpClient,
@@ -125,7 +126,7 @@ impl Conversation {
     async fn send(
         &mut self,
         input: &LoweredRequest,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> Result<WsResponse, ProviderError> {
         let socket = self.socket.take();
         self.prefix = None;
@@ -185,7 +186,7 @@ impl<'a> Turn<'a> {
     /// The caller decides if and when to retry from canonical history.
     pub fn stream(
         self,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> BoxStream<'a, Result<ProviderEvent, ProviderError>> {
         let Self {
             conversation,
@@ -227,7 +228,7 @@ fn completed(
 }
 
 pub(super) async fn cancellable<T>(
-    cancel: &CancelToken,
+    cancel: &CancellationToken,
     operation: impl Future<Output = Result<T, ProviderError>>,
 ) -> Result<T, ProviderError> {
     match future::select(pin!(cancel.cancelled()), pin!(operation)).await {
