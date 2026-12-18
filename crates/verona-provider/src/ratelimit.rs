@@ -59,14 +59,14 @@ impl<T> PerDimension<T> {
 impl<T> Index<Dimension> for PerDimension<T> {
     type Output = T;
 
-    fn index(&self, dimension: Dimension) -> &T {
-        &self.0[dimension as usize]
+    fn index(&self, index: Dimension) -> &T {
+        &self.0[index as usize]
     }
 }
 
 impl<T> IndexMut<Dimension> for PerDimension<T> {
-    fn index_mut(&mut self, dimension: Dimension) -> &mut T {
-        &mut self.0[dimension as usize]
+    fn index_mut(&mut self, index: Dimension) -> &mut T {
+        &mut self.0[index as usize]
     }
 }
 
