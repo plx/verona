@@ -30,6 +30,9 @@
 //!   collection of strings.
 //! - R7 ([`rules::r7`]): an environment variable or a well-known file name
 //!   is spelled as a string literal in one crate only.
+//! - R8 ([`rules::r8`], #739): an error's `#[error("..")]` message does not
+//!   interpolate the field that `source()` returns, which a printed error
+//!   chain shows anyway.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
 //!   table of the root `GLOSSARY.md` is defined only in that row's files,
 //!   and the table matches the code.
@@ -56,7 +59,8 @@
 //! - A `#[deprecated]` item, which is the deprecation ledger's alias at a
 //!   type's old path, not a definition.
 //! - Literals in attributes (doc comments, serde renames, error messages)
-//!   and inside `env!`, `option_env!`, `concat!` and `include_*`.
+//!   and inside `env!`, `option_env!`, `concat!` and `include_*`. R8 reads
+//!   error messages as format strings, not as literals.
 //!
 //! # Exceptions and the baseline
 //!
@@ -103,7 +107,7 @@ use crate::rules::{Finding, family};
 
 /// The enforced rule families. Each has a test below, and every baseline
 /// line belongs to one. R0 has no baseline, so it is not here.
-const FAMILIES: &[&str] = &["R1", "R2", "R5", "R6", "R7", "glossary"];
+const FAMILIES: &[&str] = &["R1", "R2", "R5", "R6", "R7", "R8", "glossary"];
 
 /// Exceptions that are meant to stay: the rule, the subject (the file for
 /// `R5.tempdir`, otherwise the name or the literal), and why. Extend this
@@ -230,6 +234,11 @@ fn tuple_fields_are_private_and_debug_prints_no_secret() {
 #[test]
 fn shared_names_are_spelled_out_in_one_crate() {
     check("R7");
+}
+
+#[test]
+fn error_messages_leave_out_their_source() {
+    check("R8");
 }
 
 #[test]

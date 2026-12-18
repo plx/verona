@@ -37,9 +37,10 @@ and [Claude inference profile IDs](https://platform.claude.com/docs/en/build-wit
 
 ```rust
 use futures::StreamExt;
+use tokio_util::sync::CancellationToken;
 use verona_content::item::{Item, Role};
 use verona_provider::{
-    adapter::{CancelToken, Credentials, ProviderAdapter},
+    adapter::{Credentials, ProviderAdapter},
     request::{CanonicalRequest, RequestItem},
 };
 use verona_provider_cloud::bedrock::Bedrock;
@@ -48,7 +49,7 @@ let client = Bedrock::load().await;
 let mut request = CanonicalRequest::new("us.anthropic.claude-sonnet-4-6");
 request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));
 let prepared = client.lower(&request)?;
-let mut events = client.stream(prepared, Credentials::None, CancelToken::new());
+let mut events = client.stream(prepared, Credentials::None, CancellationToken::new());
 while let Some(event) = events.next().await {
     let event = event?;
     // Handle the canonical provider event.

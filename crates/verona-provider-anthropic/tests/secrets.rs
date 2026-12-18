@@ -18,9 +18,10 @@ use std::time::Duration;
 use futures::StreamExt;
 use http::HeaderValue;
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 use verona_content::item::{Item, Role};
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
-use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter, Secret};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, Secret};
 use verona_provider::error::ProviderError;
 use verona_provider::event::{ProviderEvent, ResponseAccumulator};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
@@ -39,7 +40,7 @@ async fn collect(
     tokio::time::timeout(
         Duration::from_secs(20),
         client
-            .stream(request, credentials, CancelToken::new())
+            .stream(request, credentials, CancellationToken::new())
             .collect::<Vec<_>>(),
     )
     .await

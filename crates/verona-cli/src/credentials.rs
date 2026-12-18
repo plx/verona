@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 use verona_config::paths::StorageLayout;
 use verona_credentials::{
-    keychain::{Backend, CredentialStore, MAX_CREDENTIAL_BYTES},
+    keychain::{Backend, CredentialName, CredentialStore, MAX_CREDENTIAL_BYTES},
     oauth::{OAuthAccount, OAuthClient, OAuthError},
     secret::ApiKey,
 };
@@ -23,19 +23,19 @@ pub(crate) struct CredentialArgs {
 #[derive(Debug, Subcommand)]
 enum Action {
     /// Read a credential from standard input or a hidden terminal prompt.
-    Add { name: String },
+    Add { name: CredentialName },
     /// Authorize a public OAuth client in the browser or by device code.
     Login(LoginArgs),
     /// Print stored credential names, one per line.
     List,
     /// Remove the credential with this name.
-    Remove { name: String },
+    Remove { name: CredentialName },
 }
 
 #[derive(Debug, Args)]
 struct LoginArgs {
     /// Provider or service name.
-    name: String,
+    name: CredentialName,
     /// Public client identifier registered with the service.
     #[arg(long)]
     client_id: String,
@@ -63,7 +63,7 @@ impl LoginArgs {
         for scope in &self.scopes {
             client = client.with_scope(scope);
         }
-        let account = OAuthAccount::new(store, &self.name);
+        let account = OAuthAccount::new(store, self.name.clone());
         if let Some(endpoint) = &self.authorization_url {
             client.sign_in_browser(&account, endpoint, |url| {
                 writeln!(
@@ -122,7 +122,7 @@ pub(crate) fn run(args: &CredentialArgs, out: &mut impl Write) -> Result<()> {
         }
         Action::Remove { name } => {
             let key = store.remove(name)?;
-            let oauth = OAuthAccount::new(&store, name).remove()?;
+            let oauth = OAuthAccount::new(&store, name.clone()).remove()?;
             if !key && !oauth {
                 bail!("credential was not found");
             }

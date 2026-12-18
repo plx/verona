@@ -5,11 +5,11 @@ use verona_model::id::{InvocationId, OperationId};
 use verona_permissions::{
     approval::{ApprovalDecision, ApprovalOutcome, ApprovalRequest},
     matcher::Decision,
-    mode::Mode,
 };
 use verona_protocol::command::Control;
 use verona_tools::result::ToolResult;
 use verona_tools_session::plan::handoff::{self, TARGET};
+use verona_types::PermissionMode;
 
 use super::{AgentLoop, LoopError, Pending, Refusal, ResultContext};
 
@@ -23,7 +23,7 @@ impl AgentLoop {
         args: &Value,
         decision: &Decision,
     ) -> Result<(Option<ApprovalOutcome>, Option<Refusal>), LoopError> {
-        if decision.requested_mode != Mode::Plan {
+        if decision.requested_mode != PermissionMode::Plan {
             return Ok((
                 None,
                 Some(Refusal::permission("Plan submission requires plan mode.")),

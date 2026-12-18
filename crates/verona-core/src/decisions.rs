@@ -22,6 +22,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use verona_decision::{
     answer::DecisionAnswer,
     backend::DecisionBackend,
@@ -34,7 +35,6 @@ use verona_model::{
     id::{PolicyId, Seq},
     refs::EventRef,
 };
-use verona_provider::adapter::CancelToken;
 use verona_store::objects::Digest;
 use verona_types::{RoleId, time::Clock};
 
@@ -370,7 +370,7 @@ impl Registry {
         point: &str,
         subject: &Subject,
         question: DecisionQuestion,
-        cancel: &CancelToken,
+        cancel: &CancellationToken,
     ) -> Result<ResultRecord, ConsultationError> {
         self.prepare(session, point, subject, question)?
             .run(cancel)
@@ -396,7 +396,7 @@ pub struct Completed {
     request: Request,
     record: ResultRecord,
     deadline: Instant,
-    cancel: CancelToken,
+    cancel: CancellationToken,
 }
 
 impl Prepared {
@@ -411,7 +411,7 @@ impl Prepared {
     ///
     /// # Errors
     /// Only encoding transport evidence can fail. No answer is released here.
-    pub async fn run(self, cancel: &CancelToken) -> Result<Completed, ConsultationError> {
+    pub async fn run(self, cancel: &CancellationToken) -> Result<Completed, ConsultationError> {
         let id = self.event.event_id.to_string();
         let deadline =
             self.queued + Duration::from_millis(u64::from(self.request.config.timeout_ms));
@@ -447,7 +447,11 @@ impl Prepared {
         })
     }
 
-    async fn ask(&self, id: &str, cancel: &CancelToken) -> Result<Observation, ConsultationError> {
+    async fn ask(
+        &self,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Observation, ConsultationError> {
         let state = &self.request.context.state;
         let questions = std::slice::from_ref(&self.request.question);
         match &self.call {

@@ -5,9 +5,9 @@
 use futures::{StreamExt, executor::block_on, stream};
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::ContentBlock;
 use verona_provider::{
-    adapter::CancelToken,
     error::{ErrorDetail, ProviderError},
     event::{ProviderEvent, ResponseAccumulator, StopReason},
     sse::SseEvent,
@@ -28,7 +28,7 @@ fn collect(
     block_on(
         StreamDecoder::new()
             .with_request_id(Some("req_fixture".into()))
-            .into_stream(stream::iter(chunks), CancelToken::new())
+            .into_stream(stream::iter(chunks), CancellationToken::new())
             .collect(),
     )
 }
@@ -234,7 +234,7 @@ fn failed_terminal_snapshot_delivers_unstreamed_output_and_usage_before_the_erro
 
 #[test]
 fn already_cancelled_stream_yields_no_events_and_errors_once() {
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     cancel.cancel();
     let events = block_on(
         StreamDecoder::new()

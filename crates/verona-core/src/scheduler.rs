@@ -51,7 +51,6 @@ use verona_permissions::approval::{
     ApprovalConfig, ApprovalFlow, ApprovalOutcome, ApprovalRequest, RememberedRule,
 };
 use verona_permissions::matcher::{Decision, Matcher, MatcherError, PathBases, ToolInfo};
-use verona_permissions::mode::Mode;
 use verona_permissions::paths::{Access, CheckedPath, PathPolicy, PathPolicyError, RootAccess};
 use verona_permissions::provenance::{Authority, Observations, Source};
 use verona_permissions::remember::{ApprovalFiles, RememberError};
@@ -66,6 +65,7 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
 use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
+use verona_types::PermissionMode;
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
@@ -498,7 +498,7 @@ impl AgentLoop {
                 .retain(|tool| tool.spec.name() != WEB_SEARCH);
             return Ok(());
         }
-        let permitted = if search.hosted() && self.permission_mode()? != Mode::Plan {
+        let permitted = if search.hosted() && self.permission_mode()? != PermissionMode::Plan {
             let paths = self.tool_paths().map_err(ScheduleError::from)?;
             Matcher::new(&self.tool_rules()?, self.rule_path_bases(paths.as_deref()))
                 .map_err(ScheduleError::from)?
@@ -949,13 +949,8 @@ impl AgentLoop {
         Ok(rules)
     }
 
-    fn permission_mode(&self) -> Result<Mode, LoopError> {
-        Ok(match self.session.settings()?.permission_mode {
-            verona_protocol::command::PermissionMode::Default => Mode::Default,
-            verona_protocol::command::PermissionMode::AcceptEdits => Mode::AcceptEdits,
-            verona_protocol::command::PermissionMode::Plan => Mode::Plan,
-            verona_protocol::command::PermissionMode::Bypass => Mode::Bypass,
-        })
+    fn permission_mode(&self) -> Result<PermissionMode, LoopError> {
+        Ok(self.session.settings()?.permission_mode.into())
     }
 
     async fn execute_batch(
@@ -1286,7 +1281,7 @@ impl AgentLoop {
         &mut self,
         call: &ToolCallBlock,
         allowed: bool,
-        mode: Mode,
+        mode: PermissionMode,
         id: OperationId,
         approval: Option<&ApprovalOutcome>,
     ) -> Result<Option<EnvironmentHandle>, SessionError> {
@@ -1372,7 +1367,7 @@ impl AgentLoop {
         name: &str,
         target: Option<&DiagnosticTarget>,
         matcher: &Arc<Matcher>,
-        mode: Mode,
+        mode: PermissionMode,
         cause: EventRef,
     ) -> ToolContext {
         let mut context = ToolContext::new(id);
@@ -1437,7 +1432,7 @@ impl AgentLoop {
         env: Option<&SharedEnvironment>,
         paths: Option<&Arc<PathPolicy>>,
         matcher: &Matcher,
-        mode: Mode,
+        mode: PermissionMode,
     ) -> Vec<DiagnosticTarget> {
         if self.scheduler.diagnostics.is_none() {
             return Vec::new();
@@ -1472,7 +1467,7 @@ impl AgentLoop {
         env: Option<&SharedEnvironment>,
         paths: Option<&Arc<PathPolicy>>,
         matcher: &Matcher,
-        mode: Mode,
+        mode: PermissionMode,
     ) -> Option<DiagnosticTarget> {
         use verona_exec::env::EnvironmentKind;
         let feedback = self.scheduler.diagnostics.as_ref()?;
@@ -2052,7 +2047,7 @@ fn call_decision(
     info: &ToolInfo,
     call: &ToolCallBlock,
     canonical: &Value,
-    mode: Mode,
+    mode: PermissionMode,
 ) -> Decision {
     let named = stricter(
         matcher.decide(info, canonical, mode),

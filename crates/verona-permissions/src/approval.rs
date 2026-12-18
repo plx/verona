@@ -57,7 +57,7 @@
 //!     ApproverUnavailable, RememberScope,
 //! };
 //! use verona_permissions::matcher::{Matcher, PathBases, ToolInfo};
-//! use verona_permissions::mode::Mode;
+//! use verona_types::PermissionMode;
 //! use verona_permissions::rule::{Effect, RuleSet};
 //!
 //! /// A client that always says "yes, and don't ask again this session".
@@ -82,7 +82,7 @@
 //! let call = json!({ "command": "cargo test" });
 //!
 //! let matcher = Matcher::new(&rules, bases.clone())?;
-//! let decision = matcher.decide(&bash, &call, Mode::Default);
+//! let decision = matcher.decide(&bash, &call, PermissionMode::Default);
 //! assert_eq!(decision.effect, Effect::Ask);
 //!
 //! let request = ApprovalRequest::new("call-1", &bash, &call, &decision, &matcher);
@@ -95,7 +95,7 @@
 //! remembered.apply(&mut rules);
 //!
 //! let matcher = Matcher::new(&rules, bases)?;
-//! assert_eq!(matcher.decide(&bash, &call, Mode::Default).effect, Effect::Allow);
+//! assert_eq!(matcher.decide(&bash, &call, PermissionMode::Default).effect, Effect::Allow);
 //! # Ok(())
 //! # }
 //! ```
@@ -714,7 +714,7 @@ pub fn suggest_rule(
     // A changed MCP tool asks even in bypass mode. Check the binding in
     // default mode so a matching rule is visible ahead of the mode default.
     let mode = if decision.reason == Reason::McpDescriptionChanged {
-        crate::mode::Mode::Default
+        verona_types::PermissionMode::Default
     } else {
         decision.mode
     };
@@ -814,8 +814,8 @@ mod tests {
 
     use super::*;
     use crate::matcher::PathBases;
-    use crate::mode::Mode;
     use crate::rule::Ceiling;
+    use verona_types::PermissionMode;
 
     const WORKSPACE: &str = "/work/repo";
 
@@ -841,7 +841,7 @@ mod tests {
 
     fn request(rules: &RuleSet, tool: &ToolInfo, args: &Value) -> ApprovalRequest {
         let matcher = matcher(rules);
-        let decision = matcher.decide(tool, args, Mode::Default);
+        let decision = matcher.decide(tool, args, PermissionMode::Default);
         assert_eq!(decision.effect, Effect::Ask, "{decision}");
         ApprovalRequest::new("call-1", tool, args, &decision, &matcher)
     }
@@ -873,12 +873,12 @@ mod tests {
             let rules = RuleSet::new().with(Layer::Session, grant)
                 .with(Layer::Project, Rule::allow(ToolSelector::glob("mcp__notes__*")));
             let candidate = remote(new.clone(), changed);
-            for mode in [Mode::Bypass, Mode::Default, Mode::AcceptEdits] {
+            for mode in [PermissionMode::Bypass, PermissionMode::Default, PermissionMode::AcceptEdits] {
                 let decision = matcher(&rules).decide(&candidate, &args, mode);
                 proptest::prop_assert_eq!(decision.effect, if old == new { Effect::Allow } else { Effect::Ask });
             }
             let rules = rules.with(Layer::User, Rule::deny(ToolSelector::name(&original.name)));
-            proptest::prop_assert_eq!(matcher(&rules).decide(&candidate,&args,Mode::Bypass).effect, Effect::Deny);
+            proptest::prop_assert_eq!(matcher(&rules).decide(&candidate,&args,PermissionMode::Bypass).effect, Effect::Deny);
         }
     }
 
@@ -1111,7 +1111,7 @@ mod tests {
         );
 
         let matcher = matcher(&rules);
-        let again = matcher.decide(&bash(), &call, Mode::Default);
+        let again = matcher.decide(&bash(), &call, PermissionMode::Default);
         assert_eq!(again.effect, Effect::Allow);
         let cited = again.matched_rule().unwrap();
         assert_eq!((cited.layer, &cited.rule), (Layer::Session, &rule));
@@ -1119,7 +1119,9 @@ mod tests {
         // Surrounding whitespace does not change the command.
         let padded = json!({ "command": "  cargo test -p verona-permissions " });
         assert_eq!(
-            matcher.decide(&bash(), &padded, Mode::Default).effect,
+            matcher
+                .decide(&bash(), &padded, PermissionMode::Default)
+                .effect,
             Effect::Allow
         );
         // A different command, or more on the same line, still asks.
@@ -1128,7 +1130,11 @@ mod tests {
             "cargo test -p verona-permissions --release",
             "cargo test -p verona-permissions && rm -rf target",
         ] {
-            let decision = matcher.decide(&bash(), &json!({ "command": other }), Mode::Default);
+            let decision = matcher.decide(
+                &bash(),
+                &json!({ "command": other }),
+                PermissionMode::Default,
+            );
             assert_eq!(decision.effect, Effect::Ask, "{other}");
         }
     }
@@ -1141,12 +1147,20 @@ mod tests {
 
         let matcher = matcher(&rules);
         for same in ["src/lib.rs", "/work/repo/src/lib.rs", "./src/lib.rs"] {
-            let decision = matcher.decide(&edit(), &json!({ "file_path": same }), Mode::Default);
+            let decision = matcher.decide(
+                &edit(),
+                &json!({ "file_path": same }),
+                PermissionMode::Default,
+            );
             assert_eq!(decision.effect, Effect::Allow, "{same}");
             assert_eq!(decision.matched_rule().unwrap().layer, Layer::Personal);
         }
         for other in ["src/main.rs", "src/lib.rs.bak", "src"] {
-            let decision = matcher.decide(&edit(), &json!({ "file_path": other }), Mode::Default);
+            let decision = matcher.decide(
+                &edit(),
+                &json!({ "file_path": other }),
+                PermissionMode::Default,
+            );
             assert_eq!(decision.effect, Effect::Ask, "{other}");
         }
     }
@@ -1159,7 +1173,9 @@ mod tests {
 
         let matcher = matcher(&rules);
         assert_eq!(
-            matcher.decide(&edit(), &call, Mode::Default).effect,
+            matcher
+                .decide(&edit(), &call, PermissionMode::Default)
+                .effect,
             Effect::Allow
         );
         assert_eq!(
@@ -1167,7 +1183,7 @@ mod tests {
                 .decide(
                     &edit(),
                     &json!({ "file_path": "/etc/passwd" }),
-                    Mode::Default
+                    PermissionMode::Default
                 )
                 .effect,
             Effect::Ask
@@ -1185,11 +1201,17 @@ mod tests {
 
         let matcher = matcher(&rules);
         assert_eq!(
-            matcher.decide(&edit(), &call, Mode::Default).effect,
+            matcher
+                .decide(&edit(), &call, PermissionMode::Default)
+                .effect,
             Effect::Allow
         );
         for other in ["src/i/*.rs", "src/[id]/main.rs"] {
-            let decision = matcher.decide(&edit(), &json!({ "file_path": other }), Mode::Default);
+            let decision = matcher.decide(
+                &edit(),
+                &json!({ "file_path": other }),
+                PermissionMode::Default,
+            );
             assert_eq!(decision.effect, Effect::Ask, "{other}");
         }
     }
@@ -1205,12 +1227,14 @@ mod tests {
 
         let matcher = matcher(&rules);
         assert_eq!(
-            matcher.decide(&mv(), &call, Mode::Default).effect,
+            matcher.decide(&mv(), &call, PermissionMode::Default).effect,
             Effect::Allow
         );
         let swapped = json!({ "from": "/tmp/c.rs", "to": "a,b.rs" });
         assert_eq!(
-            matcher.decide(&mv(), &swapped, Mode::Default).effect,
+            matcher
+                .decide(&mv(), &swapped, PermissionMode::Default)
+                .effect,
             Effect::Allow
         );
         for other in [
@@ -1219,7 +1243,9 @@ mod tests {
             json!({ "from": "b.rs", "to": "/tmp/c.rs" }),
         ] {
             assert_eq!(
-                matcher.decide(&mv(), &other, Mode::Default).effect,
+                matcher
+                    .decide(&mv(), &other, PermissionMode::Default)
+                    .effect,
                 Effect::Ask,
                 "{other}"
             );
@@ -1236,7 +1262,7 @@ mod tests {
         );
         let matcher = matcher(&rules);
         assert_eq!(
-            matcher.decide(&mv(), &call, Mode::Default).effect,
+            matcher.decide(&mv(), &call, PermissionMode::Default).effect,
             Effect::Allow
         );
 
@@ -1255,7 +1281,9 @@ mod tests {
         let (rules, rule) = remember(&tool, &call, RememberScope::Session).await;
         assert_eq!(rule, Rule::allow(ToolSelector::name(&tool.name)));
         assert_eq!(
-            matcher(&rules).decide(&tool, &call, Mode::Default).effect,
+            matcher(&rules)
+                .decide(&tool, &call, PermissionMode::Default)
+                .effect,
             Effect::Allow
         );
     }
@@ -1309,12 +1337,12 @@ mod tests {
         let matcher = matcher(&RuleSet::new());
         let read = ToolInfo::new("Read").read_only().path_arg("file_path");
         let call = json!({ "file_path": "src/lib.rs" });
-        let decision = matcher.decide(&read, &call, Mode::Default);
+        let decision = matcher.decide(&read, &call, PermissionMode::Default);
         assert_eq!(decision.effect, Effect::Allow);
         assert_eq!(suggest_rule(&matcher, &read, &call, &decision), None);
 
         // A decision about another tool is not a basis for a rule.
-        let decision = matcher.decide(&edit(), &call, Mode::Default);
+        let decision = matcher.decide(&edit(), &call, PermissionMode::Default);
         assert_eq!(decision.effect, Effect::Ask);
         assert!(suggest_rule(&matcher, &edit(), &call, &decision).is_some());
         assert_eq!(suggest_rule(&matcher, &mv(), &call, &decision), None);
@@ -1324,13 +1352,13 @@ mod tests {
     fn paths_without_a_workspace_are_remembered_only_when_absolute() {
         let matcher = Matcher::new(&RuleSet::new(), PathBases::default()).unwrap();
         let absolute = json!({ "file_path": "/srv/app.toml" });
-        let decision = matcher.decide(&edit(), &absolute, Mode::Default);
+        let decision = matcher.decide(&edit(), &absolute, PermissionMode::Default);
         assert_eq!(
             suggest_rule(&matcher, &edit(), &absolute, &decision).map(|rule| rule.to_string()),
             Some("allow Edit(path /srv/app.toml)".to_owned())
         );
         let relative = json!({ "file_path": "app.toml" });
-        let decision = matcher.decide(&edit(), &relative, Mode::Default);
+        let decision = matcher.decide(&edit(), &relative, PermissionMode::Default);
         assert_eq!(suggest_rule(&matcher, &edit(), &relative, &decision), None);
     }
 

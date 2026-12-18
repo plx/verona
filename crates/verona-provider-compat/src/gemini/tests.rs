@@ -31,7 +31,7 @@ async fn decode(chunks: Vec<Vec<u8>>) -> Result<DecodedResponse, ProviderError> 
     let mut stream = decoded_stream(
         decoder(),
         iter(chunks.into_iter().map(Ok)),
-        CancelToken::new(),
+        CancellationToken::new(),
     );
     let mut output = ResponseAccumulator::new();
     while let Some(event) = stream.try_next().await? {
@@ -299,7 +299,7 @@ async fn cancellation_between_native_frames_retains_the_partial_answer() {
     let part = json!({"candidates":[{"content":{"parts":[{"text":"partial"}]}}]});
     let chunks =
         iter([Ok(format!("data: {part}\n\n").into_bytes())]).chain(futures::stream::pending());
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let mut stream = decoded_stream(decoder(), chunks, cancel.clone());
     while let Some(Ok(event)) = stream.next().await {
         if matches!(

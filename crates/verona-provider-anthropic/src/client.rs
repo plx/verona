@@ -52,9 +52,10 @@
 //!
 //! ```no_run
 //! use futures::StreamExt;
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::item::{Item, Role};
 //! use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
-//! use verona_provider::adapter::{CancelToken, ProviderAdapter};
+//! use verona_provider::adapter::ProviderAdapter;
 //! use verona_provider::event::ResponseAccumulator;
 //! use verona_provider::request::{CanonicalRequest, RequestItem};
 //! use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
@@ -67,7 +68,7 @@
 //! request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello.")));
 //! let lowered = client.lower(&request)?;
 //!
-//! let mut events = client.stream(lowered, credentials, CancelToken::new());
+//! let mut events = client.stream(lowered, credentials, CancellationToken::new());
 //! let mut response = ResponseAccumulator::new();
 //! while let Some(event) = events.next().await {
 //!     response.apply(&event?)?;
@@ -87,12 +88,13 @@ use futures::future::{self, Either};
 use futures::stream::{self, StreamExt};
 use http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::Url;
+use tokio_util::sync::CancellationToken;
 use verona_catalog::model::Catalog;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource};
 use verona_credentials::secret::{ApiKey, ExposeSecret};
 use verona_provider::adapter::{
-    AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-    ProviderStream, Secret, WireDialect,
+    AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+    Secret, WireDialect,
 };
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
@@ -360,7 +362,7 @@ impl ProviderAdapter for AnthropicClient {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         let prepared = self.build_request(&request, &credentials);
         let budget = verona_provider::ratelimit::TokenBudget::for_request(&request);

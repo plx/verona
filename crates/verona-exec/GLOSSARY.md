@@ -20,8 +20,8 @@ the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Invocation and shell**: an `Invocation`
   (`crates/verona-exec/src/process.rs`) is a program with arguments, or a
   command line for a `Shell`: a program plus the arguments before the line,
-  `/bin/sh -c` by default. `LocalEnvironment` reads the user's shell from
-  `SHELL`; #752 passes it in instead.
+  `/bin/sh -c` by default. `LocalEnvironment` runs lines through the
+  user's shell, which the host reads from `SHELL` and passes in.
 - **Command spec**: `CommandSpec`, one command: invocation, working
   directory, environment changes, stdin, timeout, kill grace, capture mode
   and output limit. A `cwd` of `None` means the harness's own directory to
@@ -29,9 +29,10 @@ the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Process tree**: the command and everything it starts, in a new session on
   Unix or a job object on Windows. A timeout, a cancellation or dropping the
   future kills the tree; with a nonzero kill grace, a timeout or cancellation
-  sends `SIGTERM` first. Several crates spawn processes another way; #750
-  routes MCP and LSP servers through this crate, and #751 shares its tree
-  primitive with the synchronous callers.
+  sends `SIGTERM` first. `verona_process::wrap` builds the tree, and the
+  synchronous callers below this crate use `verona_process::run`. MCP stdio
+  and language servers come from `long_lived_command`, which starts them in a
+  process group instead.
 - **Outcome and exit**: `Outcome` says why the command ended (`Completed`,
   `TimedOut`, `Cancelled`); `ProcessExit` says how the main process ended
   (a code, a signal, or unknown). `ProcessOutput::success` needs both.

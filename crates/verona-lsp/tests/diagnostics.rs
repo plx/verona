@@ -22,12 +22,23 @@ fn workspace() -> (TempDir, PathBuf) {
     (dir, root)
 }
 
+/// The test process's `PATH`, which the host would pass to the registry.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test passes its own PATH to the registry, as the host passes its snapshot's"
+)]
+fn host_path() -> Vec<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect()
+}
+
 fn feedback(root: &Path, command: &str, args: &[&str], timeout_ms: usize) -> EditDiagnostics {
     let definitions = serde_json::from_value(json!({
         "fixture": {"command": command, "args": args, "languages": {"fixture": ["diag"]}}
     }))
     .expect("decode fixture server definition");
-    let registry = Registry::new(definitions).expect("index fixture language");
+    let registry = Registry::new(definitions)
+        .expect("index fixture language")
+        .with_search_path(host_path());
     let mut settings = registry.diagnostics();
     settings.quiet_ms = 10;
     settings.timeout_ms = NonZeroUsize::new(timeout_ms).expect("nonzero deadline");

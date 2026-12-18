@@ -57,8 +57,17 @@ impl Fixture {
             "command":"python3","args":[concat!(env!("CARGO_MANIFEST_DIR"),"/tests/symbols.py"),mode],
             "languages":{"example":["sym"]}
         }})).expect("fixture");
-        let tool =
-            SymbolTool::new(Registry::new(defs).expect("registry"), &root).expect("symbol tool");
+        // The test process's `PATH`, which the host would pass in.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test passes its own PATH to the registry, as the host passes its snapshot's"
+        )]
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let search = std::env::split_paths(&path);
+        let registry = Registry::new(defs)
+            .expect("registry")
+            .with_search_path(search);
+        let tool = SymbolTool::new(registry, &root).expect("symbol tool");
         let mut tools = ToolRegistry::new();
         tools
             .register(ToolOrigin::Builtin, Arc::new(tool))

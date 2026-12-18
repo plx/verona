@@ -930,7 +930,8 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
 #[tokio::test]
 async fn file_change_waits_for_both_tool_results_before_the_next_invocation() {
     use verona_model::{entry::EntryBody, refs::ActorRef};
-    use verona_prompt::notices::{FileChange, Notice};
+    use verona_prompt::notices::Notice;
+    use verona_tools_fs::watch::FileChange;
 
     let f = Fixture::new();
     let provider = ScriptedProvider::new(
@@ -1104,10 +1105,8 @@ fn assert_presented_notice(
 #[tokio::test]
 async fn attachments_and_idle_notices_replay_without_reading_the_original_file() {
     use verona_model::{entry::EntryBody, refs::SourceRef};
-    use verona_prompt::{
-        attachments::Attachment,
-        notices::{FileChange, Notice},
-    };
+    use verona_prompt::{attachments::Attachment, notices::Notice};
+    use verona_tools_fs::watch::FileChange;
 
     let f = Fixture::new();
     let engine = f

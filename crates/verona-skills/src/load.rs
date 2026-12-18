@@ -1,6 +1,10 @@
 //! Activate a frozen skill and resolve relative bundle paths under its physical package (#236).
+//! Write and parse `skill://NAME/relative/path` references (#775).
 
-use crate::snapshot::{Available, Inclusion, Snapshot};
+use crate::{
+    skill::{SkillName, SkillNameError},
+    snapshot::{Available, Inclusion, Snapshot},
+};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,11 +23,61 @@ use verona_tools::{
 /// The registered capability activation tool.
 pub const NAME: &str = "load_skill";
 
+/// The scheme of a reference to a file bundled with a skill.
+const RESOURCE_SCHEME: &str = "skill://";
+
+/// A `skill://` reference that does not name a skill and a relative path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ResourceUriError {
+    /// Nothing follows the skill name.
+    #[error("expected skill://NAME/relative/path")]
+    Shape,
+    /// The text before the first `/` is not a skill name.
+    #[error(transparent)]
+    Name(#[from] SkillNameError),
+}
+
+/// Writes the reference to a file bundled with `skill`:
+/// `skill://NAME/relative/path`. [`parse_resource_uri`] reads it back.
+///
+/// ```
+/// use verona_skills::{load::{parse_resource_uri, resource_uri}, skill::SkillName};
+///
+/// let guide: SkillName = "guide".parse()?;
+/// let uri = resource_uri(&guide, "references/data.txt");
+/// assert_eq!(uri, "skill://guide/references/data.txt");
+/// assert_eq!(parse_resource_uri(&uri), Ok(Some((guide, "references/data.txt"))));
+/// # Ok::<(), verona_skills::skill::SkillNameError>(())
+/// ```
+#[must_use]
+pub fn resource_uri(skill: &SkillName, relative: &str) -> String {
+    format!("{RESOURCE_SCHEME}{skill}/{relative}")
+}
+
+/// Reads a `skill://NAME/relative/path` reference into the skill's name and
+/// the path after the name's `/`. The name is parsed as a [`SkillName`], so
+/// it is normalized like any other name from the model. The relative path is
+/// returned as written; [`resolve_resource`] checks it.
+///
+/// Returns `Ok(None)` when `text` does not start with `skill://`, so the
+/// caller can treat it as an ordinary path.
+///
+/// # Errors
+/// Returns [`ResourceUriError::Shape`] when no `/` follows the name, and
+/// [`ResourceUriError::Name`] when the name is invalid.
+pub fn parse_resource_uri(text: &str) -> Result<Option<(SkillName, &str)>, ResourceUriError> {
+    let Some(reference) = text.strip_prefix(RESOURCE_SCHEME) else {
+        return Ok(None);
+    };
+    let (name, relative) = reference.split_once('/').ok_or(ResourceUriError::Shape)?;
+    Ok(Some((SkillName::new(name)?, relative)))
+}
+
 /// An activation receipt. The engine appends the referenced manual as a region capability.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Activation {
     /// Exact frozen name.
-    pub name: String,
+    pub name: SkillName,
     /// Immutable manual selected by the catalog.
     pub manual_ref: ObjectRef,
     /// Package directory for bundled scripts run through the normal shell tool.
@@ -47,10 +101,10 @@ impl LoadSkill {
 impl Snapshot {
     /// Highest-precedence available package, including a name omitted from the metadata budget.
     #[must_use]
-    pub fn package(&self, name: &str) -> Option<&Available> {
+    pub fn package(&self, name: &SkillName) -> Option<&Available> {
         self.available
             .iter()
-            .find(|s| s.name == name && s.inclusion != Inclusion::Shadowed)
+            .find(|s| s.name == *name && s.inclusion != Inclusion::Shadowed)
     }
 }
 
@@ -72,8 +126,13 @@ impl Tool for LoadSkill {
         let name = args["name"]
             .as_str()
             .ok_or_else(|| ToolError::failed("expected a skill name"))?;
-        let skill = self.catalog.package(name).ok_or_else(|| {
-            ToolError::failed(format!("unknown skill {name:?} in the frozen catalog"))
+        let name = SkillName::new(name)
+            .map_err(|error| ToolError::invalid_arguments(error.to_string()))?;
+        let skill = self.catalog.package(&name).ok_or_else(|| {
+            ToolError::failed(format!(
+                "unknown skill {:?} in the frozen catalog",
+                name.as_str()
+            ))
         })?;
         let receipt = Activation {
             name: skill.name.clone(),
@@ -81,8 +140,9 @@ impl Tool for LoadSkill {
             package_root: skill.package_root.clone(),
         };
         let message = format!(
-            "Loaded skill {name}. Read bundled files with skill://{name}/relative/path. \
+            "Loaded skill {name}. Read bundled files with {}. \
              The package directory for shell commands is {}.",
+            resource_uri(&name, "relative/path"),
             skill.package_root.display()
         );
         let data = serde_json::to_value(receipt).map_err(|e| ToolError::failed(e.to_string()))?;

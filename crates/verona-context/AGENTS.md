@@ -7,9 +7,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns model limits, output spill, cache placement (`place`), deferred
   tools with `tool_search` and `call_tool`, the archive tools and the
   compaction handoff. Running the loop is `verona-core`'s.
-- The `preamble:` source id grammar has one constructor and one parser.
-  Today `crates/verona-context/src/archive.rs` and `tool_search.rs` spell
-  `preamble:verona:<tool>` and `preamble:optional-tools` by hand (#777).
+- The `preamble:` source grammar is `verona-provider`'s: build and read
+  sources with `PreambleSource` and `RequestSourceRef::preamble` and
+  `as_preamble`, never by formatting or comparing text.
 
 ## Rules
 

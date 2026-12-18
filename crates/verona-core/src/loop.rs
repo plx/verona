@@ -55,6 +55,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 use verona_config::load::Config;
 use verona_content::block::{ContentBlock, ImageBlock, MediaSource, ToolCallBlock};
 use verona_content::item::Item;
@@ -71,9 +72,7 @@ use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcome};
-use verona_provider::adapter::{
-    CancelToken, Credentials, LoweredRequest, ProviderAdapter, WireDialect,
-};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, WireDialect};
 use verona_provider::error::{EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_roles::resolve::Resolution;
@@ -1234,12 +1233,18 @@ impl AgentLoop {
 
     /// Sends the request and rebuilds the response. On failure, returns why
     /// and what was decoded before it.
+    ///
+    /// A call that a tool call started passes that call's token as `owner`.
+    /// The stream then listens on a child of it, so cancelling the tool call
+    /// also stops its model call, while stopping the stream leaves the tool
+    /// call's token alone.
     pub(crate) async fn stream(
         &mut self,
         dispatch: Dispatch,
         lowered: LoweredRequest,
         provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
+        owner: Option<&CancellationToken>,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
         let invocation = dispatch.invocation;
         let credentials = dispatch
@@ -1251,7 +1256,7 @@ impl AgentLoop {
         if dispatch.deadline.elapsed() {
             return Err(StreamFailure::new(InvocationFailure::ToolTimeout, None));
         }
-        let cancel = CancelToken::new();
+        let cancel = owner.map_or_else(CancellationToken::new, CancellationToken::child_token);
         let mut events = provider
             .adapter
             .stream(lowered, credentials, cancel.clone());
@@ -1614,7 +1619,9 @@ mod tests {
     use verona_model::operation::OperationState;
     use verona_model::session::SessionRenamed;
     use verona_provider::error::ErrorDetail;
-    use verona_provider::request::{Preamble, SystemBlock, ToolDefinition};
+    use verona_provider::request::{
+        Preamble, PreambleSource, RequestSourceRef, SystemBlock, ToolDefinition,
+    };
     use verona_store::journal::SqliteJournal;
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
@@ -1733,13 +1740,14 @@ mod tests {
                 .register(ToolOrigin::Builtin, meddle.clone())
                 .expect("register meddle");
             let preamble = RequestPreamble::from(Preamble {
-                system: vec![SystemBlock::new("preamble:system:0", "Be brief.")],
+                system: vec![SystemBlock::new(PreambleSource::System(0), "Be brief.")],
                 tools: tools
                     .definitions()
                     .into_iter()
                     .map(|tool| {
+                        let source = RequestSourceRef::preamble(PreambleSource::Tool(&tool.name));
                         ToolDefinition::function(
-                            format!("preamble:tool:{}", tool.name),
+                            source,
                             tool.name,
                             tool.description,
                             tool.input_schema,

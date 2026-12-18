@@ -20,19 +20,21 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
-use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter, Secret};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, Secret};
 use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
 use verona_provider::request::{
-    CanonicalRequest, ReasoningControls, ReasoningEffort, RequestItem, SourceRef, ToolDefinition,
+    CanonicalRequest, ReasoningControls, RequestItem, RequestSourceRef, ToolDefinition,
 };
 use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
 use verona_provider_anthropic::error::REQUEST_TOO_LARGE;
 use verona_provider_anthropic::wire::API_VERSION;
+use verona_types::ReasoningEffort;
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -104,7 +106,7 @@ async fn collect(
     tokio::time::timeout(
         Duration::from_secs(20),
         client
-            .stream(request, credentials, CancelToken::new())
+            .stream(request, credentials, CancellationToken::new())
             .collect::<Vec<_>>(),
     )
     .await
@@ -416,7 +418,7 @@ async fn cancelling_while_waiting_for_headers_stops_at_once() {
         .mount(&server)
         .await;
     let client = client_for(&server);
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let events = client.stream(hello(&client), api_key(), cancel.clone());
     let canceller = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -538,7 +540,7 @@ async fn a_streamed_tool_call_exchange_end_to_end() {
     let lowered = client.lower(&request).expect("turn 2 lowers");
     assert_eq!(
         lowered.unaccounted_sources(&request),
-        Vec::<&SourceRef>::new()
+        Vec::<&RequestSourceRef>::new()
     );
     let turn_2 = accumulate(collect(&client, lowered, api_key()).await);
     assert!(turn_2.is_complete());
@@ -664,7 +666,7 @@ async fn live_smoke_test() {
     let events = tokio::time::timeout(
         Duration::from_secs(120),
         client
-            .stream(lowered, credentials, CancelToken::new())
+            .stream(lowered, credentials, CancellationToken::new())
             .collect::<Vec<_>>(),
     )
     .await
