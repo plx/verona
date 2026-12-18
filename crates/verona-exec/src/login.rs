@@ -16,6 +16,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use verona_credentials::environment::SecretEnvironment;
+use verona_model::id::SessionId;
 use verona_types::Millis;
 
 use crate::{
@@ -142,7 +143,7 @@ impl Login {
         &self,
         local: &LocalEnvironment,
         secrets: &SecretEnvironment,
-        session: &str,
+        session: SessionId,
         previous: Option<LoginSnapshot>,
     ) -> Option<LoginBinding> {
         let (snapshot, variables) = match self {

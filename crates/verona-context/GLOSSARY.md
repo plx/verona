@@ -29,7 +29,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   8,000 by default. The model sees the head and the tail around a marker
   that names the spill handle and the elided line range. `SpillPolicy`
   sets limits per tool name. `TruncationRecord` reports the `original`,
-  `kept`, `elided` and `output` sizes, each a `TextSize`.
+  `kept`, `elided` and `output` sizes, each a `TextSize`. `Spiller::read`
+  returns a `SpillPage` for a `ReadWindow` of lines or bytes.
 - **Cache placement**: `place` (`crates/verona-context/src/cache.rs`) puts
   up to `CachePolicy.max_breakpoints` `CacheMark`s on a request's elements,
   the preamble and then each item, comparing them with the previous turn's

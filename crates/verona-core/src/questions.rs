@@ -196,10 +196,9 @@ pub(crate) struct Host {
 impl QuestionHost for Host {
     async fn ask(
         &self,
-        operation: &str,
+        operation: OperationId,
         question: &Question,
     ) -> Result<(Answer, AnswerSource), ToolError> {
-        let id: OperationId = operation.parse().map_err(failed)?;
         let value = self
             .writer
             .with_writer(|session| {
@@ -226,7 +225,7 @@ impl QuestionHost for Host {
                     .collect(),
                 allow_free_text: question.allow_free_text,
             };
-            let (_registration, reply) = self.broker.register(id, visible, None);
+            let (_registration, reply) = self.broker.register(operation, visible, None);
             match tokio::time::timeout(settings.timeout_ms.duration(), reply).await {
                 Ok(Ok(value)) => {
                     submission = Some(value);

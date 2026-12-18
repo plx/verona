@@ -10,8 +10,8 @@ use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use verona_types::Millis;
 
-use crate::client::Error as ClientError;
-use crate::manager::{Error, Manager};
+use crate::client::ClientError;
+use crate::manager::{Manager, ManagerError};
 use crate::registry::Registry;
 
 /// How a host exposes new diagnostics after an edit.
@@ -103,10 +103,10 @@ pub enum CollectionError {
     Read(#[source] std::io::Error),
     /// The language server could not be started or did not accept the document.
     #[error("could not synchronize the document with its language server")]
-    Synchronize(#[source] Error),
+    Synchronize(#[source] ManagerError),
     /// The language server was gone after the document was synchronized.
     #[error("could not reach the language server after synchronizing the document")]
-    Client(#[source] Error),
+    Client(#[source] ManagerError),
     /// The server disconnected or did not settle a publication for the document.
     #[error("did not receive settled diagnostics from the language server")]
     Wait(#[source] ClientError),
@@ -137,7 +137,7 @@ impl EditDiagnostics {
     pub fn new(
         registry: Registry,
         roots: impl IntoIterator<Item = PathBuf>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ManagerError> {
         let settings = registry.diagnostics;
         let manager = Manager::new(registry, roots)?.with_timeout(settings.deadline());
         Ok(Self { manager, settings })

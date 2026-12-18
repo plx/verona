@@ -20,6 +20,7 @@ pub(crate) use claude::Selector;
 
 /// A configuration error. Diagnostics never include a command or its arguments.
 #[derive(Debug, thiserror::Error)]
+#[expect(clippy::error_impl_error, reason = "renamed by #790")]
 pub enum Error {
     /// An invalid or unavailable trusted layer.
     #[error("invalid hook settings: {0}")]

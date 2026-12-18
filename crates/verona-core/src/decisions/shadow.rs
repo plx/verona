@@ -27,8 +27,8 @@ use verona_provider::adapter::CancelToken;
 use verona_types::Millis;
 
 use super::{
-    Backend, Completed, Context, Disposition, Error, Point, Prepared, Registry, ResultRecord,
-    Session, journal,
+    Backend, Completed, ConsultationError, Context, Disposition, Point, Prepared, Registry,
+    ResultRecord, Session, journal,
 };
 use crate::r#loop::AgentLoop;
 
@@ -62,7 +62,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn policy(&self) -> Result<Policy, Error> {
+    fn policy(&self) -> Result<Policy, ConsultationError> {
         Ok(Policy::new(Strategy::Direct)
             .with_thresholds(self.min_probability.value(), self.min_confidence.value())?)
     }
@@ -82,19 +82,19 @@ impl Config {
     ///
     /// # Errors
     /// Refuses invalid budgets, empty revisions and invalid backend names.
-    pub fn new(settings: Settings, backend: Backend) -> Result<Self, Error> {
+    pub fn new(settings: Settings, backend: Backend) -> Result<Self, ConsultationError> {
         if !(1..=16).contains(&settings.concurrency)
             || settings.max_requests == 0
             || settings.revision.trim().is_empty()
             || settings.revision.trim() != settings.revision
             || backend.name().trim() != backend.name()
         {
-            return Err(Error::Configuration(KEY.into()));
+            return Err(ConsultationError::Configuration(KEY.into()));
         }
         let point = Point {
             purpose: super::Purpose::ApprovalAssessment,
             policy_id: PolicyId::new("approval.shadow", 1)
-                .map_err(|_| Error::Configuration(KEY.into()))?,
+                .map_err(|_| ConsultationError::Configuration(KEY.into()))?,
             policy: DecisionPolicy::new(DecisionMode::Assist, settings.min_confidence),
             backend: backend.name().into(),
             role: None,
@@ -103,7 +103,8 @@ impl Config {
             timeout_ms: settings.timeout_ms.widen(),
             shadow: true,
         };
-        let key = DecisionPointKey::new(KEY).map_err(|_| Error::Configuration(KEY.into()))?;
+        let key =
+            DecisionPointKey::new(KEY).map_err(|_| ConsultationError::Configuration(KEY.into()))?;
         let registry = Registry::new(BTreeMap::from([(key, point)]), [backend])?;
         Ok(Self { settings, registry })
     }
@@ -113,7 +114,9 @@ impl Config {
     ///
     /// # Errors
     /// Returns invalid host settings or malformed rules.
-    pub fn local_rules(config: &verona_config::load::Config) -> Result<Option<Self>, Error> {
+    pub fn local_rules(
+        config: &verona_config::load::Config,
+    ) -> Result<Option<Self>, ConsultationError> {
         #[derive(Deserialize)]
         struct Section {
             shadow: Option<Settings>,
@@ -160,7 +163,7 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub(super) fn context(&self, cap: usize) -> Result<Context, Error> {
+    pub(super) fn context(&self, cap: usize) -> Result<Context, ConsultationError> {
         let state = match &self.input {
             Some(input) => input.state(cap)?,
             None => DecisionState::builder().max_chars(cap).build(),
@@ -183,7 +186,7 @@ impl Capture {
     }
 }
 
-type Work = Result<Completed, Error>;
+type Work = Result<Completed, ConsultationError>;
 
 #[derive(Debug)]
 pub(crate) struct Queue {
@@ -209,7 +212,11 @@ impl Queue {
         }
     }
 
-    fn enqueue(&mut self, session: &mut Session, action: Proposal<'_>) -> Result<(), Error> {
+    fn enqueue(
+        &mut self,
+        session: &mut Session,
+        action: Proposal<'_>,
+    ) -> Result<(), ConsultationError> {
         let settings = &self.config.settings;
         let (subject, input, skipped) = action.freeze(session);
         let skipped = skipped.or_else(|| self.workers.capacity());
@@ -279,7 +286,7 @@ impl Workers {
         session: &mut Session,
         prepared: Prepared,
         skipped: Option<Skip>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), ConsultationError> {
         if skipped.is_some() {
             let result = ResultRecord {
                 prepared: prepared.id(),

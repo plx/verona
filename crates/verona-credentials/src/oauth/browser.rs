@@ -76,7 +76,7 @@ pub(super) fn authorize(
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "#762 decides: the deadline for the browser's callback"
+    reason = "a blocking wait paced by thread::sleep and socket timeouts, which follow std's clock (#762)"
 )]
 fn wait(
     listener: &TcpListener,
@@ -86,6 +86,10 @@ fn wait(
     timeout: Duration,
     active: &impl Fn() -> bool,
 ) -> Result<String, OAuthError> {
+    // This wait blocks its thread: it sleeps between accepts, and
+    // `parse_callback` bounds each read with a socket timeout. So the
+    // deadline is std's `Instant`, which those follow. Under tokio's paused
+    // test clock a `tokio::time::Instant` deadline would never arrive.
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if !active() {
@@ -119,7 +123,7 @@ fn wait(
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "#762 decides: the read deadline for the callback request"
+    reason = "the read deadline for socket timeouts, which follow std's clock (#762)"
 )]
 fn parse_callback(
     socket: &mut TcpStream,

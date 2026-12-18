@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{Arc, Mutex, PoisonError, atomic::AtomicBool},
 };
 use verona_model::id::{IdGen, InvocationId, RevisionId, Seq, SessionId, SystemIdGen};
 use verona_protocol::{
@@ -209,7 +209,7 @@ impl<H: SessionHost> Project<H> {
         let attached = action.session().and_then(|id| {
             self.sessions
                 .lock()
-                .expect("session handles")
+                .unwrap_or_else(PoisonError::into_inner)
                 .get(&id)
                 .cloned()
         });
@@ -241,7 +241,7 @@ impl<H: SessionHost> Project<H> {
         }
         self.sessions
             .lock()
-            .expect("session handles")
+            .unwrap_or_else(PoisonError::into_inner)
             .entry(id)
             .or_insert_with(|| {
                 Arc::new(Attached {
@@ -261,7 +261,7 @@ impl<H: SessionHost> Project<H> {
         let id = session_id(id)?;
         self.sessions
             .lock()
-            .expect("session handles")
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&id)
             .cloned()
             .ok_or_else(|| Error::new(-32002, "session is not attached to this client"))

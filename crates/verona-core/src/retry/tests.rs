@@ -105,10 +105,6 @@ fn attempts(session: &Session, invocation: InvocationId) -> Vec<TransportAttempt
 }
 
 #[tokio::test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test checks that the server's retry delay really elapsed"
-)]
 async fn overload_then_success_reuses_exact_bytes_and_journals_the_server_delay() {
     let delay = Duration::from_millis(12);
     let mut h = harness(
@@ -172,6 +168,23 @@ async fn overload_then_success_reuses_exact_bytes_and_journals_the_server_delay(
     for pair in invocation.windows(2) {
         assert!(pair[1].caused_by.contains(&live.event_ref(pair[0].id)));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transport_attempt_is_timed_by_the_tokio_clock() {
+    let delay = Duration::from_secs(5);
+    let mut h = harness(vec![Turn::new().delay(delay).text("done")], vec![]);
+    let outcome = h.agent.run().await.unwrap();
+    let [id] = outcome.invocations[..] else {
+        panic!("expected one invocation")
+    };
+    // The paused clock jumps to the end of the provider's delay, so the
+    // attempt takes no real time but records the time the clock moved.
+    let elapsed: Vec<_> = attempts(h.agent.session(), id)
+        .iter()
+        .map(|attempt| attempt.elapsed)
+        .collect();
+    assert_eq!(elapsed, [delay]);
 }
 
 #[tokio::test]
