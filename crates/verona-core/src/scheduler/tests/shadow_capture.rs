@@ -91,7 +91,7 @@ async fn native_assessments_preserve_workspace_provenance_on_reopen() {
         else {
             panic!("expected one recorded assessment");
         };
-        assert_eq!(request.point.as_str(), APPROVAL_ASSESSMENT);
+        assert_eq!(request.point, APPROVAL_ASSESSMENT);
         assert_eq!(request.config.purpose, Purpose::ApprovalAssessment);
         assert!(request.config.shadow);
         let input = request.capture.as_ref().unwrap().input.as_ref().unwrap();

@@ -19,7 +19,7 @@ fn renders_scope_fields_and_identifies_the_complete_definition() {
     let command = Command::parse(path, SOURCE).unwrap();
     let rendered = command.render(&["topic".into()]).unwrap();
     assert_eq!(rendered.goal, "Review topic and report a summary.\n");
-    assert_eq!(command.name(), "review");
+    assert_eq!(command.name().as_str(), "review");
     assert_eq!(command.metadata().argument_hint.as_deref(), Some("BRANCH"));
     assert_eq!(rendered.capabilities, ["repo-guide"]);
     assert_eq!(rendered.tool_grants, ["read", "grep"]);
@@ -94,7 +94,7 @@ fn discovery_retains_both_origins_and_reports_individual_bad_files() {
         found
             .commands
             .iter()
-            .map(|c| (c.origin, c.command.name()))
+            .map(|c| (c.origin, c.command.name().as_str()))
             .collect::<Vec<_>>(),
         [(Origin::Project, "review"), (Origin::User, "review")]
     );

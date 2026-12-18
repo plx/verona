@@ -293,7 +293,7 @@ impl Registry {
     pub fn prepare(
         &self,
         session: &mut Session,
-        point: &str,
+        point: &DecisionPointKey,
         subject: &Subject,
         question: DecisionQuestion,
     ) -> Result<Prepared, ConsultationError> {
@@ -303,7 +303,7 @@ impl Registry {
     fn prepare_for(
         &self,
         session: &mut Session,
-        point: &str,
+        point: &DecisionPointKey,
         subject: &Subject,
         question: DecisionQuestion,
         capture: Option<Box<shadow::Capture>>,
@@ -312,7 +312,7 @@ impl Registry {
         let (key, (config, binding)) = self
             .points
             .get_key_value(point)
-            .ok_or_else(|| ConsultationError::Configuration(point.to_owned()))?;
+            .ok_or_else(|| ConsultationError::Configuration(point.to_string()))?;
         if subject
             .operation()
             .is_some_and(|id| session.state().operations.get(id).is_some())
@@ -366,7 +366,7 @@ impl Registry {
     pub async fn consult(
         &self,
         session: &mut Session,
-        point: &str,
+        point: &DecisionPointKey,
         subject: &Subject,
         question: DecisionQuestion,
         cancel: &CancellationToken,

@@ -4,6 +4,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures::StreamExt;
 use serde_json::json;
 use std::io::{Read, Write};
+use verona_commands::command::CommandName;
 use verona_core::{
     api::{Engine, SessionReader},
     r#loop::{LoopStop, RunOutcome},
@@ -27,7 +28,7 @@ pub(crate) use setup::server_engine;
 enum RunInput {
     Message(Vec<InputPart>),
     Command {
-        name: String,
+        name: CommandName,
         arguments: Vec<String>,
         grants: Vec<String>,
     },
@@ -43,7 +44,7 @@ impl RunInput {
                 grants,
             } => Command::InvokeCommand {
                 session,
-                name,
+                name: name.into(),
                 arguments,
                 input: None,
                 grants,

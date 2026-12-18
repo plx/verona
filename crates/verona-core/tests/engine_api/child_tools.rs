@@ -200,7 +200,7 @@ async fn check_after_restart(f: &Fixture, child: SessionId) {
 }
 
 #[tokio::test]
-async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
+async fn model_tools_reject_unknown_or_malformed_profiles_and_another_parents_task() {
     let f = Fixture::new();
     let task: MessageId = SystemIdGen.next_id();
     let provider = ScriptedProvider::new(
@@ -219,6 +219,17 @@ async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
             .turn(
                 Turn::new()
                     .expect(Matcher::contains_text("unknown child agent typo"))
+                    .tool_call(
+                        "malformed",
+                        "child_spawn",
+                        json!({"agent":"two words","task":"work"}),
+                    ),
+            )
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text(
+                        "Invalid arguments: use an agent name",
+                    ))
                     .text("No child was started."),
             ),
     );
