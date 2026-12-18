@@ -7463,6 +7463,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "verona-model",
+ "verona-process",
  "verona-store",
  "verona-tools-fs",
 ]
@@ -7661,6 +7662,7 @@ dependencies = [
  "toml",
  "url",
  "verona-config",
+ "verona-process",
  "verona-types",
  "wiremock",
 ]
@@ -7695,7 +7697,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "blake3",
- "process-wrap",
  "proptest",
  "rustix",
  "serde",
@@ -7708,6 +7709,7 @@ dependencies = [
  "uuid",
  "verona-credentials",
  "verona-model",
+ "verona-process",
  "verona-tools",
 ]
 
@@ -7828,6 +7830,16 @@ dependencies = [
  "verona-config",
  "verona-content",
  "verona-syntax",
+]
+
+[[package]]
+name = "verona-process"
+version = "0.1.0"
+dependencies = [
+ "process-wrap",
+ "rustix",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -8050,6 +8062,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "verona-process",
  "verona-tools",
 ]
 

@@ -213,6 +213,7 @@ cite a path from the repository root and an item name, not a line number.
 | [`verona-tools-patch`](crates/verona-tools-patch/AGENTS.md) | Patch tool. |
 | [`verona-tools-web`](crates/verona-tools-web/AGENTS.md) | Web fetch and search. |
 | [`verona-tools-session`](crates/verona-tools-session/AGENTS.md) | Plan, ask-user, wait. |
+| [`verona-process`](crates/verona-process/AGENTS.md) | Process trees: spawn, kill the tree, run to a deadline. |
 | [`verona-exec`](crates/verona-exec/AGENTS.md) | Execution environment, process manager, shell tools. |
 | [`verona-permissions`](crates/verona-permissions/AGENTS.md) | Rules, modes, approvals, path protection, trust. |
 | [`verona-sandbox`](crates/verona-sandbox/AGENTS.md) | OS sandbox and network proxy. |

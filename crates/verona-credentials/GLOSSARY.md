@@ -20,8 +20,8 @@ are in the [root glossary](../../GLOSSARY.md).
   as `GEMINI_API_KEY` for `google`. It is a registered section, which the CLI
   reads from host settings with `Config::get_section`.
 - **Helper**: a program whose standard output is the key, run without a shell,
-  in its own process group, and killed at its timeout (`run_helper`). #751
-  runs it on the process-tree primitive it shares with `verona-exec`.
+  in its own process group through `verona_process::run`, and killed with its
+  group when it exits or its timeout passes (`run_helper`).
 - **Credential store and backend**: `CredentialStore`
   (`crates/verona-credentials/src/keychain.rs`), host-owned storage under
   `<data>/credentials`. Its `Backend` is chosen at the first add and
