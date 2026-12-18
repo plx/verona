@@ -257,7 +257,7 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
     };
     use verona_permissions::paths::{Access, PathPolicy};
     use verona_tools::{
-        context::{EnvironmentHandle, ReadPathFilter, ToolContext},
+        context::{EnvironmentHandle, ReadPathFilter, ToolContext, test_operation_id},
         tool::Tool,
     };
 
@@ -278,7 +278,7 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
     .unwrap();
     let config = verona_config::load::Loader::new().load().unwrap();
     let tool = SymbolTool::new(Registry::from_config(&config).unwrap(), &root).unwrap();
-    let context = ToolContext::new("real-references")
+    let context = ToolContext::new(test_operation_id(1))
         .with_environment(EnvironmentHandle::new(AuthorizedFile::new(
             PathPolicy::new(&root)
                 .unwrap()

@@ -879,7 +879,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use verona_exec::local::LocalEnvironment;
-    use verona_tools::context::EnvironmentHandle;
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
 
     use super::*;
     use crate::state::RecordOrigin;
@@ -932,8 +932,8 @@ mod tests {
             let dir = TempDir::new();
             let env: Arc<dyn Environment> =
                 Arc::new(LocalEnvironment::new(&dir.0).expect("creates the environment"));
-            let ctx =
-                ToolContext::new("op-1").with_environment(EnvironmentHandle::new(Arc::clone(&env)));
+            let ctx = ToolContext::new(test_operation_id(1))
+                .with_environment(EnvironmentHandle::new(Arc::clone(&env)));
             let tool = ReadTool::new(Arc::new(FileStateTracker::new())).with_limits(limits);
             Self {
                 dir,
@@ -1658,7 +1658,10 @@ mod tests {
     async fn missing_environment_is_a_wiring_error() {
         let tool = ReadTool::new(Arc::new(FileStateTracker::new()));
         let result = tool
-            .call(&ToolContext::new("op-1"), json!({"path": "a.txt"}))
+            .call(
+                &ToolContext::new(test_operation_id(1)),
+                json!({"path": "a.txt"}),
+            )
             .await;
         assert!(matches!(result, Err(ToolError::Failed { .. })));
     }

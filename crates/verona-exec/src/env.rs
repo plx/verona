@@ -610,7 +610,7 @@ pub trait Environment: Send + Sync + fmt::Debug {
     #[cfg(unix)]
     async fn session_login(
         &self,
-        _session: &str,
+        _session: verona_model::id::SessionId,
         _previous: Option<crate::login::LoginSnapshot>,
     ) -> Option<crate::login::LoginBinding> {
         None
