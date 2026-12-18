@@ -273,9 +273,9 @@ fn resume_command(f: &Fixture, url: &str, id: SessionId) -> Command {
 
 async fn assert_history(f: &Fixture, url: &str, id: SessionId) {
     let layout = StorageLayout::under_home(f.0.join("home"));
-    let data = layout.project_data(
-        &ProjectIdentity::resolve(&f.0).expect("inspect recorded compaction history"),
-    );
+    let data = layout
+        .project_data(&ProjectIdentity::resolve(&f.0).expect("inspect recorded compaction history"))
+        .expect("project data");
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer))
         .expect("inspect recorded compaction history");
     let events = store
@@ -478,7 +478,9 @@ async fn rejected_summary(json_output: bool) {
         2
     );
     let layout = StorageLayout::under_home(f.0.join("home"));
-    let dir = layout.project_data(&ProjectIdentity::resolve(&f.0).expect("fixture identity"));
+    let dir = layout
+        .project_data(&ProjectIdentity::resolve(&f.0).expect("fixture identity"))
+        .expect("project data");
     let store =
         ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).expect("open fixture history");
     let events = store
@@ -540,7 +542,9 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
 
     // The cold transcript still includes the interrupted summary.
     let layout = StorageLayout::under_home(f.0.join("home"));
-    let dir = layout.project_data(&ProjectIdentity::resolve(&f.0).unwrap());
+    let dir = layout
+        .project_data(&ProjectIdentity::resolve(&f.0).unwrap())
+        .unwrap();
     let store = Arc::new(ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).unwrap());
     let env = SessionEnv::new(store.clone(), store.objects().clone());
     let reader = SessionReader::open(&env, id).unwrap();
@@ -604,6 +608,7 @@ async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
     let store = ProjectStore::open(
         layout
             .project_data(&ProjectIdentity::resolve(&f.0).unwrap())
+            .unwrap()
             .dir(),
         Arc::new(ModelIndexer),
     )
@@ -649,9 +654,9 @@ async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
         retried.baseline < first.baseline,
         "reserve the observed overhead before selecting text"
     );
-    assert!(retried.estimated > retried.baseline);
+    assert!(retried.estimated > retried.baseline.as_uncalibrated_billed());
     assert!(
-        retried.estimated <= 12_000,
+        retried.estimated.get() <= 12_000,
         "bounded auxiliary input after restart"
     );
     assert_eq!(

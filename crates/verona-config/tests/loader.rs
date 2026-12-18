@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use toml::Value;
-use verona_config::layer::{KeyPath, Layer, Location, Origin};
-use verona_config::load::{ConfigError, Loader, WarningKind, local_file, project_file};
+use verona_config::layer::{KeyPath, Layer, Location, Origin, Override};
+use verona_config::load::{Config, ConfigError, Loader, WarningKind, local_file, project_file};
 use verona_config::schema::{CREDENTIALS, PERMISSIONS, ROLES, SANDBOX, Section, SectionSpec};
 
 /// A fresh directory under Cargo's per-target temporary directory.
@@ -215,6 +215,7 @@ fn unknown_keys_warn_and_do_not_fail() {
         .map(|w| match &w.kind {
             WarningKind::UnknownKey { key } => key.to_string(),
             WarningKind::IgnoredEnvVar { var, .. } => var.clone(),
+            WarningKind::HostOnlySection { section } => section.name.to_owned(),
         })
         .collect();
     assert_eq!(unknown, ["mystery", "surprise"]);
@@ -255,7 +256,7 @@ enabled = true
         .iter()
         .filter_map(|w| match &w.kind {
             WarningKind::UnknownKey { key } => Some(key.to_string()),
-            WarningKind::IgnoredEnvVar { .. } => None,
+            WarningKind::IgnoredEnvVar { .. } | WarningKind::HostOnlySection { .. } => None,
         })
         .collect();
     assert_eq!(unknown, ["sandboxx"], "only the misspelled section warns");
@@ -280,6 +281,117 @@ enabled = true
     assert!(
         matches!(&err, ConfigError::Invalid { key, .. } if key == &SANDBOX.path()),
         "{err:?}"
+    );
+}
+
+/// The host-only section warnings, as `(layer, section, message)`.
+fn host_only_warnings(config: &Config) -> Vec<(Layer, &'static str, String)> {
+    config
+        .warnings()
+        .iter()
+        .filter_map(|w| match &w.kind {
+            WarningKind::HostOnlySection { section } => {
+                Some((w.source.layer, section.name, w.to_string()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_host_only_section_warns_in_the_project_file_and_not_in_the_user_file() {
+    let dir = scratch("host-only-project");
+    let user = dir.join("user.toml");
+    write(&user, "[sandbox]\nenabled = false\n");
+    write(
+        &project_file(&dir),
+        "[roles]\n\n[sandbox]\nenabled = true\nworker = 'w'\n\n\
+         [profiles.team.sandbox]\nenabled = true\n",
+    );
+    let config = Loader::new()
+        .user_file(&user)
+        .project_root(&dir)
+        .profile("team")
+        .load()
+        .expect("a host-only section only warns");
+
+    // The base keys and the selected profile both set [sandbox]; the file
+    // warns once, where the base sets it.
+    let expected = format!(
+        "{}:3:2 (project layer): host-only section [sandbox] is ignored in the \
+         project file; set it in the user or personal configuration file",
+        project_file(&dir).display()
+    );
+    assert_eq!(
+        host_only_warnings(&config),
+        [(Layer::Project, "sandbox", expected)]
+    );
+    assert!(
+        !config
+            .warnings()
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::UnknownKey { .. })),
+        "{:?}",
+        config.warnings()
+    );
+
+    // The value is kept, and host settings leave it out.
+    assert_eq!(
+        config.get(&SANDBOX.key(["worker"])),
+        Some(&Value::from("w"))
+    );
+    let host = config.host_settings().expect("host settings");
+    assert_eq!(
+        host.get(&SANDBOX.key(["enabled"])),
+        Some(&Value::from(false))
+    );
+    assert_eq!(host.get(&SANDBOX.key(["worker"])), None);
+    assert!(host.warnings().is_empty(), "{:?}", host.warnings());
+
+    // Without the project file, the user file's [sandbox] does not warn.
+    let config = Loader::new().user_file(&user).load().expect("loads");
+    assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+}
+
+#[test]
+fn a_host_only_section_warns_in_the_checkout_local_file_and_not_in_the_personal_file() {
+    let dir = scratch("host-only-local");
+    let personal = dir.join("personal.toml");
+    write(&personal, "[budgets.session]\ntokens = 10\n");
+    write(
+        &local_file(&dir),
+        "credentials.anthropic.env = ['KEY']\ncredentials.openai.env = ['KEY']\n\
+         [budgets.session]\ntokens = 99\n",
+    );
+    let config = Loader::new()
+        .project_root(&dir)
+        .personal_file(&personal)
+        .load()
+        .expect("host-only sections only warn");
+
+    let local = local_file(&dir);
+    let message = |at: &str, section: &str| {
+        format!(
+            "{}:{at} (local layer): host-only section [{section}] is ignored in the \
+             checkout-local file; set it in the user or personal configuration file",
+            local.display()
+        )
+    };
+    let mut warnings = host_only_warnings(&config);
+    warnings.sort();
+    assert_eq!(
+        warnings,
+        [
+            (Layer::Local, "budgets", message("3:2", "budgets")),
+            (Layer::Local, "credentials", message("1:1", "credentials")),
+        ]
+    );
+    assert_eq!(
+        config
+            .host_settings()
+            .expect("host settings")
+            .get(&key("budgets.session.tokens")),
+        Some(&Value::from(10))
     );
 }
 
@@ -373,6 +485,56 @@ fn parse_errors_name_the_file_and_line() {
     };
     assert_eq!(path, &local_file(&dir));
     assert_eq!(location.line, 2);
+}
+
+#[test]
+fn parsed_overrides_apply_in_order_with_text_flags() {
+    let parsed = |text: &str| Override::parse(text).expect("valid override");
+    let config = Loader::new()
+        .flag("a.x=1")
+        .overrides([parsed(" a.x = 2"), parsed(r#"roles."a=b".model=c=d"#)])
+        .flags(["a.y=3", "a.y=4"])
+        .overrides([parsed("a.y=5")])
+        .load()
+        .expect("loads");
+    let origin = |text: &str| {
+        let provenance = config.provenance(&key(text)).expect("set");
+        assert_eq!(provenance.layer(), Layer::Flags);
+        provenance.origin().clone()
+    };
+
+    assert_eq!(config.get(&key("a.x")), Some(&Value::from(2)));
+    assert_eq!(
+        origin("a.x"),
+        Origin::Flag {
+            text: "a.x= 2".into()
+        }
+    );
+    assert_eq!(config.get(&key("a.y")), Some(&Value::from(5)));
+    assert_eq!(
+        config.get(&key(r#"roles."a=b".model"#)),
+        Some(&Value::from("c=d"))
+    );
+    assert_eq!(
+        origin(r#"roles."a=b".model"#),
+        Origin::Flag {
+            text: r#"roles."a=b".model=c=d"#.into()
+        }
+    );
+
+    // A text flag keeps its text, as given, as the origin.
+    let config = Loader::new()
+        .overrides([parsed("a.x=2")])
+        .flag(" a.x = 1")
+        .load()
+        .expect("loads");
+    assert_eq!(config.get(&key("a.x")), Some(&Value::from(1)));
+    assert_eq!(
+        config.provenance(&key("a.x")).map(|p| p.origin().clone()),
+        Some(Origin::Flag {
+            text: " a.x = 1".into()
+        })
+    );
 }
 
 #[test]

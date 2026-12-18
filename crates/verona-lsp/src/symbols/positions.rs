@@ -120,7 +120,8 @@ fn find(
     inside: Option<Range>,
 ) -> Result<Range, ToolError> {
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    let width = u32::try_from(name.encode_utf16().count()).expect("bounded symbol");
+    let width = u32::try_from(name.encode_utf16().count())
+        .map_err(|_| ToolError::invalid_arguments("The symbol name is too long."))?;
     let mut found = None;
     let mut seen = 0;
     let mut previous = 0;

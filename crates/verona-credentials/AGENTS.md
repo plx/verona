@@ -7,9 +7,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns key resolution (`CredentialResolver`), the credential variable
   names (`DEFAULT_ENV_VARS`), the credential store and keychain, OAuth
   grants, and `SecretEnvironment`. Other crates get keys from it.
-- Depends only on `verona-config` and `verona-process`, and `verona-exec`
-  depends on it, so it cannot call `verona-exec`. Run child processes with
-  `verona_process::run`, as `run_helper`
+- Depends only on `verona-config`, `verona-process` and `verona-types`,
+  and `verona-exec` depends on it, so it cannot call `verona-exec`. Run
+  child processes with `verona_process::run`, as `run_helper`
   (`crates/verona-credentials/src/resolve.rs`) does.
 - The home directory is `verona-config`'s. Today `expand_home` reads `HOME`
   itself (#752).
@@ -32,13 +32,14 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `StoreError::Keychain`, and a failed probe picks the file backend (#791).
 - Test helpers (`CredentialStore::simulated`, the memory keychain) stay
   behind `cfg(any(test, feature = "test-support"))`.
-- Read the time from an injected clock. Today `now` in
-  `crates/verona-credentials/src/oauth.rs` reads `SystemTime` (#762).
+- Read the time from the account's `Clock` (`OAuthAccount::with_clock`,
+  `TokenStore::with_clock`), never from `SystemTime`.
 
 ## Types
 
-- Secrets are `ApiKey` until #755. Provider keys are `&str` until #759,
-  credential names until #775, and variable names `String` until #769.
+- Secrets are `ApiKey` until #755. Credential names are `CredentialName`
+  (`crates/verona-credentials/src/keychain.rs`). Provider keys are `&str`
+  until #759, and variable names `String` until #769.
 
 ## Tests
 

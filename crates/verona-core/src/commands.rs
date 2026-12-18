@@ -22,8 +22,8 @@ use verona_model::{
 };
 use verona_permissions::rule::{Layer, Rule, RuleSet, ToolSelector};
 use verona_prompt::template::TemplateRef;
-use verona_roles::role::RoleId;
 use verona_tools::registry::ToolRegistry;
+use verona_types::RoleId;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename = "verona_command_template")]
@@ -297,6 +297,11 @@ impl Prepared {
     }
 }
 
+/// The policy under which a user's command enters its scope.
+fn command_policy() -> PolicyId {
+    PolicyId::new("scope.command", 1).expect("built-in command policy ID")
+}
+
 fn user_enter_decision(
     session: &Session,
     at: EventRef,
@@ -320,7 +325,7 @@ fn user_enter_decision(
             proposal_id: proposal,
             mode: state.controls.approval.lifecycle_proposal,
             decided_by: ActorRef::User,
-            policy_id: PolicyId::new("scope.command", 1).expect("built-in command policy ID"),
+            policy_id: command_policy(),
             decision: Decision::Accept,
             reason_ref: None,
             defined_by: at,

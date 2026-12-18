@@ -20,8 +20,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   through `verona_process::run`.
 - Never change the working repository's index, objects or refs, and never
   restore with a Git checkout or reset.
-- Join a stored path to the workspace only after `tree::relative` accepts
-  it. Today `Snapshot.skipped` is deserialized unchecked (#771).
+- Join a stored path to the workspace only as a `CheckpointPath`, which
+  `tree::relative` and the decoding of `Snapshot.skipped` both check.
 - Keep the cause of a capture failure. Today `Evidence::capture` calls
   `.ok()`, and one large untracked file with a non-UTF-8 name fails every
   capture (#737).

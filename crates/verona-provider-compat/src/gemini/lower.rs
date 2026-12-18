@@ -8,10 +8,11 @@ use verona_provider::{
     adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation},
     error::LowerError,
     request::{
-        CanonicalRequest, ReasoningControls, ReasoningEffort, ReasoningSummary, SourceRef,
-        ToolChoice, ToolSpec,
+        CanonicalRequest, ReasoningControls, ReasoningSummary, RequestSourceRef, ToolChoice,
+        ToolSpec,
     },
 };
+use verona_types::ReasoningEffort;
 
 fn unsupported(what: &'static str) -> LowerError {
     LowerError::Unsupported {
@@ -90,7 +91,7 @@ struct Evidence {
 }
 
 impl Evidence {
-    fn note(&mut self, source: &SourceRef, block: Option<usize>, change: Change) {
+    fn note(&mut self, source: &RequestSourceRef, block: Option<usize>, change: Change) {
         self.changes.push(Transformation {
             source: source.clone(),
             block,
@@ -98,7 +99,7 @@ impl Evidence {
         });
     }
 
-    fn cache(&mut self, source: &SourceRef, marked: bool) {
+    fn cache(&mut self, source: &RequestSourceRef, marked: bool) {
         if marked {
             self.note(
                 source,

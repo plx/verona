@@ -95,6 +95,10 @@ impl MontyRuntime {
 
 /// Check that the worker at `path` reports the pinned version within
 /// `timeout`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "builds the probe's command for verona_process::run, which kills its process tree and enforces the timeout"
+)]
 fn check_version(path: &Path, timeout: Duration) -> Result<()> {
     let mut command = Command::new(path);
     command

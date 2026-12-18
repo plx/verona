@@ -31,7 +31,7 @@ async fn decode(chunks: Vec<Vec<u8>>) -> Result<DecodedResponse, ProviderError> 
     let mut stream = decoded_stream(
         decoder(),
         iter(chunks.into_iter().map(Ok)),
-        CancelToken::new(),
+        CancellationToken::new(),
     );
     let mut output = ResponseAccumulator::new();
     while let Some(event) = stream.try_next().await? {
@@ -245,6 +245,28 @@ async fn unknown_data_alongside_a_tool_and_hidden_only_answers_fail_closed() {
 }
 
 #[test]
+fn gemini_speaks_its_own_dialect_and_accepts_no_request_extras() {
+    let adapter = GeminiClient::new().unwrap();
+    let mut request = CanonicalRequest::new("gemini-2.5-flash");
+    request
+        .items
+        .push(RequestItem::new("q", Item::text(Role::User, "Hi.")));
+    let dialect = adapter.dialect(&request.model);
+    assert_eq!(dialect, WireDialect::Gemini);
+    let key = dialect.extras_key(&adapter.info().id).to_owned();
+    assert_eq!(key, PROVIDER);
+    request
+        .extras
+        .entry(key)
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    assert!(matches!(
+        adapter.lower(&request),
+        Err(LowerError::Unsupported { .. })
+    ));
+}
+
+#[test]
 fn google_rpc_errors_classify_keys_context_and_retry_without_echoing_untrusted_details() {
     let classify = |body| error::response(&body, None, Some("request".into()), None);
     let invalid_key = classify(
@@ -277,7 +299,7 @@ async fn cancellation_between_native_frames_retains_the_partial_answer() {
     let part = json!({"candidates":[{"content":{"parts":[{"text":"partial"}]}}]});
     let chunks =
         iter([Ok(format!("data: {part}\n\n").into_bytes())]).chain(futures::stream::pending());
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let mut stream = decoded_stream(decoder(), chunks, cancel.clone());
     while let Some(Ok(event)) = stream.next().await {
         if matches!(

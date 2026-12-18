@@ -21,6 +21,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   a forked child can abort before `exec` (#676). `Leader::Group` and `run`
   set the group with `CommandExt::process_group`; only `Leader::Session`
   uses a hook.
+- A caller builds the `std::process::Command` it passes to `run` under
+  `#[expect(clippy::disallowed_methods)]`, with a reason that names `run`.
 - Output can be a key, as a credential helper's is. `RunError`'s `Debug`
   shows only sizes; never log an `Output` or derive `Debug` over one.
 - `run` bounds a real process on a blocking thread, so its deadlines read

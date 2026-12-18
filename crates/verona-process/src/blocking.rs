@@ -114,9 +114,12 @@ impl std::error::Error for RunError {
 /// with what it wrote, if `timeout` passes first.
 #[expect(
     clippy::disallowed_methods,
-    reason = "#762 decides: a blocking run's deadline and drain grace, such as a credential helper's"
+    reason = "a blocking run's deadline and drain grace, waited out on thread::sleep and recv_timeout, which follow std's clock (#762)"
 )]
 pub fn run(command: Command, timeout: Option<Duration>) -> Result<Output, RunError> {
+    // This wait blocks its thread, on `thread::sleep` and `recv_timeout`, so
+    // the deadline is std's `Instant`, which those follow. Under tokio's
+    // paused test clock a `tokio::time::Instant` deadline would never arrive.
     let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
 
     let mut command = CommandWrap::from(command);
@@ -160,7 +163,7 @@ pub fn run(command: Command, timeout: Option<Duration>) -> Result<Output, RunErr
 /// `None` if the deadline passed first.
 #[expect(
     clippy::disallowed_methods,
-    reason = "#762 decides: the time left before a blocking run's deadline"
+    reason = "the time left before a blocking run's deadline, slept with thread::sleep, which follows std's clock (#762)"
 )]
 fn wait_until(
     main: &mut dyn ChildWrapper,
@@ -271,7 +274,7 @@ impl Capture {
     /// first. A missing pipe delivered nothing.
     #[expect(
         clippy::disallowed_methods,
-        reason = "#762 decides: the time left of a blocking run's drain grace"
+        reason = "the time left of a blocking run's drain grace, waited with recv_timeout, which follows std's clock (#762)"
     )]
     fn finish(capture: Option<Self>, until: Instant) -> io::Result<Vec<u8>> {
         let Some(capture) = capture else {

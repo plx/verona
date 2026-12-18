@@ -1,5 +1,10 @@
 //! End-to-end setup diagnostics with isolated keys, config and storage (#293).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process, with the parent's PATH"
+)]
+
 use serde_json::Value;
 use std::{
     fs,
@@ -173,6 +178,68 @@ enabled = true
 }
 
 #[test]
+fn host_only_sections_in_checkout_files_are_reported_with_their_file() {
+    let setup = Setup::new();
+    setup.user_file("[credentials.anthropic]\nenv = ['FIXTURE_PROVIDER_TOKEN']\n");
+    fs::write(
+        setup.0.join("project/.verona/config.toml"),
+        "[sandbox]\nenabled = true\n",
+    )
+    .expect("project config");
+    fs::write(
+        setup.0.join("project/.verona/config.local.toml"),
+        "[credentials.anthropic]\nenv = ['CHECKOUT_TOKEN']\n",
+    )
+    .expect("checkout-local config");
+    let doctor = || {
+        let mut command = setup.doctor();
+        command
+            .env("FIXTURE_PROVIDER_TOKEN", "fixture")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1");
+        command
+    };
+    let checks = report(&mut doctor(), 0);
+    let host_only: Vec<(&str, &str)> = checks
+        .iter()
+        .filter(|c| c["name"] == "config" && c["status"] == "warning")
+        .map(|c| {
+            (
+                c["message"].as_str().expect("message"),
+                c["fix"].as_str().expect("fix"),
+            )
+        })
+        .collect();
+    assert_eq!(host_only.len(), 2, "{checks:?}");
+    let (sandbox, fix) = host_only[0];
+    assert!(
+        sandbox.starts_with("Host-only section [sandbox] is ignored in ")
+            && sandbox.ends_with("/.verona/config.toml:1:2 (project layer)."),
+        "{sandbox}"
+    );
+    assert_eq!(
+        fix,
+        "Move [sandbox] to the user or personal configuration file."
+    );
+    let (credentials, _) = host_only[1];
+    assert!(
+        credentials.starts_with("Host-only section [credentials] is ignored in ")
+            && credentials.ends_with("/.verona/config.local.toml:1:2 (local layer)."),
+        "{credentials}"
+    );
+    // The checkout's key source is not used.
+    assert_eq!(check(&checks, "credentials.anthropic")["status"], "ok");
+
+    let output = doctor().output().expect("run text doctor");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert_eq!(text.matches("Host-only section").count(), 2, "{text}");
+    assert!(
+        text.contains("Move [credentials] to the user or personal configuration file."),
+        "{text}"
+    );
+}
+
+#[test]
 fn config_errors_report_location_and_independent_storage_failures_with_json_exit_one() {
     let setup = Setup::new();
     setup.user_file("[roles.bad\npassword = 'secret-settings-value'\n");
@@ -310,6 +377,32 @@ fn broken_session_directories_and_catalog_are_reported_even_if_their_parent_is_w
     assert_eq!(check(&checks, "storage.sessions")["status"], "failed");
     assert_eq!(check(&checks, "storage.catalog")["status"], "failed");
     assert_eq!(check(&checks, "storage.objects")["status"], "ok");
+}
+
+#[test]
+fn unreadable_git_metadata_fails_the_project_storage_check() {
+    let setup = Setup::new();
+    // A directory gives an I/O error other than "not found" when read, even
+    // for root, which file permissions would not stop.
+    fs::create_dir_all(setup.0.join("project/.git/config")).expect("obstruct Git config");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    let project = check(&checks, "storage.project");
+    assert_eq!(project["status"], "failed");
+    assert!(
+        project["message"]
+            .as_str()
+            .expect("message")
+            .contains(".git/config"),
+        "{project}"
+    );
+    assert_eq!(
+        project["fix"],
+        "Check that the project and its Git metadata are readable."
+    );
+    assert!(
+        checks.iter().all(|c| c["name"] != "storage.sessions"),
+        "no project paths without a project: {checks:?}"
+    );
 }
 
 #[test]
@@ -545,6 +638,146 @@ fn harness_home_overrides_select_the_matching_configuration_and_instruction_file
                 .contains("Loaded in prompt")
         );
     }
+}
+
+#[test]
+fn empty_or_relative_harness_home_overrides_are_ignored() {
+    let setup = Setup::new();
+    let home = setup.0.join("home");
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    fs::write(
+        home.join(".claude.json"),
+        r#"{"mcpServers":{"home-account":{}}}"#,
+    )
+    .unwrap();
+    fs::write(home.join(".codex/AGENTS.md"), "home Codex guidance").unwrap();
+    let checks = report(
+        setup
+            .doctor()
+            .env("CLAUDE_CONFIG_DIR", "")
+            .env("CODEX_HOME", "custom"),
+        1,
+    );
+    let state = check(&checks, "layouts.claude.mcp")["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        state.starts_with(&home.join(".claude.json").display().to_string())
+            && state.contains("home-account"),
+        "{state}"
+    );
+    let codex = check(&checks, "layouts.codex.instruction")["message"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        codex,
+        format!(
+            "{} (Loaded in prompt)",
+            home.join(".codex/AGENTS.md").display()
+        )
+    );
+}
+
+#[test]
+fn an_empty_base_url_variable_selects_the_default_endpoint() {
+    let setup = Setup::new();
+    let checks = report(
+        setup
+            .doctor()
+            .env("OPENAI_API_KEY", "fixture-key")
+            .env("ANTHROPIC_BASE_URL", "")
+            .env("OPENAI_BASE_URL", "")
+            .env("GEMINI_BASE_URL", ""),
+        0,
+    );
+    assert!(
+        !checks
+            .iter()
+            .any(|c| c["name"].as_str().unwrap().starts_with("transport.")),
+        "{checks:?}"
+    );
+    assert_eq!(check(&checks, "role.main")["status"], "ok");
+}
+
+/// The account's home directory from the user database, looked up by name so
+/// that `HOME` plays no part.
+#[cfg(unix)]
+fn account_home() -> String {
+    let output = Command::new("sh")
+        .args(["-c", r#"eval "printf %s ~$(id -un)""#])
+        .env_remove("HOME")
+        .output()
+        .expect("look up the account's home directory");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).expect("UTF-8 home directory")
+}
+
+/// Runs doctor with `HOME` set to `home`, or removed for `None`, and without
+/// `VERONA_HOME` or the XDG variables, so the storage roots come from the
+/// home directory. A working directory that does not exist stops doctor
+/// after the home and storage checks, before it reads configuration or
+/// credentials under the account's real home.
+#[cfg(unix)]
+fn doctor_with_home(home: Option<&str>) -> Vec<Value> {
+    let missing = std::env::temp_dir().join(format!(
+        "verona-doctor-missing-{}",
+        SystemIdGen.next_id::<SessionId>()
+    ));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .arg("doctor")
+        .arg("-C")
+        .arg(missing);
+    if let Some(home) = home {
+        command.env("HOME", home);
+    }
+    report(&mut command, 1)
+}
+
+#[cfg(unix)]
+#[test]
+fn storage_roots_and_the_permission_home_agree_when_home_is_unset_or_empty() {
+    let account = account_home();
+    assert!(std::path::Path::new(&account).is_absolute(), "{account:?}");
+    for home in [None, Some("")] {
+        let checks = doctor_with_home(home);
+        let reported = check(&checks, "home");
+        assert_eq!(reported["status"], "ok", "HOME={home:?}: {reported}");
+        assert_eq!(reported["message"], account.as_str(), "HOME={home:?}");
+        for root in ["config", "data", "state", "cache", "logs"] {
+            let message = check(&checks, &format!("storage.{root}"))["message"]
+                .as_str()
+                .expect("storage message");
+            assert!(
+                std::path::Path::new(message).starts_with(&account),
+                "HOME={home:?}: storage.{root} is {message:?}, outside {account:?}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_home_gives_neither_storage_roots_nor_a_permission_home() {
+    let checks = doctor_with_home(Some("relative/home"));
+    assert_eq!(check(&checks, "home")["status"], "warning");
+    let storage = check(&checks, "storage");
+    assert_eq!(storage["status"], "failed");
+    assert!(
+        storage["message"]
+            .as_str()
+            .expect("storage message")
+            .contains("absolute home directory"),
+        "{storage}"
+    );
+    assert!(
+        !checks
+            .iter()
+            .any(|c| c["name"].as_str().unwrap().starts_with("storage.")),
+        "{checks:?}"
+    );
 }
 
 // The CLI accepts these handlers but cannot end a session to run them (#795).

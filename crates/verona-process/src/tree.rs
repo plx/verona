@@ -109,10 +109,6 @@ pub fn main_process(mut child: &mut dyn ChildWrapper) -> &mut dyn ChildWrapper {
 ///
 /// Returns the error from the final kill, for example when every process in
 /// the tree has already exited.
-#[cfg_attr(
-    not(unix),
-    allow(clippy::unused_async, reason = "only the Unix version awaits")
-)]
 pub async fn terminate(child: &mut dyn ChildWrapper, grace: Duration) -> io::Result<()> {
     #[cfg(unix)]
     if !grace.is_zero() && child.signal(SIGTERM).is_ok() {
@@ -136,16 +132,16 @@ struct KillGroupOnDrop;
 impl process_wrap::tokio::CommandWrapper for KillGroupOnDrop {
     fn wrap_child(
         &mut self,
-        inner: Box<dyn ChildWrapper>,
+        child: Box<dyn ChildWrapper>,
         _core: &CommandWrap,
     ) -> io::Result<Box<dyn ChildWrapper>> {
-        let group = inner
+        let group = child
             .id()
             .and_then(|id| i32::try_from(id).ok())
             .and_then(rustix::process::Pid::from_raw);
         Ok(Box::new(GroupChild {
             guard: GroupGuard(group),
-            inner,
+            inner: child,
         }))
     }
 }

@@ -10,9 +10,14 @@ token estimators, the count cache and calibration.
   `src/tiktoken.rs`), so bumping a pin renames them. A change to Claude
   counts is checked with the live drift test, which CI runs only on an
   opt-in schedule ([token drift](../../docs/testing/token-drift.md)).
-- No code compares, adds or subtracts a baseline count and an estimated,
-  reported or budget count without `InputEstimate::at_baseline`. Today all of
-  them are `u64` (#773). ([GLOSSARY.md](../../GLOSSARY.md#tokens))
+- A baseline count is a `BaselineTokens` and an estimated, reported or
+  budget count a `BilledTokens`. Code converts one kind to the other only
+  with `InputEstimate::at_baseline` for a whole request,
+  `BaselineTokens::as_uncalibrated_billed` where no observation exists and
+  the docs say the result is uncalibrated, or a marginal conversion for a
+  difference. A `get()` on one kind fed to the other's `new()` bypasses
+  calibration. `adjusted` (`src/endpoint.rs`) stays private.
+  ([GLOSSARY.md](../../GLOSSARY.md#tokens))
 - `InputEstimate` and `Reconciliation` (`src/endpoint.rs`) keep a serde
   form that older journals can read. verona-core stores them in each
   `TransportAttempt`, and `TransportAttempt::reconciliation_from` drops

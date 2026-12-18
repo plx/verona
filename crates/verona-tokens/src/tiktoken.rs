@@ -75,6 +75,7 @@ impl TokenEstimator for TiktokenEstimator {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use verona_types::BaselineTokens;
 
     #[test]
     fn published_counts_distinguish_the_four_main_encodings() {
@@ -98,8 +99,8 @@ mod tests {
                     "{model}: {text}"
                 );
             }
-            assert_eq!(est.count_text("").tokens, 0);
-            assert!(est.count_text("<|endoftext|>").tokens > 1);
+            assert_eq!(est.count_text("").tokens, BaselineTokens::ZERO);
+            assert!(est.count_text("<|endoftext|>").tokens.get() > 1);
         }
     }
 
@@ -144,6 +145,7 @@ mod tests {
         #[test]
         fn unicode_prefixes_fit_the_token_budget(text in ".{0,120}", budget in 0_u64..48) {
             let estimator = TiktokenEstimator::for_model("openai","gpt-4o").unwrap();
+            let budget = BaselineTokens::new(budget);
             let prefix = estimator.fit_to_budget(&text,budget);
             prop_assert!(text.starts_with(prefix));
             prop_assert!(estimator.count_text(prefix).tokens <= budget);

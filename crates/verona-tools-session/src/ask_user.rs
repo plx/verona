@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fmt::Debug, sync::Arc};
+use verona_model::id::OperationId;
 use verona_tools::{
     context::ToolContext,
     meta::{ConcurrencyClass, ToolMeta},
@@ -113,7 +114,7 @@ pub trait QuestionHost: Debug + Send + Sync {
     /// Returns cancellation, invalid configuration, or a recording error.
     async fn ask(
         &self,
-        operation: &str,
+        operation: OperationId,
         question: &Question,
     ) -> Result<(Answer, AnswerSource), ToolError>;
 
@@ -126,7 +127,7 @@ pub trait QuestionHost: Debug + Send + Sync {
     /// Returns any host or validation error.
     async fn ask_checked(
         &self,
-        operation: &str,
+        operation: OperationId,
         question: &Question,
         check: AnswerCheck,
     ) -> Result<(Answer, AnswerSource), ToolError> {
@@ -166,7 +167,7 @@ impl Tool for AskUserTool {
         let (answer, source) = tokio::select! {
             biased;
             () = ctx.cancellation().cancelled() => return Err(ToolError::Cancelled),
-            selected = host.ask(ctx.operation_id(),&question) => selected?,
+            selected = host.ask(ctx.operation_id(), &question) => selected?,
         };
         let text = question.resolve(&answer)?;
         Ok(ToolResult::text(text)

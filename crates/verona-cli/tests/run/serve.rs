@@ -1,4 +1,8 @@
 //! Real process pipes, shutdown, read-only replay and Unix clients (#295).
+#[path = "approval_timeout.rs"]
+mod approval_timeout;
+#[path = "catalog_resume.rs"]
+mod catalog_resume;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "sandbox/network.rs"]
 mod egress_sandbox;
@@ -45,6 +49,20 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
     }
 
     async fn until(&mut self, mut predicate: impl FnMut(&Value) -> bool) -> Value {
+        self.matching(|json| {
+            assert!(json.get("error").is_none(), "{json}");
+            predicate(json)
+        })
+        .await
+    }
+
+    /// Reads the reply to request `id`, which may be an error.
+    async fn reply(&mut self, id: u32) -> Value {
+        self.matching(|n| n["id"] == id).await
+    }
+
+    /// Reads frames, errors included, until one matches.
+    async fn matching(&mut self, mut predicate: impl FnMut(&Value) -> bool) -> Value {
         timeout(DEADLINE, async {
             loop {
                 let line = self
@@ -55,7 +73,6 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                     .expect("server closed");
                 let json: Value =
                     serde_json::from_str(&line).expect("stdout is exclusively JSON-RPC");
-                assert!(json.get("error").is_none(), "{json}");
                 if predicate(&json) {
                     return json;
                 }
@@ -280,6 +297,233 @@ async fn sigterm_stops_the_server_while_the_first_open_waits_for_an_mcp_handshak
         .expect("wait for the server");
     assert_eq!(status.code(), Some(0));
     drop(client);
+}
+
+/// Kills a credential helper's process group when the test ends. The helper
+/// leads its own group, and a stopped server leaves it running.
+#[cfg(unix)]
+struct HelperGroup(String);
+
+#[cfg(unix)]
+impl Drop for HelperGroup {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", self.0)])
+            .status();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_stops_the_server_while_the_first_open_waits_for_a_credential_helper() {
+    let fixture = Fixture::new();
+    let started = fixture.0.join("helper-started");
+    let helper = fixture.0.join("helper.sh");
+    // The helper records its process ID, then sleeps past this test's bound
+    // before it prints a key.
+    std::fs::write(
+        &helper,
+        "echo $$ > \"$1.partial\" && mv \"$1.partial\" \"$1\"\nsleep 60\necho helper-key\n",
+    )
+    .expect("write the credential helper");
+    let config = fixture.0.join("home/config");
+    std::fs::create_dir_all(&config).expect("host configuration directory");
+    std::fs::write(
+        config.join("config.toml"),
+        format!(
+            "[credentials.anthropic]\nhelper=['sh','{}','{}']\nhelper_timeout_secs=120\n",
+            helper.display(),
+            started.display()
+        ),
+    )
+    .expect("configure a slow credential helper");
+    let (mut child, mut client) = stdio(&fixture, "http://127.0.0.1:1", false);
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    let _helper = HelperGroup(
+        timeout(DEADLINE, async {
+            loop {
+                if let Ok(pid) = std::fs::read_to_string(&started) {
+                    break pid.trim().to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first open runs the credential helper"),
+    );
+    // The connection keeps answering while the helper runs.
+    let other = verona_model::id::IdGen::next_id::<verona_model::id::SessionId>(
+        &verona_model::id::SystemIdGen,
+    );
+    client
+        .send(3, "session/unsubscribe", json!({"session":other}))
+        .await;
+    assert_eq!(
+        client.until(|n| n["id"] == 3).await["result"]["session"],
+        json!(other)
+    );
+    signal(&child, "-TERM");
+    let status = timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("SIGTERM stops the server while the credential helper runs")
+        .expect("wait for the server");
+    assert_eq!(status.code(), Some(0));
+    drop(client);
+}
+
+#[tokio::test]
+async fn an_open_that_failed_on_invalid_project_configuration_succeeds_once_it_is_fixed() {
+    let fixture = Fixture::new();
+    let config = fixture.0.join(".verona/config.toml");
+    std::fs::create_dir_all(fixture.0.join(".verona")).expect("project configuration directory");
+    std::fs::write(&config, "[editing\n").expect("write invalid project configuration");
+    let (mut child, mut client) = stdio(&fixture, "http://127.0.0.1:1", true);
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    let failed = client.reply(2).await;
+    let error = &failed["error"]["data"]["error"];
+    assert_eq!(error["kind"], "internal", "{failed}");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("config.toml")),
+        "{failed}"
+    );
+    std::fs::write(&config, "").expect("fix project configuration");
+    client
+        .send(3, "session/start_session", json!({"command_id":"retry"}))
+        .await;
+    let opened = client.until(|n| n["id"] == 3).await;
+    assert!(opened["result"]["session"].is_string(), "{opened}");
+    drop(client);
+    let status = timeout(DEADLINE, child.wait())
+        .await
+        .expect("the server exits when its input closes")
+        .expect("wait for the server");
+    assert!(status.success());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn opens_during_one_engine_build_share_its_result_and_a_failed_build_is_retried() {
+    let fixture = Fixture::new();
+    let config = fixture.0.join("home/config");
+    std::fs::create_dir_all(&config).expect("host configuration directory");
+    // Each engine build launches this MCP server once. It records the
+    // launch, waits for a release file, then exits if `fail` exists or else
+    // serves the fixture.
+    let server = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../verona-mcp/tests/fixtures/server.py");
+    let gate = "echo launched >> launches; while [ ! -e release ]; do sleep 0.02; done; \
+        rm release; if [ -e fail ]; then exit 3; fi; exec python3 \"$0\" legacy";
+    std::fs::write(
+        config.join("config.toml"),
+        format!(
+            "[mcp.servers.gated]\ncommand='sh'\nargs=['-c','{gate}','{}']\n",
+            server.display()
+        ),
+    )
+    .expect("configure a gated MCP server");
+    std::fs::write(config.join("fail"), "").expect("make the first build fail");
+    let (mut child, mut client) = stdio(&fixture, "http://127.0.0.1:1", true);
+    client.initialize().await;
+
+    let [first, second] = open_twice_during_one_build(&mut client, &config, 2, 1).await;
+    let error = &first["error"]["data"]["error"];
+    assert_eq!(error["kind"], "internal", "{first}");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("MCP server gated")),
+        "{first}"
+    );
+    assert_eq!(second["error"]["data"]["error"], *error, "{second}");
+
+    std::fs::remove_file(config.join("fail")).expect("let the next build succeed");
+    let opened = open_twice_during_one_build(&mut client, &config, 5, 2).await;
+    for reply in &opened {
+        assert!(reply["result"]["session"].is_string(), "{reply}");
+    }
+    assert_ne!(
+        opened[0]["result"]["session"],
+        opened[1]["result"]["session"]
+    );
+
+    // The successful build is kept.
+    client
+        .send(8, "session/start_session", json!({"command_id":"open-8"}))
+        .await;
+    let reply = client.until(|n| n["id"] == 8).await;
+    assert!(reply["result"]["session"].is_string(), "{reply}");
+    assert_eq!(launches(&config), 2);
+    drop(client);
+    let status = timeout(DEADLINE, child.wait())
+        .await
+        .expect("the server exits when its input closes")
+        .expect("wait for the server");
+    assert!(status.success());
+}
+
+/// Sends request `id` to open a session, waits until its engine build has
+/// launched the gated MCP server for the `launch`th time, and sends request
+/// `id + 1` to open another. Releases the server once the connection has
+/// dispatched both opens, and returns both replies.
+#[cfg(unix)]
+async fn open_twice_during_one_build<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    client: &mut Client<R, W>,
+    gate: &std::path::Path,
+    id: u32,
+    launch: usize,
+) -> [Value; 2] {
+    let open = |id: u32| json!({"command_id":format!("open-{id}")});
+    client.send(id, "session/start_session", open(id)).await;
+    timeout(DEADLINE, async {
+        while launches(gate) < launch {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the open starts an engine build");
+    client
+        .send(id + 1, "session/start_session", open(id + 1))
+        .await;
+    // Frames are dispatched in order, so once a later request is answered,
+    // the second open is waiting for the build.
+    let other = verona_model::id::IdGen::next_id::<verona_model::id::SessionId>(
+        &verona_model::id::SystemIdGen,
+    );
+    client
+        .send(id + 2, "session/unsubscribe", json!({"session":other}))
+        .await;
+    client.until(|n| n["id"] == id + 2).await;
+    std::fs::write(gate.join("release"), "").expect("release the MCP server");
+    let mut replies = [Value::Null, Value::Null];
+    client
+        .matching(|n| {
+            if n["id"] == id {
+                replies[0] = n.clone();
+            } else if n["id"] == id + 1 {
+                replies[1] = n.clone();
+            }
+            replies.iter().all(|reply| !reply.is_null())
+        })
+        .await;
+    assert_eq!(launches(gate), launch, "the two opens shared one build");
+    replies
+}
+
+/// How many times the gated MCP server has been launched.
+#[cfg(unix)]
+fn launches(gate: &std::path::Path) -> usize {
+    std::fs::read_to_string(gate.join("launches"))
+        .unwrap_or_default()
+        .lines()
+        .count()
 }
 
 #[cfg(unix)]

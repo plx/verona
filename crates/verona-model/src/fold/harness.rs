@@ -115,7 +115,7 @@ impl Session {
             id: id(0xE000 + u128::from(seq)),
             session_id: ses(),
             seq: Seq::new(seq),
-            recorded_at: Timestamp::from_millis(1_765_400_000_000 + i64::try_from(seq).unwrap()),
+            recorded_at: Timestamp::from_millis(1_765_400_000_000_i64.saturating_add_unsigned(seq)),
             occurred_at: None,
             kind: data.kind(),
             schema_version: SCHEMA_VERSION,

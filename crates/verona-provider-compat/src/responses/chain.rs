@@ -7,20 +7,22 @@ use futures::{
     future::{self, Either},
     stream::{self, BoxStream},
 };
+use tokio_util::sync::CancellationToken;
 use verona_content::item::Item;
 use verona_provider::{
-    adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter},
+    adapter::{Credentials, LoweredRequest, ProviderAdapter},
     error::{ErrorDetail, LowerError, ProviderError},
     event::{DecodedResponse, ProviderEvent, StopReason},
     http::HttpClient,
     ratelimit::{RateLimitKey, TokenBudget},
-    request::{CanonicalRequest, ModelId, RequestItem, SourceRef},
+    request::{CanonicalRequest, RequestItem, RequestSourceRef},
     ws::{WsClient, WsConnection, WsResponse},
 };
 use verona_provider_openai::{client::ClientError, stream::StreamDecoder};
+use verona_types::ModelId;
 
 use super::{
-    Error, OpenResponsesClient, Profile,
+    OpenResponsesClient, OpenResponsesError, Profile,
     prepare::{self, Material, Prefix},
     unsupported,
 };
@@ -58,11 +60,15 @@ impl OpenResponsesClient {
         &self,
         model: impl Into<ModelId>,
         credentials: Credentials,
-    ) -> Result<Conversation, Error> {
+    ) -> Result<Conversation, OpenResponsesError> {
         let model = model.into();
-        let profile = self.models.get(&model).copied().ok_or(Error::Model)?;
+        let profile = self
+            .models
+            .get(&model)
+            .copied()
+            .ok_or(OpenResponsesError::Model)?;
         if model.as_str().trim().is_empty() || !(profile.websocket || profile.compact) {
-            return Err(Error::Model);
+            return Err(OpenResponsesError::Model);
         }
         let config = self.http.config();
         let http = HttpClient::single_request(config.clone())
@@ -98,7 +104,7 @@ impl Conversation {
     pub fn turn<'a>(
         &'a mut self,
         request: &'a CanonicalRequest,
-        reply: impl Into<SourceRef>,
+        reply: impl Into<RequestSourceRef>,
     ) -> Result<Turn<'a>, LowerError> {
         if !self.profile.websocket || request.model != self.model {
             return Err(unsupported("WebSocket model"));
@@ -120,7 +126,7 @@ impl Conversation {
     async fn send(
         &mut self,
         input: &LoweredRequest,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> Result<WsResponse, ProviderError> {
         let socket = self.socket.take();
         self.prefix = None;
@@ -164,7 +170,7 @@ fn invalid(message: &str) -> ProviderError {
 pub struct Turn<'a> {
     conversation: &'a mut Conversation,
     request: &'a CanonicalRequest,
-    reply: SourceRef,
+    reply: RequestSourceRef,
     lowered: LoweredRequest,
 }
 
@@ -180,7 +186,7 @@ impl<'a> Turn<'a> {
     /// The caller decides if and when to retry from canonical history.
     pub fn stream(
         self,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> BoxStream<'a, Result<ProviderEvent, ProviderError>> {
         let Self {
             conversation,
@@ -204,7 +210,7 @@ impl<'a> Turn<'a> {
 
 fn completed(
     request: &CanonicalRequest,
-    reply: SourceRef,
+    reply: RequestSourceRef,
     result: DecodedResponse,
 ) -> Option<Prefix> {
     let id = result.response_id?;
@@ -222,7 +228,7 @@ fn completed(
 }
 
 pub(super) async fn cancellable<T>(
-    cancel: &CancelToken,
+    cancel: &CancellationToken,
     operation: impl Future<Output = Result<T, ProviderError>>,
 ) -> Result<T, ProviderError> {
     match future::select(pin!(cancel.cancelled()), pin!(operation)).await {
