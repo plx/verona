@@ -37,8 +37,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Secrets are `ApiKey` until #755. Provider keys are `&str` until #759,
-  credential names until #775, and variable names `String` until #769.
+- Secrets are `ApiKey` until #755. Credential names are `CredentialName`
+  (`crates/verona-credentials/src/keychain.rs`). Provider keys are `&str`
+  until #759, and variable names `String` until #769.
 
 ## Tests
 

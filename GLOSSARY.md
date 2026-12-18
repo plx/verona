@@ -879,6 +879,8 @@ by line, so every row keeps this format:
 | An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |
 | Credential secret in verona-credentials | `ApiKey` | `crates/verona-credentials/src/secret.rs` |  | never the value; `Display` prints `[REDACTED]` | #755 |
 | Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
+| Name a stored credential or OAuth grant is filed under | `CredentialName` | `crates/verona-credentials/src/keychain.rs` |  | 1 to 120 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit, such as `openai` |  |
+| Skill name | `SkillName` | `crates/verona-skills/src/skill.rs` |  | normalized to NFKC; 1 to 64 lowercase letters, digits and single inner hyphens, such as `review-notes` |  |
 | Media type | `MediaType` | `crates/verona-store/src/objects.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
 | Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | by `Display` exactly, such as `32 KiB` or `1500 bytes`; no serde form |  |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |
