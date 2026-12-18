@@ -329,7 +329,9 @@ async fn shell_environment(
     paths: &ProjectDataPaths,
     secrets: verona_credentials::environment::SecretEnvironment,
 ) -> Result<(Arc<dyn Environment>, Option<verona_sandbox::Sandbox>)> {
-    let local = LocalEnvironment::new(cwd)?.with_secret_environment(secrets);
+    let local = LocalEnvironment::new(cwd)?
+        .with_user_shell(settings::env_snapshot().shell())
+        .with_secret_environment(secrets);
     let sandbox = host
         .section::<verona_sandbox::Settings>(&SANDBOX)?
         .unwrap_or_default()
@@ -575,20 +577,17 @@ impl Recorded {
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "#752 takes the log filter from verona-telemetry, the one reader of the log variables"
-)]
 fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {
     let format = match args.log_format {
         args::LogFormat::Text => LogFormat::Human,
         args::LogFormat::Json => LogFormat::Json,
     };
+    // The flags win, then the log variables as verona-telemetry reads them,
+    // then the CLI's default level.
     let use_cli_level = args.log_level.is_some()
         || args.verbose > 0
         || args.quiet
-        || (std::env::var_os(init::LOG_ENV_VAR).is_none()
-            && std::env::var_os(init::FALLBACK_ENV_VAR).is_none());
+        || init::env_directives().is_none();
     let filter = use_cli_level.then(|| format!("{:?}", args.level()).to_lowercase());
     init::init(&LogConfig {
         filter,
@@ -633,7 +632,8 @@ fn language_tools(
     cwd: &Path,
     registry: &mut ToolRegistry,
 ) -> Result<Option<Arc<verona_core::diagnostics::DiagnosticFeedback>>> {
-    let lsp = verona_lsp::registry::Registry::from_config(config)?;
+    let lsp = verona_lsp::registry::Registry::from_config(config)?
+        .with_search_path(settings::env_snapshot().search_path().to_vec());
     if let Some(symbols) = verona_lsp::symbols::SymbolTool::configured(&lsp, cwd)? {
         registry.register(ToolOrigin::Builtin, Arc::new(symbols))?;
     }

@@ -118,7 +118,7 @@ impl Shell {
         windows,
         expect(
             clippy::disallowed_methods,
-            reason = "#752 decides: Windows names its system shell in COMSPEC"
+            reason = "COMSPEC is where Windows documents its system shell, so reading it is the system-shell lookup"
         )
     )]
     pub fn system() -> Self {

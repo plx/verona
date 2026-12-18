@@ -20,8 +20,8 @@ the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Invocation and shell**: an `Invocation`
   (`crates/verona-exec/src/process.rs`) is a program with arguments, or a
   command line for a `Shell`: a program plus the arguments before the line,
-  `/bin/sh -c` by default. `LocalEnvironment` reads the user's shell from
-  `SHELL`; #752 passes it in instead.
+  `/bin/sh -c` by default. `LocalEnvironment` runs lines through the
+  user's shell, which the host reads from `SHELL` and passes in.
 - **Command spec**: `CommandSpec`, one command: invocation, working
   directory, environment changes, stdin, timeout, kill grace, capture mode
   and output limit. A `cwd` of `None` means the harness's own directory to

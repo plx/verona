@@ -16,9 +16,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   lexical normalization has the one home #757 picks. Today `normalize`
   (`crates/verona-permissions/src/matcher.rs`) copies
   `normalize_lexically` (#757).
-- Takes the user's environment from its caller. Today `LocalEnvironment`
-  reads `SHELL` itself (#752). Copying named parent variables into a
-  cleared child (`crates/verona-exec/src/login.rs`) is allowed.
+- Takes the user's environment from its caller: the host passes the
+  user's shell to `LocalEnvironment::with_user_shell`. Copying named parent
+  variables into a cleared child (`crates/verona-exec/src/login.rs`) is
+  allowed.
 
 ## Rules
 
