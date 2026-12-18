@@ -13,10 +13,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- Change the protocol only by adding. Never rename or remove a method,
-  notification, field, serde tag, variant or error code, and give a new
-  field in anything a client sends `#[serde(default)]`. Raising `VERSION`
-  cuts off every client.
+- Change the protocol only by adding. The one exception, approved by the
+  owner, is #827's removal of `Durable::ApprovalRequested` and
+  `ApprovalResolved`, which nothing had ever built or sent. Never rename or
+  remove a method, notification, field, serde tag, variant or error code,
+  and give a new field in anything a client sends `#[serde(default)]`.
+  Raising `VERSION` cuts off every client.
 - Keep `#[non_exhaustive]` on wire types: Rust code outside the workspace
   matches them.
 - Add a new notification, method or top-level params type to `schema()`

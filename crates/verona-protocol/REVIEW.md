@@ -5,8 +5,10 @@ client protocol: its Rust types, the JSON-RPC wire and the generated
 bindings that clients outside the workspace build against.
 
 - Version-1 clients keep working. No method, notification, field, serde tag
-  or variant is renamed or removed, and a field added to anything a client
-  sends is optional (`#[serde(default)]`, as on `Initialize.capabilities`).
+  or variant is renamed or removed (the owner approved one exception: #827
+  removed the two approval events that nothing sent), and a field added to
+  anything a client sends is optional (`#[serde(default)]`, as on
+  `Initialize.capabilities`).
   `initialize` (`src/wire/rpc.rs`) refuses every version but `VERSION`
   (`src/wire.rs`), so raising it cuts off every existing client.
   ([protocol reference](../../docs/protocol.md#out-of-process-clients))
