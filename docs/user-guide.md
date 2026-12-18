@@ -200,7 +200,7 @@ For Jupyter notebooks, `offset` and `limit` select cells. The tool returns sourc
 
 ### Model-specific tool definitions
 
-An SDK tool can implement `Tool::variants` to supply a description and input schema for each model family. Every presentation uses the same qualified tool name, implementation and permissions. Verona chooses the longest registered family matching the model ID on a hyphen boundary after any provider prefix. For example, `gpt-oss` takes precedence over `gpt` for `openai/gpt-oss-120b`. ChatGPT and OpenAI’s numbered reasoning models can fall back to the `gpt` family. Models without a matching variant receive the tool’s default definition.
+An SDK tool can implement `Tool::variants` to supply a description and input schema for each model family. Every presentation uses the same qualified tool name, implementation and permissions. Verona chooses the longest registered family matching the model ID on a hyphen boundary after any provider prefix and any platform prefix. For example, `gpt-oss` takes precedence over `gpt` for `openai/gpt-oss-120b`, and `claude` matches the Bedrock inference profile `us.anthropic.claude-sonnet-4-6`. ChatGPT and OpenAI’s numbered reasoning models can fall back to the `gpt` family. Models without a matching variant receive the tool’s default definition.
 
 The epoch stores the registered alternatives. Each invocation’s `model_config_ref` records which presentation it used in `tool_variants`, keyed by qualified tool name. A null value means the invocation used the default for that tool. The stored request contains the exact description and schema sent to the provider.
 

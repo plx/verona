@@ -97,6 +97,7 @@ mod media_type;
 pub use media_type::{InvalidMediaType, MediaType};
 
 mod model_id;
+pub use model_id::{ClaudeParts, ModelIdParts};
 
 mod money;
 pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
@@ -106,8 +107,10 @@ mod newtype;
 mod permission;
 
 mod provider;
+pub use provider::{ModelId, ProviderId};
 
 mod role;
+pub use role::RoleId;
 
 pub mod time;
 
