@@ -21,6 +21,7 @@ use verona_provider::event::Usage;
 use verona_provider::request::{CanonicalRequest, RequestItem, ToolChoice, ToolDefinition};
 use verona_provider_anthropic::cache::CacheHistory;
 use verona_provider_anthropic::lower::{ModelRules, PROVIDER, Rejection, Violation, lower};
+use verona_types::time::Timestamp;
 
 /// Every model any of the five lookups named, then the edge cases.
 const MODELS: [&str; 27] = [
@@ -155,10 +156,10 @@ fn default_effort(model: &str) -> Option<&'static str> {
     let mut found = None;
     for effort in ["low", "medium", "high", "xhigh", "max"] {
         let mut history = CacheHistory::default();
-        history.observe("p", &unset, &Usage::default(), 0);
+        history.observe("p", &unset, &Usage::default(), Timestamp::from_millis(0));
         let mut explicit = unset.clone();
         explicit["output_config"] = json!({"effort": effort});
-        let report = history.observe("p", &explicit, &Usage::default(), 1);
+        let report = history.observe("p", &explicit, &Usage::default(), Timestamp::from_millis(1));
         if report.first_difference.as_deref() != Some("/output_config/effort") {
             assert_eq!(found, None, "{model} has two default efforts");
             found = Some(effort);
