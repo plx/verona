@@ -33,16 +33,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use verona_model::id::{
-    AttemptId, CheckpointId, EntryId, EpochId, EventId, InvocationId, MessageId, OperationId,
-    OutcomeId, ProjectionId, ProposalId, RevisionId, ScopeId, SequentialIdGen, SessionId, SignalId,
-};
+use verona_model::id::{GENERATED_ID_PREFIXES, SequentialIdGen};
 use verona_provider::adapter::LoweredRequest;
 use verona_provider::event::{Delta, ProviderEvent};
+use verona_types::time::{Clock, Timestamp};
 
 /// The snapshot library these helpers build on, re-exported so the
 /// [`assert_golden!`](crate::assert_golden) macro works in crates that do not
@@ -141,9 +139,10 @@ pub const TIMESTAMP_PLACEHOLDER: &str = "[timestamp]";
 ///
 /// The default redactor replaces:
 ///
-/// - Every Verona id (see [`verona_model::id`]) with `[<prefix>_<n>]`, where
-///   `n` counts distinct ids of that prefix from 1 in order of first
-///   appearance. The same id always gets the same placeholder within one
+/// - Every generated Verona id, whose prefix is one of
+///   [`GENERATED_ID_PREFIXES`], with `[<prefix>_<n>]`, where `n` counts
+///   distinct ids of that prefix from 1 in order of first appearance. The
+///   same id always gets the same placeholder within one
 ///   [`apply`](Self::apply), so a snapshot still shows that two fields name
 ///   the same scope. Ids are found anywhere in a string, including inside
 ///   longer text.
@@ -180,31 +179,15 @@ pub struct Redactor {
 impl Default for Redactor {
     fn default() -> Self {
         Self {
-            id_prefixes: VERONA_ID_PREFIXES.iter().map(|&p| p.to_owned()).collect(),
+            id_prefixes: GENERATED_ID_PREFIXES
+                .iter()
+                .map(|&p| p.to_owned())
+                .collect(),
             timestamps: true,
             keys: BTreeMap::new(),
         }
     }
 }
-
-/// The prefix of every generated Verona id type.
-const VERONA_ID_PREFIXES: [&str; 15] = [
-    SessionId::PREFIX,
-    EventId::PREFIX,
-    EpochId::PREFIX,
-    EntryId::PREFIX,
-    RevisionId::PREFIX,
-    CheckpointId::PREFIX,
-    ScopeId::PREFIX,
-    AttemptId::PREFIX,
-    ProposalId::PREFIX,
-    SignalId::PREFIX,
-    OutcomeId::PREFIX,
-    ProjectionId::PREFIX,
-    InvocationId::PREFIX,
-    OperationId::PREFIX,
-    MessageId::PREFIX,
-];
 
 /// Hex digits in the text form of a generated id.
 const ID_HEX_DIGITS: usize = 32;
@@ -511,13 +494,18 @@ pub const FIXTURE_EPOCH_MILLIS: u64 = 1_767_225_600_000;
 /// differ the same way on every run. It takes `&self` throughout, so one
 /// clock can be shared by everything under test.
 ///
+/// It is a [`Clock`], so a session environment or a project store can take
+/// it in an `Arc` directly. [`ManualClock`](verona_types::time::ManualClock)
+/// is the plain settable clock for crates that do not depend on this one.
+///
 /// ```
 /// use std::time::Duration;
 /// use verona_testkit::golden::{FIXTURE_EPOCH_MILLIS, TestClock};
+/// use verona_types::time::{Clock, Timestamp};
 ///
 /// let clock = TestClock::new().with_tick(Duration::from_millis(5));
 /// assert_eq!(clock.now_millis(), FIXTURE_EPOCH_MILLIS);
-/// assert_eq!(clock.now_millis(), FIXTURE_EPOCH_MILLIS + 5);
+/// assert_eq!(clock.now(), Timestamp::from_millis(1_767_225_600_005));
 /// clock.advance(Duration::from_secs(1));
 /// assert_eq!(clock.peek_millis(), FIXTURE_EPOCH_MILLIS + 1_010);
 /// ```
@@ -558,11 +546,6 @@ impl TestClock {
             .fetch_add(self.tick_millis, Ordering::Relaxed)
     }
 
-    /// The current time. The clock then advances by its tick.
-    pub fn now(&self) -> SystemTime {
-        UNIX_EPOCH + Duration::from_millis(self.now_millis())
-    }
-
     /// The current time in Unix milliseconds, without ticking.
     #[must_use]
     pub fn peek_millis(&self) -> u64 {
@@ -584,6 +567,14 @@ impl TestClock {
 impl Default for TestClock {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Clock for TestClock {
+    /// The current time. The clock then advances by its tick. A reading past
+    /// `i64::MAX` milliseconds saturates at [`Timestamp::MAX`].
+    fn now(&self) -> Timestamp {
+        Timestamp::from_millis(i64::try_from(self.now_millis()).unwrap_or(i64::MAX))
     }
 }
 
@@ -643,10 +634,13 @@ mod tests {
     use super::*;
     use serde_json::json;
     use verona_content::block::{ContentBlock, ReasoningBlock, ToolCallBlock};
-    use verona_model::id::IdGen;
+    use verona_model::id::{
+        AttemptId, CommandId, EventId, ExportId, GrantId, IdGen, NoteId, ProtocolGroupId, ScopeId,
+        SessionId, WorkspaceRefId,
+    };
     use verona_provider::adapter::{AdapterInfo, Change, SourceMap, Transformation};
     use verona_provider::event::{ResponseAccumulator, StopReason, Usage};
-    use verona_provider::request::SourceRef;
+    use verona_provider::request::RequestSourceRef;
 
     fn text(index: usize, text: &str) -> ProviderEvent {
         ProviderEvent::BlockDelta {
@@ -808,8 +802,12 @@ mod tests {
             r#"{{"model":"claude-opus-5-5","max_tokens":1024,"metadata":{{"user_id":"{session}","scope":"{scope}","sent_at":"2026-01-01T00:00:00.250Z"}},"messages":[{{"role":"user","content":[{{"type":"text","text":"Summarize {scope}."}}]}}],"system":"You are terse."}}"#
         );
         let mut source_map = SourceMap::new();
-        source_map.push("/system", SourceRef::new("sys-1"), None);
-        source_map.push("/messages/0/content/0", SourceRef::new("entry-1"), Some(0));
+        source_map.push("/system", RequestSourceRef::new("sys-1"), None);
+        source_map.push(
+            "/messages/0/content/0",
+            RequestSourceRef::new("entry-1"),
+            Some(0),
+        );
         let mut request = LoweredRequest::new(
             AdapterInfo::new("anthropic", "0.1.0"),
             "claude-opus-5-5".into(),
@@ -820,7 +818,7 @@ mod tests {
             .headers
             .push(("anthropic-version".into(), "2023-06-01".into()));
         request.transformations.push(Transformation {
-            source: SourceRef::new("entry-2"),
+            source: RequestSourceRef::new("entry-2"),
             block: Some(1),
             change: Change::Omitted {
                 reason: "image input is not supported".into(),
@@ -874,6 +872,54 @@ mod tests {
                 "b": ["[scp_2]", "[scp_1]"],
                 "c": "[att_1]",
                 "d": "[scp_2] -> [att_1].",
+            })
+        );
+    }
+
+    #[test]
+    fn every_generated_id_prefix_is_redacted() {
+        let redactor = Redactor::default();
+        assert_eq!(redactor.id_prefixes, GENERATED_ID_PREFIXES);
+
+        let hex = "0000000000007000800000000000000a";
+        let ids: Vec<Value> = GENERATED_ID_PREFIXES
+            .iter()
+            .map(|prefix| json!([format!("{prefix}_{hex}"), format!("(see {prefix}_{hex})")]))
+            .collect();
+        let placeholders: Vec<Value> = GENERATED_ID_PREFIXES
+            .iter()
+            .map(|prefix| json!([format!("[{prefix}_1]"), format!("(see [{prefix}_1])")]))
+            .collect();
+        assert_eq!(
+            redactor.apply(Value::Array(ids)),
+            Value::Array(placeholders)
+        );
+    }
+
+    #[test]
+    fn ids_added_by_353_are_redacted() {
+        let fixtures = Fixtures::new();
+        let note: NoteId = fixtures.ids.next_id();
+        let grant: GrantId = fixtures.ids.next_id();
+        let command: CommandId = fixtures.ids.next_id();
+        let group: ProtocolGroupId = fixtures.ids.next_id();
+        let workspace: WorkspaceRefId = fixtures.ids.next_id();
+        let export: ExportId = fixtures.ids.next_id();
+        let redacted = golden(&json!({
+            "command": command,
+            "export": export,
+            "grant": grant,
+            "group": group,
+            "note": format!("{note} on {workspace}"),
+        }));
+        assert_eq!(
+            redacted,
+            json!({
+                "command": "[cmd_1]",
+                "export": "[exp_1]",
+                "grant": "[grt_1]",
+                "group": "[pgr_1]",
+                "note": "[nte_1] on [wsr_1]",
             })
         );
     }
@@ -962,7 +1008,7 @@ mod tests {
         assert_eq!(id_millis, Some(FIXTURE_EPOCH_MILLIS));
 
         let clock = TestClock::starting_at(1_000).with_tick(Duration::from_millis(10));
-        assert_eq!(clock.now(), UNIX_EPOCH + Duration::from_millis(1_000));
+        assert_eq!(clock.now(), Timestamp::from_millis(1_000));
         assert_eq!(clock.now_millis(), 1_010);
         assert_eq!(clock.peek_millis(), 1_020);
         clock.advance(Duration::from_micros(2_500));
@@ -970,5 +1016,11 @@ mod tests {
         clock.set_millis(5);
         assert_eq!(clock.now_millis(), 5);
         assert_eq!(TestClock::default().peek_millis(), FIXTURE_EPOCH_MILLIS);
+        assert_eq!(TestClock::starting_at(u64::MAX).now(), Timestamp::MAX);
+        let shared: std::sync::Arc<dyn Clock> = std::sync::Arc::new(TestClock::new());
+        assert_eq!(
+            shared.now().as_millis(),
+            i64::try_from(FIXTURE_EPOCH_MILLIS).unwrap()
+        );
     }
 }

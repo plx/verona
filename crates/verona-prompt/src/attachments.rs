@@ -30,6 +30,7 @@ use std::{path::PathBuf, str::FromStr, time::Duration};
 use verona_content::block::ContentBlock;
 use verona_exec::env::{EnvError, Environment, FileKind};
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
+use verona_types::{LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};
 
 mod content;
 
@@ -44,13 +45,16 @@ pub enum Mention {
         path: PathBuf,
     },
     /// Selected lines of a text file.
+    ///
+    /// It serializes as one object with `path`, `start` and `end`, the form
+    /// frozen [`Attachment`] objects hold, and deserializing checks the
+    /// range as the parser does.
     Selection {
         /// The file as entered by the user.
         path: PathBuf,
-        /// First line to include.
-        start: usize,
-        /// Last line to include.
-        end: usize,
+        /// The lines to include, both ends included.
+        #[serde(flatten)]
+        lines: LineRange,
     },
     /// An explicit HTTP or HTTPS URL.
     Url {
@@ -76,20 +80,29 @@ impl FromStr for Mention {
         if let Some((file, range)) = input.rsplit_once("#L")
             && range.starts_with(|c: char| c.is_ascii_digit())
         {
-            let (start, end) = range.split_once("-L").unwrap_or((range, range));
-            let start = start.parse().map_err(|_| AttachmentError::Range)?;
-            let end = end.parse().map_err(|_| AttachmentError::Range)?;
-            if file.is_empty() || start == 0 || end < start {
+            if file.is_empty() {
                 return Err(AttachmentError::Range);
             }
             return Ok(Self::Selection {
                 path: file.into(),
-                start,
-                end,
+                lines: line_range(range)?,
             });
         }
         Ok(Self::Path { path: input.into() })
     }
+}
+
+/// Parses the `2-L7` or `2` that follows `#L` in a selection.
+fn line_range(range: &str) -> Result<LineRange, AttachmentError> {
+    let (start, end) = range.split_once("-L").unwrap_or((range, range));
+    // `Range` names no cause: text that is not a number, line 0 and a
+    // reversed range are all the same mistake to the user.
+    let line = |text: &str| {
+        let number = text.parse().map_err(|_| AttachmentError::Range)?;
+        LineNumber::new(number).map_err(|ZeroLineNumber| AttachmentError::Range)
+    };
+    LineRange::new(line(start)?, line(end)?)
+        .map_err(|ReversedLineRange { .. }| AttachmentError::Range)
 }
 
 /// Where an attachment was resolved. This accompanies the exact included content.
@@ -185,6 +198,17 @@ pub enum AttachmentError {
     Template(#[from] TemplateError),
 }
 
+/// Turns a byte budget for a directory listing into the most entries it can
+/// show, so that no more are read than the listing could hold.
+///
+/// `content::directory` writes each entry on a line of its own: the name as
+/// a JSON string, a kind marker and a newline. The shortest line, a
+/// one-character name with no marker, takes four bytes (`"a"` and `\n`), so
+/// a listing of `text_bytes` shows at most `text_bytes / 4` entries.
+const fn entries_within(text_bytes: usize) -> usize {
+    text_bytes / 4
+}
+
 fn checked_url(raw: &str) -> Result<Url, AttachmentError> {
     let url = Url::parse(raw).map_err(|_| AttachmentError::Url)?;
     if !matches!(url.scheme(), "http" | "https")
@@ -272,7 +296,7 @@ impl<'a> AttachmentResolver<'a> {
                                 &resolved,
                                 self.limits
                                     .directory_entries
-                                    .min(self.limits.text_bytes / 4),
+                                    .min(entries_within(self.limits.text_bytes)),
                             )
                             .await?,
                         self.limits,
@@ -310,7 +334,9 @@ impl<'a> AttachmentResolver<'a> {
             }
         };
         let label = match mention {
-            Mention::Selection { start, end, .. } => format!("{label}#L{start}-L{end}"),
+            Mention::Selection { lines, .. } => {
+                format!("{label}#L{}-L{}", lines.start(), lines.end())
+            }
             _ => label,
         };
         let rendered = self.templates.render(
@@ -341,7 +367,44 @@ impl<'a> AttachmentResolver<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+
+    use verona_exec::env::{DirEntry, DirectoryPage};
+
     use super::*;
+
+    /// A page of one-character names, the shortest lines a listing has.
+    fn shortest_names(count: u8) -> DirectoryPage {
+        DirectoryPage {
+            entries: (b'a'..b'a' + count)
+                .map(|letter| {
+                    let name = OsString::from(char::from(letter).to_string());
+                    DirEntry {
+                        path: PathBuf::from(&name),
+                        name,
+                        kind: FileKind::File,
+                    }
+                })
+                .collect(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn a_byte_budget_holds_exactly_the_entries_it_allows() {
+        let limits = AttachmentLimits {
+            text_bytes: 12,
+            ..AttachmentLimits::default()
+        };
+        assert_eq!(entries_within(limits.text_bytes), 3);
+        let fits = content::directory(shortest_names(3), limits).expect("lists");
+        assert_eq!(fits.truncation, None);
+        let over = content::directory(shortest_names(4), limits).expect("lists");
+        assert_eq!(
+            over.truncation.as_deref(),
+            Some("Showing 3 of the directory's entries.")
+        );
+    }
 
     #[test]
     fn url_fetches_have_a_connect_timeout_and_a_total_bound() {

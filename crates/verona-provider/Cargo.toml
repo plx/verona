@@ -17,6 +17,7 @@ blocking = ["reqwest/blocking"]
 [dependencies]
 verona-content = { workspace = true }
 verona-tokens = { workspace = true }
+verona-types = { workspace = true }
 blake3 = { workspace = true }
 governor = { workspace = true }
 jiff = { workspace = true }
@@ -26,9 +27,9 @@ http = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 backon = { workspace = true }
 jiter = { workspace = true }
-async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

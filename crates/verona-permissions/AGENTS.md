@@ -20,17 +20,16 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Fail closed: input the matcher cannot read is `Command::Opaque` or sets
   `paths_opaque`, and no allow rule covers either.
 - Authorize file access only with `PathPolicy::check` or
-  `check_after_unlink`; the matcher does no I/O. Today `CheckedPath` has
-  public fields, so any crate can forge one (#771).
+  `check_after_unlink`; the matcher does no I/O. Only they make a
+  `CheckedPath`, whose fields stay private.
 - Add a new `ContentBlock` variant that carries outside content to
   `Authority::of` (`crates/verona-permissions/src/provenance.rs`) by hand:
   its `_` arm hides it from the compiler.
 - `Rule`, `RememberedRule` and the trust record are stored: a new field is
   `#[serde(default)]`. `ApprovalFiles::persist` blocks on a file lock, so
   async code calls it from `spawn_blocking`.
-- A new `Mode`, `RememberScope`, `Layer` or `ApprovalSource` variant also
-  changes its `verona-protocol` mirror and the `verona-core` conversions.
-  Today `Mode` has three definitions (#777).
+- A new `RememberScope`, `Layer` or `ApprovalSource` variant also changes
+  its `verona-protocol` mirror and the `verona-core` conversions.
 - A Claude tool name covers every Verona tool that does the same thing.
   Today a bare `Edit` covers only `edit` (`builtin_name`, #744).
 - Keep `Layer::Managed`, `Ceiling` and their matcher branches: they are
@@ -38,8 +37,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Use `ApprovalId`, `ApprovalRequest`, `ApprovalSource`, `RememberedRule`,
-  `RememberScope` and `CheckedPath`. The MCP description id is a hex
+- Use `verona_types::PermissionMode`, `ApprovalId`, `ApprovalRequest`,
+  `ApprovalSource`, `RememberedRule`, `RememberScope` and `CheckedPath`.
+  `mode::Mode` is a deprecated alias. The MCP description id is a hex
   `String` until #761.
 
 ## Tests

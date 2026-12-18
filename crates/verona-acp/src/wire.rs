@@ -6,11 +6,11 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
-    sync::{mpsc, oneshot},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::JoinSet,
 };
 use tokio_util::codec::{FramedRead, LinesCodec};
@@ -45,32 +45,85 @@ pub(super) type Result<T> = std::result::Result<T, Error>;
 type Questions = Mutex<BTreeMap<String, oneshot::Sender<Value>>>;
 #[derive(Clone)]
 pub(super) struct Peer {
-    output: mpsc::Sender<Vec<u8>>,
+    output: mpsc::UnboundedSender<Line>,
+    slots: Arc<Semaphore>,
     questions: Arc<Questions>,
 }
 
-// An interrupted prompt drops its future while the dialog may still be open.
+/// One complete line queued for the connection writer, in send order.
+/// Ordinary output holds a slot until it is written, so a slow editor pushes
+/// back on the agent. A withdrawal holds none, so a `Drop` can queue it.
+pub(super) struct Line {
+    bytes: Vec<u8>,
+    _slot: Option<OwnedSemaphorePermit>,
+}
+
+impl Line {
+    fn new(frame: &Value, slot: Option<OwnedSemaphorePermit>) -> io::Result<Self> {
+        let mut bytes = serde_json::to_vec(frame)?;
+        bytes.push(b'\n');
+        Ok(Self { bytes, _slot: slot })
+    }
+
+    #[cfg(test)]
+    pub(super) fn frame(&self) -> Value {
+        serde_json::from_slice(&self.bytes).expect("queued JSON-RPC line")
+    }
+}
+
+// Verona stops waiting when a prompt drops its future: the engine settled the
+// approval without the editor, or the turn ended with the dialog still open.
 struct Question<'a> {
     id: String,
-    questions: &'a Questions,
+    peer: &'a Peer,
+    asked: bool,
 }
 impl Drop for Question<'_> {
     fn drop(&mut self) {
-        self.questions
+        let unanswered = self
+            .peer
+            .questions
             .lock()
             .expect("permission replies")
-            .remove(&self.id);
+            .remove(&self.id)
+            .is_some();
+        // Close the dialog the editor is showing. The editor may ignore a
+        // `$/cancel_request`, and its reply then finds no slot in `answer`.
+        if unanswered && self.asked {
+            self.peer.queue(&json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":self.id}}));
+        }
     }
 }
 
 impl Peer {
+    /// A peer whose output goes to the returned queue, with at most
+    /// `capacity` ordinary lines waiting for the writer.
+    pub(super) fn connect(capacity: usize) -> (Self, mpsc::UnboundedReceiver<Line>) {
+        let (output, lines) = mpsc::unbounded_channel();
+        let peer = Self {
+            output,
+            slots: Arc::new(Semaphore::new(capacity)),
+            questions: Arc::default(),
+        };
+        (peer, lines)
+    }
     async fn write(&self, frame: &Value) -> io::Result<()> {
-        let mut bytes = serde_json::to_vec(frame)?;
-        bytes.push(b'\n');
-        self.output
-            .send(bytes)
+        let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "ACP output closed");
+        let slot = Arc::clone(&self.slots)
+            .acquire_owned()
             .await
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "ACP output closed"))
+            .map_err(|_| closed())?;
+        self.output
+            .send(Line::new(frame, Some(slot))?)
+            .map_err(|_| closed())
+    }
+    // Queues a line without waiting for a slot. Only for frames whose number is
+    // bounded by other means, such as one withdrawal per permission request.
+    fn queue(&self, frame: &Value) {
+        // A closed writer has no editor left to tell.
+        if let Ok(line) = Line::new(frame, None) {
+            let _ = self.output.send(line);
+        }
     }
     async fn reply(&self, id: Value, result: Result<Value>) -> io::Result<()> {
         let frame = match result {
@@ -82,10 +135,14 @@ impl Peer {
     pub(super) async fn update(&self, id: SessionId, update: Value) -> io::Result<()> {
         self.write(&json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id,"update":update}})).await
     }
+    /// Asks the editor with `session/request_permission` and waits for its
+    /// reply. Dropping the future withdraws a request the editor has seen with
+    /// `$/cancel_request`, at most once.
     pub(super) async fn permission(&self, params: Value) -> io::Result<Value> {
-        let question = Question {
+        let mut question = Question {
             id: format!("permission/{}", SystemIdGen.next_id::<CommandId>()),
-            questions: &self.questions,
+            peer: self,
+            asked: false,
         };
         let (tx, rx) = oneshot::channel();
         self.questions
@@ -93,10 +150,14 @@ impl Peer {
             .expect("permission replies")
             .insert(question.id.clone(), tx);
         self.write(&json!({"jsonrpc":"2.0","id":question.id,"method":"session/request_permission","params":params})).await?;
+        question.asked = true;
         rx.await
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "permission connection closed"))
     }
-    fn answer(&self, frame: &Value) {
+    /// Routes an editor reply to the permission request it names. A reply to
+    /// a withdrawn or unknown request, including a `-32800` error answering
+    /// `$/cancel_request`, has no slot and is ignored.
+    pub(super) fn answer(&self, frame: &Value) {
         if let Some(id) = frame["id"].as_str()
             && let Some(tx) = self
                 .questions
@@ -120,11 +181,7 @@ pub(super) async fn serve<H: SessionHost>(
     input: impl AsyncRead + Unpin,
     output: impl AsyncWrite + Unpin + Send + 'static,
 ) -> io::Result<()> {
-    let (frames, receiver) = mpsc::channel(32);
-    let peer = Peer {
-        output: frames,
-        questions: Arc::default(),
-    };
+    let (peer, receiver) = Peer::connect(32);
     tokio::try_join!(
         read_frames(project, input, peer),
         write_frames(output, receiver)
@@ -136,10 +193,10 @@ pub(super) async fn serve<H: SessionHost>(
 // writer owns each complete line once queued, including while stdout is slow.
 async fn write_frames(
     mut output: impl AsyncWrite + Unpin,
-    mut frames: mpsc::Receiver<Vec<u8>>,
+    mut lines: mpsc::UnboundedReceiver<Line>,
 ) -> io::Result<()> {
-    while let Some(frame) = frames.recv().await {
-        output.write_all(&frame).await?;
+    while let Some(line) = lines.recv().await {
+        output.write_all(&line.bytes).await?;
         output.flush().await?;
     }
     Ok(())
@@ -210,7 +267,7 @@ async fn dispatch<H: SessionHost>(
             && let Some(cancelled) = session
                 .active_prompt
                 .lock()
-                .expect("active prompt")
+                .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
         {
             cancelled.send_replace(true);
@@ -278,16 +335,132 @@ async fn dispatch<H: SessionHost>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Attached, McpServers, Position, StopReason};
+    use std::{path::PathBuf, sync::atomic::AtomicBool, time::Duration};
     use tokio::io::AsyncReadExt;
+    use verona_protocol::{
+        command::{ClientCommand, InputPart},
+        event::{ErrorInfo, ErrorKind, Rejection},
+        wire::{Subscribe, Subscription, WireEngine, WireSession},
+    };
+
+    // A host whose journal reads never finish.
+    struct Stalled;
+
+    #[derive(Clone)]
+    struct Session(SessionId);
+
+    #[async_trait::async_trait]
+    impl WireSession for Session {
+        fn id(&self) -> SessionId {
+            self.0
+        }
+
+        async fn submit(&self, _: ClientCommand) -> std::result::Result<(), Rejection> {
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl WireEngine for Stalled {
+        type Session = Session;
+
+        fn interactive_approvals(&self) -> bool {
+            false
+        }
+
+        async fn open(&self, command: ClientCommand) -> std::result::Result<Session, Rejection> {
+            let error = ErrorInfo::new(ErrorKind::InvalidCommand, "sessions are attached");
+            Err(Rejection::new(command.id, None, error))
+        }
+
+        fn subscribe(
+            &self,
+            _: Subscribe,
+            _: bool,
+        ) -> std::result::Result<Subscription<Session>, ErrorInfo> {
+            Ok(Subscription {
+                active: None,
+                feed: futures::stream::pending().boxed(),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SessionHost for Stalled {
+        async fn position(&self, _: &Session) -> std::result::Result<Position, ErrorInfo> {
+            std::future::pending().await
+        }
+
+        fn history(
+            &self,
+            request: Subscribe,
+        ) -> std::result::Result<Subscription<Session>, ErrorInfo> {
+            self.subscribe(request, false)
+        }
+
+        async fn accept_prompt(
+            &self,
+            _: &Session,
+            _: Vec<InputPart>,
+            _: tokio::sync::watch::Receiver<bool>,
+        ) -> std::result::Result<bool, ErrorInfo> {
+            Ok(false)
+        }
+
+        async fn wait_turn(&self, _: &Session) -> std::result::Result<StopReason, ErrorInfo> {
+            Ok(StopReason::EndTurn)
+        }
+    }
 
     #[tokio::test]
-    async fn withdrawing_a_permission_during_a_partial_write_preserves_both_frames() {
-        let (output, mut input) = tokio::io::duplex(1);
-        let (frames, receiver) = mpsc::channel(2);
-        let peer = Peer {
-            output: frames,
-            questions: Arc::default(),
+    async fn a_prompt_reading_its_start_position_leaves_the_reader_dispatching() {
+        let session = SystemIdGen.next_id::<SessionId>();
+        let attached = Attached {
+            handle: Session(session),
+            servers: McpServers::default(),
+            active_prompt: Arc::default(),
         };
+        let project = Arc::new(Project {
+            host: Arc::new(Stalled),
+            cwd: PathBuf::from("/"),
+            initialized: AtomicBool::new(true),
+            loads: tokio::sync::Mutex::new(()),
+            sessions: Mutex::new(BTreeMap::from([(session, Arc::new(attached))])),
+        });
+        let (mut client, input) = tokio::io::duplex(4096);
+        let (output, replies) = tokio::io::duplex(4096);
+        let server = tokio::spawn(serve(project, input, output));
+        let prompt = json!({"jsonrpc":"2.0","id":1,"method":"session/prompt",
+            "params":{"sessionId":session,"prompt":[{"type":"text","text":"hello"}]}});
+        let other = json!({"jsonrpc":"2.0","id":2,"method":"session/unknown"});
+        for frame in [prompt, other] {
+            client
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        let mut replies = FramedRead::new(replies, LinesCodec::new());
+        let reply = tokio::time::timeout(Duration::from_secs(5), replies.next())
+            .await
+            .expect("the reader answers while the prompt waits")
+            .unwrap()
+            .unwrap();
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["id"], 2);
+        assert_eq!(reply["error"]["code"], -32601);
+        drop(client);
+        server.await.unwrap().unwrap();
+    }
+
+    fn cancellation(request: &Value) -> Value {
+        json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":request["id"]}})
+    }
+
+    #[tokio::test]
+    async fn withdrawing_a_permission_during_a_partial_write_preserves_every_frame() {
+        let (output, mut input) = tokio::io::duplex(1);
+        let (peer, receiver) = Peer::connect(2);
         let writer = tokio::spawn(write_frames(output, receiver));
         let mut permission = Box::pin(peer.permission(json!({"question":"permission"})));
         assert!(futures::poll!(&mut permission).is_pending());
@@ -307,8 +480,59 @@ mod tests {
             .map(serde_json::from_str::<Value>)
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
-        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded.len(), 3);
         assert_eq!(decoded[0]["method"], "session/request_permission");
-        assert_eq!(decoded[1]["result"]["stopReason"], "cancelled");
+        assert_eq!(decoded[1], cancellation(&decoded[0]));
+        assert_eq!(decoded[2]["result"]["stopReason"], "cancelled");
+    }
+
+    #[tokio::test]
+    async fn an_answered_permission_is_not_cancelled() {
+        let (peer, mut lines) = Peer::connect(1);
+        let mut permission = Box::pin(peer.permission(json!({})));
+        assert!(futures::poll!(&mut permission).is_pending());
+        let request = lines.recv().await.unwrap().frame();
+        peer.answer(&json!({"jsonrpc":"2.0","id":request["id"],"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}));
+        assert_eq!(permission.await.unwrap()["outcome"]["optionId"], "allow");
+        drop(peer);
+        assert!(lines.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_withdrawn_permission_is_cancelled_once_without_a_slot_and_ignores_late_replies() {
+        // The request holds the only slot, so the withdrawal must not wait for one.
+        let (peer, mut lines) = Peer::connect(1);
+        let mut permission = Box::pin(peer.permission(json!({})));
+        assert!(futures::poll!(&mut permission).is_pending());
+        drop(permission);
+        let request = lines.recv().await.unwrap().frame();
+        assert_eq!(request["method"], "session/request_permission");
+        assert_eq!(lines.recv().await.unwrap().frame(), cancellation(&request));
+        let id = &request["id"];
+        for reply in [
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32800,"message":"Request cancelled"}}),
+            json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}}),
+            json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}),
+            json!({"jsonrpc":"2.0","id":id,"result":"unexpected"}),
+        ] {
+            peer.answer(&reply);
+        }
+        assert!(peer.questions.lock().unwrap().is_empty());
+        drop(peer);
+        assert!(lines.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_permission_dropped_before_its_request_is_queued_sends_nothing() {
+        let (peer, mut lines) = Peer::connect(1);
+        peer.reply(json!(1), Ok(json!({}))).await.unwrap();
+        let mut permission = Box::pin(peer.permission(json!({})));
+        assert!(futures::poll!(&mut permission).is_pending());
+        assert_eq!(peer.questions.lock().unwrap().len(), 1);
+        drop(permission);
+        assert!(peer.questions.lock().unwrap().is_empty());
+        drop(peer);
+        assert_eq!(lines.recv().await.unwrap().frame()["id"], 1);
+        assert!(lines.recv().await.is_none());
     }
 }

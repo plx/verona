@@ -125,6 +125,7 @@ impl TokenEstimator for HeuristicEstimator {
 mod tests {
     use super::*;
     use crate::estimator::CountMessage;
+    use verona_types::BaselineTokens;
 
     const SAMPLES: &[&str] = &[
         "",
@@ -138,16 +139,19 @@ mod tests {
 
     #[test]
     fn empty_text_is_zero_tokens() {
-        assert_eq!(HeuristicEstimator::new().count_text("").tokens, 0);
+        assert_eq!(
+            HeuristicEstimator::new().count_text("").tokens,
+            BaselineTokens::ZERO
+        );
     }
 
     #[test]
     fn counts_round_up() {
         let est = HeuristicEstimator::new();
-        assert_eq!(est.count_text("a").tokens, 1);
-        assert_eq!(est.count_text("abc").tokens, 1);
-        assert_eq!(est.count_text("abcd").tokens, 2);
-        assert_eq!(est.count_text("日").tokens, 1);
+        assert_eq!(est.count_text("a").tokens.get(), 1);
+        assert_eq!(est.count_text("abc").tokens.get(), 1);
+        assert_eq!(est.count_text("abcd").tokens.get(), 2);
+        assert_eq!(est.count_text("日").tokens.get(), 1);
     }
 
     #[test]
@@ -184,7 +188,7 @@ mod tests {
     fn monotonic_over_every_prefix() {
         let est = HeuristicEstimator::new();
         let text = SAMPLES.concat();
-        let mut previous = 0;
+        let mut previous = BaselineTokens::ZERO;
         for (end, _) in text.char_indices().skip(1).chain([(text.len(), ' ')]) {
             let tokens = est.count_text(&text[..end]).tokens;
             assert!(tokens >= previous);
@@ -196,7 +200,7 @@ mod tests {
     fn custom_ratio_gets_its_own_family() {
         let four = NonZeroU64::new(4).expect("non-zero");
         let est = HeuristicEstimator::with_bytes_per_token(four);
-        assert_eq!(est.count_text("abcdefgh").tokens, 2);
+        assert_eq!(est.count_text("abcdefgh").tokens.get(), 2);
         assert_eq!(est.family().as_str(), "heuristic-4");
         let default = HeuristicEstimator::with_bytes_per_token(DEFAULT_BYTES_PER_TOKEN);
         assert_eq!(default.family(), &TokenizerFamily::HEURISTIC);
@@ -218,7 +222,7 @@ mod tests {
             .expect("heuristic never fails")
             .expect("heuristic counts requests");
         // 8 request + 1 system + (2 role + 2 text + 4 message) + 1 tool.
-        assert_eq!(estimate.tokens, 18);
+        assert_eq!(estimate.tokens.get(), 18);
         assert_eq!(estimate.precision, Precision::Heuristic);
     }
 }

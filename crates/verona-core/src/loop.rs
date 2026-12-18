@@ -55,6 +55,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 use verona_config::load::Config;
 use verona_content::block::{ContentBlock, ImageBlock, MediaSource, ToolCallBlock};
 use verona_content::item::Item;
@@ -71,7 +72,7 @@ use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcome};
-use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, WireDialect};
 use verona_provider::error::{EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_roles::resolve::Resolution;
@@ -344,7 +345,7 @@ impl LoopError {
 }
 
 /// Why a model response could not be accepted.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvocationFailure {
     /// The operation that requested this invocation exhausted its execution allowance.
     #[error("the tool execution deadline elapsed")]
@@ -371,7 +372,7 @@ impl InvocationFailure {
 }
 
 /// The object an `invocation.failed` event's `error_ref` names.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailureRecord {
     /// The failure, as text.
     pub message: String,
@@ -505,11 +506,7 @@ pub struct AgentLoop {
     output_schema: Option<CompiledSchema>,
     /// Compiled tool input schemas for checking tool call arguments (#796).
     pub(crate) argument_schemas: SchemaCache,
-    cache_plan: Option<(
-        verona_roles::prefs::ProviderId,
-        verona_roles::prefs::ModelId,
-        CachePlan,
-    )>,
+    cache_plan: Option<(verona_types::ProviderId, verona_types::ModelId, CachePlan)>,
     pub(crate) events: InvocationEvents,
 }
 
@@ -574,8 +571,11 @@ impl AgentLoop {
         mut providers: RoleProviders,
     ) -> Result<Self, LoopError> {
         let hooks = crate::hooks::Hooks::new(session.epoch().is_none());
-        let primary = setup.adapter.info().id;
-        if providers.get(&primary.as_str().into()).is_none() {
+        // The caller gives the loop one adapter and no registration key for
+        // it, so the adapter is registered under its adapter id. This is the
+        // one place an adapter id becomes a registration key.
+        let primary = verona_types::ProviderId::new(setup.adapter.info().id);
+        if providers.get(&primary).is_none() {
             providers.register(primary, setup.adapter.clone(), setup.credentials.clone());
         }
         providers.restore_health(&session)?;
@@ -588,14 +588,16 @@ impl AgentLoop {
         let output_schema = contract.map(OutputContract::compile).transpose()?;
         let mut catalog_ref = recorded.catalog_ref;
         if let Some(reference) = catalog_ref {
-            let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
             let bytes = session
                 .store()
-                .get(&digest)
+                .get(reference.as_digest())
                 .map_err(SettingsError::from)?
                 .bytes;
-            providers.catalog =
-                Arc::new(verona_catalog::model::Catalog::thaw(&bytes).map_err(RoleError::from)?);
+            // Roles resolve against the catalog the session recorded. Bound
+            // adapters, such as OpenAI's, lower against it as well.
+            providers.set_catalog(Arc::new(
+                verona_catalog::model::Catalog::thaw(&bytes).map_err(RoleError::from)?,
+            ));
         } else if recorded.loop_config().is_err() {
             let frozen = providers.catalog.freeze().map_err(RoleError::from)?;
             catalog_ref = Some(session.put(&verona_store::objects::MediaType::JSON, &frozen)?);
@@ -1054,9 +1056,15 @@ impl AgentLoop {
             .expect("the resolver selected a registered transport")
             .clone();
         let adapter_id = provider.adapter.info().id;
-        let mut model = model_config(&settings.loop_config()?.model, choice, &adapter_id)?;
+        let mut model = model_config(&settings.loop_config()?.model, choice, &*provider.adapter)?;
+        let dialect = provider.adapter.dialect(&model.model);
         if let Some(pending) = compaction {
-            pending.configure(&mut model, &self.providers.catalog, choice);
+            pending.configure(
+                &mut model,
+                &self.providers.catalog,
+                choice,
+                dialect.extras_key(&adapter_id),
+            );
         } else if self.providers.supports_structured_output(choice) {
             model.output_schema = self.output_schema.as_ref().map(|s| s.schema().clone());
         }
@@ -1080,16 +1088,24 @@ impl AgentLoop {
             }
             _ => CachePlacement::new(),
         };
-        let placement = if adapter_id.as_str() == verona_provider_anthropic::lower::PROVIDER {
-            placement.with_ttl(crate::controls::anthropic_cache_ttl(&settings.ambient)?)
-        } else {
-            placement
+        // The lifetime is a Messages `cache_control` field, so it applies to
+        // every Messages adapter. As of December 2026, Bedrock accepts the
+        // 1-hour lifetime for every Claude model its catalog maps, and Vertex
+        // AI for every Claude model except some Claude 3 models, which reject
+        // it. The setting is opt-in, so the host chooses it per deployment.
+        let placement = match dialect {
+            WireDialect::Messages => {
+                placement.with_ttl(crate::controls::anthropic_cache_ttl(&settings.ambient)?)
+            }
+            WireDialect::Responses | WireDialect::ChatCompletions | WireDialect::Gemini => {
+                placement
+            }
         };
         if let Some(pending) = compaction {
             let catalog_model = self
                 .providers
                 .catalog
-                .get(choice.provider.as_str(), choice.model.as_str())
+                .get(&choice.provider, &choice.model)
                 .ok_or_else(|| {
                     LoopError::Compaction(
                         "the selected compaction model has no catalog limits".into(),
@@ -1111,7 +1127,7 @@ impl AgentLoop {
             &input,
             &StoreMaterializer::new(session.store())
                 .with_state(state)
-                .with_adapter(&adapter_id),
+                .with_dialect(dialect),
         )?;
         self.select_web_search(&mut selection.request, &adapter_id)?;
         let prepared = freeze_selection(
@@ -1180,7 +1196,7 @@ impl AgentLoop {
     async fn stream_credentials(
         &mut self,
         invocation: InvocationId,
-        provider_id: &verona_roles::prefs::ProviderId,
+        provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
     ) -> Result<Credentials, ProviderError> {
         let Some(account) = self.providers.oauth_account(provider_id) else {
@@ -1212,12 +1228,18 @@ impl AgentLoop {
 
     /// Sends the request and rebuilds the response. On failure, returns why
     /// and what was decoded before it.
+    ///
+    /// A call that a tool call started passes that call's token as `owner`.
+    /// The stream then listens on a child of it, so cancelling the tool call
+    /// also stops its model call, while stopping the stream leaves the tool
+    /// call's token alone.
     pub(crate) async fn stream(
         &mut self,
         dispatch: Dispatch,
         lowered: LoweredRequest,
-        provider_id: &verona_roles::prefs::ProviderId,
+        provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
+        owner: Option<&CancellationToken>,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
         let invocation = dispatch.invocation;
         let credentials = dispatch
@@ -1229,7 +1251,7 @@ impl AgentLoop {
         if dispatch.deadline.elapsed() {
             return Err(StreamFailure::new(InvocationFailure::ToolTimeout, None));
         }
-        let cancel = CancelToken::new();
+        let cancel = owner.map_or_else(CancellationToken::new, CancellationToken::child_token);
         let mut events = provider
             .adapter
             .stream(lowered, credentials, cancel.clone());
@@ -1491,30 +1513,27 @@ pub(crate) fn result_blocks(result: &ToolResult) -> Vec<ContentBlock> {
     let mut blocks: Vec<ContentBlock> = result
         .content
         .iter()
-        .filter_map(|content| match content {
-            ToolContent::Text { text } => Some(ContentBlock::text(text.clone())),
-            ToolContent::Image { media_type, data } => Some(ContentBlock::Image(ImageBlock {
+        .map(|content| match content {
+            ToolContent::Text { text } => ContentBlock::text(text.clone()),
+            ToolContent::Image { media_type, data } => ContentBlock::Image(ImageBlock {
                 source: MediaSource::Base64 {
                     media_type: media_type.clone(),
                     data: data.clone(),
                 },
-            })),
+            }),
             ToolContent::Document {
                 media_type,
                 data,
                 title,
-            } => Some(ContentBlock::Document(
-                verona_content::block::DocumentBlock {
-                    source: MediaSource::Base64 {
-                        media_type: media_type.clone(),
-                        data: data.clone(),
-                    },
-                    title: Some(title.clone()),
-                    context: None,
-                    enable_citations: false,
+            } => ContentBlock::Document(verona_content::block::DocumentBlock {
+                source: MediaSource::Base64 {
+                    media_type: media_type.clone(),
+                    data: data.clone(),
                 },
-            )),
-            _ => None,
+                title: Some(title.clone()),
+                context: None,
+                enable_citations: false,
+            }),
         })
         .collect();
     if blocks.is_empty()
@@ -1523,6 +1542,62 @@ pub(crate) fn result_blocks(result: &ToolResult) -> Vec<ContentBlock> {
         blocks.push(ContentBlock::text(structured.to_string()));
     }
     blocks
+}
+
+/// The credential that [`every_tool_output`] puts in each text field and in
+/// the image's decoded bytes.
+#[cfg(test)]
+pub(crate) const FIXTURE_SECRET: &str = "fixture_secret";
+
+/// Tool results that together hold every `ToolContent` and `ClientRendering`
+/// variant: one result per rendering, each with one block of every content
+/// kind.
+#[cfg(test)]
+pub(crate) fn every_tool_output() -> Vec<ToolResult> {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    use verona_tools::result::{ClientRendering, FileDiff};
+
+    let content = vec![
+        ToolContent::text(format!("text {FIXTURE_SECRET}")),
+        ToolContent::image(
+            "image/png",
+            BASE64_STANDARD.encode(format!("image {FIXTURE_SECRET}")),
+        ),
+        ToolContent::Document {
+            media_type: "text/plain".into(),
+            data: BASE64_STANDARD.encode("plain document"),
+            title: format!("{FIXTURE_SECRET}.txt"),
+        },
+    ];
+    let renderings = vec![
+        ClientRendering::Text {
+            text: format!("text {FIXTURE_SECRET}"),
+        },
+        ClientRendering::Markdown {
+            text: format!("*{FIXTURE_SECRET}*"),
+        },
+        ClientRendering::Diff {
+            files: vec![FileDiff::new(
+                format!("{FIXTURE_SECRET}.rs"),
+                format!("+{FIXTURE_SECRET}\n"),
+            )],
+        },
+    ];
+    // These patterns stop being irrefutable when a variant is added, so the
+    // lists above must grow with it.
+    for part in &content {
+        let (ToolContent::Text { .. } | ToolContent::Image { .. } | ToolContent::Document { .. }) =
+            part;
+    }
+    for rendering in &renderings {
+        let (ClientRendering::Text { .. }
+        | ClientRendering::Markdown { .. }
+        | ClientRendering::Diff { .. }) = rendering;
+    }
+    renderings
+        .into_iter()
+        .map(|rendering| ToolResult::new(content.clone()).with_rendering(rendering))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1539,7 +1614,9 @@ mod tests {
     use verona_model::operation::OperationState;
     use verona_model::session::SessionRenamed;
     use verona_provider::error::ErrorDetail;
-    use verona_provider::request::{Preamble, SystemBlock, ToolDefinition};
+    use verona_provider::request::{
+        Preamble, PreambleSource, RequestSourceRef, SystemBlock, ToolDefinition,
+    };
     use verona_store::journal::SqliteJournal;
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
@@ -1658,13 +1735,14 @@ mod tests {
                 .register(ToolOrigin::Builtin, meddle.clone())
                 .expect("register meddle");
             let preamble = RequestPreamble::from(Preamble {
-                system: vec![SystemBlock::new("preamble:system:0", "Be brief.")],
+                system: vec![SystemBlock::new(PreambleSource::System(0), "Be brief.")],
                 tools: tools
                     .definitions()
                     .into_iter()
                     .map(|tool| {
+                        let source = RequestSourceRef::preamble(PreambleSource::Tool(&tool.name));
                         ToolDefinition::function(
-                            format!("preamble:tool:{}", tool.name),
+                            source,
                             tool.name,
                             tool.description,
                             tool.input_schema,
@@ -2434,7 +2512,7 @@ mod tests {
                     .find(|r| r.seq == durable.seq)
                     .expect("journal row");
                 assert_eq!(durable.id, row.id);
-                assert_eq!(durable.recorded_at_ms, row.recorded_at.as_millis());
+                assert_eq!(durable.recorded_at_ms, row.recorded_at);
                 assert_eq!(
                     row.kind.as_str(),
                     match event.kind() {
@@ -2682,9 +2760,7 @@ mod tests {
             .expect("retained failure");
         let bytes = reopened
             .store()
-            .get(&verona_store::objects::Digest::from_bytes(
-                *error_ref.digest(),
-            ))
+            .get(error_ref.as_digest())
             .expect("failure object")
             .bytes;
         let failure: FailureRecord = serde_json::from_slice(&bytes).expect("decode failure");
@@ -2799,5 +2875,33 @@ mod tests {
         .expect("start");
         assert!(matches!(agent.run().await, Err(LoopError::EmptyContext)));
         assert_eq!(agent.state(), LoopState::Idle);
+    }
+
+    #[test]
+    fn result_blocks_show_the_model_every_content_variant() {
+        use base64::prelude::{BASE64_STANDARD, Engine as _};
+        use verona_content::block::DocumentBlock;
+
+        let expected = vec![
+            ContentBlock::text(format!("text {FIXTURE_SECRET}")),
+            ContentBlock::Image(ImageBlock {
+                source: MediaSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: BASE64_STANDARD.encode(format!("image {FIXTURE_SECRET}")),
+                },
+            }),
+            ContentBlock::Document(DocumentBlock {
+                source: MediaSource::Base64 {
+                    media_type: "text/plain".into(),
+                    data: BASE64_STANDARD.encode("plain document"),
+                },
+                title: Some(format!("{FIXTURE_SECRET}.txt")),
+                context: None,
+                enable_citations: false,
+            }),
+        ];
+        for result in every_tool_output() {
+            assert_eq!(result_blocks(&result), expected);
+        }
     }
 }

@@ -46,7 +46,7 @@ async fn custom_and_builtin_keys_are_absent_from_children_and_scrubbed_from_outp
         ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
     }).expect(2).mount(&server).await;
     let fixture = Fixture::new();
-    let root = &fixture.0;
+    let root = &fixture.root;
     let home = root.join("host");
     fs::create_dir_all(home.join("config")).unwrap();
     fs::write(

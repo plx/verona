@@ -12,17 +12,19 @@
 
 use verona_catalog::model::Model;
 use verona_model::pressure::{PressureThresholds, ThresholdError};
+use verona_types::BilledTokens;
 
-/// The limits of a resolved model that bound a prepared request.
+/// The limits of a resolved model that bound a prepared request, in the
+/// provider's billed tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModelLimits {
     /// The context window: input and output together.
-    pub context_window: u64,
+    pub context_window: BilledTokens,
     /// The most input tokens, when the provider caps input below the
     /// context window.
-    pub input_limit: Option<u64>,
+    pub input_limit: Option<BilledTokens>,
     /// The most output tokens in one response.
-    pub output_limit: u64,
+    pub output_limit: BilledTokens,
 }
 
 impl ModelLimits {
@@ -30,9 +32,12 @@ impl ModelLimits {
     #[must_use]
     pub const fn of(model: &Model) -> Self {
         Self {
-            context_window: model.context_window,
-            input_limit: model.input_limit,
-            output_limit: model.output_limit,
+            context_window: BilledTokens::new(model.context_window),
+            input_limit: match model.input_limit {
+                Some(limit) => Some(BilledTokens::new(limit)),
+                None => None,
+            },
+            output_limit: BilledTokens::new(model.output_limit),
         }
     }
 
@@ -43,15 +48,15 @@ impl ModelLimits {
     /// there is one. A reservation above the output limit is reduced to it,
     /// since the response can never use more.
     #[must_use]
-    pub const fn input_budget(&self, reserved_output: u64) -> u64 {
-        let reserved = if reserved_output < self.output_limit {
+    pub const fn input_budget(&self, reserved_output: BilledTokens) -> BilledTokens {
+        let reserved = if reserved_output.get() < self.output_limit.get() {
             reserved_output
         } else {
             self.output_limit
         };
         let window = self.context_window.saturating_sub(reserved);
         match self.input_limit {
-            Some(limit) if limit < window => limit,
+            Some(limit) if limit.get() < window.get() => limit,
             _ => window,
         }
     }
@@ -67,10 +72,10 @@ impl ModelLimits {
     /// [`PressureThresholds::new`].
     pub fn thresholds(
         &self,
-        reserved_output: u64,
+        reserved_output: BilledTokens,
         soft_percent: u8,
     ) -> Result<PressureThresholds, ThresholdError> {
-        let budget = self.input_budget(reserved_output);
+        let budget = self.input_budget(reserved_output).get();
         let percent = u128::from(soft_percent.min(100));
         let soft = u64::try_from(u128::from(budget) * percent / 100).unwrap_or(budget);
         PressureThresholds::new(soft, budget)
@@ -85,33 +90,40 @@ impl From<&Model> for ModelLimits {
 
 #[cfg(test)]
 mod tests {
-    use verona_catalog::model::{
-        Features, Modalities, ModelId, ModelKind, ModelStatus, ProviderId,
-    };
+    use verona_catalog::model::{Features, Modalities, ModelKind, ModelStatus};
     use verona_model::pressure::PressureTier;
+    use verona_types::{ModelId, ProviderId};
 
     use super::*;
+
+    fn billed(count: u64) -> BilledTokens {
+        BilledTokens::new(count)
+    }
 
     #[test]
     fn budget_and_thresholds_from_model_limits() {
         let limits = ModelLimits {
-            context_window: 200_000,
+            context_window: billed(200_000),
             input_limit: None,
-            output_limit: 32_000,
+            output_limit: billed(32_000),
         };
-        assert_eq!(limits.input_budget(8_000), 192_000);
-        assert_eq!(limits.input_budget(1_000_000), 168_000, "capped at output");
+        assert_eq!(limits.input_budget(billed(8_000)), billed(192_000));
+        assert_eq!(
+            limits.input_budget(billed(1_000_000)),
+            billed(168_000),
+            "capped at output"
+        );
         let capped = ModelLimits {
-            input_limit: Some(150_000),
+            input_limit: Some(billed(150_000)),
             ..limits
         };
-        assert_eq!(capped.input_budget(8_000), 150_000);
+        assert_eq!(capped.input_budget(billed(8_000)), billed(150_000));
 
-        let t = limits.thresholds(8_000, 80).unwrap();
+        let t = limits.thresholds(billed(8_000), 80).unwrap();
         assert_eq!(t.budget_tokens(), 192_000);
         assert_eq!(t.soft_tokens(), 153_600);
         assert_eq!(
-            limits.thresholds(8_000, 250).unwrap().soft_tokens(),
+            limits.thresholds(billed(8_000), 250).unwrap().soft_tokens(),
             192_000
         );
 
@@ -140,8 +152,8 @@ mod tests {
             status: ModelStatus::Stable,
         };
         let limits = ModelLimits::from(&model);
-        assert_eq!(limits.context_window, 100_000);
-        assert_eq!(limits.input_limit, Some(90_000));
-        assert_eq!(limits.input_budget(8_000), 90_000);
+        assert_eq!(limits.context_window, billed(100_000));
+        assert_eq!(limits.input_limit, Some(billed(90_000)));
+        assert_eq!(limits.input_budget(billed(8_000)), billed(90_000));
     }
 }

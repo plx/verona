@@ -5,8 +5,9 @@ use std::{fmt, sync::Arc};
 use reqwest::header::{ACCEPT, HeaderValue};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 use verona_provider::{
-    adapter::{CancelToken, LoweredRequest, ProviderAdapter},
+    adapter::{LoweredRequest, ProviderAdapter},
     error::{ErrorDetail, LowerError, ProviderError},
     http::{BodyError, HttpResponse},
     ratelimit::TokenBudget,
@@ -118,7 +119,7 @@ impl CompactRequest<'_> {
     /// # Errors
     /// Returns cancellation, transport errors, oversized windows and
     /// malformed compaction responses. Never installs a partial window.
-    pub async fn send(self, cancel: CancelToken) -> Result<Compaction, ProviderError> {
+    pub async fn send(self, cancel: CancellationToken) -> Result<Compaction, ProviderError> {
         let Self {
             conversation,
             request,

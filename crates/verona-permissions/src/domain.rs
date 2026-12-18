@@ -83,11 +83,11 @@ mod tests {
     use crate::{
         approval::suggest_rule,
         matcher::{Matcher, PathBases, ToolInfo},
-        mode::Mode,
         rule::{ArgPattern, Effect, Layer, Rule, RuleSet, ToolSelector},
     };
     use proptest::prelude::*;
     use serde_json::json;
+    use verona_types::PermissionMode;
 
     #[test]
     fn domains_compare_normalized_hosts_independently_of_ports_and_paths() {
@@ -118,7 +118,7 @@ mod tests {
         let tool = ToolInfo::new(WEB_FETCH);
         let args = json!({"url":"https://Docs.Example.org./book"});
         let matcher = Matcher::new(&RuleSet::new(), PathBases::default()).expect("matcher");
-        let decision = matcher.decide(&tool, &args, Mode::Default);
+        let decision = matcher.decide(&tool, &args, PermissionMode::Default);
         let rule = suggest_rule(&matcher, &tool, &args, &decision).expect("scoped grant");
         assert_eq!(rule.args, [ArgPattern::Domain("docs.example.org".into())]);
         let rules = RuleSet::new().with(Layer::Session, rule).with(
@@ -128,7 +128,7 @@ mod tests {
         );
         let matcher = Matcher::new(&rules, PathBases::default()).expect("matcher");
         assert_eq!(
-            matcher.decide(&tool, &args, Mode::Bypass).effect,
+            matcher.decide(&tool, &args, PermissionMode::Bypass).effect,
             Effect::Deny
         );
         assert_eq!(
@@ -136,7 +136,7 @@ mod tests {
                 .decide(
                     &tool,
                     &json!({"url":"https://other.org/docs.example.org"}),
-                    Mode::Default
+                    PermissionMode::Default
                 )
                 .effect,
             Effect::Ask

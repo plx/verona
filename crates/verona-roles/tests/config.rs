@@ -10,9 +10,9 @@ use verona_config::load::{ConfigError, Loader, local_file, project_file};
 use verona_config::schema::{PROVIDERS, ROLES};
 use verona_roles::config::{RolesConfig, RolesConfigError, load_roles};
 use verona_roles::defaults::{BUILTIN_ROLES, builtin_table};
-use verona_roles::prefs::{Effort, ModelId, ParamValue, ProviderId};
+use verona_roles::prefs::ParamValue;
 use verona_roles::resolve::{ModelInfo, Resolver};
-use verona_roles::role::RoleId;
+use verona_types::{ModelId, ProviderId, ReasoningEffort, RoleId};
 
 /// A fresh directory under Cargo's per-target temporary directory.
 fn scratch(name: &str) -> PathBuf {
@@ -79,6 +79,10 @@ fn loader(dir: &Path) -> Loader {
         .project_root(dir)
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
 fn load(dir: &Path) -> Result<RolesConfig, RolesConfigError> {
     let config = loader(dir).load().expect("config loads");
     load_roles(&config)
@@ -189,7 +193,7 @@ model = "local-a"
     let anthropic = &input.providers[&provider("anthropic")];
     let main = &anthropic.roles[&role("main")];
     assert_eq!(main.model, ModelId::from("local-a"));
-    assert_eq!(main.effort, Some(Effort::Max));
+    assert_eq!(main.effort, Some(ReasoningEffort::Max));
     assert_eq!(
         anthropic.roles[&role("utility")].model,
         ModelId::from("user-utility")
@@ -199,7 +203,10 @@ model = "local-a"
         Some(ModelId::from("small-a"))
     );
     let openai = &input.providers[&provider("openai")];
-    assert_eq!(openai.roles[&role("reviewer")].effort, Some(Effort::Xhigh));
+    assert_eq!(
+        openai.roles[&role("reviewer")].effort,
+        Some(ReasoningEffort::Xhigh)
+    );
     assert_eq!(openai.roles[&role("main")].model, ModelId::from("large-o"));
 }
 
@@ -328,7 +335,7 @@ effort = "extreme"
         err.key(),
         Some(PROVIDERS.key(["anthropic", "roles", "main", "effort"]))
     );
-    let at = err.source().expect("source is known");
+    let at = err.location().expect("location is known");
     assert_eq!(at.layer, Layer::User);
     assert!(err.to_string().contains("user.toml:4"), "{err}");
 }
@@ -339,7 +346,7 @@ fn unknown_role_field_is_an_error() {
     write(&local_file(&dir), "[roles.main]\nbackup = \"utility\"\n");
     let err = load(&dir).expect_err("unknown field");
     assert_eq!(err.key(), Some(ROLES.key(["main", "backup"])));
-    assert_eq!(err.source().map(|at| at.layer), Some(Layer::Local));
+    assert_eq!(err.location().map(|at| at.layer), Some(Layer::Local));
 }
 
 #[test]

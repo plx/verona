@@ -3,6 +3,11 @@
 //! Browser sign-in uses an ephemeral loopback listener, S256 PKCE and state.
 //! Device sign-in delegates polling and pacing to the OAuth client. Tokens
 //! and the endpoint that issued them share one native keychain record.
+//!
+//! An account decides whether its token is fresh by the time its [`Clock`]
+//! reads ([`OAuthAccount::with_clock`], [`SystemClock`] by default). The
+//! record stores expiry and refresh times as whole seconds since the Unix
+//! epoch.
 
 mod browser;
 mod http;
@@ -10,10 +15,7 @@ pub mod mcp;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    thread,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{sync::Arc, thread, time::Duration};
 
 use oauth2::{
     AuthType, ClientId, DeviceAuthorizationUrl, RefreshToken, Scope,
@@ -23,9 +25,10 @@ use oauth2::{
 use secrecy::zeroize::Zeroize;
 use serde::{Deserialize, Serialize};
 use url::Url;
+use verona_types::time::{Clock, SystemClock, Timestamp};
 
 use crate::{
-    keychain::{CredentialStore, StoreError},
+    keychain::{CredentialName, CredentialStore, StoreError},
     secret::{ApiKey, ExposeSecret},
 };
 
@@ -142,7 +145,6 @@ impl OAuthClient {
         active: impl Fn() -> bool,
         present: impl FnOnce(&Url) -> Result<(), OAuthError>,
     ) -> Result<(), OAuthError> {
-        crate::keychain::check_name(&account.name)?;
         let tokens = browser::authorize(self, authorization_url, &active, present)?;
         if !active() {
             return Err(OAuthError::Cancelled);
@@ -161,7 +163,6 @@ impl OAuthClient {
         device_url: &str,
         present: impl FnOnce(&Url, &str) -> Result<(), OAuthError>,
     ) -> Result<(), OAuthError> {
-        crate::keychain::check_name(&account.name)?;
         let endpoint = DeviceAuthorizationUrl::from_url(http::endpoint(device_url)?);
         let client = self.base().set_device_authorization_url(endpoint);
         let http = http::Http::new()?;
@@ -188,10 +189,14 @@ impl OAuthClient {
 }
 
 /// A named OAuth identity in the native keychain for a particular Verona home.
+///
+/// Two accounts are equal when they name the same record, whatever clocks
+/// they read.
 #[derive(Debug, Clone)]
 pub struct OAuthAccount {
     store: CredentialStore,
-    name: String,
+    name: CredentialName,
+    clock: Arc<dyn Clock>,
 }
 
 impl PartialEq for OAuthAccount {
@@ -204,18 +209,28 @@ impl Eq for OAuthAccount {}
 impl OAuthAccount {
     /// Selects the separate, native-only OAuth namespace belonging to this store.
     #[must_use]
-    pub fn new(store: &CredentialStore, name: impl Into<String>) -> Self {
+    pub fn new(store: &CredentialStore, name: CredentialName) -> Self {
         Self {
             store: store.native_vault("oauth"),
-            name: name.into(),
+            name,
+            clock: Arc::new(SystemClock),
         }
+    }
+
+    /// Decides freshness and stamps new grants by the time `clock` reads,
+    /// instead of the system's.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Lists OAuth account names without reading token values.
     ///
     /// # Errors
-    /// Reports a keychain metadata or host storage failure.
-    pub fn names(store: &CredentialStore) -> Result<Vec<String>, OAuthError> {
+    /// Reports a keychain metadata or host storage failure, or a stored name
+    /// that is not a valid [`CredentialName`].
+    pub fn names(store: &CredentialStore) -> Result<Vec<CredentialName>, OAuthError> {
         Ok(store.native_vault("oauth").list()?)
     }
 
@@ -237,26 +252,17 @@ impl OAuthAccount {
     /// # Errors
     /// Reports an expired grant, refresh failure or keychain error.
     pub fn access_token(&self) -> Result<Option<ApiKey>, OAuthError> {
-        self.access_using(now)
-    }
-
-    #[cfg(test)]
-    fn access_at(&self, instant: u64) -> Result<Option<ApiKey>, OAuthError> {
-        self.access_using(|| instant)
-    }
-
-    fn access_using(&self, clock: impl Fn() -> u64) -> Result<Option<ApiKey>, OAuthError> {
         let Some(record) = self.read()? else {
             return Ok(None);
         };
-        if let Some(key) = record.fresh(clock())? {
+        if let Some(key) = record.fresh(self.clock.now())? {
             return Ok(Some(key));
         }
         let _guard = self.store.account_lock(&self.name)?;
         let Some(record) = self.read()? else {
             return Ok(None);
         };
-        if let Some(key) = record.fresh(clock())? {
+        if let Some(key) = record.fresh(self.clock.now())? {
             return Ok(Some(key));
         }
         // reqwest's blocking client owns its runtime. Resolution may be called
@@ -278,8 +284,12 @@ impl OAuthAccount {
                 .join()
                 .map_err(|_| OAuthError::Transport)?
         })?;
-        let replacement =
-            Record::from_response(&client, &tokens, record.refresh_token.as_deref(), clock())?;
+        let replacement = Record::from_response(
+            &client,
+            &tokens,
+            record.refresh_token.as_deref(),
+            self.clock.now(),
+        )?;
         self.save(&replacement)?;
         Ok(Some(ApiKey::new(replacement.access_token.as_str())))
     }
@@ -294,7 +304,7 @@ impl OAuthAccount {
     }
 
     fn replace(&self, client: &OAuthClient, tokens: &BasicTokenResponse) -> Result<(), OAuthError> {
-        let record = Record::from_response(client, tokens, None, now())?;
+        let record = Record::from_response(client, tokens, None, self.clock.now())?;
         let _guard = self.store.account_lock(&self.name)?;
         self.save(&record)
     }
@@ -328,15 +338,16 @@ fn refresh_error(
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "#762 replaces this seconds helper with an injected clock"
-)]
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+/// The whole seconds since the Unix epoch that a record stores for `at`,
+/// rounded down. A time before the epoch stores 0.
+fn stored_secs(at: Timestamp) -> u64 {
+    u64::try_from(at.as_unix_secs()).unwrap_or(0)
+}
+
+/// The time a record's whole seconds name. A value past `i64::MAX` seconds
+/// saturates at [`Timestamp::MAX`].
+fn stored_time(secs: u64) -> Timestamp {
+    Timestamp::from_unix_secs(i64::try_from(secs).unwrap_or(i64::MAX))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -349,7 +360,9 @@ struct Record {
     scopes: Vec<String>,
     access_token: String,
     refresh_token: Option<String>,
+    /// Whole seconds since the Unix epoch.
     expires_at: Option<u64>,
+    /// Whole seconds since the Unix epoch.
     refresh_at: Option<u64>,
 }
 
@@ -361,11 +374,12 @@ impl Drop for Record {
 }
 
 impl Record {
+    /// The record for a token response that arrived at `now`.
     fn from_response(
         client: &OAuthClient,
         response: &BasicTokenResponse,
         previous: Option<&str>,
-        instant: u64,
+        now: Timestamp,
     ) -> Result<Self, OAuthError> {
         let access = response.access_token().secret();
         if response.token_type() != &BasicTokenType::Bearer
@@ -396,24 +410,26 @@ impl Record {
                 .map(|s| s.secret().as_str())
                 .or(previous)
                 .map(str::to_owned),
-            expires_at: ttl.map(|seconds| instant.saturating_add(seconds)),
+            expires_at: ttl
+                .map(|seconds| stored_secs(now.saturating_add(Duration::from_secs(seconds)))),
             refresh_at: ttl.map(|seconds| {
-                instant.saturating_add(
-                    seconds
-                        .saturating_sub((seconds / 10).clamp(1, 60))
-                        .max(seconds.min(1)),
-                )
+                let after = seconds
+                    .saturating_sub((seconds / 10).clamp(1, 60))
+                    .max(seconds.min(1));
+                stored_secs(now.saturating_add(Duration::from_secs(after)))
             }),
         })
     }
 
-    fn fresh(&self, instant: u64) -> Result<Option<ApiKey>, OAuthError> {
+    /// The access token if it is still usable at `now`: before the refresh
+    /// time when the grant can refresh, or else before it expires.
+    fn fresh(&self, now: Timestamp) -> Result<Option<ApiKey>, OAuthError> {
         let deadline = if self.refresh_token.is_some() {
             self.refresh_at
         } else {
             self.expires_at
         };
-        if deadline.is_none_or(|expires| instant < expires) {
+        if deadline.is_none_or(|due| now < stored_time(due)) {
             return Ok(Some(ApiKey::new(self.access_token.as_str())));
         }
         if self.refresh_token.is_none() {

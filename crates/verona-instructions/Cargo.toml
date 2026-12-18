@@ -11,12 +11,12 @@ publish.workspace = true
 [dependencies]
 pulldown-cmark = { workspace = true }
 blake3 = { workspace = true }
-ignore = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

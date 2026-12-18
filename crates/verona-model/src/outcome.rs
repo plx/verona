@@ -235,7 +235,7 @@ impl Outcome {
 /// Notes may be emitted during work as well as at closure. They are indexed
 /// by their own identity, with scope and ancestor metadata for filtering,
 /// and are not copied into each ancestor's result.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
     /// The note's id.
     pub id: NoteId,
@@ -257,6 +257,7 @@ mod tests {
 
     use super::*;
     use crate::id::{EventId, IdGen, SequentialIdGen, SessionId};
+    use crate::testing::round_trip;
 
     fn event_ref(ids: &SequentialIdGen) -> EventRef {
         let session_id: SessionId = ids.next_id();
@@ -265,16 +266,6 @@ mod tests {
             session_id,
             event_id,
         }
-    }
-
-    fn round_trip<T>(value: &T) -> serde_json::Value
-    where
-        T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug,
-    {
-        let json = serde_json::to_value(value).expect("serialize");
-        let back: T = serde_json::from_value(json.clone()).expect("deserialize");
-        assert_eq!(&back, value);
-        json
     }
 
     fn projection(ids: &SequentialIdGen, rung: Rung) -> Projection {

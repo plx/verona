@@ -1,23 +1,29 @@
 //! End-to-end setup diagnostics with isolated keys, config and storage (#293).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process, with the parent's PATH"
+)]
+
 use serde_json::Value;
 use std::{
     fs,
     path::PathBuf,
     process::{Command, Output},
 };
-use verona_model::id::{IdGen, SessionId, SystemIdGen};
 
-struct Setup(PathBuf);
+/// A temporary directory for one test, removed on drop.
+struct Setup {
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
 
 impl Setup {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "verona-doctor-test-{}",
-            SystemIdGen.next_id::<SessionId>()
-        ));
+        let dir = tempfile::tempdir().expect("create temporary directory");
+        let root = dir.path().to_path_buf();
         fs::create_dir_all(root.join("project/.verona")).expect("create test project");
-        Self(root)
+        Self { root, _dir: dir }
     }
 
     fn doctor(&self) -> Command {
@@ -25,23 +31,17 @@ impl Setup {
         command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", self.0.join("home"))
-            .env("VERONA_HOME", self.0.join("store"))
+            .env("HOME", self.root.join("home"))
+            .env("VERONA_HOME", self.root.join("store"))
             .arg("doctor")
             .arg("-C")
-            .arg(self.0.join("project"));
+            .arg(self.root.join("project"));
         command
     }
 
     fn user_file(&self, text: &str) {
-        fs::create_dir_all(self.0.join("store/config")).expect("create user config directory");
-        fs::write(self.0.join("store/config/config.toml"), text).expect("write user config");
-    }
-}
-
-impl Drop for Setup {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        fs::create_dir_all(self.root.join("store/config")).expect("create user config directory");
+        fs::write(self.root.join("store/config/config.toml"), text).expect("write user config");
     }
 }
 
@@ -79,7 +79,7 @@ fn missing_key_exits_one_and_prints_an_actionable_fix_in_both_formats() {
     assert_eq!(check(&checks, "role.main")["status"], "failed");
     assert_eq!(check(&checks, "storage.data")["status"], "ok");
     assert!(
-        !setup.0.join("store").exists(),
+        !setup.root.join("store").exists(),
         "diagnosis should leave a fresh installation untouched"
     );
 }
@@ -173,10 +173,72 @@ enabled = true
 }
 
 #[test]
+fn host_only_sections_in_checkout_files_are_reported_with_their_file() {
+    let setup = Setup::new();
+    setup.user_file("[credentials.anthropic]\nenv = ['FIXTURE_PROVIDER_TOKEN']\n");
+    fs::write(
+        setup.root.join("project/.verona/config.toml"),
+        "[sandbox]\nenabled = true\n",
+    )
+    .expect("project config");
+    fs::write(
+        setup.root.join("project/.verona/config.local.toml"),
+        "[credentials.anthropic]\nenv = ['CHECKOUT_TOKEN']\n",
+    )
+    .expect("checkout-local config");
+    let doctor = || {
+        let mut command = setup.doctor();
+        command
+            .env("FIXTURE_PROVIDER_TOKEN", "fixture")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1");
+        command
+    };
+    let checks = report(&mut doctor(), 0);
+    let host_only: Vec<(&str, &str)> = checks
+        .iter()
+        .filter(|c| c["name"] == "config" && c["status"] == "warning")
+        .map(|c| {
+            (
+                c["message"].as_str().expect("message"),
+                c["fix"].as_str().expect("fix"),
+            )
+        })
+        .collect();
+    assert_eq!(host_only.len(), 2, "{checks:?}");
+    let (sandbox, fix) = host_only[0];
+    assert!(
+        sandbox.starts_with("Host-only section [sandbox] is ignored in ")
+            && sandbox.ends_with("/.verona/config.toml:1:2 (project layer)."),
+        "{sandbox}"
+    );
+    assert_eq!(
+        fix,
+        "Move [sandbox] to the user or personal configuration file."
+    );
+    let (credentials, _) = host_only[1];
+    assert!(
+        credentials.starts_with("Host-only section [credentials] is ignored in ")
+            && credentials.ends_with("/.verona/config.local.toml:1:2 (local layer)."),
+        "{credentials}"
+    );
+    // The checkout's key source is not used.
+    assert_eq!(check(&checks, "credentials.anthropic")["status"], "ok");
+
+    let output = doctor().output().expect("run text doctor");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert_eq!(text.matches("Host-only section").count(), 2, "{text}");
+    assert!(
+        text.contains("Move [credentials] to the user or personal configuration file."),
+        "{text}"
+    );
+}
+
+#[test]
 fn config_errors_report_location_and_independent_storage_failures_with_json_exit_one() {
     let setup = Setup::new();
     setup.user_file("[roles.bad\npassword = 'secret-settings-value'\n");
-    fs::write(setup.0.join("store/data"), "obstructed").expect("block data root");
+    fs::write(setup.root.join("store/data"), "obstructed").expect("block data root");
     let checks = report(&mut setup.doctor(), 1);
     let config = check(&checks, "config");
     assert_eq!(config["status"], "failed");
@@ -215,13 +277,13 @@ fn flags_can_make_roles_unavailable_and_invalid_permissions_fail_independently()
 #[test]
 fn project_helpers_and_servers_are_diagnosed_without_execution() {
     let setup = Setup::new();
-    let marker = setup.0.join("did-run");
+    let marker = setup.root.join("did-run");
     let marker = marker.to_str().expect("path");
-    fs::write(setup.0.join("project/.verona/config.toml"),format!(
+    fs::write(setup.root.join("project/.verona/config.toml"),format!(
         "[credentials.anthropic]\nhelper = ['touch', '{marker}']\n[mcp.servers.beta]\nenabled = false\n"
     )).expect("project config");
     fs::write(
-        setup.0.join("project/.mcp.json"),
+        setup.root.join("project/.mcp.json"),
         serde_json::json!({"mcpServers":{"alpha":{"command":"touch","args":[marker]}}}).to_string(),
     )
     .expect("project MCP manifest");
@@ -229,8 +291,8 @@ fn project_helpers_and_servers_are_diagnosed_without_execution() {
     assert_eq!(check(&checks, "credentials.anthropic")["status"], "failed");
     assert_eq!(check(&checks, "server.beta")["status"], "ok");
     assert_eq!(check(&checks, "server.alpha")["status"], "warning");
-    assert!(!setup.0.join("did-run").exists());
-    fs::write(setup.0.join("project/.mcp.json"), "bad JSON").expect("invalid MCP manifest");
+    assert!(!setup.root.join("did-run").exists());
+    fs::write(setup.root.join("project/.mcp.json"), "bad JSON").expect("invalid MCP manifest");
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
     assert_eq!(check(&checks, "servers.project")["status"], "failed");
 }
@@ -238,18 +300,18 @@ fn project_helpers_and_servers_are_diagnosed_without_execution() {
 #[test]
 fn project_manifest_enablement_follows_the_session_startup_rule() {
     let setup = Setup::new();
-    let manifest = setup.0.join("project/.mcp.json");
+    let manifest = setup.root.join("project/.mcp.json");
     let disabled = "Disabled in configuration.";
     for trusted in [false, true] {
         if trusted {
             let decision = Command::new(env!("CARGO_BIN_EXE_verona"))
                 .env_clear()
                 .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-                .env("HOME", setup.0.join("home"))
-                .env("VERONA_HOME", setup.0.join("store"))
+                .env("HOME", setup.root.join("home"))
+                .env("VERONA_HOME", setup.root.join("store"))
                 .arg("trust")
                 .arg("-C")
-                .arg(setup.0.join("project"))
+                .arg(setup.root.join("project"))
                 .arg("--yes")
                 .output()
                 .expect("run trust");
@@ -310,6 +372,32 @@ fn broken_session_directories_and_catalog_are_reported_even_if_their_parent_is_w
     assert_eq!(check(&checks, "storage.sessions")["status"], "failed");
     assert_eq!(check(&checks, "storage.catalog")["status"], "failed");
     assert_eq!(check(&checks, "storage.objects")["status"], "ok");
+}
+
+#[test]
+fn unreadable_git_metadata_fails_the_project_storage_check() {
+    let setup = Setup::new();
+    // A directory gives an I/O error other than "not found" when read, even
+    // for root, which file permissions would not stop.
+    fs::create_dir_all(setup.root.join("project/.git/config")).expect("obstruct Git config");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    let project = check(&checks, "storage.project");
+    assert_eq!(project["status"], "failed");
+    assert!(
+        project["message"]
+            .as_str()
+            .expect("message")
+            .contains(".git/config"),
+        "{project}"
+    );
+    assert_eq!(
+        project["fix"],
+        "Check that the project and its Git metadata are readable."
+    );
+    assert!(
+        checks.iter().all(|c| c["name"] != "storage.sessions"),
+        "no project paths without a project: {checks:?}"
+    );
 }
 
 #[test]
@@ -381,26 +469,26 @@ fn openai_only_install_has_healthy_roles_and_marks_anthropic_optional() {
 #[test]
 fn layouts_report_loaded_disabled_and_discovery_only_sources_without_printing_content() {
     let setup = Setup::new();
-    fs::create_dir_all(setup.0.join("project/.claude/skills")).unwrap();
-    fs::create_dir_all(setup.0.join("project/.codex")).unwrap();
-    fs::create_dir_all(setup.0.join("home/.agents/skills/greeting")).unwrap();
+    fs::create_dir_all(setup.root.join("project/.claude/skills")).unwrap();
+    fs::create_dir_all(setup.root.join("project/.codex")).unwrap();
+    fs::create_dir_all(setup.root.join("home/.agents/skills/greeting")).unwrap();
     fs::write(
-        setup.0.join("home/.agents/skills/greeting/SKILL.md"),
+        setup.root.join("home/.agents/skills/greeting/SKILL.md"),
         "---\nname: greeting\ndescription: Use this local fixture.\n---\nprivate skill body",
     )
     .unwrap();
     fs::write(
-        setup.0.join("project/.claude/CLAUDE.md"),
+        setup.root.join("project/.claude/CLAUDE.md"),
         "private prompt text",
     )
     .unwrap();
     fs::write(
-        setup.0.join("project/.codex/config.toml"),
+        setup.root.join("project/.codex/config.toml"),
         "[mcp_servers.alpha]\napi_key='private-MCP-key'\n",
     )
     .unwrap();
-    let project = setup.0.join("project").canonicalize().unwrap();
-    fs::write(setup.0.join("home/.claude.json"),serde_json::json!({
+    let project = setup.root.join("project").canonicalize().unwrap();
+    fs::write(setup.root.join("home/.claude.json"),serde_json::json!({
         "mcpServers":{"shared":{"token":"private-msg"}},
         "projects":{project.to_str().unwrap():{"mcpServers":{"local":{}}},"/elsewhere":{"mcpServers":{"foreign":{}}}}
     }).to_string()).unwrap();
@@ -459,7 +547,7 @@ fn layouts_report_loaded_disabled_and_discovery_only_sources_without_printing_co
 #[test]
 fn claude_state_declarations_are_read_with_the_session_startup_rules() {
     let setup = Setup::new();
-    fs::create_dir_all(setup.0.join("home")).unwrap();
+    fs::create_dir_all(setup.root.join("home")).unwrap();
     for (servers, status, message) in [
         (
             serde_json::json!({"off":{"command":"a","enabled":false},"on":{"command":"a"}}),
@@ -478,7 +566,7 @@ fn claude_state_declarations_are_read_with_the_session_startup_rules() {
         ),
     ] {
         fs::write(
-            setup.0.join("home/.claude.json"),
+            setup.root.join("home/.claude.json"),
             serde_json::json!({"mcpServers":servers}).to_string(),
         )
         .unwrap();
@@ -495,7 +583,11 @@ fn claude_state_declarations_are_read_with_the_session_startup_rules() {
                 .contains("private-value")
         );
     }
-    fs::write(setup.0.join("home/.claude.json"), b"{\"mcpServers\":\xff}").unwrap();
+    fs::write(
+        setup.root.join("home/.claude.json"),
+        b"{\"mcpServers\":\xff}",
+    )
+    .unwrap();
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
     let state = check(&checks, "layouts.claude.mcp");
     assert_eq!(state["status"], "warning");
@@ -511,11 +603,11 @@ fn claude_state_declarations_are_read_with_the_session_startup_rules() {
 #[test]
 fn harness_home_overrides_select_the_matching_configuration_and_instruction_files() {
     let setup = Setup::new();
-    let custom = setup.0.join("custom");
+    let custom = setup.root.join("custom");
     fs::create_dir_all(&custom).unwrap();
-    fs::create_dir_all(setup.0.join("home")).unwrap();
+    fs::create_dir_all(setup.root.join("home")).unwrap();
     fs::write(
-        setup.0.join("home/.claude.json"),
+        setup.root.join("home/.claude.json"),
         r#"{"mcpServers":{"wrong-account":{}}}"#,
     )
     .unwrap();
@@ -545,6 +637,144 @@ fn harness_home_overrides_select_the_matching_configuration_and_instruction_file
                 .contains("Loaded in prompt")
         );
     }
+}
+
+#[test]
+fn empty_or_relative_harness_home_overrides_are_ignored() {
+    let setup = Setup::new();
+    let home = setup.root.join("home");
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    fs::write(
+        home.join(".claude.json"),
+        r#"{"mcpServers":{"home-account":{}}}"#,
+    )
+    .unwrap();
+    fs::write(home.join(".codex/AGENTS.md"), "home Codex guidance").unwrap();
+    let checks = report(
+        setup
+            .doctor()
+            .env("CLAUDE_CONFIG_DIR", "")
+            .env("CODEX_HOME", "custom"),
+        1,
+    );
+    let state = check(&checks, "layouts.claude.mcp")["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        state.starts_with(&home.join(".claude.json").display().to_string())
+            && state.contains("home-account"),
+        "{state}"
+    );
+    let codex = check(&checks, "layouts.codex.instruction")["message"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        codex,
+        format!(
+            "{} (Loaded in prompt)",
+            home.join(".codex/AGENTS.md").display()
+        )
+    );
+}
+
+#[test]
+fn an_empty_base_url_variable_selects_the_default_endpoint() {
+    let setup = Setup::new();
+    let checks = report(
+        setup
+            .doctor()
+            .env("OPENAI_API_KEY", "fixture-key")
+            .env("ANTHROPIC_BASE_URL", "")
+            .env("OPENAI_BASE_URL", "")
+            .env("GEMINI_BASE_URL", ""),
+        0,
+    );
+    assert!(
+        !checks
+            .iter()
+            .any(|c| c["name"].as_str().unwrap().starts_with("transport.")),
+        "{checks:?}"
+    );
+    assert_eq!(check(&checks, "role.main")["status"], "ok");
+}
+
+/// The account's home directory from the user database, looked up by name so
+/// that `HOME` plays no part.
+#[cfg(unix)]
+fn account_home() -> String {
+    let output = Command::new("sh")
+        .args(["-c", r#"eval "printf %s ~$(id -un)""#])
+        .env_remove("HOME")
+        .output()
+        .expect("look up the account's home directory");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).expect("UTF-8 home directory")
+}
+
+/// Runs doctor with `HOME` set to `home`, or removed for `None`, and without
+/// `VERONA_HOME` or the XDG variables, so the storage roots come from the
+/// home directory. A working directory that does not exist stops doctor
+/// after the home and storage checks, before it reads configuration or
+/// credentials under the account's real home.
+#[cfg(unix)]
+fn doctor_with_home(home: Option<&str>) -> Vec<Value> {
+    let dir = tempfile::tempdir().expect("create temporary directory");
+    let missing = dir.path().join("missing");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .arg("doctor")
+        .arg("-C")
+        .arg(missing);
+    if let Some(home) = home {
+        command.env("HOME", home);
+    }
+    report(&mut command, 1)
+}
+
+#[cfg(unix)]
+#[test]
+fn storage_roots_and_the_permission_home_agree_when_home_is_unset_or_empty() {
+    let account = account_home();
+    assert!(std::path::Path::new(&account).is_absolute(), "{account:?}");
+    for home in [None, Some("")] {
+        let checks = doctor_with_home(home);
+        let reported = check(&checks, "home");
+        assert_eq!(reported["status"], "ok", "HOME={home:?}: {reported}");
+        assert_eq!(reported["message"], account.as_str(), "HOME={home:?}");
+        for root in ["config", "data", "state", "cache", "logs"] {
+            let message = check(&checks, &format!("storage.{root}"))["message"]
+                .as_str()
+                .expect("storage message");
+            assert!(
+                std::path::Path::new(message).starts_with(&account),
+                "HOME={home:?}: storage.{root} is {message:?}, outside {account:?}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_home_gives_neither_storage_roots_nor_a_permission_home() {
+    let checks = doctor_with_home(Some("relative/home"));
+    assert_eq!(check(&checks, "home")["status"], "warning");
+    let storage = check(&checks, "storage");
+    assert_eq!(storage["status"], "failed");
+    assert!(
+        storage["message"]
+            .as_str()
+            .expect("storage message")
+            .contains("absolute home directory"),
+        "{storage}"
+    );
+    assert!(
+        !checks
+            .iter()
+            .any(|c| c["name"].as_str().unwrap().starts_with("storage.")),
+        "{checks:?}"
+    );
 }
 
 // The CLI accepts these handlers but cannot end a session to run them (#795).
@@ -588,9 +818,9 @@ fn session_end_hooks_are_a_warning_and_invalid_hook_settings_still_fail() {
     );
 
     setup.user_file("");
-    fs::create_dir_all(setup.0.join("home/.claude")).expect("create Claude home");
+    fs::create_dir_all(setup.root.join("home/.claude")).expect("create Claude home");
     fs::write(
-        setup.0.join("home/.claude/settings.json"),
+        setup.root.join("home/.claude/settings.json"),
         serde_json::json!({"hooks":{
             "SessionEnd":[{"hooks":[{"type":"command","command":"echo done"}]}]
         }})

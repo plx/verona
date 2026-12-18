@@ -31,10 +31,15 @@
 //! ([`HttpResponse::bytes_limited`] and [`HttpResponse::text_limited`]), which
 //! fail with [`BodyError::TooLarge`] rather than buffer an unbounded body. A
 //! streaming decoder reads [`HttpResponse::into_byte_stream`] instead.
+//!
+//! A client reads the wall-clock time from its [`Clock`]
+//! ([`HttpClient::with_clock`], [`SystemClock`] by default), never from the
+//! system directly. It measures a `retry-after` date and a rate-limit reset
+//! time against that clock, so a test can fix the times it sees.
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
@@ -45,6 +50,7 @@ use http::{Method, StatusCode};
 use crate::adapter::Credentials;
 use crate::ratelimit::{RateLimitError, RateLimitKey, RateLimits, Reservation, TokenBudget};
 use crate::retry::Retryable;
+use verona_types::time::{Clock, SystemClock, Timestamp};
 
 /// The user agent sent with every request: `verona/<crate version>`.
 pub const USER_AGENT: &str = concat!("verona/", env!("CARGO_PKG_VERSION"));
@@ -315,12 +321,13 @@ macro_rules! client_policy {
 
 /// The HTTP client shared by every provider adapter.
 ///
-/// Cloning is cheap and shares the connection pool.
+/// Cloning is cheap and shares the connection pool and the clock.
 #[derive(Debug, Clone)]
 pub struct HttpClient {
     inner: reqwest::Client,
     config: Arc<HttpConfig>,
     rate_limits: RateLimits,
+    clock: Arc<dyn Clock>,
 }
 
 impl HttpClient {
@@ -392,7 +399,23 @@ impl HttpClient {
             inner,
             config: Arc::new(config),
             rate_limits: RateLimits::shared(),
+            clock: Arc::new(SystemClock),
         })
+    }
+
+    /// Reads the wall-clock time from `clock` instead of the system's. The
+    /// client measures a `retry-after` date and a rate-limit reset time
+    /// against it.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The clock this client reads the wall-clock time from.
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
     }
 
     /// Uses an explicit admission registry for model calls. Clients that
@@ -403,9 +426,16 @@ impl HttpClient {
         self
     }
 
-    /// Admits a model request under its provider and credential limits,
+    /// Admits a model request under its quota scope and credential limits,
     /// then observes quota headers before reading a success or error body.
     /// The first-byte timeout starts after admission.
+    ///
+    /// `quota` is the quota scope: requests with the same scope, URL origin
+    /// and credential share one queue and one set of learned limits (see
+    /// [`RateLimitKey`]). It is often the adapter's id, but an endpoint with
+    /// limits of its own gets a scope of its own, such as
+    /// `anthropic/count_tokens`, and so does each Vertex project. It is not
+    /// a provider's registration key.
     ///
     /// # Errors
     ///
@@ -414,11 +444,11 @@ impl HttpClient {
     pub async fn execute_model(
         &self,
         request: reqwest::Request,
-        provider: &str,
+        quota: &str,
         credentials: Credentials,
         budget: TokenBudget,
     ) -> Result<HttpResponse, HttpError> {
-        let key = RateLimitKey::new(provider, request.url(), &credentials);
+        let key = RateLimitKey::new(quota, request.url(), &credentials);
         drop(credentials);
         let reservation = self.rate_limits.acquire(key, budget).await?;
         self.execute_inner(request, Some(reservation)).await
@@ -496,7 +526,7 @@ impl HttpClient {
         .map_err(HttpError::from_send)?;
 
         if let Some(reservation) = reservation {
-            reservation.observe(response.status(), response.headers());
+            reservation.observe(response.status(), response.headers(), self.clock.now());
         }
         let request_id = find_request_id(response.headers(), &self.config.request_id_headers);
         let response = HttpResponse {
@@ -508,7 +538,7 @@ impl HttpClient {
             Ok(response)
         } else {
             Err(response
-                .into_status_error(self.config.max_error_body_bytes)
+                .into_status_error(self.config.max_error_body_bytes, self.clock.as_ref())
                 .await)
         }
     }
@@ -698,11 +728,7 @@ impl HttpResponse {
         self.inner
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 gives HttpClient an injected clock for parse_retry_after"
-    )]
-    async fn into_status_error(mut self, max_body: usize) -> HttpError {
+    async fn into_status_error(mut self, max_body: usize, clock: &dyn Clock) -> HttpError {
         let status = self.inner.status();
         let headers = self.inner.headers().clone();
         let mut body = Vec::new();
@@ -723,7 +749,7 @@ impl HttpResponse {
         body.truncate(max_body);
         HttpError::Status(Box::new(HttpStatusError {
             status,
-            retry_after: parse_retry_after(&headers, SystemTime::now()),
+            retry_after: parse_retry_after(&headers, clock.now()),
             should_retry: parse_should_retry(&headers),
             request_id: self.request_id,
             headers,
@@ -778,10 +804,11 @@ pub fn parse_should_retry(headers: &HeaderMap) -> Option<bool> {
 /// The server's retry hint, relative to `now`.
 ///
 /// `retry-after-ms` (milliseconds) wins over `retry-after`, which may hold
-/// seconds or an HTTP date. A date in the past means "retry now". Values that
-/// do not parse are ignored.
+/// seconds or an HTTP date. A date is measured from `now`, and a date that
+/// is not after `now` means "retry now". Values that do not parse are
+/// ignored.
 #[must_use]
-pub fn parse_retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+pub fn parse_retry_after(headers: &HeaderMap, now: Timestamp) -> Option<Duration> {
     let millis = headers
         .get(RETRY_AFTER_MS_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -795,12 +822,13 @@ pub fn parse_retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duratio
         return Some(Duration::from_secs(seconds));
     }
     let at = parse_http_date(value)?;
-    Some(at.duration_since(now).unwrap_or(Duration::ZERO))
+    Some(at.saturating_duration_since(now))
 }
 
 /// Parses an IMF-fixdate such as `Sun, 06 Nov 1994 08:49:37 GMT`, the only
-/// date format RFC 9110 requires senders to use.
-fn parse_http_date(value: &str) -> Option<SystemTime> {
+/// date format RFC 9110 requires senders to use. A date before 1970 does
+/// not parse.
+fn parse_http_date(value: &str) -> Option<Timestamp> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -828,7 +856,7 @@ fn parse_http_date(value: &str) -> Option<SystemTime> {
     }
     let days = u64::try_from(days_from_civil(year, month, day)).ok()?;
     let secs = days * 86_400 + hour * 3_600 + minute * 60 + second;
-    UNIX_EPOCH.checked_add(Duration::from_secs(secs))
+    Some(Timestamp::from_unix_secs(i64::try_from(secs).ok()?))
 }
 
 /// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
@@ -850,6 +878,9 @@ mod tests {
 
     use super::*;
 
+    /// Any time will do where a hint holds no date.
+    const NOW: Timestamp = Timestamp::from_millis(1_765_000_000_000);
+
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
         for (name, value) in pairs {
@@ -864,27 +895,16 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a delay in seconds does not depend on the current time"
-    )]
     fn retry_after_seconds() {
         let h = headers(&[("retry-after", "7")]);
-        assert_eq!(
-            parse_retry_after(&h, SystemTime::now()),
-            Some(Duration::from_secs(7))
-        );
+        assert_eq!(parse_retry_after(&h, NOW), Some(Duration::from_secs(7)));
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a delay in milliseconds does not depend on the current time"
-    )]
     fn retry_after_ms_wins() {
         let h = headers(&[("retry-after", "7"), ("retry-after-ms", "1500")]);
         assert_eq!(
-            parse_retry_after(&h, SystemTime::now()),
+            parse_retry_after(&h, NOW),
             Some(Duration::from_millis(1500))
         );
     }
@@ -892,17 +912,27 @@ mod tests {
     #[test]
     fn retry_after_http_date() {
         let h = headers(&[("retry-after", "Sun, 06 Nov 1994 08:49:37 GMT")]);
-        let now = UNIX_EPOCH + Duration::from_secs(784_111_777 - 30);
+        let now = Timestamp::from_unix_secs(784_111_777 - 30);
         assert_eq!(parse_retry_after(&h, now), Some(Duration::from_secs(30)));
-        let later = UNIX_EPOCH + Duration::from_secs(784_111_777 + 30);
+        let part = Timestamp::from_millis(784_111_777_000 - 1_250);
+        assert_eq!(
+            parse_retry_after(&h, part),
+            Some(Duration::from_millis(1_250))
+        );
+        let at = Timestamp::from_unix_secs(784_111_777);
+        assert_eq!(parse_retry_after(&h, at), Some(Duration::ZERO));
+        let later = Timestamp::from_unix_secs(784_111_777 + 30);
         assert_eq!(parse_retry_after(&h, later), Some(Duration::ZERO));
+        assert_eq!(
+            parse_retry_after(&h, Timestamp::MIN),
+            Some(Duration::from_millis(
+                784_111_777_000 + i64::MIN.unsigned_abs()
+            ))
+        );
+        assert_eq!(parse_retry_after(&h, Timestamp::MAX), Some(Duration::ZERO));
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "invalid values are ignored whatever the current time"
-    )]
     fn retry_after_garbage_is_ignored() {
         for value in [
             "soon",
@@ -915,19 +945,21 @@ mod tests {
         ] {
             let mut h = HeaderMap::new();
             h.insert(RETRY_AFTER, HeaderValue::from_str(value).expect("valid"));
-            assert_eq!(parse_retry_after(&h, SystemTime::now()), None, "{value}");
+            assert_eq!(parse_retry_after(&h, NOW), None, "{value}");
         }
     }
 
     #[test]
     fn http_date_matches_known_epoch_seconds() {
         let at = parse_http_date("Thu, 01 Jan 1970 00:00:00 GMT").expect("parses");
-        assert_eq!(at, UNIX_EPOCH);
+        assert_eq!(at, Timestamp::UNIX_EPOCH);
         let at = parse_http_date("Thu, 10 Dec 2026 18:00:00 GMT").expect("parses");
         assert_eq!(
-            at.duration_since(UNIX_EPOCH).expect("after epoch"),
+            at.saturating_duration_since(Timestamp::UNIX_EPOCH),
             Duration::from_hours(499_146)
         );
+        let at = parse_http_date("Fri, 31 Dec 9999 23:59:59 GMT").expect("parses");
+        assert_eq!(at, Timestamp::from_unix_secs(253_402_300_799));
     }
 
     #[test]

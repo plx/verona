@@ -14,7 +14,7 @@ use url::{Host, Url};
 use verona_permissions::domain::destination;
 use verona_provider::{
     http::{BodyError, HttpClient, HttpConfig},
-    request::{CanonicalRequest, ReasoningEffort, ToolSpec},
+    request::{CanonicalRequest, ToolSpec},
 };
 use verona_tools::{
     context::ToolContext,
@@ -22,6 +22,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::{ByteSize, ReasoningEffort};
 
 /// The shared name for native and harness web search.
 pub const WEB_SEARCH: &str = "web_search";
@@ -243,7 +244,10 @@ impl WebSearch {
             .bytes_limited(MAX_BODY)
             .await
             .map_err(|error| match error {
-                BodyError::TooLarge { .. } => ToolError::failed("Search response exceeds 1 MiB."),
+                BodyError::TooLarge { .. } => ToolError::failed(format!(
+                    "Search response exceeds {}.",
+                    ByteSize::from_len(MAX_BODY)
+                )),
                 BodyError::Read(_) => ToolError::failed("Search response was interrupted."),
             })?;
         results(&body)
@@ -316,9 +320,9 @@ impl Tool for WebSearch {
             args.as_object().is_some_and(|a| a.len() == 1)
                 && !q.trim().is_empty() && q.chars().count() <= MAX_QUERY
                 && !q.chars().any(char::is_control)
-        }).ok_or_else(|| ToolError::invalid_arguments(
-            "Expected only a nonempty query of up to 512 characters without control characters.",
-        ))?;
+        }).ok_or_else(|| ToolError::invalid_arguments(format!(
+            "Expected only a nonempty query of up to {MAX_QUERY} characters without control characters.",
+        )))?;
         tokio::select! {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),

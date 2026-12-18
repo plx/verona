@@ -3,15 +3,17 @@
 //!
 //! Open a [`ProjectStore`] with [`ModelIndexer`](crate::catalog::ModelIndexer)
 //! in the project's data directory. Creation and resumption commit ordinary
-//! model events. Listing reads only the project's rebuildable catalog.
+//! model events, whose ids and times come from the store's id source and
+//! clock ([`ProjectStore::with_ids`], [`ProjectStore::with_clock`]). Listing
+//! reads only the project's rebuildable catalog.
 
 use std::fs::{File, OpenOptions, TryLockError};
 
 use verona_model::apply::Payload;
 use verona_model::control::ConfigApplied;
 use verona_model::event::{EventPayload, RawEvent};
-use verona_model::id::{IdGen, Seq, SessionId, SystemIdGen};
-use verona_model::refs::{ActorRef, Timestamp};
+use verona_model::id::{EventId, Seq, SessionId};
+use verona_model::refs::ActorRef;
 use verona_model::session::{
     SealReason, SessionCreated, SessionProjectAssigned, SessionRenamed, SessionResumed,
     SessionSealed,
@@ -19,9 +21,9 @@ use verona_model::session::{
 use verona_model::state::SessionState;
 
 use crate::catalog::{CatalogError, SessionRecord};
-use crate::journal::{Journal, JournalError, UnixMillis};
+use crate::journal::{Journal, JournalError};
 use crate::layout::ProjectStore;
-use crate::objects::{Digest, ObjectError, ObjectStore};
+use crate::objects::{ObjectError, ObjectStore};
 use crate::projections::{ProjectionError, Projector};
 
 /// Recorded inputs for a new session (spec 3.1). The project key and
@@ -39,7 +41,6 @@ pub struct SessionStart {
 
 /// A session lifecycle or writer-lease operation failed.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SessionError {
     /// No journaled events exist for this ID in the selected project.
     #[error("session {0} has no events in this project")]
@@ -279,17 +280,16 @@ impl ProjectStore {
         let mut events = Vec::new();
         for payload in payloads {
             if let Payload::ConfigApplied(config) = &payload {
-                self.objects()
-                    .meta(&Digest::from_bytes(*config.values_ref.digest()))?;
+                self.objects().meta(config.values_ref.as_digest())?;
             }
             seq = seq
                 .next()
                 .ok_or(JournalError::OutOfRange("sequence number"))?;
             events.push(RawEvent {
-                id: SystemIdGen.next_id(),
+                id: EventId::from_uuid(self.ids().next_uuid()),
                 session_id: session,
                 seq,
-                recorded_at: Timestamp::from_millis(UnixMillis::now().0),
+                recorded_at: self.clock().now(),
                 occurred_at: None,
                 kind: payload.kind(),
                 schema_version: payload.current_schema_version(),
@@ -311,12 +311,17 @@ impl ProjectStore {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf, sync::Arc};
+    use std::{fs, sync::Arc};
 
     use verona_model::{
-        apply::AnyEvent, control::ConfigLayer, event::EventKind, id::ObjectRef,
+        apply::AnyEvent,
+        control::ConfigLayer,
+        event::EventKind,
+        id::{IdGen, ObjectRef, SequentialIdGen, SystemIdGen},
+        refs::Timestamp,
         session::ProjectBasis,
     };
+    use verona_types::time::ManualClock;
 
     use super::*;
     use crate::{
@@ -326,24 +331,16 @@ mod tests {
         schema::StoreOptions,
     };
 
-    struct Projects(PathBuf);
+    /// Project directories under one temporary directory, removed on drop.
+    struct Projects(tempfile::TempDir);
 
     impl Projects {
         fn new() -> Self {
-            Self(std::env::temp_dir().join(format!(
-                "verona-sessions-{}",
-                SystemIdGen.next_id::<SessionId>()
-            )))
+            Self(tempfile::tempdir().unwrap())
         }
 
         fn open(&self, name: &str) -> ProjectStore {
-            ProjectStore::open(self.0.join(name), Arc::new(ModelIndexer)).unwrap()
-        }
-    }
-
-    impl Drop for Projects {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            ProjectStore::open(self.0.path().join(name), Arc::new(ModelIndexer)).unwrap()
         }
     }
 
@@ -364,7 +361,7 @@ mod tests {
         let stored = store.objects().put(&MediaType::JSON, bytes).unwrap();
         ConfigApplied {
             layer,
-            values_ref: ObjectRef::from_digest(*stored.meta.digest.as_bytes()),
+            values_ref: stored.meta.object_ref(),
             source: None,
         }
     }
@@ -523,18 +520,70 @@ mod tests {
         assert_eq!(other.list_sessions().unwrap()[0].session_id, other_id);
         let store = dirs.open("one");
         // If listing scans a journal, it cannot produce this record.
-        fs::rename(store.session_path(&id), dirs.0.join("offline.db")).unwrap();
+        fs::rename(store.session_path(&id), dirs.0.path().join("offline.db")).unwrap();
         let listed = store.list_sessions().unwrap();
         assert_eq!(listed.len(), 1);
         let record = &listed[0];
         assert_eq!(record.session_id, id);
-        assert_eq!(record.created_at, Some(UnixMillis(created_at.as_millis())));
-        assert_eq!(
-            record.last_used_at,
-            Some(UnixMillis(last_used_at.as_millis()))
-        );
+        assert_eq!(record.created_at, Some(created_at));
+        assert_eq!(record.last_used_at, Some(last_used_at));
         assert_eq!(record.title.as_deref(), Some("Build"));
         assert_eq!(record.working_dir.as_deref(), Some("/src/one"));
+    }
+
+    #[test]
+    fn lifecycle_events_take_their_ids_and_times_from_the_store() {
+        let dirs = Projects::new();
+        let clock = Arc::new(ManualClock::new(Timestamp::from_millis(1_000)));
+        let store = dirs
+            .open("one")
+            .with_ids(Arc::new(SequentialIdGen::new()))
+            .with_clock(clock.clone());
+        let id = SystemIdGen.next_id();
+        let created = store.create_session(id, start()).unwrap();
+        clock.set(Timestamp::from_millis(5_000));
+        let resumed = store
+            .resume_session(id, created.applied_through_seq.unwrap(), [])
+            .unwrap();
+
+        let expected = SequentialIdGen::new();
+        let expected_id = || -> EventId { expected.next_id() };
+        let events = store.read_events(&id, Seq::ZERO).unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| (&e.kind, e.id, e.recorded_at))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    &EventKind::SessionCreated,
+                    expected_id(),
+                    Timestamp::from_millis(1_000)
+                ),
+                (
+                    &EventKind::SessionProjectAssigned,
+                    expected_id(),
+                    Timestamp::from_millis(1_000)
+                ),
+                (
+                    &EventKind::SessionRenamed,
+                    expected_id(),
+                    Timestamp::from_millis(1_000)
+                ),
+                (
+                    &EventKind::SessionResumed,
+                    expected_id(),
+                    Timestamp::from_millis(5_000)
+                ),
+            ]
+        );
+        assert_eq!(
+            resumed.last_recorded_at,
+            Some(Timestamp::from_millis(5_000))
+        );
+        let listed = store.list_sessions().unwrap();
+        assert_eq!(listed[0].created_at, Some(Timestamp::from_millis(1_000)));
+        assert_eq!(listed[0].last_used_at, Some(Timestamp::from_millis(5_000)));
     }
 
     #[test]

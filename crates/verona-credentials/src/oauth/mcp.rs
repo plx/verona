@@ -23,12 +23,15 @@ mod tests;
 
 pub use registration::ClientMetadata;
 
+use std::sync::Arc;
+
 use serde::Deserialize;
 use url::Url;
+use verona_types::time::{Clock, SystemClock};
 
 use super::{OAuthAccount, OAuthClient, OAuthError, http};
 use crate::{
-    keychain::{CredentialStore, StoreError},
+    keychain::{CredentialName, CredentialStore, StoreError},
     secret::ApiKey,
 };
 
@@ -115,6 +118,7 @@ pub enum McpError {
 pub struct TokenStore {
     grants: CredentialStore,
     registrations: CredentialStore,
+    clock: Arc<dyn Clock>,
 }
 
 impl TokenStore {
@@ -124,13 +128,23 @@ impl TokenStore {
         Self {
             grants: store.native_vault("mcp-grants"),
             registrations: store.native_vault("mcp-clients"),
+            clock: Arc::new(SystemClock),
         }
+    }
+
+    /// Decides whether a grant is fresh, and stamps new grants, by the time
+    /// `clock` reads instead of the system's ([`OAuthAccount::with_clock`]).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     fn account(&self, target: &Target) -> OAuthAccount {
         OAuthAccount {
             store: self.grants.clone(),
             name: key("verona.mcp.grant.v1", &target.issuer, &target.resource),
+            clock: self.clock.clone(),
         }
     }
 
@@ -205,11 +219,13 @@ impl TokenStore {
     }
 }
 
-fn key(domain: &'static str, issuer: &str, subject: &str) -> String {
+/// The credential name for an issuer and a subject: a BLAKE3 hash keyed by
+/// `domain`, written as 64 hex digits.
+fn key(domain: &'static str, issuer: &str, subject: &str) -> CredentialName {
     let mut digest = blake3::Hasher::new_derive_key(domain);
     // Frame the tuple so adjacent issuer and resource bytes cannot overlap.
     digest.update(&(issuer.len() as u64).to_be_bytes());
     digest.update(issuer.as_bytes());
     digest.update(subject.as_bytes());
-    digest.finalize().to_hex().to_string()
+    CredentialName::from_hash(&digest.finalize())
 }

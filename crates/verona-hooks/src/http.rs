@@ -1,12 +1,10 @@
 //! Host-supplied HTTP handlers using the native hook protocol (#277).
 
-use std::{
-    fmt,
-    time::{Duration, Instant},
-};
+use std::{fmt, time::Duration};
 
 use async_trait::async_trait;
 use reqwest::Url;
+use tokio::time::Instant;
 use verona_provider::http::{BodyError, HttpClient, HttpConfig, ProxyConfig};
 
 use crate::{FailurePolicy, Handler, Outcome, Request};
@@ -44,10 +42,6 @@ impl HttpHook {
     /// # Errors
     /// Rejects zero or unrepresentable timeouts, invalid URLs, URL
     /// credentials and fragments, and HTTP client configuration failures.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: this only checks that the timeout fits in an Instant"
-    )]
     pub fn new(
         endpoint: &str,
         timeout: Duration,

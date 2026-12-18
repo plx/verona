@@ -1,44 +1,44 @@
 //! Exercise the model inspection CLI with isolated configuration (#198).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process, with the parent's PATH"
+)]
+
 use serde_json::Value;
 use std::{
     fs,
     path::PathBuf,
     process::{Command, Output},
 };
-use verona_model::id::{IdGen, SessionId, SystemIdGen};
 
-struct Project(PathBuf);
+/// A temporary directory for one test, removed on drop.
+struct Project {
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
 
 impl Project {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "verona-models-test-{}",
-            SystemIdGen.next_id::<SessionId>()
-        ));
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = dir.path().to_path_buf();
         fs::create_dir_all(root.join("project/.verona")).expect("project directory");
         fs::create_dir_all(root.join("home/config")).expect("user directory");
-        Self(root)
+        Self { root, _dir: dir }
     }
 
     fn models(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
         cmd.env_clear()
-            .env("HOME", &self.0)
+            .env("HOME", &self.root)
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("VERONA_HOME", self.0.join("home"))
+            .env("VERONA_HOME", self.root.join("home"))
             .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
             .arg("models")
             .arg("-C")
-            .arg(self.0.join("project"))
+            .arg(self.root.join("project"))
             .args(args);
         cmd
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -86,11 +86,11 @@ fn bundled_catalog_is_sorted_and_independent_of_configuration_or_credentials() {
 fn explains_every_skipped_provider_fallback_and_field_layer_in_both_formats() {
     let p = Project::new();
     fs::write(
-        p.0.join("home/config/config.toml"),
+        p.root.join("home/config/config.toml"),
         "[providers.anthropic.roles.main.params]\nmax_output_tokens = 1024\n",
     )
     .expect("user config");
-    fs::write(p.0.join("project/.verona/config.toml"),"[roles.\"review.ops\"]\nfallback = 'main'\n[providers.anthropic.roles.main]\neffort = 'medium'\n").expect("project config");
+    fs::write(p.root.join("project/.verona/config.toml"),"[roles.\"review.ops\"]\nfallback = 'main'\n[providers.anthropic.roles.main]\neffort = 'medium'\n").expect("project config");
     let args = [
         "resolve",
         "review.ops",
@@ -150,7 +150,7 @@ fn explains_every_skipped_provider_fallback_and_field_layer_in_both_formats() {
 fn missing_key_and_unknown_role_produce_an_explanation_and_exit_one() {
     let p = Project::new();
     fs::write(
-        p.0.join("home/config/config.toml"),
+        p.root.join("home/config/config.toml"),
         "[credentials.anthropic]\nenv = ['WORK_KEY']\n",
     )
     .expect("host config");
@@ -175,7 +175,7 @@ fn missing_key_and_unknown_role_produce_an_explanation_and_exit_one() {
     assert!(unknown["error"].as_str().unwrap().contains("unknown-role"));
     assert_eq!(unknown["trace"], serde_json::json!([]));
     assert!(
-        !p.0.join("home/data").exists(),
+        !p.root.join("home/data").exists(),
         "model inspection must not create a session"
     );
 }
@@ -183,8 +183,8 @@ fn missing_key_and_unknown_role_produce_an_explanation_and_exit_one() {
 #[test]
 fn project_credential_helpers_do_not_run_and_invalid_role_settings_are_json_errors() {
     let p = Project::new();
-    let marker = p.0.join("helper-ran");
-    let file = p.0.join("project/.verona/config.toml");
+    let marker = p.root.join("helper-ran");
+    let file = p.root.join("project/.verona/config.toml");
     fs::write(
         &file,
         format!(
@@ -240,7 +240,7 @@ fn malformed_host_credentials_keep_their_values_out_of_diagnostics() {
     let p = Project::new();
     let sensitive = "fixture-value-that-must-stay-private";
     fs::write(
-        p.0.join("home/config/config.toml"),
+        p.root.join("home/config/config.toml"),
         format!("[credentials.anthropic]\nenv = '{sensitive}'\n"),
     )
     .unwrap();

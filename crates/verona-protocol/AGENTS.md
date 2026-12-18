@@ -10,17 +10,17 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Depends only on `verona-model`, `verona-content` and `verona-types`. A
   type from another crate gets a wire mirror here, and `verona-core`
   converts it. Add a mirror only with the production code that builds it.
-  Today nothing builds `Durable::ApprovalRequested` or `ApprovalResolved`,
-  and no issue changes that.
 
 ## Rules
 
-- Change the protocol only by adding. Never rename or remove a method,
-  notification, field, serde tag, variant or error code, and give a new
-  field in anything a client sends `#[serde(default)]`. Raising `VERSION`
-  cuts off every client.
+- Change the protocol only by adding. The one exception, approved by the
+  owner, is #827's removal of `Durable::ApprovalRequested` and
+  `ApprovalResolved`, which nothing had ever built or sent. Never rename or
+  remove a method, notification, field, serde tag, variant or error code,
+  and give a new field in anything a client sends `#[serde(default)]`.
+  Raising `VERSION` cuts off every client.
 - Keep `#[non_exhaustive]` on wire types: Rust code outside the workspace
-  matches them. #758 removes it from types elsewhere.
+  matches them.
 - Add a new notification, method or top-level params type to `schema()`
   (`crates/verona-protocol/src/bindings.rs`) by hand, or the schema omits
   it and the drift test still passes.
@@ -42,8 +42,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `CommandId` (`crates/verona-protocol/src/command.rs`) is the client's id,
   not `verona_model::id::CommandId`. #780 renames it `ClientCommandId` and
   merges this crate's `ApprovalId` with `verona-permissions`'.
-- `DurableEvent.recorded_at_ms` is an `i64` until #762 makes it a
-  `Timestamp`. Role, provider and model fields are `String` until #759.
+- `DurableEvent.recorded_at_ms` is a `Timestamp` that the schema and the
+  bindings describe as `i64`. Role, provider and model fields are `String`
+  until #759.
 
 ## Tests
 

@@ -17,7 +17,7 @@ use verona_permissions::{
 };
 
 use super::super::{Disposition as Use, Record, Request, ResultRecord, Subject, hash, records};
-use super::{Error, Session, Settings, Skip};
+use super::{ConsultationError, Session, Settings, Skip};
 use crate::controls::read_object;
 
 /// One proposal, including cases omitted from the corpus for privacy or shape.
@@ -129,13 +129,17 @@ fn history(auth: &Authorization) -> Vec<Review> {
     rows
 }
 
-fn mismatch() -> Error {
-    Error::Evaluation(eval::Error::Invalid(
+fn mismatch() -> ConsultationError {
+    ConsultationError::Evaluation(eval::EvalError::Invalid(
         "shadow operation or decision identity",
     ))
 }
 
-fn join(session: &Session, request: &Request, input: eval::Input) -> Result<Case, Error> {
+fn join(
+    session: &Session,
+    request: &Request,
+    input: eval::Input,
+) -> Result<Case, ConsultationError> {
     let Subject::Tool {
         operation_id,
         invocation_id,
@@ -212,7 +216,7 @@ struct Group {
 }
 
 impl Group {
-    fn finish(mut self) -> Result<Dataset, Error> {
+    fn finish(mut self) -> Result<Dataset, ConsultationError> {
         if self.cases.is_empty() {
             return Ok(self.dataset);
         }
@@ -229,7 +233,7 @@ impl Group {
                     sample: settings.sample,
                 })
             })
-            .collect::<Result<_, eval::Error>>()?;
+            .collect::<Result<_, eval::EvalError>>()?;
         let corpus = Corpus::new(
             Manifest {
                 schema_version: eval::SCHEMA_VERSION,
@@ -244,7 +248,7 @@ impl Group {
             revision: settings.revision.clone(),
             model: self.dataset.model.clone(),
             split: Split::Development,
-            policies: vec![settings.policy()?],
+            policies: vec![settings.policy()],
             cases: vec![],
         };
         let mut observations = BTreeMap::new();
@@ -278,7 +282,7 @@ impl Group {
 /// # Errors
 /// Returns an error on a corrupt record, inconsistent binding or invalid
 /// evaluator packet. Never matches a late answer to a new operation.
-pub fn export(session: &Session) -> Result<Vec<Dataset>, Error> {
+pub fn export(session: &Session) -> Result<Vec<Dataset>, ConsultationError> {
     let mut results = BTreeMap::new();
     let mut prepared = Vec::new();
     for (event, record) in records(session)? {

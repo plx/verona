@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -12,6 +12,7 @@ use oauth2::{PkceCodeChallenge, PkceCodeVerifier};
 use serde_json::json;
 use tempfile::TempDir;
 use verona_config::paths::StorageLayout;
+use verona_types::time::ManualClock;
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{header, method, path},
@@ -23,8 +24,13 @@ use crate::resolve::{CredentialResolver, CredentialsConfig, KeySource};
 fn fixture(name: &str) -> (TempDir, CredentialStore, OAuthAccount) {
     let dir = TempDir::new().unwrap();
     let store = CredentialStore::simulated(&StorageLayout::under_home(dir.path()));
-    let account = OAuthAccount::new(&store, name);
+    let account = OAuthAccount::new(&store, name.parse().unwrap());
     (dir, store, account)
+}
+
+/// A clock that reads `secs` whole seconds after the Unix epoch.
+fn at(secs: i64) -> Arc<ManualClock> {
+    Arc::new(ManualClock::new(Timestamp::from_unix_secs(secs)))
 }
 
 fn fields(bytes: &[u8]) -> BTreeMap<String, String> {
@@ -101,7 +107,7 @@ async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() 
                         .append_pair("state", "unrelated-state")
                         .append_pair("code", "not-redeemed");
                     let web = reqwest::blocking::Client::builder()
-                        .timeout(std::time::Duration::from_secs(5))
+                        .timeout(Duration::from_secs(5))
                         .build()
                         .unwrap();
                     assert_eq!(web.get(wrong).send().unwrap().status(), 400);
@@ -114,13 +120,17 @@ async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() 
     })
     .await
     .unwrap();
-    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new())
-        .with_store(store.clone());
+    let resolver =
+        CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
+            .with_store(store.clone());
     let credential = resolver.resolve("service").unwrap();
     assert_eq!(credential.key.expose_secret(), "synthetic-access");
     assert_eq!(credential.source, KeySource::OAuth(account.clone()));
-    assert_eq!(OAuthAccount::names(&store).unwrap(), ["service"]);
-    assert_eq!(store.list().unwrap(), Vec::<String>::new());
+    assert_eq!(
+        OAuthAccount::names(&store).unwrap(),
+        ["service".parse().unwrap()]
+    );
+    assert_eq!(store.list().unwrap(), Vec::<CredentialName>::new());
     assert!(!format!("{account:?} {credential:?}").contains("synthetic-"));
     assert!(account.remove().unwrap());
     assert!(resolver.resolve("service").is_err());
@@ -183,7 +193,7 @@ async fn device_code_prompts_without_disclosing_the_device_secret_and_observes_p
                 Ok(())
             })
             .unwrap();
-        assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+        assert!(start.elapsed() >= Duration::from_secs(1));
         assert_eq!(
             account.access_token().unwrap().unwrap().expose_secret(),
             "device-access"
@@ -206,7 +216,7 @@ async fn refresh_is_single_flight_per_account_and_honors_refresh_token_rotation(
             if calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 assert_eq!(args["refresh_token"], "original-refresh");
                 ResponseTemplate::new(200)
-                    .set_delay(std::time::Duration::from_millis(60))
+                    .set_delay(Duration::from_millis(60))
                     .set_body_json(json!({
                         "access_token": "first-access",
                         "refresh_token": "rotated-refresh",
@@ -239,23 +249,28 @@ async fn refresh_is_single_flight_per_account_and_honors_refresh_token_rotation(
         })
         .unwrap();
     tokio::task::spawn_blocking(move || {
+        let clock = at(89);
+        let account = account.with_clock(clock.clone());
         assert_eq!(
-            account.access_at(89).unwrap().unwrap().expose_secret(),
+            account.access_token().unwrap().unwrap().expose_secret(),
             "original-access"
         );
+        clock.set(Timestamp::from_unix_secs(90));
         thread::scope(|scope| {
             for _ in 0..12 {
-                let independent = OAuthAccount::new(&store, "account");
+                let independent =
+                    OAuthAccount::new(&store, "account".parse().unwrap()).with_clock(clock.clone());
                 scope.spawn(move || {
                     assert_eq!(
-                        independent.access_at(90).unwrap().unwrap().expose_secret(),
+                        independent.access_token().unwrap().unwrap().expose_secret(),
                         "first-access"
                     );
                 });
             }
         });
+        clock.set(Timestamp::from_unix_secs(181));
         assert_eq!(
-            account.access_at(181).unwrap().unwrap().expose_secret(),
+            account.access_token().unwrap().unwrap().expose_secret(),
             "next-access"
         );
         assert_eq!(
@@ -321,14 +336,15 @@ async fn transient_refresh_errors_preserve_the_grant_for_a_successful_retry() {
         })
         .unwrap();
     tokio::task::spawn_blocking(move || {
+        let account = account.with_clock(at(20));
         for _ in 0..3 {
             assert!(matches!(
-                account.access_at(20),
+                account.access_token(),
                 Err(OAuthError::Unavailable)
             ));
         }
         assert_eq!(
-            account.access_at(20).unwrap().unwrap().expose_secret(),
+            account.access_token().unwrap().unwrap().expose_secret(),
             "recovered"
         );
     })
@@ -361,7 +377,8 @@ async fn rejected_refresh_preserves_grant_and_omits_server_text_from_errors() {
         })
         .unwrap();
     tokio::task::spawn_blocking(move || {
-        let err = account.access_at(20).unwrap_err();
+        let account = account.with_clock(at(20));
+        let err = account.access_token().unwrap_err();
         assert!(matches!(err, OAuthError::Refresh));
         let text = format!("{err} {err:?}");
         for private in ["private-server-detail", "previous-access", "old-refresh"] {
@@ -422,12 +439,127 @@ proptest::proptest! {
             "token_type": "bearer",
             "expires_in": seconds
         })).unwrap();
-        let record = Record::from_response(&client, &response, None, 100).unwrap();
+        let record = Record::from_response(&client, &response, None, Timestamp::from_unix_secs(100)).unwrap();
         let due = record.refresh_at.unwrap();
         let expiry = record.expires_at.unwrap();
         proptest::prop_assert!(100 < due && due < expiry);
-        proptest::prop_assert!(record.fresh(due - 1).unwrap().is_some());
+        proptest::prop_assert_eq!(expiry, 100 + seconds);
+        let due = Timestamp::from_unix_secs(i64::try_from(due).unwrap());
+        let before = Timestamp::from_millis(due.as_millis() - 1);
+        proptest::prop_assert!(record.fresh(before).unwrap().is_some());
         proptest::prop_assert!(record.fresh(due).unwrap().is_none());
-        proptest::prop_assert!(record.fresh(expiry).unwrap().is_none());
+        proptest::prop_assert!(record.fresh(Timestamp::from_unix_secs(i64::try_from(expiry).unwrap())).unwrap().is_none());
     }
+}
+
+#[test]
+fn records_keep_whole_seconds_and_freshness_compares_milliseconds() {
+    let client = OAuthClient::new("id", "https://issuer.example/token").unwrap();
+    let response = |refresh: bool| -> BasicTokenResponse {
+        let mut body = json!({"access_token": "sample", "token_type": "bearer", "expires_in": 100});
+        if refresh {
+            body["refresh_token"] = json!("refresh");
+        }
+        serde_json::from_value(body).unwrap()
+    };
+    // A grant that arrives part way through a second stores whole seconds,
+    // rounded down, and the stored JSON keeps its numbers.
+    let record = Record::from_response(
+        &client,
+        &response(true),
+        None,
+        Timestamp::from_millis(1_000_999),
+    )
+    .unwrap();
+    assert_eq!(
+        (record.expires_at, record.refresh_at),
+        (Some(1_100), Some(1_090))
+    );
+    let stored = serde_json::to_value(&record).unwrap();
+    assert_eq!(
+        (&stored["expires_at"], &stored["refresh_at"]),
+        (&json!(1_100), &json!(1_090))
+    );
+    assert!(
+        record
+            .fresh(Timestamp::from_millis(1_089_999))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        record
+            .fresh(Timestamp::from_millis(1_090_000))
+            .unwrap()
+            .is_none()
+    );
+
+    // Without a refresh token the expiry decides, and an expired grant fails.
+    let record = Record::from_response(
+        &client,
+        &response(false),
+        None,
+        Timestamp::from_unix_secs(1_000),
+    )
+    .unwrap();
+    assert!(
+        record
+            .fresh(Timestamp::from_millis(1_099_999))
+            .unwrap()
+            .is_some()
+    );
+    assert!(matches!(
+        record.fresh(Timestamp::from_unix_secs(1_100)),
+        Err(OAuthError::Expired)
+    ));
+
+    // A clock before the epoch stores 0 rather than wrapping, and a stored
+    // time past the range of `Timestamp` is never reached.
+    let record = Record::from_response(
+        &client,
+        &response(true),
+        None,
+        Timestamp::from_unix_secs(-1_000),
+    )
+    .unwrap();
+    assert_eq!((record.expires_at, record.refresh_at), (Some(0), Some(0)));
+    let record = Record::from_response(&client, &response(true), None, Timestamp::MAX).unwrap();
+    let last = u64::try_from(Timestamp::MAX.as_unix_secs()).unwrap();
+    assert_eq!(
+        (record.expires_at, record.refresh_at),
+        (Some(last), Some(last))
+    );
+    let mut forever = record;
+    forever.refresh_at = Some(u64::MAX);
+    assert!(
+        forever
+            .fresh(Timestamp::from_millis(i64::MAX - 1))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn an_account_stamps_new_grants_and_decides_freshness_by_its_clock() {
+    let (_home, store, account) = fixture("clocked");
+    let clock = at(1_000);
+    let account = account.with_clock(clock.clone());
+    let client = OAuthClient::new("id", "https://issuer.example/token").unwrap();
+    let response: BasicTokenResponse = serde_json::from_value(
+        json!({"access_token": "sample", "token_type": "bearer", "expires_in": 100}),
+    )
+    .unwrap();
+    account.replace(&client, &response).unwrap();
+    let record = account.read().unwrap().unwrap();
+    assert_eq!(record.expires_at, Some(1_100));
+    assert_eq!(
+        account.access_token().unwrap().unwrap().expose_secret(),
+        "sample"
+    );
+    clock.advance(Duration::from_secs(100));
+    assert!(matches!(account.access_token(), Err(OAuthError::Expired)));
+    // The same record read by the system's clock expired long ago.
+    assert!(matches!(
+        OAuthAccount::new(&store, "clocked".parse().unwrap()).access_token(),
+        Err(OAuthError::Expired)
+    ));
 }

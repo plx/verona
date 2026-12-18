@@ -1,7 +1,7 @@
 //! Score typed options with one-token log probabilities from a local or private
 //! OpenAI-compatible chat completions server (#163).
 
-use std::{collections::BTreeMap, fmt::Write, time::Instant};
+use std::{collections::BTreeMap, fmt::Write};
 
 use async_trait::async_trait;
 use minijinja::{Environment, UndefinedBehavior};
@@ -9,6 +9,7 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
+use tokio::time::Instant;
 use verona_config::{load::Config, schema::DECISION};
 use verona_provider::{
     adapter::Credentials,
@@ -243,10 +244,6 @@ impl DecisionBackend for LocalBackend {
     fn name(&self) -> &str {
         &self.name
     }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: the answer's latency"
-    )]
     async fn answer(
         &self,
         state: &DecisionState,

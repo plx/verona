@@ -16,7 +16,7 @@ async fn symbol_tools_obey_host_enablement_and_file_read_rules() {
         (false, "denied.sym"),
     ] {
         let f = Fixture::new();
-        let config = f.0.join("home/config");
+        let config = f.root.join("home/config");
         fs::create_dir_all(&config).unwrap();
         let script = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -25,9 +25,9 @@ async fn symbol_tools_obey_host_enablement_and_file_read_rules() {
         fs::write(config.join("config.toml"),format!(
             "[lsp]\ntools={enabled}\n[lsp.servers.fixture]\ncommand='python3'\nargs=['{script}','--record']\nlanguages={{fixture=['sym']}}\n[[permissions.rules]]\neffect='deny'\ntool={{name='read'}}\nargs=[{{path={{anchor='workspace',glob='{denied}'}}}}]\n"
         )).unwrap();
-        fs::write(f.0.join("source.sym"), "🚩 def greet():\ngreet()\n").unwrap();
-        fs::write(f.0.join("other.sym"), "\n\ngreet()\n").unwrap();
-        fs::write(f.0.join("denied.sym"), "hidden").unwrap();
+        fs::write(f.root.join("source.sym"), "🚩 def greet():\ngreet()\n").unwrap();
+        fs::write(f.root.join("other.sym"), "\n\ngreet()\n").unwrap();
+        fs::write(f.root.join("denied.sym"), "hidden").unwrap();
         let server = MockServer::start().await;
         let count = AtomicUsize::new(0);
         Mock::given(method("POST"))
@@ -67,7 +67,7 @@ async fn symbol_tools_obey_host_enablement_and_file_read_rules() {
         let second: Value = requests[1].body_json().unwrap();
         let history = second["messages"].to_string();
         let allowed = enabled && denied != "source.sym";
-        assert_eq!(f.0.join("server-started").exists(), allowed, "{history}");
+        assert_eq!(f.root.join("server-started").exists(), allowed, "{history}");
         if allowed {
             assert!(
                 history.contains("Untrusted language-server evidence")
@@ -75,9 +75,17 @@ async fn symbol_tools_obey_host_enablement_and_file_read_rules() {
                 "{history}"
             );
             assert!(!history.contains("denied.sym"), "{history}");
-        } else {
+        } else if enabled {
             assert!(
-                history.contains("Permission denied") && !history.contains("other.sym"),
+                history.contains("Permission denied for lsp") && !history.contains("other.sym"),
+                "{history}"
+            );
+        } else {
+            // A disabled tool is not a permission decision.
+            assert!(
+                history.contains("lsp was not run")
+                    && !history.contains("Permission denied")
+                    && !history.contains("other.sym"),
                 "{history}"
             );
         }

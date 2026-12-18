@@ -81,7 +81,7 @@ impl AgentLoop {
                         let input = Value::Object(input);
                         if call.arguments != input {
                             call.arguments = input;
-                            *editor = Some(name.to_string());
+                            *editor = Some(name.to_owned());
                         }
                     }
                 }

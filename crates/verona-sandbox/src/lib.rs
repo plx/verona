@@ -24,7 +24,9 @@ use verona_exec::{
     process::{self, CommandSpec, Shell},
     shell_tool::{ConfinedShell, SharedEnvironment},
 };
-use verona_permissions::{approval::ApprovalOutcome, mode::Mode};
+use verona_model::id::OperationId;
+use verona_permissions::approval::ApprovalOutcome;
+use verona_types::PermissionMode;
 
 /// A host rule for one exact domain on a single sandboxed command (#239).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -177,9 +179,9 @@ impl Sandbox {
     pub fn bind_egress(
         &self,
         environment: SharedEnvironment,
-        mode: Mode,
+        mode: PermissionMode,
         domain: &str,
-        operation: &str,
+        operation: OperationId,
         approval: Option<&ApprovalOutcome>,
     ) -> ConfinedShell {
         let mut binding = self.bind(environment, mode);
@@ -187,7 +189,7 @@ impl Sandbox {
             (NetworkRule::Deny, _) | (NetworkRule::Ask, None) => false,
             (NetworkRule::Allow, None) => true,
             (_, Some(answer)) => {
-                answer.id.as_str() == operation
+                answers(answer, operation)
                     && matches!(
                         answer.decision,
                         verona_permissions::approval::ApprovalDecision::AllowOnce
@@ -196,7 +198,7 @@ impl Sandbox {
                     && !answer.source.is_fallback()
             }
         };
-        if allowed && mode != Mode::Plan {
+        if allowed && mode != PermissionMode::Plan {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
                 binding.egress = Some(std::sync::Arc::new(proxy::Proxy::new(domain, operation)));
@@ -225,10 +227,12 @@ impl Sandbox {
     /// that mode, the worker receives no write grant. Bypass only affects
     /// approval and never broadens the writable root.
     #[must_use]
-    pub fn bind(&self, environment: SharedEnvironment, mode: Mode) -> ConfinedShell {
+    pub fn bind(&self, environment: SharedEnvironment, mode: PermissionMode) -> ConfinedShell {
         let option = match mode {
-            Mode::Plan => "--verona-nono-v2-read",
-            Mode::Default | Mode::AcceptEdits | Mode::Bypass => "--verona-nono-v2-write",
+            PermissionMode::Plan => "--verona-nono-v2-read",
+            PermissionMode::Default | PermissionMode::AcceptEdits | PermissionMode::Bypass => {
+                "--verona-nono-v2-write"
+            }
         };
         let args = [
             OsString::from(option),
@@ -243,6 +247,13 @@ impl Sandbox {
             egress: None,
         }
     }
+}
+
+/// Whether `answer` is the approval for `operation`. The engine asks with
+/// the operation's text as the approval id, so an answer to any other
+/// question, including one for another operation, grants nothing.
+fn answers(answer: &ApprovalOutcome, operation: OperationId) -> bool {
+    answer.id.as_str() == operation.to_string()
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

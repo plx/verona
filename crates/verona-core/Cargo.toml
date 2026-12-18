@@ -27,7 +27,6 @@ verona-tokens = { workspace = true }
 verona-prompt = { workspace = true }
 verona-script = { workspace = true }
 verona-skills = { workspace = true }
-verona-instructions = { workspace = true }
 verona-hooks = { workspace = true }
 verona-context = { workspace = true }
 verona-tools = { workspace = true }
@@ -43,6 +42,7 @@ verona-protocol = { workspace = true }
 verona-telemetry = { workspace = true }
 verona-types = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
@@ -61,6 +61,7 @@ tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }
 serde_json = { workspace = true }
 verona-testkit = { workspace = true }
+verona-tokens = { workspace = true, features = ["test-support"] }
 wiremock = { workspace = true }
 syn = { workspace = true }
 proc-macro2 = { workspace = true }

@@ -9,10 +9,10 @@ use std::{
 };
 use verona_commands::{
     claude::Sources,
+    command::CommandName,
     registry::{CommandInfo, Invocation, Registry, Source, discover_local},
 };
 use verona_config::paths::StorageLayout;
-use verona_instructions::layouts::HarnessHomes;
 
 /// Options shared by slash-command operations.
 #[derive(Debug, Args)]
@@ -37,7 +37,8 @@ enum Action {
     /// Invoke a command and print its help, rendered template, or MCP messages.
     Invoke {
         /// Slash command name (with or without the slash).
-        name: String,
+        #[arg(value_parser = CommandName::from_typed)]
+        name: CommandName,
         /// Arguments passed in the given order. Use -- before option-like values.
         arguments: Vec<String>,
     },
@@ -54,8 +55,11 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
     match &args.action {
         Action::List => write_list(out, registry.list(), args.json)?,
         Action::Invoke { name, arguments } => {
-            let result =
-                crate::runtime::one_shot(registry.invoke(name, arguments, &arguments.join(" ")))??;
+            let result = crate::runtime::one_shot(registry.invoke(
+                name.as_str(),
+                arguments,
+                &arguments.join(" "),
+            ))??;
             if args.json {
                 serde_json::to_writer(&mut *out, &result)?;
                 writeln!(out)?;
@@ -79,7 +83,7 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
     reason = "discovery problems go to stderr, which keeps them out of the output on stdout"
 )]
 pub(crate) fn registry(layout: &StorageLayout, cwd: &Path, claude: bool) -> Registry {
-    let homes = HarnessHomes::from_env();
+    let homes = settings::harness_homes();
     let sources = Sources::default();
     let (registry, diagnostics) = discover_local(
         layout,
