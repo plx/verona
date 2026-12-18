@@ -352,27 +352,6 @@ impl<'a> AttachmentResolver<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn url_fetches_have_a_connect_timeout_and_a_total_bound() {
-        let environment = verona_exec::local::LocalEnvironment::new(".").unwrap();
-        let resolver = AttachmentResolver::new(&environment, AttachmentLimits::default()).unwrap();
-        // docs/user-guide.md states both limits for URL attachments.
-        assert_eq!(
-            resolver.http.config().connect_timeout,
-            Duration::from_secs(10)
-        );
-        let request = resolver
-            .fetch(Url::parse("https://example.com/notes").unwrap())
-            .build()
-            .unwrap();
-        assert_eq!(request.timeout(), Some(&Duration::from_secs(30)));
-    }
-}
-
-#[cfg(test)]
-mod tests {
     use std::ffi::OsString;
 
     use verona_exec::env::{DirEntry, DirectoryPage};
@@ -410,5 +389,21 @@ mod tests {
             over.truncation.as_deref(),
             Some("Showing 3 of the directory's entries.")
         );
+    }
+
+    #[test]
+    fn url_fetches_have_a_connect_timeout_and_a_total_bound() {
+        let environment = verona_exec::local::LocalEnvironment::new(".").unwrap();
+        let resolver = AttachmentResolver::new(&environment, AttachmentLimits::default()).unwrap();
+        // docs/user-guide.md states both limits for URL attachments.
+        assert_eq!(
+            resolver.http.config().connect_timeout,
+            Duration::from_secs(10)
+        );
+        let request = resolver
+            .fetch(Url::parse("https://example.com/notes").unwrap())
+            .build()
+            .unwrap();
+        assert_eq!(request.timeout(), Some(&Duration::from_secs(30)));
     }
 }
