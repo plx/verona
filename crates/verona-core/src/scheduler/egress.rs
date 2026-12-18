@@ -12,7 +12,7 @@ use verona_provider::request::ToolSpec;
 use verona_sandbox::NetworkRule;
 use verona_telemetry::init::Redact;
 
-use super::AgentLoop;
+use super::{AgentLoop, Refusal};
 
 impl AgentLoop {
     // Old epochs retain the tool contract they were shown. Reopening the
@@ -41,13 +41,19 @@ impl AgentLoop {
         id: OperationId,
         args: &Value,
         decision: &Decision,
-    ) -> (Option<ApprovalOutcome>, Option<String>) {
+    ) -> (Option<ApprovalOutcome>, Option<Refusal>) {
         let Some(domain) = args["egress"].as_str() else {
-            return (None, Some("Expected a single proxy domain.".into()));
+            return (
+                None,
+                Some(Refusal::other("Expected a single proxy domain.")),
+            );
         };
         match self.egress_rule(domain) {
             NetworkRule::Deny => {
-                return (None, Some("Shell egress denied for this domain.".into()));
+                return (
+                    None,
+                    Some(Refusal::permission("Shell egress denied for this domain.")),
+                );
             }
             NetworkRule::Allow if decision.effect == Effect::Allow => return (None, None),
             NetworkRule::Ask | NetworkRule::Allow => {}
@@ -55,7 +61,7 @@ impl AgentLoop {
 
         let secrets = &self.scheduler.secrets;
         let Some(command) = args["command"].as_str() else {
-            return (None, Some("Expected a shell command.".into()));
+            return (None, Some(Refusal::other("Expected a shell command.")));
         };
         let command = secrets.redact(command);
         let cwd = secrets.redact(args.get("cwd").and_then(Value::as_str).unwrap_or("."));
@@ -80,7 +86,10 @@ impl AgentLoop {
             )
             .await
         else {
-            return (None, Some("Shell network approval interrupted.".into()));
+            return (
+                None,
+                Some(Refusal::permission("Shell network approval interrupted.")),
+            );
         };
         self.steering.drain(&mut self.session, Some(invocation));
         if answer.source.is_fallback() {
@@ -88,19 +97,19 @@ impl AgentLoop {
                 ApprovalDecision::deny("Shell network approval needs an explicit answer.");
         }
         let denial = if self.steering.interrupted() {
-            Some("Shell network approval interrupted.".into())
+            Some("Shell network approval interrupted.")
         } else if self.session.state().controls.revision != revision {
-            Some("Session controls changed during shell network approval.".into())
+            Some("Session controls changed during shell network approval.")
         } else if answer.is_allowed() {
             None
         } else {
             Some(
                 answer
                     .deny_message()
-                    .unwrap_or("Shell network access declined.")
-                    .to_owned(),
+                    .unwrap_or("Shell network access declined."),
             )
-        };
+        }
+        .map(Refusal::permission);
         (Some(answer), denial)
     }
 }

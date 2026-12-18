@@ -1,5 +1,10 @@
 //! Layer precedence, value inspection and offline validation through the CLI (#193).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process, with the parent's PATH"
+)]
+
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
 use verona_model::id::{IdGen, SessionId, SystemIdGen};
@@ -189,6 +194,52 @@ fn overrides_and_explain_accept_quoted_key_segments() {
 }
 
 #[test]
+fn overrides_accept_equals_in_quoted_key_segments() {
+    let p = Project::new();
+    p.write(
+        "work/.verona/config.toml",
+        "[roles.\"a=b\"]\nmodel = \"file\"\n",
+    );
+    let key = r#"roles."a=b".model"#;
+    let flag = r#"roles."a=b".model=x"#;
+    let data = report(&mut p.run(&["explain", key, "-c", flag]), 0);
+    assert_eq!(data["key"], key);
+    let leaves = data["values"].as_array().unwrap();
+    assert_eq!(leaves.len(), 1);
+    assert_eq!(leaves[0]["key"], key);
+    assert_eq!(leaves[0]["value"], "x");
+    assert_eq!(leaves[0]["effective"]["layer"], "flags");
+    assert_eq!(leaves[0]["overridden"][0]["layer"], "project");
+
+    // The value is everything after the `=` that ends the key.
+    let shown = report(&mut p.run(&["show", "-c", "a.b=c=d", "-c", flag]), 0);
+    assert_eq!(shown["a"]["b"], "c=d");
+    assert_eq!(shown["roles"]["a=b"]["model"], "x");
+
+    // `config explain` names an override that it rejects by the override's
+    // text as written, which quotes the segment differently from the key.
+    let flag = "profiles.'a=b'=1";
+    let rejected = report(&mut p.run(&["explain", key, "-c", flag]), 1);
+    let error = rejected["error"].as_str().unwrap();
+    assert!(
+        error.contains(&format!(
+            "command-line override `{flag}` (flags layer): key `profiles.\"a=b\"`"
+        )),
+        "{error}"
+    );
+
+    // A quoted `=` with no `=` after the key is still a usage error.
+    let out = p
+        .run(&["show", "-c", r#""a=b""#])
+        .output()
+        .expect("execute CLI");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(out.stdout, b"");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains(r#"invalid key `"a`"#), "{stderr}");
+}
+
+#[test]
 fn merged_toml_and_json_preserve_arrays_dates_special_floats_and_empty_tables() {
     let p = Project::new();
     p.write(
@@ -234,6 +285,7 @@ fn offline_validation_reports_warnings_and_rejects_runtime_configuration_errors(
         "checks.after_edit=0",
         "credentials.anthropic.env=4",
         "permissions.rules=42",
+        "permissions.approval_timeout_ms=0",
     ] {
         let bad = report(&mut p.run(&["validate", "-c", setting]), 1);
         assert!(bad["error"].is_string(), "{setting}");
@@ -275,6 +327,53 @@ fn host_only_sections_validate_without_unknown_key_warnings() {
     let text = output(&mut p.run(&["validate"]), 0);
     assert_eq!(text.matches("Warning:").count(), 1, "{text}");
     assert!(text.contains("`sandboxx`"), "{text}");
+}
+
+#[test]
+fn validation_warns_when_a_checkout_file_sets_a_host_only_section() {
+    let p = Project::new();
+    p.write("home/config/config.toml", "[sandbox]\nenabled = false\n");
+    p.write(
+        "work/.verona/config.toml",
+        "[roles]\n\n[sandbox]\nenabled = true\n\n[budgets.session]\ntokens = 5\n",
+    );
+    p.write(
+        "work/.verona/config.local.toml",
+        "web_search.hosted = true\n",
+    );
+    let warnings = report(&mut p.run(&["validate"]), 0)["warnings"].clone();
+    let warnings: Vec<&str> = warnings
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .map(|w| w.as_str().expect("text"))
+        .collect();
+    // Each file warns in section name order.
+    let expected = [
+        "/.verona/config.toml:6:2 (project layer): host-only section [budgets] is ignored \
+         in the project file; set it in the user or personal configuration file",
+        "/.verona/config.toml:3:2 (project layer): host-only section [sandbox] is ignored \
+         in the project file; set it in the user or personal configuration file",
+        "/.verona/config.local.toml:1:1 (local layer): host-only section [web_search] is \
+         ignored in the checkout-local file; set it in the user or personal configuration file",
+    ];
+    assert_eq!(warnings.len(), expected.len(), "{warnings:?}");
+    for (warning, expected) in warnings.iter().zip(expected) {
+        assert!(warning.ends_with(expected), "{warning}");
+    }
+
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert_eq!(text.matches("Warning: ").count(), 3, "{text}");
+    assert!(
+        text.contains("host-only section [sandbox] is ignored in the project file"),
+        "{text}"
+    );
+    assert!(text.ends_with("Configuration is valid.\n"), "{text}");
+
+    // The user file's [sandbox] alone does not warn.
+    fs::remove_file(p.0.join("work/.verona/config.toml")).expect("remove project file");
+    fs::remove_file(p.0.join("work/.verona/config.local.toml")).expect("remove local file");
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["warnings"], json!([]));
 }
 
 #[test]

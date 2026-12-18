@@ -103,6 +103,40 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --locked -p verona-provider-cloud --all-features
 
+  pull-request:
+    name: Pull request ratchets
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # A pull request checks out its merge commit. Its first parent is
+          # the base branch it merges into.
+          fetch-depth: 2
+      # Debt enters the conventions baseline only with a change to the rules
+      # (#727). A renamed item changes a line's key but not the total.
+      - name: Keep the conventions baseline from growing
+        env:
+          BASELINE: crates/verona-core/tests/conventions/conventions.baseline
+          RULES: crates/verona-core/tests/conventions/
+        run: |
+          set -euo pipefail
+          total() { awk -F'\t' '!/^#/ && NF == 4 { n += $4 } END { print n + 0 }'; }
+          before=$( (git show "HEAD^1:$BASELINE" 2>/dev/null || true) | total)
+          after=$(total < "$BASELINE")
+          echo "Findings in the baseline: $before on the base branch, $after here."
+          if [ "$after" -le "$before" ]; then
+            exit 0
+          fi
+          rules=$(git diff --name-only HEAD^1 HEAD -- "$RULES" | grep -vxF "$BASELINE" || true)
+          if [ -n "$rules" ]; then
+            echo "The baseline grows with a change to the rules:"
+            echo "$rules"
+            exit 0
+          fi
+          echo "::error file=$BASELINE::The conventions baseline grows from $before to $after findings, and no rule under $RULES changes. Fix the new findings instead, as the docs of ${RULES}main.rs say."
+          exit 1
+
   skill-conformance:
     name: Agent Skills conformance
     runs-on: ubuntu-latest
@@ -142,6 +176,41 @@ jobs:
       - run: cargo doc --workspace --no-deps --locked
       - name: Type-check a client against the generated protocol
         run: npm exec --yes --package=typescript@6.0.3 -- tsc --strict --noEmit crates/verona-protocol/tests/typescript/client.ts
+
+  # Stable rustdoc ignores the error code after `compile_fail`, so a doctest
+  # that fails for another reason still passes there. Nightly rustdoc checks
+  # the code.
+  compile-fail-codes:
+    name: compile_fail error codes
+    runs-on: ubuntu-latest
+    env:
+      # A doc comment line that opens a compile_fail fence (\x60 is a backtick).
+      FENCE: '^\s*//[/!]\s*\x60{3}[^\x60]*compile_fail'
+    steps:
+      - uses: actions/checkout@v6
+      # This pin and the fuzz job's (.github/workflows/parser-fuzz.yml and
+      # crates/verona-testkit/tests/fuzz-parsers.sh) move together.
+      - run: rustup toolchain install nightly-2026-12-09 --profile minimal
+      - name: Fail on a compile_fail fence that names no error code
+        run: |
+          missing=$(grep -rnP "$FENCE" crates/*/src | grep -vP '\x60{3}[^\x60]*\bE\d{4}\b' || true)
+          if [ -n "$missing" ]; then
+            echo "::error::Name the expected error code in each compile_fail fence, as in compile_fail,E0308"
+            echo "$missing"
+            exit 1
+          fi
+      # --all-features also runs doctests behind a cargo feature, such as
+      # the vertex example in verona-provider-cloud.
+      - name: Run the doctests of each crate that has a compile_fail doctest
+        run: |
+          mapfile -t crates < <(grep -rlP "$FENCE" crates/*/src | cut -d/ -f2 | sort -u)
+          if [ "${#crates[@]}" -eq 0 ]; then
+            echo "::error::Found no compile_fail doctest under crates/*/src"
+            exit 1
+          fi
+          for crate in "${crates[@]}"; do
+            cargo +nightly-2026-12-09 test --locked --doc --all-features -p "$crate"
+          done
 
   hk:
     name: hk checks

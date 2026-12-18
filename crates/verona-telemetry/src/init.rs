@@ -19,13 +19,16 @@
 //!
 //! The filter is chosen from the first of these that is present:
 //!
-//! 1. [`LogConfig::filter`], the directives given with a command-line flag
-//!    such as `--log verona_core=debug,info`.
-//! 2. [`LogConfig::verbosity`], from `-v` and `-q` counts, when nonzero.
-//! 3. The [`LOG_ENV_VAR`] environment variable, then `RUST_LOG`, as
+//! 1. [`LogConfig::filter`], directives that a binary derives from its
+//!    command-line flags, such as `verona_core=debug,info`.
+//! 2. The [`LOG_ENV_VAR`] environment variable, then `RUST_LOG`, as
 //!    [`env_directives`] reads them. A value that is empty, only whitespace,
 //!    or not valid Unicode counts as unset.
-//! 4. `info`.
+//! 3. `info`.
+//!
+//! This crate does not map `-v` or `-q` flags to a level. A binary that has
+//! such flags maps them itself and passes the level as [`LogConfig::filter`],
+//! as the `verona` CLI does with `-v`, `-q` and `--log-level`.
 //!
 //! Directives use the [`EnvFilter`] syntax. This module is the one reader of
 //! the two log variables and of `NO_COLOR`. A host that picks its own
@@ -71,7 +74,7 @@ pub const CONTENT_TARGET: &str = "verona::content";
 /// The text that replaces a redacted secret.
 pub const REDACTED: &str = "[REDACTED]";
 
-/// The directives used when no flag, verbosity, or environment variable sets
+/// The directives used when neither a flag nor an environment variable sets
 /// one.
 pub const DEFAULT_DIRECTIVES: &str = "info";
 
@@ -105,44 +108,11 @@ impl FileSink {
     }
 }
 
-/// A verbosity offset from `-v` and `-q` flags.
-///
-/// Zero means the flags were not given, so the environment decides. Each `-v`
-/// moves one level toward `trace` from `info`, and each `-q` one level toward
-/// `off`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Verbosity(i8);
-
-impl Verbosity {
-    /// The offset for `verbose` uses of `-v` and `quiet` uses of `-q`.
-    #[must_use]
-    pub fn from_counts(verbose: u8, quiet: u8) -> Self {
-        let offset = i16::from(verbose) - i16::from(quiet);
-        let clamped = offset.clamp(i16::from(i8::MIN), i16::from(i8::MAX));
-        Self(i8::try_from(clamped).unwrap_or_default())
-    }
-
-    /// The level this offset selects, or `None` for zero.
-    #[must_use]
-    pub fn level(self) -> Option<LevelFilter> {
-        match self.0 {
-            0 => None,
-            1 => Some(LevelFilter::DEBUG),
-            2.. => Some(LevelFilter::TRACE),
-            -1 => Some(LevelFilter::WARN),
-            -2 => Some(LevelFilter::ERROR),
-            ..=-3 => Some(LevelFilter::OFF),
-        }
-    }
-}
-
 /// Where the active filter directives came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterSource {
     /// [`LogConfig::filter`].
     Flag,
-    /// [`LogConfig::verbosity`].
-    Verbosity,
     /// [`LOG_ENV_VAR`] or [`FALLBACK_ENV_VAR`].
     Environment,
     /// [`DEFAULT_DIRECTIVES`].
@@ -309,9 +279,6 @@ pub struct LogConfig {
     /// Filter directives from a command-line flag. These win over everything
     /// else.
     pub filter: Option<String>,
-    /// The `-v`/`-q` offset. Used when [`LogConfig::filter`] is unset and the
-    /// offset is nonzero.
-    pub verbosity: Verbosity,
     /// The stderr format, or `None` to write nothing to stderr.
     pub stderr: Option<LogFormat>,
     /// Force ANSI colour on or off for human stderr output. `None` detects a
@@ -329,7 +296,6 @@ impl Default for LogConfig {
     fn default() -> Self {
         Self {
             filter: None,
-            verbosity: Verbosity::default(),
             stderr: Some(LogFormat::Human),
             ansi: None,
             file: None,
@@ -379,12 +345,6 @@ impl LogConfig {
             return ResolvedFilter {
                 directives: flag.to_owned(),
                 source: FilterSource::Flag,
-            };
-        }
-        if let Some(level) = self.verbosity.level() {
-            return ResolvedFilter {
-                directives: level.to_string().to_lowercase(),
-                source: FilterSource::Verbosity,
             };
         }
         if let Some(env) = env.filter(|s| non_empty(s)) {
@@ -437,6 +397,10 @@ impl LogConfig {
     /// # Errors
     ///
     /// [`InitError::InvalidFilter`] or [`InitError::OpenFile`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "verona-telemetry is the one reader of NO_COLOR"
+    )]
     pub fn build(&self) -> Result<Dispatch, InitError> {
         let ansi = self.ansi.unwrap_or_else(|| {
             // This module owns `NO_COLOR`; nothing else in Verona reads it.
@@ -542,8 +506,12 @@ impl fmt::Debug for ContentSummary<'_> {
 /// or of [`FALLBACK_ENV_VAR`] when that is unset. A value that is empty, only
 /// whitespace, or not valid Unicode counts as unset. `None` means the
 /// environment sets no filter, and [`LogConfig::build`] then falls back to
-/// [`DEFAULT_DIRECTIVES`] unless a flag or verbosity chose one.
+/// [`DEFAULT_DIRECTIVES`] unless a flag chose one.
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "verona-telemetry is the one reader of VERONA_LOG and RUST_LOG"
+)]
 pub fn env_directives() -> Option<String> {
     // This module owns the log variables. Hosts ask here rather than reading
     // them, so that an empty value means the same thing everywhere.
@@ -750,10 +718,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn filter_precedence_is_flag_then_verbosity_then_env_then_default() {
+    fn filter_precedence_is_flag_then_env_then_default() {
         let mut config = LogConfig {
             filter: Some("warn".into()),
-            verbosity: Verbosity::from_counts(2, 0),
             ..LogConfig::default()
         };
         let env = Some("error");
@@ -768,11 +735,11 @@ pub(crate) mod tests {
         assert_eq!(
             config.resolve_filter(env),
             ResolvedFilter {
-                directives: "trace".into(),
-                source: FilterSource::Verbosity
+                directives: "error".into(),
+                source: FilterSource::Environment
             }
         );
-        config.verbosity = Verbosity::default();
+        config.filter = None;
         assert_eq!(
             config.resolve_filter(env),
             ResolvedFilter {
@@ -780,13 +747,15 @@ pub(crate) mod tests {
                 source: FilterSource::Environment
             }
         );
-        assert_eq!(
-            config.resolve_filter(Some("")),
-            ResolvedFilter {
-                directives: "info".into(),
-                source: FilterSource::Default
-            }
-        );
+        for env in [None, Some("")] {
+            assert_eq!(
+                config.resolve_filter(env),
+                ResolvedFilter {
+                    directives: "info".into(),
+                    source: FilterSource::Default
+                }
+            );
+        }
     }
 
     #[test]
@@ -842,19 +811,6 @@ pub(crate) mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-    }
-
-    #[test]
-    fn verbosity_levels() {
-        let level = |v, q| Verbosity::from_counts(v, q).level();
-        assert_eq!(level(0, 0), None);
-        assert_eq!(level(1, 1), None);
-        assert_eq!(level(1, 0), Some(LevelFilter::DEBUG));
-        assert_eq!(level(5, 0), Some(LevelFilter::TRACE));
-        assert_eq!(level(0, 1), Some(LevelFilter::WARN));
-        assert_eq!(level(0, 2), Some(LevelFilter::ERROR));
-        assert_eq!(level(0, 9), Some(LevelFilter::OFF));
-        assert_eq!(level(255, 0), Some(LevelFilter::TRACE));
     }
 
     #[test]

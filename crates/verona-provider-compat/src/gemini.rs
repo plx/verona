@@ -22,14 +22,15 @@ use verona_content::block::ToolCallBlock;
 use verona_provider::{
     adapter::{
         AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        ProviderStream, WireDialect,
     },
     error::{LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError, HttpResponse},
     ratelimit::TokenBudget,
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
     sse::decoded_stream,
 };
+use verona_types::ModelId;
 
 /// Verona provider ID for the Gemini Developer API.
 pub const PROVIDER: &str = "google";
@@ -245,6 +246,10 @@ impl ProviderAdapter for GeminiClient {
 
     fn capabilities(&self, model: &ModelId) -> Capabilities {
         capabilities_for(model)
+    }
+
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Gemini
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {

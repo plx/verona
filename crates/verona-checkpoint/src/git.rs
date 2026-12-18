@@ -81,10 +81,14 @@ impl fmt::Display for GitSummary {
 
 /// Inspect a checkout from its root or any subdirectory. This reads the index without writing refreshed timestamps. Rename detection is disabled so moves count as a removed and an added path.
 ///
+/// Returns `Ok(None)` only when discovery finds no repository at or above `directory`.
+///
 /// # Errors
-/// Returns an error outside a working tree and when Git metadata cannot be read.
-pub fn inspect(directory: &Path) -> Result<GitSummary> {
-    let repo = open_for_status(directory)?;
+/// Returns an error for every other failure: `directory` cannot be read, the repository cannot be opened (for example because of a bad Git configuration file or `core.excludesFile`), the repository is bare, HEAD cannot be read or the status walk fails.
+pub fn inspect(directory: &Path) -> Result<Option<GitSummary>> {
+    let Some(repo) = discover_for_status(directory)? else {
+        return Ok(None);
+    };
     ensure!(
         repo.workdir().is_some(),
         "Git repository has no working tree"
@@ -98,16 +102,20 @@ pub fn inspect(directory: &Path) -> Result<GitSummary> {
         untracked: 0,
         conflicts: 0,
     };
-    let walk = repo.dirwalk_options()?;
+    let walk = repo
+        .dirwalk_options()
+        .context("reading Git status options")?;
     let status = repo
-        .status(gix::progress::Discard)?
+        .status(gix::progress::Discard)
+        .context("reading Git status")?
         .index_worktree_options_mut(|options| options.dirwalk_options = Some(walk))
         .untracked_files(UntrackedFiles::Files)
         .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
         .index_worktree_rewrites(None)
-        .into_iter([])?;
+        .into_iter([])
+        .context("reading Git status")?;
     for item in status {
-        match item? {
+        match item.context("reading Git status")? {
             Item::TreeIndex(change) => match change {
                 Change::Addition { .. } => result.staged.added += 1,
                 Change::Deletion { .. } => result.staged.deleted += 1,
@@ -131,10 +139,41 @@ pub fn inspect(directory: &Path) -> Result<GitSummary> {
             },
         }
     }
-    Ok(result)
+    Ok(Some(result))
 }
 
 pub(crate) fn open_for_status(directory: &Path) -> Result<gix::Repository> {
+    let repo = status_open_options()
+        .discover(directory)
+        .context("discovering Git checkout")?;
+    with_excludes_file(repo)
+}
+
+/// Like [`open_for_status`], but `Ok(None)` when discovery finds no repository.
+fn discover_for_status(directory: &Path) -> Result<Option<gix::Repository>> {
+    match status_open_options().discover(directory) {
+        Ok(repo) => with_excludes_file(repo).map(Some),
+        Err(error) if found_no_repository(&error) => Ok(None),
+        Err(error) => Err(error).context("discovering Git checkout"),
+    }
+}
+
+/// Whether discovery failed only because no repository exists at or above
+/// the starting directory. An untrusted repository, an unreadable start and
+/// every failure to open a found repository are real errors.
+fn found_no_repository(error: &gix::Error) -> bool {
+    use gix::discover::upwards::Error;
+    matches!(
+        error.downcast_any_ref::<Error>(),
+        Some(
+            Error::NoGitRepository { .. }
+                | Error::NoGitRepositoryWithinCeiling { .. }
+                | Error::NoGitRepositoryWithinFs { .. }
+        )
+    )
+}
+
+fn status_open_options() -> gix::open::Options {
     // Loading ignore rules requires the host's Git configuration and its HOME
     // and XDG paths. Only our explicit override can supply a sensitive setting
     // to the status engine, so checkout-controlled programs remain disabled.
@@ -145,11 +184,14 @@ pub(crate) fn open_for_status(directory: &Path) -> Result<gix::Repository> {
     permissions.config.includes = true;
     permissions.env.home = gix::sec::Permission::Allow;
     permissions.env.xdg_config_home = gix::sec::Permission::Allow;
-    let mut repo = gix::open::Options::default()
+    gix::open::Options::default()
         .permissions(permissions)
         .filter_config_section(|meta| meta.source == gix::config::Source::Api)
-        .discover(directory)
-        .context("discovering Git checkout")?;
+}
+
+/// Re-adds the host's `core.excludesFile` as an API setting, the only
+/// source [`status_open_options`] lets the status engine read.
+fn with_excludes_file(mut repo: gix::Repository) -> Result<gix::Repository> {
     if let Some(path) = repo.config_snapshot().string("core.excludesFile") {
         let mut override_value = gix::bstr::BString::from("core.excludesFile=");
         override_value.extend_from_slice(&path);
@@ -162,6 +204,10 @@ pub(crate) fn open_for_status(directory: &Path) -> Result<gix::Repository> {
 
 /// Never inherit a caller's `GIT_DIR`, `GIT_OBJECT_DIRECTORY`,
 /// `GIT_INDEX_FILE`, alternate object databases or command-line config.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#751 starts Git through the shared process-tree primitive"
+)]
 pub(crate) fn command(cwd: &Path) -> Command {
     // Clearing and restoring PATH with a bare executable makes Rust fall
     // back to fork. A macOS system callback can abort that child before
@@ -179,6 +225,10 @@ pub(crate) fn command(cwd: &Path) -> Command {
     // Copies these parent variables into Git's cleared environment as they
     // are. Verona does not interpret them, so they do not come from the
     // host's environment snapshot.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "copies named parent variables into Git's cleared environment, which Verona does not interpret"
+    )]
     for key in ["PATH", "HOME", "XDG_CONFIG_HOME", "SystemRoot"] {
         if let Some(value) = env::var_os(key) {
             cmd.env(key, value);

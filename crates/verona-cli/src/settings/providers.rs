@@ -14,10 +14,10 @@ use verona_provider_anthropic::client::AnthropicClient;
 use verona_provider_compat::gemini::{self, GeminiClient};
 use verona_provider_openai::client::OpenAiClient;
 use verona_roles::{
-    prefs::{ProviderId, SessionOverride},
+    prefs::SessionOverride,
     resolve::{Availability, ModelCatalog, ProviderAvailability, Resolution, Resolver},
-    role::RoleId,
 };
+use verona_types::{ProviderId, RoleId};
 
 /// A provider whose transport is built into this binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,32 +84,39 @@ impl BuiltinProvider {
 
     /// Build this provider's transport, honoring its base-URL variable as
     /// the [environment snapshot](super::env_snapshot) holds it.
-    pub(crate) fn adapter(self) -> Result<Arc<dyn ProviderAdapter>> {
-        self.adapter_in(super::env_snapshot())
+    ///
+    /// An adapter that checks model capabilities while lowering, such as
+    /// OpenAI's reasoning support, reads them from `catalog`: the session's
+    /// effective catalog, after `verona models refresh` or as a resumed
+    /// session recorded it. `None` keeps the adapter's bundled snapshot,
+    /// which only suits checking that the transport can be built.
+    pub(crate) fn adapter(
+        self,
+        catalog: Option<&Arc<Catalog>>,
+    ) -> Result<Arc<dyn ProviderAdapter>> {
+        self.adapter_in(super::env_snapshot(), catalog)
     }
 
-    /// Build this provider's transport with the base URL from `env`. An
-    /// empty base-URL variable counts as unset.
-    fn adapter_in(self, env: &EnvSnapshot) -> Result<Arc<dyn ProviderAdapter>> {
-        let base = env.base_url(self.base_url_var())?;
+    /// Build this provider's transport with the base URL from `env`, as
+    /// [`adapter`](Self::adapter) does. An empty base-URL variable counts as
+    /// unset.
+    fn adapter_in(
+        self,
+        env: &EnvSnapshot,
+        catalog: Option<&Arc<Catalog>>,
+    ) -> Result<Arc<dyn ProviderAdapter>> {
         Ok(match self {
             Self::Anthropic => {
                 let mut client = AnthropicClient::new()?;
-                if let Some(base) = base {
+                if let Some(base) = env.base_url(self.base_url_var())? {
                     client = client.with_base_url(base)?;
                 }
                 Arc::new(client)
             }
-            Self::OpenAi => {
-                let mut client = OpenAiClient::new()?;
-                if let Some(base) = base {
-                    client = client.with_base_url(base)?;
-                }
-                Arc::new(client)
-            }
+            Self::OpenAi => Arc::new(openai(env, catalog)?),
             Self::Google => {
                 let mut client = GeminiClient::new()?;
-                if let Some(base) = base {
+                if let Some(base) = env.base_url(self.base_url_var())? {
                     client = client.with_base_url(base)?;
                 }
                 Arc::new(client)
@@ -129,10 +136,28 @@ pub(crate) const SUPPORTED: [&str; BuiltinProvider::ALL.len()] = {
     ids
 };
 
-pub(crate) fn adapter(provider: &str) -> Result<Arc<dyn ProviderAdapter>> {
+/// The headless transport for `provider`, lowering against `catalog` as
+/// [`BuiltinProvider::adapter`] does.
+pub(crate) fn adapter(
+    provider: &str,
+    catalog: Option<&Arc<Catalog>>,
+) -> Result<Arc<dyn ProviderAdapter>> {
     BuiltinProvider::from_id(provider)
         .context("no headless transport registered for this provider")?
-        .adapter()
+        .adapter(catalog)
+}
+
+/// The OpenAI client, honoring its base-URL variable as `env` holds it and
+/// lowering against `catalog` when one is given.
+fn openai(env: &EnvSnapshot, catalog: Option<&Arc<Catalog>>) -> Result<OpenAiClient> {
+    let mut client = OpenAiClient::new()?;
+    if let Some(catalog) = catalog {
+        client = client.with_catalog(Arc::clone(catalog));
+    }
+    if let Some(base) = env.base_url(BuiltinProvider::OpenAi.base_url_var())? {
+        client = client.with_base_url(base)?;
+    }
+    Ok(client)
 }
 
 /// A single resolution snapshot. A credential helper is evaluated at most once per provider.
@@ -151,12 +176,20 @@ impl HeadlessProviders {
         let secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);
         let resolver = CredentialResolver::new(credentials);
+        // Lowering and role resolution must agree on what each model supports.
+        let shared = Arc::new(catalog.clone());
         let mut registry = RoleProviders::new(catalog);
         let mut unavailable = BTreeMap::new();
+        let mut bound = None;
         for provider in SUPPORTED.into_iter().chain(chat.names()) {
             let transport: Arc<dyn ProviderAdapter> = if let Some(client) = chat.client(provider) {
                 client
-            } else if let Ok(adapter) = adapter(provider) {
+            } else if provider == verona_provider_openai::lower::PROVIDER
+                && let Ok(client) = openai(super::env_snapshot(), Some(&shared))
+            {
+                bound = Some(client.clone());
+                Arc::new(client)
+            } else if let Ok(adapter) = adapter(provider, Some(&shared)) {
                 adapter
             } else {
                 unavailable.insert(
@@ -181,6 +214,14 @@ impl HeadlessProviders {
                 }
             };
             registry.register_resolved(provider, transport, key);
+        }
+        // A server builds these transports once. A session it resumes swaps
+        // in the catalog it recorded, and the OpenAI client follows. Clones
+        // share one connection pool.
+        if let Some(client) = bound {
+            registry.bind_catalog(verona_provider_openai::lower::PROVIDER, move |catalog| {
+                Arc::new(client.clone().with_catalog(catalog))
+            });
         }
         Ok(Self {
             registry,
@@ -299,8 +340,8 @@ mod tests {
         let empty = EnvSnapshot::from_pairs(vars.map(|var| (var, "")), &vars);
         let invalid = EnvSnapshot::from_pairs(vars.map(|var| (var, "file:///fixture")), &vars);
         for provider in BuiltinProvider::ALL {
-            assert!(provider.adapter_in(&empty).is_ok(), "{provider:?}");
-            assert!(provider.adapter_in(&invalid).is_err(), "{provider:?}");
+            assert!(provider.adapter_in(&empty, None).is_ok(), "{provider:?}");
+            assert!(provider.adapter_in(&invalid, None).is_err(), "{provider:?}");
             // Only the provider's own variable applies to it.
             let others = EnvSnapshot::from_pairs(
                 vars.into_iter()
@@ -308,7 +349,7 @@ mod tests {
                     .map(|var| (var, "file:///fixture")),
                 &vars,
             );
-            assert!(provider.adapter_in(&others).is_ok(), "{provider:?}");
+            assert!(provider.adapter_in(&others, None).is_ok(), "{provider:?}");
         }
     }
 
@@ -318,7 +359,7 @@ mod tests {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
         let var = BuiltinProvider::OpenAi.base_url_var();
         let env = EnvSnapshot::from_pairs([(OsStr::new(var), OsStr::from_bytes(b"\xff"))], &[var]);
-        let Err(err) = BuiltinProvider::OpenAi.adapter_in(&env) else {
+        let Err(err) = BuiltinProvider::OpenAi.adapter_in(&env, None) else {
             panic!("a base URL that is not Unicode was accepted");
         };
         assert_eq!(err.to_string(), "OPENAI_BASE_URL must be UTF-8");

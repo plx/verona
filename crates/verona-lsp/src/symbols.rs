@@ -18,6 +18,7 @@ use lsp_types::Uri;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{io::AsyncReadExt, sync::Mutex};
+use verona_permissions::paths::CheckedPath;
 use verona_tools::{
     context::{ReadPathFilter, ToolContext},
     meta::ToolMeta,
@@ -38,14 +39,45 @@ const DEADLINE: Duration = Duration::from_secs(30);
 
 /// Canonical path approved for one operation. Supply it as the tool's
 /// environment alongside a [read filter](ToolContext::with_read_filter).
+///
+/// It is built only from a [`CheckedPath`], the proof that a
+/// [`PathPolicy`](verona_permissions::paths::PathPolicy) allowed the path, so
+/// an arbitrary path cannot be passed off as approved:
+///
+/// ```compile_fail,E0308
+/// use std::path::PathBuf;
+/// use verona_lsp::symbols::AuthorizedFile;
+/// use verona_permissions::paths::{Access, PathPolicy};
+/// # fn policy() -> PathPolicy { unimplemented!() }
+///
+/// let policy = policy();
+/// let path = PathBuf::from("/etc/shadow");
+/// let file = AuthorizedFile::new(path); // error: expected `CheckedPath`, found `PathBuf`
+/// # drop(file);
+/// ```
+///
+/// The same code with the path checked by the policy compiles:
+///
+/// ```no_run
+/// use std::path::PathBuf;
+/// use verona_lsp::symbols::AuthorizedFile;
+/// use verona_permissions::paths::{Access, PathPolicy};
+/// # fn policy() -> PathPolicy { unimplemented!() }
+///
+/// let policy = policy();
+/// let path = PathBuf::from("/etc/shadow");
+/// let file = AuthorizedFile::new(policy.check(&path, Access::Read).unwrap());
+/// # drop(file);
+/// ```
 #[derive(Debug)]
-pub struct AuthorizedFile(PathBuf);
+pub struct AuthorizedFile(CheckedPath);
 
 impl AuthorizedFile {
-    /// Bind an authorized, absolute file path to this request.
+    /// Bind a file path that the session's path policy allowed to this
+    /// request.
     #[must_use]
-    pub fn new(canonical: PathBuf) -> Self {
-        Self(canonical)
+    pub fn new(checked: CheckedPath) -> Self {
+        Self(checked)
     }
 }
 
@@ -160,7 +192,7 @@ impl SymbolTool {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: &Arguments) -> Result<ToolResult, ToolError> {
-        let approved = &ctx.environment_as::<AuthorizedFile>()?.0;
+        let approved = ctx.environment_as::<AuthorizedFile>()?.0.canonical();
         let filter = ctx
             .read_filter()
             .ok_or_else(|| ToolError::permission_denied("LSP requires a read policy."))?;
@@ -168,8 +200,10 @@ impl SymbolTool {
         let denied =
             || ToolError::permission_denied("LSP requires an authorized local workspace file.");
         let mut manager = self.manager.lock().await;
-        if !approved.starts_with(&self.root) || named.canonicalize().ok().as_ref() != Some(approved)
-        {
+        // The path policy allowed `approved` when the call was authorized, so
+        // it needs no check before it is read. The file can still change
+        // before then, so both paths are resolved again once it is read.
+        if !approved.starts_with(&self.root) {
             return Err(denied());
         }
         let invalid = || ToolError::failed("Expected a UTF-8 source file of at most 2 MiB.");
@@ -194,8 +228,8 @@ impl SymbolTool {
         if bytes as u64 > MAX_BYTES {
             return Err(invalid());
         }
-        if named.canonicalize().ok().as_ref() != Some(approved)
-            || approved.canonicalize().ok().as_ref() != Some(approved)
+        if named.canonicalize().ok().as_deref() != Some(approved)
+            || approved.canonicalize().ok().as_deref() != Some(approved)
         {
             return Err(denied());
         }

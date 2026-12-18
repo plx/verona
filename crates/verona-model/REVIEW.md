@@ -27,24 +27,24 @@ to `verona-model`.
 - Nothing here reads the file system, the environment, a process or the
   clock, and a new dependency joins `PURE_ALLOWED` in
   `crates/verona-core/tests/workspace_layout.rs`. That test checks
-  dependencies, not uses of `std::fs`, `std::env` or `SystemTime`. The one
-  clock read is `SystemIdGen`; code that needs new ids takes an `IdGen`,
-  as `fold` does. `apply` reads only the event and the state, and checks
+  dependencies and that no file names `SystemClock`, not uses of
+  `std::fs`, `std::env` or `SystemTime`. The one clock read is
+  `SystemIdGen`; code that needs new ids takes an `IdGen`, as `fold` does,
+  and code that needs the time takes a `Clock`. `apply` reads only the event and the state, and checks
   everything before it changes anything, so a refused event leaves the
   state as it was.
   ([spec 3.5](../../docs/spec/data-model.md#35-reconstruction-is-pure),
   [AGENTS.md](../../AGENTS.md#dependency-direction))
 - A value whose constructor proves a check can be built no other way:
   `LegalCut` only through `LegalCut::validate`, and `Scope` has no public
-  field. No new `pub` field, constructor or `From` impl skips the check. Today
-  `Id` is not sealed, and the `compile_fail` doctests in `scope.rs` and
-  `cut.rs` have no compiling twin (#729).
+  field. No new `pub` field, constructor or `From` impl skips the check, and
+  `Id` stays sealed.
   ([spec 19](../../docs/spec/data-model.md#19-rust-realization-notes))
-- A new generated id is named in spec section 2 first, uses `define_id!` with a
-  prefix no other id has, and is added to the prefix table in the `id` module
-  docs, to `for_each_id!` in its tests and to `VERONA_ID_PREFIXES` in
-  `crates/verona-testkit/src/golden.rs`. Today that list holds 15 of the 21
-  prefixes (#743).
+- A new generated id is named in spec section 2 first, joins the one
+  `define_id!` call with a prefix no other id has, which also puts it in the
+  `id` tests, and is added to the prefix table in the `id` module docs and to
+  `VERONA_ID_PREFIXES` in `crates/verona-testkit/src/golden.rs`. Today that
+  list holds 15 of the 21 prefixes (#743).
   ([spec 2](../../docs/spec/data-model.md#2-vocabulary-and-ordering))
 - A new event kind is also handled where `verona-store` reads events by
   kind; see [its review notes](../verona-store/REVIEW.md).

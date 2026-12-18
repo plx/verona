@@ -13,7 +13,7 @@ use verona_tools::context::EnvironmentHandle;
 use super::{
     ActorRef, AgentLoop, ApprovalOutcome, ApprovalRequest, ArgumentCheck, Authorization, End,
     EventDraft, EventRef, ExecutionResult, Grant, GrantScope, InvocationId, LoopError, OperationId,
-    Payload, Pending, ResultContext, Spiller, ToolContent, ToolContext, Value,
+    Payload, Pending, Refusal, ResultContext, Spiller, ToolContent, ToolContext, Value,
 };
 use crate::session::Session;
 
@@ -148,7 +148,9 @@ impl AgentLoop {
 
         let interrupted = self.check_before_dispatch(std::slice::from_mut(op), invocation)?;
         if !self.retry_current(op) {
-            op.denied = Some("Session controls changed before sandbox retry.".into());
+            op.denied = Some(Refusal::permission(
+                "Session controls changed before sandbox retry.",
+            ));
         }
         if !interrupted && op.denied.is_none() {
             self.grant_retry(op, original, grant)?;

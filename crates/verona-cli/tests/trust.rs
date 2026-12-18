@@ -1,5 +1,10 @@
 //! Explicit checkout trust answers through the real command line (#184).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process"
+)]
+
 use std::{
     fs,
     io::Write,

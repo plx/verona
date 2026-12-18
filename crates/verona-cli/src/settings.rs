@@ -126,7 +126,7 @@ pub(crate) fn loader(
         .project_root(&root)
         .personal_file(layout.personal_file(&ProjectIdentity::resolve(&root)?))
         .process_env()
-        .flags(overrides.iter().map(ConfigOverride::flag)))
+        .overrides(overrides.iter().cloned()))
 }
 
 /// The process environment Verona interprets: the home directory, the other

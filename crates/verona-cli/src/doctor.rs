@@ -23,10 +23,10 @@ use verona_credentials::resolve::{CredentialError, CredentialResolver, Credentia
 use verona_model::id::{EventId, IdGen, SystemIdGen};
 use verona_roles::{
     config::{RolesConfig, load_roles},
-    prefs::ProviderId,
     resolve::Resolver,
 };
 use verona_store::layout::{catalog_file, objects_dir, objects_staging_dir, sessions_dir};
+use verona_types::ProviderId;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -168,9 +168,8 @@ fn diagnose(args: &DoctorArgs) -> Report {
             return report;
         }
     };
-    match ProjectIdentity::resolve(&cwd) {
-        Ok(project) => {
-            let paths = layout.project_data(&project);
+    match ProjectIdentity::resolve(&cwd).and_then(|project| layout.project_data(&project)) {
+        Ok(paths) => {
             let dir = paths.dir();
             report.path("project", dir);
             report.path("sessions", &sessions_dir(dir));
@@ -326,6 +325,20 @@ fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) 
     }
 }
 
+fn check_permissions(report: &mut Report, config: &Config, host: &Config) {
+    if settings::rules(config).is_err()
+        || settings::permission_mode(config).is_err()
+        || settings::permission_mode(host).is_err()
+        || verona_permissions::approval::ApprovalConfig::from_config(config).is_err()
+    {
+        report.failed(
+            "permissions",
+            "The permission rules, default mode or approval timeout are invalid.",
+            "Correct permissions.rules, permissions.default_mode and permissions.approval_timeout_ms in your settings.",
+        );
+    }
+}
+
 fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &StorageLayout) {
     report.add("config", Status::Ok, "Loaded layered configuration.", None);
     for warning in config.warnings() {
@@ -342,19 +355,22 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
                 format!("Ignored environment variable {var}."),
                 None,
             ),
+            WarningKind::HostOnlySection { section } => report.add(
+                "config",
+                Status::Warning,
+                format!(
+                    "Host-only section [{}] is ignored in {}.",
+                    section.name, warning.source
+                ),
+                Some(&format!(
+                    "Move [{}] to the user or personal configuration file.",
+                    section.name
+                )),
+            ),
         }
     }
-    if settings::rules(config).is_err()
-        || settings::permission_mode(config).is_err()
-        || settings::permission_mode(host).is_err()
-    {
-        report.failed(
-            "permissions",
-            "The permission rules or default mode are invalid.",
-            "Correct permissions.rules and permissions.default_mode in your settings.",
-        );
-    }
-    if let Some(section) = config.values().get("mcp") {
+    check_permissions(report, config, host);
+    if let Some(section) = config.values().get(MCP.name) {
         match section.get("servers").and_then(|v| v.as_table()) {
             Some(servers) => {
                 for (name, entry) in servers {
@@ -488,7 +504,7 @@ fn check_credentials(
     let mut transports: BTreeSet<_> = chat.names().collect();
     for builtin in BuiltinProvider::ALL {
         let provider = builtin.id();
-        if builtin.adapter().is_ok() {
+        if builtin.adapter(None).is_ok() {
             transports.insert(provider);
         } else {
             report.failed(

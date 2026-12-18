@@ -11,12 +11,13 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use verona_content::item::{Item, Role};
 use verona_provider::{
-    adapter::{CancelToken, Credentials, ProviderAdapter, ProviderStream, Secret},
+    adapter::{CancelToken, Credentials, ProviderAdapter, ProviderStream, Secret, WireDialect},
     error::ProviderError,
     event::{ProviderEvent, ResponseAccumulator, StopReason},
     request::{CanonicalRequest, RequestItem},
 };
 use verona_provider_cloud::bedrock::Bedrock;
+use verona_types::ModelId;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
 const PROFILE: &str = "us.anthropic.claude-sonnet-4-6";
@@ -163,6 +164,37 @@ async fn replays_a_signed_messages_exchange_with_exact_prepared_bytes() {
             .starts_with("AWS4-HMAC-SHA256 ")
     );
     assert!(!request.headers.contains_key("x-api-key"));
+}
+
+#[tokio::test]
+async fn speaks_messages_and_reads_request_settings_from_the_messages_extras() {
+    let server = MockServer::start().await;
+    let adapter = client(&server.uri());
+    let dialect = adapter.dialect(&ModelId::new(PROFILE));
+    assert_eq!(dialect, WireDialect::Messages);
+    let id = adapter.info().id;
+    let key = dialect.extras_key(&id);
+    assert_eq!(key, "anthropic");
+
+    // The Anthropic lowerer sends unrecognized extras as top-level fields.
+    let mut input = request(PROFILE);
+    input
+        .extras
+        .entry(key.to_owned())
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    let body: Value = serde_json::from_slice(&adapter.lower(&input).unwrap().body).unwrap();
+    assert_eq!(body["temperature"], 0.25);
+
+    // The adapter id is not an extras namespace.
+    let mut input = request(PROFILE);
+    input
+        .extras
+        .entry("bedrock".into())
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    assert!(adapter.lower(&input).is_err());
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
 }
 
 #[tokio::test]
