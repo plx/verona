@@ -82,6 +82,62 @@ fn a_sweep_report_writes_its_cutoffs_as_probability_then_confidence() {
 }
 
 #[test]
+fn observation_times_keep_their_stored_numbers() {
+    let mut observation = Observation::empty("trial".into(), Status::Answered);
+    observation.started_ms = Timestamp::from_millis(1_797_072_356_308);
+    observation.ended_ms = Timestamp::from_millis(1_797_072_357_001);
+    let text = serde_json::to_string(&observation).unwrap();
+    assert!(text.contains(r#""started_ms":1797072356308,"ended_ms":1797072357001,"#));
+    let read: Observation = serde_json::from_str(&text).unwrap();
+    assert_eq!(read, observation);
+    assert_eq!(serde_json::to_string(&read).unwrap(), text);
+    let empty = serde_json::to_value(Observation::empty("trial".into(), Status::Skipped)).unwrap();
+    assert_eq!(
+        (&empty["started_ms"], &empty["ended_ms"]),
+        (&json!(0), &json!(0))
+    );
+}
+
+/// A backend that takes a while and then cannot answer.
+#[derive(Debug)]
+struct Slow(Duration);
+
+#[async_trait::async_trait]
+impl DecisionBackend for Slow {
+    fn name(&self) -> &'static str {
+        "slow"
+    }
+
+    async fn answer(
+        &self,
+        _state: &DecisionState,
+        _questions: &[DecisionQuestion],
+    ) -> Result<DecisionResponse, DecisionError> {
+        tokio::time::sleep(self.0).await;
+        Err(DecisionError::Unavailable {
+            message: "slow".into(),
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_query_is_timed_by_the_tokio_clock() {
+    let jobs = plan().jobs(&corpus()).unwrap();
+    let job = &jobs[1];
+    let delay = Duration::from_secs(7);
+    let observation =
+        Observation::query(&job.id, &Slow(delay), &job.state, &job.policy.questions()).await;
+    assert_eq!(observation.status, Status::Unavailable);
+    // The paused clock jumps to the end of the backend's sleep, so the query
+    // takes no real time but records the time the clock moved.
+    assert_eq!(observation.elapsed, delay);
+    assert_eq!(
+        observation.attempts,
+        [json!({"elapsed": delay, "status": "unavailable"})]
+    );
+}
+
+#[test]
 fn revised_questions_change_only_the_decomposed_jobs_and_stay_in_development() {
     let corpus = corpus();
     let mut plan = plan();
@@ -105,7 +161,7 @@ fn revised_questions_change_only_the_decomposed_jobs_and_stay_in_development() {
         plan.split = split;
         assert!(matches!(
             plan.jobs(&corpus),
-            Err(Error::Invalid(
+            Err(EvalError::Invalid(
                 "question revision requires the development split"
             ))
         ));

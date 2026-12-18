@@ -125,6 +125,10 @@ impl std::fmt::Debug for CredentialStore {
 impl CredentialStore {
     /// Selects the host-owned credential directory without opening the credential store.
     #[must_use]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "verona-credentials owns the variables that choose the credential store"
+    )]
     pub fn new(layout: &StorageLayout) -> Self {
         let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
         let platform = if !cfg!(target_os = "linux") {

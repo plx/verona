@@ -22,6 +22,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use verona_decision::{
     answer::DecisionAnswer,
     backend::DecisionBackend,
@@ -34,13 +35,12 @@ use verona_model::{
     id::{PolicyId, Seq},
     refs::EventRef,
 };
-use verona_provider::adapter::CancelToken;
-use verona_roles::role::RoleId;
 use verona_store::objects::Digest;
+use verona_types::{RoleId, time::Clock};
 
 use crate::{
     roles::RoleProviders,
-    session::{Clock, Session, SessionError},
+    session::{Session, SessionError},
 };
 use roles::{Binding, Call};
 
@@ -51,7 +51,7 @@ pub use roles::{APPROVAL_ASSESSMENT, LanguageRequest, RoleResolution, validate_c
 /// Errors setting up or durably recording a consultation. A provider failure
 /// is recorded as an ordinary escalation instead.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum ConsultationError {
     /// Host decision settings failed validation.
     #[error(transparent)]
     Settings(#[from] verona_config::load::ConfigError),
@@ -81,7 +81,7 @@ pub enum Error {
     Data(#[from] serde_json::Error),
     /// Frozen approval data failed the shared evaluator's checks.
     #[error(transparent)]
-    Evaluation(#[from] verona_decision::eval::Error),
+    Evaluation(#[from] verona_decision::eval::EvalError),
     /// The journal or object store failed.
     #[error(transparent)]
     Session(#[from] SessionError),
@@ -90,7 +90,7 @@ pub enum Error {
     Object(#[from] crate::controls::SettingsError),
 }
 
-fn hash(value: &impl Serialize) -> Result<Digest, Error> {
+fn hash(value: &impl Serialize) -> Result<Digest, ConsultationError> {
     Ok(Digest::of(&serde_json::to_vec(value)?))
 }
 
@@ -266,7 +266,7 @@ impl Registry {
     pub fn from_config(
         config: &verona_config::load::Config,
         backends: impl IntoIterator<Item = Backend>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ConsultationError> {
         Self::from_config_with_roles(
             config,
             backends,
@@ -282,7 +282,7 @@ impl Registry {
     pub fn new(
         config: BTreeMap<DecisionPointKey, Point>,
         backends: impl IntoIterator<Item = Backend>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ConsultationError> {
         Self::bind(config, backends, None)
     }
 
@@ -297,7 +297,7 @@ impl Registry {
         point: &DecisionPointKey,
         subject: &Subject,
         question: DecisionQuestion,
-    ) -> Result<Prepared, Error> {
+    ) -> Result<Prepared, ConsultationError> {
         self.prepare_for(session, point, subject, question, None, None)
     }
 
@@ -309,16 +309,16 @@ impl Registry {
         question: DecisionQuestion,
         capture: Option<Box<shadow::Capture>>,
         secrets: Option<&verona_telemetry::init::SecretList>,
-    ) -> Result<Prepared, Error> {
+    ) -> Result<Prepared, ConsultationError> {
         let (key, (config, binding)) = self
             .points
             .get_key_value(point)
-            .ok_or_else(|| Error::Configuration(point.to_string()))?;
+            .ok_or_else(|| ConsultationError::Configuration(point.to_string()))?;
         if subject
             .operation()
             .is_some_and(|id| session.state().operations.get(id).is_some())
         {
-            return Err(Error::AlreadyRequested);
+            return Err(ConsultationError::AlreadyRequested);
         }
         let boundary = Boundary::capture(session, subject)?;
         let (context, builder) = if let Some(sample) = &capture {
@@ -370,8 +370,8 @@ impl Registry {
         point: &DecisionPointKey,
         subject: &Subject,
         question: DecisionQuestion,
-        cancel: &CancelToken,
-    ) -> Result<ResultRecord, Error> {
+        cancel: &CancellationToken,
+    ) -> Result<ResultRecord, ConsultationError> {
         self.prepare(session, point, subject, question)?
             .run(cancel)
             .await?
@@ -396,7 +396,7 @@ pub struct Completed {
     request: Request,
     record: ResultRecord,
     deadline: Instant,
-    cancel: CancelToken,
+    cancel: CancellationToken,
 }
 
 impl Prepared {
@@ -411,12 +411,12 @@ impl Prepared {
     ///
     /// # Errors
     /// Only encoding transport evidence can fail. No answer is released here.
-    pub async fn run(self, cancel: &CancelToken) -> Result<Completed, Error> {
+    pub async fn run(self, cancel: &CancellationToken) -> Result<Completed, ConsultationError> {
         let id = self.event.event_id.to_string();
         let deadline =
             self.queued + Duration::from_millis(u64::from(self.request.config.timeout_ms));
         let start = Instant::now();
-        let started_ms = millis(&*self.clock);
+        let started = self.clock.now();
         let mut observation = if self.cancelled || cancel.is_cancelled() {
             Observation::empty(id, Status::Cancelled)
         } else if self.request.context.unavailable {
@@ -431,8 +431,8 @@ impl Prepared {
                 evidence = self.ask(&id, cancel) => evidence?,
             }
         };
-        observation.started_ms = started_ms;
-        observation.ended_ms = millis(&*self.clock);
+        observation.started_ms = started;
+        observation.ended_ms = self.clock.now();
         observation.queued = start.saturating_duration_since(self.queued);
         observation.elapsed = start.elapsed();
         Ok(Completed {
@@ -447,7 +447,11 @@ impl Prepared {
         })
     }
 
-    async fn ask(&self, id: &str, cancel: &CancelToken) -> Result<Observation, Error> {
+    async fn ask(
+        &self,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Observation, ConsultationError> {
         let state = &self.request.context.state;
         let questions = std::slice::from_ref(&self.request.question);
         match &self.call {
@@ -464,10 +468,6 @@ impl Prepared {
     }
 }
 
-fn millis(clock: &dyn Clock) -> u64 {
-    clock.now().as_millis().try_into().unwrap_or_default()
-}
-
 impl Completed {
     /// Recheck the current subject, policy inputs, cancellation and deadline.
     /// Commit the observation before returning any usable answer. If another
@@ -476,9 +476,13 @@ impl Completed {
     /// # Errors
     /// Rejects another session, a failed catch-up or a failed expected-head
     /// append. An input without a result stays visible in the journal.
-    pub fn commit(self, session: &mut Session, current: &Subject) -> Result<ResultRecord, Error> {
+    pub fn commit(
+        self,
+        session: &mut Session,
+        current: &Subject,
+    ) -> Result<ResultRecord, ConsultationError> {
         if self.record.prepared.session_id != session.id() {
-            return Err(Error::WrongSession);
+            return Err(ConsultationError::WrongSession);
         }
         session.catch_up()?;
         self.record_current(session, current)
@@ -491,13 +495,17 @@ impl Completed {
         mut self,
         session: &mut Session,
         current: &Subject,
-    ) -> Result<ResultRecord, Error> {
+    ) -> Result<ResultRecord, ConsultationError> {
         self.record.disposition = self.disposition(session, current)?;
         journal::complete(session, &self.request, &self.record)?;
         Ok(self.record)
     }
 
-    fn disposition(&self, session: &Session, current: &Subject) -> Result<Disposition, Error> {
+    fn disposition(
+        &self,
+        session: &Session,
+        current: &Subject,
+    ) -> Result<Disposition, ConsultationError> {
         let request = &self.request;
         if current != &request.subject
             || current

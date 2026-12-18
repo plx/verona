@@ -159,8 +159,8 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
             ..Default::default()
         },
     );
-    let by_file =
-        CredentialResolver::with_env(config.clone(), BTreeMap::new()).with_store(store.clone());
+    let by_file = CredentialResolver::with_env(config.clone(), BTreeMap::new(), None)
+        .with_store(store.clone());
     assert!(matches!(
         by_file.resolve("openai").unwrap().source,
         KeySource::File(_)
@@ -173,6 +173,7 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
     let by_env = CredentialResolver::with_env(
         config,
         BTreeMap::from([("OPENAI_API_KEY".into(), "env".into())]),
+        None,
     )
     .with_store(store.clone());
     assert!(matches!(
@@ -188,8 +189,9 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
         KeySource::Override
     );
     assert_eq!(native.reads.load(Ordering::SeqCst), 0);
-    let by_store = CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new())
-        .with_store(store);
+    let by_store =
+        CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
+            .with_store(store);
     let result = by_store.resolve("openai").unwrap();
     assert_eq!(result.source, KeySource::Stored);
     assert_eq!(result.key.expose_secret(), "stored");
@@ -329,8 +331,9 @@ fn a_provider_id_that_is_not_a_credential_name_skips_the_store_and_oauth_steps()
     // A store that fails its privacy check stops the chain when it is
     // consulted, so a resolution that ends in `NotFound` never opened it.
     fs::set_permissions(&store.directory, fs::Permissions::from_mode(0o755)).unwrap();
-    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new())
-        .with_store(store);
+    let resolver =
+        CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
+            .with_store(store);
     assert!(matches!(
         resolver.resolve("openai"),
         Err(crate::resolve::CredentialError::Store(StoreError::Files(_)))

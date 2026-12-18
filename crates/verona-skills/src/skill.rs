@@ -165,6 +165,7 @@ pub struct Skill {
 
 /// A malformed or invalid SKILL.md.
 #[derive(Debug, Error)]
+#[expect(clippy::error_impl_error, reason = "renamed by #790")]
 pub enum Error {
     /// The opening or closing frontmatter delimiter is absent.
     #[error("expected a {0} YAML frontmatter delimiter on its own line")]

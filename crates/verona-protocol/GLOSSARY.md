@@ -11,8 +11,8 @@ Shared terms, including the two command ids, and the Types table are in the
   every journal event is shown. An ephemeral event (`EphemeralEvent`), such as
   a text delta, has no `Seq` and is never replayed. A `Rejection` answers a
   command the engine did not carry out, and recorded nothing.
-  `DurableEvent.recorded_at_ms: i64` is for display only; #762 makes it a
-  `Timestamp` with the same JSON.
+  `DurableEvent.recorded_at_ms`, a `Timestamp` sent as a number of
+  milliseconds, is for display only.
 - **Resume point**: a client asks for durable events strictly after the last
   `Seq` it saw, `Subscribe.after` (`crates/verona-protocol/src/wire.rs`);
   zero replays everything. `Cursor::observe`
@@ -38,20 +38,20 @@ Shared terms, including the two command ids, and the Types table are in the
   of a block the protocol does not describe, such as a server tool call.
 - **Wire mirror**: a protocol type that repeats a domain type for clients.
   Of the workspace crates, this one depends only on `verona-model`,
-  `verona-content` and `verona-types`, and `verona-core` converts each
-  mirror:
-  - `PermissionMode` to permissions' `Mode`
-    (`crates/verona-core/src/scheduler.rs`); `ApprovalAnswer` and
-    `RememberScope` to permissions' types
+  `verona-content` and `verona-types`. A mirror of a `verona-types` type
+  converts with `From` impls here, one each way: `Effort` with
+  `ReasoningEffort` and `PermissionMode` with `PermissionMode`
+  (`crates/verona-protocol/src/command.rs`). `verona-core` converts each
+  other mirror:
+  - `ApprovalAnswer` and `RememberScope` to permissions' types
     (`crates/verona-core/src/api/approvals.rs`).
   - `StopReason`, `Usage` and `ErrorKind` from the provider's `StopReason`,
     `Usage` and `ProviderError` (`crates/verona-core/src/stream.rs`),
     dropping a refusal's category and explanation.
   - `ToolContent`, `Rendering` and `Disposition` from the tools and model
-    types (`crates/verona-core/src/api/transcript.rs`); the last two through a
-    serde JSON round trip, so a new variant fails at run time. #758 replaces
-    the `Rendering` round trip with an exhaustive match; no issue in the epic
-    changes the `Disposition` one.
+    types (`crates/verona-core/src/api/transcript.rs`). `Disposition` goes
+    through a serde JSON round trip, so a new variant fails at run time; no
+    issue in the epic changes that.
 - **Approval shapes**: only `PendingApproval`
   (`crates/verona-protocol/src/wire.rs`) is built in production, from
   permissions' `ApprovalRequest` (`crates/verona-core/src/api/engine/wire.rs`).

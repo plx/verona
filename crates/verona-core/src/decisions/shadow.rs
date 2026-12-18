@@ -12,6 +12,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use tokio::task::{JoinError, JoinSet};
+use tokio_util::sync::CancellationToken;
 use verona_decision::{
     eval::{
         Input, Sample, Source as EvidenceSource,
@@ -23,11 +24,10 @@ use verona_decision::{
     rules::RulesBackend,
 };
 use verona_model::id::PolicyId;
-use verona_provider::adapter::CancelToken;
 
 use super::{
-    Backend, Completed, Context, Disposition, Error, Point, Prepared, Registry, ResultRecord,
-    Session, journal,
+    Backend, Completed, ConsultationError, Context, Disposition, Point, Prepared, Registry,
+    ResultRecord, Session, journal,
 };
 use crate::r#loop::AgentLoop;
 
@@ -83,7 +83,7 @@ impl Config {
     ///
     /// # Errors
     /// Refuses invalid budgets, empty revisions and invalid backend names.
-    pub fn new(settings: Settings, backend: Backend) -> Result<Self, Error> {
+    pub fn new(settings: Settings, backend: Backend) -> Result<Self, ConsultationError> {
         if !(1..=16).contains(&settings.concurrency)
             || !(1..=60_000).contains(&settings.timeout_ms)
             || settings.max_requests == 0
@@ -91,12 +91,12 @@ impl Config {
             || settings.revision.trim() != settings.revision
             || backend.name().trim() != backend.name()
         {
-            return Err(Error::Configuration(KEY.to_string()));
+            return Err(ConsultationError::Configuration(KEY.to_string()));
         }
         let point = Point {
             purpose: super::Purpose::ApprovalAssessment,
             policy_id: PolicyId::new("approval.shadow", 1)
-                .map_err(|_| Error::Configuration(KEY.to_string()))?,
+                .map_err(|_| ConsultationError::Configuration(KEY.to_string()))?,
             policy: DecisionPolicy::new(DecisionMode::Assist, settings.min_confidence),
             backend: backend.name().into(),
             role: None,
@@ -114,7 +114,9 @@ impl Config {
     ///
     /// # Errors
     /// Returns invalid host settings or malformed rules.
-    pub fn local_rules(config: &verona_config::load::Config) -> Result<Option<Self>, Error> {
+    pub fn local_rules(
+        config: &verona_config::load::Config,
+    ) -> Result<Option<Self>, ConsultationError> {
         #[derive(Deserialize)]
         struct Section {
             shadow: Option<Settings>,
@@ -161,7 +163,7 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub(super) fn context(&self, cap: usize) -> Result<Context, Error> {
+    pub(super) fn context(&self, cap: usize) -> Result<Context, ConsultationError> {
         let state = match &self.input {
             Some(input) => input.state(cap)?,
             None => DecisionState::builder().max_chars(cap).build(),
@@ -184,7 +186,7 @@ impl Capture {
     }
 }
 
-type Work = Result<Completed, Error>;
+type Work = Result<Completed, ConsultationError>;
 
 #[derive(Debug)]
 pub(crate) struct Queue {
@@ -210,7 +212,11 @@ impl Queue {
         }
     }
 
-    fn enqueue(&mut self, session: &mut Session, action: Proposal<'_>) -> Result<(), Error> {
+    fn enqueue(
+        &mut self,
+        session: &mut Session,
+        action: Proposal<'_>,
+    ) -> Result<(), ConsultationError> {
         let settings = &self.config.settings;
         let (subject, input, skipped) = action.freeze(session);
         let skipped = skipped.or_else(|| self.workers.capacity());
@@ -246,7 +252,7 @@ impl Queue {
 #[derive(Debug)]
 pub(super) struct Workers {
     tasks: JoinSet<Work>,
-    cancel: CancelToken,
+    cancel: CancellationToken,
     max_requests: u32,
     concurrency: u16,
     submitted: u32,
@@ -257,7 +263,7 @@ impl Workers {
     pub(super) fn new(max_requests: u32, concurrency: u16) -> Self {
         Self {
             tasks: JoinSet::new(),
-            cancel: CancelToken::new(),
+            cancel: CancellationToken::new(),
             max_requests,
             concurrency,
             submitted: 0,
@@ -280,7 +286,7 @@ impl Workers {
         session: &mut Session,
         prepared: Prepared,
         skipped: Option<Skip>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), ConsultationError> {
         if skipped.is_some() {
             let result = ResultRecord {
                 prepared: prepared.id(),
@@ -328,7 +334,7 @@ impl Workers {
 
     pub(super) fn cancel(&mut self) {
         self.cancel.cancel();
-        self.cancel = CancelToken::new();
+        self.cancel = CancellationToken::new();
     }
 }
 

@@ -365,7 +365,7 @@ fn coerce_string(text: &str, expected: JsonTypeSet) -> Option<(Value, RepairKind
 }
 
 /// Arguments that passed validation, possibly after repair.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked {
     /// The arguments to give the tool.
     pub arguments: Value,
@@ -461,7 +461,6 @@ impl fmt::Display for Repair {
 /// an operation's authorization records a repair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-#[non_exhaustive]
 pub enum RepairKind {
     /// A string holding a JSON object or array, where the schema expects an
     /// object or array, was parsed.

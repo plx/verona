@@ -9,7 +9,6 @@ use verona_commands::{
     discover::{self, Origin},
 };
 use verona_config::paths::StorageLayout;
-use verona_instructions::layouts::HarnessHomes;
 use verona_tools::registry::ToolRegistry;
 
 // Claude subagent profiles name Anthropic models by alias.
@@ -24,7 +23,7 @@ pub(super) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
                     name.clone(),
                     ModelPin {
                         provider: anthropic.into(),
-                        model: model.id.as_str().into(),
+                        model: model.id.clone(),
                     },
                 )
             })
@@ -45,7 +44,7 @@ pub(super) fn load(
         tracing::warn!(%problem, "skipping invalid child agent profile");
     }
     if claude {
-        let homes = HarnessHomes::from_env();
+        let homes = crate::settings::harness_homes();
         let sources = Sources {
             tools: tools
                 .names()

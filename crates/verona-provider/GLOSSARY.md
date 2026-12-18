@@ -15,15 +15,17 @@ are in the [root glossary](../../GLOSSARY.md).
   `LowerError` (`crates/verona-provider/src/error.rs`). The Anthropic and
   OpenAI `Rejection` types convert into it. A `ProviderError` means sending or
   streaming failed.
-- **Source reference**: `SourceRef` (`crates/verona-provider/src/request.rs`),
-  the request meaning of
+- **Request source reference**: `RequestSourceRef`
+  (`crates/verona-provider/src/request.rs`), the request meaning of
   [source reference](../../GLOSSARY.md#other-words-with-more-than-one-meaning):
   the string the caller gives each system block, tool definition and item.
-  `SourceMap` maps JSON Pointers in the lowered body back to them. Its doc
-  calls it opaque, yet `verona-core` spells ids such as `preamble:tool:{name}`
-  by hand (`crates/verona-core/src/prepare.rs`), and the OpenAI lowerer
-  compares sources with `ToolLoad::SEARCH_SOURCE`. #777 renames the type and
-  gives the grammar one constructor and one parser.
+  `SourceMap` maps JSON Pointers in the lowered body back to them. A
+  preamble element's source is `preamble:` and a `PreambleSource`, such as
+  `preamble:tool:read`: `RequestSourceRef::preamble` writes it and
+  `as_preamble` reads it. The engine gives an item its context entry's id
+  (`entry_source` and `entry_of`, `crates/verona-core/src/prepare.rs`). The
+  OpenAI lowerer reads one source, `ToolLoad::SEARCH_SOURCE`. `SourceRef` is
+  a deprecated alias of the type.
 - **Transformation**: a `Transformation` holding a `Change`
   (`crates/verona-provider/src/adapter.rs`). Lowering records one for every
   truncation, omission, dropped cache breakpoint or conversion.
@@ -38,11 +40,12 @@ are in the [root glossary](../../GLOSSARY.md).
   Messages lowerer reads `"anthropic"`, also for Bedrock and Vertex; the
   Responses and Chat Completions lowerers read the adapter id. The Messages
   and Responses lowerers send a `ToolSpec::Native` only when its `provider` is
-  that key. #731 names the key in one function.
-- **Wire dialect**: the format an adapter speaks: Messages, Responses, Chat
-  Completions or Gemini. No type carries it, so code compares adapter ids.
-  `Dialect` (`crates/verona-provider/src/output_schema.rs`) covers only the
-  structured-output grammar. #731 adds `WireDialect`.
+  that key. `WireDialect::extras_key` names it.
+- **Wire dialect**: the format an adapter speaks for a model: Messages,
+  Responses, Chat Completions or Gemini (`WireDialect`,
+  `crates/verona-provider/src/adapter.rs`), as `ProviderAdapter::dialect`
+  reports it. `Dialect` (`crates/verona-provider/src/output_schema.rs`)
+  covers only the structured-output grammar.
 - **Block index**: the `index: usize` of `ProviderEvent::BlockStart`,
   `BlockDelta` and `BlockStop` (`crates/verona-provider/src/event.rs`),
   counted from zero in the order blocks start. It is not a wire index, such as

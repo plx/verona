@@ -99,12 +99,13 @@ impl Tool for Browse {
         })
     }
 
+    // jscpd:ignore-start read-only tools parse arguments alike under the Tool trait's names, #724
     fn meta(&self) -> ToolMeta {
         ToolMeta::read_only()
     }
 
-    async fn call(&self, context: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
-        context.check_cancelled()?;
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        ctx.check_cancelled()?;
         let query: Query = serde_json::from_value(args)
             .map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
         let page = self
@@ -113,6 +114,7 @@ impl Tool for Browse {
             .ok_or_else(|| ToolError::invalid_arguments("unknown script tool or origin"))?;
         Ok(ToolResult::text(page.to_string()))
     }
+    // jscpd:ignore-end
 }
 
 struct Run {
@@ -157,18 +159,18 @@ impl Tool for Run {
         ToolMeta::conservative()
     }
 
-    async fn call(&self, context: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let Input { source } = serde_json::from_value(args)
             .map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
-        let host = context.environment_as::<Host>()?;
-        context.check_cancelled()?;
+        let host = ctx.environment_as::<Host>()?;
+        ctx.check_cancelled()?;
         let runtime = self.runtime.clone();
         let mut limits = self.limits;
         limits.execution_time = limits.execution_time.min(host.timeout);
         let mut remaining = limits.host_calls;
         let mut step = advance(move || runtime.start(&source, limits)).await?;
         loop {
-            context.check_cancelled()?;
+            ctx.check_cancelled()?;
             let suspension = match step {
                 Step::Complete(value) => return Ok(ToolResult::text(value.to_string())),
                 Step::Suspended(suspension) => suspension,
@@ -200,7 +202,7 @@ impl Tool for Run {
                     "host returned the wrong number of replies",
                 ));
             }
-            context.check_cancelled()?;
+            ctx.check_cancelled()?;
             step = advance(move || {
                 let mut state = Step::Suspended(suspension);
                 for reply in replies {

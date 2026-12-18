@@ -10,7 +10,7 @@ Verona merges configuration from lowest to highest precedence.
 6. Configuration from `VERONA_*` environment variables.
 7. Command-line overrides.
 
-Tables merge recursively by key. For other values, including arrays, the value from the higher layer wins. Missing files are skipped. The loader records which layer set each value. Unknown top-level keys produce warnings and remain available to callers. A known section must be a TOML table.
+Tables merge recursively by key. For other values, including arrays, the value from the higher layer wins. Missing files are skipped. The loader records which layer set each value. Unknown top-level keys produce warnings and remain available to callers. A known section must be a TOML table. Some sections are [host-only](#host-only-sections).
 
 ## Stored provider credentials
 
@@ -40,9 +40,9 @@ Embedded hosts can also authorize a remote MCP server with its approved OAuth is
 
 Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.
 
-`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks and the configured after-edit command. It prints warnings for unknown sections and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
+`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks and the configured after-edit command. It prints warnings for unknown sections, for host-only sections in project or checkout-local files and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
 
-All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces or dots, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the first `=`. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
+All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces, dots or `=`, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the `=` that ends the key. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
 
 ## Named profiles and live changes
 
@@ -73,35 +73,45 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 
 <!-- BEGIN generated configuration sections -->
 
-| TOML section | Owning crate | Purpose |
-| --- | --- | --- |
-| `[roles]` | `verona-roles` | Role definitions and per-role preferences. |
-| `[providers]` | `verona-roles` | Provider settings, per-provider role preferences and provider priority. |
-| `[permissions]` | `verona-permissions` | Permission rules, modes and approvals. |
-| `[login_environment]` | `verona-exec` | Host-approved login shell and toolchain paths for trusted Unix sessions. |
-| `[ask_user]` | `verona-tools-session` | Default numbered answer and interactive question timeout. |
-| `[checks]` | `verona-core` | Check commands to run after file edits. |
-| `[hooks]` | `verona-hooks` | Lifecycle handlers and their execution limits. |
-| `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
-| `[lsp]` | `verona-lsp` | Language server commands and file detection. |
-| `[instructions]` | `verona-instructions` | Instruction file precedence and external imports. |
-| `[editing]` | `verona-tools-patch` | Per-model selection of patch or exact-replace editing. |
-| `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
-| `[prompt_cache]` | `verona-provider-anthropic` | Cache lifetime for Anthropic prompt breakpoints. |
-| `[chat_completions]` | `verona-provider-compat` | Host-only Chat Completions deployments, headers and model limits. |
-| `[web_search]` | `verona-tools-web` | Host permission for provider search and an optional SearXNG endpoint. |
-| `[mcp]` | `verona-mcp` | MCP server transports, enablement and tool filters. |
-| `[sandbox]` | `verona-sandbox` | Host-only shell confinement: the worker path, network domain rules and the write retry directory. |
-| `[credentials]` | `verona-credentials` | Host-only API key sources for each provider: environment variables, files and helper commands. |
+| TOML section | Owning crate | Layers | Purpose |
+| --- | --- | --- | --- |
+| `[roles]` | `verona-roles` | All | Role definitions and per-role preferences. |
+| `[providers]` | `verona-roles` | All | Provider settings, per-provider role preferences and provider priority. |
+| `[permissions]` | `verona-permissions` | All | Permission rules, modes and approvals. |
+| `[login_environment]` | `verona-exec` | Host only | Host-approved login shell and toolchain paths for trusted Unix sessions. |
+| `[ask_user]` | `verona-tools-session` | Host only | Default numbered answer and interactive question timeout. |
+| `[checks]` | `verona-core` | All | Check commands to run after file edits. |
+| `[hooks]` | `verona-hooks` | All | Lifecycle handlers and their execution limits. |
+| `[decision]` | `verona-decision` | All | Configured rules for answering typed decision questions. |
+| `[lsp]` | `verona-lsp` | All | Language server commands and file detection. |
+| `[instructions]` | `verona-instructions` | All | Instruction file precedence and external imports. |
+| `[editing]` | `verona-tools-patch` | All | Per-model selection of patch or exact-replace editing. |
+| `[budgets]` | `verona-core` | Host only | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
+| `[prompt_cache]` | `verona-provider-anthropic` | All | Cache lifetime for Anthropic prompt breakpoints. |
+| `[chat_completions]` | `verona-provider-compat` | Host only | Chat Completions deployments, headers and model limits. |
+| `[web_search]` | `verona-tools-web` | Host only | Host permission for provider search and an optional SearXNG endpoint. |
+| `[mcp]` | `verona-mcp` | All | MCP server transports, enablement and tool filters. |
+| `[sandbox]` | `verona-sandbox` | Host only | Shell confinement: the worker path, network domain rules and the write retry directory. |
+| `[credentials]` | `verona-credentials` | Host only | API key sources for each provider: environment variables, files and helper commands. |
 
 <!-- END generated configuration sections -->
 
 For role definitions, model names and provider priority examples, see the [model roles guide](roles.md).
 For custom servers, see [Chat Completions providers](roles.md#chat-completions-providers).
 
-The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`.
+The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`. Like server commands, `[lsp.diagnostics]` comes from host settings and, once you [trust the checkout](#workspace-trust), from its project settings too.
 
 Set `lsp.tools = true` in host settings to enable [symbol queries](../crates/verona-lsp/README.md#symbol-queries) in new sessions. This is independent of diagnostic mode and defaults to false. Project settings cannot enable it.
+
+### Host-only sections
+
+Verona reads a host-only section from host settings only: the built-in defaults, the user file, your personal configuration for the project, `VERONA_*` variables and command-line overrides. The tracked project file and the checkout-local file cannot set these sections, even in a trusted checkout. If either file sets one, Verona ignores it there and warns once for each file and section, naming the file. `verona config validate` and `verona doctor` show the warning. Move the section to your user or personal configuration file.
+
+```text
+Warning: /work/app/.verona/config.toml:3:2 (project layer): host-only section [sandbox] is ignored in the project file; set it in the user or personal configuration file
+```
+
+Other sections can still take individual keys from host settings only, without a warning, such as `lsp.tools`, `instructions.external_imports` and `[decision.shadow]`.
 
 ## Workspace trust
 
@@ -265,11 +275,11 @@ gpt = "patch"
 claude = "exact-replace"
 ```
 
-A more specific family such as `claude-opus` overrides `claude`. The longest matching family takes precedence over `default`. A patch can add, update, move or delete multiple files. Protected paths and permission rules apply to every source and destination. Read existing files before patching them.
+A family matches the model ID on a hyphen boundary after any provider prefix, such as `openai/`, and any platform prefix, such as the `us.anthropic.` of the Bedrock inference profile `us.anthropic.claude-sonnet-4-6`, so `claude` applies to that profile too. A more specific family such as `claude-opus` overrides `claude`. The longest matching family takes precedence over `default`. A patch can add, update, move or delete multiple files. Protected paths and permission rules apply to every source and destination. Read existing files before patching them.
 
 ## Anthropic prompt cache
 
-Set `prompt_cache.anthropic_ttl` to `"5m"` (the default) or `"1h"` for the marked prefixes in Messages requests. The longer setting changes the lifetime and the provider’s cache-write price. Each request retains the lifetime that was actually sent.
+Set `prompt_cache.anthropic_ttl` to `"5m"` (the default) or `"1h"` for the marked prefixes in Messages requests. This includes Claude on Amazon Bedrock and Vertex AI. Vertex AI rejects the one-hour lifetime for some Claude 3 models. The longer setting changes the lifetime and the provider’s cache-write price. Each request retains the lifetime that was actually sent.
 
 ```toml
 [prompt_cache]
@@ -283,6 +293,17 @@ Run `verona inspect cache` to see reported cache reads and writes in session ord
 An interactive approver can allow one tool call and remember the suggested rule. Session scope keeps the grant in that session's journal, including after reopening it. Project scope writes to your private project configuration shared across linked worktrees. User scope writes to your user configuration. Shared-project scope writes to the current checkout's `.verona/config.toml`. A new session still applies the normal trust policy for project-supplied rules.
 
 New sessions in a running engine can use grants saved in user or personal settings, and shared-project grants in a trusted checkout. The engine checks that each new grant still appears in its file. When an active profile defines its own rule array, Verona writes the grant to that array. A profile that inherits the base rules continues to use the base array. Verona preserves existing TOML comments, serializes simultaneous approvals for the same file and skips duplicate rules. The operation records the user's decision before updating configuration. If the write fails, the operation records the error and the tool does not run.
+
+## Approval timeout
+
+`verona serve` and ACP editors ask a person before a call that needs approval. By default Verona waits for the answer as long as it takes. To deny the call when no one answers in time, set `approval_timeout_ms`.
+
+```toml
+[permissions]
+approval_timeout_ms = 300000
+```
+
+The value is a whole number of milliseconds from 1 through 86400000, which is one day. When it passes, Verona denies the call and removes the question from the pending approvals that [protocol clients](protocol.md) see. The model learns that no one approved the call in time. An ACP editor may keep showing its dialog, but an answer after the timeout has no effect. A timeout never allows a call or remembers a rule, so project and checkout-local files can set it like any other restriction. A headless run has no one to ask, so it denies such calls at once. `verona config validate` and `verona doctor` report a value out of range.
 
 ## Rules for untrusted observations
 
@@ -514,7 +535,11 @@ The session records the probe status and, on success, the variable names and a d
 
 A double underscore separates nested configuration keys. For example, `VERONA_PROVIDERS__ANTHROPIC__ROLES__MAIN__EFFORT=high` sets `providers.anthropic.roles.main.effort`.
 
-`VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging. The loader reserves those names and uses `VERONA_PROFILE` to select a named profile. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)
+`VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging, and `RUST_LOG` applies when it is unset. The `--log-level`, `-v` and `-q` flags take precedence over both, and an empty value counts as unset. The loader reserves those names and uses `VERONA_PROFILE` to select a named profile. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)
+
+Verona finds your home directory one way for the default storage roots, `~` in permission rules and key file paths, `@~/` instruction imports, and the personal Claude and Codex directories. On macOS and Linux it uses `HOME` when that is set and not empty, and otherwise your account's home directory. A relative `HOME` is ignored, and Verona then has no home directory: set `VERONA_HOME` to choose where it keeps its files. Permission rules anchored at `~` are then rejected, and `~` in key file paths and instruction imports is not expanded. `verona doctor` reports the home directory it found.
+
+Verona reads a few other variables once, when it starts: `CLAUDE_CONFIG_DIR` and `CODEX_HOME` for the other harnesses' directories, `SHELL` for the shell that runs commands, `PATH` to find language servers, and `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and `GEMINI_BASE_URL` for provider endpoints. An empty value counts as unset, so an empty base-URL variable selects the provider's default endpoint. A relative `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `SHELL` is ignored, as a relative `HOME` is, and so is each relative entry in `PATH`. These rules decide only how Verona uses the values. They do not change the environment that commands inherit. [Environment snapshot](../crates/verona-config/src/env_snapshot.rs)
 
 ## Anthropic reasoning controls
 
@@ -704,7 +729,7 @@ to the approval dataset or returns actionable advice.
 
 ## Instruction files and imports
 
-Verona reads user instructions first, then project instructions from the repository root to the working directory. In a directory containing both files, `AGENTS.md` precedes `CLAUDE.md` by default. Set `precedence = "agents_last"` to place `AGENTS.md` last. The same order applies when Verona loads instructions for a newly touched directory.
+Verona reads user instructions first, then project instructions from the repository root to the working directory. In a directory containing both files, `AGENTS.md` precedes `CLAUDE.md` by default. Set `precedence = "agents_last"` to place `AGENTS.md` last. Verona loads instruction files once, when a session starts. It does not yet load instruction files from directories the agent touches later, such as a subdirectory below the working directory ([#797](https://github.com/plx/verona/issues/797)).
 
 ```toml
 [instructions]
@@ -712,7 +737,7 @@ precedence = "agents_last"
 external_imports = ["/absolute/path/to/personal-instructions.md"]
 ```
 
-In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the configured instruction content cap. Oversized imports are recorded as skipped.
+In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped.
 
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
 
@@ -841,7 +866,7 @@ follow [SubQ's terms](https://subq.ai/terms) on model development.
 
 ## Other harness layouts
 
-New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. A nonempty `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.
+New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. A nonempty `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with absolute paths in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. An empty or relative value is ignored. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.
 
 Headless runs also offer named subagents from the project's `.claude/agents/` and the personal Claude configuration's `agents/` directory. The personal directory defaults to `~/.claude` and follows `CLAUDE_CONFIG_DIR`. When agent names overlap, precedence runs from project Verona to project Claude, then personal Verona and personal Claude. Setting `instructions.sources.claude=false` disables discovery of Claude instructions, subagents and slash commands. [Subagent profile format](../crates/verona-commands/README.md#claude-code-compatibility)
 

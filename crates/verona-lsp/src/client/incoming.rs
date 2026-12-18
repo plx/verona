@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::{Connection, Error};
+use super::{ClientError, Connection};
 
 #[derive(Debug)]
 pub(super) struct Activity {
@@ -48,7 +48,7 @@ pub(super) async fn dispatch(
     folders: &[WorkspaceFolder],
     settings: &Value,
     message: Value,
-) -> Result<(), Error> {
+) -> Result<(), ClientError> {
     if message.get("method").is_none() {
         return connection.deliver(&message);
     }

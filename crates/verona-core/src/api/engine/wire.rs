@@ -26,7 +26,7 @@ impl WireEngine for Engine {
     }
 
     async fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
-        self.open(command)
+        self.open(command).await
     }
 
     fn subscribe(

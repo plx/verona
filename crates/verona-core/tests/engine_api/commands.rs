@@ -71,7 +71,7 @@ async fn plain_expansion_replays_once_and_invalid_invocations_leave_the_session_
         .configured_builder(provider.clone(), true)
         .with_commands(registry(&sources))
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let before = handle.reader().head().unwrap();
     for (index, (name, grants, message)) in [
         ("missing", vec![], "unknown command capability"),
@@ -101,7 +101,7 @@ async fn plain_expansion_replays_once_and_invalid_invocations_leave_the_session_
     assert_eq!(state.scopes.scopes().count(), 0);
     drop((handle, engine));
     let engine = fixture.builder(Script::new()).build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle.submit(cmd).await.unwrap();
     assert_eq!(handle.reader().state().unwrap(), state);
 }
@@ -140,7 +140,7 @@ async fn contracted_command_loads_its_manual_uses_an_expiring_grant_and_validate
             ),
     );
     let engine = scoped_engine(&fixture, &outer, &reviewer);
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let cmd = invoke(&handle, "review/1", "review", &["change"]);
     handle.submit(cmd.clone()).await.unwrap();
     approve_lifecycle(&handle, &["scope_finish", "scope_finish"]).await;
@@ -204,7 +204,7 @@ async fn contracted_command_loads_its_manual_uses_an_expiring_grant_and_validate
     );
     drop((engine, handle));
     let engine = fixture.builder(Script::new()).build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle.submit(cmd).await.unwrap();
     assert_eq!(handle.reader().state().unwrap(), state);
 }
@@ -317,7 +317,7 @@ async fn a_standing_finish_grant_cannot_close_a_nested_model_scope() {
         .permissions(scheduler)
         .interactive_approvals()
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle
         .submit(invoke(&handle, "task", "task", &["scope_finish"]))
         .await

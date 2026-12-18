@@ -2,13 +2,13 @@
 
 use super::*;
 use crate::decisions::{APPROVAL_ASSESSMENT, Backend, Disposition, Registry, Subject};
+use tokio_util::sync::CancellationToken;
 use verona_decision::{
     answer::DecisionAnswer,
     backend::{DecisionError, ScriptedBackend},
     eval::run::Status,
     question::DecisionQuestion,
 };
-use verona_provider::adapter::CancelToken;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Case {
@@ -68,7 +68,7 @@ async fn observe(session: &mut Session, case: Case, call: ToolCallBlock) {
             DecisionQuestion::yes_no("Proceed with this call?").unwrap(),
         )
         .unwrap();
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     if case == Case::Timeout {
         tokio::time::advance(Duration::from_secs(1)).await;
     } else if case == Case::Cancelled {

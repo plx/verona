@@ -5,13 +5,19 @@
 //! passed to the next call or returned from the script. There is one script
 //! frame. The fixture charges the program strings, call slots and input bytes
 //! against its memory limit. It never dispatches a tool or performs I/O.
+//!
+//! It charges the time each step takes against the execution-time limit by
+//! tokio's clock. The script tool runs each step on tokio's blocking pool
+//! (`crates/verona-script/src/tools.rs`), so a host test that pauses time
+//! sees the fixture spend none.
 
 use crate::{
     HostCall, HostReply, Limits, Resource, Runtime, RuntimeError, Snapshot, Step, Suspension,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 const ID: &str = "verona-test-pipeline";
 const VERSION: &str = "1";
@@ -30,10 +36,6 @@ struct State {
 }
 
 impl Runtime for MemoryRuntime {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: the time the fixture charges against its limit"
-    )]
     fn start(&self, source: &str, limits: Limits) -> Result<Step, RuntimeError> {
         let started = Instant::now();
         if source.len() > limits.memory_bytes {
@@ -54,10 +56,6 @@ impl Runtime for MemoryRuntime {
         state.advance(started)
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: the time the fixture charges against its limit"
-    )]
     fn restore(
         &self,
         snapshot: &Snapshot,
@@ -133,10 +131,6 @@ impl Suspension for State {
         }
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: the time the fixture charges against its limit"
-    )]
     fn resume(mut self: Box<Self>, reply: HostReply) -> Result<Step, RuntimeError> {
         let started = Instant::now();
         let text = match reply {

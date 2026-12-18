@@ -99,7 +99,7 @@ impl Rules {
 
 /// A failed record, promotion or load leaves session state unchanged.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
-pub enum Error {
+pub enum LearnedRuleError {
     /// No such candidate in this session.
     #[error("unknown learned-rule candidate in this session")]
     Unknown,
@@ -199,15 +199,15 @@ pub(crate) fn record(
     state: &mut SessionState,
     candidate: &Candidate,
     at: EventRef,
-) -> Result<(), Error> {
+) -> Result<(), LearnedRuleError> {
     if state.learned.get(at).is_some() {
-        return Err(Error::Duplicate);
+        return Err(LearnedRuleError::Duplicate);
     }
     let attempt = state
         .attempts
         .get(candidate.attempt_id)
-        .ok_or(Error::Provenance)?;
-    let fact = note(state, candidate.fact).ok_or(Error::Provenance)?;
+        .ok_or(LearnedRuleError::Provenance)?;
+    let fact = note(state, candidate.fact).ok_or(LearnedRuleError::Provenance)?;
     let mut distinct = BTreeSet::new();
     if attempt.defined_by.session_id != at.session_id
         || !candidate.evidence.iter().any(|e| linked(state, fact, *e))
@@ -216,7 +216,7 @@ pub(crate) fn record(
             .iter()
             .all(|e| distinct.insert(*e) && supports(state, attempt, *e))
     {
-        return Err(Error::Provenance);
+        return Err(LearnedRuleError::Provenance);
     }
     state.learned.0.insert(
         at,
@@ -245,11 +245,11 @@ pub(crate) fn promote(
     promotion: &Promotion,
     at: EventRef,
     actor: &ActorRef,
-) -> Result<(), Error> {
+) -> Result<(), LearnedRuleError> {
     let id = promotion.candidate;
-    let rule = state.learned.get(id).ok_or(Error::Unknown)?;
+    let rule = state.learned.get(id).ok_or(LearnedRuleError::Unknown)?;
     if at == id || rule.promotion.is_some() {
-        return Err(Error::Duplicate);
+        return Err(LearnedRuleError::Duplicate);
     }
     let source = SourceRef::Event { event: id };
     let valid = match (actor, &promotion.confirmation) {
@@ -262,9 +262,13 @@ pub(crate) fn promote(
         _ => false,
     };
     if !valid {
-        return Err(Error::Confirmation);
+        return Err(LearnedRuleError::Confirmation);
     }
-    let rule = state.learned.0.get_mut(&id).ok_or(Error::Unknown)?;
+    let rule = state
+        .learned
+        .0
+        .get_mut(&id)
+        .ok_or(LearnedRuleError::Unknown)?;
     rule.promotion = Some((at, promotion.confirmation.clone()));
     Ok(())
 }
@@ -299,23 +303,26 @@ pub struct Load<'a> {
 pub fn load(
     state: &SessionState,
     command: &Load<'_>,
-) -> Result<Option<(Manual, ContextTransition)>, Error> {
+) -> Result<Option<(Manual, ContextTransition)>, LearnedRuleError> {
     if state.session_id != Some(command.candidate.session_id)
         || command.defined_by.session_id != command.candidate.session_id
     {
-        return Err(Error::Unknown);
+        return Err(LearnedRuleError::Unknown);
     }
-    let rule = state.learned.get(command.candidate).ok_or(Error::Unknown)?;
+    let rule = state
+        .learned
+        .get(command.candidate)
+        .ok_or(LearnedRuleError::Unknown)?;
     if rule.promotion.is_none() {
-        return Err(Error::Pending);
+        return Err(LearnedRuleError::Pending);
     }
     if rule.candidate.trigger_ref != command.trigger_ref {
-        return Err(Error::Trigger);
+        return Err(LearnedRuleError::Trigger);
     }
-    let fact = note(state, rule.candidate.fact).ok_or(Error::Provenance)?;
-    let bytes = serde_json::to_vec(command.text).map_err(|_| Error::Text)?;
+    let fact = note(state, rule.candidate.fact).ok_or(LearnedRuleError::Provenance)?;
+    let bytes = serde_json::to_vec(command.text).map_err(|_| LearnedRuleError::Text)?;
     if command.text.trim().is_empty() || ObjectRef::of(&bytes) != fact.text_ref {
-        return Err(Error::Text);
+        return Err(LearnedRuleError::Text);
     }
     let manual = Manual {
         name: format!(
@@ -325,7 +332,8 @@ pub fn load(
         description: "Confirmed guidance for this session.".into(),
         body: command.text.into(),
     };
-    let reference = ObjectRef::of(&serde_json::to_vec(&manual).map_err(|_| Error::Text)?);
+    let reference =
+        ObjectRef::of(&serde_json::to_vec(&manual).map_err(|_| LearnedRuleError::Text)?);
     if state
         .context
         .head()

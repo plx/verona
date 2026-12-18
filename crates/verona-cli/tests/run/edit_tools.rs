@@ -26,7 +26,8 @@ fn assert_frozen_choice(fixture: &Fixture, style: &str, count: usize) {
     };
     let layout = StorageLayout::under_home(fixture.0.join("home"));
     let project = layout
-        .project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture project identity"));
+        .project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture project identity"))
+        .expect("project data");
     let store =
         ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("fixture project store");
     let journal = store

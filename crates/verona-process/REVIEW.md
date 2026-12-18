@@ -1,0 +1,23 @@
+# Review notes: verona-process
+
+Apply the [root checklist](../../REVIEW.md) first. These items are specific
+to `verona-process`.
+
+- The crate depends on nothing in the workspace
+  (`crates/verona-process/Cargo.toml`): `verona-credentials` runs its helpers
+  through it, and `verona-exec` depends on `verona-credentials`.
+- A child from `wrap` kills its whole tree when dropped, including after it
+  has exited on its own, unless the tree was already killed through the child
+  (`terminate` or `start_kill`). `run` kills what is left of the group once
+  the main process exits or the timeout passes, then reads output for at most
+  `DRAIN_GRACE`. A change keeps `tests/run.rs` and `tests/tree.rs` passing and
+  adds a test that fails without it.
+- `Leader::Group` and `run` set the process group with
+  `CommandExt::process_group`, so the standard library keeps `posix_spawn`.
+  A new `pre_exec` hook, or a setting that makes the standard library `fork`,
+  needs a reason: on macOS a forked child can abort before `exec` (#676).
+- Neither `RunError` nor anything that holds an `Output` shows its bytes in
+  `Debug` or `Display`: a credential helper's output is a key, and the caller
+  zeroizes it.
+- Code in another crate that spawns a child process other than through this
+  crate or `verona-exec` is a review flag.

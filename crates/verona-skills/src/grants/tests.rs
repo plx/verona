@@ -10,9 +10,9 @@ use verona_model::{
 };
 use verona_permissions::{
     matcher::{Matcher, PathBases, ToolInfo},
-    mode::Mode,
     rule::{Ceiling, Effect},
 };
+use verona_types::PermissionMode;
 
 fn requests(indices: &[usize]) -> Vec<Rule> {
     let choices = ["Bash(printf a)", "Bash(printf *)", "Read", "read", "shell"];
@@ -115,13 +115,13 @@ fn revocation_reactivation_and_source_changes_cannot_repurpose_a_grant() {
             )
             .effect
     };
-    assert_eq!(decide(&rules, Mode::Default), Effect::Allow);
-    assert_ne!(decide(&rules, Mode::Plan), Effect::Allow);
+    assert_eq!(decide(&rules, PermissionMode::Default), Effect::Allow);
+    assert_ne!(decide(&rules, PermissionMode::Plan), Effect::Allow);
     rules.set_ceiling(Ceiling {
         managed_allow_only: true,
         ..Ceiling::default()
     });
-    assert_ne!(decide(&rules, Mode::Default), Effect::Allow);
+    assert_ne!(decide(&rules, PermissionMode::Default), Effect::Allow);
 }
 
 fn manifest(allowed: &str) -> (Available, Manual) {

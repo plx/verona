@@ -13,7 +13,11 @@ use verona_skills::{
     skill::{SkillName, SkillNameError},
     snapshot::{Available, Inclusion, Snapshot},
 };
-use verona_tools::{context::ToolContext, result::ToolError, tool::Tool};
+use verona_tools::{
+    context::{ToolContext, test_operation_id},
+    result::ToolError,
+    tool::Tool,
+};
 
 fn name(text: &str) -> SkillName {
     SkillName::new(text).expect("valid skill name")
@@ -150,7 +154,10 @@ fn skill_uris_round_trip_and_name_their_problem() {
 async fn load(sent: &str) -> Result<Activation, ToolError> {
     let tool = LoadSkill::new(Arc::new(catalog()));
     let result = tool
-        .call(&ToolContext::new("op"), json!({ "name": sent }))
+        .call(
+            &ToolContext::new(test_operation_id(1)),
+            json!({ "name": sent }),
+        )
         .await?;
     Ok(serde_json::from_value(result.structured.expect("receipt")).expect("activation"))
 }
@@ -164,7 +171,10 @@ async fn load_skill_accepts_an_equivalent_spelling_and_records_the_stored_name()
     }
     let tool = LoadSkill::new(Arc::new(catalog()));
     let result = tool
-        .call(&ToolContext::new("op"), json!({ "name": "cafe\u{301}" }))
+        .call(
+            &ToolContext::new(test_operation_id(1)),
+            json!({ "name": "cafe\u{301}" }),
+        )
         .await
         .unwrap();
     assert!(

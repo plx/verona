@@ -10,7 +10,7 @@ use verona_model::{
     capability,
     id::{AttemptId, EntryId},
 };
-use verona_provider::request::{ToolDefinition, ToolSpec};
+use verona_provider::request::{PreambleSource, ToolDefinition, ToolSpec};
 use verona_skills::{
     load::{LoadSkill, NAME, parse_resource_uri, resolve_resource},
     scope::{ScopedSkill, extend_schema},
@@ -20,7 +20,7 @@ use verona_skills::{
 use verona_tools::registry::ToolOrigin;
 use verona_tools::tool::Tool;
 
-const SOURCE: &str = "preamble:verona:load_skill";
+const SOURCE: PreambleSource<'static> = PreambleSource::Builtin("load_skill");
 
 pub(crate) fn install_skill_tool(
     session: &Session,
@@ -34,7 +34,7 @@ pub(crate) fn install_skill_tool(
         .base
         .tools
         .iter()
-        .any(|t| t.source.as_str() == SOURCE && t.spec.name() == NAME);
+        .any(|t| t.source.as_preamble() == Some(SOURCE) && t.spec.name() == NAME);
     if !recorded
         && (session.epoch().is_some()
             || setup.tools.contains(NAME)

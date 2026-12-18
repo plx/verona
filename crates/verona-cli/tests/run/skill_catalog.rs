@@ -159,7 +159,9 @@ async fn installed_skills_are_snapshotted_while_only_selected_metadata_reaches_t
         String::from_utf8_lossy(&resumed.stderr)
     );
     let layout = StorageLayout::under_home(f.0.join("home"));
-    let data = layout.project_data(&ProjectIdentity::resolve(&f.0).unwrap());
+    let data = layout
+        .project_data(&ProjectIdentity::resolve(&f.0).unwrap())
+        .unwrap();
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).unwrap();
     let imported = ProjectStore::open(f.0.join("imported"), Arc::new(ModelIndexer)).unwrap();
     assert_portable(&store, sessions[0], &imported);

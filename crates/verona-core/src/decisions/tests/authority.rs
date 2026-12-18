@@ -62,7 +62,7 @@ async fn an_assessment_is_bound_to_one_action_and_live_control_revision() {
         let prepared = registry
             .prepare(&mut session, &ROUTE, &action, question())
             .unwrap();
-        let result = prepared.run(&CancelToken::new()).await.unwrap();
+        let result = prepared.run(&CancellationToken::new()).await.unwrap();
         if current == &action {
             let mut writer = Session::open(session.env().clone(), session.id()).unwrap();
             let control = ControlChange::ApprovalMode {
@@ -152,7 +152,7 @@ proptest! {
         let record = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap()
             .block_on(registry.consult(&mut session, &ROUTE, &action,
                 DecisionQuestion::yes_no("Proceed with this drawing?").unwrap(),
-                &CancelToken::new())).unwrap();
+                &CancellationToken::new())).unwrap();
         prop_assert_eq!(record.disposition, Disposition::Shadow);
         prop_assert_eq!(record.answer(), None);
         prop_assert_eq!(session.state().grants.active().count(), 0);

@@ -37,8 +37,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `TemplateRef`. Command names are `CommandName` and agent names
   `AgentName` (`src/command.rs`, `src/agent.rs`). Strip a typed slash only
   with `without_slash`, or parse with `CommandName::from_typed`.
-  `ModelPin.provider` is a registration key, though its doc says adapter
-  name (#759).
+  `ModelPin.provider` is a registration key, never an adapter id.
 
 ## Tests
 

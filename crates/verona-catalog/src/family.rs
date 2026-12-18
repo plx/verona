@@ -3,6 +3,7 @@
 use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
+use verona_types::ModelIdParts;
 
 /// A model family used to select prompt and tool variants.
 ///
@@ -34,12 +35,14 @@ impl ModelFamily {
         }
     }
 
-    /// Resolve a provider-qualified catalog ID by its first hyphen-delimited
-    /// model component. `ChatGPT` and the numbered OpenAI reasoning models
-    /// share GPT's tool conventions. An invalid component uses the default.
+    /// Resolve a model ID by the first hyphen-delimited component of its
+    /// name, after any routing or platform prefix ([`ModelIdParts::name`]),
+    /// so `openai/gpt-5` is `gpt` and `us.anthropic.claude-sonnet-4-6` is
+    /// `claude`. `ChatGPT` and the numbered OpenAI reasoning models share
+    /// GPT's tool conventions. An invalid component uses the default.
     #[must_use]
     pub fn for_model_id(id: &str) -> Option<Self> {
-        let name = id.rsplit('/').next()?;
+        let name = ModelIdParts::parse(id).name();
         let stem = name.split('-').next()?;
         let reasoning = stem
             .strip_prefix('o')
@@ -52,14 +55,15 @@ impl ModelFamily {
         .ok()
     }
 
-    /// Select the longest registered family matching a model component, then try
-    /// the catalog family for aliases such as the OpenAI reasoning models.
+    /// Select the longest registered family that matches the model ID's name
+    /// ([`ModelIdParts::name`]) up to a hyphen or its end, then try the
+    /// catalog family for aliases such as the OpenAI reasoning models.
     #[must_use]
     pub fn select<'a, T>(
         families: &'a std::collections::BTreeMap<Self, T>,
         model: &str,
     ) -> Option<(&'a Self, &'a T)> {
-        let name = model.rsplit('/').next()?;
+        let name = ModelIdParts::parse(model).name();
         families
             .iter()
             .filter(|(family, _)| {
@@ -129,6 +133,39 @@ mod tests {
             ModelFamily::for_model_id("other-model").unwrap().as_str(),
             "other"
         );
+    }
+
+    #[test]
+    fn bedrock_platform_prefixes_are_skipped() {
+        for id in [
+            "us.anthropic.claude-sonnet-4-6",
+            "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+            "anthropic.claude-opus-4-6-v1",
+        ] {
+            assert_eq!(ModelFamily::for_model_id(id).unwrap().as_str(), "claude");
+        }
+        let families: std::collections::BTreeMap<_, _> = [("claude", 1), ("claude-opus", 2)]
+            .map(|(name, style)| (ModelFamily::new(name).unwrap(), style))
+            .into();
+        let select = |id| ModelFamily::select(&families, id).map(|(_, style)| *style);
+        assert_eq!(select("us.anthropic.claude-sonnet-4-6"), Some(1));
+        assert_eq!(select("eu.anthropic.claude-opus-4-6-v1"), Some(2));
+        assert_eq!(select("anthropic/claude-opus-4.6"), Some(2));
+        assert_eq!(select("gpt-5"), None);
+    }
+
+    #[test]
+    fn snapshot_models_keep_their_family_behind_any_prefix() {
+        let catalog = crate::snapshot::bundled().unwrap();
+        for model in catalog.models() {
+            let id = model.id.as_str();
+            let family = ModelFamily::for_model_id(id);
+            assert!(family.is_some(), "{id}");
+            let routed = format!("{}/{id}", model.provider.as_str());
+            assert_eq!(ModelFamily::for_model_id(&routed), family, "{routed}");
+            let profile = format!("us.{}.{id}", model.provider.as_str());
+            assert_eq!(ModelFamily::for_model_id(&profile), family, "{profile}");
+        }
     }
 
     proptest! {
