@@ -14,16 +14,16 @@
 //!
 //! The first step that applies settles the call.
 //!
-//! 1. If the mode is [`Mode::Bypass`] and the managed [`Ceiling`] disables
-//!    it, [`Mode::Default`] applies instead.
+//! 1. If the mode is [`PermissionMode::Bypass`] and the managed [`Ceiling`]
+//!    disables it, [`PermissionMode::Default`] applies instead.
 //! 2. A matching deny rule denies, in every mode.
-//! 3. In [`Mode::Plan`], a tool that is not read-only is denied.
+//! 3. In [`PermissionMode::Plan`], a tool that is not read-only is denied.
 //! 4. A matching ask rule or changed MCP description asks, in every mode.
-//! 5. In [`Mode::Bypass`], the call is allowed.
+//! 5. In [`PermissionMode::Bypass`], the call is allowed.
 //! 6. A matching allow rule allows. When the ceiling sets
 //!    [`Ceiling::managed_allow_only`], only managed allow rules count.
-//! 7. In [`Mode::AcceptEdits`], a tool that edits files is allowed when every
-//!    path it touches is inside the workspace.
+//! 7. In [`PermissionMode::AcceptEdits`], a tool that edits files is allowed
+//!    when every path it touches is inside the workspace.
 //! 8. With nothing else settled, a read-only tool is allowed and any other
 //!    tool asks.
 //!
@@ -44,7 +44,7 @@
 //! ```
 //! use serde_json::json;
 //! use verona_permissions::matcher::{Matcher, PathBases, ToolInfo};
-//! use verona_permissions::mode::Mode;
+//! use verona_types::PermissionMode;
 //! use verona_permissions::rule::{ArgPattern, Effect, Layer, Rule, RuleSet, ToolSelector};
 //!
 //! let bash = ToolSelector::name("Bash");
@@ -54,10 +54,10 @@
 //! let matcher = Matcher::new(&rules, PathBases::new("/work/repo"))?;
 //! let tool = ToolInfo::new("Bash").command_arg("command");
 //!
-//! let status = matcher.decide(&tool, &json!({ "command": "git status" }), Mode::Default);
+//! let status = matcher.decide(&tool, &json!({ "command": "git status" }), PermissionMode::Default);
 //! assert_eq!(status.effect, Effect::Allow);
 //!
-//! let push = matcher.decide(&tool, &json!({ "command": "git push origin main" }), Mode::Default);
+//! let push = matcher.decide(&tool, &json!({ "command": "git push origin main" }), PermissionMode::Default);
 //! assert_eq!(push.effect, Effect::Deny);
 //! assert_eq!(
 //!     push.to_string(),
@@ -74,11 +74,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_syntax::shell::{self, CommandLine, SimpleCommand};
 
-use crate::mode::Mode;
 use crate::provenance::Observations;
 use crate::rule::{
     ArgPattern, Ceiling, Effect, Layer, PathAnchor, PathPattern, Rule, RuleSet, ToolSelector,
 };
+use verona_types::PermissionMode;
 
 /// What the permission engine needs to know about a tool.
 ///
@@ -93,7 +93,7 @@ pub struct ToolInfo {
     /// The tool only reads. It changes no files and no other state.
     pub read_only: bool,
     /// The tool's effect is editing files at the paths it names, which is
-    /// what [`Mode::AcceptEdits`] allows.
+    /// what [`PermissionMode::AcceptEdits`] allows.
     pub edits_files: bool,
     /// Top-level argument fields that hold a path or an array of paths.
     pub path_args: Vec<String>,
@@ -317,10 +317,10 @@ pub struct Decision {
     /// The tool the call was for.
     pub tool: String,
     /// The mode that applied.
-    pub mode: Mode,
+    pub mode: PermissionMode,
     /// The mode the caller asked for. It differs from [`Decision::mode`]
     /// only when the managed ceiling disables bypass mode.
-    pub requested_mode: Mode,
+    pub requested_mode: PermissionMode,
 }
 
 impl Decision {
@@ -578,10 +578,10 @@ impl Matcher {
     /// `args` is the call's argument object. Fields that `tool` declares as
     /// paths or as the command are read from its top level.
     #[must_use]
-    pub fn decide(&self, tool: &ToolInfo, args: &Value, mode: Mode) -> Decision {
+    pub fn decide(&self, tool: &ToolInfo, args: &Value, mode: PermissionMode) -> Decision {
         let requested_mode = mode;
-        let mode = if mode == Mode::Bypass && self.ceiling.disable_bypass {
-            Mode::Default
+        let mode = if mode == PermissionMode::Bypass && self.ceiling.disable_bypass {
+            PermissionMode::Default
         } else {
             mode
         };
@@ -590,17 +590,20 @@ impl Matcher {
 
         let (effect, reason) = if let Some(matched) = first(Effect::Deny) {
             (Effect::Deny, Reason::Rule(matched))
-        } else if mode == Mode::Plan && !tool.read_only {
+        } else if mode == PermissionMode::Plan && !tool.read_only {
             (Effect::Deny, Reason::PlanMode)
         } else if let Some(matched) = first(Effect::Ask) {
             (Effect::Ask, Reason::Rule(matched))
         } else if self.mcp_description_changed(tool) {
             (Effect::Ask, Reason::McpDescriptionChanged)
-        } else if mode == Mode::Bypass {
+        } else if mode == PermissionMode::Bypass {
             (Effect::Allow, Reason::BypassMode)
         } else if let Some(matched) = first(Effect::Allow) {
             (Effect::Allow, Reason::Rule(matched))
-        } else if mode == Mode::AcceptEdits && tool.edits_files && self.inside_workspace(&call) {
+        } else if mode == PermissionMode::AcceptEdits
+            && tool.edits_files
+            && self.inside_workspace(&call)
+        {
             (Effect::Allow, Reason::AcceptEdits)
         } else if tool.read_only {
             (Effect::Allow, Reason::ReadOnlyTool)
@@ -1096,7 +1099,7 @@ mod tests {
     #[test]
     fn modes_without_rules() {
         use Effect::{Allow, Ask, Deny};
-        use Mode::{AcceptEdits, Bypass, Default, Plan};
+        use PermissionMode::{AcceptEdits, Bypass, Default, Plan};
 
         let m = matcher(&RuleSet::new());
         let read_inside = (read(), file("src/lib.rs"));
@@ -1139,7 +1142,7 @@ mod tests {
     #[test]
     fn modes_with_rules() {
         use Effect::{Allow, Ask, Deny};
-        use Mode::{AcceptEdits, Bypass, Default, Plan};
+        use PermissionMode::{AcceptEdits, Bypass, Default, Plan};
 
         let rules = RuleSet::new()
             .with(
@@ -1281,7 +1284,7 @@ mod tests {
             ),
         ];
         for (name, rules, cmd, effect, cited) in table {
-            let decision = matcher(&rules).decide(&bash(), &command(cmd), Mode::Default);
+            let decision = matcher(&rules).decide(&bash(), &command(cmd), PermissionMode::Default);
             assert_eq!(decision.effect, effect, "{name}: {decision}");
             let got = decision
                 .matched_rule()
@@ -1296,19 +1299,19 @@ mod tests {
             disable_bypass: true,
             managed_allow_only: false,
         });
-        let decision = matcher(&rules).decide(&bash(), &command("make"), Mode::Bypass);
+        let decision = matcher(&rules).decide(&bash(), &command("make"), PermissionMode::Bypass);
         assert_eq!(decision.effect, Effect::Ask);
-        assert_eq!(decision.mode, Mode::Default);
-        assert_eq!(decision.requested_mode, Mode::Bypass);
+        assert_eq!(decision.mode, PermissionMode::Default);
+        assert_eq!(decision.requested_mode, PermissionMode::Bypass);
         assert_eq!(
             decision.to_string(),
             "ask: no rule matched and `Bash` is not read-only \
              (bypass mode is disabled by managed policy, so default mode applied)"
         );
         // Other modes are untouched.
-        let decision = matcher(&rules).decide(&edit(), &file("a.rs"), Mode::AcceptEdits);
+        let decision = matcher(&rules).decide(&edit(), &file("a.rs"), PermissionMode::AcceptEdits);
         assert_eq!(decision.effect, Effect::Allow);
-        assert_eq!(decision.mode, Mode::AcceptEdits);
+        assert_eq!(decision.mode, PermissionMode::AcceptEdits);
     }
 
     #[test]
@@ -1334,7 +1337,7 @@ mod tests {
             ("cargo publish --dry-run", Effect::Ask, Some(Layer::User)),
         ];
         for (cmd, effect, layer) in table {
-            let decision = m.decide(&bash(), &command(cmd), Mode::Default);
+            let decision = m.decide(&bash(), &command(cmd), PermissionMode::Default);
             assert_eq!(decision.effect, effect, "{cmd}: {decision}");
             assert_eq!(
                 decision.matched_rule().map(|matched| matched.layer),
@@ -1353,7 +1356,7 @@ mod tests {
             Rule::new(effect, named("Bash")).with_arg(ArgPattern::command(pattern)),
         );
         matcher(&rules)
-            .decide(&bash(), &command(cmd), Mode::Default)
+            .decide(&bash(), &command(cmd), PermissionMode::Default)
             .matched_rule()
             .is_some()
     }
@@ -1419,11 +1422,15 @@ mod tests {
         );
         let m = matcher(&rules);
         for args in [json!({}), json!({ "command": 7 }), Value::Null] {
-            let decision = m.decide(&bash(), &args, Mode::Default);
+            let decision = m.decide(&bash(), &args, PermissionMode::Default);
             assert_eq!(decision.reason, Reason::NotReadOnly, "{args}");
         }
         // A tool that declares no command argument never matches.
-        let decision = m.decide(&ToolInfo::new("Bash"), &command("ls"), Mode::Default);
+        let decision = m.decide(
+            &ToolInfo::new("Bash"),
+            &command("ls"),
+            PermissionMode::Default,
+        );
         assert_eq!(decision.reason, Reason::NotReadOnly);
     }
 
@@ -1452,7 +1459,8 @@ mod tests {
             ("'git status'", Effect::Ask),
         ] {
             assert_eq!(
-                m.decide(&bash(), &command(line), Mode::Default).effect,
+                m.decide(&bash(), &command(line), PermissionMode::Default)
+                    .effect,
                 expected,
                 "{line}"
             );
@@ -1487,18 +1495,20 @@ mod tests {
             json!({}),
         ] {
             assert_eq!(
-                m.decide(&bash(), &arguments, Mode::Default).reason,
+                m.decide(&bash(), &arguments, PermissionMode::Default)
+                    .reason,
                 Reason::NotReadOnly
             );
             assert_eq!(
-                m.decide(&bash(), &arguments, Mode::Bypass).reason,
+                m.decide(&bash(), &arguments, PermissionMode::Bypass).reason,
                 Reason::BypassMode
             );
         }
         let mut other = bash();
         other.opaque_shell = true;
         assert_eq!(
-            m.decide(&other, &command("pwd"), Mode::Default).effect,
+            m.decide(&other, &command("pwd"), PermissionMode::Default)
+                .effect,
             Effect::Ask
         );
     }
@@ -1575,10 +1585,15 @@ mod tests {
         let denied = command(
             "git status && git status && git status | git status | false\ngit status && git status",
         );
-        for mode in [Mode::Default, Mode::AcceptEdits, Mode::Bypass, Mode::Plan] {
+        for mode in [
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Bypass,
+            PermissionMode::Plan,
+        ] {
             assert_eq!(
                 m.decide(&bash(), &asked, mode).effect,
-                if mode == Mode::Plan {
+                if mode == PermissionMode::Plan {
                     Effect::Deny
                 } else {
                     Effect::Ask
@@ -1606,7 +1621,7 @@ mod tests {
                 if !line.is_empty() { line.push_str(separators[separator]); }
                 line.push_str(commands[command]);
             }
-            for mode in [Mode::Default, Mode::Bypass, Mode::AcceptEdits, Mode::Plan] {
+            for mode in [PermissionMode::Default, PermissionMode::Bypass, PermissionMode::AcceptEdits, PermissionMode::Plan] {
                 let expected = sequence.iter().map(|&(i,_)|
                     m.decide(&bash(), &command(commands[i]), mode).effect
                 ).max().unwrap();
@@ -1751,7 +1766,7 @@ mod tests {
                 Layer::User,
                 Rule::new(effect, named("Edit")).with_arg(pattern.clone()),
             );
-            let decision = matcher(&rules).decide(&edit(), &file(path), Mode::Default);
+            let decision = matcher(&rules).decide(&edit(), &file(path), PermissionMode::Default);
             assert_eq!(
                 decision.matched_rule().is_some(),
                 expected,
@@ -1776,27 +1791,37 @@ mod tests {
 
         let m = matcher(&allow);
         assert_eq!(
-            m.decide(&mv(), &inside, Mode::Default).effect,
+            m.decide(&mv(), &inside, PermissionMode::Default).effect,
             Effect::Allow
         );
-        assert_eq!(m.decide(&mv(), &leaving, Mode::Default).effect, Effect::Ask);
-        assert_eq!(m.decide(&mv(), &missing, Mode::Default).effect, Effect::Ask);
+        assert_eq!(
+            m.decide(&mv(), &leaving, PermissionMode::Default).effect,
+            Effect::Ask
+        );
+        assert_eq!(
+            m.decide(&mv(), &missing, PermissionMode::Default).effect,
+            Effect::Ask
+        );
 
         let m = matcher(&deny);
-        assert_eq!(m.decide(&mv(), &inside, Mode::Default).effect, Effect::Ask);
         assert_eq!(
-            m.decide(&mv(), &leaving, Mode::Default).effect,
+            m.decide(&mv(), &inside, PermissionMode::Default).effect,
+            Effect::Ask
+        );
+        assert_eq!(
+            m.decide(&mv(), &leaving, PermissionMode::Default).effect,
             Effect::Deny
         );
 
         // Accept-edits needs every path inside the workspace too.
         let m = matcher(&RuleSet::new());
         assert_eq!(
-            m.decide(&mv(), &inside, Mode::AcceptEdits).effect,
+            m.decide(&mv(), &inside, PermissionMode::AcceptEdits).effect,
             Effect::Allow
         );
         assert_eq!(
-            m.decide(&mv(), &leaving, Mode::AcceptEdits).effect,
+            m.decide(&mv(), &leaving, PermissionMode::AcceptEdits)
+                .effect,
             Effect::Ask
         );
     }
@@ -1829,12 +1854,16 @@ mod tests {
         ];
         for (args, with_allow, with_deny) in table {
             assert_eq!(
-                matcher(&allow).decide(&tool, &args, Mode::Default).effect,
+                matcher(&allow)
+                    .decide(&tool, &args, PermissionMode::Default)
+                    .effect,
                 with_allow,
                 "allow {args}"
             );
             assert_eq!(
-                matcher(&deny).decide(&tool, &args, Mode::Default).effect,
+                matcher(&deny)
+                    .decide(&tool, &args, PermissionMode::Default)
+                    .effect,
                 with_deny,
                 "deny {args}"
             );
@@ -1844,7 +1873,7 @@ mod tests {
         let odd = json!({ "paths": ["src/a", 7] });
         assert_eq!(
             matcher(&RuleSet::new())
-                .decide(&tool, &odd, Mode::AcceptEdits)
+                .decide(&tool, &odd, PermissionMode::AcceptEdits)
                 .effect,
             Effect::Ask
         );
@@ -1858,11 +1887,12 @@ mod tests {
         );
         let m = Matcher::new(&rules, PathBases::new("/work/[repo]*")).unwrap();
         assert_eq!(
-            m.decide(&edit(), &file("src/a.rs"), Mode::Default).effect,
+            m.decide(&edit(), &file("src/a.rs"), PermissionMode::Default)
+                .effect,
             Effect::Allow
         );
         assert_eq!(
-            m.decide(&edit(), &file("/work/r/src/a.rs"), Mode::Default)
+            m.decide(&edit(), &file("/work/r/src/a.rs"), PermissionMode::Default)
                 .effect,
             Effect::Ask
         );
@@ -1871,7 +1901,11 @@ mod tests {
     #[test]
     fn accept_edits_needs_a_workspace() {
         let m = Matcher::new(&RuleSet::new(), PathBases::default()).unwrap();
-        let decision = m.decide(&edit(), &file("/anywhere/a.rs"), Mode::AcceptEdits);
+        let decision = m.decide(
+            &edit(),
+            &file("/anywhere/a.rs"),
+            PermissionMode::AcceptEdits,
+        );
         assert_eq!(decision.effect, Effect::Ask);
         // Without a workspace, relative paths stay relative.
         let rules = RuleSet::new().with(
@@ -1880,11 +1914,13 @@ mod tests {
         );
         let m = Matcher::new(&rules, PathBases::default()).unwrap();
         assert_eq!(
-            m.decide(&edit(), &file("etc/x"), Mode::Default).effect,
+            m.decide(&edit(), &file("etc/x"), PermissionMode::Default)
+                .effect,
             Effect::Ask
         );
         assert_eq!(
-            m.decide(&edit(), &file("/etc/x"), Mode::Default).effect,
+            m.decide(&edit(), &file("/etc/x"), PermissionMode::Default)
+                .effect,
             Effect::Deny
         );
     }
@@ -1909,19 +1945,19 @@ mod tests {
             ("github__create_issue", Effect::Ask),
         ];
         for (name, effect) in table {
-            let decision = m.decide(&ToolInfo::new(name), &json!({}), Mode::Default);
+            let decision = m.decide(&ToolInfo::new(name), &json!({}), PermissionMode::Default);
             assert_eq!(decision.effect, effect, "{name}: {decision}");
         }
         // A name selector is exact.
         let rules = RuleSet::new().with(Layer::User, Rule::deny(named("Bash")));
         let m = matcher(&rules);
         assert_eq!(
-            m.decide(&ToolInfo::new("bash"), &json!({}), Mode::Default)
+            m.decide(&ToolInfo::new("bash"), &json!({}), PermissionMode::Default)
                 .effect,
             Effect::Ask
         );
         assert_eq!(
-            m.decide(&ToolInfo::new("Bash"), &json!({}), Mode::Default)
+            m.decide(&ToolInfo::new("Bash"), &json!({}), PermissionMode::Default)
                 .effect,
             Effect::Deny
         );
@@ -1952,7 +1988,7 @@ mod tests {
             (json!({ "model": "haiku", "tags": ["dev"] }), Effect::Allow),
         ];
         for (args, effect) in table {
-            let decision = m.decide(&agent, &args, Mode::Default);
+            let decision = m.decide(&agent, &args, PermissionMode::Default);
             assert_eq!(decision.effect, effect, "{args}: {decision}");
         }
         // Allow needs every array item to match.
@@ -1962,17 +1998,25 @@ mod tests {
         );
         let m = matcher(&rules);
         assert_eq!(
-            m.decide(&agent, &json!({ "tags": ["dev", "dev2"] }), Mode::Default)
-                .effect,
+            m.decide(
+                &agent,
+                &json!({ "tags": ["dev", "dev2"] }),
+                PermissionMode::Default
+            )
+            .effect,
             Effect::Allow
         );
         assert_eq!(
-            m.decide(&agent, &json!({ "tags": ["dev", "prod"] }), Mode::Default)
-                .effect,
+            m.decide(
+                &agent,
+                &json!({ "tags": ["dev", "prod"] }),
+                PermissionMode::Default
+            )
+            .effect,
             Effect::Ask
         );
         assert_eq!(
-            m.decide(&agent, &json!({ "tags": [] }), Mode::Default)
+            m.decide(&agent, &json!({ "tags": [] }), PermissionMode::Default)
                 .effect,
             Effect::Ask
         );
@@ -1990,10 +2034,13 @@ mod tests {
         let both = json!({ "file_path": "docs/a.md", "mode": "append" });
         let one = json!({ "file_path": "docs/a.md", "mode": "replace" });
         assert_eq!(
-            m.decide(&edit(), &both, Mode::Default).effect,
+            m.decide(&edit(), &both, PermissionMode::Default).effect,
             Effect::Allow
         );
-        assert_eq!(m.decide(&edit(), &one, Mode::Default).effect, Effect::Ask);
+        assert_eq!(
+            m.decide(&edit(), &one, PermissionMode::Default).effect,
+            Effect::Ask
+        );
     }
 
     #[test]
@@ -2010,31 +2057,31 @@ mod tests {
         let m = matcher(&rules);
         let table = [
             (
-                m.decide(&bash(), &command("rm -rf x"), Mode::Bypass),
+                m.decide(&bash(), &command("rm -rf x"), PermissionMode::Bypass),
                 r#"deny: matches `deny Bash(command "rm *")` from the project rules"#,
             ),
             (
-                m.decide(&read(), &file("src/a.rs"), Mode::Default),
+                m.decide(&read(), &file("src/a.rs"), PermissionMode::Default),
                 "allow: matches `allow Read(path <workspace>/src/**)` from the user rules",
             ),
             (
-                m.decide(&edit(), &file("a.rs"), Mode::Plan),
+                m.decide(&edit(), &file("a.rs"), PermissionMode::Plan),
                 "deny: plan mode is read-only and `Edit` is not a read-only tool",
             ),
             (
-                m.decide(&bash(), &command("ls"), Mode::Bypass),
+                m.decide(&bash(), &command("ls"), PermissionMode::Bypass),
                 "allow: bypass mode allows calls that no deny or ask rule covers",
             ),
             (
-                m.decide(&edit(), &file("a.rs"), Mode::AcceptEdits),
+                m.decide(&edit(), &file("a.rs"), PermissionMode::AcceptEdits),
                 "allow: accept-edits mode allows `Edit` to edit files inside the workspace",
             ),
             (
-                m.decide(&read(), &file("/etc/hosts"), Mode::Default),
+                m.decide(&read(), &file("/etc/hosts"), PermissionMode::Default),
                 "allow: no rule matched and `Read` is read-only",
             ),
             (
-                m.decide(&bash(), &command("ls"), Mode::Default),
+                m.decide(&bash(), &command("ls"), PermissionMode::Default),
                 "ask: no rule matched and `Bash` is not read-only",
             ),
         ];
@@ -2045,7 +2092,7 @@ mod tests {
 
         // Every combination of tool, mode and rules yields an explanation
         // that leads with its effect.
-        for mode in Mode::ALL {
+        for mode in PermissionMode::ALL {
             for (tool, args) in [
                 (read(), file("src/a.rs")),
                 (edit(), file("/etc/x")),
@@ -2066,7 +2113,7 @@ mod tests {
     #[test]
     fn decisions_serialize() {
         let rules = RuleSet::new().with(Layer::Session, Rule::allow(named("Bash")));
-        let decision = matcher(&rules).decide(&bash(), &command("ls"), Mode::Default);
+        let decision = matcher(&rules).decide(&bash(), &command("ls"), PermissionMode::Default);
         let json = serde_json::to_value(&decision).unwrap();
         assert_eq!(json["effect"], "allow");
         assert_eq!(json["reason"]["rule"]["layer"], "session");
@@ -2158,8 +2205,12 @@ mod tests {
             Some(Path::new("/work/repo"))
         );
         assert_eq!(
-            m.decide(&edit(), &file("/work/repo/a.rs"), Mode::AcceptEdits)
-                .effect,
+            m.decide(
+                &edit(),
+                &file("/work/repo/a.rs"),
+                PermissionMode::AcceptEdits
+            )
+            .effect,
             Effect::Allow
         );
     }

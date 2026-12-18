@@ -9,7 +9,7 @@
 //!    [`CanonicalRequest`]: the epoch's [`RequestPreamble`] (system blocks,
 //!    then tool definitions in registry order), then one item for every
 //!    entry that has model-visible content, then the [`ModelConfig`]. Each
-//!    item's [`ProviderSourceRef`] is its entry's id ([`entry_source`]), so
+//!    item's [`RequestSourceRef`] is its entry's id ([`entry_source`]), so
 //!    the adapter's source map leads back to entries.
 //! 2. **Hooks.** [`PrepareHooks`] places cache breakpoints, given the resume
 //!    points of the open attempts, and checks that the request fits. A
@@ -50,7 +50,7 @@
 //! (spec 4.5). Those omissions are recorded in
 //! [`InvocationInput::omitted_bound_content`].
 //!
-//! [`ProviderSourceRef`]: verona_provider::request::SourceRef
+//! [`RequestSourceRef`]: verona_provider::request::RequestSourceRef
 //! [`Provenance::Copy`]: verona_provider::request::Provenance::Copy
 
 use std::cell::RefCell;
@@ -83,7 +83,7 @@ use verona_prompt::system::SystemPrompt;
 use verona_provider::adapter::{Capabilities, Change, LoweredRequest, ProviderAdapter};
 use verona_provider::error::LowerError;
 use verona_provider::request::{
-    CanonicalRequest, OutputLimits, Preamble, ReasoningControls, SourceRef as ProviderSourceRef,
+    CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestSourceRef,
     SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
 };
 use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
@@ -94,7 +94,7 @@ use verona_tools::{
     tool::ToolVariant,
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
-use verona_types::{ModelId, ProviderId, ToolCallId};
+use verona_types::{BaselineTokens, BilledTokens, ModelId, ProviderId, ToolCallId};
 
 mod counts;
 mod pdf;
@@ -105,14 +105,14 @@ pub use sequence::MaterializedItem;
 /// The request source reference for a context entry: the entry id's text
 /// form.
 #[must_use]
-pub fn entry_source(id: EntryId) -> ProviderSourceRef {
-    ProviderSourceRef::new(id.to_string())
+pub fn entry_source(id: EntryId) -> RequestSourceRef {
+    RequestSourceRef::new(id.to_string())
 }
 
 /// The entry a request source reference names, if it names one. Preamble
 /// sources name no entry. Repeated placements append an occurrence number.
 #[must_use]
-pub fn entry_of(source: &ProviderSourceRef) -> Option<EntryId> {
+pub fn entry_of(source: &RequestSourceRef) -> Option<EntryId> {
     source.as_str().split('#').next()?.parse().ok()
 }
 
@@ -184,8 +184,8 @@ impl From<Preamble> for RequestPreamble {
 impl RequestPreamble {
     /// The preamble for an assembled system prompt and a tool registry.
     ///
-    /// System block `i` has the source `preamble:system:<i>`, and each tool
-    /// the source `preamble:tool:<name>`.
+    /// System block `i` has the source [`PreambleSource::System`]`(i)`, and
+    /// each tool [`PreambleSource::Tool`] with its name.
     #[must_use]
     pub fn assemble(prompt: &SystemPrompt, tools: &ToolRegistry) -> Self {
         Self::assemble_selected(prompt, tools, None)
@@ -213,13 +213,13 @@ impl RequestPreamble {
             .iter()
             .enumerate()
             .map(|(index, block)| {
-                SystemBlock::new(format!("preamble:system:{index}"), block.text.clone())
+                SystemBlock::new(PreambleSource::System(index), block.text.clone())
             })
             .collect();
         let mut variants = BTreeMap::new();
         let (definitions, deferred_tools) = if let Some(defer) = defer {
             system.push(SystemBlock::new(
-                "preamble:optional-tools",
+                DeferredTools::INDEX_SOURCE,
                 DeferredTools::INDEX,
             ));
             DeferredTools::select(tools, defer)
@@ -245,12 +245,8 @@ impl RequestPreamble {
                 if !tool.variants.is_empty() {
                     variants.insert(tool.name.clone(), tool.variants);
                 }
-                ToolDefinition::function(
-                    format!("preamble:tool:{}", tool.name),
-                    tool.name,
-                    tool.description,
-                    tool.input_schema,
-                )
+                let source = RequestSourceRef::preamble(PreambleSource::Tool(&tool.name));
+                ToolDefinition::function(source, tool.name, tool.description, tool.input_schema)
             })
             .collect();
         Self {
@@ -319,10 +315,10 @@ impl RequestPreamble {
             .base
             .system
             .iter()
-            .any(|block| block.source.as_str() == "preamble:optional-tools")
+            .any(|block| block.source.as_preamble() == Some(DeferredTools::INDEX_SOURCE))
         {
             self.base.system.push(SystemBlock::new(
-                "preamble:optional-tools",
+                DeferredTools::INDEX_SOURCE,
                 DeferredTools::INDEX,
             ));
         }
@@ -733,7 +729,7 @@ impl PrepareHooks for CachePlacement<'_> {
         resume_points: &[usize],
         capabilities: &Capabilities,
     ) {
-        let boundaries: Vec<ProviderSourceRef> = resume_points
+        let boundaries: Vec<RequestSourceRef> = resume_points
             .iter()
             .filter_map(|&index| request.items.get(index))
             .map(|item| item.source.clone())
@@ -754,7 +750,7 @@ impl PrepareHooks for CachePlacement<'_> {
 /// What text counting cannot see, such as an image, a binary document, or a
 /// file reference, is charged this many tokens. It is an allowance about the
 /// size of one large image; a long PDF can cost more.
-pub const MEDIA_TOKENS: u64 = 1_600;
+pub const MEDIA_TOKENS: BaselineTokens = BaselineTokens::new(1_600);
 
 /// The share of the budget, in percent, at which [`ContextFit`] starts the
 /// soft tier unless told otherwise.
@@ -762,6 +758,7 @@ pub const DEFAULT_SOFT_PERCENT: u8 = 80;
 
 /// The token costs of the entries of one built request, counted with a
 /// [`TokenEstimator`]: the [`TokenCosts`] that [`ContextFit`] measures with.
+/// Every cost is a baseline count.
 ///
 /// Each item is charged to the entry its source names ([`entry_of`]), plus
 /// [`MESSAGE_OVERHEAD_TOKENS`] for its role and message framing. The
@@ -776,28 +773,34 @@ pub const DEFAULT_SOFT_PERCENT: u8 = 80;
 /// scope results and capabilities are charged as they are materialized.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestCosts {
-    entries: BTreeMap<EntryId, u64>,
-    fixed: u64,
+    entries: BTreeMap<EntryId, BaselineTokens>,
+    fixed: BaselineTokens,
 }
 
 impl RequestCosts {
-    /// Total estimated input across the preamble, tools, framing and all entries.
+    /// Total baseline input across the preamble, tools, framing and all
+    /// entries. Compare it with a billed budget only after
+    /// `InputEstimate::at_baseline`.
     #[must_use]
-    pub fn total_tokens(&self) -> u64 {
+    pub fn total_tokens(&self) -> BaselineTokens {
         self.entries
             .values()
             .copied()
-            .fold(self.fixed, u64::saturating_add)
+            .fold(self.fixed, BaselineTokens::saturating_add)
     }
 
-    /// Estimates one materialized item's token cost including message
-    /// framing. Shared by preparation and the offline context inspector.
+    /// Estimates one materialized item's baseline token cost including
+    /// message framing. Shared by preparation and the offline context
+    /// inspector.
     #[must_use]
-    pub fn item_tokens(item: &Item, estimator: &dyn TokenEstimator) -> u64 {
+    pub fn item_tokens(item: &Item, estimator: &dyn TokenEstimator) -> BaselineTokens {
         item.content
             .iter()
             .map(|block| block_tokens(block, estimator))
-            .fold(MESSAGE_OVERHEAD_TOKENS, u64::saturating_add)
+            .fold(
+                BaselineTokens::new(MESSAGE_OVERHEAD_TOKENS),
+                BaselineTokens::saturating_add,
+            )
     }
 
     /// Counts `request` with `estimator`.
@@ -810,7 +813,10 @@ impl RequestCosts {
             .system
             .iter()
             .map(|block| text(&block.text))
-            .fold(REQUEST_OVERHEAD_TOKENS, u64::saturating_add);
+            .fold(
+                BaselineTokens::new(REQUEST_OVERHEAD_TOKENS),
+                BaselineTokens::saturating_add,
+            );
         for tool in &request.preamble.tools {
             let tokens = match &tool.spec {
                 ToolSpec::Function {
@@ -824,7 +830,7 @@ impl RequestCosts {
             };
             fixed = fixed.saturating_add(tokens);
         }
-        let mut entries: BTreeMap<EntryId, u64> = BTreeMap::new();
+        let mut entries: BTreeMap<EntryId, BaselineTokens> = BTreeMap::new();
         for item in &request.items {
             let tokens = Self::item_tokens(&item.item, estimator);
             match entry_of(&item.source) {
@@ -839,17 +845,26 @@ impl RequestCosts {
     }
 }
 
+/// Hands the costs to [`verona_model::pressure`], whose thresholds are in
+/// billed tokens. Each baseline count is taken as billed without
+/// calibration ([`BaselineTokens::as_uncalibrated_billed`]), so a
+/// measurement made with these costs is not calibrated.
 impl TokenCosts for RequestCosts {
     fn entry_tokens(&self, entry: &ContextEntry) -> u64 {
-        self.entries.get(&entry.id()).copied().unwrap_or(0)
+        self.entries
+            .get(&entry.id())
+            .copied()
+            .unwrap_or(BaselineTokens::ZERO)
+            .as_uncalibrated_billed()
+            .get()
     }
 
     fn fixed_tokens(&self) -> u64 {
-        self.fixed
+        self.fixed.as_uncalibrated_billed().get()
     }
 }
 
-fn block_tokens(block: &ContentBlock, estimator: &dyn TokenEstimator) -> u64 {
+fn block_tokens(block: &ContentBlock, estimator: &dyn TokenEstimator) -> BaselineTokens {
     let text = |text: &str| estimator.count_text(text).tokens;
     let json = |value: &Value| text(&value.to_string());
     match block {
@@ -858,13 +873,13 @@ fn block_tokens(block: &ContentBlock, estimator: &dyn TokenEstimator) -> u64 {
             .summary
             .iter()
             .map(|summary| text(summary))
-            .fold(text(&block.text), u64::saturating_add),
+            .fold(text(&block.text), BaselineTokens::saturating_add),
         ContentBlock::ToolCall(call) => text(&call.name).saturating_add(json(&call.arguments)),
         ContentBlock::ToolResult(result) => result
             .content
             .iter()
             .map(|block| block_tokens(block, estimator))
-            .fold(0, u64::saturating_add),
+            .sum(),
         ContentBlock::Image(_) => MEDIA_TOKENS,
         ContentBlock::Document(document) => document_tokens(document, estimator),
         ContentBlock::ServerToolCall(call) => text(&call.name).saturating_add(json(&call.input)),
@@ -873,7 +888,7 @@ fn block_tokens(block: &ContentBlock, estimator: &dyn TokenEstimator) -> u64 {
     }
 }
 
-fn document_tokens(document: &DocumentBlock, estimator: &dyn TokenEstimator) -> u64 {
+fn document_tokens(document: &DocumentBlock, estimator: &dyn TokenEstimator) -> BaselineTokens {
     let text = |text: &str| estimator.count_text(text).tokens;
     let body = match &document.source {
         MediaSource::Text { text: body, .. } => text(body),
@@ -885,7 +900,7 @@ fn document_tokens(document: &DocumentBlock, estimator: &dyn TokenEstimator) -> 
         .into_iter()
         .flatten()
         .map(text)
-        .fold(body, u64::saturating_add)
+        .fold(body, BaselineTokens::saturating_add)
 }
 
 /// The pressure thresholds for a request to `model` from the model catalog
@@ -908,7 +923,7 @@ pub fn fit_thresholds(
     let reserve = output
         .max_output_tokens
         .map_or(model.output_limit, u64::from);
-    ModelLimits::of(model).thresholds(reserve, soft_percent)
+    ModelLimits::of(model).thresholds(BilledTokens::new(reserve), soft_percent)
 }
 
 /// Where [`ContextFit`] takes its thresholds from.
@@ -926,7 +941,10 @@ enum ThresholdSource<'a> {
 ///
 /// The check measures the live path with [`RequestCosts`], counted by a
 /// [`TokenEstimator`], against [`PressureThresholds`] that are either given
-/// or derived from the model catalog with [`fit_thresholds`]. A
+/// or derived from the model catalog with [`fit_thresholds`]. Its
+/// measurement is not calibrated: the baseline costs are taken as billed
+/// tokens ([`BaselineTokens::as_uncalibrated_billed`]), with no observed
+/// overhead. The agent loop measures a calibrated `InputEstimate` instead. A
 /// [`PressureTier::Hard`] measurement fails preparation with a
 /// [`FitFailure`] that carries it, so nothing is stored or sent (spec 10.1,
 /// 13.2). A soft measurement prepares; acting on it is the caller's.
@@ -1560,7 +1578,7 @@ pub(crate) fn freeze_selection(
         entry_id,
     };
     // A breakpoint the adapter dropped was never sent, so it is no mark.
-    let dropped: BTreeSet<&ProviderSourceRef> = lowered
+    let dropped: BTreeSet<&RequestSourceRef> = lowered
         .transformations
         .iter()
         .filter(|change| matches!(change.change, Change::CacheBreakpointDropped { .. }))
@@ -1657,6 +1675,7 @@ mod tests {
     use std::collections::HashMap;
 
     use serde_json::json;
+    use tokio_util::sync::CancellationToken;
     use verona_content::block::{ReasoningBlock, ToolCallBlock};
     use verona_content::item::Role;
     use verona_model::entry::{EntryBase, EntryBody, Retention};
@@ -1664,7 +1683,7 @@ mod tests {
     use verona_model::id::{EpochId, EventId, IdGen, SequentialIdGen};
     use verona_model::invocation::{DispatchStatus, InvocationRecord};
     use verona_model::tree::EntryTree;
-    use verona_provider::adapter::{CancelToken, Credentials};
+    use verona_provider::adapter::Credentials;
     use verona_provider::request::CacheBreakpoint;
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Script, ScriptedProvider, Turn, collect};
@@ -1712,12 +1731,12 @@ mod tests {
             let session_id: SessionId = ids.next_id();
             let epoch_id: EpochId = ids.next_id();
             let mut preamble = RequestPreamble::default();
-            preamble
-                .base
-                .system
-                .push(SystemBlock::new("preamble:system:0", "You are terse."));
+            preamble.base.system.push(SystemBlock::new(
+                PreambleSource::System(0),
+                "You are terse.",
+            ));
             preamble.base.tools.push(ToolDefinition::function(
-                "preamble:tool:enter",
+                PreambleSource::Tool("enter"),
                 "enter",
                 "Open a scope.",
                 json!({"type": "object"}),
@@ -2042,7 +2061,7 @@ mod tests {
         let stream = provider.stream(
             prepared.lowered.clone(),
             Credentials::None,
-            CancelToken::new(),
+            CancellationToken::new(),
         );
         collect(stream).await.expect("scripted response");
 
@@ -2087,7 +2106,7 @@ mod tests {
             .expect("prepare");
         assert_eq!(
             prepared.lowered.unaccounted_sources(&prepared.request),
-            Vec::<&ProviderSourceRef>::new()
+            Vec::<&RequestSourceRef>::new()
         );
         for item in &prepared.request.items {
             let entry = entry_of(&item.source).expect("an item names an entry");
@@ -2480,7 +2499,7 @@ mod tests {
             context: None,
             enable_citations: false,
         });
-        assert_eq!(block_tokens(&document, &estimator), 4);
+        assert_eq!(block_tokens(&document, &estimator), BaselineTokens::new(4));
     }
 
     #[test]
@@ -2635,7 +2654,7 @@ mod tests {
     #[derive(Debug)]
     struct Dropping {
         inner: ScriptedProvider,
-        source: ProviderSourceRef,
+        source: RequestSourceRef,
     }
 
     impl ProviderAdapter for Dropping {
@@ -2669,7 +2688,7 @@ mod tests {
             &self,
             request: LoweredRequest,
             credentials: Credentials,
-            cancel: CancelToken,
+            cancel: CancellationToken,
         ) -> verona_provider::adapter::ProviderStream {
             self.inner.stream(request, credentials, cancel)
         }

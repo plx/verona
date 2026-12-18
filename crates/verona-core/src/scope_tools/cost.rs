@@ -20,6 +20,7 @@ use verona_model::transition::{ContextTransition, TransitionClass};
 use verona_model::tree::Path;
 use verona_provider::request::Provenance;
 use verona_tokens::heuristic::HeuristicEstimator;
+use verona_types::BilledTokens;
 
 /// Run after validation, while the old path and its frozen requests are
 /// still in view. Replaying the event never needs to run the estimator.
@@ -114,6 +115,7 @@ fn estimate(
         shared
     };
     let estimator = HeuristicEstimator::default();
+    let mut billed_again = BilledTokens::ZERO;
     for (index, (id, mut item)) in built
         .item_entries
         .into_iter()
@@ -127,10 +129,13 @@ fn estimate(
         if carried || item.provenance == Provenance::Copy {
             item.item.content.retain(|block| !block.is_provider_bound());
         }
-        cost.tokens_billed_again = cost
-            .tokens_billed_again
-            .saturating_add(RequestCosts::item_tokens(&item.item, &estimator));
+        // Each re-billed item adds its offline cost to the next request.
+        // Calibration is additive, so that moves the billed count by the
+        // same amount.
+        billed_again = billed_again
+            .saturating_add(RequestCosts::item_tokens(&item.item, &estimator).as_marginal_billed());
     }
+    cost.tokens_billed_again = billed_again.get();
     Ok(cost)
 }
 

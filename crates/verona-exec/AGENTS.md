@@ -8,16 +8,18 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `crates/verona-exec/src/env.rs`), `Roots`, the local and mounted
   backends, the process manager (`process::run`, `CommandSpec`), the login
   environment capture and the `shell` tool.
-- Owns spawning child processes and killing their whole tree; other crates
-  call it. Today MCP stdio and LSP servers spawn their own (#750), and so
-  do credential helpers, checkpoint Git and the Monty probe (#751).
+- Owns spawning child processes; other crates call it. The process tree
+  is `verona-process`'s (`verona_process::wrap`), and crates below this
+  one call `verona_process::run`. MCP stdio and language servers take
+  their commands from `process::long_lived_command`.
 - The `FileType` to `FileKind` mapping is this crate's `From` impl, and
   lexical normalization has the one home #757 picks. Today `normalize`
   (`crates/verona-permissions/src/matcher.rs`) copies
   `normalize_lexically` (#757).
-- Takes the user's environment from its caller. Today `LocalEnvironment`
-  reads `SHELL` itself (#752). Copying named parent variables into a
-  cleared child (`crates/verona-exec/src/login.rs`) is allowed.
+- Takes the user's environment from its caller: the host passes the
+  user's shell to `LocalEnvironment::with_user_shell`. Copying named parent
+  variables into a cleared child (`crates/verona-exec/src/login.rs`) is
+  allowed.
 
 ## Rules
 
@@ -26,8 +28,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Use the field of `LocalEnvironment::locate`'s `Located` that an operation
   needs: `real` for the file a link leads to, `resolved` for the link itself.
 - A command's whole tree dies on exit, timeout, cancellation or drop
-  (`TreeGuard`); keep `background_jobs_do_not_outlive_the_command` and
-  `dropping_the_run_kills_the_tree` passing.
+  (`verona_process::wrap`); keep `background_jobs_do_not_outlive_the_command`
+  and `dropping_the_run_kills_the_tree` passing.
 - Credential variables are removed last, after the spec's and the login
   capture's own changes, in every way a child's environment is built.
 - `LoginSnapshot` is journaled and holds only names and a digest; values

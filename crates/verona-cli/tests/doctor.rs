@@ -640,6 +640,65 @@ fn harness_home_overrides_select_the_matching_configuration_and_instruction_file
     }
 }
 
+#[test]
+fn empty_or_relative_harness_home_overrides_are_ignored() {
+    let setup = Setup::new();
+    let home = setup.0.join("home");
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    fs::write(
+        home.join(".claude.json"),
+        r#"{"mcpServers":{"home-account":{}}}"#,
+    )
+    .unwrap();
+    fs::write(home.join(".codex/AGENTS.md"), "home Codex guidance").unwrap();
+    let checks = report(
+        setup
+            .doctor()
+            .env("CLAUDE_CONFIG_DIR", "")
+            .env("CODEX_HOME", "custom"),
+        1,
+    );
+    let state = check(&checks, "layouts.claude.mcp")["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        state.starts_with(&home.join(".claude.json").display().to_string())
+            && state.contains("home-account"),
+        "{state}"
+    );
+    let codex = check(&checks, "layouts.codex.instruction")["message"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        codex,
+        format!(
+            "{} (Loaded in prompt)",
+            home.join(".codex/AGENTS.md").display()
+        )
+    );
+}
+
+#[test]
+fn an_empty_base_url_variable_selects_the_default_endpoint() {
+    let setup = Setup::new();
+    let checks = report(
+        setup
+            .doctor()
+            .env("OPENAI_API_KEY", "fixture-key")
+            .env("ANTHROPIC_BASE_URL", "")
+            .env("OPENAI_BASE_URL", "")
+            .env("GEMINI_BASE_URL", ""),
+        0,
+    );
+    assert!(
+        !checks
+            .iter()
+            .any(|c| c["name"].as_str().unwrap().starts_with("transport.")),
+        "{checks:?}"
+    );
+    assert_eq!(check(&checks, "role.main")["status"], "ok");
+}
+
 /// The account's home directory from the user database, looked up by name so
 /// that `HOME` plays no part.
 #[cfg(unix)]

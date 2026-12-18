@@ -10,16 +10,17 @@ use verona_model::{
     capability,
     id::{AttemptId, EntryId},
 };
-use verona_provider::request::{ToolDefinition, ToolSpec};
+use verona_provider::request::{PreambleSource, ToolDefinition, ToolSpec};
 use verona_skills::{
-    load::{LoadSkill, NAME, resolve_resource},
+    load::{LoadSkill, NAME, parse_resource_uri, resolve_resource},
     scope::{ScopedSkill, extend_schema},
+    skill::SkillName,
     snapshot::{Available, Snapshot},
 };
 use verona_tools::registry::ToolOrigin;
 use verona_tools::tool::Tool;
 
-const SOURCE: &str = "preamble:verona:load_skill";
+const SOURCE: PreambleSource<'static> = PreambleSource::Builtin("load_skill");
 
 pub(crate) fn install_skill_tool(
     session: &Session,
@@ -33,7 +34,7 @@ pub(crate) fn install_skill_tool(
         .base
         .tools
         .iter()
-        .any(|t| t.source.as_str() == SOURCE && t.spec.name() == NAME);
+        .any(|t| t.source.as_preamble() == Some(SOURCE) && t.spec.name() == NAME);
     if !recorded
         && (session.epoch().is_some()
             || setup.tools.contains(NAME)
@@ -109,7 +110,8 @@ impl AgentLoop {
             .head()
             .ok_or("No active context.")?;
         let name = skill.as_str().ok_or("Expected a skill name.")?;
-        ScopedSkill::resolve(catalog, path, name, self.session.next_id()).map(Some)
+        let name = SkillName::new(name).map_err(|error| error.to_string())?;
+        ScopedSkill::resolve(catalog, path, &name, self.session.next_id()).map(Some)
     }
 
     pub(super) fn first_context_change(&self, calls: &[ToolCallBlock]) -> Option<usize> {
@@ -176,22 +178,19 @@ impl AgentLoop {
             if call.name != "read" {
                 continue;
             }
-            let Some(uri) = call
-                .arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .and_then(|p| p.strip_prefix("skill://"))
-            else {
+            let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
                 continue;
             };
             let resolved = (|| {
-                let (name, relative) = uri
-                    .split_once('/')
-                    .ok_or("expected skill://NAME/relative/path")?;
+                let Some((name, relative)) =
+                    parse_resource_uri(path).map_err(|error| error.to_string())?
+                else {
+                    return Ok(None);
+                };
                 let skill = self
                     .skill_catalog
                     .as_ref()
-                    .and_then(|c| c.package(name))
+                    .and_then(|c| c.package(&name))
                     .ok_or("unknown skill in the frozen catalog")?;
                 if !self
                     .session
@@ -205,10 +204,12 @@ impl AgentLoop {
                 resolve_resource(skill, Path::new(relative))?
                     .into_os_string()
                     .into_string()
+                    .map(Some)
                     .map_err(|_| "skill resource path is not UTF-8".to_owned())
             })();
             match resolved {
-                Ok(path) => calls.to_mut()[index].arguments["path"] = Value::String(path),
+                Ok(None) => {}
+                Ok(Some(path)) => calls.to_mut()[index].arguments["path"] = Value::String(path),
                 Err(message) => {
                     errors.insert(index, message);
                 }
@@ -292,12 +293,13 @@ impl AgentLoop {
         let mut causes = Vec::new();
         for (op, (result, end, _)) in pending.iter().zip(results) {
             if matches!(end, End::Known) && !result.is_error && op.denied.is_none() {
+                // `load_skill` succeeded, so it parsed this argument into a
+                // `SkillName` and found the skill; parsing it again cannot fail.
                 let skill = self
                     .native_skill(op.call)
                     .then(|| {
-                        self.skill_catalog
-                            .as_ref()?
-                            .package(op.call.arguments["name"].as_str()?)
+                        let name = SkillName::new(op.call.arguments["name"].as_str()?).ok()?;
+                        self.skill_catalog.as_ref()?.package(&name)
                     })
                     .flatten();
                 let references = if let Some(skill) = skill {

@@ -5,9 +5,10 @@
 //! stale observation when execution moved on before the worker finished.
 //! Neither observer participates in the approval-assessment dataset.
 
+use verona_catalog::model::ModelKind;
 use verona_decision::question::{DecisionOption, DecisionQuestion};
 use verona_model::id::InvocationId;
-use verona_roles::{config::load_roles, role::RoleKind};
+use verona_roles::config::load_roles;
 use verona_telemetry::init::SecretList;
 use verona_types::RoleId;
 
@@ -91,7 +92,7 @@ impl Config {
                         || input
                             .roles
                             .get(id)
-                            .is_none_or(|role| role.kind != RoleKind::Llm)
+                            .is_none_or(|role| role.kind != ModelKind::Llm)
                 })
             {
                 return Err(ConsultationError::Configuration(ROUTING.into()));

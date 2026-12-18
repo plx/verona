@@ -20,12 +20,12 @@ use verona_content::item::Role;
 use verona_types::ToolCallId;
 
 use crate::event::DecodedResponse;
-use crate::request::SourceRef;
+use crate::request::RequestSourceRef;
 
 /// A provider-neutral protocol rule the request breaks.
 ///
 /// [`CanonicalRequest::validate`](crate::request::CanonicalRequest::validate)
-/// reports these. Each names the element at fault by its [`SourceRef`].
+/// reports these. Each names the element at fault by its [`RequestSourceRef`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProtocolError {
     /// Two elements share a source reference, so a source map could not tell
@@ -33,7 +33,7 @@ pub enum ProtocolError {
     #[error("source reference {at} is used by more than one element")]
     DuplicateSource {
         /// The repeated reference.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// Two tool definitions share a name.
     #[error("tool {name} is defined more than once (again at {at})")]
@@ -41,7 +41,7 @@ pub enum ProtocolError {
         /// The repeated name.
         name: String,
         /// The later definition.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// The tool choice forces a tool the preamble does not define.
     #[error("tool choice names {name}, which is not defined")]
@@ -53,14 +53,14 @@ pub enum ProtocolError {
     #[error("item {at} has no content")]
     EmptyItem {
         /// The empty item.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// A block appears in an item whose role cannot hold it, such as a tool
     /// call in a user item.
     #[error("item {at} is {role} but block {block} is {kind}")]
     MisplacedBlock {
         /// The item.
-        at: SourceRef,
+        at: RequestSourceRef,
         /// The block's position in the item.
         block: usize,
         /// The block's kind, as [`ContentBlock::kind`] names it.
@@ -76,7 +76,7 @@ pub enum ProtocolError {
         /// The repeated id.
         call_id: ToolCallId,
         /// The item with the later call.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// A tool call has no result in any later item.
     #[error("tool call {call_id} in {at} has no result")]
@@ -84,7 +84,7 @@ pub enum ProtocolError {
         /// The call's id.
         call_id: ToolCallId,
         /// The item with the call.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// A tool result answers no earlier call.
     #[error("tool result in {at} answers {call_id}, which no earlier item calls")]
@@ -92,7 +92,7 @@ pub enum ProtocolError {
         /// The id the result names.
         call_id: ToolCallId,
         /// The item with the result.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// A tool call has more than one result.
     #[error("tool call {call_id} is answered again in {at}")]
@@ -100,7 +100,7 @@ pub enum ProtocolError {
         /// The call's id.
         call_id: ToolCallId,
         /// The item with the extra result.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
 }
 

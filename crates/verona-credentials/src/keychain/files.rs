@@ -13,7 +13,7 @@ use rustix::{
     process::geteuid,
 };
 
-use super::{MAX_CREDENTIAL_BYTES, StoreError, check_name};
+use super::{CredentialName, CredentialNameError, MAX_CREDENTIAL_BYTES, StoreError};
 
 pub(super) struct Directory {
     fd: File,
@@ -51,10 +51,10 @@ impl Directory {
         &self.service
     }
 
-    pub(super) fn account_lock(&self, name: &str) -> io::Result<File> {
+    pub(super) fn account_lock(&self, name: &CredentialName) -> io::Result<File> {
         let flags =
             OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let name = format!("lock.{}", hex::encode(name));
+        let name = format!("lock.{}", hex::encode(name.as_str()));
         let file = File::from(fs::openat(&self.fd, name, flags, Mode::RUSR | Mode::WUSR)?);
         validate_file(&file)?;
         Ok(file)
@@ -112,15 +112,18 @@ impl Directory {
         }
     }
 
-    pub(super) fn names(&self) -> Result<Vec<String>, StoreError> {
+    /// The names encoded in `key.<hex>` file names. A file name that does
+    /// not decode to a valid [`CredentialName`] is [`StoreError::Name`].
+    pub(super) fn names(&self) -> Result<Vec<CredentialName>, StoreError> {
         let mut names = Vec::new();
         for entry in fs::Dir::read_from(&self.fd).map_err(io::Error::from)? {
             let entry = entry.map_err(io::Error::from)?;
             if let Some(raw) = entry.file_name().to_bytes().strip_prefix(b"key.") {
-                let bytes = hex::decode(raw).map_err(|_| StoreError::Name)?;
-                let name = String::from_utf8(bytes).map_err(|_| StoreError::Name)?;
-                check_name(&name)?;
-                names.push(name);
+                // A file name that is not hex-encoded UTF-8 holds no valid
+                // name either, so it fails the same way.
+                let bytes = hex::decode(raw).map_err(|_| CredentialNameError)?;
+                let name = String::from_utf8(bytes).map_err(|_| CredentialNameError)?;
+                names.push(CredentialName::new(name)?);
             }
         }
         Ok(names)
