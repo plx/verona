@@ -1,5 +1,10 @@
 // Copyright 2025 OpenAI. Licensed under Apache-2.0.
 // Adapted for Verona from openai/codex. See UPSTREAM.md for the revision and modifications.
+#![expect(
+    clippy::str_to_string,
+    reason = "adapted from Codex; keeps upstream's spelling so syncs stay small (see UPSTREAM.md)"
+)]
+
 use std::path::PathBuf;
 
 use crate::parser::ADD_FILE_MARKER;

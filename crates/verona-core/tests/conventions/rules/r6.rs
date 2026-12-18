@@ -6,7 +6,7 @@
 //! - `R6.pub_field`: a tuple struct does not mark a field plain `pub`. A
 //!   newtype keeps its field private, so that it can check its value and
 //!   change its representation. The subject is the file, and the key is the
-//!   struct's item-scoped name, such as `struct UnixMillis`.
+//!   struct's item-scoped name, such as `struct ParseModeError`.
 //! - `R6.secret`: a struct or enum that derives `Debug` has no field named
 //!   for a secret ([`SECRET_FIELDS`], and their plurals but `tokens`) that
 //!   holds a string ([`crate::rules::is_string`]) or a collection of

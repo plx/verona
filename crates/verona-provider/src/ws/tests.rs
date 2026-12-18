@@ -240,8 +240,11 @@ async fn cancellation_stops_pending_upgrade_or_receive_without_retry() {
 }
 
 async fn reject(reply: &str) -> ProviderError {
+    reject_with(client(), reply).await
+}
+
+async fn reject_with(client: WsClient, reply: &str) -> ProviderError {
     let (listener, url) = bind().await;
-    let client = client();
     let send = client.send(url, HeaderMap::new(), PAYLOAD.into(), CancelToken::new());
     let serve = async {
         let (peer, _) = listener.accept().await.expect("accept");
@@ -283,6 +286,19 @@ async fn invalid_handshake_and_provider_status_do_not_echo_bodies_or_follow_redi
     let redirect = reject("HTTP/1.1 307 Temporary Redirect\r\nLocation: /again\r\n\r\n").await;
     assert_eq!(redirect.detail().expect("status").status, Some(307));
     assert!(!redirect.is_retryable());
+}
+
+#[tokio::test]
+async fn a_refused_upgrade_measures_its_retry_after_date_from_the_client_clock() {
+    // Thirty seconds after the client's clock, and long before the system's.
+    let clock = verona_types::time::ManualClock::new(Timestamp::from_unix_secs(784_111_747));
+    let quota = reject_with(
+        client().with_clock(Arc::new(clock)),
+        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: Sun, 06 Nov 1994 08:49:37 GMT\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    assert!(matches!(quota, ProviderError::RateLimited { .. }));
+    assert_eq!(quota.retry_after(), Some(Duration::from_secs(30)));
 }
 
 #[tokio::test]

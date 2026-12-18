@@ -39,12 +39,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use verona_types::{ModelId, ProviderId, RoleId};
 
 use crate::prefs::{
-    ModelId, Params, PreferenceSource, PrioritySource, ProviderId, ProviderPreferences,
-    ProviderPriority, RolePreference, SessionOverride, Settings,
+    Params, PreferenceSource, PrioritySource, ProviderPreferences, ProviderPriority,
+    RolePreference, SessionOverride, Settings,
 };
-use crate::role::{RoleDef, RoleId, RoleKind, RoleRequirements};
+use crate::role::{RoleDef, RoleKind, RoleRequirements};
 
 /// Whether a provider can be called right now.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -519,8 +520,8 @@ fn join(providers: &[ProviderId]) -> String {
 ///
 /// ```
 /// use std::collections::{BTreeMap, BTreeSet};
-/// use verona_roles::prefs::ProviderId;
 /// use verona_roles::resolve::{ModelInfo, Resolver, ResolverInput};
+/// use verona_types::ProviderId;
 ///
 /// // A role nobody wrote code for, defined entirely in data.
 /// let input: ResolverInput = toml::from_str(r#"

@@ -32,7 +32,10 @@ fn capture(root: &Path, project_data: &Path) -> anyhow::Result<()> {
 
 Save the entire `Snapshot`, including `skipped` and `exclusions`. Its
 JSON form keeps each skipped name exactly. A name that is not UTF-8 is
-written as `{"bytes":"<hex>"}` instead of a string. The `tree` identifies raw
+written as `{"bytes":"<hex>"}` instead of a string. Each name is a
+`CheckpointPath`: a relative path of plain names with no `.git`
+component. Reading a `Snapshot` that names any other path fails, so a
+restore never reaches outside the workspace or into its Git directory. The `tree` identifies raw
 file bytes, executable bits and symbolic links in `file-checkpoints.git`
 under the project data directory. Each capture uses a temporary index.
 It creates no commits or branches and leaves the working repository's
@@ -48,7 +51,11 @@ its tracked paths and repository-specific ignore rules.
 
 Put the first two files at the workspace root. Both use Git ignore pattern
 syntax. For example, include `build/` in `.worktreeinclude` and exclude
-`build/cache/` in `.veronaignore`. Set
+`build/cache/` in `.veronaignore`. Checkpoints read only these root files.
+The file tools also honor `.veronaignore` files in subdirectories and above
+the workspace, but a checkpoint's coverage decides what a later restore
+leaves alone, so it comes from the checkout alone. A file that only a nested
+`.veronaignore` excludes is still captured. Set
 `store.with_untracked_limit(bytes)` to change the default 10,000,000-byte
 limit for each untracked file. Larger untracked files appear in `skipped`.
 Compare those paths separately when reporting the coverage of a tree diff.

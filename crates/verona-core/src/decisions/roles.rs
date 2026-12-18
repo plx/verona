@@ -13,14 +13,14 @@ use verona_decision::{
 };
 use verona_roles::{
     config::load_roles,
-    prefs::{ModelId, ProviderId},
     resolve::{
         Availability, ModelCatalog, ModelInfo, ProviderAvailability, Resolver, ResolverInput, Trace,
     },
-    role::{RoleId, RoleKind},
+    role::RoleKind,
 };
+use verona_types::{ModelId, ProviderId, RoleId};
 
-use super::{Backend, Context, Error, Point, Purpose, Registry, Subject};
+use super::{Backend, ConsultationError, Context, Point, Purpose, Registry, Subject};
 use crate::{roles::RoleProviders, session::Session};
 
 pub use language::LanguageRequest;
@@ -31,7 +31,7 @@ pub const APPROVAL_ASSESSMENT: &str = "approval_assessment";
 /// How the requested role in [`Point`] was resolved at preparation time.
 /// The requested model is recorded in [`super::Request::model`]. The trace
 /// explains every provider skip and fallback without credential values.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "resolution", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoleResolution {
     /// The resolver selected a transport. Dispatch can still fail.
@@ -61,13 +61,13 @@ impl Point {
         key == APPROVAL_ASSESSMENT || self.purpose == Purpose::ApprovalAssessment
     }
 
-    pub(super) fn validate(&self, key: &str) -> Result<(), Error> {
+    pub(super) fn validate(&self, key: &str) -> Result<(), ConsultationError> {
         // A generic guard can defer to the proposer. Even an abstention
         // must leave the independent permission and approval path in charge.
         if self.is_approval_assessment(key)
             && (!self.shadow || self.policy.mode != DecisionMode::Assist)
         {
-            return Err(Error::ApprovalPolicy(key.to_owned()));
+            return Err(ConsultationError::ApprovalPolicy(key.to_owned()));
         }
         let valid_target = match &self.role {
             Some(role) => !role.as_str().trim().is_empty() && self.backend.is_empty(),
@@ -79,13 +79,13 @@ impl Point {
             || (super::turn::observes(key) && (!self.shadow || self.is_approval_assessment(key)))
             || self.prompt_version.trim().is_empty()
         {
-            return Err(Error::Configuration(key.to_owned()));
+            return Err(ConsultationError::Configuration(key.to_owned()));
         }
         Ok(())
     }
 }
 
-pub(super) fn settings(config: &Config) -> Result<(Points, ResolverInput), Error> {
+pub(super) fn settings(config: &Config) -> Result<(Points, ResolverInput), ConsultationError> {
     #[derive(Default, Deserialize)]
     struct Settings {
         #[serde(default)]
@@ -113,13 +113,13 @@ pub(super) fn settings(config: &Config) -> Result<(Points, ResolverInput), Error
             let def = input
                 .roles
                 .get(id)
-                .ok_or_else(|| Error::Configuration(key.to_string()))?;
+                .ok_or_else(|| ConsultationError::Configuration(key.to_string()))?;
             if (id == role
                 || point.is_approval_assessment(key.as_str())
                 || super::turn::observes(key.as_str()))
                 && def.kind != RoleKind::Decision
             {
-                return Err(Error::Configuration(key.to_string()));
+                return Err(ConsultationError::Configuration(key.to_string()));
             }
             current = def.fallback.as_ref();
         }
@@ -132,7 +132,7 @@ pub(super) fn settings(config: &Config) -> Result<(Points, ResolverInput), Error
 ///
 /// # Errors
 /// Returns a configuration error for ambiguous or unsafe bindings.
-pub fn validate_config(config: &Config) -> Result<(), Error> {
+pub fn validate_config(config: &Config) -> Result<(), ConsultationError> {
     settings(config).map(|_| ())
 }
 
@@ -148,7 +148,7 @@ impl Registry {
         config: &Config,
         backends: impl IntoIterator<Item = Backend>,
         providers: RoleProviders,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ConsultationError> {
         let (points, input) = settings(config)?;
         Self::bind(points, backends, Some((input, providers)))
     }
@@ -157,16 +157,17 @@ impl Registry {
         config: Points,
         backends: impl IntoIterator<Item = Backend>,
         roles: Option<(ResolverInput, RoleProviders)>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ConsultationError> {
         let mut by_name = BTreeMap::new();
         for backend in backends {
             let name = backend.name().to_owned();
             if name.trim().is_empty() || by_name.insert(name.clone(), backend).is_some() {
-                return Err(Error::Configuration(name));
+                return Err(ConsultationError::Configuration(name));
             }
         }
         let available = if config.values().any(|point| point.role.is_some()) {
-            let (input, providers) = roles.ok_or_else(|| Error::Configuration("roles".into()))?;
+            let (input, providers) =
+                roles.ok_or_else(|| ConsultationError::Configuration("roles".into()))?;
             Some(Arc::new(Registrations::new(input, providers, &by_name)?))
         } else {
             None
@@ -182,7 +183,7 @@ impl Registry {
                     by_name
                         .get(&point.backend)
                         .cloned()
-                        .ok_or_else(|| Error::Configuration(key.to_string()))?,
+                        .ok_or_else(|| ConsultationError::Configuration(key.to_string()))?,
                 ),
             };
             points.insert(key, (point, binding));
@@ -216,7 +217,7 @@ impl Registrations {
         input: ResolverInput,
         language: RoleProviders,
         backends: &BTreeMap<String, Backend>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ConsultationError> {
         let mut decisions = BTreeMap::new();
         for (name, backend) in backends {
             let (provider, model) = name.split_once('/').unwrap_or((name, name));
@@ -229,7 +230,7 @@ impl Registrations {
                     )
                     .is_some()
             {
-                return Err(Error::Configuration(name.clone()));
+                return Err(ConsultationError::Configuration(name.clone()));
             }
         }
         Ok(Self {
@@ -317,7 +318,7 @@ impl Binding {
         subject: &Subject,
         context: &Context,
         question: &DecisionQuestion,
-    ) -> Result<(String, Option<RoleResolution>, Call), Error> {
+    ) -> Result<(String, Option<RoleResolution>, Call), ConsultationError> {
         let (role, registrations) = match self {
             Self::Role(role, registrations) => (role, registrations),
             Self::Direct(backend) => {
@@ -357,7 +358,7 @@ impl Binding {
             let provider = registrations
                 .language
                 .get(&choice.provider)
-                .ok_or_else(|| Error::Configuration(role.to_string()))?;
+                .ok_or_else(|| ConsultationError::Configuration(role.to_string()))?;
             let (language, call) = if subject.operation().is_some() {
                 (None, Call::Skipped(Status::Skipped))
             } else {

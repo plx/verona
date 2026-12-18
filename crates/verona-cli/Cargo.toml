@@ -51,7 +51,7 @@ verona-tools-fs = { workspace = true }
 verona-tools-patch = { workspace = true }
 verona-tools-session = { workspace = true }
 verona-tools-web = { workspace = true }
-httpdate = { workspace = true }
+jiff = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -59,6 +59,7 @@ toml = { workspace = true }
 verona-config = { workspace = true }
 verona-telemetry = { workspace = true }
 verona-protocol = { workspace = true }
+verona-types = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true, features = ["signal"] }
 anyhow = { workspace = true }

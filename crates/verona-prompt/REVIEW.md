@@ -24,6 +24,10 @@ to `verona-prompt`.
   or a tool call awaits its result, so a notice never lands between a call
   and its result. `FileChange` serializes into model-visible text, so its
   snake_case names stay byte-identical.
+- Every frozen `Attachment` object holds its `Mention` (`freeze` in
+  `crates/verona-core/src/inputs.rs`), so the mention's JSON stays readable.
+  A selection keeps `path`, `start` and `end` in one object, and its
+  `LineRange` checks the range when it deserializes, as the parser does.
 - An attachment reads a local path only through the caller's `Environment`,
   never `std::fs`. A URL is HTTP(S) without user info, every redirect passes
   `checked_url` (at most 10 hops), the request has a 30 s timeout, and the body

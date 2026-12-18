@@ -5,7 +5,7 @@ use proptest::prelude::*;
 use serde_json::json;
 use tempfile::tempdir;
 use verona_commands::{
-    command::{Command, Error},
+    command::{Command, CommandError},
     discover::{Cause, Origin, discover},
 };
 use verona_config::paths::StorageLayout;
@@ -45,33 +45,33 @@ fn reports_malformed_fields_schemas_and_goals() {
     let parse = |s: &str| Command::parse(Path::new("check.md"), s);
     assert!(matches!(
         parse("description: missing"),
-        Err(Error::Delimiter("opening"))
+        Err(CommandError::Delimiter("opening"))
     ));
     assert!(matches!(
         parse("---\ndescription: x"),
-        Err(Error::Delimiter("closing"))
+        Err(CommandError::Delimiter("closing"))
     ));
     assert!(matches!(
         parse("---\ndescription: x\ntool_grant: [write]\n---\nRun"),
-        Err(Error::Yaml(_))
+        Err(CommandError::Yaml(_))
     ));
     assert!(matches!(
         parse("---\ndescription: x\nresult_contract: {type: typo}\n---\nRun"),
-        Err(Error::Contract(_))
+        Err(CommandError::Contract(_))
     ));
     assert!(matches!(
         parse("---\ndescription: x\n---\n{% if"),
-        Err(Error::Template(_))
+        Err(CommandError::Template(_))
     ));
     assert!(matches!(
         parse("---\ndescription: x\n---\n  "),
-        Err(Error::Empty("goal"))
+        Err(CommandError::Empty("goal"))
     ));
     assert!(matches!(
         parse("---\ndescription: x\n---\n{% if args %}work{% endif %}")
             .unwrap()
             .render(&[]),
-        Err(Error::Empty("rendered goal"))
+        Err(CommandError::Empty("rendered goal"))
     ));
 }
 

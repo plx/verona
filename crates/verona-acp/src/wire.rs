@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
@@ -210,7 +210,7 @@ async fn dispatch<H: SessionHost>(
             && let Some(cancelled) = session
                 .active_prompt
                 .lock()
-                .expect("active prompt")
+                .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
         {
             cancelled.send_replace(true);
@@ -278,7 +278,123 @@ async fn dispatch<H: SessionHost>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Attached, McpServers, Position, StopReason};
+    use std::{path::PathBuf, sync::atomic::AtomicBool, time::Duration};
     use tokio::io::AsyncReadExt;
+    use verona_protocol::{
+        command::{ClientCommand, InputPart},
+        event::{ErrorInfo, ErrorKind, Rejection},
+        wire::{Subscribe, Subscription, WireEngine, WireSession},
+    };
+
+    // A host whose journal reads never finish.
+    struct Stalled;
+
+    #[derive(Clone)]
+    struct Session(SessionId);
+
+    #[async_trait::async_trait]
+    impl WireSession for Session {
+        fn id(&self) -> SessionId {
+            self.0
+        }
+
+        async fn submit(&self, _: ClientCommand) -> std::result::Result<(), Rejection> {
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl WireEngine for Stalled {
+        type Session = Session;
+
+        fn interactive_approvals(&self) -> bool {
+            false
+        }
+
+        async fn open(&self, command: ClientCommand) -> std::result::Result<Session, Rejection> {
+            let error = ErrorInfo::new(ErrorKind::InvalidCommand, "sessions are attached");
+            Err(Rejection::new(command.id, None, error))
+        }
+
+        fn subscribe(
+            &self,
+            _: Subscribe,
+            _: bool,
+        ) -> std::result::Result<Subscription<Session>, ErrorInfo> {
+            Ok(Subscription {
+                active: None,
+                feed: futures::stream::pending().boxed(),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SessionHost for Stalled {
+        async fn position(&self, _: &Session) -> std::result::Result<Position, ErrorInfo> {
+            std::future::pending().await
+        }
+
+        fn history(
+            &self,
+            request: Subscribe,
+        ) -> std::result::Result<Subscription<Session>, ErrorInfo> {
+            self.subscribe(request, false)
+        }
+
+        async fn accept_prompt(
+            &self,
+            _: &Session,
+            _: Vec<InputPart>,
+            _: tokio::sync::watch::Receiver<bool>,
+        ) -> std::result::Result<bool, ErrorInfo> {
+            Ok(false)
+        }
+
+        async fn wait_turn(&self, _: &Session) -> std::result::Result<StopReason, ErrorInfo> {
+            Ok(StopReason::EndTurn)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_prompt_reading_its_start_position_leaves_the_reader_dispatching() {
+        let session = SystemIdGen.next_id::<SessionId>();
+        let attached = Attached {
+            handle: Session(session),
+            servers: McpServers::default(),
+            active_prompt: Arc::default(),
+        };
+        let project = Arc::new(Project {
+            host: Arc::new(Stalled),
+            cwd: PathBuf::from("/"),
+            initialized: AtomicBool::new(true),
+            loads: tokio::sync::Mutex::new(()),
+            sessions: Mutex::new(BTreeMap::from([(session, Arc::new(attached))])),
+        });
+        let (mut client, input) = tokio::io::duplex(4096);
+        let (output, replies) = tokio::io::duplex(4096);
+        let server = tokio::spawn(serve(project, input, output));
+        let prompt = json!({"jsonrpc":"2.0","id":1,"method":"session/prompt",
+            "params":{"sessionId":session,"prompt":[{"type":"text","text":"hello"}]}});
+        let other = json!({"jsonrpc":"2.0","id":2,"method":"session/unknown"});
+        for frame in [prompt, other] {
+            client
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        let mut replies = FramedRead::new(replies, LinesCodec::new());
+        let reply = tokio::time::timeout(Duration::from_secs(5), replies.next())
+            .await
+            .expect("the reader answers while the prompt waits")
+            .unwrap()
+            .unwrap();
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["id"], 2);
+        assert_eq!(reply["error"]["code"], -32601);
+        drop(client);
+        server.await.unwrap().unwrap();
+    }
 
     #[tokio::test]
     async fn withdrawing_a_permission_during_a_partial_write_preserves_both_frames() {

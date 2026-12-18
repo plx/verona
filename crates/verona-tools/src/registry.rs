@@ -49,7 +49,6 @@ pub const NAMESPACE_SEPARATOR: &str = "__";
 /// order, then by namespace.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[non_exhaustive]
 pub enum ToolOrigin {
     /// Shipped with Verona. Built-in tools keep their bare names.
     Builtin,
@@ -122,7 +121,6 @@ impl fmt::Display for ToolOrigin {
 
 /// Why the registry refused a tool.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum RegistryError {
     /// Another tool already has this qualified name.
     #[error("tool `{name}` from {new} collides with the tool of the same name from {existing}")]
@@ -378,6 +376,10 @@ impl ToolRegistry {
     /// to an error result. This does not check `args`: the caller validates
     /// them with [`crate::validate`] first. The `verona-core` scheduler does
     /// so for model tool calls before it authorizes them.
+    #[expect(
+        clippy::same_name_method,
+        reason = "this call lowers every error into a result for the model; the ToolSource impl returns the typed error from try_call, as every source does"
+    )]
     pub async fn call(&self, name: &str, ctx: &ToolContext, args: Value) -> ToolResult {
         self.try_call(name, ctx, args)
             .await
@@ -470,8 +472,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::context::CancellationToken;
     use crate::context::tests::block_on;
+    use crate::context::{CancellationToken, test_operation_id};
     use crate::result::ToolContent;
 
     /// A tool that returns a fixed outcome.
@@ -718,7 +720,7 @@ mod tests {
                 Fixed::failing("wait", ToolError::timeout(Duration::from_secs(5))),
             )
             .expect("registers");
-        let ctx = ToolContext::new("op");
+        let ctx = ToolContext::new(test_operation_id(1));
 
         let ok = block_on(registry.call("read", &ctx, json!({})));
         assert_eq!(ok, ToolResult::text("read ran"));
@@ -743,7 +745,7 @@ mod tests {
             .expect("registers");
         let token = CancellationToken::new();
         token.cancel();
-        let ctx = ToolContext::new("op").with_cancellation(token);
+        let ctx = ToolContext::new(test_operation_id(1)).with_cancellation(token);
         let result = block_on(registry.call("read", &ctx, json!({})));
         assert_eq!(result, ToolError::Cancelled.into_result());
     }
@@ -752,7 +754,7 @@ mod tests {
     fn call_future_is_send() {
         fn assert_send<T: Send>(_: &T) {}
         let registry = ToolRegistry::new();
-        let ctx = ToolContext::new("op");
+        let ctx = ToolContext::new(test_operation_id(1));
         let future = registry.call("read", &ctx, Value::Null);
         assert_send(&future);
         assert_eq!(

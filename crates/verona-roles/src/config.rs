@@ -75,10 +75,11 @@ use serde::{Deserialize, Serialize};
 use verona_config::layer::{KeyPath, Source};
 use verona_config::load::{Config, ConfigError};
 use verona_config::schema::{PROVIDERS, ROLES};
+use verona_types::{ProviderId, RoleId};
 
-use crate::prefs::{ProviderId, ProviderPreferences, ProviderPriority};
+use crate::prefs::{ProviderPreferences, ProviderPriority};
 use crate::resolve::ResolverInput;
-use crate::role::{RoleDef, RoleId};
+use crate::role::RoleDef;
 
 pub use crate::defaults::PRIORITY_KEY;
 
@@ -106,8 +107,8 @@ impl<'de> Deserialize<'de> for ProvidersSection {
         impl<'de> Visitor<'de> for SectionVisitor {
             type Value = ProvidersSection;
 
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a table of providers, with an optional `priority` table")
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a table of providers, with an optional `priority` table")
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -217,9 +218,10 @@ impl RolesConfigError {
         }
     }
 
-    /// Where the faulty value was set, when it is known.
+    /// Where the faulty value was set, when it is known. Not
+    /// [`std::error::Error::source`], which gives the underlying error.
     #[must_use]
-    pub fn source(&self) -> Option<&Source> {
+    pub fn location(&self) -> Option<&Source> {
         match self {
             Self::Config(ConfigError::Invalid { at, .. })
             | Self::UnknownFallback { at, .. }
@@ -433,14 +435,19 @@ fn check_references(
 #[cfg(test)]
 mod tests {
     use verona_config::layer::{Layer, LayerData};
+    use verona_types::ModelId;
 
     use super::*;
-    use crate::prefs::{Effort, ModelId};
+    use crate::prefs::Effort;
 
     fn layer(layer: Layer, name: &str, text: &str) -> LayerData {
         LayerData::from_toml(layer, name, text).expect("test TOML parses")
     }
 
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "setup failures panic, so they are not mistaken for the error under test"
+    )]
     fn load(layers: Vec<LayerData>) -> Result<RolesConfig, RolesConfigError> {
         let config = Config::from_layers(verona_config::schema::Schema::builtin(), layers)
             .expect("config merges");
