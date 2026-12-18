@@ -271,7 +271,7 @@ fn the_snapshot_digest_encoding_does_not_drift() {
 
 #[test]
 fn digests_serialize_with_the_blake3_prefix() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.mkdir(".git");
     tmp.write("AGENTS.md", "a\n");
     let snapshot = InstructionLoader::new(tmp.path()).load().expect("load");
