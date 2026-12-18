@@ -132,7 +132,9 @@ async fn staged_counts_follow_roles_and_replay_starts_cold() {
         let requests = provider.canonical_requests();
         let request: &verona_provider::request::CanonicalRequest = &requests[index];
         let estimator = registry.estimator_for("openai", request.model.as_str());
-        RequestCosts::count(request, estimator.as_ref()).total_tokens()
+        RequestCosts::count(request, estimator.as_ref())
+            .total_tokens()
+            .get()
     };
 
     agent.run().await.unwrap();

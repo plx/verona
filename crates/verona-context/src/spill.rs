@@ -59,7 +59,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::{TokenEstimator, fit_to_budget};
 use verona_tools::result::{ToolContent, ToolResult};
-use verona_types::{LineNumber, ZeroLineNumber};
+use verona_types::{BaselineTokens, LineNumber, ZeroLineNumber};
 
 /// When a tool's text output is truncated, and how the kept part is split.
 ///
@@ -256,7 +256,7 @@ impl TextSize {
     pub fn measure(text: &str, estimator: &(impl TokenEstimator + ?Sized)) -> Self {
         Self {
             bytes: len_u64(text),
-            tokens: estimator.count_text(text).tokens,
+            tokens: estimator.count_text(text).tokens.get(),
             lines: line_count(text),
         }
     }
@@ -537,7 +537,8 @@ impl Spiller {
         let limits = self.policy.default;
         let byte_cap = usize::try_from(limits.max_bytes).unwrap_or(usize::MAX);
         let mut end = full.floor_char_boundary(wanted_end.min(start.saturating_add(byte_cap)));
-        end = fit_to_budget(&*self.estimator, &full[start..end], limits.max_tokens).len() + start;
+        let budget = BaselineTokens::new(limits.max_tokens);
+        end = fit_to_budget(&*self.estimator, &full[start..end], budget).len() + start;
         if end == start && start < wanted_end {
             end = full.ceil_char_boundary(start + 1);
         }
@@ -587,7 +588,11 @@ impl Spiller {
         // The head: a prefix within its byte and token budgets, ending on a
         // line break when one falls in its second half.
         let head_cap = text.floor_char_boundary(to_usize(head_bytes).min(text.len()));
-        let mut head = fit_to_budget(estimator, &text[..head_cap], head_tokens);
+        let mut head = fit_to_budget(
+            estimator,
+            &text[..head_cap],
+            BaselineTokens::new(head_tokens),
+        );
         if !head.is_empty()
             && !head.ends_with('\n')
             && let Some(newline) = head.rfind('\n')
@@ -716,7 +721,7 @@ fn fit_suffix<'a>(
     text: &'a str,
     budget: u64,
 ) -> &'a str {
-    let fits = |start: usize| estimator.count_text(&text[start..]).tokens <= budget;
+    let fits = |start: usize| estimator.count_text(&text[start..]).tokens.get() <= budget;
     if fits(0) {
         return text;
     }
@@ -836,6 +841,7 @@ mod tests {
             estimator
                 .count_text(&format!("{}{}", &text[..head], &text[text.len() - tail..]))
                 .tokens
+                .get()
         );
         assert_eq!(
             record.last_elided_line - record.first_elided_line + 1,

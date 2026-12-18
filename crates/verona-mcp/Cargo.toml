@@ -38,6 +38,7 @@ verona-model = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 wiremock = { workspace = true }
+tokio-util = { workspace = true }
 
 [lints]
 workspace = true

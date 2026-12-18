@@ -24,7 +24,7 @@ use crate::resolve::{CredentialResolver, CredentialsConfig, KeySource};
 fn fixture(name: &str) -> (TempDir, CredentialStore, OAuthAccount) {
     let dir = TempDir::new().unwrap();
     let store = CredentialStore::simulated(&StorageLayout::under_home(dir.path()));
-    let account = OAuthAccount::new(&store, name);
+    let account = OAuthAccount::new(&store, name.parse().unwrap());
     (dir, store, account)
 }
 
@@ -126,8 +126,11 @@ async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() 
     let credential = resolver.resolve("service").unwrap();
     assert_eq!(credential.key.expose_secret(), "synthetic-access");
     assert_eq!(credential.source, KeySource::OAuth(account.clone()));
-    assert_eq!(OAuthAccount::names(&store).unwrap(), ["service"]);
-    assert_eq!(store.list().unwrap(), Vec::<String>::new());
+    assert_eq!(
+        OAuthAccount::names(&store).unwrap(),
+        ["service".parse().unwrap()]
+    );
+    assert_eq!(store.list().unwrap(), Vec::<CredentialName>::new());
     assert!(!format!("{account:?} {credential:?}").contains("synthetic-"));
     assert!(account.remove().unwrap());
     assert!(resolver.resolve("service").is_err());
@@ -255,7 +258,8 @@ async fn refresh_is_single_flight_per_account_and_honors_refresh_token_rotation(
         clock.set(Timestamp::from_unix_secs(90));
         thread::scope(|scope| {
             for _ in 0..12 {
-                let independent = OAuthAccount::new(&store, "account").with_clock(clock.clone());
+                let independent =
+                    OAuthAccount::new(&store, "account".parse().unwrap()).with_clock(clock.clone());
                 scope.spawn(move || {
                     assert_eq!(
                         independent.access_token().unwrap().unwrap().expose_secret(),
@@ -555,7 +559,7 @@ fn an_account_stamps_new_grants_and_decides_freshness_by_its_clock() {
     assert!(matches!(account.access_token(), Err(OAuthError::Expired)));
     // The same record read by the system's clock expired long ago.
     assert!(matches!(
-        OAuthAccount::new(&store, "clocked").access_token(),
+        OAuthAccount::new(&store, "clocked".parse().unwrap()).access_token(),
         Err(OAuthError::Expired)
     ));
 }

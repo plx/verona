@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    CanonicalRequest, ContentBlock, RequestItem, SourceRef, Sources, ToolChoice, Value, json,
+    CanonicalRequest, ContentBlock, RequestItem, RequestSourceRef, Sources, ToolChoice, Value, json,
 };
 use verona_provider::request::ToolLoad;
 
@@ -23,8 +23,8 @@ fn supported(model: &str) -> bool {
 #[derive(Default)]
 pub(super) struct ClientSearch<'a> {
     pub(super) enabled: bool,
-    outputs: BTreeMap<&'a str, Vec<(&'a SourceRef, &'a ToolLoad)>>,
-    inline: BTreeSet<&'a SourceRef>,
+    outputs: BTreeMap<&'a str, Vec<(&'a RequestSourceRef, &'a ToolLoad)>>,
+    inline: BTreeSet<&'a RequestSourceRef>,
 }
 
 impl<'a> ClientSearch<'a> {
@@ -33,7 +33,8 @@ impl<'a> ClientSearch<'a> {
         if !supported(request.model.as_str())
             || matches!(&request.tool_choice, ToolChoice::Tool{name} if name == ToolLoad::SEARCH)
             || !request.preamble.tools.iter().any(|t| {
-                t.source.as_str() == ToolLoad::SEARCH_SOURCE && t.spec.name() == ToolLoad::SEARCH
+                t.source.as_preamble() == Some(ToolLoad::SEARCH_SOURCE)
+                    && t.spec.name() == ToolLoad::SEARCH
             })
         {
             return plan;

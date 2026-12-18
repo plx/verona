@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use verona_model::{id::SessionId, refs::EventRef};
-use verona_provider::request::{Preamble, ToolDefinition};
+use verona_provider::request::{Preamble, PreambleSource, ToolDefinition};
 use verona_store::{
     layout::ProjectStore,
     search::{ArchiveHandle, ArchiveQuery},
@@ -21,8 +21,8 @@ use verona_tools::{
 
 const SEARCH: &str = "archive_search";
 const LOAD: &str = "archive_load";
-const LOAD_SOURCE: &str = "preamble:verona:archive_load";
-const SEARCH_SOURCE: &str = "preamble:verona:archive_search";
+const LOAD_SOURCE: PreambleSource<'static> = PreambleSource::Builtin("archive_load");
+const SEARCH_SOURCE: PreambleSource<'static> = PreambleSource::Builtin("archive_search");
 
 /// The store, recorded project assignment and session granted by the host.
 /// Call arguments cannot widen either tool's access.
@@ -56,7 +56,7 @@ impl ArchiveTools {
         tools: &mut Arc<ToolRegistry>,
         new_epoch: bool,
     ) -> Result<(), RegistryError> {
-        let bindings: [(&str, Arc<dyn Tool>); 2] = [
+        let bindings: [(PreambleSource<'static>, Arc<dyn Tool>); 2] = [
             (SEARCH_SOURCE, Arc::new(Search(self.clone()))),
             (LOAD_SOURCE, Arc::new(Load(self.clone()))),
         ];
@@ -64,7 +64,7 @@ impl ArchiveTools {
         let mut definitions = Vec::new();
         for (source, tool) in bindings {
             match preamble.tools.iter().find(|t| t.spec.name() == tool.name()) {
-                Some(t) if t.source.as_str() == source => {}
+                Some(t) if t.source.as_preamble() == Some(source) => {}
                 None if new_epoch => definitions.push(ToolDefinition::function(
                     source,
                     tool.name(),
@@ -94,7 +94,7 @@ impl ArchiveTools {
             || !preamble
                 .tools
                 .iter()
-                .any(|t| t.spec.name() == LOAD && t.source.as_str() == LOAD_SOURCE)
+                .any(|t| t.spec.name() == LOAD && t.source.as_preamble() == Some(LOAD_SOURCE))
         {
             return None;
         }

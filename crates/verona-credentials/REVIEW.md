@@ -39,8 +39,8 @@ to `verona-credentials`.
   only, with no user info or fragment. Requests go through
   `BlockingHttpClient`'s shared policy, follow no redirects, time out after
   20 s and read at most 1 MiB, and errors copy no response text. A helper
-  runs without a shell, in its own process group, and is killed as a group at
-  its timeout (#751).
+  runs without a shell through `verona_process::run`, in its own process
+  group, and the group is killed when the helper exits or its timeout passes.
 - Test-only API, such as `CredentialStore::simulated` and the in-memory
   keychain, stays behind `cfg(any(test, feature = "test-support"))`. #798
   applies the same pattern to `verona-decision`.

@@ -201,7 +201,7 @@ impl AgentLoop {
             crate::prepare::DEFAULT_SOFT_PERCENT,
         )
         .expect("valid percentage");
-        if estimate.estimated > limits.budget_tokens() || deadline.elapsed() {
+        if estimate.estimated.get() > limits.budget_tokens() || deadline.elapsed() {
             return Ok(None);
         }
 
@@ -211,7 +211,14 @@ impl AgentLoop {
         dispatch.deadline = deadline;
         invocations.push(invocation);
         let (observed, output) = self
-            .send_summary(dispatch, &choice, &provider, prepared.lowered, &estimate)
+            .send_summary(
+                dispatch,
+                &choice,
+                &provider,
+                prepared.lowered,
+                &estimate,
+                op.context.cancellation(),
+            )
             .await?;
         let Some(output) = output else {
             return Ok(Some(Outcome {

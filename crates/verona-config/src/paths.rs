@@ -172,6 +172,7 @@ impl StorageLayout {
     /// directory.
     #[expect(clippy::disallowed_methods, reason = "verona-config owns VERONA_HOME")]
     pub fn from_env() -> Result<Self, PathsError> {
+        // This module owns `VERONA_HOME`; nothing else reads it.
         let verona_home = std::env::var_os(HOME_ENV);
         Self::resolve(verona_home.as_deref(), BaseDirs::native)
     }
