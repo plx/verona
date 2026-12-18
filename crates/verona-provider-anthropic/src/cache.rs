@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
+use verona_catalog::anthropic;
 use verona_model::id::ObjectRef;
 use verona_provider::{event::Usage, request::CacheTtl};
-use verona_types::time::Timestamp;
+use verona_types::{ReasoningEffort, time::Timestamp};
 
 /// Parse a configured Messages cache lifetime.
 #[must_use]
@@ -226,13 +227,10 @@ impl Settings {
             }
         }
         let choice = &body["tool_choice"];
-        let model =
-            verona_catalog::anthropic::base_model_id(body["model"].as_str().unwrap_or_default());
-        let default_effort = match model {
-            "claude-opus-5-5" | "claude-haiku-5-5" => Some("medium"),
-            name if name.starts_with("claude-") => Some("high"),
-            _ => None,
-        };
+        // An unset effort is the model's default, so naming the default
+        // changes nothing.
+        let default_effort = anthropic::default_effort(body["model"].as_str().unwrap_or_default())
+            .map(ReasoningEffort::as_str);
         let effort = body["output_config"]["effort"].as_str().or(default_effort);
         let mut thinking = body["thinking"].clone();
         if let Some(settings) = thinking.as_object_mut() {
