@@ -1,5 +1,8 @@
 //! A skill name from the model is normalized and checked before any lookup,
 //! and stored names read back unchanged (#775).
+
+#![cfg(test)]
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use serde_json::json;
