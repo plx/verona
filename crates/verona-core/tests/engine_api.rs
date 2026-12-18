@@ -301,10 +301,11 @@ async fn opens_waiting_for_another_process_leave_the_worker_free() {
 fn hold_catalog_lock(f: &Fixture) -> std::sync::mpsc::Sender<()> {
     use verona_store::{
         catalog::{Catalog, CatalogFact, IndexError},
-        journal::{Journal, NewEvent, SqliteJournal, StoredEvent, UnixMillis},
+        journal::{Journal, NewEvent, SqliteJournal, StoredEvent},
         layout::CATALOG_FILE,
         schema::StoreOptions,
     };
+    use verona_types::time::Timestamp;
     let path = f.0.join("data").join(CATALOG_FILE);
     let (locked, wait) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
@@ -316,7 +317,7 @@ fn hold_catalog_lock(f: &Fixture) -> std::sync::mpsc::Sender<()> {
             id: SystemIdGen.next_id(),
             kind: "test.event".into(),
             schema_version: 1,
-            recorded_at: UnixMillis(1),
+            recorded_at: Timestamp::from_millis(1),
             payload: Vec::new(),
         };
         journal
