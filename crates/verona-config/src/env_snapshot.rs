@@ -79,6 +79,10 @@ impl EnvSnapshot {
     /// [`paths::home_dir`] resolves, the variables this module names, and
     /// each variable in `base_url_vars`.
     #[must_use]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the snapshot is where verona-config reads the variables Verona interprets"
+    )]
     pub fn read(base_url_vars: &[&str]) -> Self {
         // The one place Verona reads these variables. Everything that
         // interprets them receives the values from this snapshot.
@@ -330,6 +334,10 @@ mod tests {
     /// sees a real one without mutating this process's.
     #[cfg(unix)]
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself with the variables set in the child's environment"
+    )]
     fn read_applies_the_same_rules_to_the_process_environment() {
         const CHILD: &str = "VERONA_ENV_SNAPSHOT_TEST_CHILD";
         if std::env::var_os(CHILD).is_some() {

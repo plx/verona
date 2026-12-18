@@ -21,6 +21,10 @@ fn workspace() -> (TempDir, PathBuf) {
 }
 
 /// The test process's `PATH`, which the host would pass to the registry.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test passes its own PATH to the registry, as the host passes its snapshot's"
+)]
 fn host_path() -> Vec<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect()
 }

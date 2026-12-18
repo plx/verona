@@ -774,6 +774,10 @@ pub(crate) mod tests {
     /// `env_directives` reads a real environment without mutating this
     /// process's.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself with the log variables set in the child's environment"
+    )]
     fn env_directives_reads_the_log_variables_of_the_process() {
         const CHILD: &str = "VERONA_TELEMETRY_ENV_TEST_CHILD";
         if let Some(expected) = std::env::var_os(CHILD) {

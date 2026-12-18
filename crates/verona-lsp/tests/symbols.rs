@@ -56,6 +56,10 @@ impl Fixture {
             "languages":{"example":["sym"]}
         }})).expect("fixture");
         // The test process's `PATH`, which the host would pass in.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test passes its own PATH to the registry, as the host passes its snapshot's"
+        )]
         let path = std::env::var_os("PATH").unwrap_or_default();
         let search = std::env::split_paths(&path);
         let registry = Registry::new(defs)
