@@ -7,9 +7,6 @@ R1.id	crates/verona-catalog/src/anthropic.rs	fn base_model_id.model	1
 R1.id	crates/verona-catalog/src/family.rs	impl ModelFamily::fn select.model	1
 R1.id	crates/verona-catalog/src/model.rs	enum CatalogError::InvalidModel.model	1
 R1.id	crates/verona-catalog/src/model.rs	enum CatalogError::InvalidModel.provider	1
-R1.id	crates/verona-catalog/src/model.rs	impl Catalog::fn get.model	1
-R1.id	crates/verona-catalog/src/model.rs	impl Catalog::fn get.provider	1
-R1.id	crates/verona-catalog/src/model.rs	impl Catalog::fn provider_models.provider	1
 R1.id	crates/verona-catalog/src/usage.rs	struct InvocationUsage.model	1
 R1.id	crates/verona-catalog/src/usage.rs	struct InvocationUsage.provider	1
 R1.id	crates/verona-cli/src/args.rs	struct RunArgs.model	1
@@ -44,8 +41,6 @@ R1.id	crates/verona-core/src/controls.rs	struct ModelOverride.provider	1
 R1.id	crates/verona-core/src/decisions.rs	struct Request.model	1
 R1.id	crates/verona-core/src/decisions/shadow/export.rs	struct Dataset.model	1
 R1.id	crates/verona-core/src/prepare.rs	enum ResultLowering::AnswersCall.call_id	1
-R1.id	crates/verona-core/src/prepare.rs	enum ThresholdSource::Catalog.provider	1
-R1.id	crates/verona-core/src/prepare.rs	impl ContextFit::fn from_catalog.provider	1
 R1.id	crates/verona-core/src/retry.rs	impl AgentLoop::fn input_estimate.provider	1
 R1.id	crates/verona-credentials/src/resolve.rs	enum CredentialError::EmptyHelper.provider	1
 R1.id	crates/verona-credentials/src/resolve.rs	enum CredentialError::HelperFailed.provider	1
@@ -123,9 +118,6 @@ R1.id	crates/verona-provider/src/error.rs	enum ProtocolError::ToolCallWithoutRes
 R1.id	crates/verona-provider/src/event.rs	enum ProviderEvent::ResponseStart.model	1
 R1.id	crates/verona-provider/src/event.rs	struct DecodedResponse.model	1
 R1.id	crates/verona-provider/src/event.rs	struct RawEvent.provider	1
-R1.id	crates/verona-provider/src/http.rs	impl HttpClient::fn execute_model.provider	1
-R1.id	crates/verona-provider/src/ratelimit.rs	impl RateLimitKey::fn new.provider	1
-R1.id	crates/verona-provider/src/ratelimit.rs	struct RateLimitKey.provider	1
 R1.id	crates/verona-provider/src/request.rs	enum ToolSpec::Native.provider	1
 R1.id	crates/verona-provider/src/request.rs	struct ToolLoad.call_id	1
 R1.id	crates/verona-store/src/catalog.rs	struct RawSession.session_id	1
