@@ -266,6 +266,8 @@ struct GrepArgs {
     context_after: Option<usize>,
     #[serde(default)]
     limit: Option<usize>,
+    /// How many results to skip before the first one shown; 0 skips none.
+    /// It counts results and is not a line number, unlike read's `offset`.
     #[serde(default)]
     offset: usize,
 }
@@ -406,7 +408,15 @@ fn env_error(error: EnvError) -> ToolError {
         EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
             ToolError::permission_denied(error.to_string())
         }
-        other => ToolError::failed(capitalize(&other.to_string())),
+        other @ (EnvError::InvalidPath { .. }
+        | EnvError::NotFound { .. }
+        | EnvError::IsADirectory { .. }
+        | EnvError::NotADirectory { .. }
+        | EnvError::PermissionDenied { .. }
+        | EnvError::Unsupported { .. }
+        | EnvError::Io { .. }
+        | EnvError::Backend(_)
+        | EnvError::Process(_)) => ToolError::failed(capitalize(&other.to_string())),
     }
 }
 
@@ -434,6 +444,7 @@ struct Search {
     before: usize,
     after: usize,
     limit: usize,
+    /// How many results to skip: a count, not a line number.
     offset: usize,
     max_output_bytes: ByteSize,
     max_line_chars: usize,
@@ -713,6 +724,8 @@ enum Admit {
 #[derive(Debug)]
 struct Collector {
     mode: OutputMode,
+    /// How many results to skip before keeping one: a count, not a line
+    /// number.
     offset: usize,
     limit: usize,
     max_bytes: ByteSize,
@@ -1246,7 +1259,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use verona_exec::local::LocalEnvironment;
-    use verona_tools::context::EnvironmentHandle;
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
 
     use super::*;
 
@@ -1276,7 +1289,7 @@ mod tests {
         fn context(&self) -> ToolContext {
             let env: Arc<dyn Environment> =
                 Arc::new(LocalEnvironment::new(&self.0).expect("local environment"));
-            ToolContext::new("op-1").with_environment(EnvironmentHandle::new(env))
+            ToolContext::new(test_operation_id(1)).with_environment(EnvironmentHandle::new(env))
         }
     }
 
@@ -1860,7 +1873,10 @@ mod tests {
         assert!(result.is_error);
 
         let result = tool()
-            .call(&ToolContext::new("op-1"), json!({"pattern": "add"}))
+            .call(
+                &ToolContext::new(test_operation_id(1)),
+                json!({"pattern": "add"}),
+            )
             .await
             .expect_err("needs an environment");
         assert!(matches!(result, ToolError::Failed { .. }));

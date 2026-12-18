@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
@@ -210,7 +210,7 @@ async fn dispatch<H: SessionHost>(
             && let Some(cancelled) = session
                 .active_prompt
                 .lock()
-                .expect("active prompt")
+                .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
         {
             cancelled.send_replace(true);

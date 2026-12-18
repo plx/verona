@@ -145,7 +145,6 @@ impl fmt::Display for EnvironmentId {
 
 /// What kind of backend an environment is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum EnvironmentKind {
     /// The machine the harness runs on.
     Local,
@@ -383,7 +382,6 @@ pub struct DirectoryPage {
 
 /// The ways an [`Environment`] operation can fail.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum EnvError {
     /// The path is malformed, such as an empty path or a relative root.
     #[error("invalid path `{}`: {reason}", path.display())]
@@ -612,7 +610,7 @@ pub trait Environment: Send + Sync + fmt::Debug {
     #[cfg(unix)]
     async fn session_login(
         &self,
-        _session: &str,
+        _session: verona_model::id::SessionId,
         _previous: Option<crate::login::LoginSnapshot>,
     ) -> Option<crate::login::LoginBinding> {
         None

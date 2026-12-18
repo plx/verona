@@ -14,13 +14,14 @@ use std::{
     io::{BufReader, Write},
     path::PathBuf,
     pin::Pin,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 use futures::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use verona_decision::{
     eval::{
@@ -306,10 +307,6 @@ fn run_with(
     Ok(exit)
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "#762 decides: the run's start, against which each job is timed"
-)]
 async fn drive(
     worker: Worker<'_>,
     mut queue: VecDeque<Job>,

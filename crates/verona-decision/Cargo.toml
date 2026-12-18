@@ -34,6 +34,7 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 verona-testkit = { workspace = true }
 wiremock = { workspace = true }
 proptest = { workspace = true }

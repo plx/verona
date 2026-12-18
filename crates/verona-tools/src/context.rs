@@ -2,7 +2,7 @@
 //!
 //! Owned by #61: Tool trait, registry, metadata, and result model.
 //!
-//! A [`ToolContext`] carries the operation id of the call, a
+//! A [`ToolContext`] carries the [`OperationId`] of the call, a
 //! [`CancellationToken`](tokio_util::sync::CancellationToken), a
 //! [`ProgressSink`] for live updates (#226), and an optional
 //! [`EnvironmentHandle`].
@@ -18,6 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use verona_model::id::{IdGen, OperationId, SequentialIdGen};
 
 use crate::result::ToolError;
 
@@ -50,6 +51,7 @@ pub trait ReadPathFilter: fmt::Debug + Send + Sync {
 /// The fields follow MCP progress notifications: an amount done so far, an
 /// optional total, and an optional message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+// Forces construction through `Progress::new` outside this crate.
 #[non_exhaustive]
 pub struct Progress {
     /// How much is done. It should increase with each update.
@@ -168,18 +170,19 @@ impl fmt::Debug for EnvironmentHandle {
 ///
 /// ```
 /// use tokio_util::sync::CancellationToken;
-/// use verona_tools::context::ToolContext;
+/// use verona_tools::context::{ToolContext, test_operation_id};
 ///
 /// let token = CancellationToken::new();
-/// let ctx = ToolContext::new("op-1").with_cancellation(token.clone());
-/// assert_eq!(ctx.operation_id(), "op-1");
+/// let operation = test_operation_id(1);
+/// let ctx = ToolContext::new(operation).with_cancellation(token.clone());
+/// assert_eq!(ctx.operation_id(), operation);
 /// assert!(ctx.check_cancelled().is_ok());
 /// token.cancel();
 /// assert!(ctx.check_cancelled().is_err());
 /// ```
 #[derive(Clone)]
 pub struct ToolContext {
-    operation_id: String,
+    operation_id: OperationId,
     traceparent: Option<String>,
     cancellation: tokio_util::sync::CancellationToken,
     progress: Arc<dyn ProgressSink>,
@@ -191,9 +194,9 @@ impl ToolContext {
     /// A context for the operation with this id, with a fresh cancellation
     /// token, no-op progress, and no environment.
     #[must_use]
-    pub fn new(operation_id: impl Into<String>) -> Self {
+    pub fn new(operation_id: OperationId) -> Self {
         Self {
-            operation_id: operation_id.into(),
+            operation_id,
             traceparent: None,
             cancellation: tokio_util::sync::CancellationToken::new(),
             progress: Arc::new(NoopProgress),
@@ -252,8 +255,8 @@ impl ToolContext {
     /// The id of the operation this call belongs to, as the engine assigned
     /// it.
     #[must_use]
-    pub fn operation_id(&self) -> &str {
-        &self.operation_id
+    pub const fn operation_id(&self) -> OperationId {
+        self.operation_id
     }
 
     /// The call's cancellation token.
@@ -324,6 +327,23 @@ impl fmt::Debug for ToolContext {
             .field("environment", &self.environment)
             .finish_non_exhaustive()
     }
+}
+
+/// A fixed [`OperationId`] for tests and examples, which build a
+/// [`ToolContext`] without an engine to assign the id.
+///
+/// The same `n` always gives the same id, and different values of `n` give
+/// different ids, so a test can tell several operations apart.
+///
+/// ```
+/// use verona_tools::context::test_operation_id;
+///
+/// assert_eq!(test_operation_id(7), test_operation_id(7));
+/// assert_ne!(test_operation_id(7), test_operation_id(8));
+/// ```
+#[must_use]
+pub fn test_operation_id(n: u64) -> OperationId {
+    SequentialIdGen::starting_at(n).next_id()
 }
 
 #[cfg(test)]
@@ -425,7 +445,7 @@ pub(crate) mod tests {
     #[test]
     fn progress_reaches_the_sink() {
         let recorder = Arc::new(Recorder::default());
-        let ctx = ToolContext::new("op").with_progress(recorder.clone());
+        let ctx = ToolContext::new(test_operation_id(1)).with_progress(recorder.clone());
         ctx.report_progress(Progress::new(1.0).with_total(4.0).with_message("one"));
         let seen = recorder.0.lock().unwrap_or_else(PoisonError::into_inner);
         assert_eq!(
@@ -436,7 +456,7 @@ pub(crate) mod tests {
 
     #[test]
     fn environment_as_reports_missing_and_mismatched_environments() {
-        let ctx = ToolContext::new("op");
+        let ctx = ToolContext::new(test_operation_id(1));
         assert!(matches!(
             ctx.environment_as::<String>(),
             Err(ToolError::Failed { .. })
