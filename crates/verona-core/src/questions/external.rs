@@ -182,7 +182,7 @@ impl External {
 impl QuestionHost for External {
     async fn ask(
         &self,
-        operation: &str,
+        operation: OperationId,
         question: &Question,
     ) -> Result<(Answer, AnswerSource), ToolError> {
         self.ask_checked(operation, question, Arc::new(|_| Ok(())))
@@ -191,12 +191,12 @@ impl QuestionHost for External {
 
     async fn ask_checked(
         &self,
-        operation: &str,
+        operation: OperationId,
         question: &Question,
         check: AnswerCheck,
     ) -> Result<(Answer, AnswerSource), ToolError> {
         let parent = self.parent;
-        if operation != parent.to_string() || !self.host.broker.interactive() {
+        if operation != parent || !self.host.broker.interactive() {
             return Err(failed("MCP input needs an attached question client"));
         }
         let question = self.visible(question)?;

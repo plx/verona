@@ -10,6 +10,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
 };
+use verona_model::id::SessionId;
 
 use super::LIMIT;
 
@@ -19,11 +20,13 @@ pub(super) struct Store {
 }
 
 impl Store {
-    pub(super) fn new(path: &Path, session: &str, cwd: &Path) -> Self {
+    // The identity hashes the session id's text form. Journaled snapshots
+    // name captures by this digest, so these bytes must never change.
+    pub(super) fn new(path: &Path, session: SessionId, cwd: &Path) -> Self {
         let mut identity = blake3::Hasher::new();
         identity
             .update(b"verona-login-v1\0")
-            .update(session.as_bytes())
+            .update(session.to_string().as_bytes())
             .update(b"\0")
             .update(cwd.as_os_str().as_encoded_bytes())
             .update(b"\0");

@@ -79,6 +79,10 @@ fn loader(dir: &Path) -> Loader {
         .project_root(dir)
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
 fn load(dir: &Path) -> Result<RolesConfig, RolesConfigError> {
     let config = loader(dir).load().expect("config loads");
     load_roles(&config)

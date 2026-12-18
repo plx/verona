@@ -27,7 +27,7 @@ use verona_tools::{
 };
 
 use crate::{
-    manager::{Error, Manager},
+    manager::{Manager, ManagerError},
     registry::Registry,
 };
 
@@ -174,7 +174,7 @@ impl SymbolTool {
     ///
     /// # Errors
     /// Returns a manager error for an inaccessible root.
-    pub fn configured(registry: &Registry, root: &Path) -> Result<Option<Self>, Error> {
+    pub fn configured(registry: &Registry, root: &Path) -> Result<Option<Self>, ManagerError> {
         registry
             .tools
             .then(|| Self::new(registry.clone(), root))
@@ -185,7 +185,7 @@ impl SymbolTool {
     ///
     /// # Errors
     /// Returns a manager error for an inaccessible root.
-    pub fn new(registry: Registry, root: &Path) -> Result<Self, Error> {
+    pub fn new(registry: Registry, root: &Path) -> Result<Self, ManagerError> {
         let root = root.canonicalize()?;
         let manager = Mutex::new(Manager::new(registry, [root.clone()])?);
         Ok(Self { root, manager })

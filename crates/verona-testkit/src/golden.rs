@@ -37,10 +37,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use verona_model::id::{
-    AttemptId, CheckpointId, EntryId, EpochId, EventId, InvocationId, MessageId, OperationId,
-    OutcomeId, ProjectionId, ProposalId, RevisionId, ScopeId, SequentialIdGen, SessionId, SignalId,
-};
+use verona_model::id::{GENERATED_ID_PREFIXES, SequentialIdGen};
 use verona_provider::adapter::LoweredRequest;
 use verona_provider::event::{Delta, ProviderEvent};
 use verona_types::time::{Clock, Timestamp};
@@ -142,9 +139,10 @@ pub const TIMESTAMP_PLACEHOLDER: &str = "[timestamp]";
 ///
 /// The default redactor replaces:
 ///
-/// - Every Verona id (see [`verona_model::id`]) with `[<prefix>_<n>]`, where
-///   `n` counts distinct ids of that prefix from 1 in order of first
-///   appearance. The same id always gets the same placeholder within one
+/// - Every generated Verona id, whose prefix is one of
+///   [`GENERATED_ID_PREFIXES`], with `[<prefix>_<n>]`, where `n` counts
+///   distinct ids of that prefix from 1 in order of first appearance. The
+///   same id always gets the same placeholder within one
 ///   [`apply`](Self::apply), so a snapshot still shows that two fields name
 ///   the same scope. Ids are found anywhere in a string, including inside
 ///   longer text.
@@ -181,31 +179,15 @@ pub struct Redactor {
 impl Default for Redactor {
     fn default() -> Self {
         Self {
-            id_prefixes: VERONA_ID_PREFIXES.iter().map(|&p| p.to_owned()).collect(),
+            id_prefixes: GENERATED_ID_PREFIXES
+                .iter()
+                .map(|&p| p.to_owned())
+                .collect(),
             timestamps: true,
             keys: BTreeMap::new(),
         }
     }
 }
-
-/// The prefix of every generated Verona id type.
-const VERONA_ID_PREFIXES: [&str; 15] = [
-    SessionId::PREFIX,
-    EventId::PREFIX,
-    EpochId::PREFIX,
-    EntryId::PREFIX,
-    RevisionId::PREFIX,
-    CheckpointId::PREFIX,
-    ScopeId::PREFIX,
-    AttemptId::PREFIX,
-    ProposalId::PREFIX,
-    SignalId::PREFIX,
-    OutcomeId::PREFIX,
-    ProjectionId::PREFIX,
-    InvocationId::PREFIX,
-    OperationId::PREFIX,
-    MessageId::PREFIX,
-];
 
 /// Hex digits in the text form of a generated id.
 const ID_HEX_DIGITS: usize = 32;
@@ -652,7 +634,10 @@ mod tests {
     use super::*;
     use serde_json::json;
     use verona_content::block::{ContentBlock, ReasoningBlock, ToolCallBlock};
-    use verona_model::id::IdGen;
+    use verona_model::id::{
+        AttemptId, CommandId, EventId, ExportId, GrantId, IdGen, NoteId, ProtocolGroupId, ScopeId,
+        SessionId, WorkspaceRefId,
+    };
     use verona_provider::adapter::{AdapterInfo, Change, SourceMap, Transformation};
     use verona_provider::event::{ResponseAccumulator, StopReason, Usage};
     use verona_provider::request::SourceRef;
@@ -883,6 +868,54 @@ mod tests {
                 "b": ["[scp_2]", "[scp_1]"],
                 "c": "[att_1]",
                 "d": "[scp_2] -> [att_1].",
+            })
+        );
+    }
+
+    #[test]
+    fn every_generated_id_prefix_is_redacted() {
+        let redactor = Redactor::default();
+        assert_eq!(redactor.id_prefixes, GENERATED_ID_PREFIXES);
+
+        let hex = "0000000000007000800000000000000a";
+        let ids: Vec<Value> = GENERATED_ID_PREFIXES
+            .iter()
+            .map(|prefix| json!([format!("{prefix}_{hex}"), format!("(see {prefix}_{hex})")]))
+            .collect();
+        let placeholders: Vec<Value> = GENERATED_ID_PREFIXES
+            .iter()
+            .map(|prefix| json!([format!("[{prefix}_1]"), format!("(see [{prefix}_1])")]))
+            .collect();
+        assert_eq!(
+            redactor.apply(Value::Array(ids)),
+            Value::Array(placeholders)
+        );
+    }
+
+    #[test]
+    fn ids_added_by_353_are_redacted() {
+        let fixtures = Fixtures::new();
+        let note: NoteId = fixtures.ids.next_id();
+        let grant: GrantId = fixtures.ids.next_id();
+        let command: CommandId = fixtures.ids.next_id();
+        let group: ProtocolGroupId = fixtures.ids.next_id();
+        let workspace: WorkspaceRefId = fixtures.ids.next_id();
+        let export: ExportId = fixtures.ids.next_id();
+        let redacted = golden(&json!({
+            "command": command,
+            "export": export,
+            "grant": grant,
+            "group": group,
+            "note": format!("{note} on {workspace}"),
+        }));
+        assert_eq!(
+            redacted,
+            json!({
+                "command": "[cmd_1]",
+                "export": "[exp_1]",
+                "grant": "[grt_1]",
+                "group": "[pgr_1]",
+                "note": "[nte_1] on [wsr_1]",
             })
         );
     }
