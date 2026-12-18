@@ -173,7 +173,6 @@ R2.tokens	crates/verona-catalog/src/usage.rs	struct UsageTotals.cache_write_toke
 R2.tokens	crates/verona-catalog/src/usage.rs	struct UsageTotals.input_tokens	1
 R2.tokens	crates/verona-catalog/src/usage.rs	struct UsageTotals.output_tokens	1
 R2.tokens	crates/verona-catalog/src/usage.rs	struct UsageTotals.reasoning_tokens	1
-R2.tokens	crates/verona-core/src/compaction.rs	fn cap_summary_output.max_tokens	1
 R2.tokens	crates/verona-decision/src/subq.rs	struct SubqUsage.input_tokens	1
 R2.tokens	crates/verona-decision/src/subq.rs	struct SubqUsage.output_tokens	1
 R2.tokens	crates/verona-mcp/src/legacy.rs	struct Sample.max_tokens	1
@@ -184,8 +183,6 @@ R2.tokens	crates/verona-provider-anthropic/src/wire.rs	impl MessagesRequest::fn 
 R2.tokens	crates/verona-provider-anthropic/src/wire.rs	struct MessagesRequest.max_tokens	1
 R2.tokens	crates/verona-provider-openai/src/wire.rs	struct Body.max_output_tokens	1
 R2.tokens	crates/verona-provider/src/ratelimit.rs	struct Limits.tokens	1
-R2.tokens	crates/verona-provider/src/request.rs	struct OutputLimits.max_output_tokens	1
-R2.tokens	crates/verona-provider/src/request.rs	struct ReasoningControls.budget_tokens	1
 R2.tokens	crates/verona-types/src/money.rs	impl UsdPerMTok::fn cost.tokens	1
 R5.const	MALFORMED_STREAM	verona-provider-anthropic	1
 R5.const	MALFORMED_STREAM	verona-provider-openai	1
