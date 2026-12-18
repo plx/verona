@@ -15,7 +15,9 @@ use verona_tools::{
 /// The registered name of the session planning tool.
 pub const NAME: &str = "update_plan";
 const MAX_ITEMS: usize = 100;
-const MAX_TEXT: usize = 500;
+/// The most characters in one item's text, counted as the schema's
+/// `maxLength` counts them.
+const MAX_TEXT_CHARS: usize = 500;
 
 /// Progress of a single task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +64,7 @@ impl Plan {
         }
         for item in &plan.items {
             if item.text.trim().is_empty()
-                || item.text.chars().count() > MAX_TEXT
+                || item.text.chars().count() > MAX_TEXT_CHARS
                 || item.text.chars().any(char::is_control)
             {
                 return Err(ToolError::invalid_arguments(
@@ -115,7 +117,7 @@ impl Tool for PlanTool {
         json!({"type":"object","additionalProperties":false,"properties":{
             "items":{"type":"array","maxItems":MAX_ITEMS,"description":"The complete replacement list. Omit to show the current plan.",
             "items":{"type":"object","additionalProperties":false,"required":["text","status"],"properties":{
-                "text":{"type":"string","minLength":1,"maxLength":MAX_TEXT},
+                "text":{"type":"string","minLength":1,"maxLength":MAX_TEXT_CHARS},
                 "status":{"type":"string","enum":["pending","in_progress","completed"]}}}}
         }})
     }
@@ -147,7 +149,7 @@ mod tests {
             json!({"items":[{"text":"  ","status":"pending"}]}),
             json!({"items":[{"text":"two\nlines","status":"pending"}]}),
             json!({"items":[{"text":"x","status":"later"}]}),
-            json!({"items":[{"text":"x".repeat(MAX_TEXT+1),"status":"completed"}]}),
+            json!({"items":[{"text":"x".repeat(MAX_TEXT_CHARS+1),"status":"completed"}]}),
             json!({"items":vec![json!({"text":"x","status":"pending"});MAX_ITEMS+1]}),
         ] {
             assert!(Plan::from_update(args).is_err());

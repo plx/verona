@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
-use verona_model::id::{MessageId, OperationId, SessionId};
+use verona_model::id::{MessageId, SessionId};
 use verona_protocol::event::ErrorInfo;
 use verona_provider::request::ToolDefinition;
 use verona_tools::{
@@ -164,11 +164,7 @@ impl Tool for ChildTool {
             .and_then(Weak::upgrade)
             .ok_or_else(|| ToolError::failed("the parent session is no longer active"))?;
         let parent = SessionHandle { inner };
-        let operation: OperationId = ctx
-            .operation_id()
-            .parse()
-            .map_err(|_| ToolError::failed("child tool needs an engine operation ID"))?;
-        let id = MessageId::from_uuid(operation.as_uuid());
+        let id = MessageId::from_uuid(ctx.operation_id().as_uuid());
         let result = self
             .execute(&parent, id, args, ctx)
             .await

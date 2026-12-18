@@ -10,10 +10,15 @@
 //! - `verona-model` and `verona-content` depend on nothing in the workspace
 //!   except each other and `verona-types`, and only on the no-I/O
 //!   dependencies in [`PURE_ALLOWED`].
+//! - No Rust source file of `verona-model` or `verona-content` names
+//!   `SystemClock`, the one wall-clock reader in `verona-types`. They take a
+//!   `Clock` from their caller instead.
 //! - Every external entry on those two lists is used by a crate the list
 //!   governs, so the lists cannot go stale.
 //! - `verona-cli` is the only binary crate, and its binary is named `verona`.
 //! - Every crate opts into the workspace lints.
+//! - Some member uses every `[workspace.dependencies]` entry, unless
+//!   `WORKSPACE_DEPENDENCY_ALLOWED` lists it with a reason.
 //! - Test helpers stay out of production builds: only `verona-testkit` may
 //!   enable a test feature through a normal or build dependency, or depend on
 //!   `verona-testkit` that way.
@@ -24,6 +29,10 @@
 //!   test here covers the rest: inner attributes and `cfg_attr`.
 
 #![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run cargo metadata with the CARGO that runs them"
+)]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -69,6 +78,15 @@ const TYPES_CRATE: &str = "verona-types";
 /// to this list in its own PR.
 const TYPES_ALLOWED: &[&str] = &["serde", "serde_json", "thiserror"];
 
+/// `[workspace.dependencies]` entries that no member uses, each with the
+/// reason it stays. Cargo's `unused_workspace_dependencies` lint cannot exempt
+/// a single entry, so `every_workspace_dependency_is_used` checks the rule
+/// instead. That test fails when a member starts to use a listed entry, so
+/// remove the entry from this list then.
+const WORKSPACE_DEPENDENCY_ALLOWED: &[(&str, &str)] = &[(
+    "verona-provider-cloud",
+    "docs/testing/bedrock.md tells workspace members to depend on it with `workspace = true`",
+)];
 /// A crate's `AGENTS.md` stays under this size, so that the root file and a
 /// crate's file fit well inside the 32 KiB that Codex and Verona load.
 const AGENT_NOTES_MAX_BYTES: u64 = 3 * 1024;
@@ -203,6 +221,43 @@ fn model_and_content_stay_pure() {
             assert!(
                 PURE_ALLOWED.contains(&dep),
                 "{n} depends on {dep}, which is not on the no-I/O allowlist"
+            );
+        }
+    }
+}
+
+/// Every `.rs` file under `dir`, at any depth.
+fn rust_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in
+            std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn pure_crates_never_name_the_system_clock() {
+    let meta = metadata();
+    for n in PURE_CRATES {
+        let files = rust_files(&crate_dir(package(&meta, n)));
+        assert!(!files.is_empty(), "{n} has no Rust source files");
+        for file in files {
+            let text = std::fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+            assert!(
+                !text.contains("SystemClock"),
+                "{} names SystemClock, but {n} must take a Clock from its caller",
+                file.display()
             );
         }
     }
@@ -488,6 +543,66 @@ fn lint_exceptions_are_expectations() {
         found.is_empty(),
         "write #[expect(lint, reason = \"...\")] on the smallest enclosing item instead:\n{}",
         found.join("\n")
+    );
+}
+
+#[test]
+fn every_workspace_dependency_is_used() {
+    let text =
+        std::fs::read_to_string(workspace_root().join("Cargo.toml")).expect("read root manifest");
+    let root: toml::Table = text.parse().expect("root manifest parses");
+    let entries = root
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(toml::Value::as_table)
+        .expect("[workspace.dependencies] table");
+
+    // Every dependency a member declares, as (key, package). `cargo metadata`
+    // lists normal, dev, build and target-specific dependencies together,
+    // and gives a renamed dependency's key as `rename`.
+    let meta = metadata();
+    let declared: BTreeSet<(&str, &str)> = packages(&meta)
+        .iter()
+        .flat_map(|pkg| pkg["dependencies"].as_array().expect("dependencies array"))
+        .map(|d| {
+            let package = d["name"].as_str().expect("dependency name");
+            (d["rename"].as_str().unwrap_or(package), package)
+        })
+        .collect();
+
+    let mut unused = Vec::new();
+    let mut stale = Vec::new();
+    for (key, entry) in entries {
+        // A renamed entry (`package = "..."`) depends on that package.
+        let package = entry
+            .get("package")
+            .and_then(toml::Value::as_str)
+            .unwrap_or(key);
+        let used = declared.contains(&(key.as_str(), package));
+        let allowed = WORKSPACE_DEPENDENCY_ALLOWED
+            .iter()
+            .any(|(name, _)| *name == key.as_str());
+        if !used && !allowed {
+            unused.push(key.as_str());
+        } else if used && allowed {
+            stale.push(key.as_str());
+        }
+    }
+    for (name, _) in WORKSPACE_DEPENDENCY_ALLOWED {
+        assert!(
+            entries.contains_key(*name),
+            "WORKSPACE_DEPENDENCY_ALLOWED lists {name}, which is not in [workspace.dependencies]"
+        );
+    }
+    assert!(
+        unused.is_empty(),
+        "no workspace member uses these [workspace.dependencies] entries: {unused:?}. \
+         Remove them, or list them in WORKSPACE_DEPENDENCY_ALLOWED with a reason"
+    );
+    assert!(
+        stale.is_empty(),
+        "a workspace member now uses these WORKSPACE_DEPENDENCY_ALLOWED entries: {stale:?}. \
+         Remove them from the list"
     );
 }
 

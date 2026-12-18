@@ -43,7 +43,9 @@
 //!
 //! Some rules depend on the model. [`ModelRules`] holds them; [`lower`] takes
 //! them from a built-in table of current models, and [`lower_with`] takes
-//! them from the caller.
+//! them from the caller. Which images and documents a model accepts, and how
+//! many, comes from a model catalog: [`lower_with_catalog`] takes it from
+//! the caller, and the other entry points read the bundled catalog.
 //!
 //! ```
 //! use serde_json::json;
@@ -73,8 +75,10 @@ use verona_catalog::anthropic::{Reasoning, ThinkingModes, base_model_id};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::{Arc, LazyLock};
 
 use serde_json::{Map, Value};
+use verona_catalog::model::Catalog;
 use verona_content::block::{
     Citation, ContentBlock, OpaqueBlock, ProviderBinding, ReasoningBlock, ServerToolCallBlock,
     ServerToolResultBlock, TextBlock, ToolCallBlock, ToolCaller, ToolResultBlock,
@@ -362,13 +366,18 @@ impl<T: fmt::Display> fmt::Display for Listed<'_, T> {
     }
 }
 
-/// Lower `request` with the rules [`ModelRules::for_model`] gives its model.
+/// Lower `request` with the rules [`ModelRules::for_model`] gives its model,
+/// checking media input against the bundled model catalog. See
+/// [`lower_with_catalog`] for another catalog.
 ///
-/// User messages and tool results accept images and documents supported by the
-/// bundled model catalog. Inline image bytes, dimensions, request-wide image
-/// count, inline PDF page totals and the complete encoded request size are
-/// checked locally. The provider resolves URL and Files API sources and checks
-/// the referenced content. Verona keeps those references in the wire request.
+/// User messages and tool results accept images and documents when the
+/// catalog lists the model with image or PDF input. Inline image bytes,
+/// dimensions, request-wide image count, inline PDF page totals and the
+/// complete encoded request size are checked locally. The image count and
+/// PDF page limit is 600 for a model whose catalog context window is at least
+/// 1,000,000 tokens, and 100 otherwise. The provider resolves URL and Files
+/// API sources and checks the referenced content. Verona keeps those
+/// references in the wire request.
 ///
 /// Reasoning controls map as follows:
 ///
@@ -391,23 +400,50 @@ impl<T: fmt::Display> fmt::Display for Listed<'_, T> {
 ///
 /// A [`Rejection`] when no valid request can be produced.
 pub fn lower(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
-    lower_with(request, ModelRules::for_model(request.model.as_str()))
+    lower_with_catalog(request, &bundled_catalog())
+}
+
+/// Lower `request` as [`lower`] does, but decide which media the model
+/// accepts, and the image count and PDF page limit, from `catalog`, such as
+/// a session's effective catalog after a refresh. [`lower`] is this
+/// function with the bundled catalog.
+///
+/// # Errors
+///
+/// As for [`lower`].
+pub fn lower_with_catalog(
+    request: &CanonicalRequest,
+    catalog: &Catalog,
+) -> Result<LoweredRequest, Rejection> {
+    request.validate().map_err(Rejection::Protocol)?;
+    Lowering::new(
+        request,
+        ModelRules::for_model(request.model.as_str()),
+        catalog,
+    )
+    .run()
 }
 
 /// Lower for a deployment without inline tool definitions (#223). Keep
 /// loaded tools in their portable manual form without disabling ordinary
-/// mid-conversation system messages on models that support them.
+/// mid-conversation system messages on models that support them. Media
+/// input is checked against the bundled model catalog.
 ///
 /// # Errors
 /// As for [`lower`].
 pub fn lower_with_manual_tools(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
     request.validate().map_err(Rejection::Protocol)?;
-    let mut lowering = Lowering::new(request, ModelRules::for_model(request.model.as_str()));
+    let mut lowering = Lowering::new(
+        request,
+        ModelRules::for_model(request.model.as_str()),
+        &bundled_catalog(),
+    );
     lowering.inline_tools = false;
     lowering.run()
 }
 
-/// Lower `request` with the given model rules. See [`lower`].
+/// Lower `request` with the given model rules. Media input is checked
+/// against the bundled model catalog. See [`lower`].
 ///
 /// # Errors
 ///
@@ -417,7 +453,16 @@ pub fn lower_with(
     rules: ModelRules,
 ) -> Result<LoweredRequest, Rejection> {
     request.validate().map_err(Rejection::Protocol)?;
-    Lowering::new(request, rules).run()
+    Lowering::new(request, rules, &bundled_catalog()).run()
+}
+
+/// The bundled model catalog, loaded once. If it cannot be loaded, which the
+/// catalog crate's tests rule out, the catalog is empty and no model accepts
+/// media.
+pub(crate) fn bundled_catalog() -> Arc<Catalog> {
+    static BUNDLED: LazyLock<Arc<Catalog>> =
+        LazyLock::new(|| Arc::new(verona_catalog::snapshot::bundled().unwrap_or_default()));
+    Arc::clone(&BUNDLED)
 }
 
 /// Where a cache breakpoint lands in the body, in the order the API renders
@@ -464,7 +509,7 @@ struct Lowering<'a> {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(request: &'a CanonicalRequest, rules: ModelRules) -> Self {
+    fn new(request: &'a CanonicalRequest, rules: ModelRules, catalog: &Catalog) -> Self {
         Self {
             request,
             rules,
@@ -474,7 +519,7 @@ impl<'a> Lowering<'a> {
             protocol: Vec::new(),
             violations: Vec::new(),
             marks: Vec::new(),
-            media: media::MediaInput::new(request),
+            media: media::MediaInput::new(request, catalog),
             toolsets: request
                 .items
                 .iter()

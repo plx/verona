@@ -1,6 +1,10 @@
 //! Exercise the model inspection CLI with isolated configuration (#198).
 
 #![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process, with the parent's PATH"
+)]
 
 use serde_json::Value;
 use std::{

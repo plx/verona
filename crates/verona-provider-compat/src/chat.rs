@@ -26,14 +26,15 @@ use thiserror::Error;
 use verona_provider::{
     adapter::{
         AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        ProviderStream, WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError},
     ratelimit::TokenBudget,
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
     sse::decoded_stream,
 };
+use verona_types::ModelId;
 
 /// Invalid host configuration. Error messages never contain endpoint or header values.
 #[derive(Debug, Error)]
@@ -196,6 +197,9 @@ impl ProviderAdapter for ChatClient {
     }
     fn capabilities(&self, _: &ModelId) -> Capabilities {
         Capabilities::default()
+    }
+    fn dialect(&self, _: &ModelId) -> WireDialect {
+        WireDialect::ChatCompletions
     }
     fn deployment_scope(&self) -> Option<Vec<&[u8]>> {
         let mut scope = vec![self.endpoint.as_str().as_bytes()];

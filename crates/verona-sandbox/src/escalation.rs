@@ -8,12 +8,13 @@ use std::{
 
 use serde::Serialize;
 use verona_exec::shell_tool::ConfinedShell;
+use verona_model::id::OperationId;
 use verona_permissions::{
     approval::{ApprovalDecision, ApprovalOutcome},
     mode::Mode,
 };
 
-use crate::Sandbox;
+use crate::{Sandbox, answers};
 
 /// The precise read/write extension described in the approval and journal.
 /// Ordinary shell bindings never contain this extension.
@@ -110,10 +111,10 @@ impl Sandbox {
         &self,
         original: &ConfinedShell,
         mode: Mode,
-        id: &str,
+        id: OperationId,
         answer: &ApprovalOutcome,
     ) -> Option<ConfinedShell> {
-        if answer.id.as_str() != id
+        if !answers(answer, id)
             || answer.source.is_fallback()
             || !matches!(answer.decision, ApprovalDecision::AllowOnce)
             || answer.remembered.is_some()

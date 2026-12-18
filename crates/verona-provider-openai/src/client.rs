@@ -10,16 +10,19 @@ use futures::{
 };
 use reqwest::Url;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
+// jscpd:ignore-start compat's chat.rs imports the same items, and imports cannot be shared, #731
 use thiserror::Error;
 use verona_provider::{
     adapter::{
         AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        ProviderStream, WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError},
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
 };
+use verona_types::ModelId;
+// jscpd:ignore-end
 
 use crate::{error::map_http_error, lower, stream::StreamDecoder};
 
@@ -291,6 +294,9 @@ impl ProviderAdapter for OpenAiClient {
 
     fn info(&self) -> AdapterInfo {
         lower::adapter_info()
+    }
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Responses
     }
     fn capabilities(&self, model: &ModelId) -> Capabilities {
         Capabilities {

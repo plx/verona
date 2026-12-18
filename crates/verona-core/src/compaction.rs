@@ -5,7 +5,7 @@ use crate::{
         BuiltRequest, PrepareInput, PreparedInvocation, RequestCosts, entry_source, fit_thresholds,
         sequence,
     },
-    scope_tools::materialize::StoreMaterializer,
+    scope_tools::materialize::{StoreMaterializer, recorded_dialect},
     session::{EventDraft, Session},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +27,7 @@ use verona_model::{
     transition::LifecycleDecision,
 };
 use verona_provider::{
+    adapter::WireDialect,
     event::{DecodedResponse, StopReason},
     request::{CanonicalRequest, RequestItem, SystemBlock, ToolChoice},
 };
@@ -40,7 +41,9 @@ const INSTRUCTION: &str = "Write a concise handoff so the coding agent can conti
 pub(crate) struct Pending {
     revision: RevisionId,
     pressure: EventRef,
-    adapter: String,
+    /// The dialect the pressured invocation was lowered in. The handoff
+    /// checks its rebuild with that dialect's rules.
+    dialect: WireDialect,
     budget: u64,
     retained: u64,
     main_estimate: InputEstimate,
@@ -143,9 +146,10 @@ impl Pending {
         let path = s.state().context.head().ok_or(LoopError::NoEpoch)?;
         let entries = path.entries();
         let sources: BTreeSet<_> = compaction::sources(path).into_iter().collect();
+        let dialect = recorded_dialect(input);
         let mat = StoreMaterializer::new(s.store())
             .with_state(s.state())
-            .with_adapter(&input.adapter_id);
+            .with_dialect(dialect);
         let items = sequence::materialize(&entries, path.epoch_id(), &mat)
             .map_err(|(_, e)| LoopError::Compaction(e.to_string()))?;
         let estimator = EstimatorRegistry::default()
@@ -219,7 +223,7 @@ impl Pending {
             revision: input.context_revision_id,
             pressure,
             budget,
-            adapter: input.adapter_id.clone(),
+            dialect,
             retained,
             main_estimate: main_estimate.clone(),
             bound,
@@ -253,14 +257,17 @@ impl Pending {
     pub(crate) fn is_current(&self, s: &Session) -> bool {
         s.state().head_revision_id == Some(self.revision)
     }
+    /// Bound the summary's output. `extras_key` is the request extras key
+    /// the compaction adapter reads for this model.
     pub(crate) fn configure(
         &self,
         model: &mut crate::prepare::ModelConfig,
         catalog: &verona_catalog::model::Catalog,
         choice: &Resolution,
+        extras_key: &str,
     ) {
         let catalog_limit = catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
+            .get(&choice.provider, &choice.model)
             .and_then(|m| u32::try_from(m.output_limit).ok())
             .unwrap_or(u32::MAX);
         let max_tokens = self
@@ -268,7 +275,7 @@ impl Pending {
             .min(catalog_limit)
             .min(model.output.max_output_tokens.unwrap_or(u32::MAX))
             .max(1);
-        cap_summary_output(model, max_tokens);
+        cap_summary_output(model, max_tokens, extras_key);
         model.output_schema = None;
         model.tool_choice = ToolChoice::None;
     }
@@ -508,7 +515,7 @@ impl AgentLoop {
         };
         let rules = StoreMaterializer::new(s.store())
             .with_state(s.state())
-            .with_adapter(&plan.adapter)
+            .with_dialect(plan.dialect)
             .cut_rules();
         Ok(facts.transition(s.state(), s.env().ids.as_ref(), &rules)?)
     }
@@ -526,11 +533,12 @@ fn summary_item(session: &Session, input: &InvocationInput, summary: &str) -> It
     Item::text(Role::User, text)
 }
 
-fn cap_summary_output(model: &mut crate::prepare::ModelConfig, max_tokens: u32) {
+fn cap_summary_output(model: &mut crate::prepare::ModelConfig, max_tokens: u32, extras_key: &str) {
     model.output.max_output_tokens = Some(max_tokens);
     // A manual budget must leave room for the handoff text. When the
     // inherited allocation consumes the whole response, use provider defaults
-    // for this invocation. This also covers raw Messages thinking options.
+    // for this invocation. This also covers raw Messages thinking options,
+    // which every Messages adapter reads from the `anthropic` extras.
     if model
         .reasoning
         .and_then(|r| r.budget_tokens)
@@ -538,9 +546,7 @@ fn cap_summary_output(model: &mut crate::prepare::ModelConfig, max_tokens: u32) 
     {
         model.reasoning = None;
     }
-    if let Some(options) = model
-        .extras
-        .get_mut(verona_provider_anthropic::lower::PROVIDER)
+    if let Some(options) = model.extras.get_mut(extras_key)
         && options.get("thinking").is_some_and(|thinking| {
             thinking["type"] == "enabled"
                 && thinking["budget_tokens"]
@@ -600,14 +606,18 @@ mod tests {
 
     #[test]
     fn bounded_summary_lowers_on_a_manual_thinking_model() {
+        use verona_provider::adapter::WireDialect;
         use verona_provider::request::ReasoningControls;
         use verona_provider_anthropic::lower::{PROVIDER, lower};
 
+        // Every Messages adapter reads the Anthropic extras, whatever its id.
+        let key = WireDialect::Messages.extras_key("bedrock");
+        assert_eq!(key, PROVIDER);
         for raw in [false, true] {
             for limit in [512, 2048, 4096, 8192] {
                 let mut model = crate::prepare::ModelConfig::new("claude-sonnet-4-5");
                 if raw {
-                    model.extras.entry(PROVIDER.to_owned()).or_default().insert(
+                    model.extras.entry(key.to_owned()).or_default().insert(
                         "thinking".into(),
                         serde_json::json!({"type":"enabled","budget_tokens":4096}),
                     );
@@ -617,7 +627,7 @@ mod tests {
                         ..Default::default()
                     });
                 }
-                cap_summary_output(&mut model, limit);
+                cap_summary_output(&mut model, limit, key);
                 let mut request = CanonicalRequest::new(model.model.clone());
                 model.apply_to(&mut request);
                 request.items.push(RequestItem::new(

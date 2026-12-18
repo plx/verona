@@ -170,7 +170,8 @@ same_name_method = "warn"
 #   during unwinding it aborts the process.
 expect_used = "warn"
 # Ratchet batch 4, measured with clippy 0.1.100 (toolchain 1.100.1) on
-# 2026-12-16 as hits in all targets / in library and binary targets:
+# 2026-12-16 on the head of #847 (fbf4fbc), as hits in all targets / in
+# library and binary targets:
 # unwrap_in_result 39 / 15, renamed_function_params 28 / 25,
 # str_to_string 92 / 13, error_impl_error 18 / 18 (19 / 19 with
 # verona-provider-cloud's optional transports).
@@ -189,11 +190,30 @@ renamed_function_params = "warn"
 str_to_string = "warn"
 error_impl_error = "warn"
 
-# The scaffold (#49) declares each crate's dependencies before the code that
-# uses them, so later pull requests rarely touch a manifest or Cargo.lock.
-# Turn these back on once the MVP crates use what they declare.
+# Cargo's dependency lints. The scaffold (#49) turned them off while crates
+# declared dependencies ahead of the code that would use them. That reason has
+# expired: the crates now use what they declare.
+#
+# `unused_dependencies` reports a `[dependencies]` or `[build-dependencies]`
+# entry that the targets being built do not use. Cargo never checks
+# `[dev-dependencies]`. It is `deny` because the `-D warnings` that `just
+# clippy`, CI and the hk hooks pass after `--` reaches only rustc and clippy
+# lints. At `warn`, a new unused dependency would print and still pass. Cargo
+# 1.98, the MSRV, does not read `[lints.cargo]`, so the MSRV job ignores it.
+#
+# The lint does not report every unused dependency. In a trial on 1.100.1 it
+# reported only 3 of the 9 unused entries that #730 removed, because rustc
+# counts a dependency as used when another dependency of the same target
+# depends on it. Search the sources before relying on its silence.
+#
+# `unused_workspace_dependencies` reports a `[workspace.dependencies]` entry
+# that no member uses. It stays `allow` because it has no per-entry exception,
+# and `verona-provider-cloud` is declared for members on purpose
+# (docs/testing/bedrock.md). `every_workspace_dependency_is_used` in
+# crates/verona-core/tests/workspace_layout.rs checks the same rule with an
+# allowed list instead.
 [workspace.lints.cargo]
-unused_dependencies = "allow"
+unused_dependencies = "deny"
 unused_workspace_dependencies = "allow"
 
 # Every dependency is declared here once and referenced from crate manifests
@@ -232,7 +252,6 @@ lsp-types = "0.97.0"
 verona-acp = { path = "crates/verona-acp" }
 verona-catalog = { path = "crates/verona-catalog" }
 verona-checkpoint = { path = "crates/verona-checkpoint" }
-verona-cli = { path = "crates/verona-cli" }
 verona-commands = { path = "crates/verona-commands" }
 verona-config = { path = "crates/verona-config" }
 verona-content = { path = "crates/verona-content" }
@@ -299,7 +318,7 @@ async-trait = "0.1.92"
 ts-rs = { version = "12.0.1", features = ["serde-json-impl", "no-serde-warnings"] }
 jsonrpsee = { version = "0.26.2", default-features = false, features = ["jsonrpsee-types"] }
 interprocess = { version = "2.4.11", features = ["tokio"] }
-tokio-util = { version = "0.7.20", features = ["codec"] }
+tokio-util = { version = "0.7.20", features = ["codec", "rt"] }
 
 # Storage (#6).
 rusqlite = { version = "0.43.0", features = ["bundled"] }
@@ -311,7 +330,6 @@ async-openai = { version = "0.43.0", default-features = false, features = ["resp
 # Provider plumbing (#8).
 governor = { version = "0.10.4", default-features = false, features = ["std"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
-httpdate = "1.0.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "charset", "system-proxy", "json", "stream"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 jiter = "0.19.0"
@@ -348,7 +366,6 @@ grep-regex = "0.1.15"
 encoding_rs = "0.8.44"
 chardetng = "1.0.0"
 infer = "0.22.0"
-atomic-write-file = "0.3.1"
 similar = "3.2.1"
 
 # Execution (#24).

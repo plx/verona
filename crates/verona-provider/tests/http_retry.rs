@@ -8,14 +8,17 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt;
+use verona_provider::adapter::Credentials;
 use verona_provider::http::{HttpClient, HttpConfig, HttpError, ProxyConfig, USER_AGENT};
+use verona_provider::ratelimit::{Limits, RateLimitError, RateLimitKey, RateLimits, TokenBudget};
 use verona_provider::retry::{
-    AttemptOutcome, AttemptRecord, DelaySource, GiveUpReason, RetryPolicy,
+    AttemptOutcome, AttemptRecord, DelaySource, GiveUpReason, RetryPolicy, Retryable,
 };
+use verona_types::time::{ManualClock, Timestamp};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -149,6 +152,53 @@ async fn rate_limit_honors_retry_after() {
 }
 
 #[tokio::test]
+async fn retry_after_dates_are_measured_from_the_client_clock() {
+    let server = MockServer::start().await;
+    // An hour after the client's clock, and long before the system's.
+    respond(
+        &server,
+        2,
+        ResponseTemplate::new(429).insert_header("retry-after", "Wed, 01 Jan 2025 01:00:00 GMT"),
+    )
+    .await;
+    let clock = Arc::new(ManualClock::new(Timestamp::from_unix_secs(1_735_689_600)));
+    let limits = RateLimits::new(Limits::default(), Duration::ZERO);
+    let client = client(HttpConfig::default())
+        .with_clock(clock.clone())
+        .with_rate_limits(limits.clone());
+    let url = format!("{}/v1/messages", server.uri());
+    let budget = TokenBudget {
+        input: 0,
+        output: 0,
+    };
+
+    // A model call's status error and the admission cooldown its response
+    // installs both read the date against the client's clock.
+    let request = client.post(&url).body("{}").build().expect("request");
+    let error = client
+        .execute_model(request, "dated", Credentials::None, budget)
+        .await
+        .expect_err("rate limited");
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(3600)));
+    let key = RateLimitKey::new(
+        "dated",
+        &url.parse().expect("server URL"),
+        &Credentials::None,
+    );
+    assert!(matches!(
+        limits.acquire(key, budget).await,
+        Err(RateLimitError::WaitExpired(_))
+    ));
+
+    clock.advance(Duration::from_secs(3599));
+    let error = client
+        .send(client.post(&url).body("{}"))
+        .await
+        .expect_err("rate limited");
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(1)));
+}
+
+#[tokio::test]
 async fn overloaded_and_unavailable_back_off() {
     let server = MockServer::start().await;
     respond(&server, 1, ResponseTemplate::new(503)).await;
@@ -206,8 +256,12 @@ async fn first_byte_timeout_is_retried() {
     )
     .await;
 
+    // The first response waits 5 s, so any timeout well under that fails the
+    // first attempt. A whole second leaves the retry, which answers at once,
+    // room on a slow runner; at 200 ms a loaded macOS runner timed out the
+    // retry too and the third attempt found no mock left.
     let client = client(HttpConfig {
-        first_byte_timeout: Some(Duration::from_millis(200)),
+        first_byte_timeout: Some(Duration::from_secs(1)),
         ..HttpConfig::default()
     });
     let url = format!("{}/v1/messages", server.uri());

@@ -85,6 +85,7 @@ impl ToolContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::test_operation_id;
     use proptest::prelude::*;
 
     #[derive(Default)]
@@ -102,7 +103,7 @@ mod tests {
             sequence in proptest::collection::vec(-25i32..80, 0..128)
         ) {
             let seen = Arc::new(Seen::default());
-            let ctx = ToolContext::new("op").with_progress(seen.clone());
+            let ctx = ToolContext::new(test_operation_id(1)).with_progress(seen.clone());
             let (call, active) = ctx.for_call();
             let mut expected = Vec::new();
             for value in sequence {

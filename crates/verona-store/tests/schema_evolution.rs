@@ -15,7 +15,7 @@ use verona_model::{
 };
 use verona_store::{
     catalog::ModelIndexer,
-    journal::{Journal, NewEvent, UnixMillis},
+    journal::{Journal, NewEvent},
     layout::ProjectStore,
     projections::{Projector, open_read_only, session_events},
     schema::StoreOptions,
@@ -54,7 +54,7 @@ fn row(line: &str) -> NewEvent {
         id: event.id,
         kind: event.kind,
         schema_version: event.schema_version,
-        recorded_at: UnixMillis(event.recorded_at.as_millis()),
+        recorded_at: event.recorded_at,
         payload: line.as_bytes().to_vec(),
     }
 }

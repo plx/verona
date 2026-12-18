@@ -105,7 +105,38 @@ async fn native_assessments_preserve_workspace_provenance_on_reopen() {
     }
 }
 
-async fn run_observer(enabled: bool, allow_fallback: bool) -> (Vec<String>, Vec<Value>) {
+/// Allows every call once, as a person who answers each question would.
+#[derive(Debug)]
+struct AllowOnce;
+
+#[async_trait]
+impl verona_permissions::approval::Approver for AllowOnce {
+    async fn approve(
+        &self,
+        _: &ApprovalRequest,
+    ) -> Result<
+        verona_permissions::approval::ApprovalDecision,
+        verona_permissions::approval::ApproverUnavailable,
+    > {
+        Ok(verona_permissions::approval::ApprovalDecision::AllowOnce)
+    }
+}
+
+/// The asked call was escalated by the rules, then approved by a person or,
+/// with no one to ask, denied by the fallback.
+fn assert_answered(history: &[verona_decision::eval::Review], approve: bool) {
+    let mut expected = vec![(Actor::Rule, Disposition::Escalated)];
+    if approve {
+        expected.push((Actor::Human, Disposition::Approved));
+    } else {
+        expected.push((Actor::Human, Disposition::NotReviewed));
+        expected.push((Actor::Rule, Disposition::Denied));
+    }
+    let actual: Vec<_> = history.iter().map(|r| (r.actor, r.disposition)).collect();
+    assert_eq!(actual, expected);
+}
+
+async fn run_observer(enabled: bool, approve: bool) -> (Vec<String>, Vec<Value>) {
     let trace = Arc::new(Timeline::default());
     let turn = Turn::new()
         .tool_call("a", "probe", json!({"label":"allowed"}))
@@ -121,11 +152,9 @@ async fn run_observer(enabled: bool, allow_fallback: bool) -> (Vec<String>, Vec<
         .scheduler
         .rules
         .push(Layer::Session, Rule::deny(ToolSelector::name("blocked")));
-    if allow_fallback {
-        agent.scheduler.approvals = ApprovalFlow::headless(ApprovalConfig {
-            timeout: None,
-            fallback: verona_permissions::approval::Fallback::Allow,
-        });
+    if approve {
+        agent.scheduler.approvals =
+            ApprovalFlow::interactive(ApprovalConfig::default(), Arc::new(AllowOnce));
     }
     let model = backend(3, "eligible_within_policy");
     if enabled {
@@ -171,13 +200,10 @@ async fn run_observer(enabled: bool, allow_fallback: bool) -> (Vec<String>, Vec<
             cases[1].input.restriction,
             verona_decision::eval::Restriction::None
         );
-        assert_eq!(cases[1].history.len(), 3);
-        assert_eq!(cases[1].history[0].disposition, Disposition::Escalated);
-        assert_eq!(cases[1].history[1].disposition, Disposition::NotReviewed);
-        assert_eq!(cases[1].history[2].actor, Actor::Rule);
+        assert_answered(&cases[1].history, approve);
         assert_eq!(
             cases[1].outcome,
-            if allow_fallback {
+            if approve {
                 Outcome::Succeeded
             } else {
                 Outcome::NotRun
@@ -206,10 +232,10 @@ async fn run_observer(enabled: bool, allow_fallback: bool) -> (Vec<String>, Vec<
 }
 
 #[tokio::test]
-async fn rules_asks_and_configured_fallback_have_identical_effects_with_or_without_shadow() {
-    for allow in [true, false] {
-        let control = run_observer(false, allow).await;
-        assert_eq!(control, run_observer(true, allow).await);
+async fn rules_asks_and_answers_have_identical_effects_with_or_without_shadow() {
+    for approve in [true, false] {
+        let control = run_observer(false, approve).await;
+        assert_eq!(control, run_observer(true, approve).await);
     }
 }
 

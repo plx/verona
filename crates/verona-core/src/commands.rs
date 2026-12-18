@@ -22,8 +22,8 @@ use verona_model::{
 };
 use verona_permissions::rule::{Layer, Rule, RuleSet, ToolSelector};
 use verona_prompt::template::TemplateRef;
-use verona_roles::role::RoleId;
 use verona_tools::registry::ToolRegistry;
+use verona_types::RoleId;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename = "verona_command_template")]

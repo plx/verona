@@ -1,6 +1,10 @@
 //! Inspector CLI tests over an on-disk scripted session. Owned by #114.
 
 #![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process"
+)]
 
 #[path = "inspect/decisions.rs"]
 mod decisions;
@@ -55,6 +59,7 @@ impl Fixture {
     fn project(&self) -> PathBuf {
         StorageLayout::under_home(self.0.join("home"))
             .project_data(&ProjectIdentity::resolve(&self.0).expect("resolve fixture project"))
+            .expect("project data")
             .dir()
             .to_owned()
     }

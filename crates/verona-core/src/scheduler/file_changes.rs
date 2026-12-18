@@ -99,15 +99,11 @@ impl AgentLoop {
             let original = serde_json::json!({"path":rel});
             let absolute = serde_json::json!({"path":path});
             let mut canonical = absolute.clone();
-            check_argument_path(&read, &mut canonical, &paths, Some(env)).ok()?;
-            if [&original, &absolute, &canonical]
+            let checked = check_argument_path(&read, &mut canonical, &paths, Some(env)).ok()??;
+            [&original, &absolute, &canonical]
                 .iter()
                 .all(|args| matcher.decide(&read, args, mode).effect == Effect::Allow)
-            {
-                canonical["path"].as_str().map(std::path::PathBuf::from)
-            } else {
-                None
-            }
+                .then(|| checked.canonical().to_path_buf())
         };
         let Some(watch) = self.file_watch.as_mut() else {
             return Ok(());
@@ -115,11 +111,7 @@ impl AgentLoop {
         let changes = watch.changes(env.as_ref(), allowed).await;
         for (path, change) in changes {
             let notice = Notice::FileChanged {
-                path: path
-                    .strip_prefix(env.roots().primary())
-                    .unwrap_or(&path)
-                    .display()
-                    .to_string(),
+                path: env.roots().display(&path),
                 change: match change {
                     Observed::Modified => FileChange::Modified,
                     Observed::Removed => FileChange::Removed,

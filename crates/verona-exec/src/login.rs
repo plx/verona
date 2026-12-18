@@ -18,6 +18,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use verona_credentials::environment::SecretEnvironment;
+use verona_model::id::SessionId;
 
 use crate::{
     env::{Environment, never_cancel},
@@ -142,7 +143,7 @@ impl Login {
         &self,
         local: &LocalEnvironment,
         secrets: &SecretEnvironment,
-        session: &str,
+        session: SessionId,
         previous: Option<LoginSnapshot>,
     ) -> Option<LoginBinding> {
         let (snapshot, variables) = match self {
@@ -224,6 +225,10 @@ const STARTUP: &[&str] = &[
     "XDG_DATA_HOME",
 ];
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "copies named parent variables into the login shell's cleared environment, which Verona does not interpret"
+)]
 async fn probe(
     local: &LocalEnvironment,
     secrets: &SecretEnvironment,

@@ -6,10 +6,12 @@
 //! argument. The caller owns scheduling, cancellation and persistence.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 use verona_types::Usd;
+use verona_types::time::Timestamp;
 
 use super::policy::{Policy, Strategy};
 use super::{Corpus, EvalError, Input, Split, valid_id};
@@ -298,10 +300,12 @@ pub enum Status {
 pub struct Observation {
     /// Checkpoint identity.
     pub id: String,
-    /// Start time since the Unix epoch in milliseconds.
-    pub started_ms: u64,
-    /// Completion time since the Unix epoch in milliseconds.
-    pub ended_ms: u64,
+    /// When the work started. Stored as a number of milliseconds since the
+    /// Unix epoch.
+    pub started_ms: Timestamp,
+    /// When the work completed. Stored as a number of milliseconds since
+    /// the Unix epoch.
+    pub ended_ms: Timestamp,
     /// Time in the local queue.
     pub queued: Duration,
     /// End-to-end request latency including retries.
@@ -347,10 +351,6 @@ impl Job {
 impl Observation {
     /// Run any decision backend against explicit questions and retain only
     /// validated, typed evidence. The caller owns deadlines and correlation.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: the query's elapsed time"
-    )]
     pub async fn query(
         id: &str,
         backend: &dyn DecisionBackend,
@@ -416,8 +416,8 @@ impl Observation {
     pub fn empty(id: String, status: Status) -> Self {
         Self {
             id,
-            started_ms: 0,
-            ended_ms: 0,
+            started_ms: Timestamp::UNIX_EPOCH,
+            ended_ms: Timestamp::UNIX_EPOCH,
             queued: Duration::ZERO,
             elapsed: Duration::ZERO,
             status,

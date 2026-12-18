@@ -196,11 +196,7 @@ impl AgentLoop {
             prepared.input.preamble_ref,
             true,
         )?;
-        let Some(model) = self
-            .providers
-            .catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
-        else {
+        let Some(model) = self.providers.catalog.get(&choice.provider, &choice.model) else {
             return Ok(None);
         };
         #[expect(
@@ -261,17 +257,13 @@ impl AgentLoop {
         choice: &Resolution,
         provider: &RoleProvider,
     ) -> Result<Option<PreparedInvocation>, LoopError> {
-        let Some(model) = self
-            .providers
-            .catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
-        else {
+        let Some(model) = self.providers.catalog.get(&choice.provider, &choice.model) else {
             return Ok(None);
         };
         let mut config = model_config(
             &ModelConfig::new(choice.model.as_str()),
             choice,
-            &provider.adapter.info().id,
+            &*provider.adapter,
         )?;
         // No role parameter can add tools or override the isolated input.
         if model.kind != ModelKind::Llm
