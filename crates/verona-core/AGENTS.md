@@ -37,8 +37,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   the spill store sees it.
 - Convert a wire mirror with one `From` impl whose match names every
   variant. Today `crates/verona-core/src/api/transcript.rs` converts
-  `Disposition` and effort through serde JSON (#777; no issue changes
-  `Disposition`).
+  effort through serde JSON (#777).
 - Decide whether a run completed in one place: `StopReason::ends_turn`.
 - Keep a failure's cause. Today `edit_denial` reports a failed object read
   as "was not offered" (#791).
