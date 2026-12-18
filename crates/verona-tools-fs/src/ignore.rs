@@ -989,31 +989,32 @@ mod tests {
     fn agent_ignores_agrees_with_the_matcher() {
         let repo = sample_repo();
         let options = hermetic();
-        let roots = Roots::new(&repo.0).expect("roots");
-        let mut matcher = options.matcher(&repo.0);
-        for (path, is_dir) in all_paths(&repo.0) {
+        let roots = Roots::new(repo.path()).expect("roots");
+        let mut matcher = options.matcher(repo.path());
+        for (path, is_dir) in all_paths(repo.path()) {
             assert_eq!(
-                options.agent_ignores(&roots, &repo.0.join(&path), is_dir),
+                options.agent_ignores(&roots, &repo.path().join(&path), is_dir),
                 matcher.check(&path, is_dir) == IgnoreStatus::AgentIgnored,
                 "{}",
                 path.display()
             );
         }
         // A root itself, and a path in no root, are not excluded.
-        assert!(!options.agent_ignores(&roots, &repo.0, true));
+        assert!(!options.agent_ignores(&roots, repo.path(), true));
         assert!(!options.agent_ignores(&roots, Path::new("/definitely/not/here"), false));
         let off = IgnoreOptions {
             agent_ignore_file: None,
             ..hermetic()
         };
-        assert!(!off.agent_ignores(&roots, &repo.0.join("secrets/key.txt"), false));
+        assert!(!off.agent_ignores(&roots, &repo.path().join("secrets/key.txt"), false));
 
         // The deepest root that holds a path decides, with the rules above it
         // when `parents` is set.
-        let roots = Roots::new(std::env::temp_dir().join("verona-elsewhere"))
-            .and_then(|roots| roots.with_additional(repo.0.join("src")))
+        let elsewhere = Workspace::new();
+        let roots = Roots::new(elsewhere.path())
+            .and_then(|roots| roots.with_additional(repo.path().join("src")))
             .expect("roots");
-        let pem = repo.0.join("src/server.pem");
+        let pem = repo.path().join("src/server.pem");
         assert!(options.agent_ignores(&roots, &pem, false));
         let options = IgnoreOptions {
             parents: false,
@@ -1042,7 +1043,7 @@ mod tests {
     #[tokio::test]
     async fn refusals_cover_every_spelling_of_an_excluded_path() {
         let repo = sample_repo();
-        let env = LocalEnvironment::new(&repo.0).expect("environment");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
         let options = hermetic();
         let read = |path: &'static str| refusal(&options, &env, path, false, AgentAccess::Read);
 
@@ -1100,12 +1101,16 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let repo = sample_repo();
-        symlink(repo.0.join("secrets/key.txt"), repo.0.join("alias")).expect("link");
-        symlink("secrets", repo.0.join("door")).expect("link");
-        symlink("secrets/ghost.txt", repo.0.join("ghost")).expect("link");
-        symlink("../README.md", repo.0.join("secrets/out")).expect("link");
-        symlink("README.md", repo.0.join("readme-link")).expect("link");
-        let env = LocalEnvironment::new(&repo.0).expect("environment");
+        symlink(
+            repo.path().join("secrets/key.txt"),
+            repo.path().join("alias"),
+        )
+        .expect("link");
+        symlink("secrets", repo.path().join("door")).expect("link");
+        symlink("secrets/ghost.txt", repo.path().join("ghost")).expect("link");
+        symlink("../README.md", repo.path().join("secrets/out")).expect("link");
+        symlink("README.md", repo.path().join("readme-link")).expect("link");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
         let options = hermetic();
 
         for (path, exclusion) in [
@@ -1157,11 +1162,11 @@ mod tests {
         let repo = sample_repo();
         // An allowed link to a link inside an excluded directory, which leads
         // back out to an allowed file.
-        symlink("../README.md", repo.0.join("secrets/out")).expect("link");
-        symlink("secrets/out", repo.0.join("chain")).expect("link");
+        symlink("../README.md", repo.path().join("secrets/out")).expect("link");
+        symlink("secrets/out", repo.path().join("chain")).expect("link");
         // A relative target is read from the link's own directory.
-        symlink("../secrets", repo.0.join("src/up")).expect("link");
-        let env = LocalEnvironment::new(&repo.0).expect("environment");
+        symlink("../secrets", repo.path().join("src/up")).expect("link");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
         let root = env.roots().primary().to_path_buf();
         let hop = |path: &str, kind, leads_on| Hop {
             path: normalize_lexically(&root.join(path)),
@@ -1215,7 +1220,8 @@ mod tests {
         repo.write(".veronaignore", "secrets/\n.env\n*.pem\n/notes.txt\n");
         repo.write("notes.txt", "x\n");
         repo.write("src/notes.txt", "x\n");
-        let link = |target: &str, name: &str| symlink(target, repo.0.join(name)).expect("link");
+        let link =
+            |target: &str, name: &str| symlink(target, repo.path().join(name)).expect("link");
         link("../README.md", "secrets/out");
         link("secrets/out", "chain");
         link("README.md", "readme-link");
@@ -1232,7 +1238,7 @@ mod tests {
         for n in 1..=MAX_LINK_HOPS {
             link(&format!("hop-{}", n - 1), &format!("hop-{n}"));
         }
-        let env = LocalEnvironment::new(&repo.0).expect("environment");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
         let options = hermetic();
 
         let last_allowed = format!("hop-{}", MAX_LINK_HOPS - 1);

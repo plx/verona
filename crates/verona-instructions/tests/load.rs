@@ -494,7 +494,7 @@ fn external_files_require_host_authorization_after_symlink_resolution() {
 #[test]
 fn home_imports_expand_against_the_host_supplied_home_only() {
     use verona_instructions::{imports::InstructionSettings, layouts::HarnessHomes};
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.write("repo/CLAUDE.md", "@~/notes/rules.md");
     let rules = tmp.write("home/notes/rules.md", "Home rules fixture");
     let settings = InstructionSettings {

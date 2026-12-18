@@ -968,7 +968,8 @@ mod tests {
 
     #[test]
     fn home_must_be_absolute() {
-        let absolute = std::env::temp_dir();
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let absolute = dir.path().to_path_buf();
         assert!(absolute.is_absolute());
         assert_eq!(absolute_home(Some(absolute.clone())), Some(absolute));
         assert_eq!(absolute_home(Some(PathBuf::new())), None);

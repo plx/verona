@@ -903,9 +903,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn read_link_reports_targets_as_stored_anywhere() {
-        let tmp = TempDir::new();
-        let work = tmp.child("work");
-        let outside = tmp.child("outside");
+        let tmp = tempfile::tempdir().unwrap();
+        let work = child(&tmp, "work");
+        let outside = child(&tmp, "outside");
         std::fs::write(work.join("file.txt"), b"x").unwrap();
         std::os::unix::fs::symlink("../outside", work.join("relative")).unwrap();
         std::os::unix::fs::symlink("/nowhere/at/all", outside.join("absolute")).unwrap();

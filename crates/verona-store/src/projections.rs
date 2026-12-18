@@ -2320,13 +2320,13 @@ mod tests {
 
     #[test]
     fn a_damaged_session_head_is_reported() {
-        let dir = TempDir::new();
-        let journal = SqliteJournal::open(&dir.db()).expect("journal");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
         let (b, ..) = busy_session();
         Projector::new()
             .append_events(&journal, &b.session, Seq::ZERO, &b.events)
             .expect("append");
-        let conn = Connection::open(dir.db()).expect("conn");
+        let conn = Connection::open(db(&dir)).expect("conn");
         let view = Projections::new(&conn).expect("view");
         assert_eq!(
             view.head(&b.session)

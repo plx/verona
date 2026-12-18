@@ -237,7 +237,7 @@ async fn suspending_prevents_new_work_and_leaves_idle_sessions_resumable() {
 // holds the start lock until the returned sender is dropped, or for ten
 // seconds, so an open that blocks the test's own thread fails, not hangs.
 fn hold_start_lock(f: &Fixture) -> std::sync::mpsc::Sender<()> {
-    let path = f.0.join("data").join("session-start.lock");
+    let path = f.root.join("data").join("session-start.lock");
     let (locked, wait) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {

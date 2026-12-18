@@ -301,17 +301,17 @@ async fn only_a_trusted_checkout_can_start_its_language_server() {
 #[test]
 fn diagnostics_settings_come_from_a_checkout_only_once_it_is_trusted() {
     let space = Workspace::new();
-    let host = space.0.join("host.toml");
+    let host = space.root.join("host.toml");
     fs::write(&host, "[lsp.diagnostics]\nmode='on_request'\nlimit=3\n").unwrap();
-    fs::create_dir(space.0.join(".verona")).unwrap();
+    fs::create_dir(space.root.join(".verona")).unwrap();
     fs::write(
-        space.0.join(".verona/config.toml"),
+        space.root.join(".verona/config.toml"),
         "[lsp.diagnostics]\nmode='auto'\nlimit=7\n",
     )
     .unwrap();
     let mut config = Loader::new()
         .user_file(&host)
-        .project_root(&space.0)
+        .project_root(&space.root)
         .load()
         .unwrap();
     let untrusted = Registry::from_config(&config).unwrap().diagnostics();

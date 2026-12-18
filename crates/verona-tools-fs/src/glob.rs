@@ -743,9 +743,9 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_link_to_an_agent_ignored_directory_is_not_walked() {
         let repo = sample_repo();
-        std::os::unix::fs::symlink("secrets", repo.0.join("door")).expect("link");
+        std::os::unix::fs::symlink("secrets", repo.path().join("door")).expect("link");
         for path in ["secrets", "door"] {
-            let result = glob(&repo.0, json!({"pattern": "**", "path": path})).await;
+            let result = glob(repo.path(), json!({"pattern": "**", "path": path})).await;
             assert!(
                 result.joined_text().starts_with("Permission denied:"),
                 "{path}: {}",

@@ -588,7 +588,7 @@ fn failed_archive_insert_rolls_back_the_journal_and_all_projections() {
 #[test]
 fn a_stored_record_kind_that_does_not_parse_fails_the_search() {
     use crate::search::SearchError;
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     note(&mut b, put(&store, &MediaType::TEXT_UTF8, b"granite"), None);

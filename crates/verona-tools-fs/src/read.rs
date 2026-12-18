@@ -1414,13 +1414,13 @@ mod tests {
     /// files.
     fn with_ignore_files() -> Fixture {
         let fx = Fixture::new();
-        std::fs::create_dir_all(fx.dir.0.join(".git")).expect("creates .git");
-        fx.dir.write(".gitignore", "*.log\n");
-        fx.dir.write(".veronaignore", "secrets/\n*.pem\n");
-        fx.dir.write("secrets/key.txt", "hunter2\n");
-        fx.dir.write("server.pem", "-----BEGIN-----\n");
-        fx.dir.write("debug.log", "started\n");
-        fx.dir.write("src/lib.rs", "fn main() {}\n");
+        std::fs::create_dir_all(fx.dir.path().join(".git")).expect("creates .git");
+        fx.write(".gitignore", "*.log\n");
+        fx.write(".veronaignore", "secrets/\n*.pem\n");
+        fx.write("secrets/key.txt", "hunter2\n");
+        fx.write("server.pem", "-----BEGIN-----\n");
+        fx.write("debug.log", "started\n");
+        fx.write("src/lib.rs", "fn main() {}\n");
         fx
     }
 
@@ -1466,7 +1466,7 @@ mod tests {
         assert_eq!(result.joined_text(), "server.txt does not exist.");
 
         // View image takes the same path.
-        fx.dir.write("secrets/shot.png", b"\x89PNG\r\n\x1a\n");
+        fx.write("secrets/shot.png", b"\x89PNG\r\n\x1a\n");
         let view = image::ViewImageTool::new(Arc::clone(fx.tool.tracker()));
         let error = view
             .call(&fx.ctx, json!({"path": "secrets/shot.png"}))
@@ -1490,7 +1490,7 @@ mod tests {
     #[tokio::test]
     async fn agent_ignore_file_can_be_configured_or_turned_off() {
         let fx = with_ignore_files();
-        fx.dir.write(".agentignore", "src/\n");
+        fx.write(".agentignore", "src/\n");
         let tool = ReadTool::new(Arc::new(FileStateTracker::new())).with_ignore(IgnoreOptions {
             agent_ignore_file: Some(".agentignore".to_owned()),
             ..IgnoreOptions::default()
@@ -1519,9 +1519,9 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let fx = with_ignore_files();
-        symlink("secrets/key.txt", fx.dir.0.join("alias")).expect("links");
-        symlink("secrets", fx.dir.0.join("door")).expect("links");
-        symlink("debug.log", fx.dir.0.join("log-link")).expect("links");
+        symlink("secrets/key.txt", fx.dir.path().join("alias")).expect("links");
+        symlink("secrets", fx.dir.path().join("door")).expect("links");
+        symlink("debug.log", fx.dir.path().join("log-link")).expect("links");
         for path in ["alias", "door/key.txt"] {
             let result = fx.read(json!({"path": path})).await;
             assert!(
@@ -1544,7 +1544,8 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let fx = with_ignore_files();
-        let link = |target: &str, name: &str| symlink(target, fx.dir.0.join(name)).expect("links");
+        let link =
+            |target: &str, name: &str| symlink(target, fx.dir.path().join(name)).expect("links");
         // An allowed link to a link inside an excluded directory, which leads
         // back out to an allowed file.
         link("../debug.log", "secrets/out");
@@ -1607,7 +1608,7 @@ mod tests {
             ),
         ] {
             // A sparse file has the length without the bytes.
-            std::fs::File::create(fx.dir.0.join(name))
+            std::fs::File::create(fx.dir.path().join(name))
                 .and_then(|file| file.set_len(len as u64))
                 .expect("creates the file");
             let result = fx.read(json!({"path": name})).await;

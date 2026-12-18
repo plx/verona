@@ -1668,7 +1668,7 @@ mod tests {
 
     #[tokio::test]
     async fn byte_caps_that_are_not_whole_kib_are_stated_exactly() {
-        let dir = TempDir::new();
+        let dir = Workspace::new();
         let body = (0..100).fold(String::new(), |mut body, n| {
             let _ = writeln!(body, "match {n:03} {}", "x".repeat(80));
             body
@@ -1801,8 +1801,8 @@ mod tests {
         assert_eq!(out, "No matches found.");
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink("secrets", repo.0.join("door")).expect("link");
-            std::os::unix::fs::symlink("secrets/key.txt", repo.0.join("alias")).expect("link");
+            std::os::unix::fs::symlink("secrets", repo.path().join("door")).expect("link");
+            std::os::unix::fs::symlink("secrets/key.txt", repo.path().join("alias")).expect("link");
         }
         let mut refused = vec!["secrets", "secrets/key.txt", "src/../secrets/key.txt"];
         if cfg!(unix) {

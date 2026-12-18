@@ -659,10 +659,8 @@ fn account_home() -> String {
 /// credentials under the account's real home.
 #[cfg(unix)]
 fn doctor_with_home(home: Option<&str>) -> Vec<Value> {
-    let missing = std::env::temp_dir().join(format!(
-        "verona-doctor-missing-{}",
-        SystemIdGen.next_id::<SessionId>()
-    ));
+    let dir = tempfile::tempdir().expect("create temporary directory");
+    let missing = dir.path().join("missing");
     let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
     command
         .env_clear()
