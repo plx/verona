@@ -568,6 +568,7 @@ On Unix, a host application can pass a `verona_exec::mounted::MountedEnvironment
 use std::sync::Arc;
 use verona_exec::mounted::{MountedEnvironment, Runtime};
 use verona_exec::shell_tool::SharedEnvironment;
+use verona_model::id::{IdGen, OperationId, SystemIdGen};
 use verona_tools::context::{EnvironmentHandle, ToolContext};
 
 let runtime = Runtime::Docker {
@@ -578,7 +579,8 @@ let runtime = Runtime::Docker {
 let env: SharedEnvironment = Arc::new(
     MountedEnvironment::new("/work/project", runtime, "alpine:3.20")?
 );
-let context = ToolContext::new("operation-1")
+let operation: OperationId = SystemIdGen.next_id();
+let context = ToolContext::new(operation)
     .with_environment(EnvironmentHandle::new(env));
 ```
 
@@ -590,7 +592,7 @@ Docker uses the calling process's effective UID and GID by default so commands c
 
 Startup counts toward the command timeout. Verona finishes any pending guest creation before removing it and waits for removal on cancellation. If removal fails, Verona retries the removal once. For Docker, a fresh check can also confirm that the guest is gone after a lost reply. An unconfirmed cleanup reports the guest name. Cleanup can therefore take longer than the timeout. Dropping the call requests cleanup on the running Tokio runtime. Keep it alive to finish. An unavailable runtime fails the call. No command falls back to the host.
 
-The [end-to-end tests](../crates/verona-tools-fs/tests/mounted.rs) use Docker CLI 29.8.2 or [microsandbox 0.9.0-rc.2](https://github.com/superradcompany/microsandbox/releases/tag/v0.9.0-rc.2) and a local `alpine:3.20` image in each runtime. For Docker, set `VERONA_TEST_DOCKER` and `VERONA_TEST_DOCKER_SOCKET`. To use a preloaded Alpine digest like the one in Linux CI, also set `VERONA_TEST_DOCKER_IMAGE` to the image reference. Linux CI pulls its pinned digest through Google's Docker Hub mirror, `mirror.gcr.io`, so Docker Hub's limits on anonymous pulls cannot fail the job. For microsandbox, set `VERONA_TEST_MSB` and `VERONA_TEST_MSB_HOME`. Run both with `cargo test --locked -p verona-tools-fs --test mounted -- --ignored --test-threads=1`. Append the test name `docker` or `microsandbox` to exercise one runtime.
+The [end-to-end tests](../crates/verona-tools-fs/tests/mounted.rs) use Docker CLI 29.8.2 or [microsandbox 0.9.0-rc.2](https://github.com/superradcompany/microsandbox/releases/tag/v0.9.0-rc.2) and a local `alpine:3.20` image in each runtime. Linux CI runs both tests, the microsandbox one on a runner with KVM enabled. GitHub's Apple Silicon runners cannot run nested virtual machines, so neither test runs in macOS CI. For Docker, set `VERONA_TEST_DOCKER` and `VERONA_TEST_DOCKER_SOCKET`. To use a preloaded Alpine digest like the one in Linux CI, also set `VERONA_TEST_DOCKER_IMAGE` to the image reference. Linux CI pulls its pinned digest through Google's Docker Hub mirror, `mirror.gcr.io`, so Docker Hub's limits on anonymous pulls cannot fail the job. For microsandbox, set `VERONA_TEST_MSB` and `VERONA_TEST_MSB_HOME`. Verona runs `msb` with a fresh home directory and no registry credentials, so `msb` only serves it an image that was pulled without credentials or imported with `msb load`. Linux CI imports the Docker step's pinned digest with `docker save` and `msb load --tag alpine:3.20`. Run both with `cargo test --locked -p verona-tools-fs --test mounted -- --ignored --test-threads=1`. Append the test name `docker` or `microsandbox` to exercise one runtime.
 
 ## Keep the agent away from files
 

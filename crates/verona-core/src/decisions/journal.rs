@@ -8,7 +8,7 @@ use verona_model::{
     refs::{ActorRef, EventRef, ExportRef},
 };
 
-use super::{Error, Request, ResultRecord, Session, SessionError};
+use super::{ConsultationError, Request, ResultRecord, Session, SessionError};
 use crate::session::EventDraft;
 
 /// A self-contained immutable decision dataset. Its lifetime is that of the
@@ -29,7 +29,10 @@ pub enum Record {
     },
 }
 
-pub(super) fn prepare(session: &mut Session, request: &Request) -> Result<EventRef, Error> {
+pub(super) fn prepare(
+    session: &mut Session,
+    request: &Request,
+) -> Result<EventRef, ConsultationError> {
     write(
         session,
         request,
@@ -44,7 +47,7 @@ pub(super) fn complete(
     session: &mut Session,
     request: &Request,
     result: &ResultRecord,
-) -> Result<EventRef, Error> {
+) -> Result<EventRef, ConsultationError> {
     write(
         session,
         request,
@@ -60,7 +63,7 @@ fn write(
     request: &Request,
     record: &Record,
     cause: Option<EventRef>,
-) -> Result<EventRef, Error> {
+) -> Result<EventRef, ConsultationError> {
     let export = ExportRef {
         id: session.next_id(),
         kind: ExportRef::DECISION_DATASET.into(),
@@ -93,7 +96,7 @@ fn write(
 ///
 /// # Errors
 /// Returns the first journal, decoding or content-integrity failure.
-pub fn records(session: &Session) -> Result<Vec<(EventRef, Record)>, Error> {
+pub fn records(session: &Session) -> Result<Vec<(EventRef, Record)>, ConsultationError> {
     let mut records = Vec::new();
     for raw in session
         .env()

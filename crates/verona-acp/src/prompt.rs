@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     pin::Pin,
+    sync::PoisonError,
     task::{Context, Poll},
 };
 use verona_protocol::{
@@ -43,7 +44,7 @@ enum Input {
 struct PromptLease(std::sync::Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>);
 impl Drop for PromptLease {
     fn drop(&mut self) {
-        self.0.lock().expect("active prompt").take();
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
 }
 
@@ -114,7 +115,10 @@ impl<H: SessionHost> Project<H> {
         let session = self.get(&request.session_id)?;
         let handle = &session.handle;
         let (signal, cancelled) = tokio::sync::watch::channel(false);
-        let mut active = session.active_prompt.lock().expect("active prompt");
+        let mut active = session
+            .active_prompt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if active.is_some() {
             return Err(invalid("a prompt is already active"));
         }
@@ -648,6 +652,10 @@ mod tests {
         assert_eq!(turn.rest(), Vec::<Value>::new());
     }
 
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "setup failures panic, so they are not mistaken for the error under test"
+    )]
     fn parse(uri: &str) -> Result<InputPart> {
         let block = json!({"type":"resource_link","name":"attachment","uri":uri});
         input(serde_json::from_value(block).expect("resource link"))

@@ -96,7 +96,7 @@ impl AgentLoop {
         let Some(answer) = self.review_retry(op, invocation, id, grant).await else {
             return Ok(None);
         };
-        let Some(binding) = sandbox.approved_retry(original, mode, &id.to_string(), &answer) else {
+        let Some(binding) = sandbox.approved_retry(original, mode, id, &answer) else {
             if !answer.source.is_fallback() {
                 outcome
                     .0
@@ -128,8 +128,7 @@ impl AgentLoop {
         op.id = id;
         op.attribution.operation_id = Some(id);
         op.approval = Some(answer);
-        op.context =
-            ToolContext::new(id.to_string()).with_environment(EnvironmentHandle::new(binding));
+        op.context = ToolContext::new(id).with_environment(EnvironmentHandle::new(binding));
         op.at = self.record_authorization(
             op.call,
             id,
