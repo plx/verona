@@ -115,5 +115,6 @@ pub use role::RoleId;
 pub mod time;
 
 mod tokens;
+pub use tokens::{BaselineTokens, BilledTokens};
 
 mod tool_call;

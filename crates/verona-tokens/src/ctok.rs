@@ -98,6 +98,7 @@ impl TokenEstimator for ClaudeEstimator {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use verona_types::BaselineTokens;
 
     #[test]
     fn published_single_message_counts_become_unframed_fragment_estimates() {
@@ -113,7 +114,7 @@ mod tests {
             assert_eq!(counter.message_overhead(), frame);
             assert_eq!(counter.count(""), empty_message);
             assert_eq!(
-                estimator.count_user_message("").tokens,
+                estimator.count_user_message("").tokens.get(),
                 empty_message as u64
             );
             assert_eq!(
@@ -179,12 +180,13 @@ mod tests {
         #[test]
         fn unicode_and_whitespace_fragments_fit_the_budget(text in "(?s).{0,70}", budget in 0_u64..32, family in 0_usize..3) {
             let estimator = &FAMILIES[family];
+            let budget = BaselineTokens::new(budget);
             let prefix = estimator.fit_to_budget(&text,budget);
             prop_assert!(text.starts_with(prefix));
             prop_assert!(estimator.count_text(prefix).tokens <= budget);
             if !text.is_empty() {
                 let counter = ctok_rs::counter(estimator.version).unwrap();
-                prop_assert_eq!(estimator.count_text(&text).tokens + counter.message_overhead() as u64, counter.count(&text) as u64);
+                prop_assert_eq!(estimator.count_text(&text).tokens.get() + counter.message_overhead() as u64, counter.count(&text) as u64);
             }
         }
     }

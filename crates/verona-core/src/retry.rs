@@ -22,7 +22,7 @@ use verona_provider::retry::{DelaySource, GiveUpReason, RetryPolicy, RetrySchedu
 use verona_roles::resolve::ResolveError;
 use verona_tokens::endpoint::{InputEstimate, Reconciliation};
 use verona_tokens::estimator::EstimatorRegistry;
-use verona_types::{ProviderId, RoleId};
+use verona_types::{BilledTokens, ProviderId, RoleId};
 
 use crate::scheduler::TurnPolicy;
 
@@ -374,7 +374,9 @@ impl AgentLoop {
                 None
             },
             baseline,
-            estimated: baseline,
+            // No observation yet. `calibrate` below replaces this with the
+            // latest compatible one, if there is any.
+            estimated: baseline.as_uncalibrated_billed(),
         };
 
         // The epoch preamble fixes the tool set and the adapter version fixes the
@@ -606,7 +608,10 @@ impl AgentLoop {
 fn reconcile(estimate: &InputEstimate, response: &DecodedResponse) -> Option<Reconciliation> {
     response.usage.input_tokens?;
     let input = response.usage.total_input_tokens();
-    Some(estimate.reconcile(input, (input / 20).max(16)))
+    Some(estimate.reconcile(
+        BilledTokens::new(input),
+        BilledTokens::new((input / 20).max(16)),
+    ))
 }
 
 #[cfg(test)]
