@@ -168,7 +168,7 @@ async fn a_program_named_without_a_path_is_found_only_on_the_search_path_the_hos
     let mut manager = Manager::new(unsearched, [space.0.clone()]).unwrap();
     assert!(matches!(
         manager.client(&input).await,
-        Err(Error::Registry(RegistryError::Missing(program))) if program == Path::new("python3")
+        Err(ManagerError::Registry(RegistryError::Missing(program))) if program == Path::new("python3")
     ));
     let mut manager = Manager::new(registry(definition()), [space.0.clone()])
         .unwrap()
