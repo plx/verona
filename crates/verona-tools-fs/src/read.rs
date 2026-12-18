@@ -19,11 +19,18 @@
 //! Raster images return a bounded native image preview (#201). PDFs can be
 //! read by page and Jupyter notebooks by cell (#227).
 //!
+//! A path that the agent ignore file excludes is refused as soon as it is
+//! resolved, through [`IgnoreOptions::refuse_agent_ignored`], so the refusal
+//! does not reveal whether the file exists. The same check covers every hop
+//! of symbolic-link resolution, so a link that leads to an excluded file, or
+//! through one, is refused too. A missing file's suggestions leave excluded
+//! files out (#745).
+//!
 //! The tool expects the call's environment to be an
 //! `Arc<dyn verona_exec::env::Environment>`, wrapped in an
 //! [`EnvironmentHandle`](verona_tools::context::EnvironmentHandle).
 
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -36,8 +43,10 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::ByteSize;
 
 use crate::detect::{BinaryCategory, FileLimits};
+use crate::ignore::{AgentAccess, IgnoreOptions};
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 use crate::text::{self, DecodeError, Decoded};
 use crate::{documents, image};
@@ -50,7 +59,7 @@ pub const DEFAULT_MAX_LINES: usize = 2000;
 
 /// The default for [`ReadLimits::max_bytes`]: 100 KiB of output per call,
 /// roughly 25,000 tokens.
-pub const DEFAULT_MAX_BYTES: usize = 100 * 1024;
+pub const DEFAULT_MAX_BYTES: ByteSize = ByteSize::from_kib(100);
 
 /// The default for [`ReadLimits::max_line_chars`]: 2000 characters per line.
 pub const DEFAULT_MAX_LINE_CHARS: usize = 2000;
@@ -60,10 +69,10 @@ pub const DEFAULT_MAX_LINE_CHARS: usize = 2000;
 pub struct ReadLimits {
     /// The most lines one call returns. A larger `limit` is lowered to this.
     pub max_lines: usize,
-    /// The most bytes of output one call returns, counting line-number
-    /// prefixes. Output stops before the line that would pass the cap, but
-    /// always includes at least one line.
-    pub max_bytes: usize,
+    /// The most output one call returns, counting line-number prefixes.
+    /// Output stops before the line that would pass the cap, but always
+    /// includes at least one line.
+    pub max_bytes: ByteSize,
     /// The most characters shown of one line. Longer lines are cut and
     /// marked.
     pub max_line_chars: usize,
@@ -108,6 +117,7 @@ impl Default for ReadLimits {
 pub struct ReadTool {
     tracker: Arc<FileStateTracker>,
     limits: ReadLimits,
+    ignore: IgnoreOptions,
     description: String,
 }
 
@@ -116,10 +126,12 @@ impl ReadTool {
     #[must_use]
     pub fn new(tracker: Arc<FileStateTracker>) -> Self {
         let limits = ReadLimits::default();
+        let ignore = IgnoreOptions::default();
         Self {
             tracker,
             limits,
-            description: describe(&limits),
+            description: describe(&limits, &ignore),
+            ignore,
         }
     }
 
@@ -128,11 +140,21 @@ impl ReadTool {
     pub fn with_limits(mut self, limits: ReadLimits) -> Self {
         self.limits = ReadLimits {
             max_lines: limits.max_lines.max(1),
-            max_bytes: limits.max_bytes.max(1),
+            max_bytes: limits.max_bytes.max(ByteSize::new(1)),
             max_line_chars: limits.max_line_chars.max(1),
             file: limits.file,
         };
-        self.description = describe(&self.limits);
+        self.description = describe(&self.limits, &self.ignore);
+        self
+    }
+
+    /// Takes the agent ignore file from these options, the ones the search
+    /// tools walk with. The other rules in them do not apply to a file read
+    /// by name.
+    #[must_use]
+    pub fn with_ignore(mut self, ignore: IgnoreOptions) -> Self {
+        self.description = describe(&self.limits, &ignore);
+        self.ignore = ignore;
         self
     }
 
@@ -150,8 +172,8 @@ impl ReadTool {
 }
 
 /// Writes the tool description for the model, with the limits filled in.
-fn describe(limits: &ReadLimits) -> String {
-    format!(
+fn describe(limits: &ReadLimits, ignore: &IgnoreOptions) -> String {
+    let mut description = format!(
         "Reads a text file and returns its lines. Each line starts with its line number and a \
          tab. That prefix is not part of the file: leave it out when you quote the file, for \
          example in an edit.\n\
@@ -171,9 +193,13 @@ fn describe(limits: &ReadLimits) -> String {
          they select cells in file order, including recorded outputs.\n\
          - You can read several files at once by making several calls in parallel.",
         max_lines = limits.max_lines,
-        max_bytes = Bytes(limits.max_bytes),
+        max_bytes = limits.max_bytes,
         max_line_chars = limits.max_line_chars,
-    )
+    );
+    if let Some(note) = ignore.agent_ignore_note("read") {
+        let _ = write!(description, "\n- {note}");
+    }
+    description
 }
 
 /// The arguments the model sends.
@@ -472,14 +498,25 @@ impl ReadTool {
             Ok(path) => path,
             Err(error) => return refuse(env_error_result(env, shown, &error)),
         };
+        self.ignore
+            .refuse_agent_ignored(env, &path, false, shown, AgentAccess::Read)
+            .await?;
         let metadata = match env.metadata(&path).await {
             Ok(metadata) => metadata,
-            Err(EnvError::NotFound { .. }) => return refuse(not_found(env, shown, &path).await),
+            Err(EnvError::NotFound { .. }) => {
+                return refuse(not_found(env, &self.ignore, shown, &path).await);
+            }
             Err(error) => return refuse(env_error_result(env, shown, &error)),
         };
         match metadata.kind {
             FileKind::File | FileKind::Symlink => {}
-            FileKind::Dir => return refuse(is_a_directory(shown)),
+            FileKind::Dir => {
+                // A rule that ends in `/` matches directories only.
+                self.ignore
+                    .refuse_agent_ignored(env, &path, true, shown, AgentAccess::Read)
+                    .await?;
+                return refuse(is_a_directory(shown));
+            }
             FileKind::Other => {
                 return refuse(ToolResult::error(format!(
                     "{shown} is not a regular file (it may be a socket, pipe or device), so it \
@@ -488,7 +525,7 @@ impl ReadTool {
             }
         }
         let prefix = if !image_only
-            && self.limits.file.check(metadata.len).is_err()
+            && self.limits.file.check(ByteSize::new(metadata.len)).is_err()
             && metadata.len <= image::MAX_SOURCE_BYTES as u64
         {
             env.read_prefix(&path, 32).await.unwrap_or_default()
@@ -510,7 +547,7 @@ impl ReadTool {
                 modified: metadata.modified,
             }));
         }
-        if let Err(too_large) = self.limits.file.check(metadata.len) {
+        if let Err(too_large) = self.limits.file.check(ByteSize::new(metadata.len)) {
             return refuse(ToolResult::error(format!(
                 "{shown} cannot be read: {too_large}. Search it for what you need instead, or \
                  use a shell command to look at part of it."
@@ -520,7 +557,9 @@ impl ReadTool {
         ctx.check_cancelled()?;
         let bytes = match env.read(&path).await {
             Ok(bytes) => bytes,
-            Err(EnvError::NotFound { .. }) => return refuse(not_found(env, shown, &path).await),
+            Err(EnvError::NotFound { .. }) => {
+                return refuse(not_found(env, &self.ignore, shown, &path).await);
+            }
             Err(error) => return refuse(env_error_result(env, shown, &error)),
         };
         ctx.check_cancelled()?;
@@ -621,7 +660,10 @@ impl Page {
                 line_text.push_str(line);
             }
             let separator = usize::from(page.count > 0);
-            if page.count > 0 && page.text.len() + separator + line_text.len() > limits.max_bytes {
+            if page.count > 0
+                && ByteSize::from_len(page.text.len() + separator + line_text.len())
+                    > limits.max_bytes
+            {
                 page.stopped_at_bytes = true;
                 break;
             }
@@ -650,11 +692,7 @@ impl Page {
             let last = self.first + self.count - 1;
             let mut notice = format!("Showing lines {}-{last} of {total}", self.first);
             if self.stopped_at_bytes {
-                let _ = write!(
-                    notice,
-                    "; output stopped at the {} limit",
-                    Bytes(limits.max_bytes)
-                );
+                let _ = write!(notice, "; output stopped at the {} limit", limits.max_bytes);
             } else if last < total && request.limit == limits.max_lines {
                 // The line cap ended the page: either no `limit` was given,
                 // or a larger one was lowered to the cap.
@@ -742,20 +780,6 @@ const fn plural<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
     if n == 1 { one } else { many }
 }
 
-/// Formats a byte count for the model: `100 KiB`, `1 MiB`, or `1500 bytes`.
-struct Bytes(usize);
-
-impl fmt::Display for Bytes {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        const MIB: usize = 1024 * 1024;
-        match self.0 {
-            n if n >= MIB && n % MIB == 0 => write!(f, "{} MiB", n / MIB),
-            n if n >= 1024 && n % 1024 == 0 => write!(f, "{} KiB", n / 1024),
-            n => write!(f, "{n} {}", plural(n, "byte", "bytes")),
-        }
-    }
-}
-
 /// The result for a directory.
 fn is_a_directory(shown: &str) -> ToolResult {
     ToolResult::error(format!(
@@ -765,10 +789,23 @@ fn is_a_directory(shown: &str) -> ToolResult {
 }
 
 /// The result for a missing file, with a suggestion when a sibling has a
-/// similar name.
-async fn not_found(env: &dyn Environment, shown: &str, path: &Path) -> ToolResult {
+/// similar name. Siblings the agent ignore file excludes are not suggested.
+async fn not_found(
+    env: &dyn Environment,
+    ignore: &IgnoreOptions,
+    shown: &str,
+    path: &Path,
+) -> ToolResult {
     let mut message = format!("{shown} does not exist.");
-    let suggestions = similar_siblings(env, path).await;
+    let mut suggestions = Vec::new();
+    for sibling in similar_siblings(env, path).await {
+        if suggestions.len() == MAX_SUGGESTIONS {
+            break;
+        }
+        if ignore.agent_exclusion(env, &sibling, false).await.is_none() {
+            suggestions.push(sibling);
+        }
+    }
     if !suggestions.is_empty() {
         let names: Vec<String> = suggestions
             .iter()
@@ -806,7 +843,6 @@ async fn similar_siblings(env: &dyn Environment, path: &Path) -> Vec<PathBuf> {
             candidate == name || (stem.is_some() && candidate_stem == stem)
         })
         .map(|entry| entry.path)
-        .take(MAX_SUGGESTIONS)
         .collect()
 }
 
@@ -985,7 +1021,7 @@ mod tests {
     #[tokio::test]
     async fn byte_cap_stops_output_early() {
         let fx = Fixture::with_limits(ReadLimits {
-            max_bytes: 100,
+            max_bytes: ByteSize::new(100),
             ..ReadLimits::default()
         });
         fx.dir
@@ -1214,7 +1250,9 @@ mod tests {
     #[tokio::test]
     async fn extensionless_image_over_the_text_limit_tracks_the_original_bytes() {
         let fx = Fixture::with_limits(ReadLimits {
-            file: FileLimits { max_text_bytes: 8 },
+            file: FileLimits {
+                max_text_bytes: ByteSize::new(8),
+            },
             ..ReadLimits::default()
         });
         let mut source = std::io::Cursor::new(Vec::new());
@@ -1385,7 +1423,7 @@ mod tests {
     async fn oversized_file_is_refused() {
         let fx = Fixture::with_limits(ReadLimits {
             file: FileLimits {
-                max_text_bytes: 1024,
+                max_text_bytes: ByteSize::new(1024),
             },
             ..ReadLimits::default()
         });
@@ -1399,6 +1437,215 @@ mod tests {
             "{}",
             result.joined_text()
         );
+    }
+
+    /// A fixture whose workspace has agent-ignored, gitignored and plain
+    /// files.
+    fn with_ignore_files() -> Fixture {
+        let fx = Fixture::new();
+        std::fs::create_dir_all(fx.dir.0.join(".git")).expect("creates .git");
+        fx.dir.write(".gitignore", "*.log\n");
+        fx.dir.write(".veronaignore", "secrets/\n*.pem\n");
+        fx.dir.write("secrets/key.txt", "hunter2\n");
+        fx.dir.write("server.pem", "-----BEGIN-----\n");
+        fx.dir.write("debug.log", "started\n");
+        fx.dir.write("src/lib.rs", "fn main() {}\n");
+        fx
+    }
+
+    #[tokio::test]
+    async fn agent_ignored_files_are_refused() {
+        let fx = with_ignore_files();
+        let result = fx.read(json!({"path": "secrets/key.txt"})).await;
+        assert!(result.is_error);
+        assert_eq!(
+            result.joined_text(),
+            "Permission denied: `secrets/key.txt` is excluded by a .veronaignore file, so the \
+             agent may not read it. That file asks to keep the agent away from the path, and no \
+             permission rule or approval overrides it. Ask the user to change .veronaignore if \
+             you need this path."
+        );
+        // Other spellings of an excluded path, and a missing one, get the same
+        // answer.
+        for path in [
+            "src/../secrets/key.txt",
+            "server.pem",
+            "secrets/missing.txt",
+        ] {
+            let result = fx.read(json!({"path": path})).await;
+            assert!(
+                result.joined_text().starts_with(&format!(
+                    "Permission denied: `{path}` is excluded by a .veronaignore file"
+                )),
+                "{path}: {}",
+                result.joined_text()
+            );
+        }
+        // An excluded directory is refused before it is called a directory.
+        let result = fx.read(json!({"path": "secrets"})).await;
+        assert!(
+            result.joined_text().contains("may not look inside it"),
+            "{}",
+            result.joined_text()
+        );
+        assert!(fx.tool.tracker().is_empty());
+
+        // A missing file's suggestions leave excluded files out.
+        let result = fx.read(json!({"path": "server.txt"})).await;
+        assert_eq!(result.joined_text(), "server.txt does not exist.");
+
+        // View image takes the same path.
+        fx.dir.write("secrets/shot.png", b"\x89PNG\r\n\x1a\n");
+        let view = image::ViewImageTool::new(Arc::clone(fx.tool.tracker()));
+        let error = view
+            .call(&fx.ctx, json!({"path": "secrets/shot.png"}))
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(error, ToolError::PermissionDenied { .. }),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn gitignored_files_can_still_be_read() {
+        let fx = with_ignore_files();
+        let result = fx.read(json!({"path": "debug.log"})).await;
+        assert!(!result.is_error, "{}", result.joined_text());
+        assert_eq!(result.joined_text(), "1\tstarted");
+        assert!(fx.record("debug.log").is_some());
+    }
+
+    #[tokio::test]
+    async fn agent_ignore_file_can_be_configured_or_turned_off() {
+        let fx = with_ignore_files();
+        fx.dir.write(".agentignore", "src/\n");
+        let tool = ReadTool::new(Arc::new(FileStateTracker::new())).with_ignore(IgnoreOptions {
+            agent_ignore_file: Some(".agentignore".to_owned()),
+            ..IgnoreOptions::default()
+        });
+        assert!(tool.description().contains("a .agentignore file excludes"));
+        let src = tool.call(&fx.ctx, json!({"path": "src/lib.rs"})).await;
+        assert!(
+            matches!(src, Err(ToolError::PermissionDenied { .. })),
+            "{src:?}"
+        );
+        let key = tool.call(&fx.ctx, json!({"path": "secrets/key.txt"})).await;
+        assert!(key.is_ok_and(|result| !result.is_error));
+
+        let tool = ReadTool::new(Arc::new(FileStateTracker::new())).with_ignore(IgnoreOptions {
+            agent_ignore_file: None,
+            ..IgnoreOptions::default()
+        });
+        assert!(!tool.description().contains("ignore"));
+        let key = tool.call(&fx.ctx, json!({"path": "secrets/key.txt"})).await;
+        assert!(key.is_ok_and(|result| !result.is_error));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn links_into_agent_ignored_paths_are_refused() {
+        use std::os::unix::fs::symlink;
+
+        let fx = with_ignore_files();
+        symlink("secrets/key.txt", fx.dir.0.join("alias")).expect("links");
+        symlink("secrets", fx.dir.0.join("door")).expect("links");
+        symlink("debug.log", fx.dir.0.join("log-link")).expect("links");
+        for path in ["alias", "door/key.txt"] {
+            let result = fx.read(json!({"path": path})).await;
+            assert!(
+                result.joined_text().starts_with(&format!(
+                    "Permission denied: `{path}` leads, through a symbolic link, to a path a \
+                     .veronaignore file excludes"
+                )),
+                "{path}: {}",
+                result.joined_text()
+            );
+        }
+        assert!(fx.tool.tracker().is_empty());
+        let result = fx.read(json!({"path": "log-link"})).await;
+        assert_eq!(result.joined_text(), "1\tstarted");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn link_chains_are_checked_at_every_hop() {
+        use std::os::unix::fs::symlink;
+
+        let fx = with_ignore_files();
+        let link = |target: &str, name: &str| symlink(target, fx.dir.0.join(name)).expect("links");
+        // An allowed link to a link inside an excluded directory, which leads
+        // back out to an allowed file.
+        link("../debug.log", "secrets/out");
+        link("secrets/out", "chain");
+        // A relative target is read from the link's own directory.
+        link("../secrets/key.txt", "src/key");
+        link("loop-b", "loop-a");
+        link("loop-a", "loop-b");
+        // Links through allowed paths only.
+        link("debug.log", "log-link");
+        link("log-link", "log-chain");
+        link("../log-chain", "src/log");
+
+        let result = fx.read(json!({"path": "chain"})).await;
+        assert_eq!(
+            result.joined_text(),
+            "Permission denied: `chain` follows symbolic links through a path a .veronaignore \
+             file excludes, so the agent may not read it. That file asks to keep the agent away \
+             from the path, and no permission rule or approval overrides it. Ask the user to \
+             change .veronaignore if you need this path."
+        );
+        let result = fx.read(json!({"path": "src/key"})).await;
+        assert!(
+            result.joined_text().starts_with(
+                "Permission denied: `src/key` leads, through a symbolic link, to a path a \
+                 .veronaignore file excludes"
+            ),
+            "{}",
+            result.joined_text()
+        );
+        let result = fx.read(json!({"path": "loop-a"})).await;
+        assert!(
+            result.joined_text().starts_with(
+                "Permission denied: `loop-a` goes through more than 40 symbolic links"
+            ),
+            "{}",
+            result.joined_text()
+        );
+        assert!(fx.tool.tracker().is_empty());
+
+        for path in ["log-chain", "src/log"] {
+            let result = fx.read(json!({"path": path})).await;
+            assert_eq!(result.joined_text(), "1\tstarted", "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_images_and_documents_name_their_limits() {
+        let fx = Fixture::new();
+        for (name, len, expected) in [
+            (
+                "big.png",
+                image::MAX_SOURCE_BYTES + 1,
+                "big.png exceeds the 64 MiB image input limit",
+            ),
+            (
+                "big.pdf",
+                32 * 1024 * 1024 + 1,
+                "document exceeds the 32 MiB input limit",
+            ),
+        ] {
+            // A sparse file has the length without the bytes.
+            std::fs::File::create(fx.dir.0.join(name))
+                .and_then(|file| file.set_len(len as u64))
+                .expect("creates the file");
+            let result = fx.read(json!({"path": name})).await;
+            assert!(
+                result.is_error && result.joined_text().ends_with(expected),
+                "{name}: {}",
+                result.joined_text()
+            );
+        }
     }
 
     #[tokio::test]
@@ -1433,6 +1680,11 @@ mod tests {
         assert_eq!(definition.meta, ToolMeta::read_only());
         assert!(definition.description.contains("2000 lines"));
         assert!(definition.description.contains("100 KiB"));
+        assert!(definition.description.ends_with(
+            "- Paths that a .veronaignore file excludes cannot be read, whatever the permission \
+             rules or approvals say. Do not reach them another way, such as with a shell \
+             command; ask the user to change .veronaignore if you need one."
+        ));
         assert_eq!(definition.input_schema["required"], json!(["path"]));
         assert!(definition.output_schema.is_some());
     }
@@ -1443,10 +1695,6 @@ mod tests {
         assert_eq!(digits(9), 1);
         assert_eq!(digits(10), 2);
         assert_eq!(digits(2000), 4);
-        assert_eq!(Bytes(100 * 1024).to_string(), "100 KiB");
-        assert_eq!(Bytes(2 * 1024 * 1024).to_string(), "2 MiB");
-        assert_eq!(Bytes(1).to_string(), "1 byte");
-        assert_eq!(Bytes(1500).to_string(), "1500 bytes");
         assert!(cut_line("abc", 3).is_none());
         let cut = cut_line("abcdef", 4).expect("cut");
         assert_eq!((cut.kept, cut.dropped), ("abcd", 2));

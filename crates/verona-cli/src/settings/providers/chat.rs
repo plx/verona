@@ -12,6 +12,7 @@ use verona_provider_compat::chat::{
     ChatClient,
     local::{LocalServer, suggested_output_limit},
 };
+use verona_types::{ModelId, ProviderId};
 
 #[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -46,7 +47,7 @@ struct Limits {
 pub(crate) struct Clients {
     entries: BTreeMap<String, (Arc<ChatClient>, Auth)>,
     models: Vec<Model>,
-    small_windows: BTreeSet<(String, String)>,
+    small_windows: BTreeMap<ProviderId, BTreeSet<ModelId>>,
 }
 
 impl Clients {
@@ -58,7 +59,7 @@ impl Clients {
         let mut clients = Self {
             entries: BTreeMap::new(),
             models: vec![],
-            small_windows: BTreeSet::new(),
+            small_windows: BTreeMap::new(),
         };
         for (name, d) in entries {
             ensure!(
@@ -86,12 +87,18 @@ impl Clients {
                         && (d.profile.is_none() || output_limit < limits.context_window),
                     "invalid Chat Completions model or token limits for {name}"
                 );
+                let provider = ProviderId::new(name.as_str());
+                let model = ModelId::new(id.as_str());
                 if d.profile.is_some() && limits.context_window <= 16_384 {
-                    clients.small_windows.insert((name.clone(), id.clone()));
+                    clients
+                        .small_windows
+                        .entry(provider.clone())
+                        .or_default()
+                        .insert(model.clone());
                 }
                 clients.models.push(Model {
-                    provider: name.as_str().into(),
-                    id: id.as_str().into(),
+                    provider,
+                    id: model,
                     aliases: vec![],
                     name: id,
                     kind: ModelKind::Llm,
@@ -116,10 +123,9 @@ impl Clients {
     }
 
     pub(crate) fn small_window(&self, selection: &verona_roles::resolve::Resolution) -> bool {
-        self.small_windows.contains(&(
-            selection.provider.as_str().into(),
-            selection.model.as_str().into(),
-        ))
+        self.small_windows
+            .get(&selection.provider)
+            .is_some_and(|models| models.contains(&selection.model))
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {

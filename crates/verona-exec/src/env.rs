@@ -37,6 +37,10 @@
 //!   really leads. If following links takes an operation outside every root,
 //!   it fails with [`EnvError::EscapesRoots`]. This check guards against
 //!   mistakes. It is not a security boundary, which belongs to the sandbox.
+//! - [`Environment::read_link`] is the one exception to confinement: it
+//!   takes any absolute path, because following links can leave the roots
+//!   and come back, and a path policy that checks every link must read each
+//!   one. It reads only where a link points.
 //!
 //! ## File operations
 //!
@@ -517,9 +521,9 @@ pub trait Environment: Send + Sync + fmt::Debug {
     /// Reads a whole file.
     async fn read(&self, path: &Path) -> EnvResult<Vec<u8>>;
 
-    /// Read at most `limit` bytes from a regular file, including when it grows
-    /// while being read. Backends without bounded reads return an error.
-    async fn read_prefix(&self, _path: &Path, _limit: usize) -> EnvResult<Vec<u8>> {
+    /// Read at most `max_bytes` bytes from a regular file, including when it
+    /// grows while being read. Backends without bounded reads return an error.
+    async fn read_prefix(&self, _path: &Path, _max_bytes: usize) -> EnvResult<Vec<u8>> {
         Err(EnvError::Unsupported {
             backend: self.kind(),
             operation: "bounded file reads",
@@ -536,6 +540,31 @@ pub trait Environment: Send + Sync + fmt::Debug {
         self.resolve(path)
     }
 
+    /// Reads where the symbolic link at `path` points, without following it,
+    /// or returns `None` when something other than a link is there.
+    ///
+    /// This lets a path policy follow a path one link at a time and check
+    /// each hop, where [`Environment::physical_path`] reports only the end.
+    /// `path` must be absolute. Unlike the other file operations it may lie
+    /// outside the roots, because links can lead out of the roots and back.
+    /// Links in the directories above `path` are followed; the last
+    /// component is not. The target comes back as stored, so a relative one
+    /// is relative to the link's directory. It reads link targets only,
+    /// never file contents.
+    ///
+    /// The default reports no links, for backends without them. A backend
+    /// whose [`Environment::physical_path`] follows links must implement
+    /// this too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnvError::InvalidPath`] for a relative path,
+    /// [`EnvError::NotFound`] when nothing is at the path, and
+    /// [`EnvError::NotADirectory`] when a directory above it is a file.
+    async fn read_link(&self, _path: &Path) -> EnvResult<Option<PathBuf>> {
+        Ok(None)
+    }
+
     /// Unlink a file inside the environment. Directory removal is outside this operation.
     async fn remove_file(&self, _path: &Path) -> EnvResult<()> {
         Err(EnvError::Unsupported {
@@ -550,9 +579,10 @@ pub trait Environment: Send + Sync + fmt::Debug {
     /// Lists a directory's direct children, sorted by name.
     async fn read_dir(&self, path: &Path) -> EnvResult<Vec<DirEntry>>;
 
-    /// Enumerate at most `limit` children plus one lookahead. The selected
-    /// subset follows backend enumeration order and is returned sorted by name.
-    async fn read_dir_prefix(&self, _path: &Path, _limit: usize) -> EnvResult<DirectoryPage> {
+    /// Enumerate at most `max_entries` children plus one lookahead. The
+    /// selected subset follows backend enumeration order and is returned
+    /// sorted by name.
+    async fn read_dir_prefix(&self, _path: &Path, _max_entries: usize) -> EnvResult<DirectoryPage> {
         Err(EnvError::Unsupported {
             backend: self.kind(),
             operation: "bounded directory listings",

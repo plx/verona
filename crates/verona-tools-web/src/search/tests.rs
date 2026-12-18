@@ -157,6 +157,22 @@ async fn only_one_escaped_query_reaches_the_configured_service() {
 }
 
 #[tokio::test]
+async fn an_invalid_query_names_the_character_limit() {
+    let web = tool("https://search.example.org/search".to_owned());
+    for query in [" ".to_owned(), "x".repeat(MAX_QUERY + 1)] {
+        let error = web
+            .call(&ToolContext::new("query"), json!({"query":query}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid arguments: Expected only a nonempty query of up to 512 characters without \
+             control characters."
+        );
+    }
+}
+
+#[tokio::test]
 async fn failed_redirected_or_oversized_responses_do_not_disclose_the_body_or_query() {
     let api = MockServer::start().await;
     let other = MockServer::start().await;
@@ -192,6 +208,9 @@ async fn failed_redirected_or_oversized_responses_do_not_disclose_the_body_or_qu
             .await
             .unwrap_err();
         assert!(!error.to_string().contains("private"));
+        if name == "large" {
+            assert_eq!(error.to_string(), "Search response exceeds 1 MiB.");
+        }
     }
     assert!(other.received_requests().await.unwrap().is_empty());
 }

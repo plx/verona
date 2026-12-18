@@ -2,7 +2,7 @@
 
 use super::*;
 use verona_permissions::approval::{
-    ApprovalDecision, Approver, ApproverUnavailable, Fallback, RememberScope,
+    ApprovalDecision, Approver, ApproverUnavailable, RememberScope,
 };
 use verona_protocol::command::{Control, PermissionMode};
 use verona_tools_fs::{state::FileStateTracker, write::WriteTool};
@@ -152,14 +152,14 @@ async fn a_user_action_changes_the_mode_only_after_the_saved_plan_is_approved() 
 
 #[tokio::test]
 async fn headless_timeout_and_explicit_denial_cannot_promote_a_plan() {
-    let permissive = ApprovalConfig::default().with_fallback(Fallback::Allow);
+    let config = ApprovalConfig::default();
     for flow in [
-        ApprovalFlow::headless(permissive),
+        ApprovalFlow::headless(config),
         ApprovalFlow::interactive(
-            permissive.with_timeout(Duration::from_millis(5)),
+            config.with_timeout(Duration::from_millis(5)),
             Arc::new(DelayedApproval::default()),
         ),
-        ApprovalFlow::interactive(permissive, Arc::new(Review::default())),
+        ApprovalFlow::interactive(config, Arc::new(Review::default())),
     ] {
         let (mut agent, _dir) = planning(
             Script::new()

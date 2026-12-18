@@ -7464,6 +7464,7 @@ dependencies = [
  "tempfile",
  "verona-model",
  "verona-store",
+ "verona-tools-fs",
 ]
 
 [[package]]
@@ -7476,8 +7477,8 @@ dependencies = [
  "blake3",
  "clap",
  "futures",
- "httpdate",
  "insta",
+ "jiff 1.1.1",
  "lopdf",
  "proptest",
  "rpassword",
@@ -7522,6 +7523,7 @@ dependencies = [
  "verona-tools-patch",
  "verona-tools-session",
  "verona-tools-web",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7541,6 +7543,7 @@ dependencies = [
  "verona-prompt",
  "verona-roles",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7580,6 +7583,7 @@ dependencies = [
  "verona-store",
  "verona-tokens",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7657,6 +7661,7 @@ dependencies = [
  "toml",
  "url",
  "verona-config",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7891,6 +7896,7 @@ dependencies = [
  "tracing",
  "verona-content",
  "verona-tokens",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7920,6 +7926,7 @@ dependencies = [
  "verona-model",
  "verona-provider",
  "verona-tokens",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7951,6 +7958,7 @@ dependencies = [
  "verona-provider-anthropic",
  "verona-provider-compat",
  "verona-provider-openai",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7970,6 +7978,7 @@ dependencies = [
  "verona-content",
  "verona-provider",
  "verona-provider-openai",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7990,6 +7999,7 @@ dependencies = [
  "verona-content",
  "verona-model",
  "verona-provider",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8161,6 +8171,7 @@ dependencies = [
  "verona-catalog",
  "verona-provider",
  "verona-provider-anthropic",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8208,6 +8219,7 @@ dependencies = [
  "verona-exec",
  "verona-syntax",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -8225,6 +8237,7 @@ dependencies = [
  "verona-exec",
  "verona-tools",
  "verona-tools-fs",
+ "verona-types",
 ]
 
 [[package]]
@@ -8258,6 +8271,7 @@ dependencies = [
  "verona-permissions",
  "verona-provider",
  "verona-tools",
+ "verona-types",
  "wiremock",
 ]
 
