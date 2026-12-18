@@ -1,6 +1,6 @@
 [package]
 name = "verona-types"
-description = "Shared vocabulary types. No I/O."
+description = "Shared vocabulary types and the clock. No I/O except reading the wall clock."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,11 @@ publish.workspace = true
 # Every crate in the workspace may depend on this one, so it depends on
 # nothing in the workspace and only on what
 # `crates/verona-core/tests/workspace_layout.rs` allows (`TYPES_ALLOWED`).
+#
+# `money` (#787) derives `serde` and `thiserror` traits in the library itself,
+# so both are normal dependencies. `serde_json` stays a dev-dependency: only
+# the tests and doctests use it, and cargo's `unused_dependencies` lint is
+# `deny`.
 [dependencies]
 blake3 = { workspace = true }
 serde = { workspace = true }

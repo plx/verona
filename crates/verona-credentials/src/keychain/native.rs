@@ -1,23 +1,27 @@
-//! Scoped keyring entries and metadata queries (#164).
+//! Scoped keyring entries and metadata queries (#164). Names and values are
+//! typed, so a secret never travels as a bare `&str` beside the service and
+//! the name (#775).
 
 use std::collections::HashMap;
 
-use super::StoreError;
-use crate::secret::ApiKey;
+use super::{CredentialName, StoreError};
+use crate::secret::{ApiKey, ExposeSecret};
 use keyring::v1::{Entry, Error};
 
 pub(super) trait Native: Send + Sync {
     fn service_available(&self) -> bool;
-    fn set(&self, service: &str, name: &str, value: &str) -> Result<(), StoreError>;
-    fn get(&self, service: &str, name: &str) -> Result<Option<ApiKey>, StoreError>;
-    fn names(&self, service: &str) -> Result<Vec<String>, StoreError>;
-    fn remove(&self, service: &str, name: &str) -> Result<bool, StoreError>;
+    fn set(&self, service: &str, name: &CredentialName, value: &ApiKey) -> Result<(), StoreError>;
+    fn get(&self, service: &str, name: &CredentialName) -> Result<Option<ApiKey>, StoreError>;
+    /// The names stored under `service`. A name that is not a valid
+    /// [`CredentialName`] is [`StoreError::Name`].
+    fn names(&self, service: &str) -> Result<Vec<CredentialName>, StoreError>;
+    fn remove(&self, service: &str, name: &CredentialName) -> Result<bool, StoreError>;
 }
 
 pub(super) struct System;
 
-fn entry(service: &str, name: &str) -> Result<Entry, StoreError> {
-    Entry::new(service, name).map_err(|_| StoreError::Keychain)
+fn entry(service: &str, name: &CredentialName) -> Result<Entry, StoreError> {
+    Entry::new(service, name.as_str()).map_err(|_| StoreError::Keychain)
 }
 
 impl Native for System {
@@ -27,13 +31,13 @@ impl Native for System {
         Entry::store_status().is_ok()
     }
 
-    fn set(&self, service: &str, name: &str, value: &str) -> Result<(), StoreError> {
+    fn set(&self, service: &str, name: &CredentialName, value: &ApiKey) -> Result<(), StoreError> {
         entry(service, name)?
-            .set_password(value)
+            .set_password(value.expose_secret())
             .map_err(|_| StoreError::Keychain)
     }
 
-    fn get(&self, service: &str, name: &str) -> Result<Option<ApiKey>, StoreError> {
+    fn get(&self, service: &str, name: &CredentialName) -> Result<Option<ApiKey>, StoreError> {
         match entry(service, name)?.get_password() {
             Ok(value) => Ok(Some(ApiKey::new(value))),
             Err(Error::NoEntry) => Ok(None),
@@ -41,7 +45,7 @@ impl Native for System {
         }
     }
 
-    fn names(&self, service: &str) -> Result<Vec<String>, StoreError> {
+    fn names(&self, service: &str) -> Result<Vec<CredentialName>, StoreError> {
         Entry::store_status()
             .as_ref()
             .map_err(|_| StoreError::Keychain)?;
@@ -54,12 +58,12 @@ impl Native for System {
                 if found != service {
                     return Err(StoreError::Keychain);
                 }
-                Ok(name)
+                Ok(CredentialName::new(name)?)
             })
             .collect()
     }
 
-    fn remove(&self, service: &str, name: &str) -> Result<bool, StoreError> {
+    fn remove(&self, service: &str, name: &CredentialName) -> Result<bool, StoreError> {
         match entry(service, name)?.delete_credential() {
             Ok(()) => Ok(true),
             Err(Error::NoEntry) => Ok(false),

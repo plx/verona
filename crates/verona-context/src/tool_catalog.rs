@@ -9,7 +9,10 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use verona_model::{id::ObjectRef, invocation::InvocationRecord};
-use verona_provider::{adapter::SourceMap, request::ToolDefinition as DeclaredTool};
+use verona_provider::{
+    adapter::SourceMap,
+    request::{PreambleSource, ToolDefinition as DeclaredTool},
+};
 use verona_store::objects::{ObjectError, ObjectStore};
 use verona_tools::{
     registry::{RegisteredTool, ToolRegistry},
@@ -46,6 +49,11 @@ impl DeferredTools {
     /// wording is independent of the inventory, even when currently empty.
     pub const INDEX: &str =
         "Optional tools may be available via tool_search. Search before calling a deferred tool.";
+
+    /// The source of the system block that holds [`DeferredTools::INDEX`],
+    /// `preamble:optional-tools`. Its presence marks an epoch that offers
+    /// the catalog.
+    pub const INDEX_SOURCE: PreambleSource<'static> = PreambleSource::Block("optional-tools");
 
     /// Whether the epoch has no deferred tools.
     #[must_use]

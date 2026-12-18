@@ -28,6 +28,8 @@
 //! from the `session.*` events (spec 3.8), comes from #368.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::str::FromStr;
 
 use crate::control::{ConfigApplied, ConfigLayer, CurrentControlState, Grant, GrantEnded};
 use crate::id::{
@@ -61,7 +63,7 @@ use crate::unwind::SignalIndex;
 /// to, so that an event from another journal is refused, and the
 /// invocations, which the messages projection reads to know where a message
 /// was presented (spec 12.3).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SessionState {
     /// The session whose journal this state was built from. Set by the first
     /// event applied.
@@ -190,6 +192,51 @@ pub enum SessionStatus {
     Active,
     /// From `session.sealed`.
     Sealed,
+}
+
+impl SessionStatus {
+    /// Every status, for parsing.
+    const ALL: [Self; 2] = [Self::Active, Self::Sealed];
+
+    /// The status as a word: `active` or `sealed`. Stores and clients write
+    /// it in this form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Sealed => "sealed",
+        }
+    }
+}
+
+impl fmt::Display for SessionStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The error from parsing a word that is not a [`SessionStatus`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown session status {0:?}")]
+pub struct UnknownSessionStatus(String);
+
+impl UnknownSessionStatus {
+    /// The word as written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SessionStatus {
+    type Err = UnknownSessionStatus;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == s)
+            .ok_or_else(|| UnknownSessionStatus(s.to_owned()))
+    }
 }
 
 /// A project assignment, with the event that recorded it.
@@ -596,7 +643,6 @@ impl ScopeIndex {
     }
 
     /// Records a scope. For the scope lifecycle reducer.
-    #[allow(dead_code, reason = "extension point for the transitions work")]
     pub(crate) fn insert(&mut self, scope: Scope) {
         self.scopes.insert(scope.id(), scope);
     }
@@ -622,8 +668,32 @@ impl AttemptIndex {
     }
 
     /// Records an attempt. For the scope lifecycle reducer.
-    #[allow(dead_code, reason = "extension point for the transitions work")]
     pub(crate) fn insert(&mut self, attempt: ScopeAttempt) {
         self.attempts.insert(attempt.id, attempt);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_status_words_round_trip() {
+        for (status, word) in [
+            (SessionStatus::Active, "active"),
+            (SessionStatus::Sealed, "sealed"),
+        ] {
+            assert_eq!(status.as_str(), word);
+            assert_eq!(status.to_string(), word);
+            assert_eq!(word.parse::<SessionStatus>(), Ok(status));
+        }
+        assert_eq!(
+            "Active".parse::<SessionStatus>(),
+            Err(UnknownSessionStatus("Active".to_owned()))
+        );
+        assert_eq!(
+            UnknownSessionStatus("archived".to_owned()).to_string(),
+            "unknown session status \"archived\""
+        );
     }
 }

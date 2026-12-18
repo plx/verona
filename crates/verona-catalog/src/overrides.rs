@@ -39,7 +39,7 @@ use crate::model::{Catalog, CatalogError};
 use crate::snapshot::{self, SNAPSHOT_DATE, SNAPSHOT_JSON};
 
 /// A parsed override file.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overrides {
     patch: Map<String, Value>,
 }
@@ -312,15 +312,13 @@ mod tests {
 
     #[test]
     fn override_file_is_read_from_disk() {
-        let dir = std::env::temp_dir().join(format!("verona-catalog-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("overrides.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("overrides.json");
         std::fs::write(&path, r#"{"acme": {"models": {"rocket-0": null}}}"#).unwrap();
         let overrides = Overrides::from_path(&path).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
         assert!(!overrides.is_empty());
 
-        let err = Overrides::from_path(&dir.join("missing.json")).unwrap_err();
+        let err = Overrides::from_path(&dir.path().join("missing.json")).unwrap_err();
         assert!(matches!(err, CatalogError::Io { .. }));
     }
 

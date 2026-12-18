@@ -1,5 +1,10 @@
 //! The headless client lists and invokes built-in, native and Claude commands (#237).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process"
+)]
+
 use serde_json::Value;
 use std::{fs, process::Command};
 use tempfile::tempdir;
@@ -74,4 +79,32 @@ fn client_lists_each_source_and_invokes_the_same_registered_definition() {
             .len(),
         2
     );
+}
+
+#[test]
+fn an_invalid_command_name_is_a_usage_error() {
+    let dir = tempdir().unwrap();
+    let rule = "use a command name that is not empty and has no '/', '\\' or whitespace";
+    for args in [
+        &["commands", "invoke", "//review"][..],
+        &["commands", "invoke", "two words"],
+        &["run", "--command", "/"],
+        &["run", "--command", "a/b"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_verona"))
+            .current_dir(dir.path())
+            .env("VERONA_HOME", dir.path().join("verona"))
+            .env("HOME", dir.path().join("home"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(rule), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!("'{}'", args[2])),
+            "{args:?}: {stderr}"
+        );
+    }
 }

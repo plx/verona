@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use verona_catalog::model::{Catalog, CatalogError, Modality, ModelKind};
+use verona_catalog::model::{Catalog, CatalogError, Modality};
 use verona_config::layer::LayerData;
 use verona_config::load::{Config, ConfigError};
 use verona_config::schema::Schema;
@@ -20,19 +20,17 @@ use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource
 use verona_credentials::secret::ExposeSecret;
 use verona_model::id::ObjectRef;
 use verona_model::refs::Timestamp;
-use verona_protocol::command::Effort as ClientEffort;
 use verona_provider::adapter::{Credentials, ProviderAdapter, Secret};
-use verona_provider::request::ReasoningEffort;
 use verona_roles::config::{RolesConfigError, load_roles};
 use verona_roles::prefs::{
-    Effort, ModelId, ParamValue, ProviderId, ProviderPreferences, RolePreference, SessionOverride,
-    Settings,
+    ParamValue, ProviderPreferences, RolePreference, SessionOverride, Settings,
 };
 use verona_roles::resolve::{
     Availability, ModelCatalog, ModelInfo, ProviderAvailability, Resolution, ResolveError,
     Resolver, ResolverInput,
 };
-use verona_roles::role::{RoleDef, RoleId, RoleKind};
+use verona_roles::role::RoleDef;
+use verona_types::{ModelId, ProviderId, ReasoningEffort, RoleId};
 
 use crate::controls::{SessionSettings, SettingsError};
 use crate::prepare::ModelConfig;
@@ -143,7 +141,19 @@ pub struct RoleCandidates {
 pub struct RoleProviders {
     providers: BTreeMap<ProviderId, (RoleProvider, health::Health)>,
     oauth: BTreeMap<ProviderId, verona_credentials::oauth::OAuthAccount>,
+    bindings: BTreeMap<ProviderId, CatalogBinding>,
+    /// Replace it through [`Self::set_catalog`], which keeps bound adapters in step.
     pub(crate) catalog: Arc<Catalog>,
+}
+
+/// Rebuilds an adapter for a model catalog. See [`RoleProviders::bind_catalog`].
+#[derive(Clone)]
+struct CatalogBinding(Arc<dyn Fn(Arc<Catalog>) -> Arc<dyn ProviderAdapter> + Send + Sync>);
+
+impl std::fmt::Debug for CatalogBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CatalogBinding")
+    }
 }
 
 impl RoleProviders {
@@ -153,8 +163,37 @@ impl RoleProviders {
         Self {
             providers: BTreeMap::new(),
             oauth: BTreeMap::new(),
+            bindings: BTreeMap::new(),
             catalog: Arc::new(catalog),
         }
+    }
+
+    /// Rebuilds the adapter registered under `id` whenever the engine
+    /// replaces this registry's catalog, as it does when a resumed session
+    /// restores the catalog it recorded. Use this for an adapter that reads
+    /// model capabilities from a catalog while lowering, so that lowering
+    /// agrees with role resolution. `bind` returns the adapter to use with
+    /// the given catalog. The registration keeps its credentials and health.
+    ///
+    /// Bind after registering `id`, with an adapter that already reads this
+    /// registry's catalog. Registering or removing `id` drops the binding.
+    pub fn bind_catalog(
+        &mut self,
+        id: impl Into<ProviderId>,
+        bind: impl Fn(Arc<Catalog>) -> Arc<dyn ProviderAdapter> + Send + Sync + 'static,
+    ) {
+        self.bindings
+            .insert(id.into(), CatalogBinding(Arc::new(bind)));
+    }
+
+    /// Replaces the catalog and rebuilds each bound adapter for it.
+    pub(crate) fn set_catalog(&mut self, catalog: Arc<Catalog>) {
+        for (id, binding) in &self.bindings {
+            if let Some((transport, _)) = self.providers.get_mut(id) {
+                transport.adapter = (binding.0)(Arc::clone(&catalog));
+            }
+        }
+        self.catalog = catalog;
     }
 
     /// Registers every transport credential for output and diagnostic redaction.
@@ -168,7 +207,7 @@ impl RoleProviders {
 
     pub(crate) fn supports_structured_output(&self, choice: &Resolution) -> bool {
         self.catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
+            .get(&choice.provider, &choice.model)
             .is_some_and(|m| m.features.structured_output)
     }
 
@@ -182,6 +221,7 @@ impl RoleProviders {
     ) -> Option<RoleProvider> {
         let id = id.into();
         self.oauth.remove(&id);
+        self.bindings.remove(&id);
         self.providers
             .insert(
                 id,
@@ -243,11 +283,13 @@ impl RoleProviders {
             Err(CredentialError::NotFound { .. }) => {
                 self.providers.remove(&id);
                 self.oauth.remove(&id);
+                self.bindings.remove(&id);
                 Ok(false)
             }
             Err(error) => {
                 self.providers.remove(&id);
                 self.oauth.remove(&id);
+                self.bindings.remove(&id);
                 Err(error)
             }
         }
@@ -322,8 +364,8 @@ impl RoleProviders {
         settings: &SessionSettings,
         role: &RoleId,
     ) -> Result<RoleCandidates, RoleError> {
-        use crate::session::Clock as _;
-        self.candidates_at(settings, role, crate::session::SystemClock.now())
+        use verona_types::time::{Clock as _, SystemClock};
+        self.candidates_at(settings, role, SystemClock.now())
     }
 
     pub(crate) fn candidates_at(
@@ -392,12 +434,9 @@ impl ProviderAvailability for RemainingProviders<'_> {
 
 impl ModelCatalog for RoleProviders {
     fn model_info(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelInfo> {
-        let found = self.catalog.get(provider.as_str(), model.as_str())?;
+        let found = self.catalog.get(provider, model)?;
         Some(ModelInfo {
-            kind: match found.kind {
-                ModelKind::Llm => RoleKind::Llm,
-                ModelKind::Decision => RoleKind::Decision,
-            },
+            kind: found.kind,
             tools: found.features.tools,
             reasoning: found.features.reasoning,
             vision: found.modalities.accepts(&Modality::Image),
@@ -438,37 +477,29 @@ fn resolver_input(settings: &SessionSettings) -> Result<ResolverInput, RoleError
     }
     for (id, pin) in &settings.overrides {
         let mut selection = SessionOverride::new(pin.provider.as_str(), pin.model.as_str());
-        selection.effort = pin.effort.map(|effort| match effort {
-            ClientEffort::None => Effort::None,
-            ClientEffort::Minimal => Effort::Minimal,
-            ClientEffort::Low => Effort::Low,
-            ClientEffort::Medium => Effort::Medium,
-            ClientEffort::High => Effort::High,
-            ClientEffort::Xhigh => Effort::Xhigh,
-            ClientEffort::Max => Effort::Max,
-        });
+        selection.effort = pin.effort.map(ReasoningEffort::from);
         input.overrides.insert(RoleId::from(id.as_str()), selection);
     }
     Ok(input)
 }
 
+/// The model configuration for `resolution` on `adapter`.
+///
+/// Role parameters the canonical request has no field for become request
+/// extras under the key the adapter reads for this model
+/// ([`WireDialect::extras_key`](verona_provider::adapter::WireDialect::extras_key)),
+/// so a Bedrock or Vertex Claude role sends them as Messages fields.
 pub(crate) fn model_config(
     base: &ModelConfig,
     resolution: &Resolution,
-    adapter_id: &str,
+    adapter: &dyn ProviderAdapter,
 ) -> Result<ModelConfig, RoleError> {
     let mut model = base.clone();
-    model.model = resolution.model.as_str().into();
+    model.model = resolution.model.clone();
+    let adapter_id = adapter.info().id;
+    let extras_key = adapter.dialect(&model.model).extras_key(&adapter_id);
     if let Some(effort) = resolution.settings.effort {
-        model.reasoning.get_or_insert_with(Default::default).effort = Some(match effort {
-            Effort::None => ReasoningEffort::None,
-            Effort::Minimal => ReasoningEffort::Minimal,
-            Effort::Low => ReasoningEffort::Low,
-            Effort::Medium => ReasoningEffort::Medium,
-            Effort::High => ReasoningEffort::High,
-            Effort::Xhigh => ReasoningEffort::Xhigh,
-            Effort::Max => ReasoningEffort::Max,
-        });
+        model.reasoning.get_or_insert_with(Default::default).effort = Some(effort);
     }
     for (name, value) in &resolution.settings.params {
         let invalid = |detail: &str| RoleError::Parameter {
@@ -511,7 +542,7 @@ pub(crate) fn model_config(
                 }
                 model
                     .extras
-                    .entry(adapter_id.to_owned())
+                    .entry(extras_key.to_owned())
                     .or_default()
                     .insert(name.clone(), value);
             }
@@ -534,7 +565,7 @@ mod tests {
     use verona_config::load::Loader;
     use verona_content::item::{Item, Role};
     use verona_model::id::InvocationId;
-    use verona_protocol::command::Control;
+    use verona_protocol::command::{Control, Effort as ClientEffort};
     use verona_protocol::event::{ClientEvent, Durable, Ephemeral, ErrorKind};
     use verona_provider::adapter::AdapterInfo;
     use verona_roles::resolve::Trace;
@@ -653,16 +684,88 @@ mod tests {
     }
 
     #[test]
+    fn role_parameters_go_under_the_extras_key_of_the_adapter_dialect() {
+        use verona_provider::adapter::WireDialect;
+
+        let mut registry = RoleProviders::new(Catalog::default());
+        registry.register("beta", scripted("beta"), Credentials::None);
+        let mut settings = SessionSettings::default();
+        settings.ambient = configured(&["beta"]).values().clone();
+        let choice = registry
+            .candidates(&settings, &"main".into())
+            .expect("beta serves main")
+            .primary;
+        for (id, dialect, key) in [
+            ("bedrock", WireDialect::Messages, "anthropic"),
+            ("vertex", WireDialect::Messages, "anthropic"),
+            ("azure.r.d", WireDialect::Responses, "azure.r.d"),
+            ("lab", WireDialect::ChatCompletions, "lab"),
+        ] {
+            let adapter = ScriptedProvider::new(
+                Script::new()
+                    .adapter_info(AdapterInfo::new(id, "test"))
+                    .dialect(dialect),
+            );
+            let config =
+                model_config(&ModelConfig::new("base"), &choice, &adapter).expect("settings");
+            assert_eq!(config.model.as_str(), "two");
+            assert_eq!(config.output.max_output_tokens, Some(42));
+            assert_eq!(config.extras.keys().collect::<Vec<_>>(), [key], "{id}");
+            assert_eq!(config.extras[key]["temperature"], 0.25, "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_extended_cache_lifetime_follows_the_messages_dialect() {
+        use verona_provider::adapter::WireDialect;
+        use verona_provider::request::CacheTtl;
+
+        let config = Loader::new()
+            .defaults(configured(&["beta"]).values().clone())
+            .flag("prompt_cache.anthropic_ttl='1h'")
+            .load()
+            .expect("config");
+        for (id, dialect, expected) in [
+            ("bedrock", WireDialect::Messages, CacheTtl::Extended),
+            ("azure.r.d", WireDialect::Responses, CacheTtl::Default),
+        ] {
+            let mut h = harness(&config);
+            let adapter = Arc::new(ScriptedProvider::new(
+                Script::new()
+                    .adapter_info(AdapterInfo::new(id, "test"))
+                    .dialect(dialect)
+                    .turn(Turn::new().text("done")),
+            ));
+            h.agent
+                .providers
+                .register("beta", adapter.clone(), Credentials::None);
+            invoke(&mut h.agent).await;
+            let request = &adapter.canonical_requests()[0];
+            let ttls: Vec<_> = request
+                .items
+                .iter()
+                .filter_map(|item| item.cache_breakpoint.map(|b| b.ttl))
+                .collect();
+            assert!(!ttls.is_empty(), "{id}");
+            assert!(ttls.iter().all(|ttl| *ttl == expected), "{id}: {ttls:?}");
+        }
+    }
+
+    #[test]
     fn only_transports_with_resolved_keys_enter_the_registry() {
-        use verona_credentials::resolve::CredentialsConfig;
+        use verona_credentials::resolve::{CredentialsConfig, default_env_vars};
         let mut providers = RoleProviders::new(Catalog::default());
         let adapter = scripted("keyed");
         let config = CredentialsConfig::default();
+        let [name] = default_env_vars("anthropic") else {
+            panic!("anthropic has one default key variable");
+        };
         let available = CredentialResolver::with_env(
             config.clone(),
-            BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), "test-only".to_owned())]),
+            BTreeMap::from([((*name).to_owned(), "test-only".to_owned())]),
+            None,
         );
-        let missing = CredentialResolver::with_env(config, BTreeMap::new());
+        let missing = CredentialResolver::with_env(config, BTreeMap::new(), None);
         assert!(
             providers
                 .register_api_key("anthropic", adapter.clone(), &available)
@@ -690,7 +793,10 @@ mod tests {
 
         let home = tempfile::tempdir().expect("isolated home");
         let layout = verona_config::paths::StorageLayout::under_home(home.path());
-        let account = OAuthAccount::new(&CredentialStore::new(&layout), "alpha");
+        let account = OAuthAccount::new(
+            &CredentialStore::new(&layout),
+            "alpha".parse().expect("valid credential name"),
+        );
         let mut run = harness(&configured(&["alpha"]));
         let id = ProviderId::from("alpha");
         run.agent.providers.register_resolved(
@@ -799,7 +905,9 @@ mod tests {
         assert_eq!(requests[0].model.as_str(), "two");
         assert_eq!(requests[0].output.max_output_tokens, Some(42));
         assert_eq!(requests[0].parallel_tool_calls, Some(false));
-        assert_eq!(requests[0].extras["adapter-b"]["temperature"], 0.25);
+        // Scripted adapters speak Messages unless told otherwise, so the
+        // parameter goes where every Messages adapter reads it.
+        assert_eq!(requests[0].extras["anthropic"]["temperature"], 0.25);
         assert_eq!(
             requests[0].reasoning.expect("reasoning").effort,
             Some(ReasoningEffort::High)
@@ -812,7 +920,7 @@ mod tests {
         assert_eq!(one.role.as_str(), "main");
         assert_eq!(one.provider.as_str(), "alpha");
         assert_eq!(two.provider.as_str(), "beta");
-        assert_eq!(two.settings.effort, Some(Effort::High));
+        assert_eq!(two.settings.effort, Some(ReasoningEffort::High));
         assert_ne!(one.trace_ref, two.trace_ref);
         assert_eq!(session.state(), replay.state());
     }
@@ -849,7 +957,7 @@ mod tests {
         assert_eq!(pinned.served_by.as_str(), "summary");
         assert_eq!(pinned.provider.as_str(), "beta");
         assert_eq!(pinned.model.as_str(), "pinned");
-        assert_eq!(pinned.settings.effort, Some(Effort::Max));
+        assert_eq!(pinned.settings.effort, Some(ReasoningEffort::Max));
         assert_eq!(recorded(h.agent.session(), first), original);
         assert_eq!(h.beta.canonical_requests()[0].model.as_str(), "pinned");
 

@@ -92,12 +92,13 @@ fn enter() -> Turn {
 #[tokio::test]
 async fn staged_counts_follow_roles_and_replay_starts_cold() {
     use crate::prepare::RequestCosts;
-    use verona_provider::adapter::AdapterInfo;
+    use verona_provider::adapter::{AdapterInfo, WireDialect};
     use verona_tokens::estimator::EstimatorRegistry;
 
     // The transport stays scripted. Its identity selects real offline vocabularies.
     let script = Script::new()
         .adapter_info(AdapterInfo::new("openai", "test"))
+        .dialect(WireDialect::Responses)
         .turn(enter())
         .turn(Turn::new().text("review").tokens(3000, 1))
         .turn(Turn::new().text("return").tokens(5000, 1))
@@ -131,7 +132,9 @@ async fn staged_counts_follow_roles_and_replay_starts_cold() {
         let requests = provider.canonical_requests();
         let request: &verona_provider::request::CanonicalRequest = &requests[index];
         let estimator = registry.estimator_for("openai", request.model.as_str());
-        RequestCosts::count(request, estimator.as_ref()).total_tokens()
+        RequestCosts::count(request, estimator.as_ref())
+            .total_tokens()
+            .get()
     };
 
     agent.run().await.unwrap();

@@ -192,11 +192,7 @@ impl AgentLoop {
             prepared.input.preamble_ref,
             true,
         )?;
-        let Some(model) = self
-            .providers
-            .catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
-        else {
+        let Some(model) = self.providers.catalog.get(&choice.provider, &choice.model) else {
             return Ok(None);
         };
         let limits = fit_thresholds(
@@ -205,7 +201,7 @@ impl AgentLoop {
             crate::prepare::DEFAULT_SOFT_PERCENT,
         )
         .expect("valid percentage");
-        if estimate.estimated > limits.budget_tokens() || deadline.elapsed() {
+        if estimate.estimated.get() > limits.budget_tokens() || deadline.elapsed() {
             return Ok(None);
         }
 
@@ -215,7 +211,14 @@ impl AgentLoop {
         dispatch.deadline = deadline;
         invocations.push(invocation);
         let (observed, output) = self
-            .send_summary(dispatch, &choice, &provider, prepared.lowered, &estimate)
+            .send_summary(
+                dispatch,
+                &choice,
+                &provider,
+                prepared.lowered,
+                &estimate,
+                op.context.cancellation(),
+            )
             .await?;
         let Some(output) = output else {
             return Ok(Some(Outcome {
@@ -253,17 +256,13 @@ impl AgentLoop {
         choice: &Resolution,
         provider: &RoleProvider,
     ) -> Result<Option<PreparedInvocation>, LoopError> {
-        let Some(model) = self
-            .providers
-            .catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
-        else {
+        let Some(model) = self.providers.catalog.get(&choice.provider, &choice.model) else {
             return Ok(None);
         };
         let mut config = model_config(
             &ModelConfig::new(choice.model.as_str()),
             choice,
-            &provider.adapter.info().id,
+            &*provider.adapter,
         )?;
         // No role parameter can add tools or override the isolated input.
         if model.kind != ModelKind::Llm
@@ -273,7 +272,7 @@ impl AgentLoop {
             return Ok(None);
         }
         config.tool_choice = ToolChoice::None;
-        let max = u32::try_from(model.output_limit.min(1024)).expect("bounded");
+        let max = u32::try_from(model.output_limit).map_or(1024, |limit| limit.min(1024));
         config.output.max_output_tokens =
             Some(config.output.max_output_tokens.unwrap_or(max).min(max));
         let session = &self.session;

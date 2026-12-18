@@ -34,11 +34,11 @@ fn calls(items: &[(&str, &str, Value)]) -> String {
 fn fixture() -> Fixture {
     let f = Fixture::new();
     for name in ["guide", "extra"] {
-        let dir = f.0.join(".verona/skills").join(name);
+        let dir = f.root.join(".verona/skills").join(name);
         std::fs::create_dir_all(dir.join("references")).expect("create package");
         std::fs::write(dir.join("SKILL.md"),format!("---\nname: {name}\ndescription: Package {name}.\n---\nSecret activation body for {name}.\n")).expect("write manifest");
     }
-    let dir = f.0.join(".verona/skills/guide");
+    let dir = f.root.join(".verona/skills/guide");
     std::fs::write(
         dir.join("references/data.txt"),
         "Immutable observation from bundle.",
@@ -84,6 +84,16 @@ async fn grouped_activations_load_once_and_bundled_reads_and_scripts_use_normal_
                         "file",
                         "read",
                         json!({"path":"skill://guide/references/data.txt"}),
+                    ),
+                    (
+                        "wide",
+                        "read",
+                        json!({"path":"skill://\u{ff47}\u{ff55}\u{ff49}\u{ff44}\u{ff45}/references/data.txt"}),
+                    ),
+                    (
+                        "invalid",
+                        "read",
+                        json!({"path":"skill://Guide/references/data.txt"}),
                     ),
                     (
                         "script",
@@ -140,16 +150,34 @@ async fn grouped_activations_load_once_and_bundled_reads_and_scripts_use_normal_
     for id in ["first", "ordinary", "extra", "again"] {
         assert_ne!(tool_result(&requests[1], id)["is_error"], true);
     }
-    assert!(
-        tool_result(&requests[2], "file")["content"]
-            .to_string()
-            .contains("Immutable observation from bundle.")
-    );
+    assert_bundled_reads(&requests[2]);
     assert_eq!(
-        std::fs::read_to_string(f.0.join("skill-effect")).unwrap(),
+        std::fs::read_to_string(f.root.join("skill-effect")).unwrap(),
         "ran bundled check"
     );
     assert_activation_journal(&f);
+}
+
+/// `skill://` reads by the stored name and by a full-width spelling of it
+/// both resolve; a name that breaks the naming rule is refused.
+#[cfg(unix)]
+fn assert_bundled_reads(request: &Value) {
+    for id in ["file", "wide"] {
+        assert!(
+            tool_result(request, id)["content"]
+                .to_string()
+                .contains("Immutable observation from bundle."),
+            "{id}"
+        );
+    }
+    let invalid = tool_result(request, "invalid");
+    assert_eq!(invalid["is_error"], true);
+    assert!(
+        invalid["content"]
+            .to_string()
+            .contains("invalid skill name: use lowercase letters, numbers or hyphens"),
+        "{invalid}"
+    );
 }
 
 #[cfg(unix)]
@@ -158,8 +186,9 @@ fn assert_activation_journal(f: &Fixture) {
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_model::{entry::EntryBody, id::Seq, transition::ContextTransition};
     use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
-    let data = StorageLayout::under_home(f.0.join("home"))
-        .project_data(&ProjectIdentity::resolve(&f.0).expect("fixture project"));
+    let data = StorageLayout::under_home(f.root.join("home"))
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture project"))
+        .expect("project data");
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).expect("fixture store");
     let rows = store
         .read_events(
@@ -223,7 +252,7 @@ async fn a_resumed_session_can_activate_a_removed_manifest_from_its_epoch() {
     );
     let result: Value = serde_json::from_slice(&started.stdout).unwrap();
     let id = result["session"].as_str().unwrap();
-    std::fs::remove_file(f.0.join(".verona/skills/guide/SKILL.md")).unwrap();
+    std::fs::remove_file(f.root.join(".verona/skills/guide/SKILL.md")).unwrap();
     let resumed = f
         .subcommand(&server.uri(), "sessions")
         .args(["resume", id, "--prompt", "Use the guide.", "--json"])
@@ -251,7 +280,7 @@ async fn a_resumed_session_can_activate_a_removed_manifest_from_its_epoch() {
 async fn a_competing_scope_finish_and_skill_load_use_the_first_context_action() {
     for load_first in [true, false] {
         let f = fixture();
-        let commands = f.0.join(".verona/commands");
+        let commands = f.root.join(".verona/commands");
         std::fs::create_dir_all(&commands).unwrap();
         std::fs::write(commands.join("task.md"),"---\ndescription: Task\ntool_grants: [scope_finish]\nresult_contract: {type: boolean}\n---\nComplete.").unwrap();
         let server = MockServer::start().await;
@@ -317,7 +346,7 @@ async fn a_competing_scope_finish_and_skill_load_use_the_first_context_action() 
 #[tokio::test]
 async fn a_skill_cannot_grant_file_or_shell_permissions() {
     let f = fixture();
-    let config = f.0.join("home/config");
+    let config = f.root.join("home/config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("config.toml"),"[[permissions.rules]]\neffect='deny'\ntool={name='read'}\nargs=[{path={anchor='workspace',glob='.verona/skills/guide/references/data.txt'}}]\n[[permissions.rules]]\neffect='deny'\ntool={name='shell'}\n").unwrap();
     let server = MockServer::start().await;
@@ -331,6 +360,16 @@ async fn a_skill_cannot_grant_file_or_shell_permissions() {
                         "file",
                         "read",
                         json!({"path":"skill://guide/references/data.txt"}),
+                    ),
+                    (
+                        "wide",
+                        "read",
+                        json!({"path":"skill://\u{ff47}\u{ff55}\u{ff49}\u{ff44}\u{ff45}/references/data.txt"}),
+                    ),
+                    (
+                        "invalid",
+                        "read",
+                        json!({"path":"skill://Guide/references/data.txt"}),
                     ),
                     (
                         "script",
@@ -366,5 +405,5 @@ async fn a_skill_cannot_grant_file_or_shell_permissions() {
             .to_string()
             .contains("Immutable observation from bundle.")
     );
-    assert!(!f.0.join("skill-effect").exists());
+    assert!(!f.root.join("skill-effect").exists());
 }

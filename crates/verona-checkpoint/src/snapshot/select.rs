@@ -1,25 +1,38 @@
 //! Working-tree selection, exclusion priority and recorded omissions (#190).
+//!
+//! The agent ignore file excludes paths from a checkpoint. Selection reads
+//! only the one at the checkout root, named [`DEFAULT_AGENT_IGNORE_FILE`],
+//! together with `.worktreeinclude` beside it. That differs on purpose from
+//! the file tools, which honor agent ignore files in every directory and
+//! above the root, under a name the host can configure
+//! (`verona_tools_fs::ignore::IgnoreOptions`). What a snapshot excludes
+//! decides what a later restore leaves alone, so it comes from the checkout
+//! alone, the same way at capture and at restore, whatever a session's tool
+//! settings are or whatever lies above the checkout. A file excluded only by
+//! a nested agent ignore file is still captured; the tools keep the agent
+//! away from it either way (#745).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use anyhow::{Result, ensure};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use verona_tools_fs::ignore::DEFAULT_AGENT_IGNORE_FILE;
 
-use super::{GitCheckpoints, metadata, tree};
+use super::{CheckpointPath, GitCheckpoints, metadata, tree};
 
 pub(super) struct Selection {
-    pub(super) files: BTreeMap<PathBuf, u32>,
-    pub(super) skipped: Vec<PathBuf>,
-    pub(super) excluded: BTreeSet<PathBuf>,
+    pub(super) files: BTreeMap<CheckpointPath, u32>,
+    pub(super) skipped: Vec<CheckpointPath>,
+    pub(super) excluded: BTreeSet<CheckpointPath>,
 }
 
 impl GitCheckpoints {
     pub(super) fn select(&self, record_exclusions: bool) -> Result<Selection> {
-        let exclude = patterns(&self.root, ".veronaignore")?;
+        let exclude = patterns(&self.root, DEFAULT_AGENT_IGNORE_FILE)?;
         let include = patterns(&self.root, ".worktreeinclude")?;
         let git = metadata(&self.root.join(".git"))?.is_some();
         let tracked = if git {
@@ -77,7 +90,7 @@ impl GitCheckpoints {
         Ok(selected)
     }
 
-    fn paths(&self, checkout: bool, flags: &[&str]) -> Result<BTreeSet<PathBuf>> {
+    fn paths(&self, checkout: bool, flags: &[&str]) -> Result<BTreeSet<CheckpointPath>> {
         let mut command = tree::git(&self.root);
         if !checkout {
             // Don't discover a containing checkout when the supplied root
@@ -86,7 +99,8 @@ impl GitCheckpoints {
                 .env("GIT_DIR", &self.database)
                 .env("GIT_WORK_TREE", &self.root);
         }
-        let bytes = tree::run(command.args(["ls-files", "-z"]).args(flags))?;
+        command.args(["ls-files", "-z"]).args(flags);
+        let bytes = tree::run(command)?;
         bytes
             .split(|&b| b == 0)
             .filter(|p| !p.is_empty() && !p.ends_with(b"/"))

@@ -37,9 +37,10 @@ and [Claude inference profile IDs](https://platform.claude.com/docs/en/build-wit
 
 ```rust
 use futures::StreamExt;
+use tokio_util::sync::CancellationToken;
 use verona_content::item::{Item, Role};
 use verona_provider::{
-    adapter::{CancelToken, Credentials, ProviderAdapter},
+    adapter::{Credentials, ProviderAdapter},
     request::{CanonicalRequest, RequestItem},
 };
 use verona_provider_cloud::bedrock::Bedrock;
@@ -48,7 +49,7 @@ let client = Bedrock::load().await;
 let mut request = CanonicalRequest::new("us.anthropic.claude-sonnet-4-6");
 request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));
 let prepared = client.lower(&request)?;
-let mut events = client.stream(prepared, Credentials::None, CancelToken::new());
+let mut events = client.stream(prepared, Credentials::None, CancellationToken::new());
 while let Some(event) = events.next().await {
     let event = event?;
     // Handle the canonical provider event.
@@ -67,8 +68,10 @@ The adapter disables SDK retries. Each retry decision belongs to the caller.
 models require an explicit inference profile. The adapter preserves the
 supplied prefix and never opts into cross-region routing automatically.
 Use the `anthropic` extras namespace for Messages options, including the
-`betas` array. The adapter places the version and beta flags in the request
-body, passes the deployment in the operation path and uses
+`betas` array. The adapter reports the Messages wire dialect, so the engine
+puts role parameters such as `temperature` there too. Extras under
+`bedrock` are rejected. The adapter places the version and beta flags in
+the request body, passes the deployment in the operation path and uses
 [InvokeModelWithResponseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithResponseStream.html).
 It accepts inline images, rejects document blocks and limits the encoded
 body to 25,000,000 bytes. Account or model restrictions can be tighter.

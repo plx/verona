@@ -17,8 +17,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `TokenizerFamily` id, which keys the cache and calibration. The ids in
   `FAMILIES` and `ENCODINGS` spell out the pinned `ctok-rs` and
   `tiktoken-rs` versions, so a PR that bumps a pin renames them.
-- Never compare or add a baseline count and an estimated, billed or budget
-  count without `InputEstimate::at_baseline`. Today all are `u64` (#773).
+- Convert `BaselineTokens` to `BilledTokens` only through
+  `InputEstimate::at_baseline` or a conversion that
+  `crates/verona-types/src/tokens.rs` lists, never through `get()` and
+  `new()`. Keep `adjusted` private.
 - `InputEstimate` and `Reconciliation` keep a serde form older journals
   read; `verona-core` drops calibration it cannot parse.
 - Every estimator counts `""` as zero, and `HeuristicEstimator` over-counts

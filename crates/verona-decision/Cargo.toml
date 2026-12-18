@@ -24,9 +24,9 @@ verona-tokens = { workspace = true }
 regex = { workspace = true }
 verona-config = { workspace = true }
 verona-credentials = { workspace = true }
-verona-content = { workspace = true }
 verona-types = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
 # Keep stored option probabilities and confidence on the same side of a cutoff.
@@ -34,6 +34,7 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 verona-testkit = { workspace = true }
 wiremock = { workspace = true }
 proptest = { workspace = true }

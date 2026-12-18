@@ -61,7 +61,7 @@ async fn sessions_list_show_and_resume_continue_the_selected_journal() {
         ),
         json!([])
     );
-    assert!(!f.0.join("home").exists());
+    assert!(!f.root.join("home").exists());
     let first = start(&f, &url, "original first prompt").await;
     let second = start(&f, &url, "unrelated second prompt").await;
     let id = first["session"].as_str().unwrap();
@@ -134,8 +134,9 @@ fn archive_with_stale_catalog(f: &Fixture, archived: &str) -> (PathBuf, Vec<u8>)
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
     let id: SessionId = archived.parse().expect("session archive fixture");
-    let project = StorageLayout::under_home(f.0.join("home"))
-        .project_data(&ProjectIdentity::resolve(&f.0).expect("session archive fixture"));
+    let project = StorageLayout::under_home(f.root.join("home"))
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("session archive fixture"))
+        .expect("project data");
     // Capture the catalog at the moment both sessions were active. Replace
     // it below after the seal commits to simulate the crash window.
     let catalog = project.dir().join(verona_store::layout::CATALOG_FILE);
@@ -199,14 +200,14 @@ async fn sealed_sessions_keep_their_titles_and_never_win_latest_active() {
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("sealed"));
 
     // An ambient edit cannot change the stored model choice or epoch instructions.
-    std::fs::create_dir_all(f.0.join(".verona")).unwrap();
+    std::fs::create_dir_all(f.root.join(".verona")).unwrap();
     std::fs::write(
-        f.0.join(".verona/config.toml"),
+        f.root.join(".verona/config.toml"),
         "[providers.anthropic.roles.main]\nmodel='changed-after-start'\n",
     )
     .unwrap();
     std::fs::write(
-        f.0.join("AGENTS.md"),
+        f.root.join("AGENTS.md"),
         "Replacement instruction after the first run.",
     )
     .unwrap();
@@ -230,7 +231,7 @@ async fn sealed_sessions_keep_their_titles_and_never_win_latest_active() {
     let last: Value = serde_json::from_slice(&requests[2].body).unwrap();
     assert_eq!(last["model"], original["model"]);
     assert_eq!(last["system"], original["system"]);
-    let other = f.0.join("other");
+    let other = f.root.join("other");
     std::fs::create_dir(&other).unwrap();
     assert_eq!(
         read(&f, &["list", "-C", other.to_str().unwrap()]).await,
@@ -254,7 +255,7 @@ async fn sealed_sessions_keep_their_titles_and_never_win_latest_active() {
 #[tokio::test]
 async fn a_resumed_session_checks_the_current_checkout_trust_before_running_tools() {
     let f = Fixture::new();
-    let config = f.0.join(".verona");
+    let config = f.root.join(".verona");
     std::fs::create_dir(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),

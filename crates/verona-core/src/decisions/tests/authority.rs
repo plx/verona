@@ -6,7 +6,7 @@ use verona_decision::mode::{DecisionMode, Threshold};
 
 #[test]
 fn assessments_only_accept_observational_assist_at_every_binding() {
-    for key in [APPROVAL_ASSESSMENT, "custom"] {
+    for key in [APPROVAL_ASSESSMENT, DecisionPointKey::from_static("custom")] {
         for purpose in [Purpose::Ordinary, Purpose::ApprovalAssessment] {
             for shadow in [false, true] {
                 for mode in DecisionMode::ALL {
@@ -15,7 +15,7 @@ fn assessments_only_accept_observational_assist_at_every_binding() {
                     config.purpose = purpose;
                     config.policy.mode = mode;
                     let actual = Registry::new(
-                        BTreeMap::from([(DecisionPointKey::new(key).unwrap(), config)]),
+                        BTreeMap::from([(key.clone(), config)]),
                         [Backend::Portable(scripted())],
                     );
                     let ordinary = key != APPROVAL_ASSESSMENT && purpose == Purpose::Ordinary;
@@ -60,9 +60,9 @@ async fn an_assessment_is_bound_to_one_action_and_live_control_revision() {
     };
     for current in [&changed, &action] {
         let prepared = registry
-            .prepare(&mut session, "route", &action, question())
+            .prepare(&mut session, &ROUTE, &action, question())
             .unwrap();
-        let result = prepared.run(&CancelToken::new()).await.unwrap();
+        let result = prepared.run(&CancellationToken::new()).await.unwrap();
         if current == &action {
             let mut writer = Session::open(session.env().clone(), session.id()).unwrap();
             let control = ControlChange::ApprovalMode {
@@ -150,9 +150,9 @@ proptest! {
         let backend = Arc::new(ScriptedBackend::new("test-v1").then_answer(vec![answer]));
         let registry = registry(config, backend);
         let record = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap()
-            .block_on(registry.consult(&mut session, "route", &action,
+            .block_on(registry.consult(&mut session, &ROUTE, &action,
                 DecisionQuestion::yes_no("Proceed with this drawing?").unwrap(),
-                &CancelToken::new())).unwrap();
+                &CancellationToken::new())).unwrap();
         prop_assert_eq!(record.disposition, Disposition::Shadow);
         prop_assert_eq!(record.answer(), None);
         prop_assert_eq!(session.state().grants.active().count(), 0);

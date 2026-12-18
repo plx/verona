@@ -15,11 +15,24 @@
 //! - R0 ([`load`]): every `.rs` file under `crates/` parses and is reached
 //!   from a crate root, and every separate project under `crates/` is on
 //!   [`load::OUTSIDE_WORKSPACE`]. R0 has no baseline.
+//! - R1 ([`rules::r1`], #727): a field or parameter named for an id, such as
+//!   `model` or `session_id`, holds the id's newtype, not a string. A
+//!   finding in a crate that cannot depend on the newtype's crate is marked
+//!   blocked: the type has to move down first.
+//! - R2 ([`rules::r2`], #727): a field or parameter named `*_ms`,
+//!   `*_millis`, `*_secs` or `*_seconds` is not an integer, and an integer
+//!   named `tokens` or `*_tokens` is a `u64`.
 //! - R5 ([`rules::r5`]): no id type, `macro_rules!` macro, or string
 //!   constant with the same value is defined in two crates, and only
 //!   `verona-testkit` defines a `TempDir`, in test code too.
+//! - R6 ([`rules::r6`], #727): a tuple struct keeps its fields private, and
+//!   a type that derives `Debug` holds no secret in a string field or a
+//!   collection of strings.
 //! - R7 ([`rules::r7`]): an environment variable or a well-known file name
 //!   is spelled as a string literal in one crate only.
+//! - R8 ([`rules::r8`], #739): an error's `#[error("..")]` message does not
+//!   interpolate the field that `source()` returns, which a printed error
+//!   chain shows anyway.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
 //!   table of the root `GLOSSARY.md` is defined only in that row's files,
 //!   and the table matches the code.
@@ -46,7 +59,8 @@
 //! - A `#[deprecated]` item, which is the deprecation ledger's alias at a
 //!   type's old path, not a definition.
 //! - Literals in attributes (doc comments, serde renames, error messages)
-//!   and inside `env!`, `option_env!`, `concat!` and `include_*`.
+//!   and inside `env!`, `option_env!`, `concat!` and `include_*`. R8 reads
+//!   error messages as format strings, not as literals.
 //!
 //! # Exceptions and the baseline
 //!
@@ -73,6 +87,11 @@
 //! family with the baseline. The baseline's format does not depend on which
 //! rules exist.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "VERONA_UPDATE_CONVENTIONS_BASELINE rewrites the checked-in baseline"
+)]
+
 mod baseline;
 mod load;
 mod rules;
@@ -87,16 +106,24 @@ use crate::rules::{Finding, family};
 
 /// The enforced rule families. Each has a test below, and every baseline
 /// line belongs to one. R0 has no baseline, so it is not here.
-const FAMILIES: &[&str] = &["R5", "R7", "glossary"];
+const FAMILIES: &[&str] = &["R1", "R2", "R5", "R6", "R7", "R8", "glossary"];
 
 /// Exceptions that are meant to stay: the rule, the subject (the file for
 /// `R5.tempdir`, otherwise the name or the literal), and why. Extend this
 /// list deliberately.
-const ALLOWED: &[(&str, &str, &str)] = &[(
-    "R7.env",
-    "XDG_CONFIG_HOME",
-    "an operating-system variable that sandboxed commands pass through by name",
-)];
+const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "R1.id",
+        "crates/verona-mcp/src/authorization/transport.rs",
+        "rmcp's StreamableHttpClient names these parameters session_id and types them Arc<str>; \
+         they carry an MCP server's session id, not a SessionId",
+    ),
+    (
+        "R7.env",
+        "XDG_CONFIG_HOME",
+        "an operating-system variable that sandboxed commands pass through by name",
+    ),
+];
 
 /// The workspace, parsed once for every test in this file.
 fn workspace() -> &'static Workspace {
@@ -184,13 +211,33 @@ fn every_source_file_parses_and_is_reached() {
 }
 
 #[test]
+fn ids_are_held_in_their_newtypes() {
+    check("R1");
+}
+
+#[test]
+fn times_and_token_counts_have_their_types() {
+    check("R2");
+}
+
+#[test]
 fn definitions_are_not_repeated_across_crates() {
     check("R5");
 }
 
 #[test]
+fn tuple_fields_are_private_and_debug_prints_no_secret() {
+    check("R6");
+}
+
+#[test]
 fn shared_names_are_spelled_out_in_one_crate() {
     check("R7");
+}
+
+#[test]
+fn error_messages_leave_out_their_source() {
+    check("R8");
 }
 
 #[test]
@@ -276,6 +323,11 @@ fn report() {
     for (rule, [production, test, allowed]) in &per_rule {
         println!("  {rule}: {production}, {test}, {allowed}");
     }
+    let blocked = findings()
+        .iter()
+        .filter(|f| f.enforced() && rules::r1::is_blocked(f))
+        .count();
+    println!("R1.id findings marked blocked: {blocked}");
     let lines = baseline::current(findings(), FAMILIES).len();
     println!("baseline lines for the current findings: {lines}");
     for finding in findings() {

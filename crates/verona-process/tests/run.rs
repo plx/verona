@@ -1,0 +1,319 @@
+//! Blocking runs: output, timeouts and the process tree (#751).
+#![cfg(unix)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests build the std commands that verona_process::run takes, and check for perl with a short run"
+)]
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
+
+use tokio::time::Instant;
+use verona_process::{RunError, run};
+
+/// `sh -c script` with null stdin and both output streams piped.
+fn sh(script: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+/// Wait long enough for a surviving process to create `marker`, then check
+/// that it did not.
+fn assert_never_created(marker: &Path, after: Duration) {
+    thread::sleep(after);
+    assert!(
+        !marker.exists(),
+        "a process outlived the run and wrote {}",
+        marker.display()
+    );
+}
+
+#[test]
+fn captures_both_streams_and_the_status() {
+    let output = run(sh("echo out; echo err >&2; exit 3"), None).expect("run");
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"out\n");
+    assert_eq!(output.stderr, b"err\n");
+}
+
+#[test]
+fn a_stream_that_is_not_piped_is_empty() {
+    let mut command = sh("echo out; echo err >&2");
+    command.stderr(Stdio::null());
+    let output = run(command, Some(Duration::from_secs(10))).expect("run");
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"out\n");
+    assert_eq!(output.stderr, b"");
+}
+
+#[test]
+fn stdin_can_be_a_file() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let input = dir.path().join("input");
+    std::fs::write(&input, "from a file").expect("write input");
+    let mut command = sh("cat");
+    command.stdin(std::fs::File::open(&input).expect("open input"));
+    let output = run(command, None).expect("run");
+    assert_eq!(output.stdout, b"from a file");
+}
+
+#[test]
+fn a_missing_program_is_a_spawn_error() {
+    let error = run(Command::new("verona-no-such-program"), None).expect_err("spawn fails");
+    match error {
+        RunError::Spawn(source) => assert_eq!(source.kind(), std::io::ErrorKind::NotFound),
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn a_timeout_kills_a_grandchild_and_keeps_the_output() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let marker = dir.path().join("survived");
+    // The subshell is a child of the shell, and its `sleep` and `touch` are
+    // grandchildren.
+    let mut command = sh(r#"(sleep 1; touch "$MARKER") & echo started; sleep 30"#);
+    command.env("MARKER", &marker);
+    let started = Instant::now();
+    let error = run(command, Some(Duration::from_millis(300))).expect_err("times out");
+    assert!(started.elapsed() < Duration::from_secs(5), "{error:?}");
+    let RunError::TimedOut { timeout, output } = error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(timeout, Duration::from_millis(300));
+    assert_eq!(output.stdout, b"started\n");
+    assert!(!output.status.success());
+    assert_never_created(&marker, Duration::from_millis(1500));
+}
+
+#[test]
+fn a_zero_timeout_still_kills_the_command() {
+    let started = Instant::now();
+    let error = run(sh("sleep 30"), Some(Duration::ZERO)).expect_err("times out");
+    assert!(matches!(error, RunError::TimedOut { .. }), "{error:?}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn background_jobs_do_not_outlive_the_command() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let marker = dir.path().join("survived");
+    let mut command = sh(r#"(sleep 1; touch "$MARKER") & echo done"#);
+    command.env("MARKER", &marker);
+    let started = Instant::now();
+    let output = run(command, None).expect("run");
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"done\n");
+    // The background job holds stdout open; the run must not wait for it.
+    assert!(started.elapsed() < Duration::from_millis(900));
+    assert_never_created(&marker, Duration::from_millis(1500));
+}
+
+#[test]
+fn a_pipe_held_outside_the_tree_stops_capture_after_a_grace_period() {
+    // `setsid` would be clearer, but it is not installed everywhere, so the
+    // escaped process starts a session of its own through Perl where Perl
+    // exists, and the test is skipped where it does not.
+    if Command::new("perl").arg("-v").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("scratch dir");
+    // The shell exits only once the escaped process has left the group, so
+    // the kill that follows cannot reach it.
+    let mut command = sh(r#"
+        perl -e 'use POSIX; setsid(); open(my $f, ">", $ENV{READY}); close($f); sleep 3' &
+        while [ ! -e "$READY" ]; do sleep 0.01; done
+        echo started
+    "#);
+    command.env("READY", dir.path().join("ready"));
+    let started = Instant::now();
+    let output = run(command, None).expect("run");
+    let elapsed = started.elapsed();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"started\n");
+    // Capture waited out its grace period for the held pipe, then stopped.
+    assert!(elapsed >= Duration::from_millis(400), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+}
+
+#[test]
+fn a_process_outside_the_tree_cannot_keep_filling_the_capture() {
+    if Command::new("perl").arg("-v").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let closed = dir.path().join("closed");
+    // The escaped process writes to stdout, about 500 bytes a millisecond,
+    // until a write fails. Then it records how many bytes got through. It
+    // gives up after 10 seconds without recording anything.
+    let mut command = sh(r#"
+        perl -e '
+            use POSIX;
+            setsid();
+            $SIG{PIPE} = "IGNORE";
+            open(my $f, ">", $ENV{READY}); close($f);
+            my ($written, $end) = (0, time + 10);
+            while (time < $end) {
+                my $n = syswrite(STDOUT, "x" x 512);
+                if (!defined $n) {
+                    open(my $g, ">", "$ENV{CLOSED}.tmp"); print $g $written; close($g);
+                    rename("$ENV{CLOSED}.tmp", $ENV{CLOSED});
+                    exit 0;
+                }
+                $written += $n;
+                select(undef, undef, undef, 0.001);
+            }
+        ' &
+        while [ ! -e "$READY" ]; do sleep 0.01; done
+        echo started
+    "#);
+    command
+        .env("READY", dir.path().join("ready"))
+        .env("CLOSED", &closed);
+    let started = Instant::now();
+    let output = run(command, None).expect("run");
+    let elapsed = started.elapsed();
+    assert!(output.status.success());
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    // The shell's line and the escaped process's bytes, in some order.
+    let mut stdout = output.stdout;
+    let at = stdout
+        .windows(8)
+        .position(|line| line == b"started\n")
+        .expect("the shell's line");
+    stdout.drain(at..at + 8);
+    assert!(stdout.iter().all(|&byte| byte == b'x'));
+    let captured = stdout.len();
+
+    // Once the grace period is over, capture closes the pipe instead of
+    // reading it into a buffer that no one returns, so the writes fail.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let written = loop {
+        if let Ok(text) = std::fs::read_to_string(&closed) {
+            break text.trim().parse::<usize>().expect("byte count");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "capture kept reading a pipe held outside the tree"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    // What got through but was not returned is at most what the pipe holds
+    // and one more read, not what the process could write in 10 seconds.
+    assert!(
+        written >= captured,
+        "{written} written, {captured} captured"
+    );
+    assert!(
+        written - captured < 1 << 20,
+        "{written} written, {captured} captured"
+    );
+}
+
+#[test]
+fn capture_lets_go_of_a_silent_pipe_held_outside_the_tree() {
+    if Command::new("perl").arg("-v").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let (go, outcome) = (dir.path().join("go"), dir.path().join("outcome"));
+    // The escaped process holds stdout without writing until the test tells
+    // it to. Then it writes once and records whether the write went through.
+    // It gives up after 10 seconds without recording anything.
+    let mut command = sh(r#"
+        perl -e '
+            use POSIX;
+            setsid();
+            $SIG{PIPE} = "IGNORE";
+            open(my $f, ">", $ENV{READY}); close($f);
+            my $end = time + 10;
+            until (-e $ENV{GO}) {
+                exit 1 if time > $end;
+                select(undef, undef, undef, 0.01);
+            }
+            my $outcome = defined(syswrite(STDOUT, "x")) ? "written"
+                : $! == EPIPE ? "EPIPE" : "failed: $!";
+            open(my $g, ">", "$ENV{OUTCOME}.tmp"); print $g $outcome; close($g);
+            rename("$ENV{OUTCOME}.tmp", $ENV{OUTCOME});
+        ' &
+        while [ ! -e "$READY" ]; do sleep 0.01; done
+        echo started
+    "#);
+    command
+        .env("READY", dir.path().join("ready"))
+        .env("GO", &go)
+        .env("OUTCOME", &outcome);
+    let output = run(command, None).expect("run");
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"started\n");
+
+    // When capture stopped, the thread reading stdout was woken, so it can
+    // close the read end without waiting for the escaped process to write.
+    // Give it a moment to run, then have the process write for the first
+    // time since the command exited. A reader still blocked in `read` would
+    // take that write, so it would go through.
+    thread::sleep(Duration::from_millis(250));
+    std::fs::write(&go, "").expect("tell the process to write");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let outcome = loop {
+        if let Ok(text) = std::fs::read_to_string(&outcome) {
+            break text;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the escaped process should record its write"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(outcome, "EPIPE", "capture kept the pipe's read end open");
+}
+
+#[test]
+fn the_command_leads_a_process_group_in_the_harness_session() {
+    use rustix::process::{Pid, getpgid, getsid};
+
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let pid_file = dir.path().join("pid");
+    let mut command = sh(r#"echo $$ > "$PID_FILE.tmp"; mv "$PID_FILE.tmp" "$PID_FILE"; sleep 5"#);
+    command.env("PID_FILE", &pid_file);
+    let running = thread::spawn(move || run(command, Some(Duration::from_secs(20))));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pid = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file) {
+            break text.trim().parse::<i32>().expect("pid");
+        }
+        assert!(Instant::now() < deadline, "the script should start");
+        thread::sleep(Duration::from_millis(10));
+    };
+    let pid = Pid::from_raw(pid).expect("nonzero pid");
+    assert_eq!(getpgid(Some(pid)).expect("pgid"), pid);
+    assert_eq!(
+        getsid(Some(pid)).expect("child session"),
+        getsid(None).expect("own session")
+    );
+    let output = running.join().expect("join").expect("run");
+    assert!(output.status.success());
+}
+
+#[test]
+fn debug_output_does_not_show_what_the_command_wrote() {
+    let error = run(
+        sh("echo secret-value; sleep 30"),
+        Some(Duration::from_millis(200)),
+    )
+    .expect_err("times out");
+    let RunError::TimedOut { output, .. } = &error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(output.stdout, b"secret-value\n");
+    assert!(!format!("{error:?}").contains("secret-value"));
+    assert!(!error.to_string().contains("secret-value"));
+}

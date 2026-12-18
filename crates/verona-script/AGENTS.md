@@ -29,8 +29,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   or the output of `render::declaration` says so.
 - `Runtime` methods block; call them on a blocking thread, as `advance`
   (`crates/verona-script/src/tools.rs`) does.
-- Every child process has a deadline. Today `MontyRuntime::new` runs the
-  worker's `--version` with `std::process::Command` and no timeout (#751).
+- Every child process has a deadline. Run one with `verona_process::run`,
+  as `MontyRuntime::new` runs the worker's `--version`.
 
 ## Types
 

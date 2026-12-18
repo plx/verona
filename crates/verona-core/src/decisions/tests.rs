@@ -29,6 +29,27 @@ use verona_store::{
     search::ArchiveQuery,
 };
 
+/// The ordinary point these tests configure.
+const ROUTE: DecisionPointKey = DecisionPointKey::from_static("route");
+
+#[test]
+fn every_reserved_point_is_the_key_configuration_names() {
+    use crate::decisions::turn::{ROUTING, STOP_CHECK, observes};
+    for (reserved, text) in [
+        (APPROVAL_ASSESSMENT, "approval_assessment"),
+        (ROUTING, "routing"),
+        (STOP_CHECK, "stop_check"),
+    ] {
+        assert_eq!(reserved, DecisionPointKey::new(text).unwrap());
+        assert_eq!(reserved.as_str(), text);
+        let configured: BTreeMap<DecisionPointKey, u8> =
+            serde_json::from_value(json!({ text: 1 })).unwrap();
+        assert_eq!(configured.get(&reserved), Some(&1));
+    }
+    assert!(observes(&ROUTING) && observes(&STOP_CHECK));
+    assert!(!observes(&APPROVAL_ASSESSMENT) && !observes(&ROUTE));
+}
+
 fn start(env: SessionEnv) -> Session {
     let mut session = Session::create(env).unwrap();
     session.start_epoch(&RequestPreamble::default()).unwrap();
@@ -58,7 +79,7 @@ fn point() -> Point {
 
 fn registry(point: Point, backend: Arc<ScriptedBackend>) -> Registry {
     Registry::new(
-        BTreeMap::from([(DecisionPointKey::new("route").unwrap(), point)]),
+        BTreeMap::from([(ROUTE, point)]),
         [Backend::Portable(backend)],
     )
     .unwrap()
@@ -81,7 +102,13 @@ fn scripted() -> Arc<ScriptedBackend> {
 
 async fn consult(s: &mut Session, registry: &Registry, question: DecisionQuestion) -> ResultRecord {
     registry
-        .consult(s, "route", &Subject::Session, question, &CancelToken::new())
+        .consult(
+            s,
+            &ROUTE,
+            &Subject::Session,
+            question,
+            &CancellationToken::new(),
+        )
         .await
         .unwrap()
 }
@@ -132,10 +159,10 @@ async fn each_invocation_identifies_its_selected_output_and_absent_output_is_inc
         let result = registry
             .consult(
                 agent.session_mut(),
-                "route",
+                &ROUTE,
                 &subject,
                 question(),
-                &CancelToken::new(),
+                &CancellationToken::new(),
             )
             .await
             .unwrap();
@@ -155,12 +182,12 @@ async fn each_invocation_identifies_its_selected_output_and_absent_output_is_inc
     let absent = registry
         .consult(
             agent.session_mut(),
-            "route",
+            &ROUTE,
             &Subject::Invocation {
                 invocation_id: empty,
             },
             question(),
-            &CancelToken::new(),
+            &CancellationToken::new(),
         )
         .await
         .unwrap();
@@ -202,10 +229,10 @@ async fn only_admitted_answers_are_used_and_bundle_replay_needs_no_provider() {
     let low = registry
         .consult(
             &mut s,
-            "route",
+            &ROUTE,
             &Subject::Session,
             question(),
-            &CancelToken::new(),
+            &CancellationToken::new(),
         )
         .await
         .unwrap();
@@ -292,10 +319,10 @@ async fn malformed_and_unavailable_backends_cannot_change_authority_or_leak_erro
         let result = registry
             .consult(
                 &mut s,
-                "route",
+                &ROUTE,
                 &Subject::Session,
                 question(),
-                &CancelToken::new(),
+                &CancellationToken::new(),
             )
             .await
             .unwrap();
@@ -332,7 +359,7 @@ async fn shadow_action_is_frozen_before_approval_and_never_used() {
     );
     let registry = registry(point(), backend.clone());
     let work = registry
-        .prepare(&mut s, "route", &subject, question())
+        .prepare(&mut s, &ROUTE, &subject, question())
         .unwrap();
     assert_eq!(backend.calls().len(), 0);
     let prepared = records(&s).unwrap();
@@ -342,7 +369,7 @@ async fn shadow_action_is_frozen_before_approval_and_never_used() {
         panic!("missing input")
     };
     assert_eq!(request.subject, original);
-    let completed = work.run(&CancelToken::new()).await.unwrap();
+    let completed = work.run(&CancellationToken::new()).await.unwrap();
     let Subject::Tool { call, .. } = &mut subject else {
         unreachable!()
     };
@@ -352,7 +379,13 @@ async fn shadow_action_is_frozen_before_approval_and_never_used() {
     assert_eq!(result.answer(), None);
     assert!(backend.calls()[0].state.render().contains("sketch.txt"));
     let result = registry
-        .consult(&mut s, "route", &original, question(), &CancelToken::new())
+        .consult(
+            &mut s,
+            &ROUTE,
+            &original,
+            question(),
+            &CancellationToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(result.disposition, Disposition::Shadow);
@@ -367,7 +400,7 @@ async fn concurrent_writer_changes_to_controls_grants_and_inbox_invalidate_a_res
         let mut s = fixture();
         let registry = registry(point(), scripted());
         let work = registry
-            .prepare(&mut s, "route", &Subject::Session, question())
+            .prepare(&mut s, &ROUTE, &Subject::Session, question())
             .unwrap();
         let mut other = Session::open(s.env().clone(), s.id()).unwrap();
         let event = other.next_id();
@@ -402,7 +435,7 @@ async fn concurrent_writer_changes_to_controls_grants_and_inbox_invalidate_a_res
         other
             .commit(vec![EventDraft::new(event, ActorRef::Harness, payload)])
             .unwrap();
-        let completed = work.run(&CancelToken::new()).await.unwrap();
+        let completed = work.run(&CancellationToken::new()).await.unwrap();
         let result = completed.commit(&mut s, &Subject::Session).unwrap();
         assert_eq!(result.answer().is_some(), change == "unrelated", "{change}");
         assert_eq!(
@@ -422,19 +455,19 @@ async fn deadline_cancellation_and_incomplete_work_never_return_an_answer() {
     let registry = registry(point(), backend.clone());
     let prepare = |s: &mut Session| {
         registry
-            .prepare(s, "route", &Subject::Session, question())
+            .prepare(s, &ROUTE, &Subject::Session, question())
             .unwrap()
     };
     let late = prepare(&mut s);
     tokio::time::advance(Duration::from_secs(5)).await;
     let result = late
-        .run(&CancelToken::new())
+        .run(&CancellationToken::new())
         .await
         .unwrap()
         .commit(&mut s, &Subject::Session)
         .unwrap();
     assert_eq!(result.observation.status, Status::Timeout);
-    let token = CancelToken::new();
+    let token = CancellationToken::new();
     token.cancel();
     let result = prepare(&mut s)
         .run(&token)
@@ -444,7 +477,7 @@ async fn deadline_cancellation_and_incomplete_work_never_return_an_answer() {
         .unwrap();
     assert_eq!(result.observation.status, Status::Cancelled);
     assert_eq!(backend.calls().len(), 0);
-    let token = CancelToken::new();
+    let token = CancellationToken::new();
     let completed = prepare(&mut s).run(&token).await.unwrap();
     token.cancel();
     let result = completed.commit(&mut s, &Subject::Session).unwrap();
@@ -469,10 +502,10 @@ async fn input_cap_and_ineligible_blocks_are_explicit() {
     let result = registry(config, backend.clone())
         .consult(
             &mut s,
-            "route",
+            &ROUTE,
             &Subject::Session,
             question(),
-            &CancelToken::new(),
+            &CancellationToken::new(),
         )
         .await
         .unwrap();
@@ -497,10 +530,10 @@ async fn input_cap_and_ineligible_blocks_are_explicit() {
     let result = registry(point(), backend.clone())
         .consult(
             &mut s,
-            "route",
+            &ROUTE,
             &Subject::Session,
             question(),
-            &CancelToken::new(),
+            &CancellationToken::new(),
         )
         .await
         .unwrap();
@@ -518,7 +551,7 @@ async fn input_cap_and_ineligible_blocks_are_explicit() {
 #[test]
 fn bad_configuration_and_model_authored_exports_cannot_impersonate_an_observation() {
     let mut s = fixture();
-    let config = |p: Point| BTreeMap::from([(DecisionPointKey::new("route").unwrap(), p)]);
+    let config = |p: Point| BTreeMap::from([(ROUTE, p)]);
     assert!(Registry::new(config(point()), []).is_err());
     let mut p = point();
     p.timeout_ms = 0;
@@ -612,14 +645,15 @@ impl DecisionBackend for Delayed {
 async fn caller_can_cancel_in_flight_and_hung_backends_are_bounded() {
     let mut s = fixture();
     let registry = Registry::new(
-        BTreeMap::from([(DecisionPointKey::new("route").unwrap(), point())]),
+        BTreeMap::from([(ROUTE, point())]),
         [Backend::Portable(Arc::new(Delayed))],
     )
     .unwrap();
-    let token = CancelToken::new();
+    let token = CancellationToken::new();
     let start = Instant::now();
+    let route = ROUTE;
     let (record, ()) = tokio::join!(
-        registry.consult(&mut s, "route", &Subject::Session, question(), &token),
+        registry.consult(&mut s, &route, &Subject::Session, question(), &token),
         async {
             tokio::time::sleep(Duration::from_millis(50)).await;
             token.cancel();
@@ -648,7 +682,7 @@ async fn outcome_cannot_enter_frozen_evidence_or_reopen_an_operation() {
     let backend = scripted();
     let registry = registry(point(), backend.clone());
     let work = registry
-        .prepare(&mut s, "route", &action, question())
+        .prepare(&mut s, &ROUTE, &action, question())
         .unwrap();
     let request_ref = s
         .put_json(&json!({"authorization":"later human response"}))
@@ -662,7 +696,7 @@ async fn outcome_cannot_enter_frozen_evidence_or_reopen_an_operation() {
     )])
     .unwrap();
     let result = work
-        .run(&CancelToken::new())
+        .run(&CancellationToken::new())
         .await
         .unwrap()
         .commit(&mut s, &action)
@@ -676,8 +710,8 @@ async fn outcome_cannot_enter_frozen_evidence_or_reopen_an_operation() {
             .contains("later human response")
     );
     assert!(matches!(
-        registry.prepare(&mut s, "route", &action, question()),
-        Err(Error::AlreadyRequested)
+        registry.prepare(&mut s, &ROUTE, &action, question()),
+        Err(ConsultationError::AlreadyRequested)
     ));
     assert_eq!(
         s.state().operations.get(id).unwrap().request_ref,
@@ -698,7 +732,7 @@ proptest! {
         let backend = Arc::new(ScriptedBackend::new("test-v1").then_answer(vec![yes(f64::from(confidence)/100.0)]));
         let registry = registry(p, backend);
         let result = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap()
-            .block_on(registry.consult(&mut s, "route", &Subject::Session, question(), &CancelToken::new())).unwrap();
+            .block_on(registry.consult(&mut s, &ROUTE, &Subject::Session, question(), &CancellationToken::new())).unwrap();
         prop_assert_eq!(result.answer().is_some(), !shadow && confidence >= threshold);
         prop_assert_eq!(records(&s).unwrap().len(), 2);
     }

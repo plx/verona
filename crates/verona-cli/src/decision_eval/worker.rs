@@ -1,8 +1,10 @@
 //! Scripted evaluation and the pinned Snap transport bridge (#549).
 
-use std::{collections::VecDeque, time::Instant};
+use std::collections::VecDeque;
 
 use anyhow::{Context, Result};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig, ProcessEnv};
 use verona_decision::{
     answer::DecisionAnswer,
@@ -13,23 +15,30 @@ use verona_decision::{
     },
     subq::{SubqBackend, SubqConfig},
 };
-use verona_provider::adapter::CancelToken;
+use verona_types::time::Clock;
 
-use super::{Ledger, Limits, now};
+use super::{Ledger, Limits};
 
-pub(super) struct Worker {
+pub(super) struct Worker<'a> {
     snap: Option<SubqBackend>,
+    /// The run's wall clock, for stamping observations and the stop time.
+    pub(super) clock: &'a dyn Clock,
 }
 
-impl Worker {
-    pub(super) fn new(limits: Limits, jobs: &VecDeque<Job>, log: &Ledger) -> Result<Self> {
+impl<'a> Worker<'a> {
+    pub(super) fn new(
+        limits: Limits,
+        jobs: &VecDeque<Job>,
+        log: &Ledger,
+        clock: &'a dyn Clock,
+    ) -> Result<Self> {
         let needs_model = jobs
             .iter()
             .any(|j| j.policy.strategy() != Strategy::Deterministic);
-        if !limits.live || limits.expired() || !needs_model || !log.fits(&limits) {
-            return Ok(Self { snap: None });
+        if !limits.live || limits.expired(clock.now()) || !needs_model || !log.fits(&limits) {
+            return Ok(Self { snap: None, clock });
         }
-        let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv)
+        let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv, None)
             .resolve("subq")
             .context("missing Snap credentials")?
             .key;
@@ -42,6 +51,7 @@ impl Worker {
         )?;
         Ok(Self {
             snap: Some(backend),
+            clock,
         })
     }
 
@@ -56,12 +66,12 @@ impl Worker {
         &self,
         job: Job,
         queued: Instant,
-        cancel: &CancelToken,
+        cancel: &CancellationToken,
         limits: Limits,
     ) -> Result<Observation> {
-        let started_ms = now();
+        let started = self.clock.now();
         let queued = queued.elapsed();
-        let mut record = if cancel.is_cancelled() || limits.expired() {
+        let mut record = if cancel.is_cancelled() || limits.expired(started) {
             job.empty(Status::Cancelled)
         } else if job.policy.strategy() == Strategy::Deterministic {
             job.empty(Status::Answered)
@@ -74,12 +84,13 @@ impl Worker {
         } else {
             scripted(&job).await?
         };
-        record.started_ms = started_ms;
-        record.ended_ms = now();
+        let ended = self.clock.now();
+        record.started_ms = started;
+        record.ended_ms = ended;
         record.queued = queued;
         // Late data can be inspected, but cannot enter a score.
-        if record.status == Status::Answered && (limits.expired() || cancel.is_cancelled()) {
-            record.status = if limits.expired() {
+        if record.status == Status::Answered && (limits.expired(ended) || cancel.is_cancelled()) {
+            record.status = if limits.expired(ended) {
                 Status::Timeout
             } else {
                 Status::Cancelled
