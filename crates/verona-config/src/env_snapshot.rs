@@ -209,17 +209,18 @@ mod tests {
 
     const URLS: &[&str] = &["EXAMPLE_BASE_URL", "OTHER_BASE_URL"];
 
-    /// An absolute path on this platform.
-    fn absolute_dir(name: &str) -> PathBuf {
-        std::env::temp_dir().join(name)
+    /// A temporary directory, whose path is absolute on this platform.
+    fn absolute_root() -> tempfile::TempDir {
+        tempfile::tempdir().expect("create temp dir")
     }
 
     #[test]
     fn absolute_values_are_kept() {
-        let home = absolute_dir("home");
-        let claude = absolute_dir("claude");
-        let codex = absolute_dir("codex");
-        let shell = absolute_dir("bin").join("zsh");
+        let root = absolute_root();
+        let home = root.path().join("home");
+        let claude = root.path().join("claude");
+        let codex = root.path().join("codex");
+        let shell = root.path().join("bin").join("zsh");
         let env = EnvSnapshot::from_pairs(
             [
                 (HOME, home.as_os_str()),
@@ -276,8 +277,9 @@ mod tests {
 
     #[test]
     fn the_search_path_keeps_only_absolute_entries_in_order() {
-        let first = absolute_dir("first");
-        let second = absolute_dir("second");
+        let root = absolute_root();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
         let path = std::env::join_paths([
             first.clone(),
             PathBuf::new(),
@@ -319,7 +321,8 @@ mod tests {
 
     #[test]
     fn the_last_pair_for_a_name_wins() {
-        let first = absolute_dir("first");
+        let root = absolute_root();
+        let first = root.path().join("first");
         let env = EnvSnapshot::from_pairs(
             [
                 (CODEX_HOME, first.as_os_str()),

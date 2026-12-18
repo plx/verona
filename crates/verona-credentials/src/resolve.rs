@@ -1088,11 +1088,8 @@ mod tests {
         reason = "the test checks that the helper timed out and its grandchild exited in real time"
     )]
     fn helper_timeout_leaves_no_grandchild_running() {
-        let dir =
-            std::env::temp_dir().join(format!("verona-credentials-sleeper-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        let pid_file = dir.join("grandchild");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let pid_file = dir.path().join("grandchild");
         // The grandchild records its process ID and outlives the timeout by
         // far, and the helper itself sleeps past the timeout too.
         let script = format!(
@@ -1125,7 +1122,6 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(20));
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
