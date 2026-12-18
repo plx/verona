@@ -74,7 +74,8 @@
 //!   `pol_review.default@3`. Policies are code or prompt text outside the
 //!   data model, so their ids are chosen names, not generated values.
 //! - [`ObjectRef`] is the BLAKE3 digest of an immutable content object,
-//!   written `blake3:` followed by 64 lowercase hex digits.
+//!   written `blake3:` followed by 64 lowercase hex digits. It wraps the
+//!   shared [`Blake3Digest`].
 //! - [`Seq`] is the session sequence number assigned at local commit.
 
 use std::fmt;
@@ -83,6 +84,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
+use verona_types::Blake3Digest;
 
 /// Why a string did not parse as an id, policy id, or object reference.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -604,60 +606,80 @@ impl<'de> Deserialize<'de> for PolicyId {
 /// A reference to an immutable content object: the BLAKE3 digest of its
 /// bytes.
 ///
-/// The text form is `blake3:` followed by 64 lowercase hex digits. Naming the
-/// algorithm keeps stored references readable if another digest is ever
-/// added.
+/// The text form is `blake3:` followed by 64 lowercase hex digits, the
+/// prefixed form of the [`Blake3Digest`] it wraps. Naming the algorithm
+/// keeps stored references readable if another digest is ever added.
+/// [`as_digest`](Self::as_digest) and the `From` impls convert between the
+/// two, so code that reads the object store passes the digest on unchanged.
 ///
 /// ```
 /// use verona_model::id::ObjectRef;
+/// use verona_types::Blake3Digest;
 ///
 /// let r = ObjectRef::of(b"hello");
 /// assert!(r.to_string().starts_with("blake3:"));
 /// assert_eq!(r.to_string().parse::<ObjectRef>().unwrap(), r);
+/// assert_eq!(r.as_digest(), &Blake3Digest::of(b"hello"));
+/// assert_eq!(ObjectRef::from(Blake3Digest::of(b"hello")), r);
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ObjectRef([u8; 32]);
+pub struct ObjectRef(Blake3Digest);
 
 impl ObjectRef {
     /// The prefix of the text form, without the colon.
     pub const PREFIX: &'static str = "blake3";
 
-    const PREFIX_SEP: &'static str = "blake3:";
+    /// The prefix of the text form, with the colon.
+    const PREFIX_SEP: &'static str = Blake3Digest::PREFIX;
 
     /// The reference for an object with these bytes.
     #[must_use]
     pub fn of(bytes: &[u8]) -> Self {
-        Self(*blake3::hash(bytes).as_bytes())
+        Self(Blake3Digest::of(bytes))
     }
 
-    /// Wraps a digest computed elsewhere, such as by a streaming
+    /// Wraps digest bytes computed elsewhere, such as by a streaming
     /// [`blake3::Hasher`].
     #[must_use]
     pub const fn from_digest(digest: [u8; 32]) -> Self {
-        Self(digest)
+        Self(Blake3Digest::from_bytes(digest))
+    }
+
+    /// The digest, which is also the object's address in the store.
+    #[must_use]
+    pub const fn as_digest(&self) -> &Blake3Digest {
+        &self.0
     }
 
     /// The 32 digest bytes.
+    #[deprecated(note = "use `ObjectRef::as_digest`, and `as_bytes` on it for the bytes (#760)")]
     #[must_use]
     pub const fn digest(&self) -> &[u8; 32] {
-        &self.0
+        self.0.as_bytes()
     }
 }
 
 impl From<blake3::Hash> for ObjectRef {
     fn from(hash: blake3::Hash) -> Self {
-        Self(*hash.as_bytes())
+        Self(hash.into())
+    }
+}
+
+impl From<Blake3Digest> for ObjectRef {
+    fn from(digest: Blake3Digest) -> Self {
+        Self(digest)
+    }
+}
+
+impl From<ObjectRef> for Blake3Digest {
+    fn from(reference: ObjectRef) -> Self {
+        reference.0
     }
 }
 
 impl fmt::Display for ObjectRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}{}",
-            Self::PREFIX_SEP,
-            blake3::Hash::from_bytes(self.0).to_hex()
-        )
+        write!(f, "{}{}", Self::PREFIX_SEP, self.0)
     }
 }
 
@@ -677,17 +699,15 @@ impl FromStr for ObjectRef {
                 found: s.to_owned(),
             });
         };
-        let malformed = |reason| ParseIdError::Malformed {
-            prefix: Self::PREFIX_SEP,
-            found: s.to_owned(),
-            reason,
-        };
-        if !is_lower_hex(hex, 64) {
-            return Err(malformed("expected 64 lowercase hex digits"));
-        }
-        blake3::Hash::from_hex(hex)
-            .map(Self::from)
-            .map_err(|_| malformed("not a digest"))
+        // The digest's error repeats only the text and the form expected,
+        // both of which `Malformed` carries.
+        Blake3Digest::from_hex(hex)
+            .map(Self)
+            .map_err(|_| ParseIdError::Malformed {
+                prefix: Self::PREFIX_SEP,
+                found: s.to_owned(),
+                reason: "expected 64 lowercase hex digits",
+            })
     }
 }
 
@@ -933,7 +953,20 @@ mod tests {
             "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
         );
         assert_eq!(ObjectRef::from(blake3::hash(b"")), r);
-        assert_eq!(ObjectRef::from_digest(*r.digest()), r);
+        assert_eq!(ObjectRef::from_digest(*r.as_digest().as_bytes()), r);
+    }
+
+    #[test]
+    fn object_ref_converts_to_and_from_its_digest() {
+        let digest = Blake3Digest::of(b"");
+        let r = ObjectRef::from(digest);
+        assert_eq!(r, ObjectRef::of(b""));
+        assert_eq!(r.as_digest(), &digest);
+        assert_eq!(Blake3Digest::from(r), digest);
+        assert_eq!(r.to_string(), digest.to_prefixed());
+        assert_eq!(serde_json::to_value(r).unwrap(), digest.to_prefixed());
+        assert_eq!(r.to_string().parse::<ObjectRef>(), Ok(r));
+        assert_eq!(Blake3Digest::parse_prefixed(&r.to_string()), Ok(digest));
     }
 
     #[test]
@@ -949,6 +982,22 @@ mod tests {
         ] {
             assert!(bad.parse::<ObjectRef>().is_err(), "{bad} parsed");
         }
+        assert_eq!(
+            hex.parse::<ObjectRef>(),
+            Err(ParseIdError::WrongPrefix {
+                expected: "blake3:",
+                found: hex.to_owned(),
+            })
+        );
+        let short = format!("blake3:{}", &hex[1..]);
+        assert_eq!(
+            short.parse::<ObjectRef>(),
+            Err(ParseIdError::Malformed {
+                prefix: "blake3:",
+                found: short.clone(),
+                reason: "expected 64 lowercase hex digits",
+            })
+        );
     }
 
     #[test]

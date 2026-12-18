@@ -32,7 +32,7 @@ use verona_provider::adapter::SourceMap;
 use verona_store::{
     catalog::Catalog,
     layout::{CATALOG_FILE, OBJECTS_DIR, session_file},
-    objects::{Digest, FsObjectStore, Object},
+    objects::{FsObjectStore, Object},
     projections::{ProjectionError, Projections, open_read_only, session_events},
     schema::StoreOptions,
 };
@@ -276,7 +276,7 @@ fn replay_through(
 }
 
 fn object(root: &Path, reference: ObjectRef) -> Result<Object> {
-    FsObjectStore::read_existing(root, &Digest::from_bytes(*reference.digest()))
+    FsObjectStore::read_existing(root, reference.as_digest())
         .with_context(|| format!("reading object {reference}"))
 }
 

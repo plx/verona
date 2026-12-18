@@ -20,7 +20,8 @@ const CEILING: &str =
 const TASK: &str = "---\ndescription: Task\ntool_grants: [scope_finish]\nresult_contract: {type: boolean}\n---\nComplete.";
 
 fn manifest(f: &Fixture) -> PathBuf {
-    f.0.canonicalize()
+    f.root
+        .canonicalize()
         .expect("canonicalize checkout")
         .join(".verona/skills/guide/SKILL.md")
 }
@@ -31,7 +32,7 @@ fn grants(f: &Fixture, requested: &str, host: bool) -> PathBuf {
         "---\nname: guide\ndescription: Guide.\nallowed-tools: '{requested}'\n---\nActive guide."
     );
     fs::write(&path, source).expect("write skill frontmatter");
-    let dir = f.0.join(if host { "home/config" } else { ".verona" });
+    let dir = f.root.join(if host { "home/config" } else { ".verona" });
     fs::create_dir_all(&dir).expect("create settings directory");
     let config = dir.join("config.toml");
     fs::write(
@@ -87,8 +88,8 @@ fn load() -> (&'static str, &'static str, Value) {
 }
 
 fn grants_in(f: &Fixture) -> Vec<(Grant, bool)> {
-    let data = StorageLayout::under_home(f.0.join("home"))
-        .project_data(&ProjectIdentity::resolve(&f.0).expect("project identity"))
+    let data = StorageLayout::under_home(f.root.join("home"))
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("project identity"))
         .expect("project data");
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).expect("open project");
     let rows = store
@@ -151,7 +152,7 @@ async fn validate_rejects_ambiguous_or_unsupported_host_approvals() {
 async fn only_the_approved_intersection_is_callable_inside_the_skill_attempt() {
     let f = fixture();
     grants(&f, REQUESTS, true);
-    let command = f.0.join(".verona/commands");
+    let command = f.root.join(".verona/commands");
     fs::create_dir_all(&command).unwrap();
     fs::write(command.join("task.md"), TASK).unwrap();
     let server = provider(vec![

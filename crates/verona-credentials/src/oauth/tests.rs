@@ -15,7 +15,7 @@ use verona_config::paths::StorageLayout;
 use verona_types::time::ManualClock;
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
-    matchers::{method, path},
+    matchers::{header, method, path},
 };
 
 use super::*;
@@ -68,6 +68,7 @@ async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() 
         .await;
     Mock::given(method("POST"))
         .and(path("/token"))
+        .and(header("user-agent", verona_provider::http::USER_AGENT))
         .respond_with(move |r: &Request| {
             let args = fields(&r.body);
             assert_eq!(args["grant_type"], "authorization_code");

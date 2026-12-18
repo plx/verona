@@ -1444,12 +1444,6 @@ mod tests {
         }
     }
 
-    fn scratch_path(name: &str) -> PathBuf {
-        std::env::temp_dir()
-            .join(format!("verona-cassette-{}", std::process::id()))
-            .join(name)
-    }
-
     #[tokio::test]
     async fn record_then_replay_round_trip() {
         let upstream = MockServer::start().await;
@@ -1506,7 +1500,8 @@ mod tests {
         assert_eq!(only.response.body(), SSE.as_bytes());
 
         // Through the file format and back.
-        let path = scratch_path("round-trip/cassette.json");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("round-trip/cassette.json");
         tape.save(&path).expect("saves");
         let loaded = Cassette::load(&path).expect("loads");
         assert_eq!(loaded, tape);
@@ -1541,7 +1536,6 @@ mod tests {
         );
         assert_eq!(response.text().await.expect("body"), SSE);
         session.finish().expect("every interaction played");
-        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]
@@ -1787,9 +1781,10 @@ mod tests {
 
     #[tokio::test]
     async fn replaying_a_missing_cassette_says_how_to_record() {
+        let dir = tempfile::tempdir().expect("temp dir");
         let error = CassetteSession::start_with_mode(
             Mode::Replay,
-            scratch_path("does-not-exist.json"),
+            dir.path().join("does-not-exist.json"),
             "http://unused.invalid",
             CassetteConfig::default(),
         )

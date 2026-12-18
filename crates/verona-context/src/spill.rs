@@ -56,10 +56,10 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use verona_store::objects::{Digest, ObjectError, ObjectStore};
+use verona_store::objects::{ObjectError, ObjectStore};
 use verona_tokens::estimator::{TokenEstimator, fit_to_budget};
 use verona_tools::result::{ToolContent, ToolResult};
-use verona_types::{BaselineTokens, LineNumber, MediaType, ZeroLineNumber};
+use verona_types::{BaselineTokens, Blake3Digest, LineNumber, MediaType, ZeroLineNumber};
 
 /// When a tool's text output is truncated, and how the kept part is split.
 ///
@@ -174,7 +174,7 @@ impl SpillPolicy {
 /// Displays as `spill:` followed by the digest's 64 hexadecimal characters,
 /// and serializes as that string. Parsing also accepts the bare digest.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SpillHandle(Digest);
+pub struct SpillHandle(Blake3Digest);
 
 impl SpillHandle {
     /// The prefix of a handle's text form.
@@ -182,13 +182,13 @@ impl SpillHandle {
 
     /// The handle for the object with this digest.
     #[must_use]
-    pub const fn from_digest(digest: Digest) -> Self {
+    pub const fn from_digest(digest: Blake3Digest) -> Self {
         Self(digest)
     }
 
     /// The digest of the full output in the object store.
     #[must_use]
-    pub const fn digest(&self) -> Digest {
+    pub const fn digest(&self) -> Blake3Digest {
         self.0
     }
 }
@@ -1194,9 +1194,9 @@ mod tests {
 
     #[test]
     fn handles_display_parse_and_serialize() {
-        let handle = SpillHandle::from_digest(Digest::of(b"output"));
+        let handle = SpillHandle::from_digest(Blake3Digest::of(b"output"));
         let text = handle.to_string();
-        assert_eq!(text, format!("spill:{}", Digest::of(b"output")));
+        assert_eq!(text, format!("spill:{}", Blake3Digest::of(b"output")));
         assert_eq!(text.parse::<SpillHandle>(), Ok(handle));
         assert_eq!(handle.digest().to_hex().parse::<SpillHandle>(), Ok(handle));
         assert!("spill:nope".parse::<SpillHandle>().is_err());
@@ -1211,7 +1211,7 @@ mod tests {
     #[test]
     fn unknown_or_binary_handles_fail() {
         let (spiller, store) = spiller(SpillPolicy::default());
-        let missing = SpillHandle::from_digest(Digest::of(b"missing"));
+        let missing = SpillHandle::from_digest(Blake3Digest::of(b"missing"));
         assert!(matches!(
             spiller.resolve(&missing),
             Err(SpillError::Store(ObjectError::NotFound(_)))

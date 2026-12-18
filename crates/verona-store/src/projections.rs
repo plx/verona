@@ -1479,7 +1479,6 @@ mod tests {
     mod archive;
 
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use proptest::prelude::*;
     use rusqlite::types::Value as SqlValue;
@@ -1505,38 +1504,14 @@ mod tests {
     use verona_model::scope::{ClosureDisposition, Declaration, ScopeDraft};
     use verona_model::session::{SessionCreated, SessionRenamed};
     use verona_model::transition::{self, Append, Enter, Finish, LifecycleDecision, NewEntry};
-    use verona_types::time::{Clock as _, SystemClock};
 
     use super::*;
     use crate::journal::SqliteJournal;
     use crate::layout::ProjectStore;
 
-    /// A directory under the system temp dir, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let unique = format!(
-                "verona-store-projections-{}-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed),
-                SystemClock.now().as_millis(),
-            );
-            let path = std::env::temp_dir().join(unique);
-            std::fs::create_dir_all(&path).expect("create temp dir");
-            Self(path)
-        }
-
-        fn db(&self) -> PathBuf {
-            self.0.join("session.db")
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    /// The session database in `dir`.
+    fn db(dir: &tempfile::TempDir) -> PathBuf {
+        dir.path().join("session.db")
     }
 
     /// No content here belongs to a protocol group, so no group is ever
@@ -2105,8 +2080,8 @@ mod tests {
 
     #[test]
     fn an_append_updates_projections_in_its_transaction() {
-        let dir = TempDir::new();
-        let journal = SqliteJournal::open(&dir.db()).expect("journal");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
         let projector = Projector::new();
         let (b, attempt, operation, invocation) = busy_session();
         let appended = projector
@@ -2114,7 +2089,7 @@ mod tests {
             .expect("append");
         assert_eq!(appended.head, b.head());
 
-        let conn = open_read_only(&dir.db(), &StoreOptions::default()).expect("reader");
+        let conn = open_read_only(&db(&dir), &StoreOptions::default()).expect("reader");
         assert_matches_state(&conn, &b.session, &b.state);
         let view = Projections::new(&conn).expect("projections");
         let anchored = view
@@ -2152,8 +2127,8 @@ mod tests {
 
     #[test]
     fn closing_an_attempt_moves_its_operations_and_records_the_closure() {
-        let dir = TempDir::new();
-        let journal = SqliteJournal::open(&dir.db()).expect("journal");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
         let projector = Projector::new();
         let (mut b, attempt, operation, _) = busy_session();
         projector
@@ -2166,7 +2141,7 @@ mod tests {
             .append_events(&journal, &b.session, before, added)
             .expect("append the finish");
 
-        let conn = open_read_only(&dir.db(), &StoreOptions::default()).expect("reader");
+        let conn = open_read_only(&db(&dir), &StoreOptions::default()).expect("reader");
         assert_matches_state(&conn, &b.session, &b.state);
         let view = Projections::new(&conn).expect("projections");
         let closed = view
@@ -2194,14 +2169,14 @@ mod tests {
 
     #[test]
     fn a_refused_event_appends_nothing_and_projects_nothing() {
-        let dir = TempDir::new();
-        let journal = SqliteJournal::open(&dir.db()).expect("journal");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
         let projector = Projector::new();
         let (mut b, ..) = busy_session();
         projector
             .append_events(&journal, &b.session, Seq::ZERO, &b.events)
             .expect("append");
-        let conn = Connection::open(dir.db()).expect("conn");
+        let conn = Connection::open(db(&dir)).expect("conn");
         let before = dump(&conn);
 
         // A start for an operation that was never requested.
@@ -2248,8 +2223,8 @@ mod tests {
 
     #[test]
     fn unprojected_appends_are_caught_up_in_the_next_transaction() {
-        let dir = TempDir::new();
-        let journal = SqliteJournal::open(&dir.db()).expect("journal");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
         let projector = Projector::new();
         let (mut b, ..) = busy_session();
         projector
@@ -2259,7 +2234,7 @@ mod tests {
         journal
             .append_events(&b.session, Seq::new(3), &b.events[3..])
             .expect("plain append");
-        let conn = open_read_only(&dir.db(), &StoreOptions::default()).expect("reader");
+        let conn = open_read_only(&db(&dir), &StoreOptions::default()).expect("reader");
         let view = Projections::new(&conn).expect("projections");
         assert!(!view.is_current(&b.session).expect("current"));
 
@@ -2289,14 +2264,14 @@ mod tests {
 
     #[test]
     fn tables_of_another_version_are_rebuilt() {
-        let dir = TempDir::new();
-        let journal = SqliteJournal::open(&dir.db()).expect("journal");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
         let projector = Projector::new();
         let (b, ..) = busy_session();
         projector
             .append_events(&journal, &b.session, Seq::ZERO, &b.events)
             .expect("append");
-        let conn = Connection::open(dir.db()).expect("conn");
+        let conn = Connection::open(db(&dir)).expect("conn");
         let projected = dump(&conn);
         conn.execute(
             "UPDATE projection_meta SET value = 0 WHERE key = 'version'",
@@ -2317,14 +2292,14 @@ mod tests {
 
     #[test]
     fn rebuild_rewrites_damaged_rows() {
-        let dir = TempDir::new();
-        let journal = SqliteJournal::open(&dir.db()).expect("journal");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
         let projector = Projector::new();
         let (b, ..) = busy_session();
         projector
             .append_events(&journal, &b.session, Seq::ZERO, &b.events)
             .expect("append");
-        let conn = Connection::open(dir.db()).expect("conn");
+        let conn = Connection::open(db(&dir)).expect("conn");
         let projected = dump(&conn);
         conn.execute("UPDATE projection_scopes SET record = 'not json'", [])
             .expect("damage");
@@ -2344,13 +2319,13 @@ mod tests {
 
     #[test]
     fn a_damaged_session_head_is_reported() {
-        let dir = TempDir::new();
-        let journal = SqliteJournal::open(&dir.db()).expect("journal");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
         let (b, ..) = busy_session();
         Projector::new()
             .append_events(&journal, &b.session, Seq::ZERO, &b.events)
             .expect("append");
-        let conn = Connection::open(dir.db()).expect("conn");
+        let conn = Connection::open(db(&dir)).expect("conn");
         let view = Projections::new(&conn).expect("view");
         assert_eq!(
             view.head(&b.session)
@@ -2392,20 +2367,20 @@ mod tests {
 
     #[test]
     fn reading_projections_has_no_effect() {
-        let dir = TempDir::new();
-        let journal = SqliteJournal::open(&dir.db()).expect("journal");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
         let projector = Projector::new();
         let (b, attempt, operation, invocation) = busy_session();
         projector
             .append_events(&journal, &b.session, Seq::ZERO, &b.events)
             .expect("append");
-        let writer = Connection::open(dir.db()).expect("conn");
+        let writer = Connection::open(db(&dir)).expect("conn");
         let before = dump(&writer);
         let events_before = journal.read(&b.session, Seq::ZERO).expect("read");
 
         // A read-only, query-only connection: any write would fail. No
         // projector, reducer, or journal object is involved in reading.
-        let conn = open_read_only(&dir.db(), &StoreOptions::default()).expect("reader");
+        let conn = open_read_only(&db(&dir), &StoreOptions::default()).expect("reader");
         let view = Projections::new(&conn).expect("projections");
         let session = &b.session;
         let revision = b.state.head_revision_id.expect("a revision");
@@ -2444,13 +2419,13 @@ mod tests {
 
     #[test]
     fn a_database_without_projections_is_reported() {
-        let dir = TempDir::new();
-        let journal = SqliteJournal::open(&dir.db()).expect("journal");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
         let (b, ..) = busy_session();
         journal
             .append_events(&b.session, Seq::ZERO, &b.events)
             .expect("plain append");
-        let conn = open_read_only(&dir.db(), &StoreOptions::default()).expect("reader");
+        let conn = open_read_only(&db(&dir), &StoreOptions::default()).expect("reader");
         assert!(matches!(
             Projections::new(&conn),
             Err(ProjectionError::Version { found: None, .. })
@@ -2459,8 +2434,8 @@ mod tests {
 
     #[test]
     fn raw_events_are_kept_and_advance_the_frontier() {
-        let dir = TempDir::new();
-        let journal = SqliteJournal::open(&dir.db()).expect("journal");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
         let projector = Projector::new();
         let mut b = Builder::new();
         b.future_event();
@@ -2469,15 +2444,15 @@ mod tests {
             .expect("append");
         let stored = journal.read_events(&b.session, Seq::ZERO).expect("read");
         assert_eq!(stored, b.events);
-        let conn = open_read_only(&dir.db(), &StoreOptions::default()).expect("reader");
+        let conn = open_read_only(&db(&dir), &StoreOptions::default()).expect("reader");
         assert_matches_state(&conn, &b.session, &b.state);
     }
 
     #[test]
     fn works_through_the_project_layout() {
-        let dir = TempDir::new();
+        let dir = tempfile::tempdir().expect("create temp dir");
         let store = ProjectStore::open(
-            dir.0.join("project"),
+            dir.path().join("project"),
             std::sync::Arc::new(crate::catalog::EnvelopeOnly),
         )
         .expect("store");

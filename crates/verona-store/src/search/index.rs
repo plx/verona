@@ -17,7 +17,7 @@ use verona_types::MediaType;
 use super::ArchiveRecordKind;
 use crate::{
     journal::{SqlText, seq_from_sql, seq_to_sql},
-    objects::{Digest, Object, ObjectError, ObjectStore},
+    objects::{Object, ObjectError, ObjectStore},
     projections::{ProjectionError, read_events},
 };
 
@@ -187,8 +187,7 @@ impl Record {
             if !seen.insert(reference) {
                 continue;
             }
-            let digest = Digest::from_bytes(*reference.digest());
-            match objects.get(&digest) {
+            match objects.get(reference.as_digest()) {
                 Ok(obj) => {
                     if let Some(part) = extract(&obj, *format)
                         && !part.is_empty()

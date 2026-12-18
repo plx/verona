@@ -946,22 +946,18 @@ mod tests {
 
     use proptest::prelude::*;
     use serde_json::{Map, json};
-    use uuid::Uuid;
 
     use super::*;
     use crate::control::{
         ApprovalMode, CancellationTarget, ConfigLayer, DecisionKind, GrantEndReason, GrantScope,
     };
     use crate::epoch::EpochReason;
-    use crate::id::{AttemptId, Id, ObjectRef, PolicyId};
+    use crate::fold::harness::id;
+    use crate::id::{AttemptId, ObjectRef, PolicyId};
     use crate::invocation::{DispatchStatus, InvocationProgress};
     use crate::message::MessageDisposition;
     use crate::refs::{ActorRef, Timestamp};
     use crate::session::{ProjectBasis, SealReason};
-
-    fn id<T: Id>(n: u128) -> T {
-        T::from_uuid(Uuid::from_u128(n))
-    }
 
     fn ses() -> SessionId {
         id(1)

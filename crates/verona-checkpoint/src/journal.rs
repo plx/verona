@@ -9,7 +9,7 @@ use verona_model::{
     refs::EventRef,
     workspace::{Workspace, WorkspaceHistory, WorkspaceRef},
 };
-use verona_store::objects::{Digest, ObjectStore};
+use verona_store::objects::ObjectStore;
 use verona_types::MediaType;
 
 use crate::snapshot::{CheckpointStore, Snapshot};
@@ -77,7 +77,7 @@ impl<'a> Evidence<'a> {
             .objects
             .put(&MediaType::JSON, bytes)
             .context("storing workspace evidence")?;
-        Ok(ObjectRef::from_digest(*stored.meta.digest.as_bytes()))
+        Ok(stored.meta.object_ref())
     }
 
     fn capture_files(&self, at: EventRef) -> Result<(WorkspaceRef, ObjectRef)> {
@@ -97,10 +97,7 @@ impl<'a> Evidence<'a> {
     }
 
     fn read(&self, object: ObjectRef) -> Result<Vec<u8>> {
-        Ok(self
-            .objects
-            .get(&Digest::from_bytes(*object.digest()))?
-            .bytes)
+        Ok(self.objects.get(object.as_digest())?.bytes)
     }
 
     fn snapshot(&self, reference: &WorkspaceRef) -> Result<Snapshot> {

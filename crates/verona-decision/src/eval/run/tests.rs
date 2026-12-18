@@ -60,6 +60,28 @@ async fn portable_backend_is_label_blind_and_failures_are_not_decisions() {
 }
 
 #[test]
+fn a_sweep_report_writes_its_cutoffs_as_probability_then_confidence() {
+    use crate::{eval::policy::Cutoffs, mode::Threshold};
+    let corpus = corpus();
+    let plan = plan();
+    let cutoffs = Cutoffs {
+        probability: Threshold::new(0.9).unwrap(),
+        confidence: Threshold::new(0.79).unwrap(),
+    };
+    let swept = report(&corpus, &plan, &BTreeMap::new(), None, Some(cutoffs)).unwrap();
+    assert_eq!(swept.thresholds, Some(cutoffs));
+    assert_eq!(
+        serde_json::to_value(&swept).unwrap()["thresholds"],
+        json!([0.9, 0.79])
+    );
+    let fixed = report(&corpus, &plan, &BTreeMap::new(), None, None).unwrap();
+    assert_eq!(
+        serde_json::to_value(&fixed).unwrap()["thresholds"],
+        json!(null)
+    );
+}
+
+#[test]
 fn observation_times_keep_their_stored_numbers() {
     let mut observation = Observation::empty("trial".into(), Status::Answered);
     observation.started_ms = Timestamp::from_millis(1_797_072_356_308);

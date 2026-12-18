@@ -32,7 +32,7 @@ fn fixture_runs_as_a_versioned_verona_command() {
     assert_eq!(found.definitions.len(), 2);
     let located = &found.definitions[0];
     assert_eq!(located.origin, Origin::Project);
-    assert_eq!(located.command.name(), "maintenance:describe");
+    assert_eq!(located.command.name().as_str(), "maintenance:describe");
     assert_eq!(
         located.command.metadata().argument_hint.as_deref(),
         Some("[crate] [audience]")
@@ -101,7 +101,7 @@ fn imports_agent_model_prompt_and_exact_tool_ceiling() {
     let report = discover_agents(tmp.path(), None, &sources);
     assert!(report.problems.is_empty());
     let profile = &report.definitions[0].agent;
-    assert_eq!(profile.name, "investigator");
+    assert_eq!(profile.name.as_str(), "investigator");
     assert_eq!(profile.prompt, "Read $ARGUMENTS literally.");
     assert_eq!(
         profile.metadata.model.as_ref().unwrap().model.as_str(),

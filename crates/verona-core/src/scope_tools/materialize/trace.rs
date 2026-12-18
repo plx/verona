@@ -9,7 +9,6 @@ use verona_model::refs::{EntryRef, SourceRef};
 use verona_model::scope::ClosureDisposition;
 use verona_provider::request::{Provenance, RequestItem};
 
-use verona_store::objects::Digest;
 use verona_types::MediaType;
 
 use super::StoreMaterializer;
@@ -166,7 +165,7 @@ impl StoreMaterializer<'_> {
                 })?;
             let object = self
                 .store
-                .get(&Digest::from_bytes(*note.text_ref.digest()))
+                .get(note.text_ref.as_digest())
                 .map_err(|e| MaterializeError(e.to_string()))?;
             let text = if object.meta.media_type == MediaType::JSON {
                 serde_json::from_slice::<String>(&object.bytes)

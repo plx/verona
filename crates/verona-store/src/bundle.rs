@@ -10,7 +10,7 @@ mod tests;
 use crate::{
     journal::{Journal, JournalError},
     layout::ProjectStore,
-    objects::{Digest, FsObjectStore, Object, ObjectError, ObjectStore},
+    objects::{FsObjectStore, Object, ObjectError, ObjectStore},
     projections::{ProjectionError, Projector},
     sessions::SessionError,
 };
@@ -154,10 +154,6 @@ fn write_record(out: &mut impl Write, record: &Record) -> Result<(), BundleError
     Ok(())
 }
 
-fn digest(r: ObjectRef) -> Digest {
-    Digest::from_bytes(*r.digest())
-}
-
 impl Edges {
     fn walk(
         &mut self,
@@ -176,7 +172,7 @@ impl Edges {
             if !traversed.insert((reference, kind)) {
                 continue;
             }
-            let object = objects.get(&digest(reference))?;
+            let object = objects.get(reference.as_digest())?;
             self.nested(kind, &object)?;
             if emitted.insert(reference) {
                 visit(reference, object)?;
@@ -275,7 +271,7 @@ impl ProjectStore {
             return Err(BundleError::Conflict(session));
         }
         for reference in events.objects {
-            let obj = staged.get(&digest(reference))?;
+            let obj = staged.get(reference.as_digest())?;
             let put = self.objects().put(&obj.meta.media_type, &obj.bytes)?;
             if put.meta.media_type != obj.meta.media_type {
                 return Err(BundleError::Invalid(format!(

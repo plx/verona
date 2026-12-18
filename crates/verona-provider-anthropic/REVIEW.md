@@ -18,9 +18,9 @@ Messages lowerer and stream decoder, which Bedrock and Vertex also use.
   the stream maps a prompt-too-long `invalid_request_error` to `InvalidRequest`
   and ignores `details.error_code` (#747).
 - No `match` on model ids decides a capability here; the catalog's table in
-  `crates/verona-catalog/src/anthropic.rs` does. Today `ModelRules::for_model`
-  (`src/lower.rs`), the default effort in `src/cache.rs` and the effort cap in
-  `src/lower/reasoning.rs` match model ids and cover different models (#778).
+  `crates/verona-catalog/src/anthropic.rs` does. `tests/model_capabilities.rs`
+  records what each lookup answers per model, and a PR that changes a row
+  says why.
 - Media types are compared through `verona_types::MediaType`, without regard
   to case or parameters, and lowering sends the API's lowercase spelling: a
   tool image typed `image/PNG` lowers as `image/png`. A recorded type that

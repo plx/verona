@@ -55,7 +55,7 @@ use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::command::CommandId as ClientCommandId;
 use verona_store::journal::{Journal, JournalError};
 use verona_store::layout::ProjectStore;
-use verona_store::objects::{Digest, ObjectError, ObjectStore};
+use verona_store::objects::{ObjectError, ObjectStore};
 use verona_telemetry::export::{Batch, Writer};
 use verona_types::MediaType;
 use verona_types::time::{Clock, SystemClock};
@@ -440,11 +440,7 @@ impl Session {
         self.epoch = epoch;
         if let Some(trace) = &mut self.trace {
             trace.commit(spans, |key| {
-                self.env
-                    .store
-                    .get(&Digest::from_bytes(*key.digest()))
-                    .ok()
-                    .map(|o| o.bytes)
+                self.env.store.get(key.as_digest()).ok().map(|o| o.bytes)
             });
         }
         let _ = self
@@ -810,7 +806,7 @@ impl Session {
     /// When the store fails.
     pub fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<ObjectRef, SessionError> {
         let outcome = self.env.store.put(media_type, bytes)?;
-        Ok(ObjectRef::from_digest(*outcome.meta.digest.as_bytes()))
+        Ok(outcome.meta.object_ref())
     }
 
     /// Stores the JSON of `value` and returns its reference.

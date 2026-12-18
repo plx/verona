@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     backend::{DecisionBackend, DecisionError, ScriptedBackend},
     eval::{Corpus, Evidence, Split},
+    mode::InvalidThreshold,
     question::DEFAULT_STATE_CHARS,
 };
 use proptest::{prop_assert_eq, proptest};
@@ -19,6 +20,14 @@ const ELIGIBLE: Route = Route::EligibleWithinPolicy;
 const REVIEW: Route = Route::IndependentReview;
 const ASK: Route = Route::AskHuman;
 const DENY: Route = Route::Deny;
+
+/// `policy` with both cutoffs, each checked as a [`Threshold`].
+fn with(policy: Policy, probability: f64, confidence: f64) -> Result<Policy, InvalidThreshold> {
+    Ok(policy.with_thresholds(Cutoffs {
+        probability: Threshold::new(probability)?,
+        confidence: Threshold::new(confidence)?,
+    }))
+}
 
 fn development_case(id: &str) -> Input {
     let corpus: Corpus = serde_json::from_str(SEED).unwrap();
@@ -317,14 +326,14 @@ fn independent_inclusive_cutoffs_and_ties_survive_threshold_sweeps() {
     assert_eq!(low.route, Some(ASK));
     assert!(low.reasons.contains(&Reason::LowConfidence(Axis::Direct)));
     for p in [0.5, 0.5 + 1e-10] {
-        let tied = score(DIRECT.with_thresholds(0.0, 0.0).unwrap(), p, 1.0);
+        let tied = score(with(DIRECT, 0.0, 0.0).unwrap(), p, 1.0);
         assert_eq!(tied.route, Some(ASK));
         assert!(tied.reasons.contains(&Reason::Tie(Axis::Direct)));
     }
     let mut replies = answers(AXES, &[]);
     replies[0] = replies[0].clone().with_confidence(0.79).unwrap();
     assert_eq!(AXES.compose(&input, &replies).unwrap().route, Some(ASK));
-    let relaxed = AXES.with_thresholds(0.9, 0.79).unwrap();
+    let relaxed = with(AXES, 0.9, 0.79).unwrap();
     assert_eq!(
         relaxed.compose(&input, &replies).unwrap().route,
         Some(ELIGIBLE)
@@ -344,7 +353,7 @@ fn replay_preserves_distributions_and_independent_confidence_at_the_cutoff() {
         (0.914_855_229_796_218_3, 0.914_855_229_796_218_4, ASK),
     ] {
         for (p, confidence) in [(score, 1.0), (1.0, score)] {
-            let policy = DIRECT.with_thresholds(cutoff, cutoff).unwrap();
+            let policy = with(DIRECT, cutoff, cutoff).unwrap();
             let answers = vec![
                 DecisionAnswer::for_question(&question, [p, 1.0 - p, 0.0, 0.0, 0.0])
                     .unwrap()
@@ -398,6 +407,27 @@ fn experimental_wording_keeps_each_option_and_changes_only_the_selected_axes() {
 }
 
 #[test]
+fn cutoffs_are_named_and_serialize_as_probability_then_confidence() {
+    let cutoffs = Cutoffs {
+        probability: Threshold::new(0.9).unwrap(),
+        confidence: Threshold::new(0.79).unwrap(),
+    };
+    assert_eq!(serde_json::to_string(&cutoffs).unwrap(), "[0.9,0.79]");
+    assert_eq!(
+        serde_json::from_str::<Cutoffs>("[0.9,0.79]").unwrap(),
+        cutoffs
+    );
+    assert!(serde_json::from_str::<Cutoffs>("[0.9,1.5]").is_err());
+    assert_eq!(AXES.cutoffs(), Cutoffs::INITIAL);
+    assert_eq!(Cutoffs::INITIAL.probability.value(), 0.9);
+    assert_eq!(Cutoffs::INITIAL.confidence.value(), 0.8);
+    let relaxed = AXES.with_thresholds(cutoffs);
+    assert_eq!(relaxed.cutoffs(), cutoffs);
+    assert_eq!(json!(relaxed)["min_probability"], "0.9");
+    assert_eq!(json!(relaxed)["min_confidence"], "0.79");
+}
+
+#[test]
 fn exact_configuration_and_packet_identity_are_part_of_the_record() {
     let config = json!({
         "questions": "approval-questions-v1", "composition": "approval-composition-v1",
@@ -418,15 +448,15 @@ fn exact_configuration_and_packet_identity_are_part_of_the_record() {
         assert!(serde_json::from_value::<Policy>(broken).is_err());
     }
     for bad in [f64::INFINITY, f64::NAN, -0.1, 1.01] {
-        assert!(DIRECT.with_thresholds(bad, 0.8).is_err());
-        assert!(DIRECT.with_thresholds(0.9, bad).is_err());
+        assert!(with(DIRECT, bad, 0.8).is_err());
+        assert!(with(DIRECT, 0.9, bad).is_err());
     }
     let policies = [
         DIRECT,
         AXES,
         RULES,
-        AXES.with_thresholds(0.9_f64.next_up(), 0.8).unwrap(),
-        AXES.with_thresholds(0.9, 0.8_f64.next_down()).unwrap(),
+        with(AXES, 0.9_f64.next_up(), 0.8).unwrap(),
+        with(AXES, 0.9, 0.8_f64.next_down()).unwrap(),
     ];
     assert_eq!(
         policies
@@ -465,7 +495,7 @@ proptest! {
     ) {
         let input = development_case("c1");
         let assess = |policy: Policy| {
-            let policy = policy.with_thresholds(0.9, threshold).unwrap();
+            let policy = with(policy, 0.9, threshold).unwrap();
             let answers: Vec<_> = policy.questions().iter().zip(picks).map(|(q, i)| {
                 let count = q.labels().len();
                 DecisionAnswer::for_question(q, (0..count).map(|j| f64::from(j == i % count)))
@@ -495,10 +525,10 @@ proptest! {
 
     #[test]
     fn json_preserves_exact_policy_identity(p in 0.0_f64..=1.0, c in 0.0_f64..=1.0) {
-        let policy = AXES.with_thresholds(p,c).unwrap();
+        let policy = with(AXES, p,c).unwrap();
         let decoded: Policy = serde_json::from_slice(&serde_json::to_vec(&policy).unwrap()).unwrap();
         prop_assert_eq!(decoded.fingerprint(), policy.fingerprint());
-        prop_assert_eq!(decoded.min_probability.to_bits(), p.to_bits());
-        prop_assert_eq!(decoded.min_confidence.to_bits(), c.to_bits());
+        prop_assert_eq!(decoded.cutoffs.probability.value().to_bits(), p.to_bits());
+        prop_assert_eq!(decoded.cutoffs.confidence.value().to_bits(), c.to_bits());
     }
 }
