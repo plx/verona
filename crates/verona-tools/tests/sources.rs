@@ -200,7 +200,7 @@ proptest! {
                 *source.catalog.lock().expect("catalog") = names.iter().cloned().collect();
                 tx.send(()).expect("notify");
                 registry.refresh_source(&origin).await.expect("refresh");
-                let actual: BTreeSet<_> = registry.names().map(ToString::to_string).collect();
+                let actual: BTreeSet<_> = registry.names().map(str::to_owned).collect();
                 let expected = names.iter().map(|n| origin.qualify(n)).collect::<BTreeSet<_>>();
                 prop_assert_eq!(actual, expected);
             }

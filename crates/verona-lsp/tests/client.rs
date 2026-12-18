@@ -8,7 +8,7 @@ use lsp_types::{
 use serde_json::{Value, json};
 use verona_credentials::environment::SecretEnvironment;
 use verona_exec::process::long_lived_command;
-use verona_lsp::client::{Client, ClientOptions, Error};
+use verona_lsp::client::{Client, ClientError, ClientOptions};
 
 enum Probe {}
 impl Request for Probe {
@@ -122,7 +122,7 @@ async fn request_ids_survive_out_of_order_replies_cancellation_timeout_and_disco
     );
     assert!(matches!(
         client.request::<Probe>(json!("hold")).await,
-        Err(Error::Timeout("test/probe"))
+        Err(ClientError::Timeout("test/probe"))
     ));
     let snapshot = client.request::<Probe>(json!("snapshot")).await.unwrap();
     let cancelled = snapshot["cancelled"].as_array().unwrap();
@@ -130,11 +130,11 @@ async fn request_ids_survive_out_of_order_replies_cancellation_timeout_and_disco
     assert_ne!(cancelled[0], cancelled[1]);
     assert!(matches!(
         client.request::<Probe>(json!("disconnect")).await,
-        Err(Error::Closed)
+        Err(ClientError::Closed)
     ));
     assert!(matches!(
         client.wait_for_idle(Duration::ZERO).await,
-        Err(Error::Closed)
+        Err(ClientError::Closed)
     ));
 }
 

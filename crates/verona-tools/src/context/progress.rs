@@ -42,21 +42,21 @@ struct State {
 }
 
 impl ProgressSink for Window {
-    fn report(&self, update: Progress) {
+    fn report(&self, progress: Progress) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let value = update.progress;
+        let value = progress.progress;
         if state.closed
             || !value.is_finite()
             || value < 0.0
             || state.last.is_some_and(|last| value <= last)
-            || update
+            || progress
                 .total
                 .is_some_and(|total| !total.is_finite() || total < value)
         {
             return;
         }
         state.last = Some(value);
-        self.sink.report(update);
+        self.sink.report(progress);
     }
 }
 

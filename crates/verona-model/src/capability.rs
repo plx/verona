@@ -42,7 +42,7 @@ pub struct Index(BTreeMap<String, Listing>);
 
 /// Invalid or ambiguous capability definitions.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum CapabilityError {
     /// An index field is empty or could spill onto another index line.
     #[error("invalid capability {0}")]
     Invalid(&'static str),
@@ -63,14 +63,14 @@ impl Manual {
     /// # Errors
     ///
     /// Reports malformed index fields or a blank body.
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), CapabilityError> {
         if self.name.is_empty()
             || self
                 .name
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control())
         {
-            return Err(Error::Invalid("name"));
+            return Err(CapabilityError::Invalid("name"));
         }
         if self.description.trim().is_empty()
             || self
@@ -78,10 +78,10 @@ impl Manual {
                 .chars()
                 .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
         {
-            return Err(Error::Invalid("description"));
+            return Err(CapabilityError::Invalid("description"));
         }
         if self.body.trim().is_empty() {
-            return Err(Error::Invalid("body"));
+            return Err(CapabilityError::Invalid("body"));
         }
         Ok(())
     }
@@ -97,11 +97,11 @@ impl Index {
     /// # Errors
     ///
     /// Reports a blank body, invalid name or description, or duplicate name.
-    pub fn insert(&mut self, manual: &Manual, reference: ObjectRef) -> Result<(), Error> {
+    pub fn insert(&mut self, manual: &Manual, reference: ObjectRef) -> Result<(), CapabilityError> {
         manual.validate()?;
         match self.0.entry(manual.name.clone()) {
             std::collections::btree_map::Entry::Occupied(_) => {
-                Err(Error::Duplicate(manual.name.clone()))
+                Err(CapabilityError::Duplicate(manual.name.clone()))
             }
             std::collections::btree_map::Entry::Vacant(entry) => {
                 entry.insert(Listing {
