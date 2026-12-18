@@ -641,7 +641,7 @@ mod tests {
     };
     use verona_provider::adapter::{AdapterInfo, Change, SourceMap, Transformation};
     use verona_provider::event::{ResponseAccumulator, StopReason, Usage};
-    use verona_provider::request::SourceRef;
+    use verona_provider::request::RequestSourceRef;
     use verona_types::{BlockIndex, SummaryPartIndex};
 
     fn text(index: u32, text: &str) -> ProviderEvent {
@@ -806,8 +806,12 @@ mod tests {
             r#"{{"model":"claude-opus-5-5","max_tokens":1024,"metadata":{{"user_id":"{session}","scope":"{scope}","sent_at":"2026-01-01T00:00:00.250Z"}},"messages":[{{"role":"user","content":[{{"type":"text","text":"Summarize {scope}."}}]}}],"system":"You are terse."}}"#
         );
         let mut source_map = SourceMap::new();
-        source_map.push("/system", SourceRef::new("sys-1"), None);
-        source_map.push("/messages/0/content/0", SourceRef::new("entry-1"), Some(0));
+        source_map.push("/system", RequestSourceRef::new("sys-1"), None);
+        source_map.push(
+            "/messages/0/content/0",
+            RequestSourceRef::new("entry-1"),
+            Some(0),
+        );
         let mut request = LoweredRequest::new(
             AdapterInfo::new("anthropic", "0.1.0"),
             "claude-opus-5-5".into(),
@@ -818,7 +822,7 @@ mod tests {
             .headers
             .push(("anthropic-version".into(), "2023-06-01".into()));
         request.transformations.push(Transformation {
-            source: SourceRef::new("entry-2"),
+            source: RequestSourceRef::new("entry-2"),
             block: Some(1),
             change: Change::Omitted {
                 reason: "image input is not supported".into(),

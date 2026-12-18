@@ -8,9 +8,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   their `@` imports, and other harnesses' file layouts (`HarnessHomes`).
 - Depends on nothing in the workspace and reads no process environment:
   the caller passes the home and harness directories
-  (`HarnessHomes::under`). Today `HarnessHomes::from_env` reads the home,
-  `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, and `Reader::visit` reads the home
-  for `~` (#752).
+  (`HarnessHomes::under`, `with_claude_dir` and `with_codex_dir`).
 
 ## Rules
 

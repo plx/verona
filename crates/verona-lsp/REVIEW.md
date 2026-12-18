@@ -7,9 +7,9 @@ to `verona-lsp`.
   come from the execution settings, so a project sets them only in a trusted
   checkout; `lsp.tools` comes only from host settings
   (`Registry::from_config`). A command resolves to an absolute path or a name
-  in an absolute `PATH` entry, takes literal arguments without a shell, and
-  installers run only with `with_installation(true)`. Today the crate reads
-  `PATH` itself (#752).
+  in an absolute entry of the search path the host passes
+  (`Registry::with_search_path`), takes literal arguments without a shell,
+  and installers run only with `with_installation(true)`.
 - The `lsp` tool reads only the file the scheduler approved: it compares the
   `AuthorizedFile` with the named path, both canonicalized again after the
   file is read, and refuses a mismatch (`SymbolTool::execute`). Results outside

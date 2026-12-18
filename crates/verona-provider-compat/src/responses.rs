@@ -26,24 +26,25 @@ pub use compact::{CompactRequest, Compaction};
 use std::collections::BTreeMap;
 
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 use verona_content::{
     block::{ContentBlock, MediaSource},
     item::Role,
 };
 use verona_provider::{
     adapter::{
-        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream, WireDialect,
+        AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+        WireDialect,
     },
     error::LowerError,
     http::{HttpClient, HttpConfig},
-    request::{CanonicalRequest, ReasoningEffort, ToolSpec},
+    request::{CanonicalRequest, ToolSpec},
 };
 use verona_provider_openai::{
     client::{ClientError, ResponsesTransport},
     lower,
 };
-use verona_types::ModelId;
+use verona_types::{ModelId, ReasoningEffort};
 
 /// Deployment setup errors. No model is contacted during setup.
 #[derive(Debug, Error)]
@@ -223,7 +224,7 @@ impl ProviderAdapter for OpenResponsesClient {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         self.transport.stream(&request, credentials, cancel)
     }

@@ -9,10 +9,8 @@ use std::{
 use serde::Serialize;
 use verona_exec::shell_tool::ConfinedShell;
 use verona_model::id::OperationId;
-use verona_permissions::{
-    approval::{ApprovalDecision, ApprovalOutcome},
-    mode::Mode,
-};
+use verona_permissions::approval::{ApprovalDecision, ApprovalOutcome};
+use verona_types::PermissionMode;
 
 use crate::{Sandbox, answers};
 
@@ -93,9 +91,13 @@ impl Sandbox {
     /// Offer an extension only for the original confined write profile.
     /// No command output or model-supplied path selects the grant.
     #[must_use]
-    pub fn write_offer(&self, original: &ConfinedShell, mode: Mode) -> Option<&WriteGrant> {
+    pub fn write_offer(
+        &self,
+        original: &ConfinedShell,
+        mode: PermissionMode,
+    ) -> Option<&WriteGrant> {
         let grant = self.retry.as_ref()?;
-        (mode != Mode::Plan
+        (mode != PermissionMode::Plan
             && original.root == self.root
             && original.egress.is_none()
             && original.shell.args.len() == 4
@@ -110,7 +112,7 @@ impl Sandbox {
     pub fn approved_retry(
         &self,
         original: &ConfinedShell,
-        mode: Mode,
+        mode: PermissionMode,
         id: OperationId,
         answer: &ApprovalOutcome,
     ) -> Option<ConfinedShell> {

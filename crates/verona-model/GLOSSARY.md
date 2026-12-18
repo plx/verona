@@ -54,7 +54,8 @@ in the [root glossary](../../GLOSSARY.md); this file adds this crate's words.
   reducer refuses `scope.continue`.
 - **Approval mode**: `ApprovalMode` (`manual`, `accept_all` or `auto`,
   `crates/verona-model/src/control.rs`) says who decides one `DecisionKind`.
-  It is not the permission `Mode` (`crates/verona-permissions/src/mode.rs`).
+  It is not the permission mode (`PermissionMode`,
+  `crates/verona-types/src/permission.rs`).
 - **Disposition**: one type per subject. `MessageDisposition`
   (`crates/verona-model/src/message.rs`): how a message was handled.
   `OperationDispositionKind` (`crates/verona-model/src/operation.rs`): what
