@@ -135,7 +135,7 @@ verona doctor
 verona doctor -C ./example --json
 ```
 
-Each check names the setting or component it examined. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog and the transports present in this build. It makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent.
+Each check names the setting or component it examined. The `home` check shows the home directory Verona uses for its default storage roots and for `~` in permission rules, key file paths and instruction imports, and warns when there is none. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog and the transports present in this build. It makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent. If Verona cannot read the Git metadata that identifies the project, such as `.git/config`, commands stop with an error that names the file, and `verona doctor` reports it under `storage.project`.
 
 The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning. Session startup connects enabled servers.
 
@@ -189,6 +189,8 @@ A completed turn exits with code 0. A setup error, model failure or iteration li
 
 Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the active offline catalog. [Roles and model selection](roles.md)
 
+`verona models refresh` updates that catalog for new sessions. Role resolution and OpenAI requests then agree on which models support reasoning. A resumed session keeps the catalog it started with for both, whether `verona sessions resume`, `verona serve` or an ACP editor reopens it. [Refresh the model catalog](roles.md#refresh-the-model-catalog)
+
 
 Use `read` or `view_image` to inspect a local screenshot. Both accept a file path and return a native image in the next model request. Verona recognizes PNG, JPEG, GIF, WebP, BMP, TIFF and ICO, including extensionless images with a recognized signature. It displays the first frame, applies the recorded orientation, and resizes oversized images proportionally. The preview has a longest side of at most 1,568 pixels and at most 3.5 MB of encoded image bytes before base64. Source files are limited to 64 MiB and decoded pixels to 192 MiB. `view_image` checks both its named permissions and the file's read permissions.
 
@@ -198,11 +200,13 @@ For Jupyter notebooks, `offset` and `limit` select cells. The tool returns sourc
 
 ### Model-specific tool definitions
 
-An SDK tool can implement `Tool::variants` to supply a description and input schema for each model family. Every presentation uses the same qualified tool name, implementation and permissions. Verona chooses the longest registered family matching the model ID on a hyphen boundary after any provider prefix. For example, `gpt-oss` takes precedence over `gpt` for `openai/gpt-oss-120b`. ChatGPT and OpenAI’s numbered reasoning models can fall back to the `gpt` family. Models without a matching variant receive the tool’s default definition.
+An SDK tool can implement `Tool::variants` to supply a description and input schema for each model family. Every presentation uses the same qualified tool name, implementation and permissions. Verona chooses the longest registered family matching the model ID on a hyphen boundary after any provider prefix and any platform prefix. For example, `gpt-oss` takes precedence over `gpt` for `openai/gpt-oss-120b`, and `claude` matches the Bedrock inference profile `us.anthropic.claude-sonnet-4-6`. ChatGPT and OpenAI’s numbered reasoning models can fall back to the `gpt` family. Models without a matching variant receive the tool’s default definition.
 
 The epoch stores the registered alternatives. Each invocation’s `model_config_ref` records which presentation it used in `tool_variants`, keyed by qualified tool name. A null value means the invocation used the default for that tool. The stored request contains the exact description and schema sent to the provider.
 
-Verona checks each tool call’s arguments against the input schema that invocation presented, including any model-specific variant, before hooks, permission rules or the tool see them. It repairs strings that hold a JSON object or array, a number, or `true` or `false`, and it drops `null` from optional properties. A repair is kept only when the repaired arguments then pass. The tool runs with the repaired arguments, the model reads a note about the repairs ahead of the tool’s output, and the operation’s authorization lists each repair in `argument_repairs`. Verona refuses arguments that still fail without running the tool, and the model receives the reason: where each problem is and what was expected there. A `before_tool` hook that rewrites the arguments is checked again without repairs, and an invalid rewrite refuses the call and names the hook. Scope tools check their own arguments. When an MCP server sends a schema that Verona cannot compile, the call runs unchecked and the authorization records why in `argument_validation_skipped`.
+Verona checks each tool call’s arguments against the input schema that invocation presented, including any model-specific variant, before hooks, permission rules or the tool see them. It repairs strings that hold a JSON object or array, a number, or `true` or `false`, and it drops `null` from optional properties. A repair is kept only when the repaired arguments then pass. The tool runs with the repaired arguments, the model reads a note about the repairs ahead of the tool’s output, and the operation’s authorization lists each repair in `argument_repairs`. Each entry gives the repaired location as a JSON Pointer in `pointer` and the fix in `kind`: `parsed_json_string`, `number_from_string`, `boolean_from_string` or `dropped_null`. The list records no argument values. Verona refuses arguments that still fail without running the tool. The model reads `<tool> was not run:` followed by the reason: where each problem is and what was expected there. A `before_tool` hook that rewrites the arguments is checked again without repairs. An invalid rewrite refuses the call the same way, and the reason names the hook. Scope tools check their own arguments. When an MCP server sends a schema that Verona cannot compile, the call runs unchecked and the authorization records why in `argument_validation_skipped`.
+
+The wording of a call that Verona refuses before it runs depends on the cause. A call refused by a permission decision reads `Permission denied for <tool>: <reason>`. Permission decisions are a deny rule, the permission mode, a declined or interrupted approval, and a change to the permission mode or session controls while a call awaits approval or dispatch. They also include shell network rules and approvals, plan approval, a parent session’s restriction, and a path outside the workspace roots, in a read-only root, matching a protected path or refused by the execution environment. A diagnostic report on a workspace file that the read rules or path policy withhold is one too. Any other refusal reads `<tool> was not run: <reason>`, because no permission would let the call run. Such refusals include an unknown tool and a tool this epoch, invocation or script does not offer. They also include an MCP tool that was removed or changed, a deferred tool that was not loaded, and arguments that do not match the schema. A `before_tool` hook’s refusal, a path or patch that cannot be resolved or parsed, and calls in a response in an order Verona cannot run are refused this way as well. So is an allowed call whose remembered approval could not be saved. In both cases the operation’s authorization and its result record only the reason, in `denial`. Scope tools word their own refusals.
 
 ## Read a web page
 
@@ -340,6 +344,8 @@ The journal records the pressure measurement, policy version, estimated rebill a
 In a new session with a deferred catalogue, the model can call `tool_search` with `{"query":"calendar meeting"}`. Verona matches every word against the qualified name and description, ignoring case. An exact qualified name selects only that tool. A query can be up to 256 characters. Each search loads at most three complete definitions in catalogue order, with a combined limit of 64 KiB of serialized definitions. Narrow the query to find a specific tool.
 
 Wait for the search result before using a match. Supported Claude models receive an [inline tool definition](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages) at a legal system turn. OpenAI Responses uses [client-executed tool search](https://developers.openai.com/api/docs/guides/tools-tool-search) on GPT-5.4 and later GPT models. When a native definition cannot be placed, Verona supplies a manual. Follow it with `call_tool`, for example `{"name":"mcp__notes__archive","arguments":{"id":"meeting-7"}}`.
+
+Before reading the target, Verona checks the `call_tool` envelope, the arguments that name the target and hold its arguments, against the `call_tool` schema. It repairs the envelope the same way as any other call’s arguments. For example, `arguments` sent as a string that holds a JSON object is parsed. Each envelope repair in `argument_repairs` carries `"envelope": "call_tool"` beside its `pointer` and `kind`, and its `pointer` points into the envelope, such as `/arguments`. Envelope repairs come first, ahead of any repairs to the target’s arguments, which have no `envelope` field. The model reads a note for each set of repairs ahead of the target’s output. An envelope that still fails, or that names a tool this epoch does not defer, reads `call_tool was not run: <reason>`, and the operation records `call_tool` as its name. Once the envelope passes, the operation records the target’s name and arguments, and the target’s arguments are checked against the definition the search loaded. Any later refusal names the target, such as `mcp__notes__archive was not run: the tool is deferred and has not been loaded`.
 
 Both routes use the target’s ordinary permission checks. A load belongs to the current region. It survives a restart on that path and expires when the region leaves context. If the live implementation’s recorded definition has changed, open a new session to use it. Sessions created before tool search keep their original tools.
 
@@ -586,9 +592,61 @@ Startup counts toward the command timeout. Verona finishes any pending guest cre
 
 The [end-to-end tests](../crates/verona-tools-fs/tests/mounted.rs) use Docker CLI 29.8.2 or [microsandbox 0.9.0-rc.2](https://github.com/superradcompany/microsandbox/releases/tag/v0.9.0-rc.2) and a local `alpine:3.20` image in each runtime. For Docker, set `VERONA_TEST_DOCKER` and `VERONA_TEST_DOCKER_SOCKET`. To use a preloaded Alpine digest like the one in Linux CI, also set `VERONA_TEST_DOCKER_IMAGE` to the image reference. Linux CI pulls its pinned digest through Google's Docker Hub mirror, `mirror.gcr.io`, so Docker Hub's limits on anonymous pulls cannot fail the job. For microsandbox, set `VERONA_TEST_MSB` and `VERONA_TEST_MSB_HOME`. Run both with `cargo test --locked -p verona-tools-fs --test mounted -- --ignored --test-threads=1`. Append the test name `docker` or `microsandbox` to exercise one runtime.
 
+## Keep the agent away from files
+
+List the paths the agent must not touch in a `.veronaignore` file. It uses
+`.gitignore` syntax and applies to its own directory and everything below
+it, so you can put one at the workspace root or in any subdirectory. A
+deeper file overrides a shallower one, and files in the directories above the
+workspace apply too.
+
+```gitignore
+.env
+secrets/
+*.pem
+```
+
+The built-in file tools treat a matching path as off limits:
+
+- `read`, `view_image`, `edit`, `multi_edit`, `write` and `apply_patch`
+  refuse it with a `Permission denied` tool error, whether or not the file
+  exists. A patch that names an excluded path changes none of its files.
+- `glob`, `list` and `grep` leave excluded files out of their results, even
+  with `include_ignored` or a `glob` filter that names them, and refuse to
+  search an excluded directory.
+
+The tools check the path as written, after resolving `.` and `..`. Then they
+follow its symbolic links one at a time, as the operating system does, and
+check every hop: each link on the way, where each link points (read relative
+to the link's own directory), and the file the path finally leads to. The
+path is refused if any hop is excluded. So a link to an excluded file is
+refused, and so is a path through a link to an excluded directory. A chain of
+links that passes through an excluded directory is refused too, even when it
+leads back out to a file that is not excluded. A path that goes through more
+than 40 links, such as a loop of links, is refused because it cannot be
+checked. The check happens before the tool opens the file, so it does not
+see a link that changes in the meantime.
+
+Nothing in a session lifts the refusal: no permission rule, permission mode
+or approval, and no instruction in the conversation. To give the agent a
+file back, change the rule in `.veronaignore`. For the agent, changing that
+file is an ordinary write under the usual permission rules. List
+`.veronaignore` in itself to keep the agent from changing it.
+
+`.gitignore` and `.ignore` rules only keep files out of `glob`, `list` and
+`grep` results. The agent can still read or edit such a file by name.
+
+The agent ignore file is a request that Verona's file tools honor, not a
+sandbox. The shell tool and the commands it runs can still reach excluded
+files, even [inside the sandbox](#confine-the-local-shell), so keep secrets
+outside the workspace when the agent must not reach them at all. An
+embedding application can rename the file or turn it off by passing
+`IgnoreOptions` to each file tool's `with_ignore`. File checkpoints read only
+the `.veronaignore` at the workspace root. [What gets captured](../crates/verona-checkpoint/README.md#what-gets-captured)
+
 ## Changes to files you have read
 
-During a local run, Verona watches files returned by `read` and `view_image`. If another program modifies, removes or recreates one, Verona records a file-change notice for the next model turn. The model must read the file again before writing over stale contents. The watcher checks current read permissions before inspecting a path and coalesces repeated notifications. Writes performed by the same session update its recorded view of the file.
+During a local run, Verona watches files returned by `read` and `view_image`. If another program modifies, removes or recreates one, Verona records a file-change notice for the next model turn. The model must read the file again before writing over stale contents. The watcher checks current read permissions before inspecting a path and coalesces repeated notifications. Writes performed by the same session update its recorded view of the file. The notice names the file the way the file tools do: relative to the workspace root with `/` separators, `.` for the root itself, and by its absolute path when it is outside the workspace root.
 
 ## Inspect a recorded session
 
@@ -802,7 +860,7 @@ reports that the starting configuration is missing.
 
 In a headless session, ask the model to find a note or outcome from earlier work. The model can call `archive_search` with a literal phrase such as `{"query":"migration plan"}`. Each hit includes a short excerpt and a handle. Passing the handle to `archive_load` brings the indexed text into the current conversation as a fresh tool result. The result entry and the next invocation record the source event. A closed scope stays closed.
 
-Each load returns up to 8 KiB of UTF-8 text. Pass the page’s `next_offset` as `offset` with the same handle to continue. Both tools read only the current session in its assigned project. Engine clients can enable them with `EngineBuilder::with_archive_tools()` when building or reopening the engine. Existing sessions retain their frozen tool list.
+Each load returns up to 8 KiB of UTF-8 text. Pass the page’s `next_offset` as `offset` with the same handle to continue. A handle names its record’s kind: `message_received`, `message_sent`, `content`, `note`, `outcome` or `export`. `archive_load` refuses a handle with any other kind, or one that names no record in this session, as invalid arguments. Both tools read only the current session in its assigned project. Engine clients can enable them with `EngineBuilder::with_archive_tools()` when building or reopening the engine. Existing sessions retain their frozen tool list.
 
 ### Inspect lifecycle decisions from Rust
 
@@ -836,7 +894,7 @@ Run `verona serve` or `verona serve --stdio` as a subprocess for one client. Sen
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"version":1}}' | verona serve
 ```
 
-Use `verona serve --socket "$XDG_RUNTIME_DIR/verona.sock"` on Unix for multiple same-user connections. Supply an existing parent directory. Each client initializes its own connection. A running turn continues when a socket client disconnects, and another client can subscribe, catch up, and answer a pending approval. Initialization and read-only replay work without provider credentials. The first request to open a writer loads the project's host configuration, registered commands, tools and configured provider credentials. Restart the server to reload them. [Wire methods and frame examples](protocol.md)
+Use `verona serve --socket "$XDG_RUNTIME_DIR/verona.sock"` on Unix for multiple same-user connections. Supply an existing parent directory. Each client initializes its own connection. A running turn continues when a socket client disconnects, and another client can subscribe, catch up, and answer a pending approval. Initialization and read-only replay work without provider credentials. The first request to open a writer loads the project's host configuration, registered commands, tools and configured provider credentials, and starts configured MCP servers. Opens that arrive while this runs wait for it and share its result. If it fails, they report the error, and the next open loads everything again, so you can fix the cause without restarting the server. A successful load is used until the server stops. Restart the server to reload it. [Wire methods and frame examples](protocol.md)
 
 Closing stdio, sending SIGTERM on Unix, or pressing Ctrl-C stops the server. It interrupts active turns, waits for their writers, and releases the socket. A later server can replay or resume the sessions. Normal EOF and SIGTERM exit with code 0, Ctrl-C with code 130, and a transport or startup failure with code 1.
 
@@ -858,7 +916,7 @@ A Zed custom agent entry for one checkout can look like this. Replace both examp
 }
 ```
 
-The adapter accepts ACP v1 text, images and resource links. A `file` resource link is attached by its literal path, so a file named `notes#L12` is attached whole rather than read as a line selection. Other resource links, such as HTTP(S) URLs, are read like an `--attach` value. An editor can approve or deny a requested operation once, cancel the active turn, or reopen a saved session by ID. The editor receives assistant text, tool activity and file diffs as session updates. Scope changes and context revision IDs appear as text. Created files have a native ACP diff when the journal retained their full contents in the patch. For edits the editor receives the recorded unified patch and file location. Replaying a session uses its recorded result even if the file has since changed.
+The adapter accepts ACP v1 text, images and resource links. A `file` resource link is attached by its literal path, so a file named `notes#L12` (which a link spells `notes%23L12`) is attached whole rather than read as a line selection. An `#L` fragment on the link selects lines instead, as editors such as Zed write a selection: `file:///w/src/main.rs#L10:20`, `#L10-20` and `#L10-L20` attach lines 10 through 20, and `#L10` attaches line 10 alone. Lines count from 1, and the selection is attached like `--attach 'src/main.rs#L10-L20'`. A fragment that starts with `L` and a digit but is not such a range, such as `#L0` or `#L20:10`, fails the prompt rather than attaching the whole file. Any other fragment is ignored and the whole file is attached. Other resource links, such as HTTP(S) URLs, are read like an `--attach` value. An editor can approve or deny a requested operation once, cancel the active turn, or reopen a saved session by ID. The editor receives assistant text, tool activity and file diffs as session updates. Scope changes and context revision IDs appear as text. Created files have a native ACP diff when the journal retained their full contents in the patch. For edits the editor receives the recorded unified patch and file location. Replaying a session uses its recorded result even if the file has since changed.
 
 When context pressure triggers compaction, the handoff stays in the recorded invocation history. The editor shows the conversation without the internal summary, both during the turn and when you reopen the session.
 

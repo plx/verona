@@ -3,6 +3,7 @@ use super::{Engine, ErrorInfo, ErrorKind, Host, SessionHandle, Subscribe, Subscr
 use async_trait::async_trait;
 use std::{path::Path, time::Duration};
 use verona_acp::{McpServers, Position, SessionHost, StopReason};
+use verona_config::schema::MCP;
 use verona_core::{
     api::{ApiError, SessionReader},
     r#loop::LoopStop,
@@ -31,7 +32,7 @@ impl Host {
         let allowed = config.execution_settings()?;
         let configured = allowed
             .values()
-            .get("mcp")
+            .get(MCP.name)
             .and_then(|mcp| mcp.get("servers"));
         anyhow::ensure!(
             !servers

@@ -24,15 +24,15 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `Effort` has the same seven levels as `ReasoningEffort` and the protocol's
   `Effort`. Today they are three enums that `verona-core` converts by hand,
   so a new level goes into all three (#777).
-- A configuration error names the key and its file and line. Today
-  `RolesConfigError::source` hides `Error::source` on the concrete type
-  (#723).
+- A configuration error names the key and its file and line, which
+  `RolesConfigError::location` returns.
 
 ## Types
 
 - "Provider" here is the registration key, `ProviderId`, never an adapter
-  id. Today `prefs::ProviderId` and `prefs::ModelId` copy the catalog's
-  (#759), and `RoleKind` twins the catalog's `ModelKind` (#777).
+  id. Use `verona_types::{ProviderId, ModelId, RoleId}`, not the deprecated
+  aliases in `prefs` and `role` (#759). `RoleKind` twins the catalog's
+  `ModelKind` (#777).
 
 ## Tests
 

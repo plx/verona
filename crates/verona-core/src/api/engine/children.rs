@@ -18,6 +18,7 @@ use std::{
     ops::ControlFlow,
     sync::Arc,
 };
+use verona_config::schema::BUDGETS;
 use verona_content::item::{Item, Role};
 use verona_model::{
     apply::Payload,
@@ -31,8 +32,8 @@ use verona_protocol::{
     command::{ClientCommand, Command, PermissionMode},
     event::ErrorInfo,
 };
-use verona_roles::role::RoleId;
 use verona_store::objects::ObjectStore;
+use verona_types::RoleId;
 
 /// Maximum nested depth and immediate children in a project engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -369,7 +370,7 @@ fn reserve(
         } else {
             BTreeMap::new()
         },
-        allowance: crate::budgets::Limits::parse(settings.ambient.get("budgets"))
+        allowance: crate::budgets::Limits::parse(settings.ambient.get(BUDGETS.name))
             .map_err(storage)?
             .child,
         parent_attempt: s
@@ -627,10 +628,7 @@ impl Engine {
     fn open_child_inner(&self, reservation: &Reservation) -> Result<SessionHandle, ErrorInfo> {
         crate::api::assert_blocking_allowed();
         let id = reservation.task.sent.target_session_id;
-        let env = SessionEnv::new(
-            self.builder.store.clone(),
-            self.builder.store.objects().clone(),
-        );
+        let env = SessionEnv::for_project(&self.builder.store);
         self.ensure_running()?;
         if env.journal.head(&id).map_err(storage)? != Seq::ZERO {
             let state = SessionReader::open(&env, id)

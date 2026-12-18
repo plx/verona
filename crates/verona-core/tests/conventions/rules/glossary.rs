@@ -67,6 +67,8 @@ pub(crate) struct Row {
     pub(crate) home: String,
     /// The **Allowed mirrors**: each file and its reason.
     pub(crate) mirrors: Vec<(String, String)>,
+    /// The **Planned change** issues, such as `#759`.
+    pub(crate) planned: Vec<String>,
 }
 
 impl Row {
@@ -181,6 +183,7 @@ fn row(line: usize, cells: &[&str]) -> Result<Row, String> {
             })?);
         }
     }
+    let mut issues = Vec::new();
     if !planned.is_empty() {
         for issue in planned.split(", ") {
             let number = issue.strip_prefix('#').unwrap_or("");
@@ -189,6 +192,7 @@ fn row(line: usize, cells: &[&str]) -> Result<Row, String> {
                     "the Planned change `{issue}` is not an issue number such as #759"
                 ));
             }
+            issues.push(issue.to_owned());
         }
     }
     Ok(Row {
@@ -197,6 +201,17 @@ fn row(line: usize, cells: &[&str]) -> Result<Row, String> {
         named,
         home: home.to_owned(),
         mirrors: parsed,
+        planned: issues,
+    })
+}
+
+/// The first row for the type `name`: a row that names it, or a macro row
+/// whose macro's calls in its **Defined in** file generate it.
+pub(crate) fn row_for<'a>(rows: &'a [Row], facts: &Facts, name: &str) -> Option<&'a Row> {
+    rows.iter().find(|row| match &row.named {
+        Named::Type(named) => named == name,
+        Named::Macro(macro_name) => generated(facts, &row.home, macro_name).contains(&name),
+        Named::NoType(_) => false,
     })
 }
 
@@ -346,8 +361,11 @@ mod tests {
                 "duplicate, removed by #759".to_owned()
             )]
         );
+        assert_eq!(rows[0].planned, ["#759"]);
         assert_eq!(rows[1].named, Named::Macro("define_id".to_owned()));
+        assert_eq!(rows[1].planned, Vec::<String>::new());
         assert_eq!(rows[2].named, Named::NoType("String".to_owned()));
+        assert_eq!(rows[2].planned, ["#731", "#785"]);
     }
 
     #[test]

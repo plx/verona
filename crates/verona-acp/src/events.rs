@@ -125,13 +125,7 @@ impl Events {
                 content
                     .iter()
                     .filter_map(|part| {
-                        let block = match part {
-                            InputPart::Text { text } => text_block(text),
-                            InputPart::Image { media_type, data } => image(data, media_type),
-                            InputPart::Attachment { reference } => text_block(reference),
-                            InputPart::AttachmentPath { path } => text_block(path),
-                            _ => return None,
-                        };
+                        let block = user_block(part)?;
                         Some(json!({"sessionUpdate":"user_message_chunk","content":block}))
                     })
                     .collect()
@@ -205,6 +199,22 @@ impl Events {
             _ => vec![],
         }
     }
+}
+
+/// A recorded message part as the ACP content block that replays it.
+fn user_block(part: &InputPart) -> Option<Value> {
+    Some(match part {
+        InputPart::Text { text } => text_block(text),
+        InputPart::Image { media_type, data } => image(data, media_type),
+        InputPart::Attachment { reference } => text_block(reference),
+        InputPart::AttachmentPath { path, lines: None } => text_block(path),
+        // Shown like the attachment's source label.
+        InputPart::AttachmentPath {
+            path,
+            lines: Some(lines),
+        } => text_block(&format!("{path}#L{}-L{}", lines.start(), lines.end())),
+        _ => return None,
+    })
 }
 
 pub(super) fn text_block(text: &str) -> Value {
@@ -300,6 +310,8 @@ mod tests {
     use futures::executor::block_on;
     use proptest::prelude::*;
     use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_model::refs::Timestamp;
+    use verona_protocol::command::LineRange;
     use verona_protocol::event::{
         DurableEvent, EphemeralEvent, ErrorKind, FileDiff, InvocationOutcome, StopReason, Usage,
     };
@@ -332,7 +344,7 @@ mod tests {
             ids.next_id(),
             Seq::new(1),
             ids.next_id(),
-            0,
+            Timestamp::UNIX_EPOCH,
             started(ids.next_id()),
         ));
         let mut events = Events::default();
@@ -370,7 +382,7 @@ mod tests {
                 text(block_on(events.map(event, Path::new("/project"), history, lookup)).unwrap())
             };
             let start = ClientEvent::Durable(DurableEvent::new(
-                session, Seq::new(1), ids.next_id(), 0, started(invocation),
+                session, Seq::new(1), ids.next_id(), Timestamp::UNIX_EPOCH, started(invocation),
             ));
             let previews: Vec<_> = parts.iter().enumerate().map(|(index, part)| {
                 let event = if index == 0 {
@@ -384,7 +396,7 @@ mod tests {
             }).collect();
             let full = parts.concat();
             let finish = ClientEvent::Durable(DurableEvent::new(
-                session, Seq::new(9), ids.next_id(), 0, Durable::InvocationFinished {
+                session, Seq::new(9), ids.next_id(), Timestamp::UNIX_EPOCH, Durable::InvocationFinished {
                     invocation, outcome: InvocationOutcome::Completed { stop: StopReason::EndTurn },
                     output: vec![OutputPart::Text { text: full.clone() }], usage: Usage::default(),
                 },
@@ -470,6 +482,11 @@ mod tests {
                 },
                 InputPart::AttachmentPath {
                     path: "/w/notes#L12".into(),
+                    lines: None,
+                },
+                InputPart::AttachmentPath {
+                    path: "/w/a.rs".into(),
+                    lines: LineRange::new(10, 20),
                 },
             ],
         };
@@ -481,7 +498,15 @@ mod tests {
                 update["content"]["text"].as_str().unwrap().to_owned()
             })
             .collect();
-        assert_eq!(shown, ["Compare these.", "notes#L1", "/w/notes#L12"]);
+        assert_eq!(
+            shown,
+            [
+                "Compare these.",
+                "notes#L1",
+                "/w/notes#L12",
+                "/w/a.rs#L10-L20"
+            ]
+        );
     }
 
     #[test]
