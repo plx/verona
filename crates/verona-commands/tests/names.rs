@@ -7,7 +7,7 @@ use verona_commands::{
     command::{Command, CommandName, without_slash},
     discover::{LocatedCommand, Origin},
     registry::{
-        CommandInfo, Error, Registry,
+        CommandInfo, Registry, RegistryError,
         mcp::{self, Prompt, PromptClient},
     },
 };
@@ -163,7 +163,7 @@ async fn lookups_take_the_name_with_or_without_one_slash() {
     assert!(registry.template("/review").is_some());
     assert!(registry.template("//review").is_none());
     assert!(registry.invoke("/review", &[], "").await.is_ok());
-    let Err(Error::Unknown(name)) = registry.invoke("//review", &[], "").await else {
+    let Err(RegistryError::Unknown(name)) = registry.invoke("//review", &[], "").await else {
         panic!("a second slash is part of the name");
     };
     assert_eq!(name, "/review");
@@ -176,7 +176,7 @@ fn claude_agents_with_an_empty_name_are_rejected() {
         let error =
             claude::agent(Path::new("checker.md"), &source, &Sources::default()).expect_err(name);
         assert!(
-            matches!(error, claude::Error::Field("name")),
+            matches!(error, claude::ClaudeImportError::Field("name")),
             "{name}: {error}"
         );
     }
