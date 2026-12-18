@@ -2,6 +2,7 @@
 
 use super::{Session, SessionError};
 use serde::Deserialize;
+use verona_model::event::EventKind;
 use verona_model::operation::OperationSettled;
 use verona_store::objects::{Digest, MediaType};
 use verona_tools_session::plan::Plan;
@@ -33,7 +34,7 @@ impl Session {
             for row in rows
                 .into_iter()
                 .rev()
-                .filter(|row| row.seq <= head && row.kind.as_str() == "operation.completed")
+                .filter(|row| row.seq <= head && row.kind == EventKind::OperationCompleted)
             {
                 let completed: OperationSettled =
                     serde_json::from_value(row.data).map_err(SessionError::Encode)?;

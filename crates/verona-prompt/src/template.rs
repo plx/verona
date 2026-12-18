@@ -283,7 +283,7 @@ pub fn truncate_middle(text: &str, max_chars: usize, marker: &str) -> String {
     out
 }
 
-#[allow(
+#[expect(
     clippy::needless_pass_by_value,
     reason = "minijinja filters take their arguments by value"
 )]
@@ -308,7 +308,7 @@ fn truncate_middle_filter(
     Ok(truncate_middle(value.as_str(), max_chars, marker))
 }
 
-#[allow(
+#[expect(
     clippy::needless_pass_by_value,
     reason = "minijinja filters take their arguments by value"
 )]
@@ -453,10 +453,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "minijinja filters take their arguments by value"
-    )]
     fn truncate_middle_filter() {
         let ctx = context!(s => "abcdefghij", n => 1_234_567);
         assert_eq!(
@@ -497,10 +493,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "minijinja filters take their arguments by value"
-    )]
     fn json_filter() {
         let ctx = context!(v => context!(name => "a\"b", tags => vec!["x", "<y>"], n => 3));
         assert_eq!(

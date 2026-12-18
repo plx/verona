@@ -102,7 +102,7 @@ pub(crate) fn claude_execution(config: &Config, host: &Config) -> Result<bool> {
 }
 
 pub(crate) fn hooks(config: &Config, host: &Config, cwd: &Path) -> Result<verona_hooks::Registry> {
-    let homes = verona_instructions::layouts::HarnessHomes::from_env();
+    let homes = harness_homes();
     Ok(verona_hooks::config::load(
         config,
         cwd,
@@ -124,12 +124,20 @@ pub(crate) fn loader(
         .project_root(&root)
         .personal_file(layout.personal_file(&ProjectIdentity::resolve(&root)?))
         .process_env()
-        .flags(overrides.iter().map(ConfigOverride::flag)))
+        .overrides(overrides.iter().cloned()))
 }
 
-/// Home base supplied to the runtime permission matcher and its validator.
+/// Home base supplied to the runtime permission matcher and its validator:
+/// the home directory [`verona_config::paths::home_dir`] resolves, which the
+/// storage roots, key file paths and [`harness_homes`] also use.
 pub(crate) fn permission_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    verona_config::paths::home_dir()
+}
+
+/// The other harnesses' user directories, under the same home directory as
+/// [`permission_home`].
+pub(crate) fn harness_homes() -> verona_instructions::layouts::HarnessHomes {
+    verona_instructions::layouts::HarnessHomes::from_env(permission_home())
 }
 
 pub(crate) fn permission_mode(config: &Config) -> Result<PermissionMode> {

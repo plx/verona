@@ -49,10 +49,14 @@ pub struct InstructionSettings {
     pub external_imports: Vec<PathBuf>,
 }
 
+/// Reads the discovered files and expands their `@` imports. A leading `~`
+/// in an import expands to `home`, the host's home directory; with no home,
+/// such an import is ignored.
 pub(crate) fn read(
     plan: &SearchPlan,
     discovery: Discovery,
     settings: &InstructionSettings,
+    home: Option<&Path>,
     excluded: HashSet<PathBuf>,
     cap: u64,
 ) -> InstructionSnapshot {
@@ -76,6 +80,7 @@ pub(crate) fn read(
             .filter(|p| p.is_absolute())
             .filter_map(|p| p.canonicalize().ok())
             .collect(),
+        home: home.map(Path::to_owned),
         groups: vec![Vec::new(); discovery.roots.len()],
         skipped: discovery.skipped,
         import_budget: cap,
@@ -121,6 +126,7 @@ struct Reader {
     expanded: HashMap<(PathBuf, Option<PathBuf>), usize>,
     active: Vec<PathBuf>,
     external: HashSet<PathBuf>,
+    home: Option<PathBuf>,
     groups: Vec<Vec<Entry>>,
     skipped: Vec<SkippedFile>,
     import_budget: u64,
@@ -203,7 +209,7 @@ impl Reader {
         self.active.push(path);
         for import in paths {
             let path = if let Ok(relative) = import.strip_prefix("~") {
-                let Some(home) = std::env::home_dir() else {
+                let Some(home) = &self.home else {
                     continue;
                 };
                 home.join(relative)

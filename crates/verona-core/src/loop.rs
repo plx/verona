@@ -71,7 +71,9 @@ use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcome};
-use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter};
+use verona_provider::adapter::{
+    CancelToken, Credentials, LoweredRequest, ProviderAdapter, WireDialect,
+};
 use verona_provider::error::{EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_roles::resolve::Resolution;
@@ -344,7 +346,7 @@ impl LoopError {
 }
 
 /// Why a model response could not be accepted.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvocationFailure {
     /// The operation that requested this invocation exhausted its execution allowance.
     #[error("the tool execution deadline elapsed")]
@@ -371,7 +373,7 @@ impl InvocationFailure {
 }
 
 /// The object an `invocation.failed` event's `error_ref` names.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailureRecord {
     /// The failure, as text.
     pub message: String,
@@ -505,11 +507,7 @@ pub struct AgentLoop {
     output_schema: Option<CompiledSchema>,
     /// Compiled tool input schemas for checking tool call arguments (#796).
     pub(crate) argument_schemas: SchemaCache,
-    cache_plan: Option<(
-        verona_roles::prefs::ProviderId,
-        verona_roles::prefs::ModelId,
-        CachePlan,
-    )>,
+    cache_plan: Option<(verona_types::ProviderId, verona_types::ModelId, CachePlan)>,
     pub(crate) events: InvocationEvents,
 }
 
@@ -574,8 +572,11 @@ impl AgentLoop {
         mut providers: RoleProviders,
     ) -> Result<Self, LoopError> {
         let hooks = crate::hooks::Hooks::new(session.epoch().is_none());
-        let primary = setup.adapter.info().id;
-        if providers.get(&primary.as_str().into()).is_none() {
+        // The caller gives the loop one adapter and no registration key for
+        // it, so the adapter is registered under its adapter id. This is the
+        // one place an adapter id becomes a registration key.
+        let primary = verona_types::ProviderId::new(setup.adapter.info().id);
+        if providers.get(&primary).is_none() {
             providers.register(primary, setup.adapter.clone(), setup.credentials.clone());
         }
         providers.restore_health(&session)?;
@@ -594,8 +595,11 @@ impl AgentLoop {
                 .get(&digest)
                 .map_err(SettingsError::from)?
                 .bytes;
-            providers.catalog =
-                Arc::new(verona_catalog::model::Catalog::thaw(&bytes).map_err(RoleError::from)?);
+            // Roles resolve against the catalog the session recorded. Bound
+            // adapters, such as OpenAI's, lower against it as well.
+            providers.set_catalog(Arc::new(
+                verona_catalog::model::Catalog::thaw(&bytes).map_err(RoleError::from)?,
+            ));
         } else if recorded.loop_config().is_err() {
             let frozen = providers.catalog.freeze().map_err(RoleError::from)?;
             catalog_ref = Some(session.put(&verona_store::objects::MediaType::JSON, &frozen)?);
@@ -1054,9 +1058,15 @@ impl AgentLoop {
             .expect("the resolver selected a registered transport")
             .clone();
         let adapter_id = provider.adapter.info().id;
-        let mut model = model_config(&settings.loop_config()?.model, choice, &adapter_id)?;
+        let mut model = model_config(&settings.loop_config()?.model, choice, &*provider.adapter)?;
+        let dialect = provider.adapter.dialect(&model.model);
         if let Some(pending) = compaction {
-            pending.configure(&mut model, &self.providers.catalog, choice);
+            pending.configure(
+                &mut model,
+                &self.providers.catalog,
+                choice,
+                dialect.extras_key(&adapter_id),
+            );
         } else if self.providers.supports_structured_output(choice) {
             model.output_schema = self.output_schema.as_ref().map(|s| s.schema().clone());
         }
@@ -1080,16 +1090,24 @@ impl AgentLoop {
             }
             _ => CachePlacement::new(),
         };
-        let placement = if adapter_id.as_str() == verona_provider_anthropic::lower::PROVIDER {
-            placement.with_ttl(crate::controls::anthropic_cache_ttl(&settings.ambient)?)
-        } else {
-            placement
+        // The lifetime is a Messages `cache_control` field, so it applies to
+        // every Messages adapter. As of December 2026, Bedrock accepts the
+        // 1-hour lifetime for every Claude model its catalog maps, and Vertex
+        // AI for every Claude model except some Claude 3 models, which reject
+        // it. The setting is opt-in, so the host chooses it per deployment.
+        let placement = match dialect {
+            WireDialect::Messages => {
+                placement.with_ttl(crate::controls::anthropic_cache_ttl(&settings.ambient)?)
+            }
+            WireDialect::Responses | WireDialect::ChatCompletions | WireDialect::Gemini => {
+                placement
+            }
         };
         if let Some(pending) = compaction {
             let catalog_model = self
                 .providers
                 .catalog
-                .get(choice.provider.as_str(), choice.model.as_str())
+                .get(&choice.provider, &choice.model)
                 .ok_or_else(|| {
                     LoopError::Compaction(
                         "the selected compaction model has no catalog limits".into(),
@@ -1111,7 +1129,7 @@ impl AgentLoop {
             &input,
             &StoreMaterializer::new(session.store())
                 .with_state(state)
-                .with_adapter(&adapter_id),
+                .with_dialect(dialect),
         )?;
         self.select_web_search(&mut selection.request, &adapter_id)?;
         let prepared = freeze_selection(
@@ -1180,7 +1198,7 @@ impl AgentLoop {
     async fn stream_credentials(
         &mut self,
         invocation: InvocationId,
-        provider_id: &verona_roles::prefs::ProviderId,
+        provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
     ) -> Result<Credentials, ProviderError> {
         let Some(account) = self.providers.oauth_account(provider_id) else {
@@ -1216,7 +1234,7 @@ impl AgentLoop {
         &mut self,
         dispatch: Dispatch,
         lowered: LoweredRequest,
-        provider_id: &verona_roles::prefs::ProviderId,
+        provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
         let invocation = dispatch.invocation;
@@ -2487,7 +2505,7 @@ mod tests {
                     .find(|r| r.seq == durable.seq)
                     .expect("journal row");
                 assert_eq!(durable.id, row.id);
-                assert_eq!(durable.recorded_at_ms, row.recorded_at.as_millis());
+                assert_eq!(durable.recorded_at_ms, row.recorded_at);
                 assert_eq!(
                     row.kind.as_str(),
                     match event.kind() {

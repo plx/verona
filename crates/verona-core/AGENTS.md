@@ -27,9 +27,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Take the times and ids the journal records from `SessionEnv`. Today
   `SessionHandle::notify` and `send_interruptible_prompt` mint client
   command ids from `SystemIdGen`, and no issue changes that.
-- Choose adapter behavior from what the adapter declares, never from its
-  id. Today `StoreMaterializer::with_adapter`, the cache TTL in
-  `AgentLoop::prepare_at` and `model_config` go by the id (#731).
+- Choose adapter behavior from what the adapter declares, such as
+  `ProviderAdapter::dialect`, never from its id. Take a recorded
+  invocation's dialect from `recorded_dialect`.
 - Recognize a tool by its registered instance or metadata, never by name
   alone. Today `tool_info`, `changed_file`, `edit_denial` and
   `AgentLoop::observe_local_file` match name literals (#765, #766).
@@ -37,15 +37,17 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   the spill store sees it.
 - Convert a wire mirror with one `From` impl whose match names every
   variant. Today `crates/verona-core/src/api/transcript.rs` converts
-  `Rendering` and effort through serde JSON (#758, #777).
+  `Disposition` and effort through serde JSON (#777; no issue changes
+  `Disposition`).
 - Decide whether a run completed in one place: `StopReason::ends_turn`.
 - Keep a failure's cause. Today `edit_denial` reports a failed object read
   as "was not offered" (#791).
 
 ## Types
 
-- `Clock` lives in `crates/verona-core/src/session.rs` until #762 moves it
-  below the leaf crates.
+- `Clock`, `SystemClock` and `ManualClock` come from `verona_types::time`.
+  An engine session's `SessionEnv` shares its `ProjectStore`'s clock and
+  ids (`SessionEnv::for_project`).
 - The client's command id is `verona-protocol`'s `CommandId`, imported as
   `ClientCommandId`, and `Approvals` keys approvals by `String`. #780 types
   both.

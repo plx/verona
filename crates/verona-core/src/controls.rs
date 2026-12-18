@@ -18,7 +18,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use verona_config::layer::{KeyPath, Layer, LayerData, Origin};
 use verona_config::load::{Config, ConfigError, merge};
-use verona_config::schema::{ASK_USER, BUDGETS, PROMPT_CACHE, default_permission_mode_key};
+use verona_config::schema::{
+    ASK_USER, BUDGETS, CHECKS, PROMPT_CACHE, PROVIDERS, ROLES, default_permission_mode_key,
+};
 use verona_model::apply::Payload;
 use verona_model::control::{ConfigApplied, ConfigLayer};
 use verona_model::id::{ObjectRef, PolicyId};
@@ -123,9 +125,9 @@ pub(crate) fn loop_catalog_ref(
 /// A role's current model pin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOverride {
-    /// The required adapter.
+    /// The registration key of the required provider.
     pub provider: String,
-    /// The selected model on that adapter.
+    /// The selected model id on that provider.
     pub model: String,
     /// A reasoning effort explicitly chosen by the client.
     pub effort: Option<Effort>,
@@ -541,12 +543,12 @@ impl Session {
             layer =
                 toml::Table::try_from(serde_json::json!({"permissions": {"default_mode":mode}}))?;
         }
-        let limits = crate::budgets::Limits::parse(settings.ambient.get("budgets"))?;
+        let limits = crate::budgets::Limits::parse(settings.ambient.get(BUDGETS.name))?;
         let quota = limits.session.tightened(allowance);
         if quota != limits.session {
             let mut budgets = toml::Table::new();
             budgets.insert("session".into(), toml::Value::try_from(quota)?);
-            layer.insert("budgets".into(), budgets.into());
+            layer.insert(BUDGETS.name.into(), budgets.into());
         }
         if !layer.is_empty() {
             let draft = self
@@ -583,12 +585,10 @@ impl Session {
             .map_err(|e| SettingsError::InvalidQuestion(e.to_string()))?;
         anthropic_cache_ttl(config.values())?;
         let cache_ttl = PROMPT_CACHE.key(["anthropic_ttl"]);
+        let (roles, providers) = (ROLES.path(), PROVIDERS.path());
         let root = KeyPath::root();
         let effective = config.provenance_under(&root).filter(|(key, _)| {
-            matches!(
-                key.segments().first().map(String::as_str),
-                Some("roles" | "providers")
-            ) || *key == &cache_ttl
+            key.starts_with(&roles) || key.starts_with(&providers) || *key == &cache_ttl
         });
         for (key, provenance) in effective
             .chain(host.provenance_under(&budget))
@@ -610,7 +610,7 @@ impl Session {
                     &Values::Layer {
                         reset: drafts.is_empty(),
                         workspace_trusted: config.workspace_trusted(),
-                        checkout_check: values.contains_key("checks")
+                        checkout_check: values.contains_key(CHECKS.name)
                             && matches!(layer.layer(), Layer::Project | Layer::Local),
                         toml: toml::to_string(&values)?,
                     },
@@ -962,6 +962,58 @@ mod tests {
             resumed.session().settings().unwrap().catalog_ref,
             Some(reference)
         );
+    }
+
+    #[test]
+    fn resuming_rebuilds_bound_adapters_for_the_recorded_catalog() {
+        use crate::roles::RoleProviders;
+        use verona_catalog::snapshot::from_models_dev_value;
+        use verona_provider::adapter::{AdapterInfo, ProviderAdapter};
+        let catalog = |price| {
+            from_models_dev_value(serde_json::json!({
+            "fixture":{"models":{"a":{"limit":{"context":100,"output":10},"cost":{"input":price,"output":2}}}}
+        }), None).unwrap()
+        };
+        let scripted = |id: &str| -> Arc<dyn ProviderAdapter> {
+            Arc::new(ScriptedProvider::new(
+                Script::new().adapter_info(AdapterInfo::new(id, "test")),
+            ))
+        };
+        let env = env();
+        let session = Session::create(env.clone()).unwrap();
+        let id = session.id();
+        let setup = setup(Arc::new(ScriptedProvider::new(Script::new())), "a");
+        let first = AgentLoop::start_with_providers(
+            session,
+            setup.clone(),
+            None,
+            RoleProviders::new(catalog(1)),
+        )
+        .unwrap();
+        drop(first);
+        // A server registers its transports once, against its own catalog.
+        let mut providers = RoleProviders::new(catalog(100));
+        providers.register("fixture", scripted("startup"), Credentials::None);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        providers.bind_catalog("fixture", {
+            let seen = seen.clone();
+            move |catalog| {
+                seen.lock().unwrap().push(catalog);
+                scripted("rebuilt")
+            }
+        });
+        let resumed = AgentLoop::start_with_providers(
+            Session::open(env, id).unwrap(),
+            setup,
+            None,
+            providers,
+        )
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(&*seen[0], &catalog(1));
+        let transport = resumed.providers.get(&"fixture".into()).unwrap();
+        assert_eq!(transport.adapter.info().id, "rebuilt");
     }
 
     #[tokio::test]

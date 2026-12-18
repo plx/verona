@@ -34,6 +34,10 @@ fn put(root: &Path, name: &str, text: impl AsRef<[u8]>) {
     fs::write(file, text).unwrap();
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
 fn discover(root: &Path, trust: bool) -> Result<Registry, Error> {
     let mut config = Loader::new()
         .project_root(root)

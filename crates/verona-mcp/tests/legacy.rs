@@ -21,7 +21,7 @@ use verona_roles::{
     role::RoleDef,
 };
 use verona_tools::{
-    context::{CancellationToken, ToolContext},
+    context::{CancellationToken, ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
     result::ToolError,
     source::SourceTrust,
@@ -92,7 +92,11 @@ async fn mount(source: &Arc<McpSource>) -> ToolRegistry {
 async fn probe(registry: &ToolRegistry, args: Value) -> Value {
     timeout(
         LIMIT,
-        registry.try_call("mcp__old__probe", &ToolContext::new("probe"), args),
+        registry.try_call(
+            "mcp__old__probe",
+            &ToolContext::new(test_operation_id(1)),
+            args,
+        ),
     )
     .await
     .expect("tool deadline")
@@ -277,7 +281,7 @@ async fn cancelling_a_tool_drops_the_nested_role_request() {
     );
     let registry = mount(&source).await;
     let token = CancellationToken::new();
-    let ctx = ToolContext::new("parent").with_cancellation(token.clone());
+    let ctx = ToolContext::new(test_operation_id(1)).with_cancellation(token.clone());
     let call = registry.try_call("mcp__old__probe", &ctx, json!({}));
     let stop = async {
         host.started.notified().await;
