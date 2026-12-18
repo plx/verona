@@ -413,10 +413,6 @@ forms, and keeps stored forms byte-identical.
   `retry-after` dates and rate-limit resets, `OAuthAccount` and the MCP
   `TokenStore` for token freshness, and `CatalogCache` for the cached
   catalog's age.
-- Until #762's final slice, the paths from before it still compile:
-  `verona_store::journal::UnixMillis` and `verona_core::session::SystemClock`
-  are deprecated aliases, and `verona_core::session::Clock` is a plain
-  re-export, which cannot warn. Use the `verona_types::time` paths.
 - **Duration**: `std::time::Duration` in code. Configuration and tool
   arguments hold milliseconds or seconds as numbers, such as `timeout_ms`
   (`crates/verona-decision/src/jev.rs`) and `timeout_secs`
@@ -424,10 +420,17 @@ forms, and keeps stored forms byte-identical.
   the Claude hook setting `timeout` holds seconds as an `f64`
   (`crates/verona-hooks/src/config/claude.rs`).
 - Timestamps never decide order; `Seq` does (spec 2).
-- #762 also moves monotonic reads to `tokio::time::Instant` where they
-  run on a runtime, so they follow a paused test clock. #774 reads
-  durations at configuration and tool boundaries into bounded `Duration`
-  values.
+- **Elapsed time**: a deadline or a measured span is monotonic, not a
+  `Timestamp`. Code that runs on a tokio runtime, including its blocking
+  pool, reads `tokio::time::Instant`, so a test that pauses time controls
+  it, as `RetryPolicy::run` (`crates/verona-provider/src/retry.rs`) does
+  for each attempt's `elapsed`. A wait that blocks its thread on
+  `thread::sleep`, `recv_timeout` or a socket timeout keeps
+  `std::time::Instant`, which those follow: the OAuth browser callback
+  (`crates/verona-credentials/src/oauth/browser.rs`) and the credential
+  helper (`run_helper`, `crates/verona-credentials/src/resolve.rs`).
+- #774 reads durations at configuration and tool boundaries into bounded
+  `Duration` values.
 
 ### Money
 
