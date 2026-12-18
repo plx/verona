@@ -166,7 +166,6 @@ R2.time	crates/verona-mcp/src/catalog.rs	struct Hints.ttl_ms	1
 R2.time	crates/verona-mcp/src/catalog.rs	struct Snapshot.ttl_ms	1
 R2.time	crates/verona-model/src/id.rs	impl SequentialIdGen::fn starting_at.start_millis	1
 R2.time	crates/verona-model/src/id.rs	struct SequentialIdGen.start_millis	1
-R2.time	crates/verona-protocol/src/event.rs	enum ApprovalSource::TimedOut.after_ms	1
 R2.time	crates/verona-testkit/src/golden.rs	struct TestClock.tick_millis	1
 R2.tokens	crates/verona-catalog/src/usage.rs	struct UsageTotals.cache_read_tokens	1
 R2.tokens	crates/verona-catalog/src/usage.rs	struct UsageTotals.cache_write_tokens	1
