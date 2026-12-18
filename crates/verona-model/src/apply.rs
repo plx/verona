@@ -317,7 +317,7 @@ pub enum ApplyError {
     DuplicateNote(NoteId),
     /// The recorded rule or its confirmation is invalid.
     #[error(transparent)]
-    Learned(#[from] crate::learned::Error),
+    Learned(#[from] crate::learned::LearnedRuleError),
     /// A snapshot failed to name the preceding observation for its source.
     #[error("snapshot for {0} does not follow its recorded predecessor")]
     SnapshotMismatch(String),

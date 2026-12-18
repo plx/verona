@@ -30,7 +30,7 @@ fn capture(discovery: &Discovery, cap: usize) -> (Snapshot, Index) {
         if inclusion == Inclusion::Listed {
             selected.insert(manual, reference)?;
         }
-        Ok::<_, verona_model::capability::Error>(reference)
+        Ok::<_, verona_model::capability::CapabilityError>(reference)
     })
     .expect("record valid catalog");
     (snapshot, selected)

@@ -611,7 +611,7 @@ fn non_blank(mut raw: String) -> Option<ApiKey> {
 /// Runs a helper and returns its standard output.
 #[expect(
     clippy::disallowed_methods,
-    reason = "#762 decides: the credential helper's deadline. #751 spawns the helper through the shared process-tree primitive"
+    reason = "a blocking wait on recv_timeout and thread::sleep, which follow std's clock (#762). #751 spawns the helper through the shared process-tree primitive"
 )]
 fn run_helper(
     provider: &str,
@@ -625,6 +625,9 @@ fn run_helper(
         program: program.to_owned(),
         source,
     };
+    // This wait blocks its thread, on `recv_timeout` and `thread::sleep`, so
+    // the deadline is std's `Instant`, which those follow. Under tokio's
+    // paused test clock a `tokio::time::Instant` deadline would never arrive.
     let deadline = Instant::now() + timeout;
 
     let mut cmd = Command::new(program);

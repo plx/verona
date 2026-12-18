@@ -212,7 +212,6 @@ impl Table {
 
 /// An error while projecting or reading projections.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum ProjectionError {
     /// The journal failed, or refused the append.
     #[error(transparent)]

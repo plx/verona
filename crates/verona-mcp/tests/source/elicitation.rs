@@ -2,8 +2,10 @@
 
 use super::*;
 use async_trait::async_trait;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
+use verona_model::id::OperationId;
 use verona_tools::context::EnvironmentHandle;
 use verona_tools_session::ask_user::{Answer, AnswerSource, Question, QuestionHost};
 
@@ -33,12 +35,27 @@ struct Host {
     calls: AtomicUsize,
     waiting: Notify,
     resume: Notify,
+    // Each call's operation and the name the test gave it. The name selects
+    // the host's behavior and is its free-text answer.
+    names: Mutex<Vec<(OperationId, &'static str)>>,
 }
 
 impl Host {
-    fn context(self: &Arc<Self>, id: &str) -> ToolContext {
+    fn context(self: &Arc<Self>, name: &'static str) -> ToolContext {
+        let mut names = self.names.lock().expect("operation names");
+        let operation = test_operation_id(u64::try_from(names.len()).expect("a few operations"));
+        names.push((operation, name));
         let host: Arc<dyn QuestionHost> = self.clone();
-        ToolContext::new(id).with_environment(EnvironmentHandle::new(host))
+        ToolContext::new(operation).with_environment(EnvironmentHandle::new(host))
+    }
+
+    fn name(&self, operation: OperationId) -> &'static str {
+        let names = self.names.lock().expect("operation names");
+        names
+            .iter()
+            .find(|(id, _)| *id == operation)
+            .expect("a question from a call this host started")
+            .1
     }
 }
 
@@ -46,18 +63,19 @@ impl Host {
 impl QuestionHost for Host {
     async fn ask(
         &self,
-        operation: &str,
+        operation: OperationId,
         question: &Question,
     ) -> Result<(Answer, AnswerSource), ToolError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        if operation == "wait" {
+        let name = self.name(operation);
+        if name == "wait" {
             self.waiting.notify_one();
             self.resume.notified().await;
         }
-        if operation == "default" {
+        if name == "default" {
             return Ok((Answer::Option { number: 3 }, AnswerSource::TimeoutDefault));
         }
-        let answer = if operation == "refuse" {
+        let answer = if name == "refuse" {
             Answer::Option {
                 number: if question.question.contains("city") {
                     1
@@ -67,7 +85,7 @@ impl QuestionHost for Host {
             }
         } else {
             Answer::Text {
-                text: operation.to_owned(),
+                text: name.to_owned(),
             }
         };
         Ok((answer, AnswerSource::Client))

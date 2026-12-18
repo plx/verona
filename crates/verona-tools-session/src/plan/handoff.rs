@@ -1,7 +1,5 @@
 //! Present the current session plan for a one-time permission change (#205).
 
-use std::fmt::Write;
-
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use verona_protocol::command::PermissionMode;
@@ -39,16 +37,22 @@ pub fn summary(plan: &Plan, args: &Value) -> Result<String, ToolError> {
             "Save a nonempty plan with update_plan before asking for approval.",
         ));
     }
-    let mut text = format!("{EXPLANATION}\nProposed tasks");
-    for item in &plan.items {
-        let status = match item.status {
-            Status::Pending => "pending",
-            Status::InProgress => "in progress",
-            Status::Completed => "completed",
-        };
-        write!(text, "\n[{status}] {:?}", item.text).expect("write to string");
-    }
-    Ok(text)
+    let tasks = plan
+        .items
+        .iter()
+        .map(|item| {
+            let status = match item.status {
+                Status::Pending => "pending",
+                Status::InProgress => "in progress",
+                Status::Completed => "completed",
+            };
+            format!("[{status}] {:?}", item.text)
+        })
+        .collect::<Vec<_>>();
+    Ok(format!(
+        "{EXPLANATION}\nProposed tasks\n{}",
+        tasks.join("\n")
+    ))
 }
 
 /// Request review of the committed plan. The scheduler supplies the reviewed

@@ -45,7 +45,7 @@ pub struct Exporter(SdkTracerProvider);
 
 /// Parsing or initialization failed. The endpoint and any headers stay private.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum ExporterError {
     /// [`OtlpEndpoint`] rejected the supplied URL: it is not a URL, is not
     /// HTTP(S), has no host, or includes credentials, a query or a fragment.
     #[error("expected an HTTP(S) traces endpoint without credentials, a query or a fragment")]
@@ -60,7 +60,7 @@ pub enum Error {
 ///
 /// It is an `http` or `https` URL with a host and no user name, password,
 /// query or fragment. Parse it with [`str::parse`] or [`TryFrom`]; an
-/// invalid value fails with [`Error::Endpoint`], which never repeats it.
+/// invalid value fails with [`ExporterError::Endpoint`], which never repeats it.
 /// [`as_str`](Self::as_str) returns the normalized URL.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OtlpEndpoint(Url);
@@ -73,11 +73,12 @@ impl OtlpEndpoint {
     }
 }
 
+// jscpd:ignore-start verona-provider-openai's endpoint() checks the same; HttpEndpoint replaces both, #768
 impl FromStr for OtlpEndpoint {
-    type Err = Error;
+    type Err = ExporterError;
 
-    fn from_str(endpoint: &str) -> Result<Self, Error> {
-        let url = Url::parse(endpoint).map_err(|_| Error::Endpoint)?;
+    fn from_str(endpoint: &str) -> Result<Self, ExporterError> {
+        let url = Url::parse(endpoint).map_err(|_| ExporterError::Endpoint)?;
         if !matches!(url.scheme(), "http" | "https")
             || url.host().is_none()
             || !url.username().is_empty()
@@ -85,16 +86,17 @@ impl FromStr for OtlpEndpoint {
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err(Error::Endpoint);
+            return Err(ExporterError::Endpoint);
         }
         Ok(Self(url))
     }
 }
+// jscpd:ignore-end
 
 impl TryFrom<&str> for OtlpEndpoint {
-    type Error = Error;
+    type Error = ExporterError;
 
-    fn try_from(endpoint: &str) -> Result<Self, Error> {
+    fn try_from(endpoint: &str) -> Result<Self, ExporterError> {
         endpoint.parse()
     }
 }
@@ -116,15 +118,15 @@ impl Exporter {
     /// The SDK's dedicated worker owns network I/O and drains on shutdown.
     ///
     /// # Errors
-    /// Returns [`Error::Exporter`] when the SDK cannot initialize its
+    /// Returns [`ExporterError::Exporter`] when the SDK cannot initialize its
     /// exporter. The endpoint was already checked when it was parsed.
-    pub fn otlp(endpoint: &OtlpEndpoint) -> Result<Self, Error> {
+    pub fn otlp(endpoint: &OtlpEndpoint) -> Result<Self, ExporterError> {
         let exporter = opentelemetry_otlp::SpanExporter::builder()
             .with_http()
             .with_endpoint(endpoint.as_str())
             .with_timeout(Duration::from_secs(2))
             .build()
-            .map_err(|_| Error::Exporter)?;
+            .map_err(|_| ExporterError::Exporter)?;
         let provider = SdkTracerProvider::builder()
             .with_resource(
                 Resource::builder_empty()
@@ -597,8 +599,11 @@ mod tests {
             "https://collector.example/v1/traces#frag",
         ] {
             let err = url.parse::<OtlpEndpoint>().expect_err(url);
-            assert!(matches!(err, Error::Endpoint), "{url}: {err:?}");
-            assert!(matches!(OtlpEndpoint::try_from(url), Err(Error::Endpoint)));
+            assert!(matches!(err, ExporterError::Endpoint), "{url}: {err:?}");
+            assert!(matches!(
+                OtlpEndpoint::try_from(url),
+                Err(ExporterError::Endpoint)
+            ));
             assert!(!err.to_string().contains("private"), "{url}: {err}");
         }
     }

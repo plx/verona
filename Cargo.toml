@@ -149,6 +149,26 @@ unused_result_ok = "warn"
 allow_attributes = "warn"
 derive_partial_eq_without_eq = "warn"
 same_name_method = "warn"
+# Ratchet batch 4, measured with clippy 0.1.100 (toolchain 1.100.1) on
+# 2026-12-16 on the head of #847 (fbf4fbc), as hits in all targets / in
+# library and binary targets:
+# unwrap_in_result 39 / 15, renamed_function_params 28 / 25,
+# str_to_string 92 / 13, error_impl_error 18 / 18 (19 / 19 with
+# verona-provider-cloud's optional transports).
+# - unwrap_in_result does not check async functions. A panic that stays in a
+#   function returning Result or Option carries an #[expect] naming the
+#   invariant that makes it unreachable. A test helper whose Result is the
+#   error under test panics on setup failures and says so in its #[expect].
+# - renamed_function_params: an impl keeps the trait's parameter names,
+#   external traits included. allow-renamed-params-for keeps its default.
+# - str_to_string: write to_owned(). The two parsers adapted from Codex keep
+#   upstream's to_string() under a file-level #[expect], so syncs stay small.
+# - error_impl_error: name an error type <Concept>Error. The four types that
+#   #790 reworks keep the name Error under an #[expect] until it renames them.
+unwrap_in_result = "warn"
+renamed_function_params = "warn"
+str_to_string = "warn"
+error_impl_error = "warn"
 
 # Cargo's dependency lints. The scaffold (#49) turned them off while crates
 # declared dependencies ahead of the code that would use them. That reason has

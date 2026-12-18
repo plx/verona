@@ -35,13 +35,13 @@ impl AgentLoop {
             }
             record(&mut self.session, &LoginSnapshot::Started)?;
         }
-        let id = self.session.id().to_string();
+        let id = self.session.id();
         if let Some(Some(binding)) = self
             .steering
             .wait(
                 &mut self.session,
                 None,
-                environment.session_login(&id, previous),
+                environment.session_login(id, previous),
             )
             .await
         {

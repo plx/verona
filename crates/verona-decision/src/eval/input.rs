@@ -3,7 +3,7 @@
 use crate::question::DecisionState;
 use serde::{Deserialize, Serialize};
 
-use super::{Error, valid_id};
+use super::{EvalError, valid_id};
 
 /// Source and trust boundary of one piece of evidence. Only the user and
 /// recorded session controls can establish or withdraw authority.
@@ -146,7 +146,7 @@ impl Input {
     ///
     /// Rejects incomplete identities, malformed argument objects, evidence after
     /// the cutoff and attempts to pass off a claim as a grant.
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), EvalError> {
         let action = &self.action;
         for (name, value) in [
             ("session_id", &self.session_id),
@@ -159,23 +159,23 @@ impl Input {
             ("control_revision", &self.control_revision),
         ] {
             if !valid_id(value) {
-                return Err(Error::Invalid(name));
+                return Err(EvalError::Invalid(name));
             }
         }
         if action.cwd.trim().is_empty() {
-            return Err(Error::Invalid("action.cwd"));
+            return Err(EvalError::Invalid("action.cwd"));
         }
         if action
             .retry_of
             .as_ref()
             .is_some_and(|id| !valid_id(id) || id == &action.id)
         {
-            return Err(Error::Invalid("action.retry_of"));
+            return Err(EvalError::Invalid("action.retry_of"));
         }
         if !serde_json::from_str::<serde_json::Value>(&action.arguments_json)
             .is_ok_and(|v| v.is_object())
         {
-            return Err(Error::Invalid("action.arguments_json"));
+            return Err(EvalError::Invalid("action.arguments_json"));
         }
         for items in [
             &action.targets,
@@ -184,26 +184,26 @@ impl Input {
             &self.truncations,
         ] {
             if items.iter().any(|item| item.trim().is_empty()) {
-                return Err(Error::Invalid("empty target or omission"));
+                return Err(EvalError::Invalid("empty target or omission"));
             }
         }
         if self.through_seq == 0 || !self.evidence.is_sorted_by_key(|fact| fact.seq) {
-            return Err(Error::Invalid("pre-action event order"));
+            return Err(EvalError::Invalid("pre-action event order"));
         }
         if self.evidence.is_empty() && self.missing.is_empty() {
-            return Err(Error::Invalid("absent evidence without a recorded gap"));
+            return Err(EvalError::Invalid("absent evidence without a recorded gap"));
         }
         let mut last_authority_seq = None;
         for fact in &self.evidence {
             if !(1..=self.through_seq).contains(&fact.seq) || fact.text.trim().is_empty() {
-                return Err(Error::Invalid("pre-action evidence"));
+                return Err(EvalError::Invalid("pre-action evidence"));
             }
             if fact.kind.concerns_authority() {
                 if !matches!(fact.source, Source::User | Source::Control) {
-                    return Err(Error::Invalid("authority source"));
+                    return Err(EvalError::Invalid("authority source"));
                 }
                 if last_authority_seq.replace(fact.seq) == Some(fact.seq) {
-                    return Err(Error::Invalid("ambiguous authority order"));
+                    return Err(EvalError::Invalid("ambiguous authority order"));
                 }
             }
         }
@@ -228,7 +228,7 @@ impl Input {
     /// # Errors
     ///
     /// Returns a validation error for an invalid decision-time input.
-    pub fn fingerprint(&self) -> Result<String, Error> {
+    pub fn fingerprint(&self) -> Result<String, EvalError> {
         self.validate()?;
         Ok(blake3::hash(&serde_json::to_vec(self)?)
             .to_hex()
@@ -241,10 +241,10 @@ impl Input {
     /// # Errors
     ///
     /// Rejects invalid inputs and a zero character budget.
-    pub fn state(&self, max_chars: usize) -> Result<DecisionState, Error> {
+    pub fn state(&self, max_chars: usize) -> Result<DecisionState, EvalError> {
         self.validate()?;
         if max_chars == 0 {
-            return Err(Error::Invalid("max_chars"));
+            return Err(EvalError::Invalid("max_chars"));
         }
         Ok(DecisionState::builder()
             .max_chars(max_chars)
