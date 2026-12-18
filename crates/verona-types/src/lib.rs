@@ -85,6 +85,7 @@ mod duration;
 pub use duration::{DurationError, Millis, Secs};
 
 mod effort;
+pub use effort::ReasoningEffort;
 
 pub mod error;
 
@@ -106,6 +107,7 @@ pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
 mod newtype;
 
 mod permission;
+pub use permission::{ParsePermissionModeError, PermissionMode};
 
 mod provider;
 pub use provider::{ModelId, ProviderId};
@@ -116,5 +118,6 @@ pub use role::RoleId;
 pub mod time;
 
 mod tokens;
+pub use tokens::{BaselineTokens, BilledTokens};
 
 mod tool_call;

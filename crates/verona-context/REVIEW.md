@@ -37,8 +37,6 @@ to `verona-context`.
   block. Async code calls them on a blocking thread, as `archive_search` does
   (`src/archive.rs`). Today `verona-core`'s spill reader resolves a whole
   spilled object inline (#793).
-- `Accountant` and `PathAccount` count baseline tokens, and
-  `Headroom.estimated_tokens` holds a baseline sum. A new caller says which
-  kind it needs. Today no code outside `src/accounting.rs` uses them, and
-  `verona-core` measures requests with its own `RequestCosts` (#773).
-  ([GLOSSARY.md](../../GLOSSARY.md#tokens))
+- `ModelLimits` (`src/accounting.rs`) holds `BilledTokens`, the provider's
+  units, and counts nothing: `verona-core` measures requests with its own
+  `RequestCosts`. ([GLOSSARY.md](../../GLOSSARY.md#tokens))

@@ -19,12 +19,12 @@ use verona_model::{
 };
 use verona_permissions::{
     matcher::{Matcher, ToolInfo},
-    mode::Mode,
     rule::Effect,
 };
 use verona_protocol::event::{ErrorInfo, ErrorKind};
 use verona_telemetry::init::Redact;
 use verona_tools::result::ToolError;
+use verona_types::PermissionMode;
 
 #[derive(Debug)]
 pub(crate) struct External {
@@ -34,7 +34,7 @@ pub(crate) struct External {
     pub(crate) server: String,
     pub(crate) tool: String,
     pub(crate) permissions: Arc<Matcher>,
-    pub(crate) mode: Mode,
+    pub(crate) mode: PermissionMode,
     pub(crate) control_revision: Option<EventRef>,
 }
 

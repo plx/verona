@@ -25,9 +25,8 @@ to `verona-instructions`.
   records and the text. A change to what it covers or how it is encoded
   changes `SNAPSHOT_DIGEST_DOMAIN` (`src/snapshot.rs`).
 - The crate reads no process environment: the caller passes the home and
-  harness directories (`HarnessHomes::under`). Today `HarnessHomes::from_env`
-  reads the home directory, `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, and
-  `Reader::visit` reads the home for `~` (#752).
+  harness directories (`HarnessHomes::under`, `with_claude_dir` and
+  `with_codex_dir`).
 - The crate docs describe what production does. Today they say
   `InstructionLoader::load_closest` loads the files for a path touched later in
   a session; only tests call it (#797).

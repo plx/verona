@@ -10,7 +10,7 @@ publish.workspace = true
 
 [features]
 default = ["monty"]
-monty = ["dep:monty-pool", "dep:monty-proto", "dep:monty-types"]
+monty = ["dep:monty-pool", "dep:monty-proto", "dep:monty-types", "dep:verona-process"]
 
 [dependencies]
 async-trait = { workspace = true }
@@ -22,6 +22,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+verona-process = { workspace = true, optional = true }
 verona-tools = { workspace = true }
 
 [lints]

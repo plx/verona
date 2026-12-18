@@ -10,13 +10,14 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep, sleep_until};
+use tokio_util::sync::CancellationToken;
 use verona_config::{load::Config, schema::DECISION};
 use verona_credentials::{
     resolve::{CredentialResolver, EnvSource},
     secret::{ApiKey, ExposeSecret},
 };
 use verona_provider::{
-    adapter::{CancelToken, Credentials, Secret},
+    adapter::{Credentials, Secret},
     http::{HttpClient, HttpConfig, HttpError},
     ratelimit::TokenBudget,
     retry::{RetryPolicy, Retryable},
@@ -279,7 +280,7 @@ impl SubqBackend {
         &self,
         state: &DecisionState,
         questions: &[DecisionQuestion],
-        cancel: &CancelToken,
+        cancel: &CancellationToken,
     ) -> SubqObservation {
         let start = Instant::now();
         let mut evidence = SubqObservation {
@@ -312,7 +313,7 @@ impl SubqBackend {
         &self,
         body: &[u8],
         questions: &[DecisionQuestion],
-        cancel: &CancelToken,
+        cancel: &CancellationToken,
         deadline: Instant,
         evidence: &mut SubqObservation,
     ) -> Result<DecisionResponse, SubqFailure> {
@@ -461,7 +462,7 @@ impl DecisionBackend for SubqBackend {
         state: &DecisionState,
         questions: &[DecisionQuestion],
     ) -> Result<DecisionResponse, DecisionError> {
-        self.evaluate(state, questions, &CancelToken::new())
+        self.evaluate(state, questions, &CancellationToken::new())
             .await
             .result
             .map_err(|error| {

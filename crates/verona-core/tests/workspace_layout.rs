@@ -187,7 +187,7 @@ fn every_crate_in_crates_dir_is_a_workspace_member() {
         })
         .collect();
     assert!(
-        dirs.len() >= 40,
+        dirs.len() >= 41,
         "expected the full crate map, found {dirs:?}"
     );
     for dir in &dirs {

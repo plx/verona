@@ -130,7 +130,7 @@ fn prepare(client: &Vertex, request: &CanonicalRequest) -> (LoweredRequest, Valu
 }
 
 async fn send(client: &Vertex, request: LoweredRequest) -> Result<DecodedResponse, ProviderError> {
-    let mut stream = client.stream(request, Credentials::None, CancelToken::new());
+    let mut stream = client.stream(request, Credentials::None, CancellationToken::new());
     let mut response = ResponseAccumulator::new();
     while let Some(event) = stream.try_next().await? {
         response.apply(&event).expect("canonical events");
@@ -534,7 +534,7 @@ async fn only_a_frozen_vertex_request_with_google_authorization_can_send() {
         Err(ProviderError::InvalidRequest(_))
     ));
     let key = Credentials::ApiKey(Secret::new("not-a-google-credential"));
-    let mut stream = client.stream(prepared.clone(), key, CancelToken::new());
+    let mut stream = client.stream(prepared.clone(), key, CancellationToken::new());
     assert!(matches!(
         stream.next().await,
         Some(Err(ProviderError::Auth(_)))
@@ -678,7 +678,7 @@ async fn cancellation_interrupts_sdk_lookup_before_inference() {
     let waiting = Arc::new(tokio::sync::Notify::new());
     let client = local(&server, Pending(waiting.clone()));
     let (prepared, _) = prepare(&client, &question(GEMINI));
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let mut stream = client.stream(prepared, Credentials::None, cancel.clone());
     let events = tokio::time::timeout(Duration::from_secs(5), async {
         let cancel_pending = async {

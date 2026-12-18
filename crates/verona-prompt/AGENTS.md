@@ -13,8 +13,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - HTTP clients follow `verona_provider::http::HttpClient`'s policy. Today
   the attachment client (`crates/verona-prompt/src/attachments.rs`) builds
   its own, with no connect timeout or user agent (#749).
-- A file change has one enum. Today `notices::FileChange` duplicates
-  `verona_tools_fs::watch::FileChange` (#777).
+- A notice's file change is `verona_tools_fs::watch::FileChange`. Define
+  no other; `notices::FileChange` is a deprecated alias.
 - A directory attachment marks each entry with
   `verona_tools_fs::list::kind_suffix`, as the list tool does.
 

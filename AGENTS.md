@@ -24,6 +24,10 @@ tracks the build, and each task issue names the crate and files it owns.
   enclosing item, never `#[allow]`.
 - A `compile_fail` doctest names its error code, as in `compile_fail,E0308`,
   and has a compiling twin that differs only in the failing line.
+- An error's message describes only its own layer and never interpolates
+  the value that `source()` returns. A wrapper that adds nothing uses
+  `#[error(transparent)]`. Show an error with its causes through anyhow's
+  `{:#}` or `verona_types::error::ErrorChain`.
 - Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
   and the `REVIEW.md` of each crate the PR changes. Check both before you
   ask for review.
@@ -211,6 +215,7 @@ cite a path from the repository root and an item name, not a line number.
 | [`verona-tools-patch`](crates/verona-tools-patch/AGENTS.md) | Patch tool. |
 | [`verona-tools-web`](crates/verona-tools-web/AGENTS.md) | Web fetch and search. |
 | [`verona-tools-session`](crates/verona-tools-session/AGENTS.md) | Plan, ask-user, wait. |
+| [`verona-process`](crates/verona-process/AGENTS.md) | Process trees: spawn, kill the tree, run to a deadline. |
 | [`verona-exec`](crates/verona-exec/AGENTS.md) | Execution environment, process manager, shell tools. |
 | [`verona-permissions`](crates/verona-permissions/AGENTS.md) | Rules, modes, approvals, path protection, trust. |
 | [`verona-sandbox`](crates/verona-sandbox/AGENTS.md) | OS sandbox and network proxy. |
