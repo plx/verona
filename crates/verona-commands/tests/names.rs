@@ -1,5 +1,7 @@
 //! Command and agent names are validated once, by every source (#775).
 
+#![cfg(test)]
+
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 use verona_commands::{
     agent::{Agent, AgentName},
