@@ -694,11 +694,11 @@ impl AgentLoop {
             && spill_reader::advertised(&self.setup)
         {
             // The reader gets only a session-verified capability.
-            op.context = ToolContext::new(op.id.to_string());
+            op.context = ToolContext::new(op.id);
             if let Some(access) = spill_reader::access(&self.session, &op.call.arguments, spiller)
                 .map_err(SessionError::from)?
             {
-                op.context = ToolContext::new(op.id.to_string()).with_environment(access);
+                op.context = ToolContext::new(op.id).with_environment(access);
             }
         }
         Ok(())
@@ -1293,13 +1293,9 @@ impl AgentLoop {
             && let Some(environment) = self.shared_environment()
         {
             let access = match call.arguments.get("egress").and_then(Value::as_str) {
-                Some(domain) => sandbox.bind_egress(
-                    environment.clone(),
-                    mode,
-                    domain,
-                    &id.to_string(),
-                    approval,
-                ),
+                Some(domain) => {
+                    sandbox.bind_egress(environment.clone(), mode, domain, id, approval)
+                }
                 None => sandbox.bind(environment.clone(), mode),
             };
             return Ok(Some(EnvironmentHandle::new(access)));
@@ -1376,7 +1372,7 @@ impl AgentLoop {
         mode: Mode,
         cause: EventRef,
     ) -> ToolContext {
-        let mut context = ToolContext::new(id.to_string());
+        let mut context = ToolContext::new(id);
         if let Some(trace) = &self.session.trace
             && let Some(tool) = self.setup.tools.get(name)
             && matches!(

@@ -20,7 +20,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   field in anything a client sends `#[serde(default)]`. Raising `VERSION`
   cuts off every client.
 - Keep `#[non_exhaustive]` on wire types: Rust code outside the workspace
-  matches them. #758 removes it from types elsewhere.
+  matches them.
 - Add a new notification, method or top-level params type to `schema()`
   (`crates/verona-protocol/src/bindings.rs`) by hand, or the schema omits
   it and the drift test still passes.

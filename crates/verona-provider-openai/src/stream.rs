@@ -949,8 +949,8 @@ fn opaque(value: &Value, provider: &str) -> ContentBlock {
 }
 
 impl SseDecoder for StreamDecoder {
-    fn decode(&mut self, event: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
-        self.decode(event)
+    fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
+        self.decode(frame)
     }
     fn finish(&mut self) -> Result<(), ProviderError> {
         self.finish()

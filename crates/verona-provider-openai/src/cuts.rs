@@ -87,8 +87,8 @@ impl<S: BuildHasher> ProtocolRules for ResponsesRules<'_, S> {
         Ok(())
     }
 
-    fn group_complete(&self, group: ProtocolGroupId, entries: &[&ContextEntry]) -> bool {
-        self.materialized(entries).is_ok_and(|items| {
+    fn group_complete(&self, group: ProtocolGroupId, sequence: &[&ContextEntry]) -> bool {
+        self.materialized(sequence).is_ok_and(|items| {
             group_complete_in(
                 group,
                 items.into_iter().map(|(e, item)| (protocol_group(e), item)),
