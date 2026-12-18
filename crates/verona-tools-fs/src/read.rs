@@ -43,7 +43,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::ByteSize;
+use verona_types::{ByteSize, LineNumber, ZeroLineNumber};
 
 use crate::detect::{BinaryCategory, FileLimits};
 use crate::ignore::{AgentAccess, IgnoreOptions};
@@ -202,13 +202,19 @@ fn describe(limits: &ReadLimits, ignore: &IgnoreOptions) -> String {
     description
 }
 
-/// The arguments the model sends.
+/// The arguments the model sends, as it sends them. [`Request::new`] checks
+/// `offset` and `limit` once every argument has parsed, so a call that also
+/// lacks `path` or has an unknown argument hears about that first.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadArgs {
     path: String,
+    /// The first line, PDF page or notebook cell to return, counting from
+    /// 1. Zero is refused.
     #[serde(default)]
     offset: Option<u64>,
+    /// How many lines, pages or cells to return: a count, not a line
+    /// number. Zero is refused.
     #[serde(default)]
     limit: Option<u64>,
 }
@@ -319,22 +325,22 @@ impl Tool for ReadTool {
 /// The lines a call asks for, after defaults and caps.
 #[derive(Clone, Copy, Debug)]
 struct Request {
-    /// The first line, counting from 1.
-    offset: usize,
-    /// How many lines, at most.
+    /// The first line, PDF page or notebook cell. Pages and cells count
+    /// from 1 as lines do.
+    offset: LineNumber,
+    /// How many lines, at most: a count of at least 1.
     limit: usize,
 }
 
 impl Request {
     fn new(args: &ReadArgs, limits: &ReadLimits) -> Result<Self, ToolError> {
         let offset = match args.offset {
-            None => 1,
-            Some(0) => {
-                return Err(ToolError::invalid_arguments(
+            None => LineNumber::FIRST,
+            Some(offset) => LineNumber::new(offset).map_err(|ZeroLineNumber| {
+                ToolError::invalid_arguments(
                     "`offset` counts lines from 1, so it must be at least 1",
-                ));
-            }
-            Some(offset) => usize::try_from(offset).unwrap_or(usize::MAX),
+                )
+            })?,
         };
         let limit = match args.limit {
             None => limits.max_lines,
@@ -346,6 +352,13 @@ impl Request {
                 .min(limits.max_lines),
         };
         Ok(Self { offset, limit })
+    }
+
+    /// The offset as a `usize`. A file in memory has fewer than `usize::MAX`
+    /// lines, so an offset too large for `usize` becomes `usize::MAX`, which
+    /// is past the end of any file just as the offset is.
+    fn offset_usize(self) -> usize {
+        usize::try_from(self.offset.get()).unwrap_or(usize::MAX)
     }
 }
 
@@ -381,7 +394,7 @@ impl ReadTool {
                 return document
                     .render(
                         ctx,
-                        request.offset,
+                        request.offset_usize(),
                         request.limit,
                         self.limits.max_bytes,
                         &self.tracker,
@@ -401,7 +414,8 @@ impl ReadTool {
         let normalized = decoded.normalized();
         // Count every line but keep only the requested ones, so a file of
         // many short lines does not need an index of the whole file.
-        let start = request.offset - 1;
+        let offset = request.offset_usize();
+        let start = offset - 1;
         let mut total = 0;
         let mut selected = Vec::new();
         for line in normalized.split_terminator('\n') {
@@ -410,16 +424,16 @@ impl ReadTool {
             }
             total += 1;
         }
-        if total > 0 && request.offset > total {
+        if total > 0 && offset > total {
             return Ok(ToolResult::error(format!(
                 "{shown} has {total} {}, so offset {} is past the end. Use an offset from 1 to \
                  {total}.",
                 plural(total, "line", "lines"),
-                request.offset,
+                offset,
             )));
         }
 
-        let mut page = Page::render(&selected, request.offset, &self.limits);
+        let mut page = Page::render(&selected, offset, &self.limits);
         let complete = page.is_complete(total);
         let range = if complete {
             ReadRange::Full
@@ -1119,6 +1133,45 @@ mod tests {
                 result.joined_text()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn zero_offset_is_refused_with_a_message_that_names_the_field() {
+        let fx = Fixture::new();
+        fx.dir.write("f.txt", "a\n");
+        for (args, expected) in [
+            (
+                json!({"path": "f.txt", "offset": 0}),
+                "Invalid arguments: `offset` counts lines from 1, so it must be at least 1",
+            ),
+            (
+                json!({"path": "f.txt", "offset": 0, "limit": 0}),
+                "Invalid arguments: `offset` counts lines from 1, so it must be at least 1",
+            ),
+            (
+                json!({"path": "f.txt", "limit": 0}),
+                "Invalid arguments: `limit` must be at least 1",
+            ),
+            // Every other argument is checked first.
+            (
+                json!({"offset": 0}),
+                "Invalid arguments: missing field `path`",
+            ),
+        ] {
+            let result = fx.read(args.clone()).await;
+            assert!(result.is_error, "{args}");
+            assert_eq!(result.joined_text(), expected, "{args}");
+        }
+        let result = fx
+            .read(json!({"path": "f.txt", "offset": 0, "lines": 3}))
+            .await;
+        assert!(
+            result
+                .joined_text()
+                .starts_with("Invalid arguments: unknown field `lines`"),
+            "{}",
+            result.joined_text()
+        );
     }
 
     #[tokio::test]

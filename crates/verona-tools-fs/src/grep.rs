@@ -265,6 +265,8 @@ struct GrepArgs {
     context_after: Option<usize>,
     #[serde(default)]
     limit: Option<usize>,
+    /// How many results to skip before the first one shown; 0 skips none.
+    /// It counts results and is not a line number, unlike read's `offset`.
     #[serde(default)]
     offset: usize,
 }
@@ -441,6 +443,7 @@ struct Search {
     before: usize,
     after: usize,
     limit: usize,
+    /// How many results to skip: a count, not a line number.
     offset: usize,
     max_output_bytes: ByteSize,
     max_line_chars: usize,
@@ -720,6 +723,8 @@ enum Admit {
 #[derive(Debug)]
 struct Collector {
     mode: OutputMode,
+    /// How many results to skip before keeping one: a count, not a line
+    /// number.
     offset: usize,
     limit: usize,
     max_bytes: ByteSize,

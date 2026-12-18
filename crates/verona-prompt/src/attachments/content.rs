@@ -127,25 +127,23 @@ pub(super) fn body(
     .map_err(|error| AttachmentError::Binary(error.to_string()))?;
     let normalized = text::normalize_line_endings(&decoded);
     let mut omitted = clipped;
-    let mut preview = if let Mention::Selection { start, end, .. } = mention {
-        if *start == 0 || end < start {
-            return Err(AttachmentError::Range);
-        }
+    let mut preview = if let Mention::Selection { lines, .. } = mention {
+        let (start, end) = (lines.start().get(), lines.end().get());
         let mut selected = String::new();
         let mut last = 0;
-        for (index, line) in normalized.split_inclusive('\n').enumerate() {
-            last = index + 1;
-            if last >= *start {
+        for (number, line) in (1..).zip(normalized.split_inclusive('\n')) {
+            last = number;
+            if last >= start {
                 selected.push_str(line);
             }
-            if last == *end {
+            if last == end {
                 // A clipped final line may be incomplete. A newline proves a
                 // range ending here was gathered in full.
                 omitted = clipped && !line.ends_with('\n');
                 break;
             }
         }
-        if !clipped && *end > last {
+        if !clipped && end > last {
             return Err(AttachmentError::Range);
         }
         selected

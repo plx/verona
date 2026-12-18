@@ -283,6 +283,13 @@ The spec defines these. Their ids are in `verona_model::id`.
 - A byte count is `str::len`, in UTF-8 bytes. A character count is
   `str::chars().count()`, in Unicode scalar values. The read tool's `offset`
   and `limit` count lines (or PDF pages, or notebook cells), from 1.
+- A **line number** counts from 1 and is a `LineNumber`. An inclusive range
+  of lines, such as an attachment selection `path#L2-L7`, is a `LineRange`,
+  which never ends before it starts. A count of lines, such as the read
+  tool's `limit` or a `ReadWindow`'s `count`, is a plain integer. Where a
+  stored or model-facing form writes 0 for "no line", the field is an
+  `Option<LineNumber>` and keeps writing 0 (`SpillPage` in
+  `crates/verona-context/src/spill.rs`).
 - JSON Schema `maxLength` counts characters, so a limit that a tool's schema
   advertises with `maxLength` is checked in characters. `archive_search` does
   this (`crates/verona-context/src/archive.rs`). `tool_search` checks bytes
@@ -564,6 +571,15 @@ forms, and keeps stored forms byte-identical.
   `crates/verona-decision/src/mode.rs`); or when the model sees new
   language-server diagnostics (`diagnostics::Mode`,
   `crates/verona-lsp/src/diagnostics.rs`).
+- **Offset**: the read tool's `offset`, the first line, PDF page or notebook
+  cell to return, which `Request::new` (`crates/verona-tools-fs/src/read.rs`)
+  checks into a `LineNumber`; grep's `offset`, how many results to skip
+  (`crates/verona-tools-fs/src/grep.rs`); or a byte offset, how many bytes
+  come before, as in the spill reader's `offset`
+  (`crates/verona-core/src/scheduler/spill_reader.rs`), `ReadWindow::Bytes`
+  and `SpillPage.offset` (`crates/verona-context/src/spill.rs`). Only the
+  read tool's counts from 1 and is a line number. The others are skip
+  counts: 0 skips nothing.
 - **Outcome**: what a scope attempt produced (spec 9.1, `Outcome`,
   `crates/verona-model/src/outcome.rs`); why a command ended (`Outcome`,
   `crates/verona-exec/src/process.rs`); what a hook handler returns
@@ -803,6 +819,8 @@ by line, so every row keeps this format:
 | Model-facing content block of a tool result | `ToolContent` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) | a JSON object tagged by `type`, such as `text`; the protocol form is tagged by `kind` |  |
 | One file's change as a unified diff, shown to the client | `FileDiff` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) |  |  |
 | Line-ending style of a text file | `LineEnding` | `crates/verona-tools-fs/src/text.rs` |  |  |  |
+| Line number, counting from 1 | `LineNumber` | `crates/verona-types/src/line.rs` |  | a plain integer, at least 1 |  |
+| Inclusive range of line numbers | `LineRange` | `crates/verona-types/src/line.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form) | an object with `start` and `end`, such as `{"start":2,"end":7}`; an attachment selection writes `#L2-L7` |  |
 | Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-protocol/src/event.rs` |  | the provider's id, such as `toolu_01A…` | #764 |
 | Tool call id of a tool the provider runs | `String` | `crates/verona-content/src/block.rs` |  | the provider's id | #764 |
 | Approval request id | `ApprovalId` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (duplicate, removed by #780) | any string; the engine uses the operation id's text | #780 |
