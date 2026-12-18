@@ -23,10 +23,11 @@ use reqwest::{
 };
 use serde_json::Value;
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 use verona_provider::{
     adapter::{
-        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream, WireDialect,
+        AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+        WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError},
@@ -217,7 +218,7 @@ impl ProviderAdapter for ChatClient {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         let prepared = self.request(&request, &credentials);
         let budget = TokenBudget::for_request(&request);

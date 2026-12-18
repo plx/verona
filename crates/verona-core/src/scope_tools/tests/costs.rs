@@ -117,7 +117,7 @@ async fn finish_bills_carried_corrections_and_only_drops_originals_beyond_the_cu
     );
     let entry_id = entry_of(&removed.source).unwrap();
     let s = agent.session();
-    let tokens = RequestCosts::item_tokens(&correction, &HeuristicEstimator::default());
+    let tokens = RequestCosts::item_tokens(&correction, &HeuristicEstimator::default()).get();
     assert!(tokens > 0);
     assert_eq!(
         saved(s),
@@ -167,7 +167,7 @@ fn retained_items<'a>(
         .map_or(0, |last| last + 1);
     let expected = retained[protected..]
         .iter()
-        .map(|i| RequestCosts::item_tokens(&i.item, &HeuristicEstimator::default()))
+        .map(|i| RequestCosts::item_tokens(&i.item, &HeuristicEstimator::default()).get())
         .sum::<u64>();
     (retained, expected)
 }
@@ -248,7 +248,7 @@ async fn only_selected_native_trace_items_are_billed_without_their_bound_reasoni
                 copied += 1;
                 let mut visible = i.item.clone();
                 visible.content.retain(|b| !b.is_provider_bound());
-                tokens += RequestCosts::item_tokens(&visible, &HeuristicEstimator::default());
+                tokens += RequestCosts::item_tokens(&visible, &HeuristicEstimator::default()).get();
             }
         }
         assert_eq!(copied, if rung == "trace" { 2 } else { 0 });

@@ -125,7 +125,7 @@ async fn missing_decision_providers_use_the_configured_language_role_and_freeze_
     );
     assert!(frozen.registration.is_some());
     let result = work
-        .run(&CancelToken::new())
+        .run(&CancellationToken::new())
         .await
         .unwrap()
         .commit(&mut session, &Subject::Session)
@@ -352,7 +352,7 @@ async fn malformed_language_answers_and_tool_proposals_remain_inert() {
                 "route",
                 &subject,
                 question(),
-                &CancelToken::new(),
+                &CancellationToken::new(),
             )
             .await
             .unwrap();
@@ -458,7 +458,7 @@ async fn assessment_has_no_language_fallback_or_authority() {
                 APPROVAL_ASSESSMENT,
                 &Subject::Session,
                 question(),
-                &CancelToken::new(),
+                &CancellationToken::new(),
             )
             .await
             .unwrap();

@@ -10,9 +10,10 @@ use verona_content::{
 };
 use verona_model::{entry::Retention, refs::ActorRef};
 use verona_prompt::{
-    notices::{AUTHORITY_LABEL, FileChange, Notice, notice_registry},
+    notices::{AUTHORITY_LABEL, Notice, notice_registry},
     template::TemplateOrigin,
 };
+use verona_tools_fs::watch::FileChange;
 
 #[test]
 fn each_notice_has_an_authority_label_and_a_versioned_body() {

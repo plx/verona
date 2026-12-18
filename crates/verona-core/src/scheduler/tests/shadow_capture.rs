@@ -671,7 +671,10 @@ async fn plan_submission_requires_a_person_even_with_an_allow_rule_and_a_positiv
     enable(&mut agent, backend(2, "eligible_within_policy"), settings());
     agent.run().await.unwrap();
     assert_eq!(agent.finish_approval_shadow().await, 0);
-    assert_eq!(agent.permission_mode().unwrap(), Mode::Plan);
+    assert_eq!(
+        agent.permission_mode().unwrap(),
+        verona_types::PermissionMode::Plan
+    );
     let data = cold(&agent).evaluation.unwrap();
     let (case, _) = data
         .corpus

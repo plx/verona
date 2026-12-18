@@ -5,6 +5,7 @@ mod language;
 use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
+use verona_catalog::model::ModelKind;
 use verona_config::{load::Config, schema::DECISION};
 use verona_decision::{
     eval::run::Status,
@@ -16,7 +17,6 @@ use verona_roles::{
     resolve::{
         Availability, ModelCatalog, ModelInfo, ProviderAvailability, Resolver, ResolverInput, Trace,
     },
-    role::RoleKind,
 };
 use verona_types::{ModelId, ProviderId, RoleId};
 
@@ -117,7 +117,7 @@ pub(super) fn settings(config: &Config) -> Result<(Points, ResolverInput), Consu
             if (id == role
                 || point.is_approval_assessment(key.as_str())
                 || super::turn::observes(key.as_str()))
-                && def.kind != RoleKind::Decision
+                && def.kind != ModelKind::Decision
             {
                 return Err(ConsultationError::Configuration(key.to_string()));
             }
@@ -248,7 +248,7 @@ impl ModelCatalog for Registrations {
             .contains_key(&(provider.clone(), model.clone()))
         {
             return Some(ModelInfo {
-                kind: RoleKind::Decision,
+                kind: ModelKind::Decision,
                 ..ModelInfo::default()
             });
         }
@@ -279,10 +279,10 @@ impl<T: ProviderAvailability> ProviderAvailability for Available<'_, T> {
         &self,
         provider: &ProviderId,
         model: &ModelId,
-        kind: RoleKind,
+        kind: ModelKind,
     ) -> Availability {
         match kind {
-            RoleKind::Decision
+            ModelKind::Decision
                 if self
                     .registrations
                     .decisions
@@ -290,12 +290,12 @@ impl<T: ProviderAvailability> ProviderAvailability for Available<'_, T> {
             {
                 Availability::Available
             }
-            RoleKind::Decision => Availability::Unavailable {
+            ModelKind::Decision => Availability::Unavailable {
                 reason: format!("no decision backend registered for {provider}/{model}"),
             },
             // This point never borrows a cached access token without the
             // agent loop's fresh grant check.
-            RoleKind::Llm
+            ModelKind::Llm
                 if self
                     .registrations
                     .language
@@ -306,7 +306,7 @@ impl<T: ProviderAvailability> ProviderAvailability for Available<'_, T> {
                     reason: "requires refreshable account dispatch".into(),
                 }
             }
-            RoleKind::Llm => self.language.availability(provider),
+            ModelKind::Llm => self.language.availability(provider),
         }
     }
 }

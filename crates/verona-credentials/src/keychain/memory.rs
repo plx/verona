@@ -8,11 +8,11 @@ use std::{
     },
 };
 
-use super::{ApiKey, Native, StoreError};
+use super::{ApiKey, CredentialName, Native, StoreError};
 
 #[derive(Default)]
 pub(super) struct Memory {
-    entries: Mutex<BTreeMap<(String, String), ApiKey>>,
+    entries: Mutex<BTreeMap<(String, CredentialName), ApiKey>>,
     pub(super) reads: AtomicUsize,
     pub(super) locked: AtomicBool,
     pub(super) service_absent: AtomicBool,
@@ -23,28 +23,28 @@ impl Native for Memory {
         !self.service_absent.load(Ordering::SeqCst)
     }
 
-    fn set(&self, service: &str, name: &str, value: &str) -> Result<(), StoreError> {
+    fn set(&self, service: &str, name: &CredentialName, value: &ApiKey) -> Result<(), StoreError> {
         if self.locked.load(Ordering::SeqCst) {
             return Err(StoreError::Keychain);
         }
         self.entries
             .lock()
             .map_err(|_| StoreError::Keychain)?
-            .insert((service.into(), name.into()), ApiKey::new(value));
+            .insert((service.into(), name.clone()), value.clone());
         Ok(())
     }
 
-    fn get(&self, service: &str, name: &str) -> Result<Option<ApiKey>, StoreError> {
+    fn get(&self, service: &str, name: &CredentialName) -> Result<Option<ApiKey>, StoreError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(self
             .entries
             .lock()
             .map_err(|_| StoreError::Keychain)?
-            .get(&(service.into(), name.into()))
+            .get(&(service.into(), name.clone()))
             .cloned())
     }
 
-    fn names(&self, service: &str) -> Result<Vec<String>, StoreError> {
+    fn names(&self, service: &str) -> Result<Vec<CredentialName>, StoreError> {
         Ok(self
             .entries
             .lock()
@@ -55,12 +55,12 @@ impl Native for Memory {
             .collect())
     }
 
-    fn remove(&self, service: &str, name: &str) -> Result<bool, StoreError> {
+    fn remove(&self, service: &str, name: &CredentialName) -> Result<bool, StoreError> {
         Ok(self
             .entries
             .lock()
             .map_err(|_| StoreError::Keychain)?
-            .remove(&(service.into(), name.into()))
+            .remove(&(service.into(), name.clone()))
             .is_some())
     }
 }

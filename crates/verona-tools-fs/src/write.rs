@@ -625,7 +625,8 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use verona_tools::context::{CancellationToken, test_operation_id};
+    use tokio_util::sync::CancellationToken;
+    use verona_tools::context::test_operation_id;
     use verona_tools::meta::ConcurrencyClass;
 
     use super::testing::Workspace;

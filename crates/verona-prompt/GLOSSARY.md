@@ -42,8 +42,8 @@ words.
   `RenderedNotice`: a user-role `Item` that starts with `AUTHORITY_LABEL`
   (`Source: Verona harness`), authored by the harness, with session
   retention. `Notice::at_tail` returns it only when no invocation is in
-  flight and no tool call awaits its result. Its `FileChange` is not the
-  one in `crates/verona-tools-fs/src/watch.rs`.
+  flight and no tool call awaits its result. A changed file's notice carries
+  the file watch's `FileChange` (`crates/verona-tools-fs/src/watch.rs`).
 - **Mention and attachment**: a `Mention`
   (`crates/verona-prompt/src/attachments.rs`) is a path, a line selection
   (`path#L2-L7` or `path#L2`, a `LineRange`: lines from 1, inclusive) or an

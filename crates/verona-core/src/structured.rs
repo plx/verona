@@ -16,7 +16,10 @@ use verona_model::{
     refs::{ActorRef, EventRef, SourceRef},
     transition::{Append, NewEntry, append},
 };
-use verona_provider::{event::DecodedResponse, request::SystemBlock};
+use verona_provider::{
+    event::DecodedResponse,
+    request::{PreambleSource, SystemBlock},
+};
 use verona_tools::{schema::SchemaError, validate::CompiledSchema};
 
 use crate::{
@@ -54,7 +57,7 @@ impl OutputContract {
 
     pub(crate) fn instruction(&self) -> SystemBlock {
         SystemBlock::new(
-            "preamble:output-contract",
+            PreambleSource::Block("output-contract"),
             format!(
                 "Your final response must be one JSON value matching this JSON Schema. Return only JSON. Use tools normally before the final response.\n{}",
                 self.schema

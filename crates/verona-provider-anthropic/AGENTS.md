@@ -33,8 +33,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `Usage`, `StopReason` and `ReasoningEffort` come from `verona-provider`.
-  The same names in `wire` are the API's mirrors: write `wire::Usage`.
+- `Usage` and `StopReason` come from `verona-provider`, and
+  `ReasoningEffort` from `verona-types`. The same names in `wire`, and
+  `wire::Effort`, are the API's mirrors: write `wire::Usage`.
 
 ## Tests
 

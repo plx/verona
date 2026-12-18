@@ -8,9 +8,10 @@
 //! controls, output limits, a tool choice, and provider-specific extras.
 //!
 //! Every element (system block, tool definition, item) carries a
-//! [`SourceRef`] the caller assigns. Verona treats it as opaque; the engine
-//! uses it to name the context entry or source record the element came from.
-//! A lowered request maps its body back to these references (spec section 13).
+//! [`RequestSourceRef`] the caller assigns, naming where the element came
+//! from: a preamble element ([`PreambleSource`]) or, for the engine's items,
+//! the context entry. A lowered request maps its body back to these
+//! references (spec section 13).
 //!
 //! [`CanonicalRequest::validate`] checks the provider-neutral protocol rules,
 //! such as every tool call having exactly one result. Adapters run it before
@@ -27,19 +28,47 @@ use verona_types::ModelId;
 
 use crate::error::ProtocolError;
 
-/// An opaque reference from a request element back to where it came from.
+/// A reference from a request element back to where it came from.
 ///
-/// The caller assigns it, typically from a context entry id. Adapters copy it
-/// into source maps and transformation records without interpreting it.
+/// The caller assigns it, and lowering maps the parts of the body back to it
+/// (`SourceMap` in [`crate::adapter`]). Its text takes one of two forms:
+///
+/// - `preamble:` and what it names, for a system block or tool definition of
+///   the preamble. [`RequestSourceRef::preamble`] writes one from a
+///   [`PreambleSource`], and [`RequestSourceRef::as_preamble`] reads it back.
+///   Build and read these only through the two, never by formatting or
+///   splitting the text.
+/// - Any other text the caller chooses. The engine uses a context entry's
+///   id, followed by `#` and an occurrence number when one entry is placed
+///   more than once.
+///
+/// Adapters copy it into source maps and transformation records. The only
+/// one an adapter reads is [`ToolLoad::SEARCH_SOURCE`]. Recorded requests
+/// and source maps keep the text, so the text of every form stays as it is.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct SourceRef(String);
+pub struct RequestSourceRef(String);
 
-impl SourceRef {
+impl RequestSourceRef {
     /// A reference with the given text.
     #[must_use]
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
+    }
+
+    /// The source of a preamble element: `preamble:` and what `source`
+    /// names.
+    #[must_use]
+    pub fn preamble(source: PreambleSource<'_>) -> Self {
+        Self(source.to_string())
+    }
+
+    /// The preamble element this reference names, or `None` when it is not
+    /// a preamble source or names an element in a form this version does not
+    /// know.
+    #[must_use]
+    pub fn as_preamble(&self) -> Option<PreambleSource<'_>> {
+        PreambleSource::parse(&self.0)
     }
 
     /// The reference's text.
@@ -49,27 +78,121 @@ impl SourceRef {
     }
 }
 
-impl fmt::Display for SourceRef {
+/// Moved to [`RequestSourceRef`], which names what the reference is for.
+#[deprecated(note = "use verona_provider::request::RequestSourceRef (#777)")]
+pub type SourceRef = RequestSourceRef;
+
+impl fmt::Display for RequestSourceRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl PartialEq<str> for SourceRef {
+impl PartialEq<str> for RequestSourceRef {
     fn eq(&self, other: &str) -> bool {
         self.0 == other
     }
 }
 
-impl From<&str> for SourceRef {
+impl From<&str> for RequestSourceRef {
     fn from(value: &str) -> Self {
         Self::new(value)
     }
 }
 
-impl From<String> for SourceRef {
+impl From<String> for RequestSourceRef {
     fn from(value: String) -> Self {
         Self(value)
+    }
+}
+
+impl From<PreambleSource<'_>> for RequestSourceRef {
+    fn from(source: PreambleSource<'_>) -> Self {
+        Self::preamble(source)
+    }
+}
+
+/// The preamble element a `preamble:` request source names: one system block
+/// or tool definition.
+///
+/// Its text form, which [`RequestSourceRef::preamble`] writes and
+/// [`RequestSourceRef::as_preamble`] reads, is `preamble:` followed by the
+/// form each variant gives. A name in [`PreambleSource::Block`],
+/// [`PreambleSource::Builtin`] or the `tool` of [`PreambleSource::Script`]
+/// contains no `:`, so that the text reads back as the same variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PreambleSource<'a> {
+    /// System block `index` of the configured system prompt:
+    /// `preamble:system:<index>`.
+    System(usize),
+    /// A system block the harness adds under a name of its own:
+    /// `preamble:<name>`, such as `preamble:optional-tools`.
+    Block(&'a str),
+    /// A registered tool's definition: `preamble:tool:<name>`.
+    Tool(&'a str),
+    /// A tool a parent session gives a child session:
+    /// `preamble:child-tool:<name>`.
+    ChildTool(&'a str),
+    /// A tool from a client's MCP server: `preamble:client-tool:<name>`.
+    ClientTool(&'a str),
+    /// A tool the harness defines itself, under a stable name that does not
+    /// change with the tool's name: `preamble:verona:<name>`, such as
+    /// `preamble:verona:tool_search`.
+    Builtin(&'a str),
+    /// A script tool and the fingerprint of the tool stubs it was built
+    /// with: `preamble:verona:scripts:<tool>:<stubs>`.
+    Script {
+        /// The script tool's name.
+        tool: &'a str,
+        /// The stubs' fingerprint.
+        stubs: &'a str,
+    },
+}
+
+impl<'a> PreambleSource<'a> {
+    const PREFIX: &'static str = "preamble:";
+    const SCRIPTS: &'static str = "verona:scripts:";
+
+    fn parse(text: &'a str) -> Option<Self> {
+        let rest = text.strip_prefix(Self::PREFIX)?;
+        if let Some(script) = rest.strip_prefix(Self::SCRIPTS) {
+            let (tool, stubs) = script.split_once(':')?;
+            return Some(Self::Script { tool, stubs });
+        }
+        let Some((kind, name)) = rest.split_once(':') else {
+            return Some(Self::Block(rest));
+        };
+        match kind {
+            // Only the digits `Display` writes, so that the text reads back
+            // exactly: no sign and no leading zero. Anything else is unknown.
+            "system" if name == "0" || (!name.starts_with('0') && is_digits(name)) => {
+                name.parse().ok().map(Self::System)
+            }
+            "tool" => Some(Self::Tool(name)),
+            "child-tool" => Some(Self::ChildTool(name)),
+            "client-tool" => Some(Self::ClientTool(name)),
+            "verona" => Some(Self::Builtin(name)),
+            _ => None,
+        }
+    }
+}
+
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+impl fmt::Display for PreambleSource<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let prefix = Self::PREFIX;
+        match self {
+            Self::System(index) => write!(f, "{prefix}system:{index}"),
+            Self::Block(name) => write!(f, "{prefix}{name}"),
+            Self::Tool(name) => write!(f, "{prefix}tool:{name}"),
+            Self::ChildTool(name) => write!(f, "{prefix}child-tool:{name}"),
+            Self::ClientTool(name) => write!(f, "{prefix}client-tool:{name}"),
+            Self::Builtin(name) => write!(f, "{prefix}verona:{name}"),
+            Self::Script { tool, stubs } => write!(f, "{prefix}{}{tool}:{stubs}", Self::SCRIPTS),
+        }
     }
 }
 
@@ -143,7 +266,7 @@ impl CanonicalRequest {
 
     /// Every source reference in the request, in request order: system
     /// blocks, then tool definitions, then items.
-    pub fn sources(&self) -> impl Iterator<Item = &SourceRef> {
+    pub fn sources(&self) -> impl Iterator<Item = &RequestSourceRef> {
         let system = self.preamble.system.iter().map(|block| &block.source);
         let tools = self.preamble.tools.iter().map(|tool| &tool.source);
         let items = self.items.iter().map(|item| &item.source);
@@ -152,7 +275,7 @@ impl CanonicalRequest {
 
     /// The item with the given source reference.
     #[must_use]
-    pub fn item(&self, source: &SourceRef) -> Option<&RequestItem> {
+    pub fn item(&self, source: &RequestSourceRef) -> Option<&RequestItem> {
         self.items.iter().find(|item| &item.source == source)
     }
 
@@ -211,7 +334,7 @@ impl CanonicalRequest {
         /// What validation knows about one tool call.
         struct CallState<'a> {
             item: usize,
-            source: &'a SourceRef,
+            source: &'a RequestSourceRef,
             answered: bool,
         }
 
@@ -316,7 +439,7 @@ pub struct Preamble {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemBlock {
     /// Where the block came from.
-    pub source: SourceRef,
+    pub source: RequestSourceRef,
     /// The instructions.
     pub text: String,
     /// A cache breakpoint after this block, if any.
@@ -327,7 +450,7 @@ pub struct SystemBlock {
 impl SystemBlock {
     /// A system block with no cache breakpoint.
     #[must_use]
-    pub fn new(source: impl Into<SourceRef>, text: impl Into<String>) -> Self {
+    pub fn new(source: impl Into<RequestSourceRef>, text: impl Into<String>) -> Self {
         Self {
             source: source.into(),
             text: text.into(),
@@ -340,7 +463,7 @@ impl SystemBlock {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolDefinition {
     /// Where the definition came from.
-    pub source: SourceRef,
+    pub source: RequestSourceRef,
     /// What the tool is.
     pub spec: ToolSpec,
     /// A cache breakpoint after this definition, if any.
@@ -352,7 +475,7 @@ impl ToolDefinition {
     /// A tool the harness runs, described by a JSON Schema for its input.
     #[must_use]
     pub fn function(
-        source: impl Into<SourceRef>,
+        source: impl Into<RequestSourceRef>,
         name: impl Into<String>,
         description: impl Into<String>,
         input_schema: Value,
@@ -420,9 +543,10 @@ pub struct ToolLoad {
 }
 
 impl ToolLoad {
-    /// Stable source for the host's search declaration. Private tools with the
-    /// same name keep their ordinary function semantics.
-    pub const SEARCH_SOURCE: &str = "preamble:verona:tool_search";
+    /// Stable source for the host's search declaration,
+    /// `preamble:verona:tool_search`. Private tools with the same name keep
+    /// their ordinary function semantics.
+    pub const SEARCH_SOURCE: PreambleSource<'static> = PreambleSource::Builtin("tool_search");
     /// Model-facing name of the built-in search function.
     pub const SEARCH: &str = "tool_search";
 
@@ -445,7 +569,7 @@ impl ToolLoad {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestItem {
     /// Where the item came from.
-    pub source: SourceRef,
+    pub source: RequestSourceRef,
     /// Whether provider-bound blocks in this item may be replayed.
     pub provenance: Provenance,
     /// The role and blocks.
@@ -462,7 +586,7 @@ pub struct RequestItem {
 impl RequestItem {
     /// An item in its original entry and epoch, with no cache breakpoint.
     #[must_use]
-    pub fn new(source: impl Into<SourceRef>, item: Item) -> Self {
+    pub fn new(source: impl Into<RequestSourceRef>, item: Item) -> Self {
         Self {
             source: source.into(),
             provenance: Provenance::Original,
@@ -474,7 +598,7 @@ impl RequestItem {
 
     /// An item that is a copy, or comes from an earlier epoch.
     #[must_use]
-    pub fn copy(source: impl Into<SourceRef>, item: Item) -> Self {
+    pub fn copy(source: impl Into<RequestSourceRef>, item: Item) -> Self {
         Self {
             provenance: Provenance::Copy,
             ..Self::new(source, item)
@@ -529,8 +653,10 @@ pub enum CacheTtl {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct ReasoningControls {
     /// How much effort to spend. `None` leaves the provider's default.
+    /// Adapters map the level to the nearest one the model supports and
+    /// record the mapping.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<ReasoningEffort>,
+    pub effort: Option<verona_types::ReasoningEffort>,
     /// A token budget for reasoning, for models that take one instead of an
     /// effort level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -540,26 +666,9 @@ pub struct ReasoningControls {
     pub summary: Option<ReasoningSummary>,
 }
 
-/// An effort level. Adapters map these to the nearest level the model
-/// supports and record the mapping.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReasoningEffort {
-    /// No reasoning.
-    None,
-    /// The least reasoning short of none.
-    Minimal,
-    /// Low effort.
-    Low,
-    /// Medium effort.
-    Medium,
-    /// High effort.
-    High,
-    /// Extra-high effort, for long-horizon work.
-    Xhigh,
-    /// Maximum effort.
-    Max,
-}
+/// Moved to [`verona_types::ReasoningEffort`].
+#[deprecated(note = "use verona_types::ReasoningEffort (#777)")]
+pub type ReasoningEffort = verona_types::ReasoningEffort;
 
 /// How much of the model's reasoning to return.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -610,6 +719,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use verona_content::block::{ReasoningBlock, ToolCallBlock, ToolResultBlock};
+    use verona_types::ReasoningEffort;
 
     fn call(id: &str) -> ContentBlock {
         ToolCallBlock::new(id, "read", json!({})).into()
@@ -826,7 +936,7 @@ mod tests {
         let json = serde_json::to_string(&request).expect("serialize");
         let back: CanonicalRequest = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, request);
-        let sources: Vec<_> = back.sources().map(SourceRef::as_str).collect();
+        let sources: Vec<_> = back.sources().map(RequestSourceRef::as_str).collect();
         assert_eq!(sources, ["sys", "tool-read", "tool-search", "e1", "e2"]);
         assert_eq!(
             back.item(&"e2".into()).map(|item| item.provenance),
@@ -841,5 +951,84 @@ mod tests {
             serde_json::to_value(ReasoningEffort::Xhigh).expect("serialize"),
             "xhigh"
         );
+    }
+
+    #[test]
+    fn preamble_sources_keep_their_recorded_text() {
+        let cases = [
+            (PreambleSource::System(0), "preamble:system:0"),
+            (PreambleSource::System(12), "preamble:system:12"),
+            (
+                PreambleSource::Block("optional-tools"),
+                "preamble:optional-tools",
+            ),
+            (PreambleSource::Tool("read"), "preamble:tool:read"),
+            (PreambleSource::ChildTool("ask"), "preamble:child-tool:ask"),
+            (
+                PreambleSource::ClientTool("mcp__ide__open"),
+                "preamble:client-tool:mcp__ide__open",
+            ),
+            (ToolLoad::SEARCH_SOURCE, "preamble:verona:tool_search"),
+            (
+                PreambleSource::Script {
+                    tool: "run_script",
+                    stubs: "ab12",
+                },
+                "preamble:verona:scripts:run_script:ab12",
+            ),
+        ];
+        for (source, text) in cases {
+            let reference = RequestSourceRef::preamble(source);
+            assert_eq!(reference.as_str(), text);
+            assert_eq!(reference.as_preamble(), Some(source));
+            assert_eq!(RequestSourceRef::from(text).as_preamble(), Some(source));
+        }
+    }
+
+    #[test]
+    fn other_sources_are_not_preamble_sources() {
+        for text in [
+            "ent_0123456789abcdef0123456789abcdef",
+            "ent_0123456789abcdef0123456789abcdef#2",
+            "call",
+            "preamble:unknown:x",
+            "preamble:system:x",
+            "preamble:system:+1",
+            "preamble:system:01",
+            "preamble:verona:scripts:run_script",
+        ] {
+            assert_eq!(RequestSourceRef::from(text).as_preamble(), None, "{text}");
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_preamble_source_reads_back_only_as_the_text_it_came_from(text in "preamble:[a-z:0-9_+-]{0,24}") {
+            let reference = RequestSourceRef::from(text.as_str());
+            if let Some(source) = reference.as_preamble() {
+                let written = RequestSourceRef::preamble(source);
+                proptest::prop_assert_eq!(written.as_str(), text.as_str());
+            }
+        }
+
+        #[test]
+        fn a_preamble_source_round_trips(
+            kind in 0..7u8,
+            index in proptest::prelude::any::<usize>(),
+            name in "[a-z_][a-z0-9_-]{0,12}",
+            rest in "[a-z0-9_:-]{0,12}",
+        ) {
+            let source = match kind {
+                0 => PreambleSource::System(index),
+                1 => PreambleSource::Block(&name),
+                2 => PreambleSource::Tool(&rest),
+                3 => PreambleSource::ChildTool(&rest),
+                4 => PreambleSource::ClientTool(&rest),
+                5 => PreambleSource::Builtin(&name),
+                _ => PreambleSource::Script { tool: &name, stubs: &rest },
+            };
+            let reference = RequestSourceRef::preamble(source);
+            proptest::prop_assert_eq!(reference.as_preamble(), Some(source));
+        }
     }
 }

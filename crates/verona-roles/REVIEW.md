@@ -19,10 +19,8 @@ definitions, provider preferences and the resolver.
   reference that is only suspicious is a `RolesWarning` (`src/config.rs`).
   `RolesConfigError::location` returns that location, and `Error::source`
   stays the underlying error.
-- `Effort` (`src/prefs.rs`) keeps the seven levels, in order, of
-  `ReasoningEffort` (`crates/verona-provider/src/request.rs`) and the
-  protocol's `Effort` (`crates/verona-protocol/src/command.rs`). A level
-  added to one is added to all three and to the conversions in
-  `crates/verona-core/src/roles.rs` and `stream.rs`.
+- Effort is `verona_types::ReasoningEffort`, and a role's kind is
+  `verona_catalog::model::ModelKind`: no copy here. `prefs::Effort` and
+  `role::RoleKind` stay deprecated aliases until they are removed.
 - "Provider" here always means the registration key, `ProviderId`, never an
   adapter id. ([GLOSSARY.md](../../GLOSSARY.md#provider))

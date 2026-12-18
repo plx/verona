@@ -14,7 +14,8 @@ use verona_permissions::{
 };
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
-use super::{AgentLoop, Mode, Refusal, stricter};
+use super::{AgentLoop, Refusal, stricter};
+use verona_types::PermissionMode;
 
 pub(super) struct Arguments {
     pub args: Value,
@@ -43,7 +44,7 @@ fn evaluate(
     matcher: &Matcher,
     paths: Option<&Arc<PathPolicy>>,
     env: Option<&SharedEnvironment>,
-    mode: Mode,
+    mode: PermissionMode,
 ) -> Arguments {
     let checked = || -> Result<_, Refusal> {
         let env =
@@ -135,7 +136,7 @@ impl AgentLoop {
         matcher: &Matcher,
         paths: Option<&Arc<PathPolicy>>,
         env: Option<&SharedEnvironment>,
-        mode: Mode,
+        mode: PermissionMode,
     ) -> Arguments {
         if call.name == "apply_patch"
             && self

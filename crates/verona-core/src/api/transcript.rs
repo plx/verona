@@ -19,7 +19,7 @@ use verona_model::{
     transition::ContextTransition,
 };
 use verona_protocol::{
-    command::{CommandId, InputPart},
+    command::{CommandId, Effort, InputPart},
     event::{
         ClientEvent, Disposition, Durable, DurableEvent, FileDiff, Rendering, ToolCallStatus,
         ToolContent, ToolOutput,
@@ -466,8 +466,7 @@ fn invocation_started(
         .config
         .reasoning
         .and_then(|r| r.effort)
-        .map(|e| serde_json::from_value(serde_json::to_value(e)?))
-        .transpose()?;
+        .map(Effort::from);
     Ok(Durable::InvocationStarted {
         invocation: input.invocation_id,
         attempt,

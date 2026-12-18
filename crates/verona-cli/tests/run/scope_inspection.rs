@@ -486,7 +486,7 @@ async fn check_views(fixture: &Fixture, session: &str, opening: &str) -> (Value,
     let raw = selected["content"].as_str().expect("raw projection");
     assert_eq!(
         selected["estimated_tokens"],
-        estimator.count_text(raw).tokens
+        estimator.count_text(raw).tokens.get()
     );
     let display = check_display(fixture, session, attempt, selected).await;
     (scopes, display)

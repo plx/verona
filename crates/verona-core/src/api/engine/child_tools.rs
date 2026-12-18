@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
 use verona_model::id::{MessageId, SessionId};
 use verona_protocol::event::ErrorInfo;
-use verona_provider::request::ToolDefinition;
+use verona_provider::request::{PreambleSource, ToolDefinition};
 use verona_tools::{
     context::{Progress, ToolContext},
     meta::ToolMeta,
@@ -60,13 +60,13 @@ pub(super) fn install(
         .map_err(storage)?;
     for action in [Action::Spawn, Action::Send, Action::Wait] {
         let name = action.name();
-        let source = format!("preamble:child-tool:{name}");
+        let source = PreambleSource::ChildTool(name);
         if let Some(saved) = &recorded
             && !saved
                 .base
                 .tools
                 .iter()
-                .any(|t| t.source.as_str() == source && t.spec.name() == name)
+                .any(|t| t.source.as_preamble() == Some(source) && t.spec.name() == name)
         {
             continue;
         }

@@ -712,7 +712,7 @@ mod tests {
     use crate::r#loop::{AgentLoop, LoopSetup};
     use crate::prepare::{FrozenModelConfig, ModelConfig, RequestPreamble};
     use crate::session::SessionEnv;
-    use verona_provider::request::ReasoningEffort;
+    use verona_types::ReasoningEffort;
 
     fn env() -> SessionEnv {
         SessionEnv::new(

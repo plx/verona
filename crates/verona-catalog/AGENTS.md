@@ -34,8 +34,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   (`verona-types`). Price tokens with `UsdPerMTok::cost`.
 - Providers and models are `verona_types::{ProviderId, ModelId}`, and
   roles `RoleId`. Pass `Catalog::get` the typed ids where you hold them.
-- `ModelKind` has a twin, `verona-roles`' `RoleKind` (#777). `ModelFamily`
-  is not the tokenizer's `TokenizerFamily`.
+- `ModelKind` is also the kind of model a role needs; `verona-roles`'
+  `RoleKind` is a deprecated alias of it. `ModelFamily` is not the
+  tokenizer's `TokenizerFamily`.
 
 ## Tests
 
