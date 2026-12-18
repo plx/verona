@@ -4,6 +4,7 @@ mod arguments;
 mod assessments;
 mod handoff;
 mod progress;
+mod refusals;
 mod scripts;
 mod search;
 mod shadow_capture;
@@ -211,7 +212,7 @@ async fn reads_overlap_and_results_commit_in_call_order_across_write_barriers() 
             recorded(&agent, id)["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .to_string()
+                .to_owned()
         })
         .collect::<Vec<_>>();
     assert_eq!(ordered, ["first", "second", "change", "after"]);

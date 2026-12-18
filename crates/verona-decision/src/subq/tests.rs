@@ -67,7 +67,7 @@ fn cases() -> Vec<(DecisionState, Vec<DecisionQuestion>)> {
 #[ignore = "requires explicit live Snap authorization, a stop time and a new output directory"]
 #[expect(
     clippy::disallowed_methods,
-    reason = "a live capture must stop before its real stop time"
+    reason = "a live capture reads its stop time and output directory from the environment, and must stop before that real time"
 )]
 async fn capture_snap_contract() {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -82,7 +82,7 @@ async fn capture_snap_contract() {
     let dir = std::path::PathBuf::from(
         std::env::var_os("VERONA_SUBQ_CAPTURE").expect("scratch directory"),
     );
-    let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv)
+    let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv, None)
         .resolve(&"subq".into())
         .expect("set a SubQ credential")
         .key;
@@ -511,6 +511,7 @@ fn host_only_config_preserves_rules_and_local_backends() {
     let resolver = CredentialResolver::with_env(
         CredentialsConfig::default(),
         std::collections::BTreeMap::new(),
+        None,
     );
     assert!(
         SubqBackend::from_config(&config, &resolver)

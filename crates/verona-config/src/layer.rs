@@ -452,35 +452,59 @@ impl LayerData {
 
     /// The flags layer, from overrides of the form `key.path=value` (see
     /// [`parse_override`]), applied in order so a later override of the same
-    /// key wins.
+    /// key wins. Each override's text, as given, is the [`Origin::Flag`] of
+    /// the values it sets.
     ///
     /// # Errors
     ///
-    /// [`ConfigError::InvalidOverride`] when an override has no `=` or its
-    /// key is not a TOML dotted key.
+    /// [`ConfigError::InvalidOverride`] when an override has no `=` that
+    /// follows a TOML dotted key.
     pub fn from_flags<I, S>(flags: I) -> Result<Self, ConfigError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let mut data = Self::empty(
+        let mut data = Self::empty_flags();
+        for flag in flags {
+            data.push_flag(flag.as_ref())?;
+        }
+        Ok(data)
+    }
+
+    /// The flags layer before any override is applied.
+    pub(crate) fn empty_flags() -> Self {
+        Self::empty(
             Layer::Flags,
             Origin::Flag {
                 text: String::new(),
             },
+        )
+    }
+
+    /// Parses an override and applies it after those applied before. Its
+    /// text, as given, is the origin of the values it sets.
+    pub(crate) fn push_flag(&mut self, text: &str) -> Result<(), ConfigError> {
+        let (key, raw) = parse_override(text)?;
+        self.set(
+            key,
+            parse_override_value(raw),
+            Origin::Flag {
+                text: text.to_owned(),
+            },
         );
-        for flag in flags {
-            let text = flag.as_ref();
-            let (key, raw) = parse_override(text)?;
-            data.set(
-                key,
-                parse_override_value(raw),
-                Origin::Flag {
-                    text: text.to_owned(),
-                },
-            );
-        }
-        Ok(data)
+        Ok(())
+    }
+
+    /// Applies an override that was parsed already, after those applied
+    /// before. Its display is the origin of the values it sets.
+    pub(crate) fn push_override(&mut self, parsed: &Override) {
+        self.set(
+            parsed.key.clone(),
+            parse_override_value(&parsed.value),
+            Origin::Flag {
+                text: parsed.to_string(),
+            },
+        );
     }
 
     /// Sets `key` to `value` in this layer, creating parent tables and
@@ -654,12 +678,13 @@ impl LayerData {
 /// Splits a command-line override, `key.path=value`, into its key and its
 /// value text.
 ///
-/// The key is everything before the first `=`, parsed with
-/// [`KeyPath::parse`]. A quoted segment can hold spaces or dots, as in
-/// `roles."my role".model=fast`, but not `=`. The value is everything after
-/// the first `=`, as written and untrimmed. [`LayerData::from_flags`] reads
-/// each override with this function, and then interprets the value as the
-/// module documentation describes.
+/// The key ends at the first `=` whose left side is a complete TOML dotted
+/// key, as [`KeyPath::parse`] reads it, so a quoted segment can hold spaces,
+/// dots or `=`, as in `roles."a=b".model=fast`. The value is everything after
+/// that `=`, as written and untrimmed, so `a.b=c=d` sets `a.b` to `c=d`.
+/// [`LayerData::from_flags`] and [`Override::parse`] read each override with
+/// this function's grammar, and the flags layer then interprets the value as
+/// the module documentation describes.
 ///
 /// ```
 /// use verona_config::layer::{KeyPath, parse_override};
@@ -667,24 +692,121 @@ impl LayerData {
 /// let (key, value) = parse_override(r#"roles."my role".model= fast"#)?;
 /// assert_eq!(key, KeyPath::new(["roles", "my role", "model"]));
 /// assert_eq!(value, " fast");
+/// let (key, value) = parse_override(r#"roles."a=b".model=c=d"#)?;
+/// assert_eq!(key, KeyPath::new(["roles", "a=b", "model"]));
+/// assert_eq!(value, "c=d");
 /// assert!(parse_override("roles.main.model").is_err());
 /// # Ok::<(), verona_config::load::ConfigError>(())
 /// ```
 ///
 /// # Errors
 ///
-/// [`ConfigError::InvalidOverride`] when `text` has no `=` or its key is not
-/// a TOML dotted key.
+/// [`ConfigError::InvalidOverride`] when no `=` in `text` follows a TOML
+/// dotted key. The message is the key error for the text before the first
+/// `=`, or says that there is no `=`.
 pub fn parse_override(text: &str) -> Result<(KeyPath, &str), ConfigError> {
-    let invalid = |message: String| ConfigError::InvalidOverride {
+    let (key, at) = split_override(text)?;
+    Ok((key, &text[at + 1..]))
+}
+
+/// The key of an override and the byte offset of the `=` that ends it: the
+/// first `=` whose left side parses as a key. A later `=` can end the key
+/// only when the earlier ones are inside a quoted segment.
+fn split_override(text: &str) -> Result<(KeyPath, usize), ConfigError> {
+    let mut first_error = None;
+    for (at, _) in text.match_indices('=') {
+        match KeyPath::parse(&text[..at]) {
+            Ok(key) => return Ok((key, at)),
+            Err(err) => {
+                first_error.get_or_insert(err);
+            }
+        }
+    }
+    Err(ConfigError::InvalidOverride {
         text: text.to_owned(),
-        message,
-    };
-    let (key, raw) = text
-        .split_once('=')
-        .ok_or_else(|| invalid("expected `key=value`".to_owned()))?;
-    let key = KeyPath::parse(key).map_err(|err| invalid(err.to_string()))?;
-    Ok((key, raw))
+        message: first_error
+            .map_or_else(|| "expected `key=value`".to_owned(), |err| err.to_string()),
+    })
+}
+
+/// A command-line override, parsed once: its key, the key as written, and
+/// its value text.
+///
+/// [`Loader::overrides`] takes these, so a caller that has parsed its
+/// overrides already, such as the CLI reading `-c` arguments, does not
+/// format them back into text for the loader to parse again. The flags
+/// layer records an override's display (the key as written, `=`, then the
+/// value) as the [`Origin::Flag`] of the values it sets.
+///
+/// [`Loader::overrides`]: crate::load::Loader::overrides
+///
+/// ```
+/// use verona_config::layer::{KeyPath, Override};
+///
+/// let parsed: Override = " roles.'a=b'.model = fast".parse()?;
+/// assert_eq!(parsed.key(), &KeyPath::new(["roles", "a=b", "model"]));
+/// assert_eq!(parsed.written_key(), "roles.'a=b'.model");
+/// assert_eq!(parsed.value(), " fast");
+/// assert_eq!(parsed.to_string(), "roles.'a=b'.model= fast");
+/// # Ok::<(), verona_config::load::ConfigError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Override {
+    key: KeyPath,
+    written_key: String,
+    value: String,
+}
+
+impl Override {
+    /// Parses `key.path=value` with [`parse_override`]'s grammar. The key as
+    /// written is the text before the `=` that ends the key, without the
+    /// whitespace around it.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::InvalidOverride`], as from [`parse_override`].
+    pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        let (key, at) = split_override(text)?;
+        Ok(Self {
+            key,
+            written_key: text[..at].trim().to_owned(),
+            value: text[at + 1..].to_owned(),
+        })
+    }
+
+    /// The key the override sets.
+    #[must_use]
+    pub fn key(&self) -> &KeyPath {
+        &self.key
+    }
+
+    /// The key as written, without the whitespace around it. It can quote a
+    /// segment differently from [`KeyPath`]'s display, which writes
+    /// `'my role'` as `"my role"`.
+    #[must_use]
+    pub fn written_key(&self) -> &str {
+        &self.written_key
+    }
+
+    /// The value text, as written after the `=` that ends the key.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+impl FromStr for Override {
+    type Err = ConfigError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::parse(text)
+    }
+}
+
+impl fmt::Display for Override {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}={}", self.written_key, self.value)
+    }
 }
 
 pub(crate) fn read_text(path: &Path) -> Result<Option<String>, ConfigError> {
@@ -882,7 +1004,7 @@ mod tests {
     }
 
     #[test]
-    fn overrides_split_at_the_first_equals_and_parse_the_key() {
+    fn overrides_split_at_the_first_equals_that_ends_a_key() {
         let (key, value) = parse_override(r#" roles."my role".model = a=b "#).expect("valid");
         assert_eq!(key.segments(), ["roles", "my role", "model"]);
         assert_eq!(value, " a=b ");
@@ -890,19 +1012,98 @@ mod tests {
         assert_eq!(key.segments(), ["a", "b.c"]);
         assert_eq!(value, "");
 
+        // A quoted segment can hold `=`. The value is everything after the
+        // first `=` whose left side is a complete key.
+        for (text, segments, expected) in [
+            ("a.b=c=d", &["a", "b"][..], "c=d"),
+            (r#"roles."a=b".model=x"#, &["roles", "a=b", "model"], "x"),
+            (r#"a."b=c".d = 1=2 "#, &["a", "b=c", "d"], " 1=2 "),
+            (r#""a=b=c"=d"#, &["a=b=c"], "d"),
+            (r#""a\"=b"=c"#, &["a\"=b"], "c"),
+            ("'=' = =", &["="], " ="),
+        ] {
+            let (key, value) = parse_override(text).unwrap_or_else(|err| panic!("{text}: {err}"));
+            assert_eq!(key.segments(), segments, "{text}");
+            assert_eq!(value, expected, "{text}");
+        }
+
         let message = |text: &str| match parse_override(text) {
             Err(ConfigError::InvalidOverride { text: t, message }) if t == text => message,
             other => panic!("{text}: unexpected result {other:?}"),
         };
         assert_eq!(message("no-equals"), "expected `key=value`");
-        for text in ["a b=x", " =x", "=x", "a..b=1", r#"a."b=c".d=1"#] {
-            assert!(message(text).starts_with("invalid key `"), "{text}");
+        // Without a key, the message is the key error for the text before
+        // the first `=`.
+        for (text, before) in [
+            ("a b=x", "a b"),
+            ("a b=c=d", "a b"),
+            (" =x", " "),
+            ("=x", ""),
+            ("a..b=1", "a..b"),
+            (r#""a=b""#, r#""a"#),
+            (r#"a."b=c=d"#, r#"a."b"#),
+        ] {
+            assert_eq!(
+                message(text),
+                KeyPath::parse(before).expect_err("not a key").to_string(),
+                "{text}"
+            );
         }
         assert_eq!(
             LayerData::from_flags(["a b=x"])
                 .expect_err("invalid flag")
                 .to_string(),
             parse_override("a b=x").expect_err("invalid").to_string()
+        );
+    }
+
+    #[test]
+    fn parsed_overrides_keep_the_key_as_written() {
+        let parsed = Override::parse(" roles.'a=b'.model = c=d").expect("valid");
+        assert_eq!(parsed.key().segments(), ["roles", "a=b", "model"]);
+        assert_eq!(parsed.written_key(), "roles.'a=b'.model");
+        assert_eq!(parsed.value(), " c=d");
+        assert_eq!(parsed.to_string(), "roles.'a=b'.model= c=d");
+        assert_eq!(
+            " roles.'a=b'.model = c=d"
+                .parse::<Override>()
+                .expect("valid"),
+            parsed
+        );
+        for text in ["no-equals", "a b=x", r#""a=b""#] {
+            assert_eq!(
+                Override::parse(text).expect_err("invalid").to_string(),
+                parse_override(text).expect_err("invalid").to_string(),
+            );
+        }
+
+        // An override without whitespace around its key sets the same values
+        // with the same origin, parsed or given as text.
+        let texts = [
+            "a.b=c=d",
+            "roles.'a=b'.model=x",
+            "p={a=1, b={c=2}}",
+            "p.a= 3",
+        ];
+        let mut parsed = LayerData::empty_flags();
+        for text in texts {
+            parsed.push_override(&Override::parse(text).expect("valid"));
+        }
+        let given = LayerData::from_flags(texts).expect("valid flags");
+        assert_eq!(parsed.values(), given.values());
+        assert_eq!(parsed.key_origins, given.key_origins);
+        assert_eq!(
+            parsed.values(),
+            &table("a.b = \"c=d\"\nroles.'a=b'.model = \"x\"\np = { a = 3, b = { c = 2 } }")
+        );
+        assert_eq!(
+            parsed.source_of(&KeyPath::new(["roles", "a=b", "model"])),
+            Source {
+                layer: Layer::Flags,
+                origin: Origin::Flag {
+                    text: "roles.'a=b'.model=x".into()
+                },
+            }
         );
     }
 

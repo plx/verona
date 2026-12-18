@@ -17,8 +17,8 @@ verona-provider = { workspace = true }
 verona-tokens = { workspace = true }
 verona-model = { workspace = true }
 verona-content = { workspace = true }
-verona-credentials = { workspace = true }
 verona-types = { workspace = true }
+verona-credentials = { workspace = true }
 reqwest = { workspace = true }
 http = { workspace = true }
 bytes = { workspace = true }

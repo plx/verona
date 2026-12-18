@@ -115,6 +115,10 @@ pub(super) fn run() -> Result<()> {
     }
     // Recheck after nono resolves its path and before granting control.
     verify()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "execs the confined shell in place of this worker, which verona-exec started and whose process tree and deadline it owns; the separately built worker links no Verona crate"
+    )]
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")

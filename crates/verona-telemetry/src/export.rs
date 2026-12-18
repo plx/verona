@@ -45,7 +45,7 @@ pub struct Exporter(SdkTracerProvider);
 
 /// Parsing or initialization failed. The endpoint and any headers stay private.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum ExporterError {
     /// [`OtlpEndpoint`] rejected the supplied URL: it is not a URL, is not
     /// HTTP(S), has no host, or includes credentials, a query or a fragment.
     #[error("expected an HTTP(S) traces endpoint without credentials, a query or a fragment")]
@@ -60,7 +60,7 @@ pub enum Error {
 ///
 /// It is an `http` or `https` URL with a host and no user name, password,
 /// query or fragment. Parse it with [`str::parse`] or [`TryFrom`]; an
-/// invalid value fails with [`Error::Endpoint`], which never repeats it.
+/// invalid value fails with [`ExporterError::Endpoint`], which never repeats it.
 /// [`as_str`](Self::as_str) returns the normalized URL.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OtlpEndpoint(Url);
@@ -73,11 +73,12 @@ impl OtlpEndpoint {
     }
 }
 
+// jscpd:ignore-start verona-provider-openai's endpoint() checks the same; HttpEndpoint replaces both, #768
 impl FromStr for OtlpEndpoint {
-    type Err = Error;
+    type Err = ExporterError;
 
-    fn from_str(endpoint: &str) -> Result<Self, Error> {
-        let url = Url::parse(endpoint).map_err(|_| Error::Endpoint)?;
+    fn from_str(endpoint: &str) -> Result<Self, ExporterError> {
+        let url = Url::parse(endpoint).map_err(|_| ExporterError::Endpoint)?;
         if !matches!(url.scheme(), "http" | "https")
             || url.host().is_none()
             || !url.username().is_empty()
@@ -85,16 +86,17 @@ impl FromStr for OtlpEndpoint {
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err(Error::Endpoint);
+            return Err(ExporterError::Endpoint);
         }
         Ok(Self(url))
     }
 }
+// jscpd:ignore-end
 
 impl TryFrom<&str> for OtlpEndpoint {
-    type Error = Error;
+    type Error = ExporterError;
 
-    fn try_from(endpoint: &str) -> Result<Self, Error> {
+    fn try_from(endpoint: &str) -> Result<Self, ExporterError> {
         endpoint.parse()
     }
 }
@@ -116,15 +118,15 @@ impl Exporter {
     /// The SDK's dedicated worker owns network I/O and drains on shutdown.
     ///
     /// # Errors
-    /// Returns [`Error::Exporter`] when the SDK cannot initialize its
+    /// Returns [`ExporterError::Exporter`] when the SDK cannot initialize its
     /// exporter. The endpoint was already checked when it was parsed.
-    pub fn otlp(endpoint: &OtlpEndpoint) -> Result<Self, Error> {
+    pub fn otlp(endpoint: &OtlpEndpoint) -> Result<Self, ExporterError> {
         let exporter = opentelemetry_otlp::SpanExporter::builder()
             .with_http()
             .with_endpoint(endpoint.as_str())
             .with_timeout(Duration::from_secs(2))
             .build()
-            .map_err(|_| Error::Exporter)?;
+            .map_err(|_| ExporterError::Exporter)?;
         let provider = SdkTracerProvider::builder()
             .with_resource(
                 Resource::builder_empty()
@@ -158,12 +160,60 @@ impl Active {
 
     fn finish(&self, outcome: Outcome) {
         span::finished(&self.local, outcome);
-        self.end_export(outcome.as_str());
+        self.end_export(outcome.into());
     }
 
-    fn end_export(&self, outcome: &'static str) {
+    fn end_export(&self, outcome: ExportOutcome) {
         if let Some(cx) = &self.remote {
             end(cx, outcome);
+        }
+    }
+}
+
+/// How an exported span ended: as its invocation or operation did, or
+/// because the work left this writer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExportOutcome {
+    /// It finished normally.
+    Ok,
+    /// It failed.
+    Error,
+    /// It was cancelled before it finished.
+    Cancelled,
+    /// The operation was transferred to another session.
+    Transferred,
+    /// The writer was dropped while the work was still open.
+    Detached,
+}
+
+impl ExportOutcome {
+    /// The value of the `verona.outcome` attribute.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Error => "error",
+            Self::Cancelled => "cancelled",
+            Self::Transferred => "transferred",
+            Self::Detached => "detached",
+        }
+    }
+
+    /// Whether the span ends with an error status, and an `error.type`
+    /// attribute that repeats [`Self::as_str`].
+    const fn is_error(self) -> bool {
+        match self {
+            Self::Error => true,
+            Self::Ok | Self::Cancelled | Self::Transferred | Self::Detached => false,
+        }
+    }
+}
+
+impl From<Outcome> for ExportOutcome {
+    fn from(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Ok => Self::Ok,
+            Outcome::Error => Self::Error,
+            Outcome::Cancelled => Self::Cancelled,
         }
     }
 }
@@ -366,7 +416,7 @@ impl Writer {
                     if recipient != self.id
                         && let Some(cx) = self.operations.remove(&id)
                     {
-                        cx.end_export("transferred");
+                        cx.end_export(ExportOutcome::Transferred);
                     }
                 }
             }
@@ -392,7 +442,7 @@ impl Drop for Writer {
             .chain(self.operations.values())
             .chain(self.attempts.values())
         {
-            open.end_export("detached");
+            open.end_export(ExportOutcome::Detached);
         }
         if let Some(cx) = &self.session.remote {
             cx.span().end();
@@ -419,19 +469,112 @@ fn start<const N: usize>(
     Context::new().with_span(span)
 }
 
-fn end(cx: &Context, outcome: &'static str) {
+fn end(cx: &Context, outcome: ExportOutcome) {
     let span = cx.span();
-    if matches!(outcome, "error" | "unknown") {
-        span.set_attribute(KeyValue::new("error.type", outcome));
-        span.set_status(Status::error(outcome));
+    let value = outcome.as_str();
+    if outcome.is_error() {
+        span.set_attribute(KeyValue::new("error.type", value));
+        span.set_status(Status::error(value));
     }
-    span.set_attribute(KeyValue::new("verona.outcome", outcome));
+    span.set_attribute(KeyValue::new("verona.outcome", value));
     span.end();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, OtlpEndpoint};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use opentelemetry::Value;
+    use opentelemetry_sdk::{
+        error::OTelSdkResult,
+        trace::{SpanData, SpanProcessor},
+    };
+
+    use super::*;
+
+    /// Keeps every span that ends.
+    #[derive(Debug, Clone, Default)]
+    struct Ended(Arc<Mutex<Vec<SpanData>>>);
+
+    impl SpanProcessor for Ended {
+        fn on_start(&self, _span: &mut opentelemetry_sdk::trace::Span, _cx: &Context) {}
+
+        fn on_end(&self, span: SpanData) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(span);
+        }
+
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+
+        fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+            Ok(())
+        }
+    }
+
+    fn attribute(span: &SpanData, key: &str) -> Option<Value> {
+        span.attributes
+            .iter()
+            .find(|kv| kv.key.as_str() == key)
+            .map(|kv| kv.value.clone())
+    }
+
+    #[test]
+    fn each_export_outcome_keeps_its_attributes_and_status() {
+        let cases = [
+            (ExportOutcome::Ok, "ok", false),
+            (ExportOutcome::Error, "error", true),
+            (ExportOutcome::Cancelled, "cancelled", false),
+            (ExportOutcome::Transferred, "transferred", false),
+            (ExportOutcome::Detached, "detached", false),
+        ];
+        let ended = Ended::default();
+        let provider = SdkTracerProvider::builder()
+            .with_span_processor(ended.clone())
+            .build();
+        let tracer = provider.tracer("test");
+        for (outcome, text, error) in cases {
+            assert_eq!(outcome.as_str(), text);
+            assert_eq!(outcome.is_error(), error);
+            let cx = start(
+                &tracer,
+                &Context::new(),
+                text.into(),
+                SpanKind::Internal,
+                [],
+            );
+            end(&cx, outcome);
+        }
+
+        let spans = ended.0.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(spans.len(), cases.len());
+        for (span, (_, text, error)) in spans.iter().zip(cases) {
+            assert_eq!(span.name, text);
+            assert_eq!(attribute(span, "verona.outcome"), Some(text.into()));
+            if error {
+                assert_eq!(attribute(span, "error.type"), Some(text.into()));
+                assert_eq!(span.status, Status::error(text));
+            } else {
+                assert_eq!(attribute(span, "error.type"), None);
+                assert_eq!(span.status, Status::Unset);
+            }
+        }
+    }
+
+    #[test]
+    fn a_span_outcome_exports_as_itself() {
+        for (outcome, exported) in [
+            (Outcome::Ok, ExportOutcome::Ok),
+            (Outcome::Error, ExportOutcome::Error),
+            (Outcome::Cancelled, ExportOutcome::Cancelled),
+        ] {
+            assert_eq!(ExportOutcome::from(outcome), exported);
+            assert_eq!(exported.as_str(), outcome.as_str());
+        }
+    }
 
     #[test]
     fn otlp_endpoint_accepts_http_and_https_urls_with_a_host() {
@@ -456,8 +599,11 @@ mod tests {
             "https://collector.example/v1/traces#frag",
         ] {
             let err = url.parse::<OtlpEndpoint>().expect_err(url);
-            assert!(matches!(err, Error::Endpoint), "{url}: {err:?}");
-            assert!(matches!(OtlpEndpoint::try_from(url), Err(Error::Endpoint)));
+            assert!(matches!(err, ExporterError::Endpoint), "{url}: {err:?}");
+            assert!(matches!(
+                OtlpEndpoint::try_from(url),
+                Err(ExporterError::Endpoint)
+            ));
             assert!(!err.to_string().contains("private"), "{url}: {err}");
         }
     }

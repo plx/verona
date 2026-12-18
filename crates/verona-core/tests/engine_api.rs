@@ -1,4 +1,10 @@
 //! Complete scripted sessions driven by client commands alone (#116, #693).
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the crash test reruns this binary as a writer child, and VERONA_UPDATE_DECISION_PAIRS rewrites the checked-in decision pairs"
+)]
+
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -186,13 +192,13 @@ fn message(handle: &SessionHandle) -> ClientCommand {
 async fn suspending_prevents_new_work_and_leaves_idle_sessions_resumable() {
     let fixture = Fixture::new();
     let engine = fixture.builder(Script::new()).build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let head = handle.reader().head().unwrap();
     let id = handle.id();
     engine.suspend().await.unwrap();
     engine.suspend().await.unwrap();
     assert_eq!(
-        engine.open(start()).unwrap_err().error.kind,
+        engine.open(start()).await.unwrap_err().error.kind,
         ErrorKind::InvalidCommand
     );
     assert_eq!(
@@ -212,9 +218,232 @@ async fn suspending_prevents_new_work_and_leaves_idle_sessions_resumable() {
             "reopen",
             Command::ResumeSession { session: id },
         ))
+        .await
         .unwrap();
     assert_eq!(resumed.id(), id);
     assert!(resumed.reader().head().unwrap() > head);
+}
+
+// Models another process that is starting a session in this project. It
+// holds the start lock until the returned sender is dropped, or for ten
+// seconds, so an open that blocks the test's own thread fails, not hangs.
+fn hold_start_lock(f: &Fixture) -> std::sync::mpsc::Sender<()> {
+    let path = f.0.join("data").join("session-start.lock");
+    let (locked, wait) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .expect("open the start lock");
+        lock.lock().expect("take the start lock");
+        locked.send(()).expect("report the held lock");
+        let _ = released.recv_timeout(Duration::from_secs(10));
+        drop(lock);
+    });
+    wait.recv().expect("the start lock is held");
+    release
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn opens_waiting_for_another_process_leave_the_worker_free() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let f = Fixture::new();
+    let engine = f.builder(Script::new()).build();
+    let lock = hold_start_lock(&f);
+    let opens = ["start/a", "start/b"].map(|id| {
+        let engine = engine.clone();
+        tokio::spawn(async move {
+            let start = Command::StartSession {
+                cwd: None,
+                controls: vec![],
+            };
+            engine.open(ClientCommand::new(id, start)).await
+        })
+    });
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let timer = tokio::spawn({
+        let ticks = ticks.clone();
+        async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                ticks.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+    // The timer shares the only worker with both opens.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while ticks.load(Ordering::Relaxed) < 10 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a waiting open held the only worker");
+    assert!(opens.iter().all(|open| !open.is_finished()));
+    drop(lock);
+    let [a, b] = opens;
+    let (a, b) = tokio::time::timeout(Duration::from_secs(10), async {
+        (a.await.unwrap().unwrap(), b.await.unwrap().unwrap())
+    })
+    .await
+    .expect("both opens finish once the other process is done");
+    assert_ne!(a.id(), b.id());
+    timer.abort();
+}
+
+// Models another process that indexes its own session in this project's
+// catalog. It holds the catalog's write lock until the returned sender is
+// dropped, or for ten seconds, and then rolls back.
+fn hold_catalog_lock(f: &Fixture) -> std::sync::mpsc::Sender<()> {
+    use verona_store::{
+        catalog::{Catalog, CatalogFact, IndexError},
+        journal::{Journal, NewEvent, SqliteJournal, StoredEvent},
+        layout::CATALOG_FILE,
+        schema::StoreOptions,
+    };
+    use verona_types::time::Timestamp;
+    let path = f.0.join("data").join(CATALOG_FILE);
+    let (locked, wait) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let catalog = Catalog::open(&path, &StoreOptions::default()).expect("open the catalog");
+        let session = SystemIdGen.next_id::<SessionId>();
+        let journal = SqliteJournal::open_in_memory().expect("open a journal");
+        let event = NewEvent {
+            id: SystemIdGen.next_id(),
+            kind: "test.event".into(),
+            schema_version: 1,
+            recorded_at: Timestamp::from_millis(1),
+            payload: Vec::new(),
+        };
+        journal
+            .append(&session, Seq::ZERO, &[event])
+            .expect("append");
+        let released = std::sync::Mutex::new(released);
+        let index = move |_: &StoredEvent| -> Result<Vec<CatalogFact>, IndexError> {
+            locked.send(()).expect("report the held lock");
+            let released = released.lock().expect("the release channel");
+            let _ = released.recv_timeout(Duration::from_secs(10));
+            Err("the other process stopped".into())
+        };
+        let other = std::path::Path::new("other.db");
+        let _ = catalog.catch_up(&session, other, &journal, &index);
+    });
+    wait.recv().expect("the catalog lock is held");
+    release
+}
+
+// Waits for a timer task to tick ten times. With one worker, a task that
+// blocks the worker stops the timer, and the store's five-second busy
+// timeout outlasts this wait.
+async fn the_only_worker_stays_free() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let timer = tokio::spawn({
+        let ticks = ticks.clone();
+        async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                ticks.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while ticks.load(Ordering::Relaxed) < 10 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a waiting commit held the only worker");
+    timer.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn an_idle_writer_waiting_for_another_process_leaves_the_worker_free() {
+    let f = Fixture::new();
+    let engine = f
+        .builder(Script::new().turn(Turn::new().text("done")))
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    let lock = hold_catalog_lock(&f);
+    // Receiving the message commits, and its catalog update waits.
+    let submit = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.submit(message(&handle)).await }
+    });
+    the_only_worker_stays_free().await;
+    assert!(!submit.is_finished());
+    drop(lock);
+    submit.await.unwrap().unwrap();
+    handle.wait_idle().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_running_writer_waiting_for_another_process_leaves_the_worker_free() {
+    let f = Fixture::new();
+    let (requested, request) = tokio::sync::oneshot::channel();
+    let (locked, lock_held) = std::sync::mpsc::channel::<()>();
+    let pause = std::sync::Mutex::new(Some((requested, lock_held)));
+    // Pauses the turn until the catalog is locked, so the commit of the
+    // response waits for it.
+    let matcher = verona_testkit::scripted::Matcher::new("a paused request", move |_| {
+        if let Some((requested, lock_held)) = pause.lock().expect("pause").take() {
+            requested.send(()).expect("report the request");
+            lock_held
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the catalog is locked");
+        }
+        true
+    });
+    let engine = f
+        .builder(Script::new().turn(Turn::new().expect(matcher).text("done")))
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    request.await.unwrap();
+    let lock = hold_catalog_lock(&f);
+    locked.send(()).unwrap();
+    let idle = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.wait_idle().await }
+    });
+    the_only_worker_stays_free().await;
+    assert!(!idle.is_finished());
+    drop(lock);
+    let outcome = idle.await.unwrap().unwrap().unwrap();
+    assert_eq!(outcome.invocations.len(), 1);
+}
+
+#[tokio::test]
+async fn suspending_waits_for_an_open_in_progress() {
+    let f = Fixture::new();
+    let engine = f.builder(Script::new()).build();
+    let lock = hold_start_lock(&f);
+    let mut open = Box::pin(engine.open(start()));
+    assert!(futures::poll!(&mut open).is_pending());
+    let mut suspend = Box::pin(engine.suspend());
+    assert!(futures::poll!(&mut suspend).is_pending());
+    drop(lock);
+    let handle = open.await.unwrap();
+    suspend.await.unwrap();
+    assert_eq!(
+        handle
+            .submit(message(&handle))
+            .await
+            .unwrap_err()
+            .error
+            .kind,
+        ErrorKind::InvalidCommand
+    );
+    assert_eq!(
+        engine.open(start()).await.unwrap_err().error.kind,
+        ErrorKind::InvalidCommand
+    );
 }
 
 #[tokio::test]
@@ -223,7 +452,7 @@ async fn commands_drive_a_session_and_replay_after_restart() {
     let engine = f
         .builder(Script::new().turn(Turn::new().text("done")))
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let id = handle.id();
     let live = handle.reader().subscribe(Seq::ZERO).unwrap();
     let checkpoint = handle.reader().head().unwrap();
@@ -247,7 +476,7 @@ async fn commands_drive_a_session_and_replay_after_restart() {
     handle.submit(control.clone()).await.unwrap();
     let state = handle.reader().state().unwrap();
     assert_eq!(state.invocations.records().count(), 1);
-    assert_eq!(engine.open(start()).unwrap().id(), id);
+    assert_eq!(engine.open(start()).await.unwrap().id(), id);
     drop(handle);
     drop(engine);
     let events: Vec<_> = live.try_collect().await.unwrap();
@@ -269,16 +498,16 @@ async fn commands_drive_a_session_and_replay_after_restart() {
             .collect::<Vec<_>>()
     );
     let engine = f.builder(Script::new()).build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     assert_eq!(handle.id(), id);
     assert_eq!(handle.reader().state().unwrap(), state);
     handle.submit(message(&handle)).await.unwrap();
     handle.submit(control).await.unwrap();
     assert_eq!(handle.reader().state().unwrap(), state);
     let resume = ClientCommand::new("resume/1", Command::ResumeSession { session: id });
-    let reader = engine.open(resume.clone()).unwrap().reader();
+    let reader = engine.open(resume.clone()).await.unwrap().reader();
     let head = reader.head().unwrap();
-    engine.open(resume).unwrap();
+    engine.open(resume).await.unwrap();
     assert_eq!(reader.head().unwrap(), head);
     let stream = reader.subscribe(Seq::ZERO).unwrap();
     drop(handle);
@@ -297,7 +526,7 @@ async fn an_approval_answer_reaches_the_active_writer_and_a_late_client_sees_the
         .turn(Turn::new().tool_call("call-1", "change", json!({})))
         .turn(Turn::new().text("settled"));
     let engine = f.builder(script).interactive_approvals().build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let mut requests = handle.approvals();
     let live = handle.reader().subscribe(Seq::ZERO).unwrap();
     handle.submit(message(&handle)).await.unwrap();
@@ -347,12 +576,12 @@ async fn independent_engines_respect_the_writer_lease_and_reuse_the_original_sta
         .builder(Script::new().turn(Turn::new().text("owner is intact")))
         .build();
     let two = f.builder(Script::new()).build();
-    let owner = one.open(start()).unwrap();
+    let owner = one.open(start()).await.unwrap();
     let id = owner.id();
     let before = owner.reader().head().unwrap();
     let resume = ClientCommand::new("resume-another", Command::ResumeSession { session: id });
     for cmd in [start(), resume.clone()] {
-        let rejected = two.open(cmd.clone()).unwrap_err();
+        let rejected = two.open(cmd.clone()).await.unwrap_err();
         assert_eq!(rejected.command, cmd.id);
         assert_eq!(rejected.error.kind, ErrorKind::InvalidCommand);
         assert!(rejected.error.message.contains("active writer"));
@@ -361,9 +590,9 @@ async fn independent_engines_respect_the_writer_lease_and_reuse_the_original_sta
     owner.submit(message(&owner)).await.unwrap();
     owner.wait_idle().await.unwrap();
     drop(owner);
-    let acquired = two.open(start()).unwrap();
+    let acquired = two.open(start()).await.unwrap();
     assert_eq!(acquired.id(), id);
-    two.open(resume).unwrap();
+    two.open(resume).await.unwrap();
     assert_eq!(
         acquired
             .reader()
@@ -380,7 +609,7 @@ async fn independent_engines_respect_the_writer_lease_and_reuse_the_original_sta
 async fn rejecting_a_sealed_session_returns_its_writer_lease_without_appending() {
     let f = Fixture::new();
     let engine = f.builder(Script::new()).build();
-    let owner = engine.open(start()).unwrap();
+    let owner = engine.open(start()).await.unwrap();
     let id = owner.id();
     let reader = owner.reader();
     let store = ProjectStore::open(f.0.join("data"), Arc::new(ModelIndexer)).unwrap();
@@ -392,6 +621,7 @@ async fn rejecting_a_sealed_session_returns_its_writer_lease_without_appending()
             "resume-sealed",
             Command::ResumeSession { session: id },
         ))
+        .await
         .unwrap_err();
     assert_eq!(error.error.kind, ErrorKind::InvalidCommand);
     assert!(error.error.message.contains("sealed"));
@@ -406,7 +636,7 @@ async fn active_controls_input_and_interrupt_commit_without_waiting_for_an_appro
         .builder(Script::new().turn(Turn::new().tool_call("call-1", "change", json!({}))))
         .interactive_approvals()
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let id = handle.id();
     let mut requests = handle.approvals();
     handle.submit(message(&handle)).await.unwrap();
@@ -466,7 +696,7 @@ async fn rejected_commands_leave_the_project_and_session_unmodified() {
             controls: vec![],
         },
     );
-    let error = engine.open(bad).unwrap_err();
+    let error = engine.open(bad).await.unwrap_err();
     assert_eq!(error.error.kind, ErrorKind::InvalidCommand);
     assert!(error.session.is_none());
     let store = ProjectStore::open(f.0.join("data"), Arc::new(ModelIndexer)).unwrap();
@@ -477,9 +707,10 @@ async fn rejected_commands_leave_the_project_and_session_unmodified() {
             "open-missing",
             Command::ResumeSession { session: missing },
         ))
+        .await
         .unwrap_err();
     assert_eq!(error.error.kind, ErrorKind::UnknownSession);
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let head = handle.reader().head().unwrap();
     let commands = [
         ClientCommand::new(
@@ -546,6 +777,7 @@ async fn startup_controls_and_config_select_a_registered_provider() {
                 }],
             },
         ))
+        .await
         .unwrap();
     let events = handle.reader().subscribe(Seq::ZERO).unwrap();
     handle.submit(message(&handle)).await.unwrap();
@@ -582,6 +814,7 @@ async fn crash_writer_process() {
                 }],
             },
         ))
+        .await
         .unwrap();
     std::fs::write(f.0.join("session-id"), handle.id().to_string()).unwrap();
     handle.submit(message(&handle)).await.unwrap();
@@ -629,11 +862,11 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
         )
         .build();
     assert!(
-        engine.open(resume.clone()).is_err(),
+        engine.open(resume.clone()).await.is_err(),
         "a live writer retains ownership"
     );
     child.kill().await.unwrap();
-    let handle = engine.open(resume.clone()).unwrap();
+    let handle = engine.open(resume.clone()).await.unwrap();
     let state = handle.reader().state().unwrap();
     let ops: Vec<_> = state.operations.records().map(|op| op.state).collect();
     assert_eq!(ops.len(), 3);
@@ -647,7 +880,7 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
     let unknown = state.operations.outstanding().next().unwrap().id;
     let resumed_head = handle.reader().head().unwrap();
     drop(handle);
-    let handle = engine.open(resume).unwrap();
+    let handle = engine.open(resume).await.unwrap();
     assert_eq!(
         handle.reader().head().unwrap(),
         resumed_head,
@@ -712,7 +945,7 @@ async fn file_change_waits_for_both_tool_results_before_the_next_invocation() {
         .builder_with_provider(provider.clone())
         .interactive_approvals()
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let mut questions = handle.approvals();
     handle.submit(message(&handle)).await.unwrap();
     let mut previous = None;
@@ -879,7 +1112,7 @@ async fn attachments_and_idle_notices_replay_without_reading_the_original_file()
     let engine = f
         .builder(Script::new().turn(Turn::new().text("read")))
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let path = f.0.join("readme");
     std::fs::write(&path, "original bytes").unwrap();
     let input = ClientCommand::new(
@@ -913,7 +1146,7 @@ async fn attachments_and_idle_notices_replay_without_reading_the_original_file()
     drop(engine);
     let provider = ScriptedProvider::new(Script::new().turn(Turn::new().text("continued")));
     let engine = f.builder_with_provider(provider.clone()).build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle.submit(input).await.unwrap();
     handle.submit(message(&handle)).await.unwrap();
     handle.wait_idle().await.unwrap();

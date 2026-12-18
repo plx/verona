@@ -21,13 +21,15 @@ use verona_content::{
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{CancelToken, Change, Credentials, LoweredRequest, ProviderAdapter, Secret},
+    adapter::{
+        CancelToken, Change, Credentials, LoweredRequest, ProviderAdapter, Secret, WireDialect,
+    },
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
     request::{CanonicalRequest, Provenance, RequestItem},
 };
-use verona_provider_cloud::azure::{Azure, DeploymentName, Error, ResourceOrigin};
+use verona_provider_cloud::azure::{Azure, AzureError, DeploymentName, ResourceOrigin};
 use verona_types::ModelId;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -400,6 +402,27 @@ fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resourc
 }
 
 #[test]
+fn azure_speaks_responses_and_reads_request_settings_under_its_own_id() {
+    let client = azure("https://first.openai.azure.com", DEPLOYMENT);
+    let id = client.info().id;
+    assert!(id.starts_with("azure."), "{id}");
+    let dialect = client.dialect(&DEPLOYMENT.into());
+    assert_eq!(dialect, WireDialect::Responses);
+    let key = dialect.extras_key(&id);
+    assert_eq!(key, id);
+
+    let mut request = question();
+    request
+        .extras
+        .entry(key.to_owned())
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    let prepared = client.lower(&request).expect("lower");
+    let body: Value = serde_json::from_slice(&prepared.body).expect("wire request");
+    assert_eq!(body["temperature"], 0.25);
+}
+
+#[test]
 fn reject_invalid_targets_and_separate_resources_without_network_access() {
     let first = azure("https://first.openai.azure.com/", DEPLOYMENT);
     let second = azure("https://second.services.ai.azure.com", DEPLOYMENT);
@@ -424,14 +447,14 @@ fn reject_invalid_targets_and_separate_resources_without_network_access() {
         "",
     ] {
         assert!(
-            matches!(ResourceOrigin::new(endpoint), Err(Error::Endpoint)),
+            matches!(ResourceOrigin::new(endpoint), Err(AzureError::Endpoint)),
             "{endpoint}"
         );
         assert!(endpoint.parse::<ResourceOrigin>().is_err());
     }
     for name in ["", "team chat", "a/other", "a?b", "a:b", "a@b", "tëam"] {
         assert!(
-            matches!(DeploymentName::new(name), Err(Error::Deployment)),
+            matches!(DeploymentName::new(name), Err(AzureError::Deployment)),
             "{name}"
         );
         assert!(name.parse::<DeploymentName>().is_err());

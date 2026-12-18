@@ -37,7 +37,7 @@ use crate::result::{ToolError, ToolResult};
 ///
 /// use async_trait::async_trait;
 /// use serde_json::{Value, json};
-/// use verona_tools::context::ToolContext;
+/// use verona_tools::context::{ToolContext, test_operation_id};
 /// use verona_tools::meta::ToolMeta;
 /// use verona_tools::registry::{ToolOrigin, ToolRegistry};
 /// use verona_tools::result::{ToolError, ToolResult};
@@ -93,7 +93,7 @@ use crate::result::{ToolError, ToolResult};
 /// let mut registry = ToolRegistry::new();
 /// registry.register(ToolOrigin::Builtin, Arc::new(Add)).expect("registers");
 ///
-/// let ctx = ToolContext::new("op-1");
+/// let ctx = ToolContext::new(test_operation_id(1));
 /// let result = block_on(registry.call("add", &ctx, json!({"a": 2, "b": 3})));
 /// assert!(!result.is_error);
 /// assert_eq!(result.joined_text(), "5");
@@ -181,6 +181,7 @@ impl ToolVariant {
 /// The registry takes it once per tool, under the tool's qualified name, so
 /// the definitions it hands out are byte-for-byte stable.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+// Forces construction through `ToolDefinition::new` outside this crate.
 #[non_exhaustive]
 pub struct ToolDefinition {
     /// The name the model calls the tool by.

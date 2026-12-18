@@ -79,6 +79,10 @@ fn loader(dir: &Path) -> Loader {
         .project_root(dir)
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
 fn load(dir: &Path) -> Result<RolesConfig, RolesConfigError> {
     let config = loader(dir).load().expect("config loads");
     load_roles(&config)
@@ -328,7 +332,7 @@ effort = "extreme"
         err.key(),
         Some(PROVIDERS.key(["anthropic", "roles", "main", "effort"]))
     );
-    let at = err.source().expect("source is known");
+    let at = err.location().expect("location is known");
     assert_eq!(at.layer, Layer::User);
     assert!(err.to_string().contains("user.toml:4"), "{err}");
 }
@@ -339,7 +343,7 @@ fn unknown_role_field_is_an_error() {
     write(&local_file(&dir), "[roles.main]\nbackup = \"utility\"\n");
     let err = load(&dir).expect_err("unknown field");
     assert_eq!(err.key(), Some(ROLES.key(["main", "backup"])));
-    assert_eq!(err.source().map(|at| at.layer), Some(Layer::Local));
+    assert_eq!(err.location().map(|at| at.layer), Some(Layer::Local));
 }
 
 #[test]

@@ -25,9 +25,9 @@ provider, and the sources other crates compile from here.
   the shape so older files fail to parse, converts those files too.
 - A golden snapshot changes only when behavior does. `assert_golden!` sorts
   keys and replaces generated ids and RFC 3339 timestamps, so a snapshot that
-  shows a raw id or timestamp lacks a redaction rule. `VERONA_ID_PREFIXES`
-  (`src/golden.rs`) lists every `define_id!` prefix. Today it lists 15 of 21
-  (#743).
+  shows a raw id or timestamp lacks a redaction rule. The default
+  `golden::Redactor` reads its id prefixes from
+  `verona_model::id::GENERATED_ID_PREFIXES`, not from a copy.
 - A test that uses a `ScriptedProvider` ends with `assert_finished`, and
   one that uses a `ReplayServer` or `CassetteSession` with `finish()`.
   Nothing checks on drop, so without them an unplayed turn or interaction

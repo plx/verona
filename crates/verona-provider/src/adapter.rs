@@ -28,7 +28,7 @@
 //! use verona_content::item::{Item, Role};
 //! use verona_provider::adapter::{
 //!     AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-//!     ProviderStream, SourceMap,
+//!     ProviderStream, SourceMap, WireDialect,
 //! };
 //! use verona_provider::error::LowerError;
 //! use verona_provider::event::{Delta, ProviderEvent, ResponseAccumulator, StopReason};
@@ -45,6 +45,12 @@
 //!
 //!     fn capabilities(&self, _model: &ModelId) -> Capabilities {
 //!         Capabilities::default()
+//!     }
+//!
+//!     // Echo has no wire format of its own. It follows the Messages
+//!     // conversation rules.
+//!     fn dialect(&self, _model: &ModelId) -> WireDialect {
+//!         WireDialect::Messages
 //!     }
 //!
 //!     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
@@ -153,6 +159,14 @@ pub trait ProviderAdapter: Send + Sync + fmt::Debug {
     /// What `model` supports through this adapter.
     fn capabilities(&self, model: &ModelId) -> Capabilities;
 
+    /// The wire format this adapter speaks for `model`.
+    ///
+    /// Most adapters speak one dialect for every model. An adapter that
+    /// serves several publishers, such as Vertex AI, answers per model.
+    /// Callers use the dialect, never [`AdapterInfo::id`], to decide which
+    /// request extras the adapter reads and which conversation rules apply.
+    fn dialect(&self, model: &ModelId) -> WireDialect;
+
     /// Turn `request` into the exact request this adapter would send.
     ///
     /// Lowering is deterministic and does no I/O. It validates the request
@@ -192,9 +206,11 @@ pub trait ProviderAdapter: Send + Sync + fmt::Debug {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AdapterInfo {
     /// The adapter id: a stable name for this adapter instance, such as
-    /// `"anthropic"`. It is not always the registration key the adapter is
-    /// registered under, as for the Bedrock, Vertex, Azure and compatible
-    /// transports.
+    /// `"anthropic"`, `"bedrock"` or `"azure.<resource>.<deployment>"`. It
+    /// names the instance, not the wire format it speaks; for that, see
+    /// [`ProviderAdapter::dialect`]. It is not always the registration key
+    /// the adapter is registered under, as for the Bedrock, Vertex, Azure
+    /// and compatible transports.
     pub id: String,
     /// The adapter's version. A different version may lower the same request
     /// differently.
@@ -208,6 +224,50 @@ impl AdapterInfo {
         Self {
             id: id.into(),
             version: version.into(),
+        }
+    }
+}
+
+/// The wire format an adapter speaks for one model.
+///
+/// Several adapters share a format: Bedrock and Vertex AI serve Claude over
+/// Anthropic Messages, and Azure OpenAI and Open Responses servers speak
+/// OpenAI Responses. Code that depends on the format asks
+/// [`ProviderAdapter::dialect`] rather than comparing adapter ids. The enum is
+/// deliberately closed, so every match on it names every dialect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WireDialect {
+    /// Anthropic Messages, directly or through Bedrock or Vertex AI.
+    Messages,
+    /// OpenAI Responses, directly or through Azure OpenAI or an Open
+    /// Responses server.
+    Responses,
+    /// OpenAI-compatible Chat Completions.
+    ChatCompletions,
+    /// Google Gemini `GenerateContent`, directly or through Vertex AI.
+    Gemini,
+}
+
+impl WireDialect {
+    /// The [`CanonicalRequest::extras`] key that an adapter with id
+    /// `adapter_id` reads when it speaks this dialect.
+    ///
+    /// Every Messages adapter lowers through the Anthropic lowerer, which
+    /// reads `"anthropic"` whatever the adapter's id. Every other dialect
+    /// reads the entry under the adapter's own id.
+    ///
+    /// ```
+    /// use verona_provider::adapter::WireDialect;
+    ///
+    /// assert_eq!(WireDialect::Messages.extras_key("bedrock"), "anthropic");
+    /// assert_eq!(WireDialect::Responses.extras_key("azure.r.d"), "azure.r.d");
+    /// assert_eq!(WireDialect::ChatCompletions.extras_key("lab"), "lab");
+    /// ```
+    #[must_use]
+    pub const fn extras_key(self, adapter_id: &str) -> &str {
+        match self {
+            Self::Messages => "anthropic",
+            Self::Responses | Self::ChatCompletions | Self::Gemini => adapter_id,
         }
     }
 }
@@ -270,16 +330,6 @@ pub struct LoweredRequest {
 }
 
 impl LoweredRequest {
-    /// Borrows the complete provider input for a whole-request token count.
-    #[must_use]
-    pub fn as_count_request(&self) -> verona_tokens::endpoint::LoweredCountRequest<'_> {
-        verona_tokens::endpoint::LoweredCountRequest {
-            adapter: &self.adapter.id,
-            headers: &self.headers,
-            body: &self.body,
-        }
-    }
-
     /// A lowered request with no extra headers and no transformations.
     #[must_use]
     pub fn new(

@@ -17,8 +17,8 @@ definitions, provider preferences and the resolver.
   in `src/defaults.rs`).
 - A configuration error names the key and the file and line that set it, and a
   reference that is only suspicious is a `RolesWarning` (`src/config.rs`).
-  Today `RolesConfigError::source` returns that location and hides
-  `Error::source` on the concrete type (#723).
+  `RolesConfigError::location` returns that location, and `Error::source`
+  stays the underlying error.
 - `Effort` (`src/prefs.rs`) keeps the seven levels, in order, of
   `ReasoningEffort` (`crates/verona-provider/src/request.rs`) and the
   protocol's `Effort` (`crates/verona-protocol/src/command.rs`). A level
