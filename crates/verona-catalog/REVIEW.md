@@ -13,10 +13,10 @@ model catalog, its bundled snapshot and its cache.
   `match` on model ids in an adapter is a review flag. Today there are five
   tables, in `src/anthropic.rs` and verona-provider-anthropic, and they cover
   different models (#778).
-- Model ids are parsed by one grammar. Today `base_model_id`,
-  `bedrock::claude`, `ModelFamily::for_model_id` and
-  `ClaudeEstimator::for_model` (verona-tokens) each parse their own way, so
-  `us.anthropic.claude-sonnet-4-6` gets no family (#786).
+- Model ids are parsed by one grammar, `verona_types::ModelIdParts`.
+  `base_model_id`, `bedrock::claude` and `ModelFamily` read ids through it,
+  so code that slices an id (`find("claude-")`, `rsplit('/')`, a date
+  check) is a review flag.
 - `bedrock::claude` never infers an inference profile or replaces one with
   another, because a profile changes routing (`src/bedrock.rs`).
 - `CatalogCache::refresh` publishes only a validated document, atomically,

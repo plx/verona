@@ -41,16 +41,17 @@ use url::{Host, Url};
 use verona_provider::{
     adapter::{
         AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream, Secret,
+        ProviderStream, Secret, WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig},
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
 };
 use verona_provider_openai::{
     client::{ClientError, ResponsesTransport},
     lower,
 };
+use verona_types::ModelId;
 
 const SCOPE: &str = "https://ai.azure.com/.default";
 
@@ -364,6 +365,10 @@ impl ProviderAdapter for Azure {
             parallel_tool_calls: true,
             ..Capabilities::default()
         }
+    }
+
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Responses
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {

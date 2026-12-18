@@ -42,10 +42,9 @@ words.
 - **Fixtures and test clock**: `Fixtures`
   (`crates/verona-testkit/src/golden.rs`) pairs a `SequentialIdGen` with a
   `TestClock`, both starting by default at `FIXTURE_EPOCH_MILLIS`
-  (2026-01-01T00:00:00Z). `TestClock` reads `u64` milliseconds and does not
-  implement core's `Clock`; the end-to-end scenarios wrap it by hand
-  (`FixtureClock`, `crates/verona-testkit/tests/e2e/scenarios.rs`). #762 makes
-  it a `Clock`.
+  (2026-01-01T00:00:00Z). `TestClock` implements `Clock`
+  (`verona_types::time`), so a `SessionEnv` takes it directly, and also
+  reads `u64` milliseconds. Its tick advances it after every reading.
 - **Simulation**: `simulation::run`
   (`crates/verona-testkit/src/simulation.rs`) runs turmoil hosts in
   one-millisecond ticks; the seed fixes host order and link timing, and a

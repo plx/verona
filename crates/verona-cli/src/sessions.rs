@@ -82,14 +82,14 @@ fn record(row: &SessionRecord) -> Value {
     json!({
         "session":row.session_id, "title":row.title,
         "status":row.status.map(SessionStatus::as_str), "head":row.head,
-        "created_at_ms":row.created_at.map(|t|t.0),
-        "last_used_at_ms":row.last_used_at.map(|t|t.0), "working_directory":row.working_dir,
+        "created_at_ms":row.created_at,
+        "last_used_at_ms":row.last_used_at, "working_directory":row.working_dir,
     })
 }
 
 pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
     let cwd = crate::settings::working_directory(args.cwd.as_deref())?;
-    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?);
+    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?)?;
     match &args.command {
         Some(Action::Show { id }) => {
             show(project.dir(), *id, args.json, &mut std::io::stdout().lock())?;
