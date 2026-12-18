@@ -196,20 +196,9 @@ impl AgentLoop {
             prepared.input.preamble_ref,
             true,
         )?;
-        let Some(model) = self.providers.catalog.get(&choice.provider, &choice.model) else {
-            return Ok(None);
-        };
-        #[expect(
-            clippy::expect_used,
-            reason = "fit_thresholds caps the soft percent at 100, so the soft threshold never exceeds the budget"
-        )]
-        let limits = fit_thresholds(
-            model,
-            &prepared.request.output,
-            crate::prepare::DEFAULT_SOFT_PERCENT,
-        )
-        .expect("valid percentage");
-        if estimate.estimated.get() > limits.budget_tokens() || deadline.elapsed() {
+        if !self.summary_fits(&choice, &prepared.request, estimate.estimated.get())
+            || deadline.elapsed()
+        {
             return Ok(None);
         }
 
@@ -254,6 +243,26 @@ impl AgentLoop {
             at: self.session.event_ref(completed),
             answer: answer(&output.response),
         }))
+    }
+
+    /// Whether `estimated` input tokens fit the summarizer model's budget. A
+    /// model the catalog does not list never fits.
+    fn summary_fits(
+        &self,
+        choice: &Resolution,
+        request: &CanonicalRequest,
+        estimated: u64,
+    ) -> bool {
+        let Some(model) = self.providers.catalog.get(&choice.provider, &choice.model) else {
+            return false;
+        };
+        #[expect(
+            clippy::expect_used,
+            reason = "fit_thresholds caps the soft percent at 100, so the soft threshold never exceeds the budget"
+        )]
+        let limits = fit_thresholds(model, &request.output, crate::prepare::DEFAULT_SOFT_PERCENT)
+            .expect("valid percentage");
+        estimated <= limits.budget_tokens()
     }
 
     fn prepare_summary(
