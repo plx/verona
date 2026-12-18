@@ -105,7 +105,7 @@ pub struct Replacement {
 
 /// A query or replacement that cannot be applied as specified.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum StructuralError {
     /// The requested grammar is unavailable or the input cannot be parsed.
     #[error("could not parse source with the selected grammar")]
     Parse,
@@ -137,9 +137,9 @@ impl Query {
     ///
     /// # Errors
     /// Rejects invalid patterns and patterns larger than 16 KiB.
-    pub fn new(language: Language, pattern: &str) -> Result<Self, Error> {
+    pub fn new(language: Language, pattern: &str) -> Result<Self, StructuralError> {
         if pattern.len() > MAX_PATTERN_BYTES {
-            return Err(Error::Limit);
+            return Err(StructuralError::Limit);
         }
         // Pick a legal identifier character absent from this pattern. This
         // keeps literal Unicode identifiers from turning into wildcards.
@@ -147,21 +147,22 @@ impl Query {
         let marker = std::iter::once('µ')
             .chain('一'..='龥')
             .find(|c| !occupied.contains(c))
-            .ok_or(Error::Pattern)?;
+            .ok_or(StructuralError::Pattern)?;
         let grammar = Grammar {
-            language: language.grammar().ok_or(Error::Parse)?,
+            language: language.grammar().ok_or(StructuralError::Parse)?,
             marker,
         };
-        let pattern = Pattern::try_new(pattern, grammar.clone()).map_err(|_| Error::Pattern)?;
+        let pattern =
+            Pattern::try_new(pattern, grammar.clone()).map_err(|_| StructuralError::Pattern)?;
         if pattern.has_error() {
-            return Err(Error::Pattern);
+            return Err(StructuralError::Pattern);
         }
         Ok(Self { grammar, pattern })
     }
 
-    fn parse(&self, source: &str) -> Result<AstGrep<StrDoc<Grammar>>, Error> {
-        u32::try_from(source.len()).map_err(|_| Error::Limit)?;
-        AstGrep::try_new(source, self.grammar.clone()).map_err(|_| Error::Parse)
+    fn parse(&self, source: &str) -> Result<AstGrep<StrDoc<Grammar>>, StructuralError> {
+        u32::try_from(source.len()).map_err(|_| StructuralError::Limit)?;
+        AstGrep::try_new(source, self.grammar.clone()).map_err(|_| StructuralError::Parse)
     }
 
     /// Return the outermost matches in source order. Search accepts files
@@ -169,7 +170,7 @@ impl Query {
     ///
     /// # Errors
     /// Fails if parsing fails or more than 65,536 ranges would be returned.
-    pub fn ranges(&self, source: &str) -> Result<Vec<Range<usize>>, Error> {
+    pub fn ranges(&self, source: &str) -> Result<Vec<Range<usize>>, StructuralError> {
         self.collect(source, None, usize::MAX, true)
             .map(|matches| matches.into_iter().map(|m| m.range).collect())
     }
@@ -186,11 +187,11 @@ impl Query {
         template: &str,
         all: bool,
         max_bytes: usize,
-    ) -> Result<Vec<Replacement>, Error> {
+    ) -> Result<Vec<Replacement>, StructuralError> {
         let fix = Template::new(template, self)?;
         let edits = self.collect(source, Some(&fix), max_bytes, all)?;
         if edits.is_empty() {
-            return Err(Error::NoMatch);
+            return Err(StructuralError::NoMatch);
         }
         let mut next = String::new();
         let mut at = 0;
@@ -201,7 +202,7 @@ impl Query {
         }
         next.push_str(&source[at..]);
         if next.len() > max_bytes {
-            return Err(Error::Limit);
+            return Err(StructuralError::Limit);
         }
         complete(&self.parse(&next)?)?;
         Ok(edits)
@@ -213,7 +214,7 @@ impl Query {
         fix: Option<&Template<'_>>,
         max_bytes: usize,
         all: bool,
-    ) -> Result<Vec<Replacement>, Error> {
+    ) -> Result<Vec<Replacement>, StructuralError> {
         let tree = self.parse(source)?;
         if fix.is_some() {
             complete(&tree)?;
@@ -227,16 +228,16 @@ impl Query {
                 continue;
             }
             if !all && !edits.is_empty() {
-                return Err(Error::Ambiguous);
+                return Err(StructuralError::Ambiguous);
             }
             if edits.len() == MAX_MATCHES {
-                return Err(Error::Limit);
+                return Err(StructuralError::Limit);
             }
             if let Some(len) = self.pattern.get_match_len(found.get_node().clone()) {
-                range.end = range.start.checked_add(len).ok_or(Error::Parse)?;
+                range.end = range.start.checked_add(len).ok_or(StructuralError::Parse)?;
             }
             if range.is_empty() || source.get(range.clone()).is_none() {
-                return Err(Error::Parse);
+                return Err(StructuralError::Parse);
             }
             end = range.end;
             let text = if let Some(fix) = fix {
@@ -263,14 +264,15 @@ struct Template<'a> {
 }
 
 impl<'a> Template<'a> {
-    fn new(text: &'a str, query: &Query) -> Result<Self, Error> {
+    fn new(text: &'a str, query: &Query) -> Result<Self, StructuralError> {
         if text.len() > MAX_PATTERN_BYTES {
-            return Err(Error::Limit);
+            return Err(StructuralError::Limit);
         }
-        let fix = TemplateFix::try_new(text, &query.grammar).map_err(|_| Error::Unbound)?;
+        let fix =
+            TemplateFix::try_new(text, &query.grammar).map_err(|_| StructuralError::Unbound)?;
         let used = fix.used_vars();
         if !used.is_subset(&query.pattern.defined_vars()) {
-            return Err(Error::Unbound);
+            return Err(StructuralError::Unbound);
         }
         // Preserve occurrence count and arity, which used_vars discards.
         let mut captures = Vec::new();
@@ -298,7 +300,7 @@ impl<'a> Template<'a> {
         found: &NodeMatch<'_, StrDoc<Grammar>>,
         source: &str,
         remaining: usize,
-    ) -> Result<String, Error> {
+    ) -> Result<String, StructuralError> {
         let env = found.get_env();
         // Bound repeated interpolation before the library allocates its
         // output. Allow room for indentation the renderer may remove.
@@ -322,29 +324,29 @@ impl<'a> Template<'a> {
             .saturating_add(indent.saturating_mul(self.lines));
         for &(name, multiple) in &self.captures {
             let range = if multiple {
-                let nodes = env.get_labels(name).ok_or(Error::Unbound)?;
+                let nodes = env.get_labels(name).ok_or(StructuralError::Unbound)?;
                 match (nodes.first(), nodes.last()) {
                     (Some(first), Some(last)) => first.range().start..last.range().end,
                     _ => continue,
                 }
             } else {
-                env.get_match(name).ok_or(Error::Unbound)?.range()
+                env.get_match(name).ok_or(StructuralError::Unbound)?.range()
             };
-            let captured = source.get(range).ok_or(Error::Parse)?;
+            let captured = source.get(range).ok_or(StructuralError::Parse)?;
             let padding = (self.indent + indent).saturating_mul(captured.matches('\n').count());
             size = size.saturating_add(captured.len()).saturating_add(padding);
             if size > ceiling {
-                return Err(Error::Limit);
+                return Err(StructuralError::Limit);
             }
         }
         if size > ceiling {
-            return Err(Error::Limit);
+            return Err(StructuralError::Limit);
         }
         let bytes = self.fix.generate_replacement(found);
         if bytes.len() > remaining {
-            return Err(Error::Limit);
+            return Err(StructuralError::Limit);
         }
-        String::from_utf8(bytes).map_err(|_| Error::Parse)
+        String::from_utf8(bytes).map_err(|_| StructuralError::Parse)
     }
 }
 
@@ -352,9 +354,9 @@ fn leading_spaces(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
 }
 
-fn complete(tree: &AstGrep<StrDoc<Grammar>>) -> Result<(), Error> {
+fn complete(tree: &AstGrep<StrDoc<Grammar>>) -> Result<(), StructuralError> {
     if tree.root().dfs().any(|n| n.is_error() || n.is_missing()) {
-        return Err(Error::Syntax);
+        return Err(StructuralError::Syntax);
     }
     Ok(())
 }

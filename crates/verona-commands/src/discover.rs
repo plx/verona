@@ -58,13 +58,13 @@ pub enum Cause {
     Io(#[from] io::Error),
     /// File was readable but its definition was invalid.
     #[error(transparent)]
-    Definition(#[from] command::Error),
+    Definition(#[from] command::CommandError),
     /// A named agent file has invalid metadata or prompt.
     #[error(transparent)]
-    Agent(#[from] agent::Error),
+    Agent(#[from] agent::AgentError),
     /// A Claude command or subagent includes malformed or unsupported behavior.
     #[error(transparent)]
-    Claude(#[from] crate::claude::Error),
+    Claude(#[from] crate::claude::ClaudeImportError),
     /// The source resolves outside the user configuration or project boundary.
     #[error("command source resolves outside its discovery boundary")]
     Outside,

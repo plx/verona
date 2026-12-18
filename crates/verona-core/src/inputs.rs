@@ -24,7 +24,7 @@ use verona_protocol::{
     event::{ErrorInfo, ErrorKind},
 };
 use verona_store::objects::Digest;
-use verona_types::error::ErrorChain;
+use verona_types::{LineNumber, LineRange, error::ErrorChain};
 
 /// Resolve the content from a recorded user receipt, even after a carry.
 /// Notices and peer messages can also be rendered in the user role (#665, #666).
@@ -128,9 +128,23 @@ impl Incoming {
                         .map_err(|e: AttachmentError| invalid(ErrorChain::new(&e).to_string()))?;
                     (env, mention)
                 }
-                // A literal path is never read as mention syntax.
-                InputPart::AttachmentPath { path } => {
-                    (environment()?, Mention::Path { path: path.into() })
+                // A literal path is never read as mention syntax. Its lines
+                // resolve as a selection, like `path#L2-L7` in a reference.
+                InputPart::AttachmentPath { path, lines } => {
+                    let env = environment()?;
+                    let path = path.into();
+                    let mention = match lines {
+                        None => Mention::Path { path },
+                        Some(lines) => {
+                            let lines = LineNumber::new(lines.start())
+                                .ok()
+                                .zip(LineNumber::new(lines.end()).ok())
+                                .and_then(|(start, end)| LineRange::new(start, end).ok())
+                                .ok_or_else(|| invalid(AttachmentError::Range.to_string()))?;
+                            Mention::Selection { path, lines }
+                        }
+                    };
+                    (env, mention)
                 }
                 _ => return Err(invalid("unsupported input part".into())),
             };
@@ -261,6 +275,7 @@ mod tests {
 
         let parts = vec![InputPart::AttachmentPath {
             path: "notes#L12".into(),
+            lines: None,
         }];
         let literal = Incoming::user(parts.clone(), Some(&env)).await.unwrap();
         let [attachment] = literal.attachments.as_slice() else {
@@ -293,8 +308,8 @@ mod tests {
             selection.attachments[0].mention,
             Mention::Selection {
                 path: "notes".into(),
-                start: 1,
-                end: 1
+                lines: LineRange::new(LineNumber::FIRST, LineNumber::FIRST)
+                    .expect("a one-line range is in order"),
             }
         );
         let shown = text(&selection);
@@ -306,9 +321,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_literal_path_with_lines_attaches_them_like_a_mention_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes"), "one\ntwo\nthree\nfour\n").unwrap();
+        std::fs::write(dir.path().join("notes#L12"), "literal one\nliteral two\n").unwrap();
+        // Two selected lines that together pass the default text limit.
+        let long = |c: &str| c.repeat(60 * 1024);
+        let big = format!("head\n{}\n{}\ntail\n", long("a"), long("b"));
+        std::fs::write(dir.path().join("big"), big).unwrap();
+        let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(dir.path()).unwrap());
+        let attach = |parts: Vec<InputPart>| {
+            let env = env.clone();
+            async move { Incoming::user(parts, Some(&env)).await }
+        };
+        let literal = |path: &str, start, end| InputPart::AttachmentPath {
+            path: path.into(),
+            lines: verona_protocol::command::LineRange::new(start, end),
+        };
+
+        let parts = vec![literal("notes", 2, 3)];
+        let lines = attach(parts.clone()).await.unwrap();
+        let shown = text(&lines);
+        assert!(shown.contains("two\nthree\n"), "{shown}");
+        assert!(!shown.contains("one") && !shown.contains("four"), "{shown}");
+        assert_eq!(lines.submitted_parts, Some(parts));
+        let reference = |reference: &str| {
+            vec![InputPart::Attachment {
+                reference: reference.into(),
+            }]
+        };
+        // The same excerpt, source label, receipt and limits as `notes#L2-L3`.
+        let selection = attach(reference("notes#L2-L3")).await.unwrap();
+        assert_eq!(lines.attachments, selection.attachments);
+        assert_eq!(lines.item, selection.item);
+        let big = attach(vec![literal("big", 2, 3)]).await.unwrap();
+        assert!(big.attachments[0].truncated);
+        assert_eq!(
+            big.attachments,
+            attach(reference("big#L2-L3")).await.unwrap().attachments
+        );
+
+        // The range applies to the file the literal path names.
+        let named = attach(vec![literal("notes#L12", 2, 2)]).await.unwrap();
+        let two = LineNumber::new(2).expect("2 is a line number");
+        assert_eq!(
+            named.attachments[0].mention,
+            Mention::Selection {
+                path: "notes#L12".into(),
+                lines: LineRange::new(two, two).expect("a one-line range is in order"),
+            }
+        );
+        let shown = text(&named);
+        assert!(shown.contains("literal two"), "{shown}");
+        assert!(!shown.contains("literal one"), "{shown}");
+
+        // A range past the end of the file is refused like a selection.
+        let past = attach(vec![literal("notes", 4, 5)]).await.unwrap_err();
+        assert_eq!(past.kind, ErrorKind::InvalidCommand);
+        assert_eq!(
+            past.message,
+            attach(reference("notes#L4-L5")).await.unwrap_err().message
+        );
+    }
+
+    #[tokio::test]
     async fn a_literal_path_needs_an_environment_and_an_existing_file() {
         let parts = vec![InputPart::AttachmentPath {
             path: "notes#L12".into(),
+            lines: None,
         }];
         let error = Incoming::user(parts.clone(), None).await.unwrap_err();
         assert_eq!(error.kind, ErrorKind::InvalidCommand);

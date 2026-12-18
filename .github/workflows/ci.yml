@@ -33,23 +33,52 @@ jobs:
       - run: cargo fmt --all -- --check
 
   clippy:
-    name: Clippy
-    runs-on: ubuntu-latest
+    name: Clippy (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Code under cfg(target_os = "macos") compiles only on macOS, and
+        # releases ship macOS binaries. No job builds Windows-only code.
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      # Both runs keep their output for the clippy.toml check below. The bash
-      # shell sets pipefail, so a clippy failure still fails the step.
+      # The workspace and cloud runs keep their output for the clippy.toml
+      # check below. The bash shell sets pipefail, so a clippy failure still
+      # fails the step.
       - name: Lint the workspace
         shell: bash
         run: cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/clippy.log"
       # No workspace crate enables the optional Azure, Bedrock and Vertex
       # transports, so the workspace run above never lints them.
       - name: Lint the optional cloud transports
+        if: runner.os == 'Linux'
         shell: bash
         run: cargo clippy -p verona-provider-cloud --all-features --all-targets --locked -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/clippy.log"
+      # The workspace builds verona-syntax and verona-script with their
+      # default features only, and lints such as unused_qualifications depend
+      # on the features a build turns on. These runs build a subset of the
+      # workspace run's crates and features, so a clippy.toml path they cannot
+      # resolve is either flagged by that run too or left out by their
+      # features. For example, verona-script alone builds reqwest without the
+      # blocking client that verona-credentials turns on, so the
+      # reqwest::blocking entries would read as stale. Their output stays out
+      # of the clippy.toml check.
+      - name: Lint the grammar and script feature subsets
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          for features in "" bash python rust structural; do
+            echo "::group::verona-syntax with ${features:-no} features"
+            cargo clippy -p verona-syntax --no-default-features ${features:+--features "$features"} --all-targets --locked -- -D warnings
+            echo "::endgroup::"
+          done
+          echo "::group::verona-script with no features"
+          cargo clippy -p verona-script --no-default-features --all-targets --locked -- -D warnings
+          echo "::endgroup::"
       # A clippy.toml path that no longer resolves is only a warning, even
       # under -D warnings, and would quietly lift its ban.
       - name: Fail if a clippy.toml path no longer resolves
@@ -102,6 +131,71 @@ jobs:
       - name: Exercise optional cloud transports against local fixtures
         if: runner.os == 'Linux'
         run: cargo test --locked -p verona-provider-cloud --all-features
+
+  microsandbox:
+    name: Micro-VM file and shell tools
+    runs-on: ubuntu-latest
+    env:
+      # Keep in step with the release named in docs/user-guide.md. The digest
+      # is that release's microsandbox-linux-x86_64.tar.gz.
+      MSB_VERSION: v0.9.0-rc.2
+      MSB_BUNDLE_SHA256: 65843c3bfd732aa82b746217b0735f1df1605a0b470a76bc75fe9a019af50f3d
+      # The Alpine 3.20 digest that the Docker step pins, from Google's Docker
+      # Hub mirror.
+      ALPINE_IMAGE: mirror.gcr.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the mounted-runtime tests
+        run: cargo test --locked -p verona-tools-fs --test mounted --no-run
+      # Hosted Linux runners have KVM, but only root may open /dev/kvm.
+      - name: Let the runner user open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      # Lay the release out in a private MSB_HOME the way its install.sh does.
+      - name: Install the pinned microsandbox release
+        run: |
+          MSB_HOME="$HOME/msb"
+          echo "MSB_HOME=$MSB_HOME" >> "$GITHUB_ENV"
+          bundle="$RUNNER_TEMP/microsandbox.tar.gz"
+          curl -fsSL -o "$bundle" "https://github.com/superradcompany/microsandbox/releases/download/$MSB_VERSION/microsandbox-linux-x86_64.tar.gz"
+          echo "$MSB_BUNDLE_SHA256  $bundle" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/microsandbox"
+          tar -xzf "$bundle" -C "$RUNNER_TEMP/microsandbox"
+          cd "$RUNNER_TEMP/microsandbox"
+          mkdir -m 700 "$MSB_HOME"
+          install -D -m 755 msb "$MSB_HOME/bin/msb"
+          lib="$(echo libkrunfw.so.*.*.*)"
+          abi="${lib#libkrunfw.so.}"
+          abi="${abi%%.*}"
+          install -D -m 644 "$lib" "$MSB_HOME/lib/$lib"
+          ln -s "$lib" "$MSB_HOME/lib/libkrunfw.so.$abi"
+          ln -s "libkrunfw.so.$abi" "$MSB_HOME/lib/libkrunfw.so"
+          "$MSB_HOME/bin/msb" --version
+      # The runner's Docker Hub credentials would make an msb pull an
+      # authenticated one, and msb keeps such an image from the
+      # credential-free create that Verona runs. An imported archive has no
+      # such restriction.
+      - name: Preload the Alpine test image
+        run: |
+          docker pull --quiet "$ALPINE_IMAGE"
+          docker save "$ALPINE_IMAGE" | "$MSB_HOME/bin/msb" load --quiet --tag alpine:3.20
+      - name: Exercise micro-VM file and shell tools
+        run: |
+          VERONA_TEST_MSB="$MSB_HOME/bin/msb"
+          VERONA_TEST_MSB_HOME="$MSB_HOME"
+          export VERONA_TEST_MSB VERONA_TEST_MSB_HOME
+          cargo test --locked -p verona-tools-fs --test mounted -- --ignored --exact microsandbox
+      - name: Show the microsandbox diagnosis
+        if: failure()
+        run: '"$MSB_HOME/bin/msb" doctor || true'
 
   pull-request:
     name: Pull request ratchets
@@ -173,9 +267,49 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo doc --workspace --no-deps --locked
+      # No workspace crate enables the optional cloud transports, so they are
+      # documented on their own with every feature. Both runs would write the
+      # same output directory, so the workspace run leaves that crate out.
+      - run: cargo doc --workspace --exclude verona-provider-cloud --no-deps --locked
+      - name: Document the optional cloud transports
+        run: cargo doc -p verona-provider-cloud --all-features --no-deps --locked
       - name: Type-check a client against the generated protocol
         run: npm exec --yes --package=typescript@6.0.3 -- tsc --strict --noEmit crates/verona-protocol/tests/typescript/client.ts
+
+  # Stable rustdoc ignores the error code after `compile_fail`, so a doctest
+  # that fails for another reason still passes there. Nightly rustdoc checks
+  # the code.
+  compile-fail-codes:
+    name: compile_fail error codes
+    runs-on: ubuntu-latest
+    env:
+      # A doc comment line that opens a compile_fail fence (\x60 is a backtick).
+      FENCE: '^\s*//[/!]\s*\x60{3}[^\x60]*compile_fail'
+    steps:
+      - uses: actions/checkout@v6
+      # This pin and the fuzz job's (.github/workflows/parser-fuzz.yml and
+      # crates/verona-testkit/tests/fuzz-parsers.sh) move together.
+      - run: rustup toolchain install nightly-2026-12-09 --profile minimal
+      - name: Fail on a compile_fail fence that names no error code
+        run: |
+          missing=$(grep -rnP "$FENCE" crates/*/src | grep -vP '\x60{3}[^\x60]*\bE\d{4}\b' || true)
+          if [ -n "$missing" ]; then
+            echo "::error::Name the expected error code in each compile_fail fence, as in compile_fail,E0308"
+            echo "$missing"
+            exit 1
+          fi
+      # --all-features also runs doctests behind a cargo feature, such as
+      # the vertex example in verona-provider-cloud.
+      - name: Run the doctests of each crate that has a compile_fail doctest
+        run: |
+          mapfile -t crates < <(grep -rlP "$FENCE" crates/*/src | cut -d/ -f2 | sort -u)
+          if [ "${#crates[@]}" -eq 0 ]; then
+            echo "::error::Found no compile_fail doctest under crates/*/src"
+            exit 1
+          fi
+          for crate in "${crates[@]}"; do
+            cargo +nightly-2026-12-09 test --locked --doc --all-features -p "$crate"
+          done
 
   hk:
     name: hk checks

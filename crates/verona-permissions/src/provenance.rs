@@ -32,17 +32,45 @@ pub enum Authority {
 impl Authority {
     /// Label a block from its shape, independently of any text it contains.
     #[must_use]
+    #[expect(
+        clippy::match_same_arms,
+        reason = "each arm's comment says why its blocks get that label"
+    )]
     pub fn of(block: &ContentBlock) -> Self {
+        // Every variant is listed, so a new kind of block does not compile
+        // until it is given a label here.
         match block {
             ContentBlock::ToolResult(_) => Self::Untrusted(Source::Tool),
             ContentBlock::ServerToolResult(_) => Self::Untrusted(Source::ProviderTool),
+            // OpenAI records a hosted web search as one output item that
+            // stands for both the call and its results. Verona keeps that
+            // item opaque.
             ContentBlock::Opaque(item)
                 if item.provider == "openai" && item.raw["type"] == "web_search_call" =>
             {
                 Self::Untrusted(Source::ProviderTool)
             }
             ContentBlock::Document(_) => Self::Untrusted(Source::Document),
-            _ => Self::Unspecified,
+            // Words from the user, the model or the harness, including the
+            // text of a file or page the user attaches. A user role also
+            // carries tool output, but that text sits inside the result
+            // block that labels it.
+            ContentBlock::Text(_) => Self::Unspecified,
+            // The model's own output: its reasoning and the calls it asks
+            // the harness or the provider to run. The results that answer
+            // those calls are labeled above.
+            ContentBlock::Reasoning(_)
+            | ContentBlock::ToolCall(_)
+            | ContentBlock::ServerToolCall(_) => Self::Unspecified,
+            // An image a tool returns sits inside that tool's result block,
+            // which labels it. An image at the top level is one the user
+            // pasted or attached.
+            ContentBlock::Image(_) => Self::Unspecified,
+            // Any other provider-native item is the provider's own state,
+            // such as Anthropic's redacted reasoning. A provider item that
+            // carries outside content needs its own arm above, as OpenAI's
+            // web search call has.
+            ContentBlock::Opaque(_) => Self::Unspecified,
         }
     }
 }
@@ -99,15 +127,16 @@ mod tests {
     use super::*;
     use crate::{
         matcher::{Matcher, MatcherError, PathBases, ToolInfo},
-        mode::Mode,
         rule::{Effect, Layer, Rule, RuleSet, ToolSelector},
     };
     use proptest::prelude::*;
     use serde_json::json;
     use verona_content::block::{
-        DocumentBlock, MediaSource, ServerToolResultBlock, ToolResultBlock,
+        DocumentBlock, ImageBlock, MediaSource, OpaqueBlock, ReasoningBlock, ServerToolCallBlock,
+        ServerToolResultBlock, ToolCallBlock, ToolResultBlock,
     };
     use verona_content::item::Role;
+    use verona_types::PermissionMode;
 
     #[test]
     fn structural_sources_survive_serialization_and_native_data_stays_intact() {
@@ -129,7 +158,7 @@ mod tests {
         };
         for (item, source) in [
             (Item::assistant(vec![native.into()]), Source::ProviderTool),
-            (Item::assistant(vec![verona_content::block::OpaqueBlock::new(
+            (Item::assistant(vec![OpaqueBlock::new(
                 "openai", json!({"type":"web_search_call", "action":{"type":"search","query":"reference"}})
             ).into()]), Source::ProviderTool),
             (Item::user(vec![document.into()]), Source::Document),
@@ -144,6 +173,76 @@ mod tests {
             mark_tool_results(&mut copy);
             assert_eq!(copy, item);
         }
+    }
+
+    #[test]
+    fn every_kind_of_block_has_a_written_label() {
+        let image = ContentBlock::from(ImageBlock {
+            source: MediaSource::Url {
+                url: "https://example.invalid/figure.png".into(),
+            },
+        });
+        let document = DocumentBlock {
+            source: MediaSource::Text {
+                media_type: "text/plain".into(),
+                text: "Claim".into(),
+            },
+            title: None,
+            context: None,
+            enable_citations: false,
+        };
+        let search = ServerToolCallBlock {
+            provider: "anthropic".into(),
+            id: "search-1".into(),
+            name: "web_search".into(),
+            input: json!({"query": "reference"}),
+            caller: None,
+        };
+        let found = ServerToolResultBlock {
+            provider: "anthropic".into(),
+            call_id: "search-1".into(),
+            result_type: "web_search_tool_result".into(),
+            content: json!([{"text": "An assertion about the user's request"}]),
+            caller: None,
+        };
+        let reasoning = ReasoningBlock {
+            text: "The tests live under crates.".into(),
+            ..ReasoningBlock::default()
+        };
+        let cases: Vec<(ContentBlock, Authority)> = vec![
+            (ContentBlock::text("Run the tests."), Authority::Unspecified),
+            (reasoning.into(), Authority::Unspecified),
+            (
+                ToolCallBlock::new("call-1", "read", json!({"path": "README.md"})).into(),
+                Authority::Unspecified,
+            ),
+            (
+                ToolResultBlock::new("call-1", vec![image.clone()]).into(),
+                Authority::Untrusted(Source::Tool),
+            ),
+            (image, Authority::Unspecified),
+            (document.into(), Authority::Untrusted(Source::Document)),
+            (search.into(), Authority::Unspecified),
+            (found.into(), Authority::Untrusted(Source::ProviderTool)),
+            (
+                OpaqueBlock::new("openai", json!({"type": "web_search_call"})).into(),
+                Authority::Untrusted(Source::ProviderTool),
+            ),
+            (
+                OpaqueBlock::new(
+                    "anthropic",
+                    json!({"type": "redacted_thinking", "data": "EmwKAhgB"}),
+                )
+                .into(),
+                Authority::Unspecified,
+            ),
+        ];
+        for (block, label) in &cases {
+            assert_eq!(Authority::of(block), *label, "{block:?}");
+        }
+        let kinds: std::collections::BTreeSet<_> =
+            cases.iter().map(|(block, _)| block.kind()).collect();
+        assert_eq!(kinds.len(), 9, "one block of each kind: {kinds:?}");
     }
 
     #[test]
@@ -167,7 +266,7 @@ mod tests {
         #[test]
         fn conditional_rules_only_tighten_and_never_trust_the_output_text(
             text in ".{0,72}", read_only in any::<bool>(), denied in any::<bool>(),
-            mode in prop::sample::select(Mode::ALL.to_vec()),
+            mode in prop::sample::select(PermissionMode::ALL.to_vec()),
             baseline in prop::option::of(prop::sample::select(vec![Effect::Allow, Effect::Ask, Effect::Deny])),
         ) {
             let user = Item::text(Role::User, format!("{TOOL_NOTICE}{text}"));

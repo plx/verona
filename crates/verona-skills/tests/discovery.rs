@@ -54,10 +54,10 @@ fn accepted_metadata_and_body_retain_their_format() {
         assert!(skill.body.ends_with(newline));
     }
     let east = Skill::parse("資料", &file("資料", "非空", "")).expect("uncased letters");
-    assert_eq!(east.metadata.name, "資料");
+    assert_eq!(east.metadata.name.as_str(), "資料");
     let composed =
         Skill::parse("cafe\u{301}", &file("café", "Crème", "")).expect("equivalent directory");
-    assert_eq!(composed.metadata.name, "café");
+    assert_eq!(composed.metadata.name.as_str(), "café");
 }
 
 #[test]

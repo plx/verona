@@ -398,17 +398,10 @@ impl ScopeCall<'_> {
         } else {
             ""
         };
-        let mut opening = format!("{revision}Opened {handle}. {shown}");
-        if let Some(skill) = &self.skill {
-            use std::fmt::Write as _;
-            write!(
-                opening,
-                " Loaded skill {} for this attempt.",
-                skill.skill.name
-            )
-            .expect("write opening acknowledgment");
-        }
-        let result = ToolResult::text(opening);
+        let loaded = self.skill.as_ref().map_or_else(String::new, |skill| {
+            format!(" Loaded skill {} for this attempt.", skill.skill.name)
+        });
+        let result = ToolResult::text(format!("{revision}Opened {handle}. {shown}{loaded}"));
         let ack = Item::user(vec![
             ToolResultBlock::new(
                 self.call.id.clone(),

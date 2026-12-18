@@ -39,10 +39,10 @@ pub struct Imported<T> {
 
 /// Invalid metadata or a restriction that could not be represented.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum ClaudeImportError {
     /// Invalid filename, delimiters, or empty required text.
     #[error(transparent)]
-    Format(#[from] command::Error),
+    Format(#[from] command::CommandError),
     /// Frontmatter was not a YAML mapping.
     #[error("invalid Claude frontmatter")]
     Yaml(#[source] Box<serde_saphyr::Error>),
@@ -56,7 +56,7 @@ pub enum Error {
 
 type Header = BTreeMap<String, Value>;
 
-fn header(source: &str) -> Result<(Header, &str), Error> {
+fn header(source: &str) -> Result<(Header, &str), ClaudeImportError> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let (yaml, body) = if source
         .lines()
@@ -68,29 +68,29 @@ fn header(source: &str) -> Result<(Header, &str), Error> {
         ("", source)
     };
     if body.trim().is_empty() {
-        return Err(command::Error::Empty("body").into());
+        return Err(command::CommandError::Empty("body").into());
     }
     if yaml.trim().is_empty() {
         Ok((Header::new(), body))
     } else {
         Ok((
-            serde_saphyr::from_str(yaml).map_err(|e| Error::Yaml(Box::new(e)))?,
+            serde_saphyr::from_str(yaml).map_err(|e| ClaudeImportError::Yaml(Box::new(e)))?,
             body,
         ))
     }
 }
 
-fn string(fields: &mut Header, key: &'static str) -> Result<Option<String>, Error> {
+fn string(fields: &mut Header, key: &'static str) -> Result<Option<String>, ClaudeImportError> {
     fields
         .remove(key)
         .map(|v| match v {
             Value::String(s) if !s.trim().is_empty() => Ok(s),
-            _ => Err(Error::Field(key)),
+            _ => Err(ClaudeImportError::Field(key)),
         })
         .transpose()
 }
 
-fn list(fields: &mut Header, key: &'static str) -> Result<Option<Vec<String>>, Error> {
+fn list(fields: &mut Header, key: &'static str) -> Result<Option<Vec<String>>, ClaudeImportError> {
     fields
         .remove(key)
         .map(|v| match v {
@@ -99,15 +99,18 @@ fn list(fields: &mut Header, key: &'static str) -> Result<Option<Vec<String>>, E
                 .into_iter()
                 .map(|v| match v {
                     Value::String(s) => Ok(s),
-                    _ => Err(Error::Field(key)),
+                    _ => Err(ClaudeImportError::Field(key)),
                 })
                 .collect(),
-            _ => Err(Error::Field(key)),
+            _ => Err(ClaudeImportError::Field(key)),
         })
         .transpose()
 }
 
-fn unsupported(fields: &Header, restricted: &[&str]) -> Result<BTreeSet<String>, Error> {
+fn unsupported(
+    fields: &Header,
+    restricted: &[&str],
+) -> Result<BTreeSet<String>, ClaudeImportError> {
     let restrictions = restricted
         .iter()
         .filter(|field| fields.contains_key(**field))
@@ -116,25 +119,25 @@ fn unsupported(fields: &Header, restricted: &[&str]) -> Result<BTreeSet<String>,
     if restrictions.is_empty() {
         Ok(fields.keys().cloned().collect())
     } else {
-        Err(Error::Unsupported(restrictions.join(", ")))
+        Err(ClaudeImportError::Unsupported(restrictions.join(", ")))
     }
 }
 
-fn command_name(relative: &Path) -> Result<String, Error> {
+fn command_name(relative: &Path) -> Result<String, ClaudeImportError> {
     let mut parts = Vec::new();
     for component in relative.parent().into_iter().flat_map(Path::components) {
         let Component::Normal(s) = component else {
-            return Err(command::Error::Name.into());
+            return Err(command::CommandError::Name.into());
         };
-        let s = s.to_str().ok_or(command::Error::Name)?;
+        let s = s.to_str().ok_or(command::CommandError::Name)?;
         if s.contains([':', '\\']) || s.chars().any(char::is_whitespace) {
-            return Err(command::Error::Name.into());
+            return Err(command::CommandError::Name.into());
         }
         parts.push(s);
     }
     let leaf = definition_name(relative)?;
     if leaf.contains(':') {
-        return Err(command::Error::Name.into());
+        return Err(command::CommandError::Name.into());
     }
     parts.push(leaf);
     Ok(parts.join(":"))
@@ -151,7 +154,7 @@ pub fn command(
     relative: &Path,
     source: &str,
     sources: &Sources,
-) -> Result<Imported<Command>, Error> {
+) -> Result<Imported<Command>, ClaudeImportError> {
     let name = command_name(relative)?;
     let (mut fields, body) = header(source)?;
     let description = string(&mut fields, "description")?.unwrap_or_else(|| {
@@ -175,7 +178,7 @@ pub fn command(
             || s == "ARGUMENTS"
     }) || names.iter().collect::<BTreeSet<_>>().len() != names.len()
     {
-        return Err(Error::Field("arguments"));
+        return Err(ClaudeImportError::Field("arguments"));
     }
     let allow = list(&mut fields, "allowed-tools")?.unwrap_or_default();
     let mut warnings = unsupported(
@@ -195,7 +198,9 @@ pub fn command(
             .lines()
             .any(|line| line.trim_start().starts_with("```!"))
     {
-        return Err(Error::Unsupported("dynamic shell injection".into()));
+        return Err(ClaudeImportError::Unsupported(
+            "dynamic shell injection".into(),
+        ));
     }
     if body.contains("${CLAUDE_") {
         warnings.insert("Claude runtime variables remain literal".into());
@@ -233,17 +238,22 @@ pub fn command(
 /// # Errors
 ///
 /// Reports missing required fields, unresolvable model names, or an unrepresentable restriction.
-pub fn agent(path: &Path, source: &str, sources: &Sources) -> Result<Imported<Agent>, Error> {
+pub fn agent(
+    path: &Path,
+    source: &str,
+    sources: &Sources,
+) -> Result<Imported<Agent>, ClaudeImportError> {
     let filename = definition_name(path)?;
     let (mut fields, body) = header(source)?;
-    let name = string(&mut fields, "name")?.ok_or(Error::Field("name"))?;
+    let name = string(&mut fields, "name")?.ok_or(ClaudeImportError::Field("name"))?;
     if !name
         .bytes()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
     {
-        return Err(Error::Field("name"));
+        return Err(ClaudeImportError::Field("name"));
     }
-    let description = string(&mut fields, "description")?.ok_or(Error::Field("description"))?;
+    let description =
+        string(&mut fields, "description")?.ok_or(ClaudeImportError::Field("description"))?;
     let model = string(&mut fields, "model")?;
     let allow = list(&mut fields, "tools")?;
     let deny = list(&mut fields, "disallowedTools")?;
@@ -265,7 +275,7 @@ pub fn agent(path: &Path, source: &str, sources: &Sources) -> Result<Imported<Ag
             provider: "anthropic".into(),
             model: key.into(),
         }),
-        Some(key) => return Err(Error::Unsupported(format!("model {key}"))),
+        Some(key) => return Err(ClaudeImportError::Unsupported(format!("model {key}"))),
     };
     let mut allowed = allow
         .map(|r| tools::names("tools", &r, sources, &mut warnings))

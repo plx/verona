@@ -142,7 +142,7 @@ pub(crate) struct TypeMacro {
     pub(crate) always_public: bool,
 }
 
-/// A call to a macro in item position.
+/// A call to a macro in item position, once for each type it may name.
 #[derive(Debug, Clone)]
 pub(crate) struct MacroCall {
     pub(crate) krate: String,
@@ -152,8 +152,9 @@ pub(crate) struct MacroCall {
     pub(crate) test: bool,
     /// The last segment of the macro's path, such as `string_id`.
     pub(crate) macro_name: String,
-    /// The first identifier outside any group that starts with an uppercase
-    /// letter: the type that a type-defining macro defines.
+    /// The type that a type-defining macro defines: in the call's part
+    /// between top-level `;`s, the first identifier outside any group that
+    /// starts with an uppercase letter.
     pub(crate) type_name: String,
     /// `Some(true)` after a plain `pub`, `Some(false)` after `pub(..)`, and
     /// `None` when the call names no visibility.
@@ -334,7 +335,7 @@ impl Facts {
                 .iter()
                 .filter(|m| m.name == call.macro_name)
                 .peekable();
-            if macros.peek().is_none() || call.type_name.is_empty() {
+            if macros.peek().is_none() {
                 continue;
             }
             let always_public = macros.any(|m| m.always_public);
@@ -508,27 +509,38 @@ fn is_compile_time_macro(name: &str) -> bool {
     r7::COMPILE_TIME_MACROS.contains(&name) || name.starts_with("include")
 }
 
-/// The first identifier outside any group that starts with an uppercase
-/// letter, and the visibility written before it.
-fn macro_type_name(tokens: &TokenStream) -> Option<(String, usize, Option<bool>)> {
+/// For each part of a macro call between top-level `;`s, the first
+/// identifier outside any group that starts with an uppercase letter, and
+/// the visibility written before it in that part. A call that lists several
+/// types, as `define_id!` does, names one in each part.
+fn macro_type_names(tokens: &TokenStream) -> Vec<(String, usize, Option<bool>)> {
+    let mut names = Vec::new();
     let mut public = None;
+    let mut part_has_type = false;
     let mut trees = tokens.clone().into_iter().peekable();
     while let Some(tree) = trees.next() {
-        let TokenTree::Ident(ident) = tree else {
-            continue;
-        };
-        let text = ident.to_string();
-        if text == "pub" {
-            let restricted = matches!(
-                trees.peek(),
-                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
-            );
-            public = Some(!restricted);
-        } else if text.starts_with(|c: char| c.is_ascii_uppercase()) {
-            return Some((text, line(ident.span()), public));
+        match tree {
+            TokenTree::Punct(punct) if punct.as_char() == ';' => {
+                public = None;
+                part_has_type = false;
+            }
+            TokenTree::Ident(ident) if !part_has_type => {
+                let text = ident.to_string();
+                if text == "pub" {
+                    let restricted = matches!(
+                        trees.peek(),
+                        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+                    );
+                    public = Some(!restricted);
+                } else if text.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    names.push((text, line(ident.span()), public));
+                    part_has_type = true;
+                }
+            }
+            _ => {}
         }
     }
-    None
+    names
 }
 
 /// Visits one file. See the module docs.
@@ -743,32 +755,32 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
         // error messages. `enter` reads the attributes that mark test code.
     }
 
-    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
-        let test = self.enter(&node.attrs, format!("mod {}", node.ident));
-        visit::visit_item_mod(self, node);
+    fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
+        let test = self.enter(&i.attrs, format!("mod {}", i.ident));
+        visit::visit_item_mod(self, i);
         self.leave(test);
     }
 
-    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
-        let test = self.enter(&node.attrs, format!("fn {}", node.sig.ident));
-        visit::visit_item_fn(self, node);
+    fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
+        let test = self.enter(&i.attrs, format!("fn {}", i.sig.ident));
+        visit::visit_item_fn(self, i);
         self.leave(test);
     }
 
-    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
-        let test = self.enter(&node.attrs, format!("fn {}", node.sig.ident));
-        visit::visit_impl_item_fn(self, node);
+    fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
+        let test = self.enter(&i.attrs, format!("fn {}", i.sig.ident));
+        visit::visit_impl_item_fn(self, i);
         self.leave(test);
     }
 
-    fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
-        let test = self.enter(&node.attrs, format!("fn {}", node.sig.ident));
-        visit::visit_trait_item_fn(self, node);
+    fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
+        let test = self.enter(&i.attrs, format!("fn {}", i.sig.ident));
+        visit::visit_trait_item_fn(self, i);
         self.leave(test);
     }
 
-    fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
-        let name = match &*node.self_ty {
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        let name = match &*i.self_ty {
             Type::Path(p) => p
                 .path
                 .segments
@@ -776,66 +788,66 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
                 .map_or_else(String::new, |s| s.ident.to_string()),
             other => other.to_token_stream().to_string(),
         };
-        let test = self.enter(&node.attrs, format!("impl {name}"));
-        visit::visit_item_impl(self, node);
+        let test = self.enter(&i.attrs, format!("impl {name}"));
+        visit::visit_item_impl(self, i);
         self.leave(test);
     }
 
-    fn visit_item_trait(&mut self, node: &'ast syn::ItemTrait) {
-        self.def(Kind::Trait, &node.ident, &node.vis, &node.attrs, None);
-        let test = self.enter(&node.attrs, format!("trait {}", node.ident));
-        visit::visit_item_trait(self, node);
+    fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
+        self.def(Kind::Trait, &i.ident, &i.vis, &i.attrs, None);
+        let test = self.enter(&i.attrs, format!("trait {}", i.ident));
+        visit::visit_item_trait(self, i);
         self.leave(test);
     }
 
-    fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
-        self.def(Kind::Struct, &node.ident, &node.vis, &node.attrs, None);
-        let test = self.enter(&node.attrs, format!("struct {}", node.ident));
-        let derives = derives(&node.attrs);
+    fn visit_item_struct(&mut self, i: &'ast syn::ItemStruct) {
+        self.def(Kind::Struct, &i.ident, &i.vis, &i.attrs, None);
+        let test = self.enter(&i.attrs, format!("struct {}", i.ident));
+        let derives = derives(&i.attrs);
         if derives.iter().any(|d| d == "Error") {
-            self.error_message(self.scope(), error_attr(&node.attrs), &node.fields, false);
+            self.error_message(self.scope(), error_attr(&i.attrs), &i.fields, false);
         }
         self.enclosing_derives.push(derives);
-        visit::visit_item_struct(self, node);
+        visit::visit_item_struct(self, i);
         self.enclosing_derives.pop();
         self.leave(test);
     }
 
-    fn visit_item_enum(&mut self, node: &'ast syn::ItemEnum) {
-        self.def(Kind::Enum, &node.ident, &node.vis, &node.attrs, None);
-        let test = self.enter(&node.attrs, format!("enum {}", node.ident));
-        let derives = derives(&node.attrs);
+    fn visit_item_enum(&mut self, i: &'ast syn::ItemEnum) {
+        self.def(Kind::Enum, &i.ident, &i.vis, &i.attrs, None);
+        let test = self.enter(&i.attrs, format!("enum {}", i.ident));
+        let derives = derives(&i.attrs);
         if derives.iter().any(|d| d == "Error") {
-            for variant in &node.variants {
-                let attr = error_attr(&variant.attrs).or_else(|| error_attr(&node.attrs));
+            for variant in &i.variants {
+                let attr = error_attr(&variant.attrs).or_else(|| error_attr(&i.attrs));
                 let key = format!("{}::{}", self.scope(), variant.ident);
                 let test = is_test_code(&variant.attrs);
                 self.error_message(key, attr, &variant.fields, test);
             }
         }
         self.enclosing_derives.push(derives);
-        visit::visit_item_enum(self, node);
+        visit::visit_item_enum(self, i);
         self.enclosing_derives.pop();
         self.leave(test);
     }
 
-    fn visit_item_union(&mut self, node: &'ast syn::ItemUnion) {
-        self.def(Kind::Union, &node.ident, &node.vis, &node.attrs, None);
-        let test = self.enter(&node.attrs, format!("union {}", node.ident));
-        self.enclosing_derives.push(derives(&node.attrs));
-        visit::visit_item_union(self, node);
+    fn visit_item_union(&mut self, i: &'ast syn::ItemUnion) {
+        self.def(Kind::Union, &i.ident, &i.vis, &i.attrs, None);
+        let test = self.enter(&i.attrs, format!("union {}", i.ident));
+        self.enclosing_derives.push(derives(&i.attrs));
+        visit::visit_item_union(self, i);
         self.enclosing_derives.pop();
         self.leave(test);
     }
 
-    fn visit_variant(&mut self, node: &'ast syn::Variant) {
-        let test = self.enter(&node.attrs, node.ident.to_string());
-        visit::visit_variant(self, node);
+    fn visit_variant(&mut self, i: &'ast syn::Variant) {
+        let test = self.enter(&i.attrs, i.ident.to_string());
+        visit::visit_variant(self, i);
         self.leave(test);
     }
 
-    fn visit_fields_named(&mut self, node: &'ast syn::FieldsNamed) {
-        for field in &node.named {
+    fn visit_fields_named(&mut self, i: &'ast syn::FieldsNamed) {
+        for field in &i.named {
             if let Some(ident) = &field.ident {
                 let name = ident.to_string();
                 self.binding(
@@ -851,8 +863,8 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
         }
     }
 
-    fn visit_fields_unnamed(&mut self, node: &'ast syn::FieldsUnnamed) {
-        for (index, field) in node.unnamed.iter().enumerate() {
+    fn visit_fields_unnamed(&mut self, i: &'ast syn::FieldsUnnamed) {
+        for (index, field) in i.unnamed.iter().enumerate() {
             self.binding(
                 Binds::TupleField,
                 index.to_string(),
@@ -865,8 +877,8 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
         }
     }
 
-    fn visit_fn_arg(&mut self, node: &'ast FnArg) {
-        if let FnArg::Typed(typed) = node
+    fn visit_fn_arg(&mut self, i: &'ast FnArg) {
+        if let FnArg::Typed(typed) = i
             && let Pat::Ident(pat) = &*typed.pat
         {
             self.binding(
@@ -878,38 +890,38 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
                 &typed.attrs,
             );
         }
-        visit::visit_fn_arg(self, node);
+        visit::visit_fn_arg(self, i);
     }
 
-    fn visit_item_type(&mut self, node: &'ast syn::ItemType) {
-        self.def(Kind::TypeAlias, &node.ident, &node.vis, &node.attrs, None);
-        visit::visit_item_type(self, node);
+    fn visit_item_type(&mut self, i: &'ast syn::ItemType) {
+        self.def(Kind::TypeAlias, &i.ident, &i.vis, &i.attrs, None);
+        visit::visit_item_type(self, i);
     }
 
-    fn visit_item_const(&mut self, node: &'ast syn::ItemConst) {
-        let value = Some(value(&node.expr));
-        self.def(Kind::Const, &node.ident, &node.vis, &node.attrs, value);
-        let test = self.enter(&node.attrs, format!("const {}", node.ident));
-        visit::visit_item_const(self, node);
+    fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {
+        let value = Some(value(&i.expr));
+        self.def(Kind::Const, &i.ident, &i.vis, &i.attrs, value);
+        let test = self.enter(&i.attrs, format!("const {}", i.ident));
+        visit::visit_item_const(self, i);
         self.leave(test);
     }
 
-    fn visit_item_static(&mut self, node: &'ast syn::ItemStatic) {
-        let value = Some(value(&node.expr));
-        self.def(Kind::Static, &node.ident, &node.vis, &node.attrs, value);
-        let test = self.enter(&node.attrs, format!("static {}", node.ident));
-        visit::visit_item_static(self, node);
+    fn visit_item_static(&mut self, i: &'ast syn::ItemStatic) {
+        let value = Some(value(&i.expr));
+        self.def(Kind::Static, &i.ident, &i.vis, &i.attrs, value);
+        let test = self.enter(&i.attrs, format!("static {}", i.ident));
+        visit::visit_item_static(self, i);
         self.leave(test);
     }
 
-    fn visit_item_macro(&mut self, node: &'ast syn::ItemMacro) {
-        let test = is_test_code(&node.attrs);
+    fn visit_item_macro(&mut self, i: &'ast syn::ItemMacro) {
+        let test = is_test_code(&i.attrs);
         if test {
             self.test += 1;
         }
-        if node.mac.path.is_ident("macro_rules") {
-            if let Some(ident) = &node.ident {
-                let body = node.mac.tokens.to_string();
+        if i.mac.path.is_ident("macro_rules") {
+            if let Some(ident) = &i.ident {
+                let body = i.mac.tokens.to_string();
                 if body.contains("struct $") || body.contains("enum $") {
                     self.facts.type_macros.push(TypeMacro {
                         name: ident.to_string(),
@@ -917,31 +929,31 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
                     });
                 }
                 let public = Visibility::Public(<Token![pub]>::default());
-                self.def(Kind::Macro, ident, &public, &node.attrs, None);
-                self.literal_types_in(&ident.to_string(), node.mac.tokens.clone());
+                self.def(Kind::Macro, ident, &public, &i.attrs, None);
+                self.literal_types_in(&ident.to_string(), i.mac.tokens.clone());
             }
-        } else if let Some(segment) = node.mac.path.segments.last() {
-            let (type_name, line, public) = macro_type_name(&node.mac.tokens)
-                .unwrap_or_else(|| (String::new(), line(segment.ident.span()), None));
-            self.facts.macro_calls.push(MacroCall {
-                krate: self.src.krate.to_owned(),
-                path: self.src.path.to_owned(),
-                line,
-                scope: self.scope(),
-                test: self.in_test(),
-                macro_name: segment.ident.to_string(),
-                type_name,
-                public,
-            });
+        } else if let Some(segment) = i.mac.path.segments.last() {
+            for (type_name, line, public) in macro_type_names(&i.mac.tokens) {
+                self.facts.macro_calls.push(MacroCall {
+                    krate: self.src.krate.to_owned(),
+                    path: self.src.path.to_owned(),
+                    line,
+                    scope: self.scope(),
+                    test: self.in_test(),
+                    macro_name: segment.ident.to_string(),
+                    type_name,
+                    public,
+                });
+            }
         }
-        visit::visit_item_macro(self, node);
+        visit::visit_item_macro(self, i);
         if test {
             self.test -= 1;
         }
     }
 
-    fn visit_macro(&mut self, node: &'ast syn::Macro) {
-        let name = node
+    fn visit_macro(&mut self, i: &'ast syn::Macro) {
+        let name = i
             .path
             .segments
             .last()
@@ -951,18 +963,18 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
         }
         // Most macros take expressions: visit them like code. Otherwise
         // look at the tokens for string literals.
-        match node.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+        match i.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
             Ok(exprs) => {
                 for expr in &exprs {
                     self.visit_expr(expr);
                 }
             }
-            Err(_) => self.scan_tokens(node.tokens.clone()),
+            Err(_) => self.scan_tokens(i.tokens.clone()),
         }
     }
 
-    fn visit_lit_str(&mut self, node: &'ast syn::LitStr) {
-        self.literal(node.value(), node.span());
+    fn visit_lit_str(&mut self, i: &'ast syn::LitStr) {
+        self.literal(i.value(), i.span());
     }
 }
 

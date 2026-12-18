@@ -2,6 +2,7 @@
 use super::*;
 use proptest::prelude::*;
 use verona_provider::{http::ProxyConfig, request::ToolDefinition};
+use verona_tools::context::test_operation_id;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path, query_param},
@@ -92,7 +93,10 @@ async fn only_the_host_selects_a_destination() {
     assert_eq!(request.preamble.tools, Vec::<ToolDefinition>::new());
     assert!(
         native
-            .call(&ToolContext::new("local"), json!({"query":"docs"}))
+            .call(
+                &ToolContext::new(test_operation_id(1)),
+                json!({"query":"docs"})
+            )
             .await
             .is_err()
     );
@@ -125,7 +129,7 @@ async fn only_one_escaped_query_reaches_the_configured_service() {
             {"url":"https://docs.example.org/","title":"Rust","content":"Read the book","extra":"private"}
         ]}))).expect(1).mount(&api).await;
     let web = tool(format!("{}/search", api.uri()));
-    let ctx = ToolContext::new("search");
+    let ctx = ToolContext::new(test_operation_id(1));
     for args in [
         json!({"query":" "}),
         json!({"query":"a".repeat(513)}),
@@ -150,6 +154,25 @@ async fn only_one_escaped_query_reaches_the_configured_service() {
         web.call(&ctx, json!({"query":query})).await,
         Err(ToolError::Cancelled)
     );
+}
+
+#[tokio::test]
+async fn an_invalid_query_names_the_character_limit() {
+    let web = tool("https://search.example.org/search".to_owned());
+    for query in [" ".to_owned(), "x".repeat(MAX_QUERY + 1)] {
+        let error = web
+            .call(
+                &ToolContext::new(test_operation_id(1)),
+                json!({"query":query}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid arguments: Expected only a nonempty query of up to 512 characters without \
+             control characters."
+        );
+    }
 }
 
 #[tokio::test]
@@ -181,10 +204,16 @@ async fn failed_redirected_or_oversized_responses_do_not_disclose_the_body_or_qu
             .await;
         let web = tool(format!("{}/{name}", api.uri()));
         let error = web
-            .call(&ToolContext::new(name), json!({"query":"private"}))
+            .call(
+                &ToolContext::new(test_operation_id(1)),
+                json!({"query":"private"}),
+            )
             .await
             .unwrap_err();
         assert!(!error.to_string().contains("private"));
+        if name == "large" {
+            assert_eq!(error.to_string(), "Search response exceeds 1 MiB.");
+        }
     }
     assert!(other.received_requests().await.unwrap().is_empty());
 }

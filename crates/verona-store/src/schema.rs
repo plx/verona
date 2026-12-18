@@ -51,7 +51,6 @@ impl Default for StoreOptions {
 
 /// An error while opening, configuring, or migrating a store database.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SchemaError {
     /// SQLite rejected a statement or could not open the database.
     #[error("SQLite error while preparing the store database")]

@@ -42,7 +42,6 @@ use serde_json::{Map, Number, Value};
 
 /// Why the accumulated text is not a complete JSON document.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum PartialJsonError {
     /// No text arrived, or only whitespace. Some providers stream nothing for
     /// a tool call without arguments, so callers may want to treat this as an

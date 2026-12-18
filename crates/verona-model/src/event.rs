@@ -85,7 +85,7 @@ pub struct SnapshotRecorded {
 /// `T` is the payload: a versioned, typed record for the event's kind. A
 /// generic envelope does not imply that arbitrary JSON should control the
 /// harness; [`RawEvent`] exists to read and preserve, not to apply.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionEvent<T> {
     /// This event's identity.
     pub id: EventId,
@@ -573,7 +573,7 @@ pub trait EventPayload: Sized {
 ///
 /// Both forms write back the same fields and values they were read from, so
 /// a journal from a newer version can be read, copied, and preserved.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JournalEvent<P> {
     /// An event this version reads, with its typed payload.
     Known(SessionEvent<P>),
@@ -1005,7 +1005,7 @@ mod tests {
         }
     }
 
-    #[allow(clippy::needless_pass_by_value, reason = "reads better at call sites")]
+    #[expect(clippy::needless_pass_by_value, reason = "reads better at call sites")]
     fn event(kind: &str, schema_version: u32, data: Value) -> Value {
         json!({
             "id": EVT,

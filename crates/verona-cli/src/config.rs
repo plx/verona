@@ -124,6 +124,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             verona_core::controls::anthropic_cache_ttl(config.values())?;
             settings::permission_mode(&config)?;
             settings::permission_mode(&host)?;
+            verona_permissions::approval::ApprovalConfig::from_config(&config)?;
             verona_skills::grants::Policy::from_config(&config, &settings::config_root(&cwd))?;
             let mut bases = PathBases::new(cwd);
             bases.home = settings::permission_home();

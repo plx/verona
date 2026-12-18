@@ -14,8 +14,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `crates/verona-cli/src/settings/providers.rs` reads `GEMINI_BASE_URL`
   (#733).
 - Reads the process environment only through the crates that own it:
-  `verona-config`, `verona-credentials` and `verona-telemetry`. Today it
-  reads `HOME`, the base URLs and the log variables itself (#752).
+  `verona-config`, `verona-credentials` and `verona-telemetry`. The home,
+  the harness directories, the shell, `PATH` and the base URLs come from
+  `settings::env_snapshot`, and the log filter from `env_directives`.
 
 ## Rules
 
@@ -38,8 +39,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `--permission-mode` parses into a third copy of the permission mode,
-  `PermissionMode` in `crates/verona-cli/src/args.rs` (#777).
+- `--permission-mode` parses into `PermissionMode`
+  (`crates/verona-cli/src/args.rs`), a mirror of
+  `verona_types::PermissionMode` kept for clap's per-value help. Convert it
+  with its `From` impl.
 
 ## Tests
 

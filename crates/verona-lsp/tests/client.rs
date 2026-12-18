@@ -8,13 +8,22 @@ use lsp_types::{
 use serde_json::{Value, json};
 use verona_credentials::environment::SecretEnvironment;
 use verona_exec::process::long_lived_command;
-use verona_lsp::client::{Client, ClientOptions, Error};
+use verona_lsp::client::{Client, ClientError, ClientOptions};
 
 enum Probe {}
 impl Request for Probe {
     type Params = Value;
     type Result = Value;
     const METHOD: &'static str = "test/probe";
+}
+
+/// The test process's `PATH`, which the host would pass to the registry.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test passes its own PATH to the registry, as the host passes its snapshot's"
+)]
+fn host_path() -> Vec<std::path::PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect()
 }
 
 async fn fixture() -> Client {
@@ -122,7 +131,7 @@ async fn request_ids_survive_out_of_order_replies_cancellation_timeout_and_disco
     );
     assert!(matches!(
         client.request::<Probe>(json!("hold")).await,
-        Err(Error::Timeout("test/probe"))
+        Err(ClientError::Timeout("test/probe"))
     ));
     let snapshot = client.request::<Probe>(json!("snapshot")).await.unwrap();
     let cancelled = snapshot["cancelled"].as_array().unwrap();
@@ -130,11 +139,11 @@ async fn request_ids_survive_out_of_order_replies_cancellation_timeout_and_disco
     assert_ne!(cancelled[0], cancelled[1]);
     assert!(matches!(
         client.request::<Probe>(json!("disconnect")).await,
-        Err(Error::Closed)
+        Err(ClientError::Closed)
     ));
     assert!(matches!(
         client.wait_for_idle(Duration::ZERO).await,
-        Err(Error::Closed)
+        Err(ClientError::Closed)
     ));
 }
 
@@ -255,8 +264,9 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
         registry::Registry,
         symbols::{AuthorizedFile, SymbolTool},
     };
+    use verona_permissions::paths::{Access, PathPolicy};
     use verona_tools::{
-        context::{EnvironmentHandle, ReadPathFilter, ToolContext},
+        context::{EnvironmentHandle, ReadPathFilter, ToolContext, test_operation_id},
         tool::Tool,
     };
 
@@ -276,10 +286,16 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
     )
     .unwrap();
     let config = verona_config::load::Loader::new().load().unwrap();
-    let tool = SymbolTool::new(Registry::from_config(&config).unwrap(), &root).unwrap();
-    let context = ToolContext::new("real-references")
+    let registry = Registry::from_config(&config)
+        .unwrap()
+        .with_search_path(host_path());
+    let tool = SymbolTool::new(registry, &root).unwrap();
+    let context = ToolContext::new(test_operation_id(1))
         .with_environment(EnvironmentHandle::new(AuthorizedFile::new(
-            file.canonicalize().unwrap(),
+            PathPolicy::new(&root)
+                .unwrap()
+                .check(&file, Access::Read)
+                .unwrap(),
         )))
         .with_read_filter(Arc::new(Local));
     let result = tool
@@ -318,8 +334,10 @@ async fn real_clangd_reports_only_the_new_type_error_after_an_edit() {
         .flag("lsp.diagnostics.quiet_ms=30")
         .load()
         .unwrap();
-    let mut feedback =
-        EditDiagnostics::new(Registry::from_config(&config).unwrap(), [root.clone()]).unwrap();
+    let registry = Registry::from_config(&config)
+        .unwrap()
+        .with_search_path(host_path());
+    let mut feedback = EditDiagnostics::new(registry, [root.clone()]).unwrap();
     let before = feedback
         .before(file.clone())
         .await

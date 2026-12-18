@@ -16,7 +16,7 @@ lopdf = { workspace = true }
 verona-tools = { workspace = true }
 verona-exec = { workspace = true }
 verona-syntax = { workspace = true, features = ["structural"] }
-verona-content = { workspace = true }
+verona-types = { workspace = true }
 ignore = { workspace = true }
 globset = { workspace = true }
 grep-searcher = { workspace = true }
@@ -24,7 +24,6 @@ grep-regex = { workspace = true }
 encoding_rs = { workspace = true }
 chardetng = { workspace = true }
 infer = { workspace = true }
-atomic-write-file = { workspace = true }
 similar = { workspace = true }
 blake3 = { workspace = true }
 tokio = { workspace = true }
@@ -32,7 +31,7 @@ async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-verona-types = { workspace = true }
+tokio-util = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -11,9 +11,10 @@ use verona_content::block::{
 use verona_provider::adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation};
 use verona_provider::error::{LowerError, ProtocolError};
 use verona_provider::request::{
-    CanonicalRequest, Provenance, ReasoningEffort, ReasoningSummary, RequestItem, SourceRef,
-    ToolChoice, ToolSpec,
+    CanonicalRequest, Provenance, ReasoningSummary, RequestItem, RequestSourceRef, ToolChoice,
+    ToolSpec,
 };
+use verona_types::ReasoningEffort;
 
 use crate::wire::{Body, sdk};
 use verona_types::error::ErrorChain;
@@ -39,7 +40,7 @@ pub enum Rejection {
     #[error("invalid {at} (block {block:?}): {reason}")]
     Element {
         /// Canonical source reference.
-        at: SourceRef,
+        at: RequestSourceRef,
         /// Block position, when the source is an item.
         block: Option<usize>,
         /// The unsupported or invalid field.
@@ -75,17 +76,17 @@ struct Sources {
 }
 
 impl Sources {
-    fn changed(&mut self, source: &SourceRef, block: Option<usize>, change: Change) {
+    fn changed(&mut self, source: &RequestSourceRef, block: Option<usize>, change: Change) {
         self.changes.push(Transformation {
             source: source.clone(),
             block,
             change,
         });
     }
-    fn omitted(&mut self, source: &SourceRef, block: usize, why: &str) {
+    fn omitted(&mut self, source: &RequestSourceRef, block: usize, why: &str) {
         self.changed(source, Some(block), Change::Omitted { reason: why.into() });
     }
-    fn cache(&mut self, source: &SourceRef, marked: bool) {
+    fn cache(&mut self, source: &RequestSourceRef, marked: bool) {
         if marked {
             self.changed(
                 source,
@@ -98,7 +99,7 @@ impl Sources {
     }
 }
 
-fn invalid(source: &SourceRef, block: Option<usize>, reason: &'static str) -> Rejection {
+fn invalid(source: &RequestSourceRef, block: Option<usize>, reason: &'static str) -> Rejection {
     Rejection::Element {
         at: source.clone(),
         block,
@@ -361,7 +362,8 @@ fn lower_tools(
                     ));
                 }
                 if client_search
-                    && tool.source.as_str() == verona_provider::request::ToolLoad::SEARCH_SOURCE
+                    && tool.source.as_preamble()
+                        == Some(verona_provider::request::ToolLoad::SEARCH_SOURCE)
                 {
                     json!({"type":"tool_search","execution":"client","description":description,"parameters":input_schema})
                 } else {
@@ -560,7 +562,7 @@ fn lower_item(
 
 fn reasoning_item(
     reasoning: &ReasoningBlock,
-    at: &SourceRef,
+    at: &RequestSourceRef,
     block: usize,
     provider: &str,
 ) -> Result<Value, Rejection> {

@@ -29,6 +29,7 @@ use crate::{
 
 /// Errors from the host checkpoint API. Capture failure alone is best effort.
 #[derive(Debug, thiserror::Error)]
+#[expect(clippy::error_impl_error, reason = "renamed by #790")]
 pub enum Error {
     /// Journal, immutable storage or concurrent writer failure.
     #[error(transparent)]

@@ -42,6 +42,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use verona_model::id::OperationId;
 use verona_tools::context::{Progress, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
@@ -90,7 +91,7 @@ pub trait ShellEgress: std::fmt::Debug + Send + Sync {
     /// Fail before launching the worker if the proxy cannot be installed.
     fn open(
         &self,
-        operation: &str,
+        operation: OperationId,
         worker: &mut crate::process::Shell,
     ) -> std::io::Result<ProxyService>;
 }
@@ -437,7 +438,7 @@ impl Tool for ShellTool {
             spec = spec.cwd(cwd);
         }
         tracing::debug!(
-            operation = ctx.operation_id(),
+            operation = %ctx.operation_id(),
             description = args.description.as_deref().unwrap_or_default(),
             ?timeout,
             "running a shell command"
@@ -669,7 +670,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use verona_tools::context::{CancellationToken, EnvironmentHandle};
+    use tokio_util::sync::CancellationToken;
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
     use verona_tools::registry::{ToolOrigin, ToolRegistry};
     use verona_tools::validate::CompiledSchema;
 
@@ -722,7 +724,7 @@ mod tests {
             let root = tmp.child("work");
             let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&root).unwrap());
             let root = env.roots().primary().to_path_buf();
-            let ctx = ToolContext::new("op-1")
+            let ctx = ToolContext::new(test_operation_id(1))
                 .with_cancellation(token)
                 .with_environment(EnvironmentHandle::new(env));
             Self { tmp, root, ctx }
@@ -823,7 +825,10 @@ mod tests {
     #[tokio::test]
     async fn a_call_without_an_environment_fails() {
         let error = ShellTool::new()
-            .call(&ToolContext::new("op-1"), json!({"command": "true"}))
+            .call(
+                &ToolContext::new(test_operation_id(1)),
+                json!({"command": "true"}),
+            )
             .await
             .unwrap_err();
         assert!(matches!(error, ToolError::Failed { .. }), "{error:?}");

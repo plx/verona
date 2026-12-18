@@ -22,8 +22,10 @@ verona-tools = { workspace = true }
 verona-types = { workspace = true }
 
 [dev-dependencies]
+verona-types = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

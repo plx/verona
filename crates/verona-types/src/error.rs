@@ -1,13 +1,19 @@
-//! Showing an error with its causes.
+//! [`ErrorChain`], which shows an error with its causes.
+//!
+//! Owned by #739: Stop printing error causes twice.
 //!
 //! An error's message describes only its own layer and leaves out the error
 //! that `source()` returns (`AGENTS.md`, "Working agreement"). Its
 //! `Display` alone therefore drops the cause. [`ErrorChain`] writes the
 //! whole chain, as anyhow's alternate format `{:#}` does for an
-//! `anyhow::Error`. The standard library's `std::error::Report` would do
-//! this too, but it is not stable.
+//! `anyhow::Error`, for every place where an error becomes text without
+//! anyhow. The standard library's `std::error::Report` would do this too,
+//! but it is not stable.
 //!
-//! Owned by the issue "Stop printing error causes twice" (#739).
+//! # Rules
+//!
+//! - Keep the text that anyhow's `{:#}` writes: the error's message, then
+//!   each `source()` in turn, joined by `": "`. The tests below fix it.
 
 use std::error::Error;
 use std::fmt;

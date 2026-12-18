@@ -1,5 +1,7 @@
 //! Scope placement across a real engine journal and Messages requests (#392).
 
+mod dialect;
+
 use std::sync::Arc;
 
 use super::*;
@@ -143,6 +145,10 @@ fn open_scope(s: &mut Session, group: Option<ProtocolGroupId>) -> AttemptId {
     id
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
 fn close_scope(
     s: &mut Session,
     attempt_id: AttemptId,
@@ -633,6 +639,22 @@ fn fold_trace(
     event: EventId,
     projection: Projection,
 ) -> Result<(), verona_model::transition::TransitionError> {
+    let transition = fold_transition(s, after, event, projection)?;
+    record(s, event, transition);
+    Ok(())
+}
+
+/// The fold `fold_trace` records, judged by the Messages rules.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
+fn fold_transition(
+    s: &Session,
+    after: EntryId,
+    event: EventId,
+    projection: Projection,
+) -> Result<ContextTransition, verona_model::transition::TransitionError> {
     use verona_model::fold::{Fold, fold};
     use verona_model::revision::{Trigger, TriggerKind};
     let at = s.event_ref(event);
@@ -675,9 +697,7 @@ fn fold_trace(
         cost: None,
         defined_by: at,
     };
-    let transition = fold(s.state(), command, &rules, &SequentialIdGen::new())?;
-    record(s, event, transition);
-    Ok(())
+    fold(s.state(), command, &rules, &SequentialIdGen::new())
 }
 
 #[test]
@@ -1011,7 +1031,7 @@ fn scopes_choose_the_protocol_of_the_recorded_invocation_after_reopening() {
     let responses_body = with_input(&s, |input, materializer| {
         let prepared = prepare(
             input,
-            &materializer.with_adapter(&responses.info().id),
+            &materializer.with_dialect(responses.dialect(&input.config.model)),
             &NoHooks,
             &responses,
             s.store(),
@@ -1031,6 +1051,46 @@ fn scopes_choose_the_protocol_of_the_recorded_invocation_after_reopening() {
             .any(|item| item["type"] == "function_call_output" && item["call_id"] == "a")
     );
     assert!(!responses_body.to_string().contains("cached account"));
+}
+
+#[test]
+fn live_rules_follow_the_adapter_dialect_rather_than_its_id() {
+    use verona_provider::adapter::{AdapterInfo, ProviderAdapter};
+    use verona_testkit::scripted::{Script, ScriptedProvider};
+    use verona_types::ModelId;
+
+    // Responses pairs a call with its output anywhere later in the input.
+    // Messages needs the result in the user turn right after the call.
+    let mut s = session();
+    let group = s.next_id();
+    let call = Item::assistant(vec![ToolCallBlock::new("a", "read", json!({})).into()]);
+    let batch = vec![
+        content(&s, &call, Some(group)),
+        content(
+            &s,
+            &Item::text(Role::User, "Message before the completed result"),
+            None,
+        ),
+        content(&s, &answer("a", "finished"), Some(group)),
+    ];
+    append_items(&mut s, batch);
+    let entries = s.state().context.head().unwrap().entries();
+    let model = ModelId::new("team-chat");
+    for (id, dialect, complete) in [
+        ("azure.r.d", WireDialect::Responses, true),
+        ("bedrock", WireDialect::Messages, false),
+    ] {
+        let adapter = ScriptedProvider::new(
+            Script::new()
+                .adapter_info(AdapterInfo::new(id, "test"))
+                .dialect(dialect),
+        );
+        let rules = StoreMaterializer::new(s.store())
+            .with_state(s.state())
+            .with_dialect(adapter.dialect(&model))
+            .cut_rules();
+        assert_eq!(rules.group_complete(group, &entries), complete, "{id}");
+    }
 }
 
 #[test]

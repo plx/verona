@@ -3,7 +3,10 @@
 //! Its manual follows the opening acknowledgment inside the new region. A
 //! finish replaces that region and the acknowledgment with a single result.
 
-use crate::snapshot::{Available, Snapshot};
+use crate::{
+    skill::SkillName,
+    snapshot::{Available, Snapshot},
+};
 use serde_json::{Value, json};
 use verona_model::{
     capability,
@@ -43,15 +46,16 @@ impl ScopedSkill {
     pub fn resolve(
         catalog: &Snapshot,
         path: &Path,
-        name: &str,
+        name: &SkillName,
         entry_id: EntryId,
     ) -> Result<Self, String> {
         let skill = catalog
             .package(name)
-            .ok_or_else(|| format!("unknown skill {name:?} in the frozen catalog"))?;
+            .ok_or_else(|| format!("unknown skill {:?} in the frozen catalog", name.as_str()))?;
         if capability::active(path).contains(&skill.manual_ref) {
             return Err(format!(
-                "Skill {name:?} is already active outside the proposed scope."
+                "Skill {:?} is already active outside the proposed scope.",
+                name.as_str()
             ));
         }
         Ok(Self {

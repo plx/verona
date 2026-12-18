@@ -9,7 +9,7 @@ use std::{
 };
 use verona_lsp::{
     diagnostics::{Baseline, CollectionError, EditDiagnostics, Mode, Report},
-    manager::Error,
+    manager::ManagerError,
     registry::Registry,
 };
 use verona_model::id::SessionId;
@@ -35,12 +35,12 @@ pub struct DiagnosticFeedback {
 }
 
 impl DiagnosticFeedback {
-    /// Enable the host's configured diagnostic mode for a local working tree.
+    /// Enable the registry's diagnostic mode for a local working tree.
     /// With the default disabled mode no server is launched.
     ///
     /// # Errors
     /// Reports an unavailable workspace directory.
-    pub fn configured(registry: Registry, cwd: &Path) -> Result<Option<Arc<Self>>, Error> {
+    pub fn configured(registry: Registry, cwd: &Path) -> Result<Option<Arc<Self>>, ManagerError> {
         let mode = registry.diagnostics().mode;
         if mode == Mode::Off {
             return Ok(None);
@@ -202,7 +202,7 @@ impl Tool for DiagnosticsTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{num::NonZeroUsize, time::Duration};
+    use std::{num::NonZeroUsize, sync::PoisonError, time::Duration};
     use verona_lsp::diagnostics::Settings;
     use verona_model::id::{IdGen, SequentialIdGen};
     use verona_telemetry::{LogConfig, init::LogFormat};
@@ -211,9 +211,12 @@ mod tests {
     struct Lines(Arc<Mutex<Vec<u8>>>);
 
     impl std::io::Write for Lines {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("log lines").extend_from_slice(bytes);
-            Ok(bytes.len())
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())

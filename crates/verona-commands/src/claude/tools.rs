@@ -1,6 +1,6 @@
 //! Translate common Claude tool declarations to Verona's exact tool names (#238, #744).
 
-use super::{Error, Sources};
+use super::{ClaudeImportError, Sources};
 use std::collections::BTreeSet;
 use verona_permissions::claude;
 
@@ -9,7 +9,7 @@ pub(super) fn names(
     raw: &[String],
     sources: &Sources,
     warnings: &mut BTreeSet<String>,
-) -> Result<BTreeSet<String>, Error> {
+) -> Result<BTreeSet<String>, ClaudeImportError> {
     let mut result = BTreeSet::new();
     for line in raw {
         // Delimit rules only at top level. A shell command or file specifier can contain spaces.
@@ -29,7 +29,7 @@ pub(super) fn names(
             let denied = field == "disallowedTools";
             if let Some(qualifier) = qualifier {
                 if !qualifier.ends_with(')') {
-                    return Err(Error::Field(field));
+                    return Err(ClaudeImportError::Field(field));
                 }
                 if !denied {
                     warnings.insert(format!("{field}: skipped qualified {name} allowance"));
@@ -78,13 +78,13 @@ pub(super) fn names(
             } else if let Some(tools) = group(name) {
                 result.extend(tools.iter().map(|tool| (*tool).to_owned()));
             } else if denied {
-                return Err(Error::Unsupported(format!("{field}: {name}")));
+                return Err(ClaudeImportError::Unsupported(format!("{field}: {name}")));
             } else {
                 warnings.insert(format!("{field}: unknown tool {name}"));
             }
         }
         if depth != 0 {
-            return Err(Error::Field(field));
+            return Err(ClaudeImportError::Field(field));
         }
     }
     Ok(result)

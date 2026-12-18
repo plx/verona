@@ -5,7 +5,7 @@
 //! subsequently tighten the ceiling, including when resuming a session.
 
 use crate::{
-    skill::Skill,
+    skill::{Skill, SkillName},
     snapshot::{Available, Snapshot},
 };
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,7 @@ struct Approval {
 
 /// A malformed host approval. No part of an invalid policy takes effect.
 #[derive(Debug, Error)]
+#[expect(clippy::error_impl_error, reason = "renamed by #790")]
 pub enum Error {
     /// The configuration or the approval table could not be decoded.
     #[error(transparent)]
@@ -67,7 +68,7 @@ pub struct Policy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename = "verona_skill_activation")]
 pub struct Permit {
-    name: String,
+    name: SkillName,
     manifest: PathBuf,
     manual_ref: ObjectRef,
     activation: EntryId,
@@ -129,12 +130,12 @@ impl Policy {
         activation: EntryId,
     ) -> Option<Permit> {
         let ceiling = self.ceiling(skill)?;
-        let allowed = Skill::parse(&skill.name, &manual.body)
+        let allowed = Skill::parse(skill.name.as_str(), &manual.body)
             .ok()?
             .metadata
             .allowed_tools?;
         let rules = intersection(skill_allowances(&allowed).ok()?, ceiling);
-        (manual.name == skill.name && !rules.is_empty()).then(|| Permit {
+        (manual.name == skill.name.as_str() && !rules.is_empty()).then(|| Permit {
             name: skill.name.clone(),
             manifest: skill.path.clone(),
             manual_ref: skill.manual_ref,

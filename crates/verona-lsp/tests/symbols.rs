@@ -14,8 +14,9 @@ use verona_lsp::{
     registry::Registry,
     symbols::{AuthorizedFile, NAME, SymbolTool},
 };
+use verona_permissions::paths::{Access, PathPolicy};
 use verona_tools::{
-    context::{EnvironmentHandle, ReadPathFilter, ToolContext},
+    context::{EnvironmentHandle, ReadPathFilter, ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
     result::ToolError,
 };
@@ -54,14 +55,27 @@ impl Fixture {
             "command":"python3","args":[concat!(env!("CARGO_MANIFEST_DIR"),"/tests/symbols.py"),mode],
             "languages":{"example":["sym"]}
         }})).expect("fixture");
-        let tool =
-            SymbolTool::new(Registry::new(defs).expect("registry"), &root).expect("symbol tool");
+        // The test process's `PATH`, which the host would pass in.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test passes its own PATH to the registry, as the host passes its snapshot's"
+        )]
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let search = std::env::split_paths(&path);
+        let registry = Registry::new(defs)
+            .expect("registry")
+            .with_search_path(search);
+        let tool = SymbolTool::new(registry, &root).expect("symbol tool");
         let mut tools = ToolRegistry::new();
         tools
             .register(ToolOrigin::Builtin, Arc::new(tool))
             .expect("register tool");
-        let ctx = ToolContext::new("source")
-            .with_environment(EnvironmentHandle::new(AuthorizedFile::new(source)))
+        let checked = PathPolicy::new(&root)
+            .expect("path policy")
+            .check(&source, Access::Read)
+            .expect("authorized source");
+        let ctx = ToolContext::new(test_operation_id(1))
+            .with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)))
             .with_read_filter(Arc::new(Filter));
         Self { root, tools, ctx }
     }
@@ -254,7 +268,7 @@ async fn cancelling_a_pending_symbol_request_notifies_the_server_and_releases_th
     });
     assert!(matches!(result, Err(ToolError::Cancelled)));
     marker("request-cancelled").await;
-    let next = ToolContext::new("next")
+    let next = ToolContext::new(test_operation_id(1))
         .with_environment(f.ctx.environment().unwrap().clone())
         .with_read_filter(Arc::new(Filter));
     f.tools

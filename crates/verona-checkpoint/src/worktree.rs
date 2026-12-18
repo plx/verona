@@ -68,11 +68,11 @@ pub fn create_session(
     // Reserve an empty destination exclusively. Never reuse a directory
     // left by an interrupted creation or populated by another writer.
     fs::create_dir(&root).context("reserving the session worktree")?;
-    if let Err(error) = run(git(&source_root)
-        .args(["worktree", "add", "--quiet", "--detach"])
+    let mut add = git(&source_root);
+    add.args(["worktree", "add", "--quiet", "--detach"])
         .arg(&root)
-        .arg(&base))
-    {
+        .arg(&base);
+    if let Err(error) = run(add) {
         let _ = fs::remove_dir(&root); // only succeeds if empty
         return Err(error);
     }
@@ -179,30 +179,30 @@ fn remove_owned(root: &Path, id: SessionId) -> Result<()> {
     // A clean status alone misses ignored files and index entries marked
     // assume-unchanged or skip-worktree. Only ordinary cached entries (H)
     // are eligible for automatic cleanup.
-    let files = run(git(root).args(["ls-files", "-v", "-z"]))?;
+    let mut list = git(root);
+    list.args(["ls-files", "-v", "-z"]);
+    let files = run(list)?;
     ensure!(
         files
             .split(|b| *b == 0)
             .all(|entry| entry.is_empty() || entry.starts_with(b"H ")),
         "worktree has unchecked index entries"
     );
-    ensure!(
-        run(git(root).args([
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--ignored",
-            "--untracked-files=all",
-            "--ignore-submodules=none"
-        ]))?
-        .is_empty(),
-        "worktree contains changes"
-    );
+    let mut status = git(root);
+    status.args([
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--ignored",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ]);
+    ensure!(run(status)?.is_empty(), "worktree contains changes");
     // Operate from the common Git directory so Git can safely remove the
     // linked checkout, even if the source was itself a linked worktree.
-    run(git(repo.common_dir())
-        .args(["worktree", "remove"])
-        .arg(root))?;
+    let mut remove = git(repo.common_dir());
+    remove.args(["worktree", "remove"]).arg(root);
+    run(remove)?;
     Ok(())
 }
 
@@ -217,7 +217,7 @@ fn git(cwd: &Path) -> Command {
     cmd
 }
 
-fn run(cmd: &mut Command) -> Result<Vec<u8>> {
-    let output = cmd.output().context("running Git for a session worktree")?;
+fn run(cmd: Command) -> Result<Vec<u8>> {
+    let output = crate::git::output(cmd).context("running Git for a session worktree")?;
     crate::git::checked_output(output, "worktree")
 }

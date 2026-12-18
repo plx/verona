@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{oneshot, watch};
+use verona_config::schema::ASK_USER;
 use verona_content::item::{Item, Role};
 use verona_model::{id::OperationId, refs::ActorRef};
 use verona_protocol::{
@@ -200,16 +201,15 @@ pub(crate) struct Host {
 impl QuestionHost for Host {
     async fn ask(
         &self,
-        operation: &str,
+        operation: OperationId,
         question: &Question,
     ) -> Result<(Answer, AnswerSource), ToolError> {
-        let id: OperationId = operation.parse().map_err(failed)?;
         let value = self
             .writer
             .with_writer(|session| {
                 session
                     .settings()
-                    .map(|s| s.ambient.get("ask_user").cloned())
+                    .map(|s| s.ambient.get(ASK_USER.name).cloned())
             })
             .await
             .map_err(failed)?
@@ -230,7 +230,7 @@ impl QuestionHost for Host {
                     .collect(),
                 allow_free_text: question.allow_free_text,
             };
-            let (_registration, reply) = self.broker.register(id, visible, None);
+            let (_registration, reply) = self.broker.register(operation, visible, None);
             match tokio::time::timeout(Duration::from_millis(settings.timeout_ms), reply).await {
                 Ok(Ok(value)) => {
                     submission = Some(value);

@@ -8,15 +8,16 @@ to `verona-exec`.
   changes that doc and its tests. A path is resolved lexically and checked
   against the roots before any I/O. `EscapesRoots` guards against mistakes; the
   security boundary is the sandbox. ([GLOSSARY.md](../../GLOSSARY.md#paths))
-- `LocalEnvironment::locate` returns `(resolved, real)` as a positional pair,
-  and no caller swaps them: `metadata` reads `real`, and `remove_file` unlinks
-  through `resolved`'s parent so that it removes a link, not its target (#771).
+- `LocalEnvironment::locate` returns a `Located { resolved, real }`, and each
+  caller names the field it uses: `metadata` reads `real`, and `remove_file`
+  unlinks through `resolved`'s parent so that it removes a link, not its target.
 - `process::run` starts each command in a new session on Unix or a job object
-  on Windows, and `TreeGuard` kills the whole tree when the command exits,
-  times out, is cancelled or its future is dropped
+  on Windows (`verona_process::wrap`), and the whole tree is killed when the
+  command exits, times out, is cancelled or its future is dropped
   (`background_jobs_do_not_outlive_the_command`,
   `dropping_the_run_kills_the_tree`). Code in another crate that spawns a child
-  process is a review flag (#750, #751).
+  process other than through this crate or `verona_process::run` is a review
+  flag.
 - Credential variables are removed last. `CommandSpec::to_command` scrubs
   `SecretEnvironment::default()` after the spec's own changes,
   `LocalEnvironment::run` removes the configured names after the login

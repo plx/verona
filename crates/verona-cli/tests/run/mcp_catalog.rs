@@ -302,7 +302,9 @@ async fn changed_inventory_is_journaled_without_replacing_the_epoch() {
     let f = Fixture::new();
     let id = run(&f, &model.uri()).await;
     let layout = StorageLayout::under_home(f.0.join("home"));
-    let data = layout.project_data(&ProjectIdentity::resolve(&f.0).unwrap());
+    let data = layout
+        .project_data(&ProjectIdentity::resolve(&f.0).unwrap())
+        .unwrap();
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).unwrap();
     let records = snapshots(&store, id);
     assert_eq!(records.len(), 2);

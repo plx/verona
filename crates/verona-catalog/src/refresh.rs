@@ -4,6 +4,7 @@ use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -11,6 +12,7 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use verona_model::id::{IdGen, ObjectRef, SessionId, SystemIdGen};
 use verona_provider::http::{HttpClient, HttpError};
+use verona_types::time::{Clock, SystemClock, Timestamp};
 
 use crate::{
     model::{Catalog, CatalogError, Model},
@@ -120,6 +122,7 @@ pub enum RefreshError {
 #[derive(Debug)]
 pub struct CatalogCache {
     dir: PathBuf,
+    clock: Arc<dyn Clock>,
 }
 
 impl CatalogCache {
@@ -129,7 +132,16 @@ impl CatalogCache {
     pub fn new(cache_root: &Path) -> Self {
         Self {
             dir: cache_root.join("model-catalog"),
+            clock: Arc::new(SystemClock),
         }
+    }
+
+    /// Measures the cached document's age by the time `clock` reads,
+    /// instead of the system's.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Uses the cached catalog when it is readable and valid, otherwise the
@@ -160,16 +172,14 @@ impl CatalogCache {
 
     /// Fetches and validates the full response before atomically replacing
     /// the cache. When supplied, `max_age` skips the fetch for a fresh, valid
-    /// cache. A scheduler can invoke this repeatedly. Concurrent refreshes
-    /// have one writer, and readers always see an entire document.
+    /// cache: one modified less than `max_age` before the cache's clock
+    /// reads, and not after it. A scheduler can invoke this repeatedly.
+    /// Concurrent refreshes have one writer, and readers always see an
+    /// entire document.
     ///
     /// # Errors
     ///
     /// An invalid or failed fetch leaves the previous catalog in place.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 computes the cached catalog's age from an injected clock"
-    )]
     pub async fn refresh(
         &self,
         client: &HttpClient,
@@ -187,12 +197,15 @@ impl CatalogCache {
             TryLockError::Error(error) => RefreshError::Io(error),
         })?;
         let destination = self.dir.join(CACHE_FILE);
+        let now = self.clock.now();
         if let Some(max_age) = max_age
             && fs::metadata(&destination)
                 .and_then(|m| m.modified())
                 .ok()
-                .and_then(|mtime| mtime.elapsed().ok())
-                .is_some_and(|age| age < max_age)
+                .map(Timestamp::from)
+                .is_some_and(|modified| {
+                    modified <= now && now.saturating_duration_since(modified) < max_age
+                })
             && let Ok(catalog) = self.read_cache()
         {
             return Ok(Loaded {
@@ -274,7 +287,6 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use serde_json::{Value, json};
-    use std::sync::Arc;
     use verona_types::error::ErrorChain;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -376,6 +388,42 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(replacement.version().unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn the_cache_clock_decides_whether_a_cached_document_is_fresh() {
+        let tmp = Temp::new();
+        let clock = Arc::new(verona_types::time::ManualClock::default());
+        let cache = CatalogCache::new(&tmp.0).with_clock(clock.clone());
+        let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
+        let server = MockServer::start().await;
+        let hour = Some(Duration::from_secs(3600));
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(feed(2)))
+            .expect(3)
+            .mount(&server)
+            .await;
+        cache.refresh(&http, &server.uri(), None).await.unwrap();
+        let fetch = || async {
+            cache
+                .refresh(&http, &server.uri(), hour)
+                .await
+                .unwrap()
+                .source
+        };
+        // A clock before the file's time, as after the system clock moved
+        // back, cannot vouch for it.
+        clock.set(Timestamp::UNIX_EPOCH);
+        assert_eq!(fetch().await, Source::Fetched);
+        let modified = fs::metadata(cache.dir.join(CACHE_FILE))
+            .and_then(|m| m.modified())
+            .map(Timestamp::from)
+            .unwrap();
+        clock.set(modified.saturating_add(Duration::from_secs(3599)));
+        assert_eq!(fetch().await, Source::Cached);
+        clock.set(Timestamp::MAX);
+        assert_eq!(fetch().await, Source::Fetched);
+        server.verify().await;
     }
 
     #[tokio::test]

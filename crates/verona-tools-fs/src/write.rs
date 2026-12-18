@@ -23,6 +23,11 @@
 //!   byte order mark and line-ending style. Text the model sends with `\n`
 //!   line endings is converted to the file's style. A new file is written as
 //!   UTF-8, exactly as given.
+//! - **The agent ignore file is off limits.** A tool refuses to create,
+//!   change or delete a path when the agent ignore file excludes any hop of
+//!   its symbolic-link resolution, with
+//!   [`IgnoreOptions::refuse_agent_ignored`]. No permission rule or approval
+//!   lifts the refusal (#745).
 //! - **Writes are atomic.** Every write goes through
 //!   [`Environment::write_atomic`], so a reader sees the old contents or the
 //!   new, never a mix.
@@ -43,11 +48,12 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::{ByteSize, error::ErrorChain};
 
 use crate::detect::FileLimits;
+use crate::ignore::{AgentAccess, IgnoreOptions};
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange, StaleFile, WriteCheck};
 use crate::text::{self, normalize_line_endings};
-use verona_types::error::ErrorChain;
 
 /// How long [`unified_diff`] may spend finding a minimal diff before it
 /// settles for a larger one.
@@ -81,6 +87,8 @@ A new file is written as UTF-8, exactly as given.";
 pub struct WriteTool {
     files: Arc<FileStateTracker>,
     limits: FileLimits,
+    ignore: IgnoreOptions,
+    description: String,
 }
 
 impl WriteTool {
@@ -91,7 +99,19 @@ impl WriteTool {
         Self {
             files,
             limits: FileLimits::default(),
+            ignore: IgnoreOptions::default(),
+            description: String::new(),
         }
+        .with_ignore(IgnoreOptions::default())
+    }
+
+    /// Takes the agent ignore file from these options, the ones the search
+    /// tools walk with.
+    #[must_use]
+    pub fn with_ignore(mut self, ignore: IgnoreOptions) -> Self {
+        self.description = describe(WRITE_DESCRIPTION, &ignore, "created or replaced");
+        self.ignore = ignore;
+        self
     }
 
     /// Uses these size limits. An existing file over
@@ -118,7 +138,7 @@ impl Tool for WriteTool {
     }
 
     fn description(&self) -> &str {
-        WRITE_DESCRIPTION
+        &self.description
     }
 
     fn input_schema(&self) -> Value {
@@ -162,7 +182,7 @@ impl Tool for WriteTool {
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let args: WriteArgs = parse_args(args)?;
         let env = environment(ctx)?.as_ref();
-        let target = Target::resolve(env, &args.path)?;
+        let target = Target::resolve(env, &args.path, &self.ignore).await?;
         let existing = load(env, &target, self.limits).await?;
 
         match self
@@ -278,6 +298,15 @@ pub fn unified_diff(path: &str, old: Option<&str>, new: &str) -> String {
         .to_string()
 }
 
+/// A tool description: `base`, then a bullet about the agent ignore file in
+/// `ignore`, whose paths cannot be `refused`.
+pub(crate) fn describe(base: &str, ignore: &IgnoreOptions, refused: &str) -> String {
+    match ignore.agent_ignore_note(refused) {
+        Some(note) => format!("{base}\n- {note}"),
+        None => base.to_owned(),
+    }
+}
+
 /// Parses a tool's arguments.
 pub(crate) fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, ToolError> {
     serde_json::from_value(args).map_err(|error| ToolError::invalid_arguments(error.to_string()))
@@ -293,22 +322,26 @@ pub(crate) fn environment(ctx: &ToolContext) -> Result<&Arc<dyn Environment>, To
 pub(crate) struct Target {
     /// The resolved path, which the environment and the tracker use.
     pub(crate) path: PathBuf,
-    /// The path to show the model and the client: relative to the primary
-    /// root when the file is under it, and absolute otherwise.
+    /// The path to show the model and the client, as
+    /// [`Roots::display`](verona_exec::env::Roots::display) renders it.
     pub(crate) display: String,
 }
 
 impl Target {
-    /// Resolves the path the model gave.
-    pub(crate) fn resolve(env: &dyn Environment, path: &str) -> Result<Self, ToolError> {
+    /// Resolves the path the model gave, and refuses it when the agent
+    /// ignore file in `ignore` excludes it or the file it leads to.
+    pub(crate) async fn resolve(
+        env: &dyn Environment,
+        path: &str,
+        ignore: &IgnoreOptions,
+    ) -> Result<Self, ToolError> {
         let resolved = env
             .resolve(Path::new(path))
             .map_err(|error| env_error("resolve", path, error))?;
-        let display = match resolved.strip_prefix(env.roots().primary()) {
-            Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
-            Ok(relative) => relative.display().to_string(),
-            Err(_) => resolved.display().to_string(),
-        };
+        let display = env.roots().display(&resolved);
+        ignore
+            .refuse_agent_ignored(env, &resolved, false, &display, AgentAccess::Write)
+            .await?;
         Ok(Self {
             path: resolved,
             display,
@@ -352,7 +385,7 @@ pub(crate) async fn load(
             )));
         }
     }
-    limits.check(metadata.len).map_err(|error| {
+    limits.check(ByteSize::new(metadata.len)).map_err(|error| {
         ToolError::failed(format!("{} cannot be changed: {error}.", target.display))
     })?;
     let bytes = env
@@ -444,7 +477,11 @@ pub(crate) fn env_error(action: &str, path: &str, error: EnvError) -> ToolError 
         EnvError::PermissionDenied { .. } => ToolError::failed(format!(
             "Could not {action} {path}: permission denied. The file may be read-only."
         )),
-        other => ToolError::failed(format!(
+        other @ (EnvError::NotFound { .. }
+        | EnvError::Unsupported { .. }
+        | EnvError::Io { .. }
+        | EnvError::Backend(_)
+        | EnvError::Process(_)) => ToolError::failed(format!(
             "Could not {action} {path}: {}.",
             ErrorChain::new(&other)
         )),
@@ -480,7 +517,7 @@ pub(crate) mod testing {
 
     use verona_exec::env::Environment;
     use verona_exec::local::LocalEnvironment;
-    use verona_tools::context::{EnvironmentHandle, ToolContext};
+    use verona_tools::context::{EnvironmentHandle, ToolContext, test_operation_id};
 
     use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 
@@ -504,8 +541,8 @@ pub(crate) mod testing {
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).unwrap();
             let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(&root).unwrap());
-            let ctx =
-                ToolContext::new("op-1").with_environment(EnvironmentHandle::new(Arc::clone(&env)));
+            let ctx = ToolContext::new(test_operation_id(1))
+                .with_environment(EnvironmentHandle::new(Arc::clone(&env)));
             Self {
                 root,
                 env,
@@ -551,6 +588,32 @@ pub(crate) mod testing {
         pub(crate) async fn read(&self, name: &str) {
             self.read_range(name, ReadRange::Full).await;
         }
+
+        /// Makes the workspace a Git checkout whose `.gitignore` excludes
+        /// `debug.log` and whose agent ignore file excludes `secrets/`, with
+        /// a file in each, both recorded as read. On Unix it also adds
+        /// `alias`, a link to `secrets/key.txt`, `door`, a link to
+        /// `secrets`, and `chain`, a link to `secrets/out`, which links back
+        /// out to `debug.log`.
+        pub(crate) async fn put_ignore_files(&self) {
+            std::fs::create_dir_all(self.path(".git")).unwrap();
+            self.put(".gitignore", "*.log\n");
+            self.put(".veronaignore", "secrets/\n");
+            self.put("secrets/key.txt", "hunter2\n");
+            self.put("debug.log", "started\n");
+            self.read("secrets/key.txt").await;
+            self.read("debug.log").await;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::symlink;
+                symlink("secrets/key.txt", self.path("alias")).unwrap();
+                symlink("secrets", self.path("door")).unwrap();
+                symlink("../debug.log", self.path("secrets/out")).unwrap();
+                symlink("secrets/out", self.path("chain")).unwrap();
+                self.read("alias").await;
+                self.read("chain").await;
+            }
+        }
     }
 
     impl Drop for Workspace {
@@ -563,7 +626,8 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use verona_tools::context::CancellationToken;
+    use tokio_util::sync::CancellationToken;
+    use verona_tools::context::test_operation_id;
     use verona_tools::meta::ConcurrencyClass;
 
     use super::testing::Workspace;
@@ -810,6 +874,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_ignored_paths_are_neither_created_nor_replaced() {
+        let ws = Workspace::new();
+        ws.put_ignore_files().await;
+        let mut refused = vec![
+            "secrets/key.txt",
+            "secrets/new.txt",
+            "src/../secrets/new.txt",
+        ];
+        #[cfg(unix)]
+        {
+            // A link to an excluded file, a path through a link to an
+            // excluded directory, a dangling link into one, and a chain of
+            // links through one that leads back out.
+            std::os::unix::fs::symlink("secrets/ghost.txt", ws.path("ghost")).unwrap();
+            refused.extend(["alias", "door/key.txt", "door/new.txt", "ghost", "chain"]);
+        }
+        for path in refused {
+            let error = write(&ws, path, "leaked\n").await.unwrap_err();
+            assert!(
+                matches!(error, ToolError::PermissionDenied { .. }),
+                "{path}: {error}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("so the agent may not create, change or delete it"),
+                "{path}: {error}"
+            );
+        }
+        assert_eq!(ws.get("secrets/key.txt"), b"hunter2\n");
+        assert_eq!(ws.get("debug.log"), b"started\n");
+        for created in ["secrets/new.txt", "secrets/ghost.txt"] {
+            assert!(!ws.path(created).exists(), "{created}");
+        }
+
+        // A `.gitignore` rule does not stop a write.
+        write(&ws, "debug.log", "replaced\n").await.unwrap();
+        assert_eq!(ws.get("debug.log"), b"replaced\n");
+        write(&ws, "other.log", "new\n").await.unwrap();
+        assert_eq!(ws.get("other.log"), b"new\n");
+
+        // Nor does a chain of links through allowed paths only.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("other.log", ws.path("log-link")).unwrap();
+            std::os::unix::fs::symlink("log-link", ws.path("log-chain")).unwrap();
+            ws.read("log-chain").await;
+            write(&ws, "log-chain", "linked\n").await.unwrap();
+            assert_eq!(ws.get("other.log"), b"linked\n");
+        }
+    }
+
+    #[test]
+    fn the_description_names_the_agent_ignore_file() {
+        let files = Arc::new(FileStateTracker::new());
+        let description = WriteTool::new(Arc::clone(&files)).description().to_owned();
+        assert!(description.starts_with(WRITE_DESCRIPTION));
+        assert!(description.ends_with(
+            "\n- Paths that a .veronaignore file excludes cannot be created or replaced, \
+             whatever the permission rules or approvals say. Do not reach them another way, \
+             such as with a shell command; ask the user to change .veronaignore if you need one."
+        ));
+        let off = WriteTool::new(files).with_ignore(IgnoreOptions {
+            agent_ignore_file: None,
+            ..IgnoreOptions::default()
+        });
+        assert_eq!(off.description(), WRITE_DESCRIPTION);
+    }
+
+    #[tokio::test]
     async fn absolute_paths_inside_the_workspace_work() {
         let ws = Workspace::new();
         let absolute = ws.root().join("abs.txt");
@@ -849,7 +983,7 @@ mod tests {
         let ws = Workspace::new();
         let error = tool(&ws)
             .call(
-                &ToolContext::new("op"),
+                &ToolContext::new(test_operation_id(1)),
                 json!({"path": "a.txt", "content": "x"}),
             )
             .await

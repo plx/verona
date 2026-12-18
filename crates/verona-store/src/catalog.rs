@@ -27,17 +27,22 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior};
 use rusqlite_migration::{M, Migrations};
 use verona_model::apply::Payload;
 use verona_model::event::JournalEvent;
 #[cfg(test)]
 use verona_model::event::RawEvent;
 use verona_model::id::{EventId, SessionId};
-use verona_model::refs::{ActorRef, EventRef};
+use verona_model::refs::{ActorRef, EventRef, Timestamp};
+use verona_model::state::SessionStatus;
 
-use crate::journal::{Journal, JournalError, Seq, SqlText, StoredEvent, UnixMillis};
+use crate::journal::{
+    Journal, JournalError, NegativeSeq, Seq, SqlText, StoredEvent, UnstorableSeq, seq_from_sql,
+    seq_to_sql,
+};
 use crate::schema::{self, SchemaError, StoreOptions};
 
 /// The catalog's schema migrations, in the order they apply. Append new
@@ -55,7 +60,6 @@ pub fn migrations() -> Migrations<'static> {
 /// How one session relates to another, as an event in the first session's
 /// journal records it (spec 3.7, 14.2, 16.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum LinkKind {
     /// This session continues the other one, as a handoff successor
     /// (`session.continued_from`).
@@ -124,10 +128,9 @@ impl FromStr for LinkKind {
 ///
 /// When several events set the same field, the latest one wins.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum CatalogFact {
-    /// The session's status, in the data model's vocabulary.
-    Status(String),
+    /// The session's status (spec 3.8).
+    Status(SessionStatus),
     /// The session's title.
     Title(String),
     /// The session's working directory.
@@ -207,6 +210,10 @@ impl CatalogIndexer for EnvelopeOnly {
 pub struct ModelIndexer;
 
 impl CatalogIndexer for ModelIndexer {
+    #[expect(
+        clippy::match_same_arms,
+        reason = "each arm's comment says why its kinds record no facts"
+    )]
     fn facts(&self, event: &StoredEvent) -> Result<Vec<CatalogFact>, IndexError> {
         let event = match JournalEvent::<Payload>::from_raw(event.to_raw()?)? {
             JournalEvent::Known(event) => event,
@@ -215,9 +222,9 @@ impl CatalogIndexer for ModelIndexer {
         let link = |kind, to| CatalogFact::Link { kind, to };
         let mut facts = match event.data {
             Payload::SessionCreated(_) | Payload::SessionResumed(_) => {
-                vec![CatalogFact::Status("active".to_owned())]
+                vec![CatalogFact::Status(SessionStatus::Active)]
             }
-            Payload::SessionSealed(_) => vec![CatalogFact::Status("sealed".to_owned())],
+            Payload::SessionSealed(_) => vec![CatalogFact::Status(SessionStatus::Sealed)],
             Payload::SessionRenamed(renamed) => vec![CatalogFact::Title(renamed.title)],
             Payload::SessionProjectAssigned(assigned) => vec![
                 assigned
@@ -251,7 +258,58 @@ impl CatalogIndexer for ModelIndexer {
                     .into_iter()
                     .collect()
             }
-            _ => Vec::new(),
+            // Every other kind is listed, so a new kind does not compile
+            // until it is placed. Each records only the `caused_by`
+            // citations that follow.
+            //
+            // Configuration, policy and live controls say how the session
+            // runs, not what it is or what it links to.
+            Payload::ConfigApplied(_)
+            | Payload::PolicySelected(_)
+            | Payload::ControlChanged(_)
+            | Payload::GrantGiven(_)
+            | Payload::GrantRevoked(_)
+            | Payload::CancellationRequested(_) => Vec::new(),
+            // A disposition settles a message whose sender `message.received`
+            // already linked.
+            Payload::MessageDispositionRecorded(_) => Vec::new(),
+            // Epochs, snapshots, workspace references, pressure measurements
+            // and invocations record the session's own context, workspace and
+            // model calls.
+            Payload::EpochStarted(_)
+            | Payload::SnapshotRecorded(_)
+            | Payload::WorkspaceRefRecorded(_)
+            | Payload::PressureMeasured(_)
+            | Payload::InvocationPrepared(_)
+            | Payload::InvocationDispatched(_)
+            | Payload::InvocationCompleted(_)
+            | Payload::InvocationFailed(_) => Vec::new(),
+            // Operations track tool work inside the session. One transferred
+            // to another session is linked by the recipient's
+            // `operation.adopted`, which cites the donor's event.
+            Payload::OperationRequested(_)
+            | Payload::OperationStarted(_)
+            | Payload::OperationCompleted(_)
+            | Payload::OperationFailed(_)
+            | Payload::OperationCancellationRequested(_)
+            | Payload::OperationCancelled(_)
+            | Payload::OperationOutcomeUnknown(_)
+            | Payload::OperationTransferred(_)
+            | Payload::OperationAdopted(_) => Vec::new(),
+            // Scope records carry no session-level facts: proposals,
+            // verdicts, signals and transitions change the session's own
+            // scopes and context.
+            Payload::ProposalRecorded(_)
+            | Payload::VerdictRecorded(_)
+            | Payload::SignalRaised(_)
+            | Payload::SignalResolved(_)
+            | Payload::ContextTransitionCommitted(_) => Vec::new(),
+            // Notes, learned rules and exports record what the work produced,
+            // not facts about the session.
+            Payload::NoteRecorded(_)
+            | Payload::RuleCandidateRecorded(_)
+            | Payload::RulePromoted(_)
+            | Payload::ExportRecorded(_) => Vec::new(),
         };
         let mut cited: Vec<SessionId> = Vec::new();
         for EventRef { session_id, .. } in &event.caused_by {
@@ -274,11 +332,11 @@ pub struct SessionRecord {
     /// The last sequence number of the session that the catalog has indexed.
     pub head: Seq,
     /// When the session's first event was recorded, if it has one.
-    pub created_at: Option<UnixMillis>,
+    pub created_at: Option<Timestamp>,
     /// When the session's latest event was recorded, if it has one.
-    pub last_used_at: Option<UnixMillis>,
+    pub last_used_at: Option<Timestamp>,
     /// The latest status the session recorded.
-    pub status: Option<String>,
+    pub status: Option<SessionStatus>,
     /// The latest title the session recorded.
     pub title: Option<String>,
     /// The latest working directory the session recorded.
@@ -321,7 +379,6 @@ impl fmt::Debug for CatalogSource<'_> {
 
 /// An error from the catalog.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum CatalogError {
     /// A session's journal could not be read.
     #[error(transparent)]
@@ -378,8 +435,14 @@ pub enum CatalogError {
 /// One instance holds one connection and serializes its callers. Several
 /// instances, in this process or others, can share a file: every update runs
 /// in an immediate transaction and starts from the head it finds there.
+///
+/// An update that finds another connection writing waits for it, up to the
+/// busy timeout, without holding this instance's lock. Reads and other
+/// sessions' updates in this process therefore do not queue behind one
+/// wait (#793).
 pub struct Catalog {
     conn: Mutex<Connection>,
+    busy_timeout: Duration,
 }
 
 impl fmt::Debug for Catalog {
@@ -414,6 +477,7 @@ impl Catalog {
         migrations().to_latest(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            busy_timeout: options.busy_timeout,
         })
     }
 
@@ -421,6 +485,46 @@ impl Catalog {
     /// poisoned by a panic is safe to reuse.
     fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `write` in an immediate transaction and commits what it wrote.
+    ///
+    /// SQLite's busy handler would wait for another connection's write
+    /// lock while this instance's lock is held. Each attempt here takes the
+    /// write lock without waiting instead, and the pause between attempts
+    /// releases the instance's lock. The attempts stop at the busy timeout
+    /// the connection was configured with.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the deadline bounds a real wait, on a blocking thread, for another connection's SQLite lock, as the busy timeout it replaces does"
+    )]
+    fn update<T>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, CatalogError>,
+    ) -> Result<T, CatalogError> {
+        let deadline = Instant::now() + self.busy_timeout;
+        let mut pause = FIRST_PAUSE;
+        loop {
+            let mut conn = self.conn();
+            conn.busy_timeout(Duration::ZERO)?;
+            let error = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+                Ok(tx) => {
+                    tx.busy_timeout(self.busy_timeout)?;
+                    let written = write(&tx)?;
+                    tx.commit()?;
+                    return Ok(written);
+                }
+                Err(error) => error,
+            };
+            conn.busy_timeout(self.busy_timeout)?;
+            let now = Instant::now();
+            if error.sqlite_error_code() != Some(ErrorCode::DatabaseBusy) || now >= deadline {
+                return Err(error.into());
+            }
+            drop(conn);
+            std::thread::sleep(pause.min(deadline - now));
+            pause = (pause * 2).min(LONGEST_PAUSE);
+        }
     }
 
     /// The session's database, relative to the project directory, if the
@@ -594,22 +698,23 @@ impl Catalog {
         let mut read_after = self.indexed_head(session)?;
         loop {
             let events = journal.read(session, read_after)?;
-            let mut conn = self.conn();
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let head = indexed_head(&tx, session)?;
-            if head < read_after {
-                // A rebuild reset the session's row since the read. Read
-                // again from where the catalog now stands.
-                read_after = head;
-                continue;
+            let caught_up = self.update(|tx| {
+                let head = indexed_head(tx, session)?;
+                if head < read_after {
+                    // A rebuild reset the session's row since the read.
+                    return Ok(Err(head));
+                }
+                let fresh: Vec<StoredEvent> = events
+                    .into_iter()
+                    .filter(|event| event.seq > head)
+                    .collect();
+                index_events(tx, session, file, head, &fresh, indexer).map(Ok)
+            })?;
+            match caught_up {
+                Ok(head) => return Ok(head),
+                // Read again from where the catalog now stands.
+                Err(head) => read_after = head,
             }
-            let fresh: Vec<StoredEvent> = events
-                .into_iter()
-                .filter(|event| event.seq > head)
-                .collect();
-            let head = index_events(&tx, session, file, head, &fresh, indexer)?;
-            tx.commit()?;
-            return Ok(head);
         }
     }
 
@@ -637,23 +742,29 @@ impl Catalog {
             })
             .collect::<Result<Vec<_>, CatalogError>>()?;
 
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch("DELETE FROM links; DELETE FROM sessions;")?;
-        for (source, events) in &read {
-            index_events(
-                &tx,
-                &source.session_id,
-                source.file,
-                Seq::ZERO,
-                events,
-                indexer,
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.update(|tx| {
+            tx.execute_batch("DELETE FROM links; DELETE FROM sessions;")?;
+            for (source, events) in &read {
+                index_events(
+                    tx,
+                    &source.session_id,
+                    source.file,
+                    Seq::ZERO,
+                    events,
+                    indexer,
+                )?;
+            }
+            Ok(())
+        })
     }
 }
+
+/// The first pause while another connection holds the catalog's write lock.
+/// Each later pause doubles, up to [`LONGEST_PAUSE`].
+const FIRST_PAUSE: Duration = Duration::from_millis(1);
+
+/// The longest pause between attempts to take the catalog's write lock.
+const LONGEST_PAUSE: Duration = Duration::from_millis(50);
 
 /// The columns [`RawSession::from_row`] reads, in order.
 const SESSION_COLUMNS: &str =
@@ -689,10 +800,10 @@ impl RawSession {
         Ok(SessionRecord {
             session_id: parse_session(self.session_id)?,
             file: PathBuf::from(self.file),
-            head: from_sql_seq(self.head)?,
-            created_at: self.created_at.map(UnixMillis),
-            last_used_at: self.last_used_at.map(UnixMillis),
-            status: self.status,
+            head: seq_from_sql(self.head, "head")?,
+            created_at: self.created_at.map(Timestamp::from_millis),
+            last_used_at: self.last_used_at.map(Timestamp::from_millis),
+            status: self.status.map(parse_status).transpose()?,
             title: self.title,
             working_dir: self.working_dir,
         })
@@ -706,18 +817,26 @@ fn parse_session(value: String) -> Result<SessionId, CatalogError> {
     })
 }
 
-fn from_sql_seq(value: i64) -> Result<Seq, CatalogError> {
-    u64::try_from(value)
-        .map(Seq::new)
-        .map_err(|_| CatalogError::Corrupt {
-            what: "head",
-            value: value.to_string(),
-        })
+fn parse_status(value: String) -> Result<SessionStatus, CatalogError> {
+    value.parse().map_err(|_| CatalogError::Corrupt {
+        what: "status",
+        value,
+    })
 }
 
-fn to_sql_seq(seq: Seq) -> Result<i64, CatalogError> {
-    i64::try_from(seq.get())
-        .map_err(|_| CatalogError::Journal(JournalError::OutOfRange("sequence number")))
+impl From<UnstorableSeq> for CatalogError {
+    fn from(err: UnstorableSeq) -> Self {
+        Self::Journal(err.into())
+    }
+}
+
+impl From<NegativeSeq> for CatalogError {
+    fn from(NegativeSeq { what, value }: NegativeSeq) -> Self {
+        Self::Corrupt {
+            what,
+            value: value.to_string(),
+        }
+    }
 }
 
 fn indexed_head(conn: &Connection, session: &SessionId) -> Result<Seq, CatalogError> {
@@ -725,7 +844,7 @@ fn indexed_head(conn: &Connection, session: &SessionId) -> Result<Seq, CatalogEr
         .prepare_cached("SELECT head FROM sessions WHERE session_id = ?1")?
         .query_row([SqlText(session)], |row| row.get(0))
         .optional()?;
-    head.map_or(Ok(Seq::ZERO), from_sql_seq)
+    head.map_or(Ok(Seq::ZERO), |head| Ok(seq_from_sql(head, "head")?))
 }
 
 /// Indexes `events`, which must follow `head` with no gap, into the
@@ -769,8 +888,8 @@ fn index_events(
     }
 
     if let (Some(first), Some(latest)) = (
-        events.first().map(|event| event.recorded_at.0),
-        events.last().map(|event| event.recorded_at.0),
+        events.first().map(|event| event.recorded_at.as_millis()),
+        events.last().map(|event| event.recorded_at.as_millis()),
     ) {
         tx.prepare_cached(
             "UPDATE sessions
@@ -779,7 +898,7 @@ fn index_events(
                  last_used_at = ?4
              WHERE session_id = ?1",
         )?
-        .execute((SqlText(session), to_sql_seq(next)?, first, latest))?;
+        .execute((SqlText(session), seq_to_sql(next)?, first, latest))?;
     }
     Ok(next)
 }
@@ -790,7 +909,7 @@ fn apply_fact(
     event_id: &str,
     fact: CatalogFact,
 ) -> Result<(), CatalogError> {
-    let set = |column: &str, value: Option<String>| -> Result<(), CatalogError> {
+    let set = |column: &str, value: Option<&str>| -> Result<(), CatalogError> {
         tx.prepare_cached(&format!(
             "UPDATE sessions SET {column} = ?2 WHERE session_id = ?1"
         ))?
@@ -798,9 +917,9 @@ fn apply_fact(
         Ok(())
     };
     match fact {
-        CatalogFact::Status(status) => set("status", Some(status)),
-        CatalogFact::Title(title) => set("title", Some(title)),
-        CatalogFact::WorkingDir(dir) => set("working_dir", Some(dir)),
+        CatalogFact::Status(status) => set("status", Some(status.as_str())),
+        CatalogFact::Title(title) => set("title", Some(&title)),
+        CatalogFact::WorkingDir(dir) => set("working_dir", Some(&dir)),
         CatalogFact::ClearWorkingDir => set("working_dir", None),
         CatalogFact::Link { kind, to } => {
             tx.prepare_cached(
@@ -831,7 +950,7 @@ mod tests {
             id: evt(n),
             kind: EventKind::parse(kind),
             schema_version: 1,
-            recorded_at: UnixMillis(at),
+            recorded_at: Timestamp::from_millis(at),
             payload: payload.as_bytes().to_vec(),
         }
     }
@@ -903,8 +1022,8 @@ mod tests {
                 session_id: a,
                 file: file.to_path_buf(),
                 head: Seq::new(4),
-                created_at: Some(UnixMillis(10)),
-                last_used_at: Some(UnixMillis(40)),
+                created_at: Some(Timestamp::from_millis(10)),
+                last_used_at: Some(Timestamp::from_millis(40)),
                 status: None,
                 title: Some("second".to_owned()),
                 working_dir: None,
@@ -923,6 +1042,82 @@ mod tests {
         assert_eq!(catalog.links_to(&b).expect("to"), [link]);
         assert_eq!(catalog.locate(&a).expect("locate"), Some(file.into()));
         assert_eq!(catalog.locate(&b).expect("locate"), None);
+    }
+
+    #[test]
+    fn an_update_waiting_for_another_connection_leaves_this_catalog_usable() {
+        use std::sync::{Arc, mpsc};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("catalog.db");
+        let patient = StoreOptions {
+            busy_timeout: Duration::from_secs(60),
+        };
+        let catalog = Arc::new(Catalog::open(&path, &patient).expect("catalog"));
+        let ids = SequentialIdGen::new();
+        let (held, waiting, other): (SessionId, SessionId, SessionId) =
+            (ids.next_id(), ids.next_id(), ids.next_id());
+        let journal = Arc::new(SqliteJournal::open_in_memory().expect("journal"));
+        for session in [held, waiting] {
+            journal
+                .append(&session, Seq::ZERO, &[event(1, "k", 1, "title:t")])
+                .expect("append");
+        }
+
+        // Another connection, as another process would, holds the write
+        // lock while it indexes `held`.
+        let (locked, lock_taken) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let holder = std::thread::spawn({
+            let (path, journal) = (path.clone(), journal.clone());
+            move || {
+                let elsewhere = Catalog::open(&path, &StoreOptions::default()).expect("catalog");
+                let released = Mutex::new(released);
+                let slow = move |_: &StoredEvent| -> Result<Vec<CatalogFact>, IndexError> {
+                    locked.send(()).expect("report the held lock");
+                    let released = released.lock().expect("release channel");
+                    let _ = released.recv_timeout(Duration::from_secs(30));
+                    Ok(Vec::new())
+                };
+                elsewhere.catch_up(&held, Path::new("held.db"), journal.as_ref(), &slow)
+            }
+        });
+        lock_taken
+            .recv()
+            .expect("the other connection holds the lock");
+        let update = std::thread::spawn({
+            let (catalog, journal) = (catalog.clone(), journal.clone());
+            move || {
+                catalog.catch_up(
+                    &waiting,
+                    Path::new("waiting.db"),
+                    journal.as_ref(),
+                    &indexer,
+                )
+            }
+        });
+        // Give the update time to start waiting.
+        std::thread::sleep(Duration::from_millis(100));
+
+        let (read, reading) = mpsc::channel();
+        std::thread::spawn({
+            let catalog = catalog.clone();
+            move || read.send(catalog.indexed_head(&other))
+        });
+        let unindexed = reading
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a read queued behind the waiting update")
+            .expect("read");
+        assert_eq!(unindexed, Seq::ZERO);
+        assert!(!update.is_finished(), "the update waits for the lock");
+
+        release.send(()).expect("release the lock");
+        assert_eq!(holder.join().expect("holder").expect("held"), Seq::new(1));
+        assert_eq!(
+            update.join().expect("update").expect("waiting"),
+            Seq::new(1)
+        );
+        assert_eq!(catalog.indexed_head(&waiting).expect("head"), Seq::new(1));
     }
 
     #[test]
@@ -979,6 +1174,54 @@ mod tests {
                 matches!(
                     read,
                     Err(CatalogError::Corrupt { what: "event ID", ref value }) if value == "e1"
+                ),
+                "{read:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_damaged_head_or_status_is_corrupt() {
+        let a: SessionId = SequentialIdGen::new().next_id();
+        let journal = SqliteJournal::open_in_memory().expect("journal");
+        let catalog = Catalog::open_in_memory().expect("catalog");
+        journal
+            .append(&a, Seq::ZERO, &[event(1, "k", 1, "")])
+            .expect("append");
+        catalog
+            .catch_up(&a, Path::new("a.db"), &journal, &EnvelopeOnly)
+            .expect("catch up");
+
+        catalog
+            .conn()
+            .execute("UPDATE sessions SET status = 'archived'", [])
+            .expect("damage the status");
+        for read in [catalog.session(&a).map(drop), catalog.sessions().map(drop)] {
+            assert!(
+                matches!(
+                    read,
+                    Err(CatalogError::Corrupt { what: "status", ref value }) if value == "archived"
+                ),
+                "{read:?}"
+            );
+        }
+
+        // The table's CHECK rules a negative head out, so only a damaged
+        // database can hold one.
+        let conn = catalog.conn();
+        conn.pragma_update(None, "ignore_check_constraints", true)
+            .expect("pragma");
+        conn.execute("UPDATE sessions SET head = -1, status = 'sealed'", [])
+            .expect("damage the head");
+        drop(conn);
+        for read in [
+            catalog.session(&a).map(drop),
+            catalog.indexed_head(&a).map(drop),
+        ] {
+            assert!(
+                matches!(
+                    read,
+                    Err(CatalogError::Corrupt { what: "head", ref value }) if value == "-1"
                 ),
                 "{read:?}"
             );
@@ -1095,7 +1338,7 @@ mod tests {
                     b.event("session.project_assigned", json!({
                         "project_id": "p", "basis": "declared", "working_directory": dir
                     }));
-                    b.events.last_mut().unwrap().recorded_at = verona_model::refs::Timestamp::from_millis(*time);
+                    b.events.last_mut().unwrap().recorded_at = Timestamp::from_millis(*time);
                 }
                 let journal = SqliteJournal::open_in_memory().unwrap();
                 let catalog = Catalog::open_in_memory().unwrap();
@@ -1108,8 +1351,8 @@ mod tests {
                 let incremental = catalog.session(&b.session).unwrap().unwrap();
                 let (dir, time) = events.last().unwrap();
                 proptest::prop_assert_eq!(incremental.working_dir.as_ref(), dir.as_ref());
-                proptest::prop_assert_eq!(incremental.created_at, Some(UnixMillis(1001)));
-                proptest::prop_assert_eq!(incremental.last_used_at, Some(UnixMillis(*time)));
+                proptest::prop_assert_eq!(incremental.created_at, Some(Timestamp::from_millis(1001)));
+                proptest::prop_assert_eq!(incremental.last_used_at, Some(Timestamp::from_millis(*time)));
                 catalog.rebuild([CatalogSource { session_id: b.session, file, journal: &journal }], &ModelIndexer).unwrap();
                 proptest::prop_assert_eq!(catalog.session(&b.session).unwrap(), Some(incremental));
             }
@@ -1199,7 +1442,7 @@ mod tests {
             }
 
             let record = catalog.session(&a.session).expect("read").expect("present");
-            assert_eq!(record.status.as_deref(), Some("sealed"));
+            assert_eq!(record.status, Some(SessionStatus::Sealed));
             assert_eq!(record.title.as_deref(), Some("Cited"));
             assert_eq!(record.working_dir.as_deref(), Some("/work"));
             assert_eq!(record.head, Seq::new(13));
@@ -1311,7 +1554,7 @@ mod tests {
                         id: ids.next_id(),
                         kind: EventKind::SessionCreated,
                         schema_version: 1,
-                        recorded_at: UnixMillis(1),
+                        recorded_at: Timestamp::from_millis(1),
                         payload: b"{}".to_vec(),
                     }],
                 )
