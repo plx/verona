@@ -74,7 +74,6 @@ impl<'a> ArchiveQuery<'a> {
 /// handles given to the model hold each kind as its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[non_exhaustive]
 pub enum ArchiveRecordKind {
     /// A message the session received.
     MessageReceived,
