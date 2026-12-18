@@ -1,8 +1,10 @@
-//! Parse native command definitions and render their versioned scope templates (#180).
+//! Parse native command definitions and render their versioned scope templates (#180),
+//! and the validated command name (#775).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::Arc;
 use thiserror::Error;
 use verona_prompt::{
@@ -32,10 +34,72 @@ pub struct Metadata {
     pub result_contract: Option<Value>,
 }
 
+/// Whether `name` follows the rule that command and agent names share: not
+/// empty, and no `/`, `\` or whitespace.
+pub(crate) fn is_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['/', '\\']) && !name.chars().any(char::is_whitespace)
+}
+
+/// Text that is not a [`CommandName`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("use a command name that is not empty and has no '/', '\\' or whitespace")]
+pub struct CommandNameError;
+
+verona_types::validated_string! {
+    /// The name a slash command is invoked by, without the leading `/`: not
+    /// empty, and no `/`, `\` or whitespace.
+    ///
+    /// Every source of commands produces one. A native file's stem is one, a
+    /// Claude-compatible file joins its subdirectories with `:`, and an MCP
+    /// prompt is `mcp__{server}__{prompt}`. Each source adds its own rules on
+    /// top of this one.
+    ///
+    /// ```
+    /// use verona_commands::command::CommandName;
+    ///
+    /// let name: CommandName = "review".parse()?;
+    /// assert_eq!(name.as_str(), "review");
+    /// assert_eq!(CommandName::from_typed("/review")?, name);
+    /// assert!("two words".parse::<CommandName>().is_err());
+    /// assert!(CommandName::from_typed("//review").is_err());
+    /// # Ok::<(), verona_commands::command::CommandNameError>(())
+    /// ```
+    pub struct CommandName(String);
+    error = CommandNameError;
+    validate = |name: &str| if is_name(name) { Ok(()) } else { Err(CommandNameError) };
+}
+
+impl CommandName {
+    /// Parses a command name as a user typed it, with or without one leading
+    /// `/`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandNameError`] if the text without that slash is not a
+    /// command name.
+    pub fn from_typed(typed: &str) -> Result<Self, CommandNameError> {
+        Self::new(without_slash(typed))
+    }
+
+    /// The built-in `help`. No check can fail: the name is four lowercase
+    /// letters.
+    pub(crate) fn help() -> Self {
+        Self("help".to_owned())
+    }
+}
+
+/// Strips one leading `/` from a command name as a user typed it. This is the
+/// only place the slash is removed: a second `/` stays, and the name is then
+/// not a [`CommandName`].
+#[must_use]
+pub fn without_slash(typed: &str) -> &str {
+    typed.strip_prefix('/').unwrap_or(typed)
+}
+
 /// A validated command and its registered goal template.
 #[derive(Debug, Clone)]
 pub struct Command {
-    name: String,
+    name: CommandName,
     source: Arc<str>,
     metadata: Metadata,
     reference: TemplateRef,
@@ -88,15 +152,14 @@ pub enum CommandError {
     Template(#[from] TemplateError),
 }
 
-pub(crate) fn definition_name(path: &Path) -> Result<&str, CommandError> {
-    let name = path
-        .file_stem()
+/// Parses a definition file's stem as a name: a [`CommandName`] for a
+/// command, an [`AgentName`](crate::agent::AgentName) for an agent.
+pub(crate) fn definition_name<N: FromStr>(path: &Path) -> Result<N, CommandError> {
+    path.file_stem()
         .and_then(|s| s.to_str())
-        .ok_or(CommandError::Name)?;
-    if name.is_empty() || name.contains(['/', '\\']) || name.chars().any(char::is_whitespace) {
-        return Err(CommandError::Name);
-    }
-    Ok(name)
+        .ok_or(CommandError::Name)?
+        .parse()
+        .map_err(|_| CommandError::Name)
 }
 
 pub(crate) fn frontmatter(source: &str) -> Result<(&str, &str), CommandError> {
@@ -124,7 +187,7 @@ impl Command {
     ///
     /// Reports the field, schema, or template that fails validation.
     pub fn parse(path: &Path, source: &str) -> Result<Self, CommandError> {
-        let name = definition_name(path)?;
+        let name: CommandName = definition_name(path)?;
         let (header, body) = frontmatter(source)?;
         let metadata: Metadata =
             serde_saphyr::from_str(header).map_err(|e| CommandError::Yaml(Box::new(e)))?;
@@ -158,7 +221,7 @@ impl Command {
             },
         )?;
         Ok(Self {
-            name: name.to_owned(),
+            name,
             source: source.into(),
             metadata,
             reference,
@@ -167,7 +230,7 @@ impl Command {
     }
 
     pub(crate) fn imported(
-        name: String,
+        name: CommandName,
         source: &str,
         metadata: Metadata,
         reference: TemplateRef,
@@ -190,7 +253,7 @@ impl Command {
 
     /// Name used after the leading slash.
     #[must_use]
-    pub fn name(&self) -> &str {
+    pub const fn name(&self) -> &CommandName {
         &self.name
     }
 

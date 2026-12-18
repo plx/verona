@@ -668,7 +668,6 @@ fn human_duration(duration: Duration) -> String {
 #[cfg(unix)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use tokio_util::sync::CancellationToken;
     use verona_tools::context::{EnvironmentHandle, test_operation_id};
@@ -678,38 +677,16 @@ mod tests {
     use super::*;
     use crate::local::LocalEnvironment;
 
-    /// A directory under the system temp directory, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "verona-shell-test-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn child(&self, name: &str) -> PathBuf {
-            let path = self.0.join(name);
-            std::fs::create_dir_all(&path).unwrap();
-            path
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    /// Creates the directory `name` in `tmp`.
+    fn child(tmp: &tempfile::TempDir, name: &str) -> PathBuf {
+        let path = tmp.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
     }
 
     /// A workspace directory and a context whose environment is rooted there.
     struct Workspace {
-        tmp: TempDir,
+        tmp: tempfile::TempDir,
         root: PathBuf,
         ctx: ToolContext,
     }
@@ -720,8 +697,8 @@ mod tests {
         }
 
         fn with_cancellation(token: CancellationToken) -> Self {
-            let tmp = TempDir::new();
-            let root = tmp.child("work");
+            let tmp = tempfile::tempdir().unwrap();
+            let root = child(&tmp, "work");
             let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&root).unwrap());
             let root = env.roots().primary().to_path_buf();
             let ctx = ToolContext::new(test_operation_id(1))
@@ -1028,7 +1005,7 @@ mod tests {
     async fn a_working_directory_outside_the_workspace_is_refused() {
         let ws = Workspace::new();
         let tool = ShellTool::new();
-        let outside = ws.tmp.child("outside");
+        let outside = child(&ws.tmp, "outside");
         for cwd in [
             outside.to_string_lossy().into_owned(),
             "..".to_owned(),
@@ -1048,7 +1025,7 @@ mod tests {
             );
         }
         assert!(!outside.join("ran").exists());
-        assert!(!ws.tmp.0.join("ran").exists());
+        assert!(!ws.tmp.path().join("ran").exists());
 
         // A link inside the workspace that leads out of it is refused too.
         std::os::unix::fs::symlink(&outside, ws.root.join("link")).unwrap();

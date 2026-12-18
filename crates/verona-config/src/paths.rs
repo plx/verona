@@ -797,29 +797,6 @@ impl BaseDirs {
 mod tests {
     use super::*;
 
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// A fresh directory under the system temp dir, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir()
-                .join(format!("verona-paths-{label}-{}-{n}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).expect("create temp dir");
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     fn unreachable_platform() -> Result<BaseDirs, PathsError> {
         panic!("the platform lookup must not run when VERONA_HOME is set")
     }
@@ -992,7 +969,8 @@ mod tests {
 
     #[test]
     fn home_must_be_absolute() {
-        let absolute = std::env::temp_dir();
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let absolute = dir.path().to_path_buf();
         assert!(absolute.is_absolute());
         assert_eq!(absolute_home(Some(absolute.clone())), Some(absolute));
         assert_eq!(absolute_home(Some(PathBuf::new())), None);
@@ -1116,24 +1094,24 @@ mod tests {
 
     #[test]
     fn project_canonicalizes_its_root() {
-        let tmp = TempDir::new("canon");
-        let root = tmp.0.join("repo");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let root = tmp.path().join("repo");
         fs::create_dir_all(root.join("sub")).expect("mkdir");
-        let layout = StorageLayout::under_home(tmp.0.join("vh"));
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
 
         let direct = layout.project(&root).expect("direct");
         let roundabout = layout.project(root.join("sub/..")).expect("roundabout");
         assert_eq!(direct, roundabout);
         assert_eq!(direct.root(), root.canonicalize().expect("canonical"));
 
-        let missing = layout.project(tmp.0.join("missing"));
+        let missing = layout.project(tmp.path().join("missing"));
         assert!(matches!(missing, Err(PathsError::Io { .. })));
     }
 
     #[test]
     fn ensure_creates_every_directory() {
-        let tmp = TempDir::new("ensure");
-        let layout = StorageLayout::under_home(tmp.0.join("vh"));
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
         layout.ensure().expect("ensure");
         layout.ensure().expect("ensure is idempotent");
         for dir in [
@@ -1146,7 +1124,7 @@ mod tests {
             assert!(dir.is_dir(), "{dir:?}");
         }
 
-        let project = layout.project(&tmp.0).expect("project");
+        let project = layout.project(tmp.path()).expect("project");
         project.ensure().expect("project ensure");
         assert!(project.state_dir().is_dir());
 
@@ -1163,8 +1141,8 @@ mod tests {
 
     #[test]
     fn ensure_reports_the_failing_path() {
-        let tmp = TempDir::new("blocked");
-        let file = tmp.0.join("file");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let file = tmp.path().join("file");
         fs::write(&file, b"").expect("write");
         let layout = StorageLayout::under_home(&file);
         let err = layout.ensure().expect_err("cannot create under a file");
@@ -1234,11 +1212,11 @@ mod tests {
 
     #[test]
     fn project_source_prefers_origin_then_repository_then_directory() {
-        let tmp = TempDir::new("source");
-        let clone_a = tmp.0.join("a/verona");
-        let clone_b = tmp.0.join("b/verona-copy");
-        let local = tmp.0.join("local");
-        let plain = tmp.0.join("plain");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let clone_a = tmp.path().join("a/verona");
+        let clone_b = tmp.path().join("b/verona-copy");
+        let local = tmp.path().join("local");
+        let plain = tmp.path().join("plain");
         git_repo(&clone_a, Some("https://github.com/plx/verona.git"));
         git_repo(&clone_b, Some("git@github.com:plx/verona"));
         git_repo(&local, None);
@@ -1276,8 +1254,8 @@ mod tests {
 
     #[test]
     fn bytes_that_are_not_utf8_affect_only_their_own_value() {
-        let tmp = TempDir::new("latin1");
-        let repo = tmp.0.join("repo");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let repo = tmp.path().join("repo");
         git_repo(&repo, None);
         let mut config = b"[core]\n\tbare = false\n[user]\n\tname = Ren\xe9e\n".to_vec();
         config
@@ -1303,8 +1281,8 @@ mod tests {
 
     #[test]
     fn unreadable_git_config_is_an_error() {
-        let tmp = TempDir::new("unreadable-config");
-        let repo = tmp.0.join("repo");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let repo = tmp.path().join("repo");
         // A directory gives an I/O error other than "not found" when read,
         // even for root, which file permissions would not stop.
         fs::create_dir_all(repo.join(".git/config")).expect("config directory");
@@ -1316,7 +1294,7 @@ mod tests {
             "{err}"
         );
         assert!(err.to_string().contains(".git/config"), "{err}");
-        let layout = StorageLayout::under_home(tmp.0.join("vh"));
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
         assert!(layout.project_data(&identity).is_err());
 
         // A repository without a config file has no origin.
@@ -1365,13 +1343,13 @@ mod tests {
 
     #[test]
     fn project_data_infers_its_source_without_creating_anything() {
-        let tmp = TempDir::new("data-infer");
+        let tmp = tempfile::tempdir().expect("create temp dir");
         git_repo(
-            &tmp.0.join("repo"),
+            &tmp.path().join("repo"),
             Some("https://example.com/team/app.git"),
         );
-        let layout = StorageLayout::under_home(tmp.0.join("vh"));
-        let identity = ProjectIdentity::resolve(tmp.0.join("repo")).expect("identity");
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
+        let identity = ProjectIdentity::resolve(tmp.path().join("repo")).expect("identity");
         let paths = layout.project_data(&identity).expect("project data");
         let source = ProjectSource::Origin("example.com/team/app".to_owned());
         assert_eq!(paths.source(), &source);
@@ -1381,13 +1359,13 @@ mod tests {
 
     #[test]
     fn private_dirs_are_owner_only_and_keep_an_existing_mode() {
-        let tmp = TempDir::new("private");
-        let nested = tmp.0.join("a/b");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let nested = tmp.path().join("a/b");
         create_private_dir(&nested).expect("create");
         create_private_dir(&nested).expect("creating again is a no-op");
         assert!(nested.is_dir());
 
-        let blocked = tmp.0.join("file");
+        let blocked = tmp.path().join("file");
         fs::write(&blocked, b"").expect("write");
         assert!(create_private_dir(&blocked.join("dir")).is_err());
 
@@ -1395,10 +1373,10 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = |dir: &Path| fs::metadata(dir).expect("metadata").permissions().mode();
-            for dir in [tmp.0.join("a"), nested.clone()] {
+            for dir in [tmp.path().join("a"), nested.clone()] {
                 assert_eq!(mode(&dir) & 0o077, 0, "{dir:?}: {:o}", mode(&dir));
             }
-            let shared = tmp.0.join("shared");
+            let shared = tmp.path().join("shared");
             fs::create_dir(&shared).expect("mkdir");
             fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).expect("chmod");
             create_private_dir(&shared).expect("existing");

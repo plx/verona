@@ -15,7 +15,7 @@ use verona_model::{
     transition::{self, Append},
 };
 use verona_provider::request::{PreambleSource, RequestItem, SystemBlock, ToolLoad};
-use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
+use verona_store::objects::{MediaType, ObjectError, ObjectStore};
 use verona_types::error::ErrorChain;
 
 const INDEX_SOURCE: PreambleSource<'static> = PreambleSource::Block("capability-index");
@@ -52,14 +52,14 @@ pub fn store_manual(
     manual.validate()?;
     let bytes = serde_json::to_vec(manual)?;
     let object = store.put(&MediaType::JSON, &bytes)?;
-    Ok(ObjectRef::from_digest(*object.meta.digest.as_bytes()))
+    Ok(object.meta.object_ref())
 }
 
 fn read_manual(
     store: &dyn ObjectStore,
     reference: ObjectRef,
 ) -> Result<Manual, CapabilityRecordError> {
-    let object = store.get(&Digest::from_bytes(*reference.digest()))?;
+    let object = store.get(reference.as_digest())?;
     let manual: Manual = serde_json::from_slice(&object.bytes)?;
     manual.validate()?;
     Ok(manual)
@@ -117,7 +117,7 @@ impl RequestPreamble {
             },
         )?;
         let object = store.put(&MediaType::JSON, &serde_json::to_vec(&snapshot)?)?;
-        let reference = ObjectRef::from_digest(*object.meta.digest.as_bytes());
+        let reference = object.meta.object_ref();
         self.set_index(next);
         self.skill_catalog_ref = Some(reference);
         Ok(reference)
@@ -212,7 +212,7 @@ pub(crate) fn materialize(
     reference: ObjectRef,
 ) -> Result<RequestItem, MaterializeError> {
     let object = store
-        .get(&Digest::from_bytes(*reference.digest()))
+        .get(reference.as_digest())
         .map_err(|e| MaterializeError(ErrorChain::new(&e).to_string()))?;
     decode_document(&object.bytes, entry, action)
 }

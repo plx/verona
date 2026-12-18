@@ -29,6 +29,7 @@ use minijinja::syntax::SyntaxConfig;
 use minijinja::value::{Kwargs, StringInput};
 use minijinja::{AutoEscape, Environment, ErrorKind, UndefinedBehavior, Value};
 use serde::{Deserialize, Serialize};
+use verona_types::Blake3Digest;
 
 /// The prefix of a digest's text form, naming the hash function.
 const DIGEST_PREFIX: &str = "blake3:";
@@ -78,22 +79,10 @@ impl FromStr for TemplateDigest {
     type Err = DigestParseError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let invalid = || DigestParseError(text.to_owned());
-        let hex = text.strip_prefix(DIGEST_PREFIX).ok_or_else(invalid)?;
-        if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return Err(invalid());
-        }
-        // Every byte is a lowercase hex digit, checked above.
-        let nibble = |digit: u8| match digit {
-            b'0'..=b'9' => digit - b'0',
-            _ => digit - b'a' + 10,
-        };
-        let mut bytes = [0_u8; 32];
-        let (pairs, _) = hex.as_bytes().as_chunks::<2>();
-        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-            *byte = (nibble(*high) << 4) | nibble(*low);
-        }
-        Ok(Self(bytes))
+        // The same form as `Blake3Digest`'s prefixed one, so parse it there.
+        Blake3Digest::parse_prefixed(text)
+            .map(|digest| Self(*digest.as_bytes()))
+            .map_err(|_| DigestParseError(text.to_owned()))
     }
 }
 

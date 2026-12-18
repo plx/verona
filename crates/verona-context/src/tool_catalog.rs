@@ -13,7 +13,7 @@ use verona_provider::{
     adapter::SourceMap,
     request::{PreambleSource, ToolDefinition as DeclaredTool},
 };
-use verona_store::objects::{Digest, ObjectError, ObjectStore};
+use verona_store::objects::{ObjectError, ObjectStore};
 use verona_tools::{
     registry::{RegisteredTool, ToolRegistry},
     tool::ToolDefinition,
@@ -126,7 +126,7 @@ impl ToolReceipt {
         store: &dyn ObjectStore,
         invocation: &InvocationRecord,
     ) -> Result<Self, ReceiptError> {
-        let read = |reference: ObjectRef| store.get(&Digest::from_bytes(*reference.digest()));
+        let read = |reference: ObjectRef| store.get(reference.as_digest());
         let snapshot: Snapshot =
             serde_json::from_slice(&read(invocation.input.preamble_ref)?.bytes)?;
         let map = invocation.input.source_map_ref.map(read).transpose()?;

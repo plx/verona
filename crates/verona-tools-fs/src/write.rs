@@ -513,7 +513,6 @@ pub(crate) fn plural(count: usize, noun: &str) -> String {
 pub(crate) mod testing {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use verona_exec::env::Environment;
     use verona_exec::local::LocalEnvironment;
@@ -524,7 +523,7 @@ pub(crate) mod testing {
     /// A temporary workspace with a local environment, a tracker, and a
     /// context for calling tools. The directory is removed on drop.
     pub(crate) struct Workspace {
-        root: PathBuf,
+        root: tempfile::TempDir,
         pub(crate) env: Arc<dyn Environment>,
         pub(crate) files: Arc<FileStateTracker>,
         pub(crate) ctx: ToolContext,
@@ -532,15 +531,8 @@ pub(crate) mod testing {
 
     impl Workspace {
         pub(crate) fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "verona-tools-fs-write-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(&root).unwrap();
-            let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(&root).unwrap());
+            let root = tempfile::tempdir().unwrap();
+            let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(root.path()).unwrap());
             let ctx = ToolContext::new(test_operation_id(1))
                 .with_environment(EnvironmentHandle::new(Arc::clone(&env)));
             Self {
@@ -553,7 +545,7 @@ pub(crate) mod testing {
 
         /// The real path of a file in the workspace.
         pub(crate) fn path(&self, name: &str) -> PathBuf {
-            self.root.join(name)
+            self.root.path().join(name)
         }
 
         /// The workspace's primary root as the environment reports it.
@@ -613,12 +605,6 @@ pub(crate) mod testing {
                 self.read("alias").await;
                 self.read("chain").await;
             }
-        }
-    }
-
-    impl Drop for Workspace {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 }

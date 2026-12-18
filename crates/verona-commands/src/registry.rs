@@ -4,7 +4,7 @@ pub mod mcp;
 
 use crate::{
     claude,
-    command::{self, Command, RenderedCommand},
+    command::{self, Command, CommandName, RenderedCommand, without_slash},
     discover::{self, LocatedCommand, Origin},
 };
 use serde::{Deserialize, Serialize};
@@ -43,7 +43,7 @@ pub enum Source {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandInfo {
     /// Name without the leading slash.
-    pub name: String,
+    pub name: CommandName,
     /// User-facing purpose.
     pub description: String,
     /// Optional display hint for positional arguments.
@@ -113,7 +113,7 @@ pub enum RegistryError {
 /// multiple files, the first registered wins. All sources remain inspectable.
 #[derive(Debug)]
 pub struct Registry {
-    entries: BTreeMap<String, Entry>,
+    entries: BTreeMap<CommandName, Entry>,
     clients: BTreeMap<String, Arc<dyn mcp::PromptClient>>,
 }
 
@@ -133,7 +133,7 @@ impl Registry {
         };
         registry.insert(
             CommandInfo {
-                name: "help".into(),
+                name: CommandName::help(),
                 description: "List available slash commands.".into(),
                 argument_hint: None,
                 source: Source::Builtin,
@@ -162,7 +162,7 @@ impl Registry {
             )));
         }
         let info = CommandInfo {
-            name: command.name().into(),
+            name: command.name().clone(),
             description: command.metadata().description.clone(),
             argument_hint: command.metadata().argument_hint.clone(),
             source: Source::File {
@@ -217,7 +217,15 @@ impl Registry {
                     prompt.name
                 )));
             }
-            let name = format!("mcp__{server}__{}", prompt.name);
+            // valid_part has already ruled out what a command name may not
+            // contain, so this cannot fail.
+            let name =
+                CommandName::new(format!("mcp__{server}__{}", prompt.name)).map_err(|_| {
+                    RegistryError::Invalid(format!(
+                        "invalid MCP prompt name on {server}: {:?}",
+                        prompt.name
+                    ))
+                })?;
             if pending.contains_key(&name) || self.entries.get(&name).is_some_and(|e| !matches!(&e.info.source, Source::Mcp {server: current,..} if current == server)) {
                 return Err(RegistryError::Invalid(format!("conflicting slash command /{name}")));
             }
@@ -266,10 +274,10 @@ impl Registry {
     }
 
     /// The active local definition a session can invoke as a scope template.
+    /// The name can include or omit the leading slash.
     #[must_use]
     pub fn template(&self, name: &str) -> Option<&Command> {
-        let key = name.strip_prefix('/').unwrap_or(name);
-        match &self.entries.get(key)?.handler {
+        match &self.entries.get(without_slash(name))?.handler {
             Handler::Template(command) => Some(command),
             _ => None,
         }
@@ -292,7 +300,7 @@ impl Registry {
         args: &[String],
         input: &str,
     ) -> Result<Invocation, RegistryError> {
-        let name = name.strip_prefix('/').unwrap_or(name);
+        let name = without_slash(name);
         let entry = self
             .entries
             .get(name)

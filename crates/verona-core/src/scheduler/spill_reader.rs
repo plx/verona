@@ -16,7 +16,7 @@ use verona_tools::tool::Tool;
 
 use crate::r#loop::LoopSetup;
 use crate::session::Session;
-use verona_store::objects::{Digest, ObjectError};
+use verona_store::objects::ObjectError;
 use verona_types::error::ErrorChain;
 
 pub(super) const NAME: &str = "read_spill";
@@ -104,9 +104,7 @@ pub(super) fn access(
         .filter_map(|op| op.result_ref)
     {
         // Other operation families can have differently shaped results.
-        let object = session
-            .store()
-            .get(&Digest::from_bytes(*reference.digest()))?;
+        let object = session.store().get(reference.as_digest())?;
         if let Ok(record) = serde_json::from_slice::<RecordedOutput>(&object.bytes)
             && record.truncation.is_some_and(|t| t.handle == args.handle)
         {
