@@ -1,5 +1,10 @@
 //! The headless client lists and invokes built-in, native and Claude commands (#237).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process"
+)]
+
 use serde_json::Value;
 use std::{fs, process::Command};
 use tempfile::tempdir;

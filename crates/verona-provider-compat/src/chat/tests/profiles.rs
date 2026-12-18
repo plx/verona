@@ -45,7 +45,7 @@ async fn replay(server: LocalServer, name: &str) -> DecodedResponse {
         .expect(1)
         .mount(&endpoint)
         .await;
-    let output = collect(chat.stream(wire, Credentials::None, CancelToken::new()))
+    let output = collect(chat.stream(wire, Credentials::None, CancellationToken::new()))
         .await
         .unwrap();
     assert_eq!(output.model.as_deref(), Some("recorded"));
@@ -105,7 +105,7 @@ async fn local_decode(profile: LocalServer, data: &str) -> Result<DecodedRespons
     collect(decoded_stream(
         decode::Decoder::new(None, Some(profile)),
         stream::iter(packets),
-        CancelToken::new(),
+        CancellationToken::new(),
     ))
     .await
 }

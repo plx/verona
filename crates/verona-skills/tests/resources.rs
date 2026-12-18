@@ -9,7 +9,7 @@ use verona_skills::{
 
 fn available(root: &Path) -> Available {
     Available {
-        name: "guide".into(),
+        name: "guide".parse().expect("valid skill name"),
         description: "Guide.".into(),
         path: root.join("guide/SKILL.md"),
         package_root: root.join("guide"),

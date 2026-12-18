@@ -9,7 +9,7 @@
 //!    [`CanonicalRequest`]: the epoch's [`RequestPreamble`] (system blocks,
 //!    then tool definitions in registry order), then one item for every
 //!    entry that has model-visible content, then the [`ModelConfig`]. Each
-//!    item's [`ProviderSourceRef`] is its entry's id ([`entry_source`]), so
+//!    item's [`RequestSourceRef`] is its entry's id ([`entry_source`]), so
 //!    the adapter's source map leads back to entries.
 //! 2. **Hooks.** [`PrepareHooks`] places cache breakpoints, given the resume
 //!    points of the open attempts, and checks that the request fits. A
@@ -50,7 +50,7 @@
 //! (spec 4.5). Those omissions are recorded in
 //! [`InvocationInput::omitted_bound_content`].
 //!
-//! [`ProviderSourceRef`]: verona_provider::request::SourceRef
+//! [`RequestSourceRef`]: verona_provider::request::RequestSourceRef
 //! [`Provenance::Copy`]: verona_provider::request::Provenance::Copy
 
 use std::cell::RefCell;
@@ -83,8 +83,8 @@ use verona_prompt::system::SystemPrompt;
 use verona_provider::adapter::{Capabilities, Change, LoweredRequest, ProviderAdapter};
 use verona_provider::error::LowerError;
 use verona_provider::request::{
-    CanonicalRequest, ModelId, OutputLimits, Preamble, ReasoningControls,
-    SourceRef as ProviderSourceRef, SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
+    CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestSourceRef,
+    SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
 };
 use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
@@ -94,7 +94,7 @@ use verona_tools::{
     tool::ToolVariant,
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
-use verona_types::BaselineTokens;
+use verona_types::{BaselineTokens, BilledTokens, ModelId, ProviderId};
 
 mod counts;
 mod pdf;
@@ -105,14 +105,14 @@ pub use sequence::MaterializedItem;
 /// The request source reference for a context entry: the entry id's text
 /// form.
 #[must_use]
-pub fn entry_source(id: EntryId) -> ProviderSourceRef {
-    ProviderSourceRef::new(id.to_string())
+pub fn entry_source(id: EntryId) -> RequestSourceRef {
+    RequestSourceRef::new(id.to_string())
 }
 
 /// The entry a request source reference names, if it names one. Preamble
 /// sources name no entry. Repeated placements append an occurrence number.
 #[must_use]
-pub fn entry_of(source: &ProviderSourceRef) -> Option<EntryId> {
+pub fn entry_of(source: &RequestSourceRef) -> Option<EntryId> {
     source.as_str().split('#').next()?.parse().ok()
 }
 
@@ -184,8 +184,8 @@ impl From<Preamble> for RequestPreamble {
 impl RequestPreamble {
     /// The preamble for an assembled system prompt and a tool registry.
     ///
-    /// System block `i` has the source `preamble:system:<i>`, and each tool
-    /// the source `preamble:tool:<name>`.
+    /// System block `i` has the source [`PreambleSource::System`]`(i)`, and
+    /// each tool [`PreambleSource::Tool`] with its name.
     #[must_use]
     pub fn assemble(prompt: &SystemPrompt, tools: &ToolRegistry) -> Self {
         Self::assemble_selected(prompt, tools, None)
@@ -213,13 +213,13 @@ impl RequestPreamble {
             .iter()
             .enumerate()
             .map(|(index, block)| {
-                SystemBlock::new(format!("preamble:system:{index}"), block.text.clone())
+                SystemBlock::new(PreambleSource::System(index), block.text.clone())
             })
             .collect();
         let mut variants = BTreeMap::new();
         let (definitions, deferred_tools) = if let Some(defer) = defer {
             system.push(SystemBlock::new(
-                "preamble:optional-tools",
+                DeferredTools::INDEX_SOURCE,
                 DeferredTools::INDEX,
             ));
             DeferredTools::select(tools, defer)
@@ -245,12 +245,8 @@ impl RequestPreamble {
                 if !tool.variants.is_empty() {
                     variants.insert(tool.name.clone(), tool.variants);
                 }
-                ToolDefinition::function(
-                    format!("preamble:tool:{}", tool.name),
-                    tool.name,
-                    tool.description,
-                    tool.input_schema,
-                )
+                let source = RequestSourceRef::preamble(PreambleSource::Tool(&tool.name));
+                ToolDefinition::function(source, tool.name, tool.description, tool.input_schema)
             })
             .collect();
         Self {
@@ -319,10 +315,10 @@ impl RequestPreamble {
             .base
             .system
             .iter()
-            .any(|block| block.source.as_str() == "preamble:optional-tools")
+            .any(|block| block.source.as_preamble() == Some(DeferredTools::INDEX_SOURCE))
         {
             self.base.system.push(SystemBlock::new(
-                "preamble:optional-tools",
+                DeferredTools::INDEX_SOURCE,
                 DeferredTools::INDEX,
             ));
         }
@@ -511,7 +507,7 @@ pub struct ScopeResultRef {
 }
 
 /// How a scope result is placed in the request (spec 13.2).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResultLowering {
     /// The model entered the scope through a tool call, and the projection
     /// is the result for that call.
@@ -733,7 +729,7 @@ impl PrepareHooks for CachePlacement<'_> {
         resume_points: &[usize],
         capabilities: &Capabilities,
     ) {
-        let boundaries: Vec<ProviderSourceRef> = resume_points
+        let boundaries: Vec<RequestSourceRef> = resume_points
             .iter()
             .filter_map(|&index| request.items.get(index))
             .map(|item| item.source.clone())
@@ -934,7 +930,7 @@ enum ThresholdSource<'a> {
     Fixed(PressureThresholds),
     Catalog {
         catalog: &'a Catalog,
-        provider: String,
+        provider: ProviderId,
         soft_percent: u8,
     },
 }
@@ -991,7 +987,7 @@ impl<'a> ContextFit<'a> {
     pub fn from_catalog(
         estimator: &'a dyn TokenEstimator,
         catalog: &'a Catalog,
-        provider: impl Into<String>,
+        provider: impl Into<ProviderId>,
     ) -> Self {
         Self {
             estimator,
@@ -1044,7 +1040,7 @@ impl<'a, H> ContextFit<'a, H> {
                 provider,
                 soft_percent,
             } => catalog
-                .get(provider, request.model.as_str())
+                .get(provider, &request.model)
                 .and_then(|model| fit_thresholds(model, &request.output, *soft_percent).ok()),
         }
     }
@@ -1373,7 +1369,7 @@ impl Included {
 }
 
 /// An invocation prepared and frozen, not yet sent.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedInvocation {
     /// The frozen input, as the `invocation.prepared` event records it.
     pub input: InvocationInput,
@@ -1580,7 +1576,7 @@ pub(crate) fn freeze_selection(
         entry_id,
     };
     // A breakpoint the adapter dropped was never sent, so it is no mark.
-    let dropped: BTreeSet<&ProviderSourceRef> = lowered
+    let dropped: BTreeSet<&RequestSourceRef> = lowered
         .transformations
         .iter()
         .filter(|change| matches!(change.change, Change::CacheBreakpointDropped { .. }))
@@ -1635,6 +1631,11 @@ pub(crate) fn freeze_selection(
         control_revision_ref: *input.control_revision_ref,
         adapter_id: lowered.adapter.id.clone(),
         adapter_version: lowered.adapter.version.clone(),
+        // Replay chooses this invocation's conversation rules by the format
+        // it was lowered in, which its adapter id does not name (13.1).
+        wire_dialect: Some(crate::scope_tools::materialize::to_recorded(
+            adapter.dialect(&request.model),
+        )),
         model_config_ref,
         request_ref,
         source_map_ref: Some(source_map_ref),
@@ -1672,6 +1673,7 @@ mod tests {
     use std::collections::HashMap;
 
     use serde_json::json;
+    use tokio_util::sync::CancellationToken;
     use verona_content::block::{ReasoningBlock, ToolCallBlock};
     use verona_content::item::Role;
     use verona_model::entry::{EntryBase, EntryBody, Retention};
@@ -1679,7 +1681,7 @@ mod tests {
     use verona_model::id::{EpochId, EventId, IdGen, SequentialIdGen};
     use verona_model::invocation::{DispatchStatus, InvocationRecord};
     use verona_model::tree::EntryTree;
-    use verona_provider::adapter::{CancelToken, Credentials};
+    use verona_provider::adapter::Credentials;
     use verona_provider::request::CacheBreakpoint;
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Script, ScriptedProvider, Turn, collect};
@@ -1728,12 +1730,12 @@ mod tests {
             let session_id: SessionId = ids.next_id();
             let epoch_id: EpochId = ids.next_id();
             let mut preamble = RequestPreamble::default();
-            preamble
-                .base
-                .system
-                .push(SystemBlock::new("preamble:system:0", "You are terse."));
+            preamble.base.system.push(SystemBlock::new(
+                PreambleSource::System(0),
+                "You are terse.",
+            ));
             preamble.base.tools.push(ToolDefinition::function(
-                "preamble:tool:enter",
+                PreambleSource::Tool("enter"),
                 "enter",
                 "Open a scope.",
                 json!({"type": "object"}),
@@ -2058,7 +2060,7 @@ mod tests {
         let stream = provider.stream(
             prepared.lowered.clone(),
             Credentials::None,
-            CancelToken::new(),
+            CancellationToken::new(),
         );
         collect(stream).await.expect("scripted response");
 
@@ -2103,7 +2105,7 @@ mod tests {
             .expect("prepare");
         assert_eq!(
             prepared.lowered.unaccounted_sources(&prepared.request),
-            Vec::<&ProviderSourceRef>::new()
+            Vec::<&RequestSourceRef>::new()
         );
         for item in &prepared.request.items {
             let entry = entry_of(&item.source).expect("an item names an entry");
@@ -2426,8 +2428,8 @@ mod tests {
 
     fn catalog_model(context_window: u64, output_limit: u64) -> CatalogModel {
         CatalogModel {
-            provider: verona_catalog::model::ProviderId::new("scripted"),
-            id: verona_catalog::model::ModelId::new("scripted-model"),
+            provider: ProviderId::new("scripted"),
+            id: ModelId::new("scripted-model"),
             aliases: Vec::new(),
             name: "Scripted".into(),
             kind: verona_catalog::model::ModelKind::default(),
@@ -2651,7 +2653,7 @@ mod tests {
     #[derive(Debug)]
     struct Dropping {
         inner: ScriptedProvider,
-        source: ProviderSourceRef,
+        source: RequestSourceRef,
     }
 
     impl ProviderAdapter for Dropping {
@@ -2661,6 +2663,10 @@ mod tests {
 
         fn capabilities(&self, model: &ModelId) -> Capabilities {
             self.inner.capabilities(model)
+        }
+
+        fn dialect(&self, model: &ModelId) -> verona_provider::adapter::WireDialect {
+            self.inner.dialect(model)
         }
 
         fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
@@ -2681,7 +2687,7 @@ mod tests {
             &self,
             request: LoweredRequest,
             credentials: Credentials,
-            cancel: CancelToken,
+            cancel: CancellationToken,
         ) -> verona_provider::adapter::ProviderStream {
             self.inner.stream(request, credentials, cancel)
         }

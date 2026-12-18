@@ -70,7 +70,7 @@ fn decode(s: &str, width: usize) -> ProviderStream {
     decoded_stream(
         decode::Decoder::new(None, None),
         stream::iter(packets),
-        CancelToken::new(),
+        CancellationToken::new(),
     )
 }
 
@@ -117,7 +117,7 @@ async fn streams_parallel_tool_calls_and_trailing_usage_over_the_shared_transpor
     let output = collect(chat.stream(
         wire,
         Credentials::ApiKey(Secret::new("fixture-key")),
-        CancelToken::new(),
+        CancellationToken::new(),
     ))
     .await
     .unwrap();
@@ -187,7 +187,7 @@ fn adjacency_omissions_and_every_source_survive_lowering() {
     assert_eq!(wire.transformations[0].change, Change::OmittedBound);
     assert_eq!(
         wire.unaccounted_sources(&input),
-        Vec::<&verona_provider::request::SourceRef>::new()
+        Vec::<&verona_provider::request::RequestSourceRef>::new()
     );
     for mapping in wire.source_map.mappings() {
         assert!(body.pointer(&mapping.pointer).is_some(), "{mapping:?}");
@@ -200,6 +200,22 @@ fn adjacency_omissions_and_every_source_survive_lowering() {
         chat.lower(&input),
         Err(LowerError::Unsupported { .. })
     ));
+}
+
+#[test]
+fn request_settings_stay_under_the_provider_name() {
+    let chat = client("https://example.test/v1");
+    let mut input = request();
+    let dialect = chat.dialect(&input.model);
+    assert_eq!(dialect, WireDialect::ChatCompletions);
+    let key = dialect.extras_key("custom");
+    assert_eq!(key, chat.info().id);
+    input.extras.insert(
+        key.to_owned(),
+        serde_json::Map::from_iter([("temperature".to_owned(), json!(0.25))]),
+    );
+    let body: Value = serde_json::from_slice(&chat.lower(&input).unwrap().body).unwrap();
+    assert_eq!(body["temperature"], 0.25);
 }
 
 #[test]
@@ -286,13 +302,13 @@ async fn cancellation_and_status_errors_do_not_replay_or_echo_private_diagnostic
         .mount(&server)
         .await;
     let wire = chat.lower(&request()).unwrap();
-    let token = CancelToken::new();
+    let token = CancellationToken::new();
     token.cancel();
     assert!(matches!(
         collect(chat.stream(wire.clone(), Credentials::None, token)).await,
         Err(ProviderError::Cancelled)
     ));
-    let err = collect(chat.stream(wire, Credentials::None, CancelToken::new()))
+    let err = collect(chat.stream(wire, Credentials::None, CancellationToken::new()))
         .await
         .unwrap_err();
     assert!(!format!("{err:?}").contains("private"));
@@ -427,7 +443,7 @@ async fn malformed_chunks_report_the_parse_category_and_position() {
 
 #[tokio::test]
 async fn cancellation_after_a_delta_keeps_the_exact_partial_output() {
-    let token = CancelToken::new();
+    let token = CancellationToken::new();
     let bytes = chunk(&json!({"content":"partial"}), None);
     let chunks = stream::iter([Ok(bytes.into_bytes())]).chain(stream::pending());
     let mut events = decoded_stream(decode::Decoder::new(None, None), chunks, token.clone());

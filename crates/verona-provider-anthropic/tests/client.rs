@@ -9,25 +9,31 @@
 //! skips itself when no key resolves; run it with
 //! `ANTHROPIC_API_KEY=... cargo test -p verona-provider-anthropic --test client -- --ignored`.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the opt-in live smoke test reads its base URL and model from the environment"
+)]
+
 use std::path::Path;
 use std::time::Duration;
 
 use futures::StreamExt;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
-use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter, Secret};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, Secret};
 use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
 use verona_provider::request::{
-    CanonicalRequest, ReasoningControls, ReasoningEffort, RequestItem, SourceRef, ToolDefinition,
+    CanonicalRequest, ReasoningControls, RequestItem, RequestSourceRef, ToolDefinition,
 };
 use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
 use verona_provider_anthropic::error::REQUEST_TOO_LARGE;
 use verona_provider_anthropic::wire::API_VERSION;
-use verona_types::BilledTokens;
+use verona_types::{BilledTokens, ReasoningEffort};
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -99,7 +105,7 @@ async fn collect(
     tokio::time::timeout(
         Duration::from_secs(20),
         client
-            .stream(request, credentials, CancelToken::new())
+            .stream(request, credentials, CancellationToken::new())
             .collect::<Vec<_>>(),
     )
     .await
@@ -411,7 +417,7 @@ async fn cancelling_while_waiting_for_headers_stops_at_once() {
         .mount(&server)
         .await;
     let client = client_for(&server);
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let events = client.stream(hello(&client), api_key(), cancel.clone());
     let canceller = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -533,7 +539,7 @@ async fn a_streamed_tool_call_exchange_end_to_end() {
     let lowered = client.lower(&request).expect("turn 2 lowers");
     assert_eq!(
         lowered.unaccounted_sources(&request),
-        Vec::<&SourceRef>::new()
+        Vec::<&RequestSourceRef>::new()
     );
     let turn_2 = accumulate(collect(&client, lowered, api_key()).await);
     assert!(turn_2.is_complete());
@@ -659,7 +665,7 @@ async fn live_smoke_test() {
     let events = tokio::time::timeout(
         Duration::from_secs(120),
         client
-            .stream(lowered, credentials, CancelToken::new())
+            .stream(lowered, credentials, CancellationToken::new())
             .collect::<Vec<_>>(),
     )
     .await
@@ -713,88 +719,17 @@ async fn zero_remaining_request_quota_stops_a_second_messages_post() {
 }
 
 #[tokio::test]
-async fn whole_request_count_posts_native_content_and_tools_without_generation_options() {
-    use verona_content::block::{ImageBlock, MediaSource};
-    use verona_provider::request::SystemBlock;
-    use verona_tokens::estimator::{Precision, TokenEstimate, TokenEstimator};
-
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/gateway/v1/messages/count_tokens"))
-        .and(header("x-api-key", SECRET))
-        .and(header("anthropic-version", API_VERSION))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"input_tokens": 121})))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let client = client_for(&server)
-        .with_base_url(&format!("{}/gateway", server.uri()))
-        .unwrap();
-    let mut request = CanonicalRequest::new("claude-opus-5-5");
-    request
-        .preamble
-        .system
-        .push(SystemBlock::new("s", "Use the diagram."));
-    request.preamble.tools.push(ToolDefinition::function(
-        "t",
-        "label",
-        "Label the diagram",
-        json!({"type":"object"}),
-    ));
-    let mut message = Item::text(Role::User, "Which label?");
-    message.content.push(ContentBlock::Image(ImageBlock {
-        source: MediaSource::Url {
-            url: "https://example.org/diagram.png".into(),
-        },
-    }));
-    request.items.push(RequestItem::new("u", message));
-    request.extras.insert(
-        "anthropic".into(),
-        json!({
-            "betas":["fast-mode-2026-02-01"],"cache_control":{"type":"ephemeral"},
-            "speed":"fast","temperature":0.5,
-        })
-        .as_object()
-        .unwrap()
-        .clone(),
-    );
-    let lowered = client.lower(&request).unwrap();
-    let credentials = api_key();
-    let estimator = client.token_estimator(&request.model, &credentials);
-    let count = estimator
-        .count_lowered(lowered.as_count_request())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(count, TokenEstimate::new(121, Precision::Exact));
-    let [sent] = &server.received_requests().await.unwrap()[..] else {
-        panic!("one count")
-    };
-    let betas: Vec<_> = sent
-        .headers
-        .get_all("anthropic-beta")
-        .iter()
-        .flat_map(|value| value.to_str().unwrap().split(','))
-        .map(str::trim)
-        .collect();
-    assert_eq!(betas, ["fast-mode-2026-02-01", "token-counting-2024-11-01"]);
-    let actual: Value = sent.body_json().unwrap();
-    let mut expected: Value = serde_json::from_slice(&lowered.body).unwrap();
-    for name in ["max_tokens", "stream", "temperature"] {
-        assert!(
-            expected.as_object_mut().unwrap().remove(name).is_some(),
-            "{name}"
-        );
-    }
-    assert_eq!(actual, expected);
-    assert_eq!(actual["messages"][0]["content"][1]["type"], "image");
-    assert_eq!(actual["tools"][0]["name"], "label");
-}
-
-#[tokio::test]
 async fn invalid_count_responses_do_not_become_zero_or_offline_counts() {
-    use verona_tokens::estimator::TokenEstimator;
+    use verona_tokens::estimator::{CountMessage, CountRequest, TokenEstimator};
 
+    let request = CountRequest {
+        model: "claude-opus-4-7".into(),
+        messages: vec![CountMessage {
+            role: "user".into(),
+            text: "hello".into(),
+        }],
+        ..CountRequest::default()
+    };
     for (response, expected) in [
         (
             ResponseTemplate::new(200).set_body_json(json!({"ignored": 0})),
@@ -816,12 +751,8 @@ async fn invalid_count_responses_do_not_become_zero_or_offline_counts() {
             .mount(&server)
             .await;
         let client = client_for(&server);
-        let lowered = hello(&client);
-        let estimator = client.token_estimator(&lowered.model, &Credentials::None);
-        let error = estimator
-            .count_lowered(lowered.as_count_request())
-            .await
-            .unwrap_err();
+        let estimator = client.token_estimator(&"claude-opus-4-7".into(), &Credentials::None);
+        let error = estimator.count_request(&request).await.unwrap_err();
         assert!(error.to_string().contains(expected), "{error}");
     }
 }

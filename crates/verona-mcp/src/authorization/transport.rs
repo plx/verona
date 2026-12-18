@@ -36,16 +36,16 @@ impl StreamableHttpClient for Client {
         &self,
         uri: Arc<str>,
         message: ClientJsonRpcMessage,
-        session: Option<Arc<str>>,
+        session_id: Option<Arc<str>>,
         _: Option<String>,
-        headers: Headers,
+        custom_headers: Headers,
     ) -> Result<StreamableHttpPostResponse, Failure> {
         self.post_message_with_response_limits(
             uri,
             message,
-            session,
+            session_id,
             None,
-            headers,
+            custom_headers,
             StreamableHttpResponseLimits::default(),
         )
         .await
@@ -55,9 +55,9 @@ impl StreamableHttpClient for Client {
         &self,
         uri: Arc<str>,
         message: ClientJsonRpcMessage,
-        session: Option<Arc<str>>,
+        session_id: Option<Arc<str>>,
         _: Option<String>,
-        headers: Headers,
+        custom_headers: Headers,
         limit: usize,
     ) -> Result<StreamableHttpPostResponse, Failure> {
         self.auth
@@ -65,9 +65,9 @@ impl StreamableHttpClient for Client {
                 self.http.post_message_with_max_sse_event_size(
                     uri.clone(),
                     message.clone(),
-                    session.clone(),
+                    session_id.clone(),
                     bearer,
-                    headers.clone(),
+                    custom_headers.clone(),
                     limit,
                 )
             })
@@ -78,9 +78,9 @@ impl StreamableHttpClient for Client {
         &self,
         uri: Arc<str>,
         message: ClientJsonRpcMessage,
-        session: Option<Arc<str>>,
+        session_id: Option<Arc<str>>,
         _: Option<String>,
-        headers: Headers,
+        custom_headers: Headers,
         limits: StreamableHttpResponseLimits,
     ) -> Result<StreamableHttpPostResponse, Failure> {
         self.auth
@@ -88,9 +88,9 @@ impl StreamableHttpClient for Client {
                 self.http.post_message_with_response_limits(
                     uri.clone(),
                     message.clone(),
-                    session.clone(),
+                    session_id.clone(),
                     bearer,
-                    headers.clone(),
+                    custom_headers.clone(),
                     limits,
                 )
             })
@@ -100,14 +100,18 @@ impl StreamableHttpClient for Client {
     async fn delete_session(
         &self,
         uri: Arc<str>,
-        session: Arc<str>,
+        session_id: Arc<str>,
         _: Option<String>,
-        headers: Headers,
+        custom_headers: Headers,
     ) -> Result<(), Failure> {
         self.auth
             .send(&uri, |bearer| {
-                self.http
-                    .delete_session(uri.clone(), session.clone(), bearer, headers.clone())
+                self.http.delete_session(
+                    uri.clone(),
+                    session_id.clone(),
+                    bearer,
+                    custom_headers.clone(),
+                )
             })
             .await
     }
@@ -115,17 +119,17 @@ impl StreamableHttpClient for Client {
     async fn get_stream(
         &self,
         uri: Arc<str>,
-        session: Option<Arc<str>>,
-        event: Option<String>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
         _: Option<String>,
-        headers: Headers,
+        custom_headers: Headers,
     ) -> Result<Events, Failure> {
         self.get_stream_with_max_sse_event_size(
             uri,
-            session,
-            event,
+            session_id,
+            last_event_id,
             None,
-            headers,
+            custom_headers,
             StreamableHttpResponseLimits::default().max_sse_event_size,
         )
         .await
@@ -134,20 +138,20 @@ impl StreamableHttpClient for Client {
     async fn get_stream_with_max_sse_event_size(
         &self,
         uri: Arc<str>,
-        session: Option<Arc<str>>,
-        event: Option<String>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
         _: Option<String>,
-        headers: Headers,
+        custom_headers: Headers,
         limit: usize,
     ) -> Result<Events, Failure> {
         self.auth
             .send(&uri, |bearer| {
                 self.http.get_stream_with_max_sse_event_size(
                     uri.clone(),
-                    session.clone(),
-                    event.clone(),
+                    session_id.clone(),
+                    last_event_id.clone(),
                     bearer,
-                    headers.clone(),
+                    custom_headers.clone(),
                     limit,
                 )
             })

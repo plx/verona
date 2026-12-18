@@ -197,11 +197,7 @@ impl AgentLoop {
             prepared.input.preamble_ref,
             true,
         )?;
-        let Some(model) = self
-            .providers
-            .catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
-        else {
+        let Some(model) = self.providers.catalog.get(&choice.provider, &choice.model) else {
             return Ok(None);
         };
         let limits = fit_thresholds(
@@ -220,7 +216,14 @@ impl AgentLoop {
         dispatch.deadline = deadline;
         invocations.push(invocation);
         let (observed, output) = self
-            .send_summary(dispatch, &choice, &provider, prepared.lowered, &estimate)
+            .send_summary(
+                dispatch,
+                &choice,
+                &provider,
+                prepared.lowered,
+                &estimate,
+                op.context.cancellation(),
+            )
             .await?;
         let Some(output) = output else {
             return Ok(Some(Outcome {
@@ -258,17 +261,13 @@ impl AgentLoop {
         choice: &Resolution,
         provider: &RoleProvider,
     ) -> Result<Option<PreparedInvocation>, LoopError> {
-        let Some(model) = self
-            .providers
-            .catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
-        else {
+        let Some(model) = self.providers.catalog.get(&choice.provider, &choice.model) else {
             return Ok(None);
         };
         let mut config = model_config(
             &ModelConfig::new(choice.model.as_str()),
             choice,
-            &provider.adapter.info().id,
+            &*provider.adapter,
         )?;
         // No role parameter can add tools or override the isolated input.
         if model.kind != ModelKind::Llm

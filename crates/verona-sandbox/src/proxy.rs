@@ -36,6 +36,7 @@ use verona_exec::{
     process::Shell,
     shell_tool::{ProxyService, ShellEgress},
 };
+use verona_model::id::OperationId;
 
 const LIMIT: usize = 1024 * 1024;
 const CONNECTIONS: usize = 16;
@@ -43,17 +44,17 @@ const CONNECTIONS: usize = 16;
 #[derive(Clone, Debug)]
 pub(super) struct Proxy {
     domain: String,
-    operation: String,
+    operation: OperationId,
     used: Arc<AtomicBool>,
     #[cfg(test)]
     fixture: Option<std::net::SocketAddr>,
 }
 
 impl Proxy {
-    pub(super) fn new(domain: &str, operation: &str) -> Self {
+    pub(super) fn new(domain: &str, operation: OperationId) -> Self {
         Self {
             domain: domain.to_owned(),
-            operation: operation.to_owned(),
+            operation,
             used: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             fixture: None,
@@ -151,7 +152,7 @@ impl ShellEgress for Proxy {
         &self.domain
     }
 
-    fn open(&self, operation: &str, worker: &mut Shell) -> io::Result<ProxyService> {
+    fn open(&self, operation: OperationId, worker: &mut Shell) -> io::Result<ProxyService> {
         if operation != self.operation || self.used.swap(true, Ordering::Relaxed) {
             return Err(io::Error::other(
                 "shell proxy approval expired or mismatched",

@@ -9,6 +9,10 @@ to `verona-context`.
   returns a `TruncationRecord`. `SpillHandle`'s text form, `spill:` and 64
   hex digits, appears in model-visible markers and is parsed back from
   model input, so it stays byte-identical.
+- `ReadWindow` and `SpillPage` keep their JSON. Their lines are
+  `LineNumber`s, an empty page's `first_line` and `last_line` are `None` and
+  serialize as 0, and a window's `start` of 0 still reads as line 1.
+  ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))
 - A limit the model sees is enforced in the unit its schema advertises.
   `archive_search` counts characters, as its `maxLength` does. Today
   `tool_search` advertises 256 characters and checks 256 bytes (#738).

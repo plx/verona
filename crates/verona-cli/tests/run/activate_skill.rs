@@ -86,6 +86,16 @@ async fn grouped_activations_load_once_and_bundled_reads_and_scripts_use_normal_
                         json!({"path":"skill://guide/references/data.txt"}),
                     ),
                     (
+                        "wide",
+                        "read",
+                        json!({"path":"skill://\u{ff47}\u{ff55}\u{ff49}\u{ff44}\u{ff45}/references/data.txt"}),
+                    ),
+                    (
+                        "invalid",
+                        "read",
+                        json!({"path":"skill://Guide/references/data.txt"}),
+                    ),
+                    (
                         "script",
                         "shell",
                         json!({"command":"sh .verona/skills/guide/scripts/check.sh"}),
@@ -140,16 +150,34 @@ async fn grouped_activations_load_once_and_bundled_reads_and_scripts_use_normal_
     for id in ["first", "ordinary", "extra", "again"] {
         assert_ne!(tool_result(&requests[1], id)["is_error"], true);
     }
-    assert!(
-        tool_result(&requests[2], "file")["content"]
-            .to_string()
-            .contains("Immutable observation from bundle.")
-    );
+    assert_bundled_reads(&requests[2]);
     assert_eq!(
         std::fs::read_to_string(f.0.join("skill-effect")).unwrap(),
         "ran bundled check"
     );
     assert_activation_journal(&f);
+}
+
+/// `skill://` reads by the stored name and by a full-width spelling of it
+/// both resolve; a name that breaks the naming rule is refused.
+#[cfg(unix)]
+fn assert_bundled_reads(request: &Value) {
+    for id in ["file", "wide"] {
+        assert!(
+            tool_result(request, id)["content"]
+                .to_string()
+                .contains("Immutable observation from bundle."),
+            "{id}"
+        );
+    }
+    let invalid = tool_result(request, "invalid");
+    assert_eq!(invalid["is_error"], true);
+    assert!(
+        invalid["content"]
+            .to_string()
+            .contains("invalid skill name: use lowercase letters, numbers or hyphens"),
+        "{invalid}"
+    );
 }
 
 #[cfg(unix)]
@@ -159,7 +187,8 @@ fn assert_activation_journal(f: &Fixture) {
     use verona_model::{entry::EntryBody, id::Seq, transition::ContextTransition};
     use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
     let data = StorageLayout::under_home(f.0.join("home"))
-        .project_data(&ProjectIdentity::resolve(&f.0).expect("fixture project"));
+        .project_data(&ProjectIdentity::resolve(&f.0).expect("fixture project"))
+        .expect("project data");
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).expect("fixture store");
     let rows = store
         .read_events(
@@ -331,6 +360,16 @@ async fn a_skill_cannot_grant_file_or_shell_permissions() {
                         "file",
                         "read",
                         json!({"path":"skill://guide/references/data.txt"}),
+                    ),
+                    (
+                        "wide",
+                        "read",
+                        json!({"path":"skill://\u{ff47}\u{ff55}\u{ff49}\u{ff44}\u{ff45}/references/data.txt"}),
+                    ),
+                    (
+                        "invalid",
+                        "read",
+                        json!({"path":"skill://Guide/references/data.txt"}),
                     ),
                     (
                         "script",

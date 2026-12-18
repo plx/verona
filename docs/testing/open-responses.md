@@ -27,7 +27,9 @@ requests encrypted reasoning for replay, so first verify that a deployment
 supports that field as well as the chosen effort and summary.
 
 A provider name scopes extras, limits and native replay. Use a different
-name when changing deployments. Provider-bound items are omitted on copy
+name when changing deployments. The client reports the Responses wire
+dialect, so the engine builds each request with the Responses conversation
+rules, as it does for OpenAI. Provider-bound items are omitted on copy
 or transfer. Phase labels have no canonical text field. For labeled
 assistant history the client preserves the terminal event alongside the
 visible text. A host can replay the original messages as provider-bound
@@ -46,9 +48,10 @@ and credential's rate limits. Quota headers on an accepted upgrade and
 
 ```rust
 use futures::TryStreamExt;
+use tokio_util::sync::CancellationToken;
 use verona_content::item::{Item, Role};
 use verona_provider::{
-    adapter::{CancelToken, Credentials},
+    adapter::Credentials,
     event::ResponseAccumulator,
     request::{CanonicalRequest, RequestItem},
 };
@@ -62,7 +65,7 @@ history.items.push(RequestItem::new("q1", Item::text(Role::User, "Count to two."
 
 let turn = conversation.turn(&history, "a1")?;
 // Inspect turn.lowered() here for the exact message and its source map.
-let mut events = turn.stream(CancelToken::new());
+let mut events = turn.stream(CancellationToken::new());
 let mut reply = ResponseAccumulator::new();
 while let Some(event) = events.try_next().await? {
     reply.apply(&event)?;
@@ -81,7 +84,7 @@ sending a result. The frozen message maps the replaced sources to the
 response ID and shifts new input pointers to their actual wire positions.
 
 For standalone compaction call
-`conversation.compact(&history)?.send(CancelToken::new()).await?`
+`conversation.compact(&history)?.send(CancellationToken::new()).await?`
 between turns. The request sends full input, the model, instructions and
 an optional `prompt_cache_key`. It clears the old connection. The client
 bounds the reply at 16 MiB, retains the opaque window in memory and sends

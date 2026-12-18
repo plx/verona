@@ -117,7 +117,7 @@ macro_rules! payloads {
         ///
         /// Each variant is the record for one kind, written as the event's
         /// `data`. A kind with no variant here is read as a raw event.
-        #[derive(Debug, Clone, PartialEq)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
         pub enum Payload {
             $( $(#[doc = $doc])+ $variant($record), )+
         }
@@ -317,7 +317,7 @@ pub enum ApplyError {
     DuplicateNote(NoteId),
     /// The recorded rule or its confirmation is invalid.
     #[error(transparent)]
-    Learned(#[from] crate::learned::Error),
+    Learned(#[from] crate::learned::LearnedRuleError),
     /// A snapshot failed to name the preceding observation for its source.
     #[error("snapshot for {0} does not follow its recorded predecessor")]
     SnapshotMismatch(String),
@@ -1104,6 +1104,7 @@ mod tests {
             control_revision_ref: defined_by(),
             adapter_id: "anthropic".to_owned(),
             adapter_version: "1".to_owned(),
+            wire_dialect: None,
             model_config_ref: obj("model"),
             request_ref: obj("request"),
             source_map_ref: None,
@@ -2114,7 +2115,7 @@ mod tests {
 
     /// One generated journal step: a typed payload, or a raw event when
     /// `None`. Ids come from small pools so that steps refer to each other.
-    #[allow(clippy::too_many_lines, reason = "one arm per kind of step")]
+    #[expect(clippy::too_many_lines, reason = "one arm per kind of step")]
     fn step() -> impl Strategy<Value = Option<Payload>> {
         let n = || 1_u128..5;
         let layers = [

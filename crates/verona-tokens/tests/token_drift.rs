@@ -1,6 +1,11 @@
 //! Compare single-message offline estimates to the actual count transport (#245).
 //! The live test requires explicit opt-in. Every other test uses local fixtures.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the opt-in live test reads its switch, key and report files from the environment"
+)]
+
 use std::{env, fs::OpenOptions, io::Write, time::Duration};
 
 use proptest::prelude::*;
@@ -9,7 +14,6 @@ use tokio::time::timeout;
 use verona_provider::{
     adapter::{Credentials, Secret},
     http::{HttpClient, HttpConfig, ProxyConfig},
-    request::ModelId,
 };
 use verona_provider_anthropic::client::AnthropicClient;
 use verona_tokens::{
@@ -17,7 +21,7 @@ use verona_tokens::{
     endpoint::InputEstimate,
     estimator::{CountMessage, CountRequest, TokenEstimator},
 };
-use verona_types::BilledTokens;
+use verona_types::{BilledTokens, ModelId};
 
 use wiremock::{
     Mock, MockServer, ResponseTemplate,

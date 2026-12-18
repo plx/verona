@@ -13,10 +13,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- Model ids are parsed by one grammar. Today `base_model_id`,
-  `bedrock::claude`, `ModelFamily::for_model_id` and `verona-tokens`'
-  `ClaudeEstimator::for_model` each parse their own way, so
-  `us.anthropic.claude-sonnet-4-6` gets no family (#786).
+- Model ids are parsed by one grammar, `verona_types::ModelIdParts`. Read
+  a prefix, base id, line, version or date through it, never by slicing
+  the id.
 - `bedrock::claude` never infers or replaces a Bedrock inference profile.
 - `Catalog::thaw` reads every catalog a session has frozen. A PR that
   changes the serde form of `Model` says whether `Catalog::freeze` output
@@ -24,7 +23,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A change to `crates/verona-catalog/data/models-dev.json` updates
   `SNAPSHOT_DATE`.
 - `CatalogCache::refresh` publishes only a validated document, atomically
-  under `refresh.lock`. Today it does the file work inline in its
+  under `refresh.lock`, and measures the cache's age by its `Clock`
+  (`CatalogCache::with_clock`). Today it does the file work inline in its
   `async fn` (#793) and caps the body with its own loop (#749).
 - A cost is `None` when a count or price is missing, never zero.
 
@@ -32,10 +32,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `Pricing` holds `UsdPerMTok` rates, and costs are `Usd`
   (`verona-types`). Price tokens with `UsdPerMTok::cost`.
-- `ProviderId` and `ModelId` live here until #759 moves them to
-  `verona-types`; `Catalog::get` takes both as `&str` until then.
-- `ModelKind` has a twin, `verona-roles`' `RoleKind` (#777). `ModelFamily`
-  is not the tokenizer's `TokenizerFamily`.
+- Use `verona_types::{ProviderId, ModelId}`, not the deprecated aliases in
+  `model` (#759). Pass `Catalog::get` the typed ids where you hold them.
+  Today `InvocationUsage` holds them as `String` (#759).
+- `ModelKind` is also the kind of model a role needs; `verona-roles`'
+  `RoleKind` is a deprecated alias of it. `ModelFamily` is not the
+  tokenizer's `TokenizerFamily`.
 - `Model`'s `context_window`, `input_limit` and `output_limit` are
   `BilledTokens`. The models.dev mirror `RawLimit` stays `u64` and converts
   once.

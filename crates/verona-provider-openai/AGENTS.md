@@ -8,7 +8,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `client::ResponsesTransport`, `stream::StreamDecoder` and
   `error::classify`. Azure and Open Responses go through them.
 - Owns `cuts::ResponsesRules`, the cut rules of every Responses adapter.
-  Today `verona-core` picks them only for the adapter id `openai` (#731).
 - Model facts come from the catalog. Today `lower::lower` reads the bundled
   snapshot, and nothing calls `OpenAiClient::with_catalog` (#799).
 
@@ -31,8 +30,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `Usage`, `StopReason` and `ReasoningEffort` come from `verona-provider`;
-  `wire::sdk` is the `async-openai` wire form.
+- `Usage` and `StopReason` come from `verona-provider`, and
+  `ReasoningEffort` from `verona-types`; `wire::sdk` is the `async-openai`
+  wire form.
 - `OutputLimits.max_output_tokens` is a `BilledTokens`; `Body` keeps the
   API's `u32`. Fill it only through `max_output_tokens` in
   `crates/verona-provider-openai/src/lower.rs`, which returns

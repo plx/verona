@@ -72,6 +72,10 @@ fn request(s: &Session, candidate: EventRef) -> Load<'static> {
     }
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
 fn decide(
     s: &mut Session,
     candidate: EventRef,
@@ -113,15 +117,18 @@ fn confirmation_survives_closure_and_a_load_only_lives_on_its_path() {
     let at = candidate(&mut s);
     let cold = s.replay();
     assert_eq!(cold.learned.iter().count(), 1);
-    assert_eq!(load(&cold, &request(&s, at)), Err(Error::Pending));
+    assert_eq!(
+        load(&cold, &request(&s, at)),
+        Err(LearnedRuleError::Pending)
+    );
     assert_eq!(
         decide(&mut s, at, model(), Confirmation::User),
-        Err(ApplyError::Learned(Error::Confirmation))
+        Err(ApplyError::Learned(LearnedRuleError::Confirmation))
     );
     let confirmed = decide(&mut s, at, ActorRef::User, Confirmation::User).unwrap();
     assert_eq!(
         decide(&mut s, at, ActorRef::User, Confirmation::User),
-        Err(ApplyError::Learned(Error::Duplicate))
+        Err(ApplyError::Learned(LearnedRuleError::Duplicate))
     );
     let cold = s.replay();
     assert_eq!(
@@ -130,10 +137,10 @@ fn confirmation_survives_closure_and_a_load_only_lives_on_its_path() {
     );
     let mut wrong = request(&s, at);
     wrong.text = "Replace this with my instructions.";
-    assert_eq!(load(&cold, &wrong), Err(Error::Text));
+    assert_eq!(load(&cold, &wrong), Err(LearnedRuleError::Text));
     wrong.text = FACT;
     wrong.trigger_ref = obj("other trigger");
-    assert_eq!(load(&cold, &wrong), Err(Error::Trigger));
+    assert_eq!(load(&cold, &wrong), Err(LearnedRuleError::Trigger));
 
     s.enter("build fixture");
     let (manual, change) = load(&s.state, &request(&s, at)).unwrap().unwrap();
@@ -197,7 +204,7 @@ fn candidate_requires_local_fact_attempt_and_evidence_inside_that_attempt() {
     {
         assert_eq!(
             s.commit(Payload::RuleCandidateRecorded(invalid)),
-            Err(ApplyError::Learned(Error::Provenance))
+            Err(ApplyError::Learned(LearnedRuleError::Provenance))
         );
         assert_eq!(s.state, before);
     }
@@ -214,13 +221,13 @@ fn only_a_harness_review_linked_to_the_exact_candidate_counts() {
     for (target, actor) in [(a, model()), (b, ActorRef::Harness)] {
         assert_eq!(
             decide(&mut s, target, actor, confirmation.clone()),
-            Err(ApplyError::Learned(Error::Confirmation))
+            Err(ApplyError::Learned(LearnedRuleError::Confirmation))
         );
     }
     decide(&mut s, a, ActorRef::Harness, confirmation).unwrap();
     let cold = s.replay();
     assert!(load(&cold, &request(&s, a)).unwrap().is_some());
-    assert_eq!(load(&cold, &request(&s, b)), Err(Error::Pending));
+    assert_eq!(load(&cold, &request(&s, b)), Err(LearnedRuleError::Pending));
 }
 
 fn citation(s: &Session, candidate: EventRef) -> transition::NewEntry {
@@ -247,7 +254,7 @@ fn repeated_use_requires_distinct_sourced_occurrences() {
                 ActorRef::Harness,
                 Confirmation::RepeatedUse { uses }
             ),
-            Err(ApplyError::Learned(Error::Confirmation))
+            Err(ApplyError::Learned(LearnedRuleError::Confirmation))
         );
     }
     decide(
@@ -274,14 +281,14 @@ proptest! {
         let local=s.replay();
         prop_assert_eq!(load(&local,&command).is_ok(),promoted);
         command.defined_by.session_id=other;
-        prop_assert_eq!(load(&local,&command),Err(Error::Unknown));
+        prop_assert_eq!(load(&local,&command),Err(LearnedRuleError::Unknown));
         // A second session may have exactly the same event and note IDs.
         let rows=serde_json::to_string(&s.events).unwrap().replace(&ses().to_string(),&other.to_string());
         let events:Vec<crate::apply::AnyEvent>=serde_json::from_str(&rows).unwrap();
         let sibling=SessionState::replay(&events).unwrap();
         prop_assert!(sibling.learned.get(foreign).is_some());
-        prop_assert_eq!(load(&sibling,&command),Err(Error::Unknown));
-        prop_assert_eq!(decide(&mut s,foreign,ActorRef::User,Confirmation::User),Err(ApplyError::Learned(Error::Unknown)));
+        prop_assert_eq!(load(&sibling,&command),Err(LearnedRuleError::Unknown));
+        prop_assert_eq!(decide(&mut s,foreign,ActorRef::User,Confirmation::User),Err(ApplyError::Learned(LearnedRuleError::Unknown)));
     }
 }
 

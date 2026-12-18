@@ -9,11 +9,12 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Skill**: a directory holding a `SKILL.md`, YAML front matter
   (`Metadata`) and a Markdown body, parsed by `Skill::parse`
   (`crates/verona-skills/src/skill.rs`).
-- **Skill name**: `Metadata.name`, a `String` normalized to NFKC: 1 to 64
-  characters, lowercase letters, digits and single inner hyphens, equal to its
-  directory's name. Lookups such as `Snapshot::package` compare the model's
-  text without normalizing it; #775 adds `SkillName`. `verona-commands` copies
-  the front matter split; #757 keeps one.
+- **Skill name**: `SkillName` (`crates/verona-skills/src/skill.rs`), text
+  normalized to NFKC and then checked: 1 to 64 characters, lowercase
+  letters, digits and single inner hyphens. `Metadata.name` also equals its
+  directory's name. Lookups such as `Snapshot::package` take a `SkillName`,
+  so the model's text is normalized first. `verona-commands` copies the
+  front matter split; #757 keeps one.
 - **Root and boundary**: a `Root` (`crates/verona-skills/src/discover.rs`)
   is a directory whose children may be skills, plus the boundary that every
   resolved file must stay inside. `standard_roots` lists `.verona`,
@@ -22,7 +23,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   three under the home directory. Earlier roots win.
 - **Package root**: the physical directory of one skill. `load_skill`
   returns it for running bundled scripts, and `skill://NAME/path` names a
-  bundled file (`resolve_resource`, `crates/verona-skills/src/load.rs`).
+  bundled file (`resource_uri`, `parse_resource_uri` and `resolve_resource`,
+  `crates/verona-skills/src/load.rs`).
 - **Skill catalog**: `Snapshot` (`crates/verona-skills/src/snapshot.rs`),
   the skills frozen for one epoch, each an `Available` with its
   `manual_ref`. Its `Inclusion` is `listed`, `shadowed` by an earlier skill

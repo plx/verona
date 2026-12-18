@@ -20,11 +20,10 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::Value;
-use verona_types::BilledTokens;
+use verona_types::{BilledTokens, ModelId, ProviderId};
 
 use crate::model::{
-    Catalog, CatalogError, Features, Modalities, Modality, Model, ModelId, ModelKind, ModelStatus,
-    Pricing, ProviderId,
+    Catalog, CatalogError, Features, Modalities, Modality, Model, ModelKind, ModelStatus, Pricing,
 };
 
 /// The day the bundled snapshot was fetched, as `YYYY-MM-DD`.

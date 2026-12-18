@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use verona_tools::{
-    context::ToolContext,
+    context::{ToolContext, test_operation_id},
     meta::ToolMeta,
     registry::{ToolOrigin, ToolRegistry},
     result::{ToolError, ToolResult},
@@ -88,7 +88,8 @@ async fn qualified_names_dispatch_to_the_correct_session_source_and_preserve_hos
         .attach_source(second.clone(), SourceTrust::Untrusted, client)
         .await
         .expect("client");
-    let context = ToolContext::new("op42");
+    let operation = test_operation_id(42);
+    let context = ToolContext::new(operation);
     for (name, expected, trust) in [
         ("plugin__search", "plugin", SourceTrust::Trusted),
         ("mcp__client__search", "client", SourceTrust::Untrusted),
@@ -102,7 +103,7 @@ async fn qualified_names_dispatch_to_the_correct_session_source_and_preserve_hos
         assert_eq!(entry.meta().read_only, trust == SourceTrust::Trusted);
         assert_eq!(
             registry.call(name, &context, json!(12)).await.joined_text(),
-            format!("{expected} search op42 12")
+            format!("{expected} search {operation} 12")
         );
     }
     drop(ctx);
@@ -200,7 +201,7 @@ proptest! {
                 *source.catalog.lock().expect("catalog") = names.iter().cloned().collect();
                 tx.send(()).expect("notify");
                 registry.refresh_source(&origin).await.expect("refresh");
-                let actual: BTreeSet<_> = registry.names().map(ToString::to_string).collect();
+                let actual: BTreeSet<_> = registry.names().map(str::to_owned).collect();
                 let expected = names.iter().map(|n| origin.qualify(n)).collect::<BTreeSet<_>>();
                 prop_assert_eq!(actual, expected);
             }
@@ -301,11 +302,16 @@ async fn an_attached_source_cannot_replace_an_independent_tool() {
         registry.refresh_source(&fixed).await.expect("fixed"),
         SourceUpdate::Unchanged
     );
+    let operation = test_operation_id(1);
     assert_eq!(
         registry
-            .call("mcp__fixed__first", &ToolContext::new("op"), Value::Null)
+            .call(
+                "mcp__fixed__first",
+                &ToolContext::new(operation),
+                Value::Null
+            )
             .await
             .joined_text(),
-        "local first op null"
+        format!("local first {operation} null")
     );
 }

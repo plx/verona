@@ -8,13 +8,15 @@ mod select;
 mod tree;
 
 use std::{
+    borrow::Borrow,
     collections::BTreeMap,
     fs,
-    path::{Path, PathBuf},
+    ops::Deref,
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 /// Default maximum size for a single untracked file, in bytes (10 MB).
 pub const DEFAULT_UNTRACKED_LIMIT: u64 = 10_000_000;
@@ -26,13 +28,99 @@ pub struct Snapshot {
     /// Full object ID of a Git tree in this project's checkpoint database.
     pub tree: String,
     /// Workspace-relative paths omitted for exceeding the untracked file limit.
-    /// JSON keeps each name exactly. A UTF-8 name is a string, and any other
-    /// name is an object whose `bytes` field holds lowercase hexadecimal.
-    #[serde(with = "names")]
-    pub skipped: Vec<PathBuf>,
+    pub skipped: Vec<CheckpointPath>,
     /// Private blob ID naming the paths excluded when this snapshot was taken.
     /// Different captures can have identical trees but different coverage.
     pub exclusions: String,
+}
+
+/// A workspace-relative path that a checkpoint names.
+///
+/// It is not empty, every component is a plain name, and no component is
+/// `.git` in any ASCII case. So joining it onto the workspace root always
+/// names a path inside the workspace and outside its Git directory, which is
+/// what makes a restore safe. Every way to make one checks this, including
+/// decoding a stored [`Snapshot`].
+///
+/// JSON keeps each name exactly. A UTF-8 name is a string, and any other name
+/// is an object whose `bytes` field holds lowercase hexadecimal.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CheckpointPath(PathBuf);
+
+impl CheckpointPath {
+    /// Checks that `path` is one a checkpoint may name.
+    ///
+    /// # Errors
+    /// Rejects an empty path, and a path with a root, a prefix, a `.` or
+    /// `..` component, or a `.git` component.
+    pub fn new(path: impl Into<PathBuf>) -> Result<Self> {
+        let path = path.into();
+        ensure!(
+            !path.as_os_str().is_empty()
+                && path.components().all(|c| {
+                    matches!(c, Component::Normal(name) if !name.eq_ignore_ascii_case(".git"))
+                }),
+            "invalid checkpoint path {}",
+            path.display()
+        );
+        Ok(Self(path))
+    }
+
+    /// The path, relative to the workspace root.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Deref for CheckpointPath {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for CheckpointPath {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Borrow<Path> for CheckpointPath {
+    fn borrow(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl PartialEq<Path> for CheckpointPath {
+    fn eq(&self, other: &Path) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<PathBuf> for CheckpointPath {
+    fn eq(&self, other: &PathBuf) -> bool {
+        self.0 == *other
+    }
+}
+
+impl From<CheckpointPath> for PathBuf {
+    fn from(path: CheckpointPath) -> Self {
+        path.0
+    }
+}
+
+impl Serialize for CheckpointPath {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        names::serialize(&self.0, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CheckpointPath {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(names::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
 }
 
 /// File operations independent of context transitions and approval policy.
@@ -50,7 +138,7 @@ pub trait CheckpointStore {
     ///
     /// # Errors
     /// Returns an error if either tree cannot be read.
-    fn changed_paths(&self, before: &Snapshot, after: &Snapshot) -> Result<Vec<PathBuf>>;
+    fn changed_paths(&self, before: &Snapshot, after: &Snapshot) -> Result<Vec<CheckpointPath>>;
 
     /// Explicitly replace selected files with their saved versions and remove
     /// selected additions. This never resets the project's Git index or HEAD.
@@ -116,7 +204,7 @@ struct Entry {
     id: gix::ObjectId,
 }
 
-type Files = BTreeMap<PathBuf, Entry>;
+type Files = BTreeMap<CheckpointPath, Entry>;
 
 impl CheckpointStore for GitCheckpoints {
     fn snapshot(&self) -> Result<Snapshot> {
@@ -129,7 +217,7 @@ impl CheckpointStore for GitCheckpoints {
         })
     }
 
-    fn changed_paths(&self, before: &Snapshot, after: &Snapshot) -> Result<Vec<PathBuf>> {
+    fn changed_paths(&self, before: &Snapshot, after: &Snapshot) -> Result<Vec<CheckpointPath>> {
         if before.tree == after.tree {
             gix::ObjectId::from_hex(before.tree.as_bytes())?;
             return Ok(Vec::new());
@@ -163,7 +251,10 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
 /// file it skipped, so a lossy name would be unsafe. UTF-8 names keep the
 /// plain string form, so earlier descriptors keep their bytes.
 mod names {
-    use std::{borrow::Cow, path::PathBuf};
+    use std::{
+        borrow::Cow,
+        path::{Path, PathBuf},
+    };
 
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
 
@@ -182,38 +273,29 @@ mod names {
         bytes: String,
     }
 
-    pub(super) fn serialize<S: Serializer>(
-        paths: &[PathBuf],
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        let names = paths
-            .iter()
-            .map(|path| match path.to_str() {
-                Some(text) => Ok(Name::Text(text.into())),
-                // Names come from Git as bytes. Only a Unix name can be other
-                // than UTF-8, and its raw bytes are always available.
-                None => gix::path::into_bstr(path.as_path())
-                    .map(|bytes| Name::Raw(Raw { bytes: hex(&bytes) })),
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(ser::Error::custom)?;
-        serializer.collect_seq(names)
+    pub(super) fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        match path.to_str() {
+            Some(text) => Name::Text(text.into()),
+            // Names come from Git as bytes. Only a Unix name can be other
+            // than UTF-8, and its raw bytes are always available.
+            None => Name::Raw(Raw {
+                bytes: hex(&gix::path::into_bstr(path).map_err(ser::Error::custom)?),
+            }),
+        }
+        .serialize(serializer)
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<Vec<PathBuf>, D::Error> {
-        Vec::<Name<'_>>::deserialize(deserializer)?
-            .into_iter()
-            .map(|name| match name {
-                Name::Text(text) => Ok(PathBuf::from(text.into_owned())),
-                Name::Raw(Raw { bytes }) => {
-                    let bytes = unhex(&bytes)
-                        .ok_or_else(|| de::Error::custom("expected lowercase hex name bytes"))?;
-                    gix::path::from_bstring(bytes).map_err(de::Error::custom)
-                }
-            })
-            .collect()
+    ) -> Result<PathBuf, D::Error> {
+        match Name::deserialize(deserializer)? {
+            Name::Text(text) => Ok(PathBuf::from(text.into_owned())),
+            Name::Raw(Raw { bytes }) => {
+                let bytes = unhex(&bytes)
+                    .ok_or_else(|| de::Error::custom("expected lowercase hex name bytes"))?;
+                gix::path::from_bstring(bytes).map_err(de::Error::custom)
+            }
+        }
     }
 
     fn hex(bytes: &[u8]) -> String {

@@ -23,14 +23,22 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `LoweredRequest.headers`, a URL or an `ErrorDetail`.
 - Keep the serde form of what `verona-core` stores: `AdapterInfo`,
   `SourceMap`, `Transformation`, `DecodedResponse`.
+- Read the wall clock from the `HttpClient`'s `Clock`
+  (`HttpClient::with_clock`), never from `SystemTime`: a `retry-after`
+  date and a rate-limit reset are measured against it.
 - A WebSocket error keeps its cause, as `HttpError` does. Today `network`
   in `crates/verona-provider/src/ws.rs` drops it (#791).
 
 ## Types
 
-- Use `ModelId` (this crate keeps a copy until #759), `Usage`,
-  `ReasoningEffort` (#777) and `Secret` (a plain `String` until #755).
-  Adapter ids stay `String` until #785.
+- Use `verona_types::ModelId`, not the deprecated `request::ModelId`
+  (#759), and `Usage`, `verona_types::ReasoningEffort` and `Secret` (a
+  plain `String` until #755). Adapter ids stay `String` until #785. The
+  `quota` of `HttpClient::execute_model` is a quota scope, not a
+  registration key.
+- Build and read a `preamble:` source only with `RequestSourceRef::preamble`
+  and `as_preamble` (`crates/verona-provider/src/request.rs`). An adapter
+  reads no source but `ToolLoad::SEARCH_SOURCE`.
 - The request caps (`OutputLimits.max_output_tokens`,
   `ReasoningControls.budget_tokens`) are `BilledTokens`. An adapter whose
   API field is narrower narrows a cap once and refuses a count that does not
