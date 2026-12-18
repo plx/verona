@@ -14,11 +14,12 @@ use verona_provider::{
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpConfig, ProxyConfig},
     request::{
-        CanonicalRequest, Provenance, ReasoningControls, ReasoningEffort, RequestItem, SystemBlock,
-        ToolChoice, ToolDefinition,
+        CanonicalRequest, Provenance, ReasoningControls, RequestItem, SystemBlock, ToolChoice,
+        ToolDefinition,
     },
 };
 use verona_provider_compat::gemini::GeminiClient;
+use verona_types::ReasoningEffort;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path, query_param},

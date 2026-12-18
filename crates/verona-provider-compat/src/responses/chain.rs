@@ -15,7 +15,7 @@ use verona_provider::{
     event::{DecodedResponse, ProviderEvent, StopReason},
     http::HttpClient,
     ratelimit::{RateLimitKey, TokenBudget},
-    request::{CanonicalRequest, RequestItem, SourceRef},
+    request::{CanonicalRequest, RequestItem, RequestSourceRef},
     ws::{WsClient, WsConnection, WsResponse},
 };
 use verona_provider_openai::{client::ClientError, stream::StreamDecoder};
@@ -104,7 +104,7 @@ impl Conversation {
     pub fn turn<'a>(
         &'a mut self,
         request: &'a CanonicalRequest,
-        reply: impl Into<SourceRef>,
+        reply: impl Into<RequestSourceRef>,
     ) -> Result<Turn<'a>, LowerError> {
         if !self.profile.websocket || request.model != self.model {
             return Err(unsupported("WebSocket model"));
@@ -170,7 +170,7 @@ fn invalid(message: &str) -> ProviderError {
 pub struct Turn<'a> {
     conversation: &'a mut Conversation,
     request: &'a CanonicalRequest,
-    reply: SourceRef,
+    reply: RequestSourceRef,
     lowered: LoweredRequest,
 }
 
@@ -210,7 +210,7 @@ impl<'a> Turn<'a> {
 
 fn completed(
     request: &CanonicalRequest,
-    reply: SourceRef,
+    reply: RequestSourceRef,
     result: DecodedResponse,
 ) -> Option<Prefix> {
     let id = result.response_id?;

@@ -84,6 +84,7 @@ pub mod digest;
 mod duration;
 
 mod effort;
+pub use effort::ReasoningEffort;
 
 pub mod error;
 
@@ -105,6 +106,7 @@ pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
 mod newtype;
 
 mod permission;
+pub use permission::{ParsePermissionModeError, PermissionMode};
 
 mod provider;
 pub use provider::{ModelId, ProviderId};

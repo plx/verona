@@ -1615,7 +1615,9 @@ mod tests {
     use verona_model::operation::OperationState;
     use verona_model::session::SessionRenamed;
     use verona_provider::error::ErrorDetail;
-    use verona_provider::request::{Preamble, SystemBlock, ToolDefinition};
+    use verona_provider::request::{
+        Preamble, PreambleSource, RequestSourceRef, SystemBlock, ToolDefinition,
+    };
     use verona_store::journal::SqliteJournal;
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
@@ -1734,13 +1736,14 @@ mod tests {
                 .register(ToolOrigin::Builtin, meddle.clone())
                 .expect("register meddle");
             let preamble = RequestPreamble::from(Preamble {
-                system: vec![SystemBlock::new("preamble:system:0", "Be brief.")],
+                system: vec![SystemBlock::new(PreambleSource::System(0), "Be brief.")],
                 tools: tools
                     .definitions()
                     .into_iter()
                     .map(|tool| {
+                        let source = RequestSourceRef::preamble(PreambleSource::Tool(&tool.name));
                         ToolDefinition::function(
-                            format!("preamble:tool:{}", tool.name),
+                            source,
                             tool.name,
                             tool.description,
                             tool.input_schema,

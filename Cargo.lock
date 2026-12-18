@@ -7834,6 +7834,7 @@ dependencies = [
  "verona-config",
  "verona-content",
  "verona-syntax",
+ "verona-types",
 ]
 
 [[package]]
@@ -8054,6 +8055,7 @@ dependencies = [
  "verona-model",
  "verona-permissions",
  "verona-tools",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8092,6 +8094,7 @@ dependencies = [
  "verona-model",
  "verona-permissions",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]

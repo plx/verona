@@ -28,11 +28,12 @@ use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
 use verona_provider::request::{
-    CanonicalRequest, ReasoningControls, ReasoningEffort, RequestItem, SourceRef, ToolDefinition,
+    CanonicalRequest, ReasoningControls, RequestItem, RequestSourceRef, ToolDefinition,
 };
 use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
 use verona_provider_anthropic::error::REQUEST_TOO_LARGE;
 use verona_provider_anthropic::wire::API_VERSION;
+use verona_types::ReasoningEffort;
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -538,7 +539,7 @@ async fn a_streamed_tool_call_exchange_end_to_end() {
     let lowered = client.lower(&request).expect("turn 2 lowers");
     assert_eq!(
         lowered.unaccounted_sources(&request),
-        Vec::<&SourceRef>::new()
+        Vec::<&RequestSourceRef>::new()
     );
     let turn_2 = accumulate(collect(&client, lowered, api_key()).await);
     assert!(turn_2.is_complete());

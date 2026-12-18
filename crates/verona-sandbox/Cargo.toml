@@ -13,6 +13,7 @@ serde = { workspace = true }
 verona-exec = { workspace = true }
 verona-model = { workspace = true }
 verona-permissions = { workspace = true }
+verona-types = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 http-body-util = { workspace = true }

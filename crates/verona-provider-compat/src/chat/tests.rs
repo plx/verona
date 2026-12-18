@@ -186,7 +186,7 @@ fn adjacency_omissions_and_every_source_survive_lowering() {
     assert_eq!(wire.transformations[0].change, Change::OmittedBound);
     assert_eq!(
         wire.unaccounted_sources(&input),
-        Vec::<&verona_provider::request::SourceRef>::new()
+        Vec::<&verona_provider::request::RequestSourceRef>::new()
     );
     for mapping in wire.source_map.mappings() {
         assert!(body.pointer(&mapping.pointer).is_some(), "{mapping:?}");

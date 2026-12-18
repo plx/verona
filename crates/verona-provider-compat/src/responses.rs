@@ -38,13 +38,13 @@ use verona_provider::{
     },
     error::LowerError,
     http::{HttpClient, HttpConfig},
-    request::{CanonicalRequest, ReasoningEffort, ToolSpec},
+    request::{CanonicalRequest, ToolSpec},
 };
 use verona_provider_openai::{
     client::{ClientError, ResponsesTransport},
     lower,
 };
-use verona_types::ModelId;
+use verona_types::{ModelId, ReasoningEffort};
 
 /// Deployment setup errors. No model is contacted during setup.
 #[derive(Debug, Error)]
