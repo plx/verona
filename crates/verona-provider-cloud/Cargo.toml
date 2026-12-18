@@ -22,6 +22,7 @@ azure = [
     "dep:url",
     "dep:verona-provider",
     "dep:verona-provider-openai",
+    "dep:verona-types",
 ]
 bedrock = [
     "dep:aws-config",
@@ -34,6 +35,7 @@ bedrock = [
     "dep:verona-catalog",
     "dep:verona-provider",
     "dep:verona-provider-anthropic",
+    "dep:verona-types",
 ]
 vertex = [
     "dep:futures",
@@ -47,6 +49,7 @@ vertex = [
     "dep:verona-provider",
     "dep:verona-provider-anthropic",
     "dep:verona-provider-compat",
+    "dep:verona-types",
 ]
 
 [dependencies]
@@ -69,6 +72,7 @@ verona-provider = { workspace = true, optional = true }
 verona-provider-anthropic = { workspace = true, optional = true }
 verona-provider-compat = { workspace = true, optional = true }
 verona-provider-openai = { workspace = true, optional = true }
+verona-types = { workspace = true, optional = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }

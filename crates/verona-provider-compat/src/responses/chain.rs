@@ -15,10 +15,11 @@ use verona_provider::{
     event::{DecodedResponse, ProviderEvent, StopReason},
     http::HttpClient,
     ratelimit::{RateLimitKey, TokenBudget},
-    request::{CanonicalRequest, ModelId, RequestItem, SourceRef},
+    request::{CanonicalRequest, RequestItem, SourceRef},
     ws::{WsClient, WsConnection, WsResponse},
 };
 use verona_provider_openai::{client::ClientError, stream::StreamDecoder};
+use verona_types::ModelId;
 
 use super::{
     Error, OpenResponsesClient, Profile,

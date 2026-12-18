@@ -39,6 +39,15 @@
 //! );
 //! # Ok::<(), serde_json::Error>(())
 //! ```
+//!
+//! # Rules
+//!
+//! - Serialize each type exactly as the `f64` or `u64` it replaced, so
+//!   frozen catalogs, budgets and decision records keep their bytes.
+//! - Refuse a negative or non-finite `f64` wherever a [`Usd`] or
+//!   [`UsdPerMTok`] is built: in `new`, in `TryFrom` and on deserializing.
+//! - State what each operation on money does on overflow. Arithmetic on
+//!   [`Usd`] and [`UsdPerMTok`] returns `None` when it overflows.
 
 use core::fmt;
 

@@ -18,9 +18,10 @@ use verona_provider::error::ProviderError;
 use verona_provider::event::DecodedResponse;
 use verona_provider::request::CanonicalRequest;
 use verona_provider::retry::{DelaySource, GiveUpReason, RetryPolicy, RetrySchedule};
-use verona_roles::role::RoleId;
+use verona_roles::resolve::ResolveError;
 use verona_tokens::endpoint::{InputEstimate, Reconciliation};
 use verona_tokens::estimator::EstimatorRegistry;
+use verona_types::{ProviderId, RoleId};
 
 use crate::scheduler::TurnPolicy;
 
@@ -29,7 +30,6 @@ use crate::r#loop::{
 };
 use crate::roles::{HealthChange, RoleError, RoleProvider};
 use crate::session::EventDraft;
-use verona_roles::{prefs::ProviderId, resolve::ResolveError};
 
 /// Evidence from one observed dispatch of a frozen invocation input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

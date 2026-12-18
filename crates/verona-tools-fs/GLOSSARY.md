@@ -50,6 +50,3 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   reports a `FileChange` (`Modified`, `Removed`, `Created`) to a file the
   session has read. Native notifications are only hints; it compares the
   file with the tracker's record.
-- **Byte caps in KiB**: grep states its byte caps in whole KiB, rounded down,
-  so a cap under 1 KiB reads "0 KiB" (`crates/verona-tools-fs/src/grep.rs`).
-  #774 adds a byte size with an exact display.

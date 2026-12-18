@@ -30,9 +30,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `ask_user` returns only an option the question offers or free text it
   allows (`Question::resolve`), and cancellation wins over a pending
   answer.
-- Text limits count characters, as the schemas' `maxLength` does, like
-  `MAX_TEXT` (`crates/verona-tools-session/src/plan.rs`), which #774
-  renames `MAX_TEXT_CHARS`.
+- Text limits count characters, as the schemas' `maxLength` does, and say
+  so in their names, like `MAX_TEXT_CHARS`
+  (`crates/verona-tools-session/src/plan.rs`).
 
 ## Types
 

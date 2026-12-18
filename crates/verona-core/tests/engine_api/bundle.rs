@@ -12,7 +12,7 @@ async fn restore_replays_attachments_and_supports_an_independent_next_turn() {
     let engine = fixture
         .builder(Script::new().turn(Turn::new().text("first reply")))
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let id = handle.id();
     let path = fixture.0.join("project.txt");
     std::fs::write(&path, "original attachment").unwrap();
@@ -53,7 +53,7 @@ async fn restore_replays_attachments_and_supports_an_independent_next_turn() {
         ),
     );
     let engine = fixture.builder_with_provider(provider.clone()).build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     assert_eq!(id, handle.id());
     let stream = handle.reader().subscribe(Seq::ZERO).unwrap();
     // Repeating the imported command must use its recorded receipt even

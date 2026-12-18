@@ -87,7 +87,8 @@ use verona_provider::adapter::{
 };
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
-use verona_provider::request::{CanonicalRequest, ModelId};
+use verona_provider::request::CanonicalRequest;
+use verona_types::ModelId;
 
 use crate::error::map_http_error;
 use crate::lower::{self, MAX_CACHE_BREAKPOINTS, PROVIDER};

@@ -46,9 +46,10 @@ use verona_provider::{
         WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
 };
 use verona_provider_anthropic::{lower, stream::StreamDecoder};
+use verona_types::ModelId;
 
 /// A Bedrock runtime client for Anthropic Messages requests.
 ///

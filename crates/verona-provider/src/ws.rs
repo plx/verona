@@ -34,10 +34,7 @@
 //! # Ok(()) }
 //! ```
 
-use std::{
-    fmt,
-    time::{Duration, SystemTime},
-};
+use std::{fmt, sync::Arc, time::Duration};
 
 use futures::{
     SinkExt, StreamExt,
@@ -55,6 +52,7 @@ use tokio_tungstenite::{
     },
 };
 use tokio_util::sync::CancellationToken;
+use verona_types::time::{Clock, Timestamp};
 
 use crate::{
     adapter::ProviderStream,
@@ -168,6 +166,15 @@ impl WsClient {
         Ok(Self { http })
     }
 
+    /// Reads the wall-clock time from `clock` instead of the system's, as
+    /// [`HttpClient::with_clock`] does. A refused upgrade's `retry-after`
+    /// date is measured against it.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.http = self.http.with_clock(clock);
+        self
+    }
+
     /// Send one adapter-prepared payload. Pass transport credentials only
     /// in `headers`. The transport supplies the WebSocket handshake fields.
     /// Model admission and retry decisions belong to the caller.
@@ -257,12 +264,13 @@ impl WsClient {
             .await
             .map_err(|_| network("WebSocket connection failed", None))?;
         let headers = response.headers();
+        let now = self.http.clock().now();
         if let Some(reservation) = reservation {
-            reservation.observe(response.status(), headers);
+            reservation.observe(response.status(), headers, now);
         }
         let request_id = find_request_id(headers, &self.http.config().request_id_headers);
         if response.status() != StatusCode::SWITCHING_PROTOCOLS {
-            return Err(rejected(response.status(), headers, request_id));
+            return Err(rejected(response.status(), headers, request_id, now));
         }
 
         // A 101 alone does not bind this stream to the request. No extensions
@@ -315,17 +323,19 @@ fn has_token(headers: &HeaderMap, name: HeaderName, expected: &str) -> bool {
         .any(|s| s.trim().eq_ignore_ascii_case(expected))
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "#762 gives HttpClient an injected clock for parse_retry_after"
-)]
-fn rejected(status: StatusCode, headers: &HeaderMap, request_id: Option<String>) -> ProviderError {
+/// The error for a refused upgrade that arrived at `now`.
+fn rejected(
+    status: StatusCode,
+    headers: &HeaderMap,
+    request_id: Option<String>,
+    now: Timestamp,
+) -> ProviderError {
     let detail = ErrorDetail {
         status: Some(status.as_u16()),
         request_id,
         ..ErrorDetail::new("WebSocket upgrade rejected")
     };
-    let retry_after = parse_retry_after(headers, SystemTime::now());
+    let retry_after = parse_retry_after(headers, now);
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ProviderError::Auth(detail),
         StatusCode::TOO_MANY_REQUESTS if parse_should_retry(headers) != Some(false) => {

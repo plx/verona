@@ -1,6 +1,6 @@
 //! Bounded retrieval of indexed text by its original receipt (#272).
 
-use super::{ArchiveHit, SearchError, snapshot};
+use super::{ArchiveHit, ArchiveRecordKind, SearchError, snapshot};
 use crate::{
     journal::{Journal, Seq},
     layout::ProjectStore,
@@ -18,7 +18,7 @@ pub struct ArchiveHandle {
     /// The recording event, including the originating session.
     pub event: EventRef,
     /// The indexed record family, such as `note` or `outcome`.
-    pub kind: String,
+    pub kind: ArchiveRecordKind,
     /// The stable ID within that family.
     pub record_id: String,
 }
@@ -29,7 +29,7 @@ impl ArchiveHit {
     pub fn handle(&self) -> ArchiveHandle {
         ArchiveHandle {
             event: self.event,
-            kind: self.kind.clone(),
+            kind: self.kind,
             record_id: self.record_id.clone(),
         }
     }
@@ -83,7 +83,7 @@ impl ProjectStore {
                     key,
                     project,
                     handle.event.event_id.to_string(),
-                    handle.kind,
+                    handle.kind.as_str(),
                     handle.record_id,
                     start
                 ],

@@ -19,6 +19,7 @@ verona-content = { workspace = true }
 verona-provider = { workspace = true }
 verona-provider-openai = { workspace = true }
 tokio-util = { workspace = true }
+verona-types = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

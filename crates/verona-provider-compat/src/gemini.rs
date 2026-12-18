@@ -28,9 +28,10 @@ use verona_provider::{
     error::{LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError, HttpResponse},
     ratelimit::TokenBudget,
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
     sse::decoded_stream,
 };
+use verona_types::ModelId;
 
 /// Verona provider ID for the Gemini Developer API.
 pub const PROVIDER: &str = "google";

@@ -16,6 +16,7 @@ lopdf = { workspace = true }
 verona-tools = { workspace = true }
 verona-exec = { workspace = true }
 verona-syntax = { workspace = true, features = ["structural"] }
+verona-types = { workspace = true }
 ignore = { workspace = true }
 globset = { workspace = true }
 grep-searcher = { workspace = true }

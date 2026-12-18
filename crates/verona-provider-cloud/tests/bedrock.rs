@@ -15,9 +15,10 @@ use verona_provider::{
     adapter::{Credentials, ProviderAdapter, ProviderStream, Secret, WireDialect},
     error::ProviderError,
     event::{ProviderEvent, ResponseAccumulator, StopReason},
-    request::{CanonicalRequest, ModelId, RequestItem},
+    request::{CanonicalRequest, RequestItem},
 };
 use verona_provider_cloud::bedrock::Bedrock;
+use verona_types::ModelId;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
 const PROFILE: &str = "us.anthropic.claude-sonnet-4-6";

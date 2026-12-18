@@ -113,7 +113,8 @@ use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::event::{
     DecodedResponse, Delta, ProviderEvent, ResponseAccumulator, StopReason, Usage,
 };
-use verona_provider::request::{CanonicalRequest, ModelId};
+use verona_provider::request::CanonicalRequest;
+use verona_types::ModelId;
 
 /// The adapter id a [`ScriptedProvider`] reports by default.
 pub const ADAPTER_ID: &str = "scripted";
