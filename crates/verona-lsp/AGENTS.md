@@ -8,8 +8,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `Client`, the `lsp` symbol tool and edit diagnostics.
 - Spawning and killing process trees is `verona-exec`'s. Today `Client`
   and the installer use `kill_on_drop`, which leaves grandchildren (#750).
-- The process environment is `verona-config`'s. Today `search_path`
-  (`crates/verona-lsp/src/registry.rs`) reads `PATH` itself (#752).
+- The process environment is `verona-config`'s. The host passes the
+  search path to `Registry::with_search_path`.
 - Path authorization is `verona-permissions`': `AuthorizedFile::new`
   takes only a `CheckedPath`.
 
