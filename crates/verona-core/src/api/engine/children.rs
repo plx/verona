@@ -9,15 +9,18 @@ use crate::{
     session::{EventDraft, Session, SessionEnv},
 };
 mod outcome;
+#[cfg(test)]
+mod tests;
 pub use outcome::{ChildResult, ChildStatus};
 
 use crate::controls::ModelOverride;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::ControlFlow,
     sync::Arc,
 };
+use verona_commands::agent::{Agent, AgentName};
 use verona_config::schema::BUDGETS;
 use verona_content::item::{Item, Role};
 use verona_model::{
@@ -83,10 +86,67 @@ pub(super) struct Reservation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Profile {
-    pub name: String,
+    pub name: ProfileName,
     pub prompt: String,
     pub reference: verona_prompt::template::TemplateRef,
     pub tools: Option<BTreeSet<String>>,
+}
+
+impl Profile {
+    /// The profile a new child records for `agent`.
+    pub(super) fn of(agent: &Agent) -> Self {
+        Self {
+            name: ProfileName::Agent(agent.name.clone()),
+            prompt: agent.prompt.clone(),
+            reference: agent.reference.clone(),
+            tools: agent.metadata.tools.clone(),
+        }
+    }
+}
+
+/// The agent name a child's task records, as a bare JSON string.
+///
+/// Every new profile is built from an [`AgentName`]. Before #775,
+/// `EngineBuilder::with_child_tools` accepted an agent with any name,
+/// including `""`, so a journal can hold a name that is not an `AgentName`.
+/// [`Self::recorded`] reads such a name as it was written, so the session
+/// replays and the name re-encodes unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ProfileName {
+    /// A valid agent name, which every new profile has.
+    Agent(AgentName),
+    /// Recorded text that is not a valid agent name.
+    Recorded(String),
+}
+
+impl ProfileName {
+    /// The lenient path for a name read from a journal: a valid name becomes
+    /// an [`AgentName`], and any other text is kept as it was.
+    fn recorded(text: String) -> Self {
+        match AgentName::try_from(text.as_str()) {
+            Ok(name) => Self::Agent(name),
+            Err(_) => Self::Recorded(text),
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Agent(name) => name.as_str(),
+            Self::Recorded(text) => text,
+        }
+    }
+}
+
+impl Serialize for ProfileName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProfileName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::recorded)
+    }
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -490,7 +550,11 @@ pub(crate) fn apply_child_profile(
             .base
             .system
             .push(verona_provider::request::SystemBlock::new(
-                format!("agent:{}@{}", profile.name, profile.reference.digest),
+                format!(
+                    "agent:{}@{}",
+                    profile.name.as_str(),
+                    profile.reference.digest
+                ),
                 profile.prompt,
             ));
     }

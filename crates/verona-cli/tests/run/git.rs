@@ -13,16 +13,16 @@ async fn git_inspector_works_before_a_session_and_the_model_receives_the_change_
         .await;
     let f = Fixture::new();
     let init = std::process::Command::new("git")
-        .current_dir(&f.0)
+        .current_dir(&f.root)
         .args(["init", "-b", "fixture-branch"])
         .output()
         .unwrap();
     assert!(init.status.success());
-    let user = f.0.join("user");
+    let user = f.root.join("user");
     std::fs::create_dir_all(user.join(".config/git")).unwrap();
     std::fs::write(user.join(".config/git/ignore"), "generated.log\n").unwrap();
-    std::fs::write(f.0.join("generated.log"), "ignored globally").unwrap();
-    std::fs::write(f.0.join(".gitignore"), "home/\nuser/\n").unwrap();
+    std::fs::write(f.root.join("generated.log"), "ignored globally").unwrap();
+    std::fs::write(f.root.join(".gitignore"), "home/\nuser/\n").unwrap();
     let inspection = f
         .subcommand(&model.uri(), "inspect")
         .env("XDG_CONFIG_HOME", user.join(".config"))
@@ -79,13 +79,13 @@ async fn unreadable_git_state_is_logged_and_never_reported_as_a_missing_reposito
     assert!(stderr.contains("is not in a Git working tree"), "{stderr}");
 
     let init = std::process::Command::new("git")
-        .current_dir(&f.0)
+        .current_dir(&f.root)
         .args(["init", "-b", "fixture-branch"])
         .output()
         .unwrap();
     assert!(init.status.success());
     // Discovery finds the repository; reading its status then fails.
-    std::fs::write(f.0.join(".git/index"), "DIRC not an index").unwrap();
+    std::fs::write(f.root.join(".git/index"), "DIRC not an index").unwrap();
     let inspection = f
         .subcommand(&model.uri(), "inspect")
         .args(["git", "--json"])

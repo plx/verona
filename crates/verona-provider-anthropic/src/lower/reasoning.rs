@@ -3,7 +3,8 @@
 use super::{MIN_THINKING_BUDGET, Violation};
 use crate::wire::{Effort, MessagesRequest, ThinkingParam, ToolChoiceParam};
 use serde_json::Value;
-use verona_catalog::anthropic::{EffortLevels, Reasoning, ThinkingModes, base_model_id};
+use verona_catalog::anthropic::{EffortLevels, ModelCapabilities, Reasoning, ThinkingModes};
+use verona_types::ReasoningEffort;
 
 pub(super) fn validate(
     body: &MessagesRequest,
@@ -120,13 +121,13 @@ fn supported(
         Some(ThinkingParam::BetweenTools) if !rules.between_tools => {
             return Err("between-tools thinking is unavailable");
         }
-        Some(ThinkingParam::Disabled | ThinkingParam::BetweenTools)
-            if matches!(
-                base_model_id(model),
-                "claude-haiku-5-5" | "claude-opus-5" | "claude-sonnet-5-5"
-            ) && matches!(effort, Some(Effort::Xhigh | Effort::Max)) =>
-        {
-            return Err("selected thinking mode requires high effort or lower");
+        Some(ThinkingParam::Disabled | ThinkingParam::BetweenTools) => {
+            if let Some(cap) = ModelCapabilities::for_model(model)
+                .and_then(|model| model.effort_cap_without_thinking)
+                && effort.is_some_and(|effort| ReasoningEffort::from(effort) > cap)
+            {
+                return Err(above_cap(cap));
+            }
         }
         _ => (),
     }
@@ -137,5 +138,21 @@ fn supported(
         }
         (Some(Effort::Max), EffortLevels::Standard) => Err("max effort is unavailable"),
         _ => Ok(()),
+    }
+}
+
+/// Why an effort above `cap` is refused with thinking disabled or between
+/// tools.
+const fn above_cap(cap: ReasoningEffort) -> &'static str {
+    match cap {
+        ReasoningEffort::None | ReasoningEffort::Minimal => {
+            "selected thinking mode does not accept output effort"
+        }
+        ReasoningEffort::Low => "selected thinking mode requires low effort",
+        ReasoningEffort::Medium => "selected thinking mode requires medium effort or lower",
+        ReasoningEffort::High => "selected thinking mode requires high effort or lower",
+        ReasoningEffort::Xhigh => "selected thinking mode requires xhigh effort or lower",
+        // Nothing is above max.
+        ReasoningEffort::Max => "selected thinking mode requires max effort or lower",
     }
 }

@@ -401,11 +401,10 @@ impl AgentLoop {
         // Read newest first. A missing counter or an intervening model switch
         // must not mask an earlier observation for this provider and tokenizer.
         while let Some((_, reference)) = previous.pop() {
-            let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
             let object = self
                 .session
                 .store()
-                .get(&digest)
+                .get(reference.as_digest())
                 .map_err(crate::controls::SettingsError::from)?;
             if let Some(sample) = TransportAttempt::reconciliation_from(&object.bytes)
                 && estimate.calibrate(&sample)

@@ -314,37 +314,26 @@ fn collect_files(
 mod tests {
     use super::*;
     use minijinja::{ErrorKind, context};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A scratch directory removed on drop.
-    struct ScratchDir(PathBuf);
+    struct ScratchDir(tempfile::TempDir);
 
     impl ScratchDir {
         fn new() -> Self {
-            static COUNTER: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "verona-prompt-registry-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).expect("create scratch dir");
-            Self(path)
+            Self(tempfile::tempdir().expect("create scratch dir"))
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
         }
 
         fn write(&self, rel: &str, text: &str) -> PathBuf {
-            let path = self.0.join(rel);
+            let path = self.path().join(rel);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).expect("create parent");
             }
             fs::write(&path, text).expect("write file");
             path
-        }
-    }
-
-    impl Drop for ScratchDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -463,7 +452,7 @@ mod tests {
 
         let mut registry = defaults();
         let original = registry.template_ref("system/rules.md").expect("rules");
-        let ids = registry.load_overrides(&dir.0).expect("load");
+        let ids = registry.load_overrides(dir.path()).expect("load");
         assert_eq!(ids, vec!["extra.md", "system/rules.md"]);
         assert_eq!(registry.len(), 4);
 
@@ -500,7 +489,7 @@ mod tests {
         let dir = ScratchDir::new();
         let mut registry = defaults();
         let ids = registry
-            .load_overrides(&dir.0.join("does-not-exist"))
+            .load_overrides(&dir.path().join("does-not-exist"))
             .expect("load");
         assert_eq!(ids, Vec::<String>::new());
         assert_eq!(registry.len(), 3);
@@ -512,7 +501,7 @@ mod tests {
         dir.write("a.md", "fine");
         dir.write("b.md", "{% for %}");
         let mut registry = defaults();
-        let err = registry.load_overrides(&dir.0).expect_err("syntax");
+        let err = registry.load_overrides(dir.path()).expect_err("syntax");
         assert!(matches!(&err, TemplateError::Syntax { id, .. } if id == "b.md"));
         assert!(registry.get("a.md").is_none());
         assert_eq!(registry.len(), 3);

@@ -12,10 +12,7 @@ use serde_json::{Value, json};
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_model::{control::Grant, id::Seq, refs::ActorRef};
 use verona_store::{
-    catalog::ModelIndexer,
-    journal::Journal,
-    layout::ProjectStore,
-    objects::{Digest, ObjectStore},
+    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
 };
 
 use super::{
@@ -25,16 +22,16 @@ use super::{
 fn fixture() -> Fixture {
     let f = Fixture::new();
     for name in ["project", "approved", "unrelated", "home/config"] {
-        fs::create_dir_all(f.0.join(name)).expect("create fixture directory");
+        fs::create_dir_all(f.root.join(name)).expect("create fixture directory");
     }
     let worker = std::env::var("VERONA_TEST_NONO").expect("isolated worker");
     let config = format!(
         "[sandbox]\nenabled=true\nworker={}\nretry_write_root={}\n\
          [[permissions.rules]]\neffect='allow'\ntool={{ name='shell' }}\n",
         json!(worker),
-        json!(f.0.join("approved"))
+        json!(f.root.join("approved"))
     );
-    fs::write(f.0.join("home/config/config.toml"), config).expect("write host configuration");
+    fs::write(f.root.join("home/config/config.toml"), config).expect("write host configuration");
     f
 }
 
@@ -64,8 +61,9 @@ async fn provider(count: usize) -> MockServer {
 }
 
 pub(super) fn journal(f: &Fixture, approved: bool) {
-    let project = ProjectIdentity::resolve(f.0.join("project")).expect("resolve fixture project");
-    let data = StorageLayout::under_home(f.0.join("home"))
+    let project =
+        ProjectIdentity::resolve(f.root.join("project")).expect("resolve fixture project");
+    let data = StorageLayout::under_home(f.root.join("home"))
         .project_data(&project)
         .expect("project data");
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).expect("open project store");
@@ -88,13 +86,14 @@ pub(super) fn journal(f: &Fixture, approved: bool) {
     assert_eq!(grant.granted_by, ActorRef::User);
     let object = store
         .objects()
-        .get(&Digest::from_bytes(*grant.permits_ref.digest()))
+        .get(grant.permits_ref.as_digest())
         .expect("read write grant");
     let permit: Value = serde_json::from_slice(&object.bytes).expect("decode retry permit");
     assert_eq!(
         permit["sandbox_write"]["root"],
         json!(
-            f.0.join("approved")
+            f.root
+                .join("approved")
                 .canonicalize()
                 .expect("canonicalize test directory")
         )
@@ -123,7 +122,7 @@ async fn an_approved_retry_has_a_distinct_operation_and_a_single_use_grant() {
     let f = fixture();
     let model = provider(2).await;
     let mut command = f.subcommand(&model.uri(), "serve");
-    command.current_dir(f.0.join("project")).args([
+    command.current_dir(f.root.join("project")).args([
         "--stdio",
         "-c",
         "permissions.default_mode=bypass",
@@ -142,7 +141,8 @@ async fn an_approved_retry_has_a_distinct_operation_and_a_single_use_grant() {
             summary.contains("partial changes")
                 && summary.contains("printf done")
                 && summary.contains(
-                    f.0.join("approved")
+                    f.root
+                        .join("approved")
                         .canonicalize()
                         .unwrap()
                         .to_str()
@@ -153,11 +153,11 @@ async fn an_approved_retry_has_a_distinct_operation_and_a_single_use_grant() {
         assert!(review["suggested_rule"].is_null());
         ids.push(review["approval"].clone());
         let answer = if i == 0 {
-            assert_eq!(fs::read(f.0.join("project/steps")).unwrap(), b"x");
-            assert!(!f.0.join("approved/result").exists());
+            assert_eq!(fs::read(f.root.join("project/steps")).unwrap(), b"x");
+            assert!(!f.root.join("approved/result").exists());
             json!({"kind":"allow_once"})
         } else {
-            assert_eq!(fs::read(f.0.join("approved/result")).unwrap(), b"done");
+            assert_eq!(fs::read(f.root.join("approved/result")).unwrap(), b"done");
             json!({"kind":"deny","message":"only the first retry"})
         };
         client
@@ -188,8 +188,8 @@ async fn an_approved_retry_has_a_distinct_operation_and_a_single_use_grant() {
             .unwrap()
             .success()
     );
-    assert_eq!(fs::read(f.0.join("project/steps")).unwrap(), b"xxx");
-    assert!(!f.0.join("unrelated/unwanted").exists());
+    assert_eq!(fs::read(f.root.join("project/steps")).unwrap(), b"xxx");
+    assert!(!f.root.join("unrelated/unwanted").exists());
     let sent = model.received_requests().await.unwrap();
     for (i, request) in sent.iter().skip(1).enumerate() {
         let body: Value = request.body_json().unwrap();
@@ -209,7 +209,7 @@ async fn changing_the_directory_or_controls_while_the_question_is_open_invalidat
         let f = fixture();
         let model = provider(1).await;
         let mut command = f.subcommand(&model.uri(), "serve");
-        command.current_dir(f.0.join("project")).arg("--stdio");
+        command.current_dir(f.root.join("project")).arg("--stdio");
         let (mut child, mut client) = start_client(&mut command);
         let session = client.prompt().await;
         let frame = client
@@ -217,8 +217,8 @@ async fn changing_the_directory_or_controls_while_the_question_is_open_invalidat
             .await;
         let id = &frame["params"]["pending"][0]["approval"];
         if replace_directory {
-            fs::rename(f.0.join("approved"), f.0.join("moved")).unwrap();
-            fs::create_dir(f.0.join("approved")).unwrap();
+            fs::rename(f.root.join("approved"), f.root.join("moved")).unwrap();
+            fs::create_dir(f.root.join("approved")).unwrap();
         } else {
             for (seq, mode) in [(5, "plan"), (6, "default")] {
                 client
@@ -253,9 +253,9 @@ async fn changing_the_directory_or_controls_while_the_question_is_open_invalidat
                 .unwrap()
                 .success()
         );
-        assert_eq!(fs::read(f.0.join("project/steps")).unwrap(), b"x");
-        assert!(!f.0.join("approved/result").exists());
-        assert!(!f.0.join("moved/result").exists());
+        assert_eq!(fs::read(f.root.join("project/steps")).unwrap(), b"x");
+        assert!(!f.root.join("approved/result").exists());
+        assert!(!f.root.join("moved/result").exists());
         journal(&f, false);
     }
 }
@@ -267,7 +267,7 @@ async fn headless_bypass_and_an_allow_rule_cannot_expand_the_worker() {
     let model = provider(1).await;
     let out = f
         .command(&model.uri())
-        .current_dir(f.0.join("project"))
+        .current_dir(f.root.join("project"))
         .args([
             "--permission-mode",
             "bypass",
@@ -279,8 +279,8 @@ async fn headless_bypass_and_an_allow_rule_cannot_expand_the_worker() {
         .await
         .unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(fs::read(f.0.join("project/steps")).unwrap(), b"x");
-    assert!(!f.0.join("approved/result").exists());
+    assert_eq!(fs::read(f.root.join("project/steps")).unwrap(), b"x");
+    assert!(!f.root.join("approved/result").exists());
     journal(&f, false);
 }
 
@@ -292,8 +292,8 @@ fn the_worker_checks_directory_identity_again_after_approval() {
     use verona_tools::context::test_operation_id;
     use verona_types::PermissionMode;
     let f = fixture();
-    let workspace = f.0.join("project");
-    let outside = f.0.join("approved");
+    let workspace = f.root.join("project");
+    let outside = f.root.join("approved");
     let settings = verona_sandbox::Settings {
         enabled: true,
         worker: Some(std::env::var_os("VERONA_TEST_NONO").unwrap().into()),
@@ -313,7 +313,7 @@ fn the_worker_checks_directory_identity_again_after_approval() {
     let binding = sandbox
         .approved_retry(&ordinary, PermissionMode::Default, retry, &approved)
         .unwrap();
-    fs::rename(&outside, f.0.join("moved")).unwrap();
+    fs::rename(&outside, f.root.join("moved")).unwrap();
     fs::create_dir(&outside).unwrap();
     let result = std::process::Command::new(binding.shell.program)
         .env_clear()
@@ -323,6 +323,6 @@ fn the_worker_checks_directory_identity_again_after_approval() {
         .output()
         .unwrap();
     assert_eq!(result.status.code(), Some(125));
-    assert!(!f.0.join("project/attempted").exists());
+    assert!(!f.root.join("project/attempted").exists());
     assert!(!outside.join("unwanted").exists());
 }

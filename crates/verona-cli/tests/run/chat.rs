@@ -3,7 +3,7 @@
 use super::*;
 
 fn config(f: &Fixture, base: &str, auth: &str, tools: bool) {
-    let path = f.0.join("home/config");
+    let path = f.root.join("home/config");
     std::fs::create_dir_all(&path).expect("create host directory");
     let body = format!(
         r#"
@@ -98,10 +98,10 @@ async fn configured_transport_handles_a_real_tool_round_and_pinned_resume() {
     let server = MockServer::start().await;
     let f = Fixture::new();
     config(&f, &server.uri(), "none", true);
-    std::fs::write(f.0.join("input.txt"), "fixture outcome").unwrap();
-    std::fs::create_dir_all(f.0.join(".verona")).unwrap();
+    std::fs::write(f.root.join("input.txt"), "fixture outcome").unwrap();
+    std::fs::create_dir_all(f.root.join(".verona")).unwrap();
     std::fs::write(
-        f.0.join(".verona/config.toml"),
+        f.root.join(".verona/config.toml"),
         r#"
 [chat_completions.lab]
 base_url="http://127.0.0.1:0"
@@ -195,7 +195,7 @@ async fn custom_bearer_uses_its_own_credential_and_validation_rejects_reserved_h
     let inspected = success(command(&f, "inspect").args(["invocation", &id, "--json"])).await;
     let saved = inspected.to_string();
     assert!(!saved.contains("fixture-lab-key") && !saved.contains("host-application"));
-    let path = f.0.join("home/config/config.toml");
+    let path = f.root.join("home/config/config.toml");
     std::fs::write(
         &path,
         std::fs::read_to_string(&path)
@@ -335,7 +335,7 @@ async fn discovery_is_explicit_and_the_profile_reaches_a_real_run() {
         found,
         json!({"profile":"ollama","models":[{"id":"company/demo:tag","context_window":8192,"suggested_output_limit":2048}]})
     );
-    let host = f.0.join("home/config/config.toml");
+    let host = f.root.join("home/config/config.toml");
     assert!(!host.exists());
     config(&f, &server.uri(), "none", true);
     let settings = std::fs::read_to_string(&host)
@@ -359,7 +359,7 @@ async fn discovery_is_explicit_and_the_profile_reaches_a_real_run() {
         .expect(5)
         .mount(&server)
         .await;
-    std::fs::write(f.0.join("input.txt"), "local fixture").unwrap();
+    std::fs::write(f.root.join("input.txt"), "local fixture").unwrap();
     let run = success(command(&f, "run").args(["Read input.txt", "--output-format", "json"])).await;
     assert_eq!(run["text"], "Read locally.");
     // A fresh process should preserve the epoch's tool partition, even

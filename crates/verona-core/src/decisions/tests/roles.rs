@@ -98,7 +98,7 @@ async fn missing_decision_providers_use_the_configured_language_role_and_freeze_
     let registry = Registry::from_config_with_roles(&host(SETTINGS), [], providers).unwrap();
     let mut session = fixture();
     let work = registry
-        .prepare(&mut session, "route", &Subject::Session, question())
+        .prepare(&mut session, &ROUTE, &Subject::Session, question())
         .unwrap();
     let request = first_request(&session);
     assert_eq!(model.requests().len(), 0);
@@ -255,7 +255,7 @@ fn ordinary_provider_defaults_cannot_masquerade_as_decision_models() {
     let mut session = fixture();
     // Only lower the ordinary request, never dispatch it.
     let _prepared = registry
-        .prepare(&mut session, "route", &Subject::Session, question())
+        .prepare(&mut session, &ROUTE, &Subject::Session, question())
         .unwrap();
     let Some(RoleResolution::Selected {
         served_by,
@@ -308,7 +308,7 @@ fn native_snap_registration_resolves_without_sending_a_request() {
         Registry::from_config(&host(SETTINGS), [Backend::Snap(Arc::new(backend))]).unwrap();
     let mut session = fixture();
     let work = registry
-        .prepare(&mut session, "route", &Subject::Session, question())
+        .prepare(&mut session, &ROUTE, &Subject::Session, question())
         .unwrap();
     assert!(matches!(work.call, Call::Decision(Backend::Snap(_))));
     let request = first_request(&session);
@@ -349,7 +349,7 @@ async fn malformed_language_answers_and_tool_proposals_remain_inert() {
         let result = registry
             .consult(
                 &mut session,
-                "route",
+                &ROUTE,
                 &subject,
                 question(),
                 &CancellationToken::new(),
@@ -455,7 +455,7 @@ async fn assessment_has_no_language_fallback_or_authority() {
         let result = registry
             .consult(
                 &mut session,
-                APPROVAL_ASSESSMENT,
+                &APPROVAL_ASSESSMENT,
                 &Subject::Session,
                 question(),
                 &CancellationToken::new(),

@@ -14,7 +14,7 @@ async fn locally<T>(fixture: &Fixture, open: impl Future<Output = T>) -> T {
     let dispatch = LogConfig {
         filter: Some("verona_telemetry::span=info".into()),
         stderr: None,
-        file: Some(FileSink::json(fixture.0.join("local.jsonl"))),
+        file: Some(FileSink::json(fixture.root.join("local.jsonl"))),
         ..LogConfig::default()
     }
     .build()
@@ -25,7 +25,7 @@ async fn locally<T>(fixture: &Fixture, open: impl Future<Output = T>) -> T {
 }
 
 fn local_events(fixture: &Fixture) -> Vec<Value> {
-    let log = std::fs::read_to_string(fixture.0.join("local.jsonl")).expect("local output");
+    let log = std::fs::read_to_string(fixture.root.join("local.jsonl")).expect("local output");
     assert!(!log.contains("private-") && !log.contains("Hello."));
     log.lines()
         .map(|line| serde_json::from_str(line).expect("structured log record"))

@@ -333,8 +333,7 @@ impl RoleProviders {
             .collect();
         observed.sort_unstable_by_key(|(seq, _)| *seq);
         for (_, reference) in observed {
-            let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
-            let object = session.store().get(&digest)?;
+            let object = session.store().get(reference.as_digest())?;
             if let Ok(Diagnostic {
                 provider_health: Some(change),
             }) = serde_json::from_slice(&object.bytes)

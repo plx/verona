@@ -29,7 +29,7 @@ use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::state::SessionState;
 use verona_protocol::command::{Control, Effort, PermissionMode};
 use verona_roles::config::{RolesConfigError, load_roles};
-use verona_store::objects::{Digest, ObjectError, ObjectStore};
+use verona_store::objects::{ObjectError, ObjectStore};
 use verona_types::{ModelId, ProviderId, RoleId};
 
 use crate::r#loop::LoopConfig;
@@ -377,7 +377,7 @@ pub(crate) fn read_stored_object<T: DeserializeOwned>(
     store: &dyn ObjectStore,
     object: ObjectRef,
 ) -> Result<T, SettingsError> {
-    let bytes = store.get(&Digest::from_bytes(*object.digest()))?;
+    let bytes = store.get(object.as_digest())?;
     serde_json::from_slice(&bytes.bytes).map_err(|source| SettingsError::Decode { object, source })
 }
 
@@ -1204,7 +1204,7 @@ mod tests {
         for layer in &layers {
             let object = session
                 .store()
-                .get(&Digest::from_bytes(*layer.config.values_ref.digest()))
+                .get(layer.config.values_ref.as_digest())
                 .expect("object");
             let text = std::str::from_utf8(&object.bytes).expect("UTF-8");
             assert!(!text.contains("private-value"));

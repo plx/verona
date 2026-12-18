@@ -23,7 +23,6 @@ use verona_protocol::{
     command::InputPart,
     event::{ErrorInfo, ErrorKind},
 };
-use verona_store::objects::Digest;
 use verona_types::{LineNumber, LineRange};
 
 /// Resolve the content from a recorded user receipt, even after a carry.
@@ -220,7 +219,7 @@ impl Incoming {
 }
 
 pub(crate) fn metadata(s: &Session, object: ObjectRef) -> Result<InputMetadata, SessionError> {
-    let stored = s.store().get(&Digest::from_bytes(*object.digest()))?;
+    let stored = s.store().get(object.as_digest())?;
     serde_json::from_slice(&stored.bytes)
         .map_err(|source| SessionError::InputObject { object, source })
 }

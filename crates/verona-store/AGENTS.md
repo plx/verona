@@ -34,9 +34,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `SessionId`, `EventId` and `Timestamp` from `verona-model`, `Clock`
   from `verona-types`. Today `Journal` takes `session: &str` (#763).
-- #760 replaces `Digest` with one digest type, and #772 moves `MediaType`,
-  both to `verona-types`. `SessionRecord.status` and `ArchiveHit.kind`
-  are `String` until #782.
+- Objects are addressed by `verona_types::Blake3Digest`; `Digest` is a
+  deprecated alias (#760). Read an `ObjectRef` with `as_digest`, and name
+  a stored object with `ObjectMeta::object_ref`. #772 moves `MediaType` to
+  `verona-types`. `SessionRecord.status` and `ArchiveHit.kind` are
+  `String` until #782.
 
 ## Tests
 

@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
+use verona_commands::agent::AgentName;
 use verona_model::id::{MessageId, SessionId};
 use verona_protocol::event::ErrorInfo;
 use verona_provider::request::{PreambleSource, ToolDefinition};
@@ -80,7 +81,7 @@ pub(super) fn install(
                         .builder
                         .child_profiles
                         .iter()
-                        .flat_map(|s| s.keys().cloned())
+                        .flat_map(|s| s.keys().map(AgentName::as_str))
                         .collect::<Vec<_>>();
                     let description = "Start a detached child on a task. Returns its task_id for child_send and child_wait.";
                     if names.is_empty() {
@@ -118,7 +119,7 @@ pub(super) fn install(
 struct Spawn {
     task: String,
     role: Option<RoleId>,
-    agent: Option<String>,
+    agent: Option<AgentName>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -130,6 +131,26 @@ struct Send {
 #[serde(deny_unknown_fields)]
 struct Wait {
     task_id: MessageId,
+}
+
+/// One child tool's decoded arguments. A malformed value, such as an `agent`
+/// that is not an [`AgentName`], fails here as an invalid argument, before
+/// any lookup.
+enum Arguments {
+    Spawn(Spawn),
+    Send(Send),
+    Wait(Wait),
+}
+
+impl Arguments {
+    fn decode(action: Action, args: Value) -> Result<Self, ToolError> {
+        let decoded = match action {
+            Action::Spawn => serde_json::from_value(args).map(Self::Spawn),
+            Action::Send => serde_json::from_value(args).map(Self::Send),
+            Action::Wait => serde_json::from_value(args).map(Self::Wait),
+        };
+        decoded.map_err(|error| ToolError::invalid_arguments(error.to_string()))
+    }
 }
 
 #[async_trait]
@@ -160,6 +181,7 @@ impl Tool for ChildTool {
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;
+        let args = Arguments::decode(self.action, args)?;
         let inner = lock(&self.engine.sessions)
             .get(&self.parent)
             .and_then(Weak::upgrade)
@@ -180,13 +202,11 @@ impl ChildTool {
         &self,
         parent: &SessionHandle,
         id: MessageId,
-        args: Value,
+        args: Arguments,
         ctx: &ToolContext,
     ) -> Result<Option<Value>, ErrorInfo> {
-        match self.action {
-            Action::Spawn => {
-                let Spawn { task, role, agent } =
-                    serde_json::from_value(args).map_err(|e| invalid(e.to_string()))?;
+        match args {
+            Arguments::Spawn(Spawn { task, role, agent }) => {
                 let agent = agent
                     .map(|name| {
                         self.engine
@@ -210,21 +230,14 @@ impl ChildTool {
                 if let Some(role) = role {
                     selection.role = role;
                 }
-                let profile = agent.map(|agent| Profile {
-                    name: agent.name.clone(),
-                    reference: agent.reference.clone(),
-                    prompt: agent.prompt.clone(),
-                    tools: agent.metadata.tools.clone(),
-                });
+                let profile = agent.map(Profile::of);
                 let child = self
                     .engine
                     .spawn_profile(parent, id, task, selection, profile)
                     .await?;
                 Ok(Some(json!({"task_id":id,"session_id":child.handle().id()})))
             }
-            Action::Send => {
-                let Send { task_id, message } =
-                    serde_json::from_value(args).map_err(|e| invalid(e.to_string()))?;
+            Arguments::Send(Send { task_id, message }) => {
                 let child = self.engine.child_for_task(parent, task_id).await?;
                 if ctx.is_cancelled() {
                     return Ok(None);
@@ -232,9 +245,7 @@ impl ChildTool {
                 let sent = child.send(parent.id(), id, message).await?;
                 Ok(Some(json!({"task_id":task_id,"message_id":sent})))
             }
-            Action::Wait => {
-                let Wait { task_id } =
-                    serde_json::from_value(args).map_err(|e| invalid(e.to_string()))?;
+            Arguments::Wait(Wait { task_id }) => {
                 let child = self.engine.child_for_task(parent, task_id).await?;
                 ctx.report_progress(Progress::new(0.0).with_message("Waiting for child result"));
                 let joined = child.join_until(ctx.cancellation().cancelled()).await?;

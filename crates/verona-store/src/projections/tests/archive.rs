@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use proptest::prelude::*;
 use serde_json::json;
+use tempfile::TempDir;
 use verona_content::{
     block::{ContentBlock, ReasoningBlock},
     item::{Item, Role},
@@ -18,7 +19,7 @@ use verona_model::{
     session::{ProjectBasis, SessionProjectAssigned},
 };
 
-use super::{Builder, TempDir};
+use super::Builder;
 use crate::{
     catalog::ModelIndexer,
     journal::Journal,
@@ -30,16 +31,16 @@ use crate::{
 };
 
 fn open(dir: &TempDir) -> ProjectStore {
-    ProjectStore::open(dir.0.join("project"), Arc::new(ModelIndexer)).expect("open fixture project")
+    ProjectStore::open(dir.path().join("project"), Arc::new(ModelIndexer))
+        .expect("open fixture project")
 }
 fn put(store: &ProjectStore, media: &MediaType, bytes: &[u8]) -> ObjectRef {
-    let digest = store
+    store
         .objects()
         .put(media, bytes)
         .expect("put fixture object")
         .meta
-        .digest;
-    ObjectRef::from_digest(*digest.as_bytes())
+        .object_ref()
 }
 fn assign(b: &mut Builder, name: &str) {
     b.commit(Payload::SessionProjectAssigned(SessionProjectAssigned {
@@ -78,7 +79,7 @@ fn kinds(results: &ArchiveResults) -> Vec<&str> {
 
 #[test]
 fn a_direct_note_survives_nested_scope_collapse_and_rebuild() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     // The existing lifecycle fixture references these objects in its content and results.
     for text in ["work", "result", "narrative"] {
@@ -144,7 +145,7 @@ fn a_direct_note_survives_nested_scope_collapse_and_rebuild() {
 
 #[test]
 fn project_and_session_filters_use_identity_and_preserve_global_limit() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut a = Builder::new();
     let mut b = Builder::with_ids(SequentialIdGen::starting_at(12345));
@@ -203,7 +204,7 @@ fn project_and_session_filters_use_identity_and_preserve_global_limit() {
 
 #[test]
 fn deferred_objects_arriving_after_commit_are_retried_without_new_events() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     let bytes = b"Recovered notebook";
@@ -228,7 +229,7 @@ fn deferred_objects_arriving_after_commit_are_retried_without_new_events() {
 
 #[test]
 fn search_indexes_message_text_outcomes_and_export_descriptions() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     for text in ["work", "result", "narrative"] {
@@ -299,7 +300,7 @@ fn message_mirrors_are_deduplicated_only_when_the_content_matches() {
         refs::SourceRef,
         transition::{self, Append, NewEntry},
     };
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     let original = put(&store, &MediaType::TEXT_UTF8, b"Calibrated sensor");
@@ -487,7 +488,7 @@ fn fold_range(
 
 #[test]
 fn a_fold_finds_only_covered_work_including_message_mirrors_prior_results_and_copies() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     let text = |value: &str| put(&store, &MediaType::TEXT_UTF8, value.as_bytes());
@@ -545,7 +546,7 @@ fn a_fold_finds_only_covered_work_including_message_mirrors_prior_results_and_co
 
 #[test]
 fn failed_archive_insert_rolls_back_the_journal_and_all_projections() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     let projector = Projector::new();
@@ -586,7 +587,7 @@ fn failed_archive_insert_rolls_back_the_journal_and_all_projections() {
 #[test]
 fn a_stored_record_kind_that_does_not_parse_fails_the_search() {
     use crate::search::SearchError;
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     note(&mut b, put(&store, &MediaType::TEXT_UTF8, b"granite"), None);
@@ -618,7 +619,7 @@ proptest! {
     #[test]
     fn incremental_index_and_clean_rebuild_agree_on_generated_notes(words in prop::collection::vec(0u8..5,1..15),
         chunk in 1usize..6, limit in 1usize..12){
-        let dir=TempDir::new();let store=open(&dir);let mut b=Builder::new();
+        let dir=TempDir::new().expect("create temp dir");let store=open(&dir);let mut b=Builder::new();
         for &n in &words{
             let text=format!("sample tag{n}");note(&mut b,put(&store,&MediaType::TEXT_UTF8,text.as_bytes()),None);
         }
@@ -636,7 +637,7 @@ proptest! {
 #[test]
 fn archived_pages_check_project_session_and_record_identity_and_preserve_unicode() {
     use crate::search::SearchError;
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut first = Builder::new();
     let mut second = Builder::with_ids(SequentialIdGen::starting_at(12345));
@@ -717,7 +718,7 @@ fn archived_pages_check_project_session_and_record_identity_and_preserve_unicode
 #[test]
 fn partial_archive_records_can_be_loaded_after_their_objects_arrive() {
     use crate::search::{ArchiveHandle, SearchError};
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     assign(&mut b, "restoring");

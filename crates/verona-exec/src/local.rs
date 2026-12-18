@@ -567,37 +567,11 @@ mod tests {
 
     use super::*;
 
-    /// A directory under the system temp directory, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "verona-exec-test-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-
-        fn child(&self, name: &str) -> PathBuf {
-            let path = self.0.join(name);
-            std::fs::create_dir_all(&path).unwrap();
-            path
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    /// Creates the directory `name` in `tmp`.
+    fn child(tmp: &tempfile::TempDir, name: &str) -> PathBuf {
+        let path = tmp.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
     }
 
     fn file_names(dir: &Path) -> Vec<String> {
@@ -637,7 +611,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn the_user_shell_comes_from_the_builder() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         let env = LocalEnvironment::new(tmp.path()).unwrap();
         let default = choose_shell(None, Path::is_file);
         assert_eq!(env.shell(), default);
@@ -649,9 +623,9 @@ mod tests {
 
     #[tokio::test]
     async fn identity_and_roots() {
-        let tmp = TempDir::new();
-        let work = tmp.child("work");
-        let extra = tmp.child("extra");
+        let tmp = tempfile::tempdir().unwrap();
+        let work = child(&tmp, "work");
+        let extra = child(&tmp, "extra");
         let env = LocalEnvironment::new(&work)
             .unwrap()
             .with_additional_root(&extra)
@@ -670,7 +644,7 @@ mod tests {
 
     #[tokio::test]
     async fn roots_must_be_existing_directories() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         let err = LocalEnvironment::new(tmp.path().join("missing")).unwrap_err();
         assert!(err.is_not_found(), "{err}");
         std::fs::write(tmp.path().join("file"), b"x").unwrap();
@@ -680,7 +654,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_then_read_round_trips_and_creates_parents() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         let env = LocalEnvironment::new(tmp.path()).unwrap();
 
         env.write_atomic(Path::new("a/b/c.txt"), b"hello")
@@ -706,7 +680,7 @@ mod tests {
 
     #[tokio::test]
     async fn names_near_the_length_limit_can_be_written() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         let env = LocalEnvironment::new(tmp.path()).unwrap();
         let name = "n".repeat(250);
         env.write_atomic(Path::new(&name), b"x").await.unwrap();
@@ -716,9 +690,9 @@ mod tests {
 
     #[tokio::test]
     async fn absolute_paths_and_additional_roots_work() {
-        let tmp = TempDir::new();
-        let work = tmp.child("work");
-        let extra = tmp.child("extra");
+        let tmp = tempfile::tempdir().unwrap();
+        let work = child(&tmp, "work");
+        let extra = child(&tmp, "extra");
         let env = LocalEnvironment::new(&work)
             .unwrap()
             .with_additional_root(&extra)
@@ -734,7 +708,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_files_and_directories_have_typed_errors() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("dir")).unwrap();
         let env = LocalEnvironment::new(tmp.path()).unwrap();
 
@@ -756,7 +730,7 @@ mod tests {
 
     #[tokio::test]
     async fn errors_name_the_resolved_path() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         let env = LocalEnvironment::new(tmp.path()).unwrap();
         let err = env.read(Path::new("sub/../missing.txt")).await.unwrap_err();
         let EnvError::NotFound { path } = err else {
@@ -767,7 +741,7 @@ mod tests {
 
     #[tokio::test]
     async fn metadata_reports_kind_size_and_links() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("f.txt"), b"12345").unwrap();
         std::fs::create_dir(tmp.path().join("d")).unwrap();
         let env = LocalEnvironment::new(tmp.path()).unwrap();
@@ -785,7 +759,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_dir_lists_children_sorted() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("b.txt"), b"").unwrap();
         std::fs::write(tmp.path().join("a.txt"), b"").unwrap();
         std::fs::create_dir(tmp.path().join("c")).unwrap();
@@ -809,7 +783,7 @@ mod tests {
 
     #[tokio::test]
     async fn exists_answers_without_erroring_on_absence() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("file"), b"x").unwrap();
         let env = LocalEnvironment::new(tmp.path()).unwrap();
 
@@ -822,8 +796,8 @@ mod tests {
 
     #[tokio::test]
     async fn paths_outside_the_roots_are_refused_before_any_io() {
-        let tmp = TempDir::new();
-        let work = tmp.child("work");
+        let tmp = tempfile::tempdir().unwrap();
+        let work = child(&tmp, "work");
         let env = LocalEnvironment::new(&work).unwrap();
 
         let outside = tmp.path().join("outside.txt");
@@ -853,9 +827,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn symlinks_out_of_the_roots_are_refused() {
-        let tmp = TempDir::new();
-        let work = tmp.child("work");
-        let outside = tmp.child("outside");
+        let tmp = tempfile::tempdir().unwrap();
+        let work = child(&tmp, "work");
+        let outside = child(&tmp, "outside");
         std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
         std::os::unix::fs::symlink(&outside, work.join("link")).unwrap();
         let env = LocalEnvironment::new(&work).unwrap();
@@ -902,7 +876,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn symlinks_within_the_roots_are_followed() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("target.txt"), b"old").unwrap();
         std::os::unix::fs::symlink("target.txt", tmp.path().join("link.txt")).unwrap();
         std::os::unix::fs::symlink("nowhere.txt", tmp.path().join("dangling.txt")).unwrap();
@@ -948,9 +922,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn read_link_reports_targets_as_stored_anywhere() {
-        let tmp = TempDir::new();
-        let work = tmp.child("work");
-        let outside = tmp.child("outside");
+        let tmp = tempfile::tempdir().unwrap();
+        let work = child(&tmp, "work");
+        let outside = child(&tmp, "outside");
         std::fs::write(work.join("file.txt"), b"x").unwrap();
         std::os::unix::fs::symlink("../outside", work.join("relative")).unwrap();
         std::os::unix::fs::symlink("/nowhere/at/all", outside.join("absolute")).unwrap();
@@ -994,8 +968,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn removing_a_symlink_removes_the_link_and_keeps_its_target() {
-        let tmp = TempDir::new();
-        let dir = tmp.child("dir");
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = child(&tmp, "dir");
         std::fs::write(dir.join("target.txt"), b"kept").unwrap();
         std::os::unix::fs::symlink("dir/target.txt", tmp.path().join("link.txt")).unwrap();
         std::os::unix::fs::symlink("dir", tmp.path().join("dir-link")).unwrap();
@@ -1034,7 +1008,7 @@ mod tests {
     async fn writes_keep_permissions_and_respect_read_only_files() {
         use std::os::unix::fs::PermissionsExt;
 
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("run.sh");
         std::fs::write(&script, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&script, Permissions::from_mode(0o750)).unwrap();
@@ -1066,8 +1040,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn roots_given_through_a_link_resolve_to_their_real_paths() {
-        let tmp = TempDir::new();
-        let real = tmp.child("real");
+        let tmp = tempfile::tempdir().unwrap();
+        let real = child(&tmp, "real");
         let alias = tmp.path().join("alias");
         std::os::unix::fs::symlink(&real, &alias).unwrap();
         let env = LocalEnvironment::new(&alias).unwrap();
@@ -1087,7 +1061,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_readers_never_see_a_partial_write() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().unwrap();
         let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(tmp.path()).unwrap());
         let a = vec![b'a'; 256 * 1024];
         let b = vec![b'b'; 256 * 1024];

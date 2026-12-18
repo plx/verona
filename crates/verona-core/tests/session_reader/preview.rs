@@ -7,9 +7,8 @@ use verona_core::{
     prepare::{PrepareError, entry_of},
 };
 use verona_provider::request::{SystemBlock, ToolChoice};
-use verona_store::objects::{
-    Digest, MediaType, Object, ObjectError, ObjectMeta, ObjectStore, PutOutcome,
-};
+use verona_store::objects::{MediaType, Object, ObjectError, ObjectMeta, ObjectStore, PutOutcome};
+use verona_types::Blake3Digest;
 
 #[tokio::test]
 async fn previews_and_historical_inputs_are_independent() {
@@ -128,7 +127,7 @@ impl ObjectStore for PausedReads {
         clippy::unwrap_in_result,
         reason = "a test double fails the test instead of returning an error to the code under test"
     )]
-    fn get(&self, digest: &Digest) -> Result<Object, ObjectError> {
+    fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError> {
         let gate = self.gate.lock().expect("read gate").take();
         if let Some(started) = gate {
             let (resume, wait) = mpsc::channel();
@@ -139,11 +138,11 @@ impl ObjectStore for PausedReads {
         self.store.get(digest)
     }
 
-    fn meta(&self, digest: &Digest) -> Result<ObjectMeta, ObjectError> {
+    fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError> {
         self.store.meta(digest)
     }
 
-    fn exists(&self, digest: &Digest) -> Result<bool, ObjectError> {
+    fn exists(&self, digest: &Blake3Digest) -> Result<bool, ObjectError> {
         self.store.exists(digest)
     }
 }
