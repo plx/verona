@@ -31,8 +31,8 @@ use verona_protocol::{
     command::{ClientCommand, Command, PermissionMode},
     event::ErrorInfo,
 };
-use verona_roles::role::RoleId;
 use verona_store::objects::ObjectStore;
+use verona_types::RoleId;
 
 /// Maximum nested depth and immediate children in a project engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

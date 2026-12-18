@@ -14,7 +14,6 @@ use tokio::time::timeout;
 use verona_provider::{
     adapter::{Credentials, Secret},
     http::{HttpClient, HttpConfig, ProxyConfig},
-    request::ModelId,
 };
 use verona_provider_anthropic::client::AnthropicClient;
 use verona_tokens::{
@@ -22,6 +21,7 @@ use verona_tokens::{
     endpoint::InputEstimate,
     estimator::{CountMessage, CountRequest, TokenEstimator},
 };
+use verona_types::ModelId;
 
 use wiremock::{
     Mock, MockServer, ResponseTemplate,

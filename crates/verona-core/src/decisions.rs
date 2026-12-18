@@ -35,9 +35,7 @@ use verona_model::{
     refs::EventRef,
 };
 use verona_provider::adapter::CancelToken;
-use verona_roles::role::RoleId;
-use verona_types::Blake3Digest;
-use verona_types::time::Clock;
+use verona_types::{Blake3Digest, RoleId, time::Clock};
 
 use crate::{
     roles::RoleProviders,

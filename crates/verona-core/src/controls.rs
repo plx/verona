@@ -125,9 +125,9 @@ pub(crate) fn loop_catalog_ref(
 /// A role's current model pin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOverride {
-    /// The required adapter.
+    /// The registration key of the required provider.
     pub provider: String,
-    /// The selected model on that adapter.
+    /// The selected model id on that provider.
     pub model: String,
     /// A reasoning effort explicitly chosen by the client.
     pub effort: Option<Effort>,

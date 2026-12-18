@@ -45,12 +45,13 @@ use verona_provider::{
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig},
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
 };
 use verona_provider_openai::{
     client::{ClientError, ResponsesTransport},
     lower,
 };
+use verona_types::ModelId;
 
 const SCOPE: &str = "https://ai.azure.com/.default";
 
