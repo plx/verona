@@ -30,12 +30,11 @@ every adapter builds on.
   `ErrorDetail` only what its error mapping documents. Today `Secret`
   (`src/adapter.rs`) wraps a plain `String` (#755).
   ([GLOSSARY.md](../../GLOSSARY.md#secrets))
-- `HttpClient` builds every `reqwest` client except the sandbox proxy's, with
-  rustls, a connect timeout, `USER_AGENT` and the proxy setting, and no
-  constructor skips them. A whole-body read has a byte limit. Today MCP, URL
-  attachments and OAuth build `reqwest` clients by hand, `HttpResponse::bytes`
-  and `text` read without a limit, and each whole-body reader writes its own
-  capped loop over `into_byte_stream` (#749).
+- `HttpClient` and `BlockingHttpClient` build every `reqwest` client except
+  the sandbox proxy's, with rustls, a connect timeout, `USER_AGENT` and the
+  proxy setting, and no constructor skips them. A whole-body read has a byte
+  limit. Today `HttpResponse::bytes` and `text` read without a limit, and each
+  whole-body reader writes its own capped loop over `into_byte_stream` (#749).
 - `TokenBudget::charges` and the per-dimension arrays in `src/ratelimit.rs`
   follow `Dimension::ALL` (`src/ratelimit/headers.rs`). Today they match it by
   position (#788).

@@ -9,10 +9,11 @@ model catalog, its bundled snapshot and its cache.
   session's catalog version (`Loaded::version`).
 - `data/models-dev.json` is a trimmed models.dev fetch, and a change to it
   updates `SNAPSHOT_DATE` (`src/snapshot.rs`). Each Claude model in it has an
-  entry in the capability tables. Per-model capabilities live here, so a
-  `match` on model ids in an adapter is a review flag. Today there are five
-  tables, in `src/anthropic.rs` and verona-provider-anthropic, and they cover
-  different models (#778).
+  entry in `ModelCapabilities::for_model` (`src/anthropic.rs`), as a test
+  there checks. Per-model capabilities live in that one table, so a `match`
+  on model ids in an adapter is a review flag. A change to a table value
+  cites Anthropic's current documentation and updates the rows in
+  `crates/verona-provider-anthropic/tests/model_capabilities.rs`.
 - Model ids are parsed by one grammar, `verona_types::ModelIdParts`.
   `base_model_id`, `bedrock::claude` and `ModelFamily` read ids through it,
   so code that slices an id (`find("claude-")`, `rsplit('/')`, a date

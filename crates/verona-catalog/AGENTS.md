@@ -7,9 +7,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns model facts (`Catalog`, `Model`, `Features`, `Pricing` in
   `crates/verona-catalog/src/model.rs`), the bundled snapshot, overrides,
   the refresh cache (`CatalogCache`), usage costs and `ModelFamily`.
-- Owns every per-model capability table; adapters read it. Today `Reasoning`
-  (`crates/verona-catalog/src/anthropic.rs`) and three tables in
-  `verona-provider-anthropic` cover different models (#778).
+- Owns the per-model capability table, `ModelCapabilities` in
+  `crates/verona-catalog/src/anthropic.rs`; adapters read it. Add a model
+  there, in one arm with every value, never as a `match` in an adapter.
 
 ## Rules
 

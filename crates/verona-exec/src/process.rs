@@ -591,14 +591,6 @@ mod tests {
         separate(output).0.to_lossy_string()
     }
 
-    /// A fresh scratch directory for one test.
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("verona-exec-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create scratch dir");
-        dir
-    }
-
     /// Wait long enough for a surviving process to create `marker`, then
     /// check that it did not.
     async fn assert_never_created(marker: &Path, after: Duration) {
@@ -656,9 +648,9 @@ mod tests {
 
     #[tokio::test]
     async fn cwd_env_and_stdin_reach_the_command() {
-        let dir = scratch("cwd");
+        let dir = tempfile::tempdir().expect("create scratch dir");
         let spec = CommandSpec::shell(r#"pwd; echo "$VERONA_TEST_VAR"; echo "${HOME-unset}"; cat"#)
-            .cwd(&dir)
+            .cwd(dir.path())
             .env("VERONA_TEST_VAR", "set")
             .env_remove("HOME")
             .stdin("from stdin");
@@ -668,12 +660,11 @@ mod tests {
         let pwd = PathBuf::from(lines.next().expect("pwd line"));
         assert_eq!(
             pwd.canonicalize().expect("canonical pwd"),
-            dir.canonicalize().expect("canonical dir")
+            dir.path().canonicalize().expect("canonical dir")
         );
         assert_eq!(lines.next(), Some("set"));
         assert_eq!(lines.next(), Some("unset"));
         assert_eq!(lines.next(), Some("from stdin"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -718,8 +709,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_timeout_kills_a_grandchild() {
-        let dir = scratch("timeout");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         // The subshell is a child of the shell, and its `sleep` and `touch`
         // are grandchildren.
         let spec = CommandSpec::shell(r#"(sleep 1; touch "$MARKER") & echo started; sleep 30"#)
@@ -737,13 +728,12 @@ mod tests {
         assert!(output.duration < Duration::from_secs(5), "{output:?}");
         assert_eq!(stdout_text(&output), "started\n");
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn cancel_mid_run_kills_the_tree() {
-        let dir = scratch("cancel");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let spec = CommandSpec::shell(r#"(sleep 1; touch "$MARKER") & echo started; sleep 30"#)
             .env("MARKER", &marker);
         let output = run(&spec, tokio::time::sleep(Duration::from_millis(300)))
@@ -754,7 +744,6 @@ mod tests {
         assert!(output.duration < Duration::from_secs(5), "{output:?}");
         assert_eq!(stdout_text(&output), "started\n");
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -789,8 +778,8 @@ mod tests {
 
     #[tokio::test]
     async fn background_jobs_do_not_outlive_the_command() {
-        let dir = scratch("background");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let spec =
             CommandSpec::shell(r#"(sleep 1; touch "$MARKER") & echo done"#).env("MARKER", &marker);
         let output = run(&spec, pending()).await.expect("run");
@@ -799,19 +788,17 @@ mod tests {
         // The background job holds stdout open; the run must not wait for it.
         assert!(output.duration < Duration::from_millis(900), "{output:?}");
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn dropping_the_run_kills_the_tree() {
-        let dir = scratch("drop");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let spec =
             CommandSpec::shell(r#"(sleep 1; touch "$MARKER") & sleep 30"#).env("MARKER", &marker);
         let dropped = tokio::time::timeout(Duration::from_millis(300), run(&spec, pending())).await;
         assert!(dropped.is_err(), "the run should still be going");
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A long-lived child of `sh -c script` with `MARKER` set to `marker`,
@@ -900,8 +887,8 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_long_lived_child_kills_its_tree() {
-        let dir = scratch("long-lived-drop");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let child = long_lived_shell(
             r#"(sleep 1; touch "$MARKER") & echo started; sleep 30"#,
             &marker,
@@ -909,13 +896,12 @@ mod tests {
         .await;
         drop(child);
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn dropping_an_exited_long_lived_child_kills_its_background_jobs() {
-        let dir = scratch("long-lived-exited");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let mut child = long_lived_shell(
             r#"(sleep 1; touch "$MARKER") >/dev/null & echo started"#,
             &marker,
@@ -928,7 +914,6 @@ mod tests {
         assert!(status.success());
         drop(child);
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

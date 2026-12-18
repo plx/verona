@@ -14,6 +14,7 @@ use rmcp::{
     },
 };
 use tokio::{sync::watch, task::JoinHandle};
+use verona_provider::http::{HttpClient, HttpConfig};
 use verona_tools::result::ToolError;
 
 pub(super) use transport::request_failed;
@@ -79,13 +80,16 @@ impl Kind {
                     ));
                 }
                 let transport = StreamableHttpClientTransport::with_client(
-                    http_client()?,
+                    http_client()?.reqwest().clone(),
                     StreamableHttpClientTransportConfig::with_uri(url.as_str()),
                 );
                 Self::Http(transport)
             }
             Endpoint::AuthorizedHttp(endpoint) => {
-                let client = crate::authorization::Client::new(http_client()?, endpoint.clone());
+                let client = crate::authorization::Client::new(
+                    http_client()?.reqwest().clone(),
+                    endpoint.clone(),
+                );
                 let transport = StreamableHttpClientTransport::with_client(
                     client,
                     StreamableHttpClientTransportConfig::with_uri(endpoint.url().as_str()),
@@ -196,13 +200,31 @@ impl Drop for Connection {
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "#749 builds the Streamable HTTP client through HttpClient"
-)]
-fn http_client() -> Result<reqwest::Client, ToolError> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+/// The Streamable HTTP client: Verona's client policy (connect timeout, user
+/// agent, proxy) with redirects off, so requests, and any bearer token, reach
+/// only the approved endpoint URL.
+///
+/// The transport receives the bare reqwest client, so neither a total request
+/// timeout nor `HttpConfig`'s first-byte and idle timeouts apply. A total
+/// timeout would cut the long-lived SSE responses Streamable HTTP keeps open.
+/// Instead the source's timeout bounds startup, each catalogue listing, each
+/// resource request, a complete prompt listing and each prompt invocation. A
+/// tool call has no source timeout: the host's execution deadline for that
+/// tool (`SchedulerConfig::timeout` and `tool_timeouts` in `verona-core`), or
+/// an interruption, cancels its context and drops the request.
+fn http_client() -> Result<HttpClient, ToolError> {
+    HttpClient::with_redirect_policy(HttpConfig::default(), reqwest::redirect::Policy::none())
         .map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streamable_http_client_has_the_documented_connect_timeout() {
+        // docs/configuration.md states this limit for Streamable HTTP servers.
+        let client = http_client().unwrap();
+        assert_eq!(client.config().connect_timeout, Duration::from_secs(10));
+    }
 }

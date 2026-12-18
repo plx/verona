@@ -253,8 +253,8 @@ async fn sigint_with_an_open_stdin_pipe_settles_an_active_turn_before_exit() {
 #[tokio::test]
 async fn sigterm_stops_the_server_while_the_first_open_waits_for_an_mcp_handshake() {
     let fixture = Fixture::new();
-    let started = fixture.0.join("mcp-started");
-    let config = fixture.0.join("home/config");
+    let started = fixture.root.join("mcp-started");
+    let config = fixture.root.join("home/config");
     std::fs::create_dir_all(&config).expect("host configuration directory");
     // The MCP server reads its input but never answers `initialize`.
     let silent = "import pathlib, sys; pathlib.Path(sys.argv[1]).touch(); sys.stdin.read()";
@@ -317,8 +317,8 @@ impl Drop for HelperGroup {
 #[tokio::test]
 async fn sigterm_stops_the_server_while_the_first_open_waits_for_a_credential_helper() {
     let fixture = Fixture::new();
-    let started = fixture.0.join("helper-started");
-    let helper = fixture.0.join("helper.sh");
+    let started = fixture.root.join("helper-started");
+    let helper = fixture.root.join("helper.sh");
     // The helper records its process ID, then sleeps past this test's bound
     // before it prints a key.
     std::fs::write(
@@ -326,7 +326,7 @@ async fn sigterm_stops_the_server_while_the_first_open_waits_for_a_credential_he
         "echo $$ > \"$1.partial\" && mv \"$1.partial\" \"$1\"\nsleep 60\necho helper-key\n",
     )
     .expect("write the credential helper");
-    let config = fixture.0.join("home/config");
+    let config = fixture.root.join("home/config");
     std::fs::create_dir_all(&config).expect("host configuration directory");
     std::fs::write(
         config.join("config.toml"),
@@ -377,8 +377,8 @@ async fn sigterm_stops_the_server_while_the_first_open_waits_for_a_credential_he
 #[tokio::test]
 async fn an_open_that_failed_on_invalid_project_configuration_succeeds_once_it_is_fixed() {
     let fixture = Fixture::new();
-    let config = fixture.0.join(".verona/config.toml");
-    std::fs::create_dir_all(fixture.0.join(".verona")).expect("project configuration directory");
+    let config = fixture.root.join(".verona/config.toml");
+    std::fs::create_dir_all(fixture.root.join(".verona")).expect("project configuration directory");
     std::fs::write(&config, "[editing\n").expect("write invalid project configuration");
     let (mut child, mut client) = stdio(&fixture, "http://127.0.0.1:1", true);
     client.initialize().await;
@@ -412,7 +412,7 @@ async fn an_open_that_failed_on_invalid_project_configuration_succeeds_once_it_i
 #[tokio::test]
 async fn opens_during_one_engine_build_share_its_result_and_a_failed_build_is_retried() {
     let fixture = Fixture::new();
-    let config = fixture.0.join("home/config");
+    let config = fixture.root.join("home/config");
     std::fs::create_dir_all(&config).expect("host configuration directory");
     // Each engine build launches this MCP server once. It records the
     // launch, waits for a release file, then exits if `fail` exists or else

@@ -86,7 +86,7 @@ use verona_provider::request::{
     CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestSourceRef,
     SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
 };
-use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
+use verona_store::objects::{MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
 use verona_tokens::heuristic::{MESSAGE_OVERHEAD_TOKENS, REQUEST_OVERHEAD_TOKENS};
 use verona_tools::{
@@ -609,7 +609,7 @@ pub fn load_item(
     content_ref: &ObjectRef,
 ) -> Result<Item, MaterializeError> {
     let object = store
-        .get(&Digest::from_bytes(*content_ref.digest()))
+        .get(content_ref.as_digest())
         .map_err(|error| MaterializeError(error.to_string()))?;
     serde_json::from_slice(&object.bytes).map_err(|error| MaterializeError(error.to_string()))
 }
@@ -1657,7 +1657,7 @@ fn put(
     bytes: &[u8],
 ) -> Result<ObjectRef, PrepareError> {
     let outcome = store.put(media_type, bytes)?;
-    Ok(ObjectRef::from_digest(*outcome.meta.digest.as_bytes()))
+    Ok(outcome.meta.object_ref())
 }
 
 fn put_json(store: &dyn ObjectStore, value: &impl Serialize) -> Result<ObjectRef, PrepareError> {
@@ -1685,7 +1685,7 @@ mod tests {
     use verona_provider::request::CacheBreakpoint;
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Script, ScriptedProvider, Turn, collect};
-    use verona_tokens::estimator::{Precision, TokenEstimate, TokenizerFamily};
+    use verona_tokens::testing::PerChar;
     use verona_types::BilledTokens;
 
     use super::*;
@@ -2386,26 +2386,6 @@ mod tests {
         assert!(matches!(error, PrepareError::Lower(_)));
     }
 
-    /// Counts one token per character.
-    #[derive(Debug)]
-    struct PerChar(TokenizerFamily);
-
-    impl PerChar {
-        fn new() -> Self {
-            Self(TokenizerFamily::new("per-char"))
-        }
-    }
-
-    impl TokenEstimator for PerChar {
-        fn family(&self) -> &TokenizerFamily {
-            &self.0
-        }
-
-        fn count_text(&self, text: &str) -> TokenEstimate {
-            TokenEstimate::new(text.chars().count() as u64, Precision::Offline)
-        }
-    }
-
     /// The fixed cost of the fixture, one token per character: the request
     /// framing and the preamble ("You are terse.", "enter", "Open a
     /// scope.", `{"type":"object"}`).
@@ -2464,7 +2444,7 @@ mod tests {
             &fixture,
         )
         .expect("build");
-        let costs = RequestCosts::count(&built.request, &PerChar::new());
+        let costs = RequestCosts::count(&built.request, &PerChar::default());
         assert_eq!(costs.fixed_tokens(), FIXED_TOKENS);
         let per_entry: Vec<u64> = fixture
             .path
@@ -2482,7 +2462,7 @@ mod tests {
 
     #[test]
     fn media_costs_an_allowance() {
-        let estimator = PerChar::new();
+        let estimator = PerChar::default();
         let image = ContentBlock::Image(verona_content::block::ImageBlock {
             source: MediaSource::Url {
                 url: "https://example.com/a.png".into(),
@@ -2505,7 +2485,7 @@ mod tests {
     fn a_path_over_the_hard_threshold_fails_preparation() {
         let (fixture, _, _) = open_scope();
         let stored = fixture.store.len();
-        let estimator = PerChar::new();
+        let estimator = PerChar::default();
         let hooks = ContextFit::new(&estimator, thresholds(50, OPEN_SCOPE_TOKENS - 1));
         let error = fixture
             .prepare_with(&hooks, &scripted())
@@ -2524,7 +2504,7 @@ mod tests {
     #[test]
     fn a_path_under_the_hard_threshold_prepares_as_before() {
         let (fixture, _, _) = open_scope();
-        let estimator = PerChar::new();
+        let estimator = PerChar::default();
         let plain = fixture
             .prepare_with(&NoHooks, &scripted())
             .expect("prepare");
@@ -2568,7 +2548,7 @@ mod tests {
     #[test]
     fn the_catalog_decides_whether_the_request_fits() {
         let (fixture, _, _) = open_scope();
-        let estimator = PerChar::new();
+        let estimator = PerChar::default();
         // The fixture sets no output limit, so the whole output limit is
         // reserved.
         let roomy =
@@ -2607,7 +2587,7 @@ mod tests {
                 })
                 .turn(Turn::new().text("Done.")),
         );
-        let estimator = PerChar::new();
+        let estimator = PerChar::default();
         let hooks = ContextFit::new(&estimator, thresholds(10_000, 20_000))
             .with_placement(CachePlacement::new());
         let prepared = fixture.prepare_with(&hooks, &provider).expect("prepare");
@@ -2736,9 +2716,6 @@ mod tests {
     }
 
     fn load_object(store: &MemoryObjectStore, object: &ObjectRef) -> Vec<u8> {
-        store
-            .get(&Digest::from_bytes(*object.digest()))
-            .expect("stored object")
-            .bytes
+        store.get(object.as_digest()).expect("stored object").bytes
     }
 }
