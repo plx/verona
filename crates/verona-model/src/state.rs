@@ -218,7 +218,15 @@ impl fmt::Display for SessionStatus {
 /// The error from parsing a word that is not a [`SessionStatus`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown session status {0:?}")]
-pub struct UnknownSessionStatus(pub String);
+pub struct UnknownSessionStatus(String);
+
+impl UnknownSessionStatus {
+    /// The word as written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl FromStr for SessionStatus {
     type Err = UnknownSessionStatus;

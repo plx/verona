@@ -10,9 +10,9 @@ use verona_config::load::{ConfigError, Loader, local_file, project_file};
 use verona_config::schema::{PROVIDERS, ROLES};
 use verona_roles::config::{RolesConfig, RolesConfigError, load_roles};
 use verona_roles::defaults::{BUILTIN_ROLES, builtin_table};
-use verona_roles::prefs::{Effort, ModelId, ParamValue, ProviderId};
+use verona_roles::prefs::{Effort, ParamValue};
 use verona_roles::resolve::{ModelInfo, Resolver};
-use verona_roles::role::RoleId;
+use verona_types::{ModelId, ProviderId, RoleId};
 
 /// A fresh directory under Cargo's per-target temporary directory.
 fn scratch(name: &str) -> PathBuf {

@@ -90,10 +90,9 @@ impl From<&Model> for ModelLimits {
 
 #[cfg(test)]
 mod tests {
-    use verona_catalog::model::{
-        Features, Modalities, ModelId, ModelKind, ModelStatus, ProviderId,
-    };
+    use verona_catalog::model::{Features, Modalities, ModelKind, ModelStatus};
     use verona_model::pressure::PressureTier;
+    use verona_types::{ModelId, ProviderId};
 
     use super::*;
 

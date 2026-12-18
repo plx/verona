@@ -75,10 +75,11 @@ use serde::{Deserialize, Serialize};
 use verona_config::layer::{KeyPath, Source};
 use verona_config::load::{Config, ConfigError};
 use verona_config::schema::{PROVIDERS, ROLES};
+use verona_types::{ProviderId, RoleId};
 
-use crate::prefs::{ProviderId, ProviderPreferences, ProviderPriority};
+use crate::prefs::{ProviderPreferences, ProviderPriority};
 use crate::resolve::ResolverInput;
-use crate::role::{RoleDef, RoleId};
+use crate::role::RoleDef;
 
 pub use crate::defaults::PRIORITY_KEY;
 
@@ -434,9 +435,10 @@ fn check_references(
 #[cfg(test)]
 mod tests {
     use verona_config::layer::{Layer, LayerData};
+    use verona_types::ModelId;
 
     use super::*;
-    use crate::prefs::{Effort, ModelId};
+    use crate::prefs::Effort;
 
     fn layer(layer: Layer, name: &str, text: &str) -> LayerData {
         LayerData::from_toml(layer, name, text).expect("test TOML parses")

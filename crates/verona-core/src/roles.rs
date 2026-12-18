@@ -25,14 +25,14 @@ use verona_provider::adapter::{Credentials, ProviderAdapter, Secret};
 use verona_provider::request::ReasoningEffort;
 use verona_roles::config::{RolesConfigError, load_roles};
 use verona_roles::prefs::{
-    Effort, ModelId, ParamValue, ProviderId, ProviderPreferences, RolePreference, SessionOverride,
-    Settings,
+    Effort, ParamValue, ProviderPreferences, RolePreference, SessionOverride, Settings,
 };
 use verona_roles::resolve::{
     Availability, ModelCatalog, ModelInfo, ProviderAvailability, Resolution, ResolveError,
     Resolver, ResolverInput,
 };
-use verona_roles::role::{RoleDef, RoleId, RoleKind};
+use verona_roles::role::{RoleDef, RoleKind};
+use verona_types::{ModelId, ProviderId, RoleId};
 
 use crate::controls::{SessionSettings, SettingsError};
 use crate::prepare::ModelConfig;
@@ -209,7 +209,7 @@ impl RoleProviders {
 
     pub(crate) fn supports_structured_output(&self, choice: &Resolution) -> bool {
         self.catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
+            .get(&choice.provider, &choice.model)
             .is_some_and(|m| m.features.structured_output)
     }
 
@@ -437,7 +437,7 @@ impl ProviderAvailability for RemainingProviders<'_> {
 
 impl ModelCatalog for RoleProviders {
     fn model_info(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelInfo> {
-        let found = self.catalog.get(provider.as_str(), model.as_str())?;
+        let found = self.catalog.get(provider, model)?;
         Some(ModelInfo {
             kind: match found.kind {
                 ModelKind::Llm => RoleKind::Llm,
@@ -509,7 +509,7 @@ pub(crate) fn model_config(
     adapter: &dyn ProviderAdapter,
 ) -> Result<ModelConfig, RoleError> {
     let mut model = base.clone();
-    model.model = resolution.model.as_str().into();
+    model.model = resolution.model.clone();
     let adapter_id = adapter.info().id;
     let extras_key = adapter.dialect(&model.model).extras_key(&adapter_id);
     if let Some(effort) = resolution.settings.effort {

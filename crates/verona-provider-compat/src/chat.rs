@@ -31,9 +31,10 @@ use verona_provider::{
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError},
     ratelimit::TokenBudget,
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
     sse::decoded_stream,
 };
+use verona_types::ModelId;
 
 /// Invalid host configuration. Error messages never contain endpoint or header values.
 #[derive(Debug, Error)]
