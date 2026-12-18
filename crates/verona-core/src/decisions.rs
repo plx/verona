@@ -35,8 +35,7 @@ use verona_model::{
     id::{PolicyId, Seq},
     refs::EventRef,
 };
-use verona_store::objects::Digest;
-use verona_types::{RoleId, time::Clock};
+use verona_types::{Blake3Digest, RoleId, time::Clock};
 
 use crate::{
     roles::RoleProviders,
@@ -90,8 +89,8 @@ pub enum ConsultationError {
     Object(#[from] crate::controls::SettingsError),
 }
 
-fn hash(value: &impl Serialize) -> Result<Digest, ConsultationError> {
-    Ok(Digest::of(&serde_json::to_vec(value)?))
+fn hash(value: &impl Serialize) -> Result<Blake3Digest, ConsultationError> {
+    Ok(Blake3Digest::of(&serde_json::to_vec(value)?))
 }
 
 /// A point's intended use. No purpose grants permission to run a tool.
@@ -205,11 +204,11 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<Box<shadow::Capture>>,
     /// BLAKE3 of the exact rendered state bytes.
-    pub state_hash: Digest,
+    pub state_hash: Blake3Digest,
     /// Instructions and ordered options.
     pub question: DecisionQuestion,
     /// BLAKE3 of the ordered question array, as in offline evaluation.
-    pub questions_hash: Digest,
+    pub questions_hash: Blake3Digest,
 }
 
 /// How the candidate was treated. A recorded answer may be useful for
@@ -343,7 +342,7 @@ impl Registry {
             through_seq: session.head(),
             boundary,
             subject: subject.clone(),
-            state_hash: Digest::of(context.state.render().as_bytes()),
+            state_hash: Blake3Digest::of(context.state.render().as_bytes()),
             context,
             questions_hash: hash(&[&question])?,
             question,

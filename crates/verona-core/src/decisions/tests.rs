@@ -237,7 +237,7 @@ async fn only_admitted_answers_are_used_and_bundle_replay_needs_no_provider() {
     assert_eq!(request.context.state, backend.calls()[1].state);
     let text = request.context.state.render();
     assert!(text.contains("Compare the two drawings."));
-    assert_eq!(request.state_hash, Digest::of(text.as_bytes()));
+    assert_eq!(request.state_hash, Blake3Digest::of(text.as_bytes()));
     assert_eq!(evidence[0].0, result.prepared);
     assert_eq!(
         evidence[1].1,

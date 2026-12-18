@@ -33,13 +33,12 @@ fn open(dir: &TempDir) -> ProjectStore {
     ProjectStore::open(dir.0.join("project"), Arc::new(ModelIndexer)).expect("open fixture project")
 }
 fn put(store: &ProjectStore, media: &MediaType, bytes: &[u8]) -> ObjectRef {
-    let digest = store
+    store
         .objects()
         .put(media, bytes)
         .expect("put fixture object")
         .meta
-        .digest;
-    ObjectRef::from_digest(*digest.as_bytes())
+        .object_ref()
 }
 fn assign(b: &mut Builder, name: &str) {
     b.commit(Payload::SessionProjectAssigned(SessionProjectAssigned {

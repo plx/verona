@@ -28,7 +28,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `Timestamp` is defined in `verona_types::time`; spec-facing code names
   it through the plain re-export `verona_model::refs::Timestamp`.
-  `ObjectRef` stays here and wraps the digest type that #760 adds there.
+  `ObjectRef` stays here and wraps `verona_types::Blake3Digest`; convert
+  with `as_digest` and `From`, never by copying bytes.
 
 ## Tests
 

@@ -86,7 +86,7 @@ use verona_provider::request::{
     CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestSourceRef,
     SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
 };
-use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
+use verona_store::objects::{MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
 use verona_tokens::heuristic::{MESSAGE_OVERHEAD_TOKENS, REQUEST_OVERHEAD_TOKENS};
 use verona_tools::{
@@ -609,7 +609,7 @@ pub fn load_item(
     content_ref: &ObjectRef,
 ) -> Result<Item, MaterializeError> {
     let object = store
-        .get(&Digest::from_bytes(*content_ref.digest()))
+        .get(content_ref.as_digest())
         .map_err(|error| MaterializeError(error.to_string()))?;
     serde_json::from_slice(&object.bytes).map_err(|error| MaterializeError(error.to_string()))
 }
@@ -1659,7 +1659,7 @@ fn put(
     bytes: &[u8],
 ) -> Result<ObjectRef, PrepareError> {
     let outcome = store.put(media_type, bytes)?;
-    Ok(ObjectRef::from_digest(*outcome.meta.digest.as_bytes()))
+    Ok(outcome.meta.object_ref())
 }
 
 fn put_json(store: &dyn ObjectStore, value: &impl Serialize) -> Result<ObjectRef, PrepareError> {
@@ -2737,9 +2737,6 @@ mod tests {
     }
 
     fn load_object(store: &MemoryObjectStore, object: &ObjectRef) -> Vec<u8> {
-        store
-            .get(&Digest::from_bytes(*object.digest()))
-            .expect("stored object")
-            .bytes
+        store.get(object.as_digest()).expect("stored object").bytes
     }
 }

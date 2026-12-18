@@ -23,7 +23,7 @@ use verona_model::state::SessionState;
 use crate::catalog::{CatalogError, SessionRecord};
 use crate::journal::{Journal, JournalError};
 use crate::layout::ProjectStore;
-use crate::objects::{Digest, ObjectError, ObjectStore};
+use crate::objects::{ObjectError, ObjectStore};
 use crate::projections::{ProjectionError, Projector};
 
 /// Recorded inputs for a new session (spec 3.1). The project key and
@@ -280,8 +280,7 @@ impl ProjectStore {
         let mut events = Vec::new();
         for payload in payloads {
             if let Payload::ConfigApplied(config) = &payload {
-                self.objects()
-                    .meta(&Digest::from_bytes(*config.values_ref.digest()))?;
+                self.objects().meta(config.values_ref.as_digest())?;
             }
             seq = seq
                 .next()
@@ -370,7 +369,7 @@ mod tests {
         let stored = store.objects().put(&MediaType::JSON, bytes).unwrap();
         ConfigApplied {
             layer,
-            values_ref: ObjectRef::from_digest(*stored.meta.digest.as_bytes()),
+            values_ref: stored.meta.object_ref(),
             source: None,
         }
     }

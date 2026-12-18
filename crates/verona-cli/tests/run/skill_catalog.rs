@@ -14,16 +14,13 @@ use verona_skills::{
     snapshot::{Inclusion, Snapshot},
 };
 use verona_store::{
-    catalog::ModelIndexer,
-    journal::Journal,
-    layout::ProjectStore,
-    objects::{Digest, ObjectStore},
+    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
 };
 
 fn object<T: serde::de::DeserializeOwned>(store: &ProjectStore, reference: ObjectRef) -> T {
     let raw = store
         .objects()
-        .get(&Digest::from_bytes(*reference.digest()))
+        .get(reference.as_digest())
         .expect("stored immutable object");
     serde_json::from_slice(&raw.bytes).expect("expected object format")
 }

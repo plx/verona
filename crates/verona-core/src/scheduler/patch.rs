@@ -187,12 +187,10 @@ impl AgentLoop {
         let Some(record) = self.session.state().invocations.get(invocation) else {
             return Some(format!("{name} requires a recorded invocation"));
         };
-        let digest =
-            verona_store::objects::Digest::from_bytes(*record.input.model_config_ref.digest());
         let style = self
             .session
             .store()
-            .get(&digest)
+            .get(record.input.model_config_ref.as_digest())
             .ok()
             .and_then(|o| {
                 serde_json::from_slice::<crate::prepare::FrozenModelConfig>(&o.bytes).ok()

@@ -369,17 +369,23 @@ Given and resolved paths are `PathBuf` or `&Path`.
 
 ### Digests
 
-All are 32-byte BLAKE3 digests. #760 plans one digest type with explicit text
-forms, and keeps stored forms byte-identical.
+All are 32-byte BLAKE3 digests. The one digest type is `Blake3Digest`
+(`crates/verona-types/src/digest.rs`). It has two text forms, and code names
+the one it writes: bare hex, 64 lowercase hex digits (`to_hex`,
+`from_hex`, and its `Display`, `FromStr` and serde), and prefixed, `blake3:`
+followed by the same digits (`to_prefixed`, `parse_prefixed`, and
+`#[serde(with = "verona_types::digest::prefixed")]`). #760 folds the other
+digest types into it and keeps stored forms byte-identical.
 
-- **Object reference**: `ObjectRef` (`verona_model::id`, spec 3.2),
-  written `blake3:` followed by 64 lowercase hex digits. `TemplateDigest`
+- **Object reference**: `ObjectRef` (`verona_model::id`, spec 3.2), a
+  `Blake3Digest` written in the prefixed form. `as_digest` returns the
+  digest, and `From` converts both ways. `TemplateDigest`
   (`crates/verona-prompt/src/template.rs`) uses the same form.
-- **Store digest**: `Digest` (`crates/verona-store/src/objects.rs`), written
-  as the 64 hex digits alone. It names the object's file:
-  `FsObjectStore::object_path` uses the first two digits as a directory.
-  Code converts between it and `ObjectRef` by hand, as
-  `Digest::from_bytes(*reference.digest())`.
+- **Store digest**: the `Blake3Digest` that addresses an object, written as
+  the bare hex. It names the object's file: `FsObjectStore::object_path`
+  uses the first two digits as a directory. `ObjectMeta::object_ref`
+  (`crates/verona-store/src/objects.rs`) gives the journal's reference to a
+  stored object. `verona_store::objects::Digest` is a deprecated alias.
 - **Spill handle**: `SpillHandle` (`crates/verona-context/src/spill.rs`),
   written `spill:` followed by the store digest's 64 hex digits; parsing also
   accepts the bare digest. The model reads spilled output with it.
@@ -871,8 +877,8 @@ by line, so every row keeps this format:
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
 | Captured workspace state | `WorkspaceRef` | `crates/verona-model/src/workspace.rs` |  |  |  |
 | Path that the permission policy allowed | `CheckedPath` | `crates/verona-permissions/src/paths.rs` |  |  |  |
-| Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits | #760 |
-| Object store digest | `Digest` | `crates/verona-store/src/objects.rs` |  | 64 lowercase hex digits | #760 |
+| BLAKE3 digest, and the address of a stored object | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits; by name, `blake3:` followed by them | #760 |
+| Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits | #760 |
 | Content digest for caches and file state | `ContentDigest` | `crates/verona-tokens/src/cache.rs` | `crates/verona-tools-fs/src/state.rs` (duplicate, removed by #760) | 64 lowercase hex digits, by `Display` only | #760 |
 | Spill handle | `SpillHandle` | `crates/verona-context/src/spill.rs` |  | `spill:` followed by 64 lowercase hex digits | #760 |

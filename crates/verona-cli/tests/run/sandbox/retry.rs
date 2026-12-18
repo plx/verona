@@ -12,10 +12,7 @@ use serde_json::{Value, json};
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_model::{control::Grant, id::Seq, refs::ActorRef};
 use verona_store::{
-    catalog::ModelIndexer,
-    journal::Journal,
-    layout::ProjectStore,
-    objects::{Digest, ObjectStore},
+    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
 };
 
 use super::{
@@ -88,7 +85,7 @@ pub(super) fn journal(f: &Fixture, approved: bool) {
     assert_eq!(grant.granted_by, ActorRef::User);
     let object = store
         .objects()
-        .get(&Digest::from_bytes(*grant.permits_ref.digest()))
+        .get(grant.permits_ref.as_digest())
         .expect("read write grant");
     let permit: Value = serde_json::from_slice(&object.bytes).expect("decode retry permit");
     assert_eq!(

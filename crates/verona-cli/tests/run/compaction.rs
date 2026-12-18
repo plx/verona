@@ -14,16 +14,13 @@ use verona_model::{
     transition::ContextTransition,
 };
 use verona_store::{
-    catalog::ModelIndexer,
-    journal::Journal,
-    layout::ProjectStore,
-    objects::{Digest, ObjectStore},
+    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
 };
 
 fn object<T: serde::de::DeserializeOwned>(s: &ProjectStore, r: ObjectRef) -> T {
     serde_json::from_slice(
         &s.objects()
-            .get(&Digest::from_bytes(*r.digest()))
+            .get(r.as_digest())
             .expect("recorded fixture object")
             .bytes,
     )
