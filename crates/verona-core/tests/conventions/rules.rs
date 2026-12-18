@@ -12,6 +12,7 @@ pub(crate) mod r2;
 pub(crate) mod r5;
 pub(crate) mod r6;
 pub(crate) mod r7;
+pub(crate) mod r8;
 
 use std::fmt;
 
@@ -80,6 +81,7 @@ pub(crate) fn run(facts: &Facts, table: Option<&[glossary::Row]>) -> Vec<Finding
     r5::check(facts, &mut out);
     r6::check(facts, &mut out);
     r7::check(facts, &mut out);
+    r8::check(facts, &mut out);
     if let Some(rows) = table {
         glossary::check(rows, facts, &mut out);
     }

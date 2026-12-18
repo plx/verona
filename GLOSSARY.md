@@ -485,6 +485,18 @@ forms, and keeps stored forms byte-identical.
 - #755 replaces `ApiKey` and `Secret` with one secret type in `verona-types`,
   and the three scrubbers with one.
 
+### Error messages and chains
+
+- An error's **message** is its `Display`. It describes only its own layer
+  and leaves out the error that `source()` returns (AGENTS.md).
+- Its **chain** is the message and then each source's message, joined by
+  `: `. anyhow's `{:#}` prints the chain of an `anyhow::Error`, and
+  `ErrorChain` (`crates/verona-types/src/error.rs`) prints the chain of any
+  other error.
+- Today 84 thiserror messages also interpolate their source, so a printed
+  chain shows the cause twice, and many sites print only the message, so
+  the cause shows only because of that interpolation. #739 fixes both.
+
 ### Other words with more than one meaning
 
 - **Attempt**: a scope attempt (spec 6, `AttemptId`); or one try of a
@@ -851,6 +863,7 @@ by line, so every row keeps this format:
 | Spill handle | `SpillHandle` | `crates/verona-context/src/spill.rs` |  | `spill:` followed by 64 lowercase hex digits | #760 |
 | Wall-clock instant | `Timestamp` | `crates/verona-types/src/time.rs` |  | a number: milliseconds since the Unix epoch, UTC |  |
 | Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
+| An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |
 | Credential secret in verona-credentials | `ApiKey` | `crates/verona-credentials/src/secret.rs` |  | never the value; `Display` prints `[REDACTED]` | #755 |
 | Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
 | Media type | `MediaType` | `crates/verona-store/src/objects.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
