@@ -596,14 +596,15 @@ mod tests {
             trace: Trace::default(),
         };
         let base = ModelConfig::new("one");
-        let largest = model_config(&base, &resolution(u32::MAX.into()), "adapter-a")
+        let adapter = scripted("adapter-a");
+        let largest = model_config(&base, &resolution(u32::MAX.into()), adapter.as_ref())
             .expect("the largest 32-bit cap");
         assert_eq!(
             largest.output.max_output_tokens,
             Some(BilledTokens::new(u32::MAX.into()))
         );
         for max in [i64::from(u32::MAX) + 1, i64::MAX, -1] {
-            let error = model_config(&base, &resolution(max), "adapter-a")
+            let error = model_config(&base, &resolution(max), adapter.as_ref())
                 .expect_err("does not fit 32 bits");
             assert_eq!(
                 error.to_string(),
@@ -742,7 +743,7 @@ mod tests {
             let config =
                 model_config(&ModelConfig::new("base"), &choice, &adapter).expect("settings");
             assert_eq!(config.model.as_str(), "two");
-            assert_eq!(config.output.max_output_tokens, Some(42));
+            assert_eq!(config.output.max_output_tokens, Some(BilledTokens::new(42)));
             assert_eq!(config.extras.keys().collect::<Vec<_>>(), [key], "{id}");
             assert_eq!(config.extras[key]["temperature"], 0.25, "{id}");
         }

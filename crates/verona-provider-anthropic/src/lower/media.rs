@@ -472,7 +472,7 @@ mod tests {
         let model = "claude-haiku-4-5";
         let models = bundled.models().cloned().map(|mut m| {
             if m.provider.as_str() == PROVIDER && m.id.as_str() == model {
-                m.context_window = 1_000_000;
+                m.context_window = BilledTokens::new(1_000_000);
             }
             m
         });
