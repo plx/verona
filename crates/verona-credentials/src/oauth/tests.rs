@@ -558,7 +558,7 @@ fn an_account_stamps_new_grants_and_decides_freshness_by_its_clock() {
     assert!(matches!(account.access_token(), Err(OAuthError::Expired)));
     // The same record read by the system's clock expired long ago.
     assert!(matches!(
-        OAuthAccount::new(&store, "clocked").access_token(),
+        OAuthAccount::new(&store, "clocked".parse().unwrap()).access_token(),
         Err(OAuthError::Expired)
     ));
 }

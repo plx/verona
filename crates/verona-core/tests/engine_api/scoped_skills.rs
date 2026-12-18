@@ -218,7 +218,7 @@ async fn an_equivalent_skill_name_loads_the_installed_skill_and_an_invalid_one_i
             .permissions(permissions())
             .interactive_approvals()
             .build();
-        let handle = engine.open(start()).unwrap();
+        let handle = engine.open(start()).await.unwrap();
         handle.submit(message(&handle)).await.unwrap();
         if scoped {
             approve_lifecycle(&handle, &["scope_enter", "scope_finish"]).await;

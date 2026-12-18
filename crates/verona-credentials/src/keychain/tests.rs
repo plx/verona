@@ -331,8 +331,9 @@ fn a_provider_id_that_is_not_a_credential_name_skips_the_store_and_oauth_steps()
     // A store that fails its privacy check stops the chain when it is
     // consulted, so a resolution that ends in `NotFound` never opened it.
     fs::set_permissions(&store.directory, fs::Permissions::from_mode(0o755)).unwrap();
-    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new())
-        .with_store(store);
+    let resolver =
+        CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
+            .with_store(store);
     assert!(matches!(
         resolver.resolve("openai"),
         Err(crate::resolve::CredentialError::Store(StoreError::Files(_)))
