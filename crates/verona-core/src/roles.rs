@@ -789,7 +789,7 @@ mod tests {
         let mut providers = RoleProviders::new(Catalog::default());
         let adapter = scripted("keyed");
         let config = CredentialsConfig::default();
-        let [name] = default_env_vars("anthropic") else {
+        let [name] = default_env_vars(&"anthropic".into()) else {
             panic!("anthropic has one default key variable");
         };
         let available = CredentialResolver::with_env(
