@@ -27,10 +27,9 @@ words.
 - **Golden redactor and placeholder**: `golden::Redactor`
   (`crates/verona-testkit/src/golden.rs`) has nothing to do with secrets. It
   replaces generated ids with numbered placeholders such as `[scp_1]`, and RFC
-  3339 timestamps with `[timestamp]`. Its default prefix list,
-  `VERONA_ID_PREFIXES`, covers 15 of the 21 `define_id!` prefixes and misses
-  `nte`, `grt`, `cmd`, `pgr`, `wsr` and `exp` (#743). `assert_golden!` sorts
-  keys, redacts and snapshots with insta.
+  3339 timestamps with `[timestamp]`. By default it redacts every prefix in
+  `verona_model::id::GENERATED_ID_PREFIXES`, which `define_id!` generates.
+  `assert_golden!` sorts keys, redacts and snapshots with insta.
 - **Scripted provider, script and turn**: `ScriptedProvider`
   (`crates/verona-testkit/src/scripted.rs`) is a `ProviderAdapter`, with
   the adapter id `scripted` by default, that answers each request with the

@@ -7,6 +7,7 @@ use verona_exec::{env::Environment, local::LocalEnvironment};
 use verona_prompt::attachments::{
     Attachment, AttachmentError, AttachmentLimits, AttachmentResolver, Mention, Origin,
 };
+use verona_types::{LineNumber, LineRange};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 /// A temporary attachment root, removed on drop.
@@ -213,6 +214,12 @@ fn rejects_invalid_urls_and_ranges_and_preserves_literal_hashes() {
     ] {
         assert!(value.parse::<Mention>().is_err(), "{value}");
     }
+    for value in ["s#L0", "s#L5-L2", "s#L0-L3", "s#L2-L0", "s#L1-L", "#L3"] {
+        assert!(
+            matches!(value.parse::<Mention>(), Err(AttachmentError::Range)),
+            "{value}"
+        );
+    }
     assert_eq!(
         "a#Log.md".parse::<Mention>().unwrap(),
         Mention::Path {
@@ -221,11 +228,52 @@ fn rejects_invalid_urls_and_ranges_and_preserves_literal_hashes() {
     );
 }
 
+fn lines(start: u64, end: u64) -> LineRange {
+    let line = |number| LineNumber::new(number).expect("a test line number is at least 1");
+    LineRange::new(line(start), line(end)).expect("a test range is in order")
+}
+
+#[test]
+fn a_selection_keeps_its_recorded_json_and_checks_its_range_when_read() {
+    // A frozen `Attachment` object holds its mention in this form.
+    let recorded =
+        serde_json::json!({"kind": "selection", "path": "src/a.rs", "start": 2, "end": 7});
+    let parsed: Mention = "@src/a.rs#L2-L7".parse().unwrap();
+    assert_eq!(
+        parsed,
+        Mention::Selection {
+            path: "src/a.rs".into(),
+            lines: lines(2, 7),
+        }
+    );
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), recorded);
+    assert_eq!(
+        serde_json::to_string(&parsed).unwrap(),
+        r#"{"kind":"selection","path":"src/a.rs","start":2,"end":7}"#
+    );
+    assert_eq!(serde_json::from_value::<Mention>(recorded).unwrap(), parsed);
+    let single: Mention = "src/a.rs#L4".parse().unwrap();
+    assert_eq!(
+        serde_json::to_value(&single).unwrap(),
+        serde_json::json!({"kind": "selection", "path": "src/a.rs", "start": 4, "end": 4})
+    );
+    for (start, end) in [(0, 3), (0, 0), (5, 2)] {
+        let invalid = serde_json::json!({"kind": "selection", "path": "src/a.rs", "start": start, "end": end});
+        assert!(
+            serde_json::from_value::<Mention>(invalid).is_err(),
+            "{start}-{end}"
+        );
+    }
+}
+
 proptest! {
     #[test]
-    fn selected_ranges_round_trip(start in 1usize..10000, count in 0usize..1000) {
+    fn selected_ranges_round_trip(start in 1u64..10000, count in 0u64..1000) {
         let end = start+count;
         let parsed = format!("@src/file.rs#L{start}-L{end}").parse::<Mention>().unwrap();
-        prop_assert_eq!(parsed,Mention::Selection{path:"src/file.rs".into(), start, end});
+        prop_assert_eq!(&parsed, &Mention::Selection{path:"src/file.rs".into(), lines: lines(start, end)});
+        let json = serde_json::to_string(&parsed).unwrap();
+        prop_assert_eq!(&json, &format!(r#"{{"kind":"selection","path":"src/file.rs","start":{start},"end":{end}}}"#));
+        prop_assert_eq!(serde_json::from_str::<Mention>(&json).unwrap(), parsed);
     }
 }

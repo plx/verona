@@ -1364,6 +1364,83 @@ async fn a_refreshed_catalog_decides_openai_reasoning_support() {
     assert_eq!(include(1), json!(["reasoning.encrypted_content"]));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refreshed_catalog_decides_anthropic_image_support() {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    const MODEL: &str = "claude-fixture-9";
+    // A 1x1 PNG.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.0.join("pixel.png"),
+        BASE64_STANDARD.decode(PNG).unwrap(),
+    )
+    .unwrap();
+    let models = MockServer::start().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&provider)
+        .await;
+    // The bundled snapshot does not list the model, so an adapter that read
+    // it would refuse the model's image input. A refresh lists it.
+    let bundled = verona_catalog::snapshot::bundled().unwrap();
+    assert!(bundled.get("anthropic", MODEL).is_none());
+    let mut feed: Value = serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
+    let mut entry = feed["anthropic"]["models"]["claude-haiku-4-5"].clone();
+    entry["id"] = json!(MODEL);
+    entry["name"] = json!("Claude Fixture 9");
+    entry["modalities"]["input"] = json!(["text", "image"]);
+    feed["anthropic"]["models"][MODEL] = entry;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(feed))
+        .expect(1)
+        .mount(&models)
+        .await;
+    let refresh = fixture
+        .subcommand(&provider.uri(), "models")
+        .args(["refresh", "--json", "--source", &models.uri()])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        refresh.status.success(),
+        "{}",
+        String::from_utf8_lossy(&refresh.stderr)
+    );
+    let out = fixture
+        .command(&provider.uri())
+        .args(["--model", MODEL, "--output-format", "json"])
+        .args(["Describe the image.", "--attach", "pixel.png"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = provider.received_requests().await.unwrap();
+    let [request] = &requests[..] else {
+        panic!("expected one Messages request, got {}", requests.len());
+    };
+    let body: Value = request.body_json().unwrap();
+    assert_eq!(body["model"], MODEL);
+    let images = body["messages"][0]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|block| block["type"] == "image")
+        .map(|block| &block["source"])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        images,
+        [&json!({"type":"base64","media_type":"image/png","data":PNG})]
+    );
+}
+
 #[tokio::test]
 async fn context_inspection_counts_fragments_with_the_frozen_openai_model() {
     let server = MockServer::start().await;

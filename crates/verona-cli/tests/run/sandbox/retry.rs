@@ -295,6 +295,7 @@ fn the_worker_checks_directory_identity_again_after_approval() {
         approval::{ApprovalDecision, ApprovalOutcome, ApprovalSource},
         mode::Mode,
     };
+    use verona_tools::context::test_operation_id;
     let f = fixture();
     let workspace = f.root.join("project");
     let outside = f.root.join("approved");
@@ -307,14 +308,15 @@ fn the_worker_checks_directory_identity_again_after_approval() {
     let sandbox = settings.configured(&workspace).unwrap().unwrap();
     let env = Arc::new(LocalEnvironment::new(&workspace).unwrap());
     let ordinary = sandbox.bind(env, Mode::Default);
+    let retry = test_operation_id(1);
     let approved = ApprovalOutcome {
-        id: "retry".into(),
+        id: retry.to_string().into(),
         source: ApprovalSource::Approver,
         decision: ApprovalDecision::AllowOnce,
         remembered: None,
     };
     let binding = sandbox
-        .approved_retry(&ordinary, Mode::Default, "retry", &approved)
+        .approved_retry(&ordinary, Mode::Default, retry, &approved)
         .unwrap();
     fs::rename(&outside, f.root.join("moved")).unwrap();
     fs::create_dir(&outside).unwrap();

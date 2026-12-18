@@ -83,9 +83,15 @@ impl Events {
                         .push_str(text);
                     vec![assistant(text)]
                 }
+                // ACP previews only assistant text. Any other live update,
+                // including a new kind, shows nothing until it is committed.
                 _ => vec![],
             },
-            _ => vec![],
+            // Frames already published, previews after a gap, and rejections,
+            // which ACP reads from the submit result, send nothing.
+            ClientEvent::Durable(_) | ClientEvent::Ephemeral(_) | ClientEvent::Rejected(_) => {
+                vec![]
+            }
         })
     }
 
@@ -196,6 +202,7 @@ impl Events {
                 ))]
             }
             Durable::Notice(notice) => vec![assistant(&format!("{}\n", notice.text))],
+            // Other committed events, including a new kind, send no update.
             _ => vec![],
         }
     }
@@ -213,6 +220,8 @@ fn user_block(part: &InputPart) -> Option<Value> {
             path,
             lines: Some(lines),
         } => text_block(&format!("{path}#L{}-L{}", lines.start(), lines.end())),
+        // A new input kind is left out of the replayed message until it is
+        // mapped here.
         _ => return None,
     })
 }
@@ -248,6 +257,8 @@ fn tool_content(cwd: &Path, result: &ToolOutput) -> (Vec<Value>, Vec<Value>) {
             ToolContent::Document {
                 title, media_type, ..
             } => text_block(&format!("{title} ({media_type})")),
+            // A new content kind is left out of the tool call's ACP content
+            // until it is mapped here.
             _ => continue,
         };
         content.push(json!({"type":"content","content":block}));
@@ -269,6 +280,8 @@ fn tool_content(cwd: &Path, result: &ToolOutput) -> (Vec<Value>, Vec<Value>) {
                 }
             }
         }
+        // No rendering, or a new kind of rendering, adds nothing. The content
+        // blocks above still show the result.
         _ => {}
     }
     (content, locations)

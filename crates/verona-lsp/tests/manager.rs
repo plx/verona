@@ -11,7 +11,7 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use verona_config::load::Loader;
 use verona_lsp::diagnostics::Mode;
-use verona_lsp::manager::{Error, Manager};
+use verona_lsp::manager::{Manager, ManagerError};
 use verona_lsp::registry::{Definition, Registry, RegistryError};
 
 /// A temporary workspace, removed on drop. Its root is resolved, so it
@@ -130,7 +130,7 @@ async fn missing_binary_uses_an_installer_only_when_the_host_opts_in() {
     let mut manager = Manager::new(registry(def), [space.root.clone()]).unwrap();
     assert!(matches!(
         manager.client(&input).await,
-        Err(Error::Registry(RegistryError::Missing(_)))
+        Err(ManagerError::Registry(RegistryError::Missing(_)))
     ));
     assert!(!executable.exists());
     let mut manager = manager.with_installation(true);
@@ -221,7 +221,7 @@ async fn a_timed_out_installer_leaves_no_process_behind() {
     let started = tokio::time::Instant::now();
     assert!(matches!(
         manager.client(&space.root.join("text.txt")).await,
-        Err(Error::Install(installer)) if installer == "/bin/sh"
+        Err(ManagerError::Install(installer)) if installer == "/bin/sh"
     ));
     assert!(started.elapsed() < Duration::from_secs(10));
     wait_for_pid(&pid).await;

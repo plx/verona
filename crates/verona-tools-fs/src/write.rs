@@ -477,7 +477,13 @@ pub(crate) fn env_error(action: &str, path: &str, error: EnvError) -> ToolError 
         EnvError::PermissionDenied { .. } => ToolError::failed(format!(
             "Could not {action} {path}: permission denied. The file may be read-only."
         )),
-        other => ToolError::failed(format!("Could not {action} {path}: {other}.")),
+        other @ (EnvError::NotFound { .. }
+        | EnvError::Unsupported { .. }
+        | EnvError::Io { .. }
+        | EnvError::Backend(_)
+        | EnvError::Process(_)) => {
+            ToolError::failed(format!("Could not {action} {path}: {other}."))
+        }
     }
 }
 
@@ -509,7 +515,7 @@ pub(crate) mod testing {
 
     use verona_exec::env::Environment;
     use verona_exec::local::LocalEnvironment;
-    use verona_tools::context::{EnvironmentHandle, ToolContext};
+    use verona_tools::context::{EnvironmentHandle, ToolContext, test_operation_id};
 
     use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 
@@ -526,8 +532,8 @@ pub(crate) mod testing {
         pub(crate) fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
             let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(root.path()).unwrap());
-            let ctx =
-                ToolContext::new("op-1").with_environment(EnvironmentHandle::new(Arc::clone(&env)));
+            let ctx = ToolContext::new(test_operation_id(1))
+                .with_environment(EnvironmentHandle::new(Arc::clone(&env)));
             Self {
                 root,
                 env,
@@ -605,7 +611,7 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use verona_tools::context::CancellationToken;
+    use verona_tools::context::{CancellationToken, test_operation_id};
     use verona_tools::meta::ConcurrencyClass;
 
     use super::testing::Workspace;
@@ -961,7 +967,7 @@ mod tests {
         let ws = Workspace::new();
         let error = tool(&ws)
             .call(
-                &ToolContext::new("op"),
+                &ToolContext::new(test_operation_id(1)),
                 json!({"path": "a.txt", "content": "x"}),
             )
             .await

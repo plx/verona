@@ -304,6 +304,130 @@ async fn opens_waiting_for_another_process_leave_the_worker_free() {
     timer.abort();
 }
 
+// Models another process that indexes its own session in this project's
+// catalog. It holds the catalog's write lock until the returned sender is
+// dropped, or for ten seconds, and then rolls back.
+fn hold_catalog_lock(f: &Fixture) -> std::sync::mpsc::Sender<()> {
+    use verona_store::{
+        catalog::{Catalog, CatalogFact, IndexError},
+        journal::{Journal, NewEvent, SqliteJournal, StoredEvent},
+        layout::CATALOG_FILE,
+        schema::StoreOptions,
+    };
+    use verona_types::time::Timestamp;
+    let path = f.0.join("data").join(CATALOG_FILE);
+    let (locked, wait) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let catalog = Catalog::open(&path, &StoreOptions::default()).expect("open the catalog");
+        let session = SystemIdGen.next_id::<SessionId>();
+        let journal = SqliteJournal::open_in_memory().expect("open a journal");
+        let event = NewEvent {
+            id: SystemIdGen.next_id(),
+            kind: "test.event".into(),
+            schema_version: 1,
+            recorded_at: Timestamp::from_millis(1),
+            payload: Vec::new(),
+        };
+        journal
+            .append(&session, Seq::ZERO, &[event])
+            .expect("append");
+        let released = std::sync::Mutex::new(released);
+        let index = move |_: &StoredEvent| -> Result<Vec<CatalogFact>, IndexError> {
+            locked.send(()).expect("report the held lock");
+            let released = released.lock().expect("the release channel");
+            let _ = released.recv_timeout(Duration::from_secs(10));
+            Err("the other process stopped".into())
+        };
+        let other = std::path::Path::new("other.db");
+        let _ = catalog.catch_up(&session, other, &journal, &index);
+    });
+    wait.recv().expect("the catalog lock is held");
+    release
+}
+
+// Waits for a timer task to tick ten times. With one worker, a task that
+// blocks the worker stops the timer, and the store's five-second busy
+// timeout outlasts this wait.
+async fn the_only_worker_stays_free() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let timer = tokio::spawn({
+        let ticks = ticks.clone();
+        async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                ticks.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while ticks.load(Ordering::Relaxed) < 10 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a waiting commit held the only worker");
+    timer.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn an_idle_writer_waiting_for_another_process_leaves_the_worker_free() {
+    let f = Fixture::new();
+    let engine = f
+        .builder(Script::new().turn(Turn::new().text("done")))
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    let lock = hold_catalog_lock(&f);
+    // Receiving the message commits, and its catalog update waits.
+    let submit = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.submit(message(&handle)).await }
+    });
+    the_only_worker_stays_free().await;
+    assert!(!submit.is_finished());
+    drop(lock);
+    submit.await.unwrap().unwrap();
+    handle.wait_idle().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_running_writer_waiting_for_another_process_leaves_the_worker_free() {
+    let f = Fixture::new();
+    let (requested, request) = tokio::sync::oneshot::channel();
+    let (locked, lock_held) = std::sync::mpsc::channel::<()>();
+    let pause = std::sync::Mutex::new(Some((requested, lock_held)));
+    // Pauses the turn until the catalog is locked, so the commit of the
+    // response waits for it.
+    let matcher = verona_testkit::scripted::Matcher::new("a paused request", move |_| {
+        if let Some((requested, lock_held)) = pause.lock().expect("pause").take() {
+            requested.send(()).expect("report the request");
+            lock_held
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the catalog is locked");
+        }
+        true
+    });
+    let engine = f
+        .builder(Script::new().turn(Turn::new().expect(matcher).text("done")))
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    request.await.unwrap();
+    let lock = hold_catalog_lock(&f);
+    locked.send(()).unwrap();
+    let idle = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.wait_idle().await }
+    });
+    the_only_worker_stays_free().await;
+    assert!(!idle.is_finished());
+    drop(lock);
+    let outcome = idle.await.unwrap().unwrap().unwrap();
+    assert_eq!(outcome.invocations.len(), 1);
+}
+
 #[tokio::test]
 async fn suspending_waits_for_an_open_in_progress() {
     let f = Fixture::new();
