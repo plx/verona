@@ -45,9 +45,9 @@ async fn bind() -> (TcpListener, Url) {
     (listener, Url::parse(&url).expect("fixture URL"))
 }
 
-async fn pair() -> (WsResponse, WebSocketStream<TcpStream>, CancelToken) {
+async fn pair() -> (WsResponse, WebSocketStream<TcpStream>, CancellationToken) {
     let (listener, url) = bind().await;
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let mut headers = HeaderMap::new();
     headers.insert("x-fixture", "yes".parse().expect("fixture header"));
     let client = client();
@@ -146,7 +146,12 @@ proptest! {
 async fn timeout_includes_upgrade_and_first_application_data() {
     let (listener, url) = bind().await;
     let client = client();
-    let send = client.send(url, HeaderMap::new(), PAYLOAD.into(), CancelToken::new());
+    let send = client.send(
+        url,
+        HeaderMap::new(),
+        PAYLOAD.into(),
+        CancellationToken::new(),
+    );
     let hold = async {
         let (peer, _) = listener.accept().await.expect("peer");
         pause();
@@ -207,7 +212,7 @@ async fn idle_timeout_restarts_after_data_and_terminates_once() {
 #[tokio::test]
 async fn cancellation_stops_pending_upgrade_or_receive_without_retry() {
     let (listener, url) = bind().await;
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let client = client();
     let send = client.send(
         url.clone(),
@@ -245,7 +250,12 @@ async fn reject(reply: &str) -> ProviderError {
 
 async fn reject_with(client: WsClient, reply: &str) -> ProviderError {
     let (listener, url) = bind().await;
-    let send = client.send(url, HeaderMap::new(), PAYLOAD.into(), CancelToken::new());
+    let send = client.send(
+        url,
+        HeaderMap::new(),
+        PAYLOAD.into(),
+        CancellationToken::new(),
+    );
     let serve = async {
         let (peer, _) = listener.accept().await.expect("accept");
         let mut reader = BufReader::new(peer);
@@ -311,7 +321,12 @@ async fn invalid_arguments_fail_before_dispatch() {
     ] {
         let url = Url::parse(address).expect("url");
         let result = client
-            .send(url, HeaderMap::new(), PAYLOAD.into(), CancelToken::new())
+            .send(
+                url,
+                HeaderMap::new(),
+                PAYLOAD.into(),
+                CancellationToken::new(),
+            )
             .await;
         assert!(matches!(result, Err(ProviderError::InvalidRequest(_))));
     }
@@ -331,7 +346,7 @@ async fn invalid_arguments_fail_before_dispatch() {
                 Url::parse("ws://localhost/").expect("url"),
                 headers,
                 PAYLOAD.into(),
-                CancelToken::new(),
+                CancellationToken::new(),
             )
             .await;
         assert!(matches!(result, Err(ProviderError::InvalidRequest(_))));
@@ -483,7 +498,7 @@ async fn only_a_successfully_drained_response_can_start_another_turn() {
     let response = idle
         .take()
         .expect("connection")
-        .send("next".into(), CancelToken::new())
+        .send("next".into(), CancellationToken::new())
         .await
         .expect("reuse");
     assert_eq!(

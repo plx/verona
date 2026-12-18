@@ -38,5 +38,5 @@ to `verona-config`.
   creates the personal file `0o600`.
 - A `VERONA_*` variable that Verona reads directly is in `RESERVED_ENV_VARS`
   (`src/layer.rs`); any other `VERONA_*` name sets a configuration key. The
-  home directory comes from one resolver in `verona_config::paths`. Today it is
-  resolved four ways in four crates (#752).
+  home directory comes from one resolver in `verona_config::paths`, and the
+  other variables Verona interprets from one `EnvSnapshot`.

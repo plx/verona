@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use verona_provider::request::{Preamble, ToolDefinition, ToolLoad};
+use verona_provider::request::{Preamble, PreambleSource, ToolDefinition, ToolLoad};
 use verona_tools::{
     context::ToolContext,
     meta::ToolMeta,
@@ -21,7 +21,7 @@ use crate::tool_catalog::DeferredTools;
 
 /// Fallback function for providers without an inline tool mechanism.
 pub const DISPATCH: &str = "call_tool";
-const DISPATCH_SOURCE: &str = "preamble:verona:call_tool";
+const DISPATCH_SOURCE: PreambleSource<'static> = PreambleSource::Builtin("call_tool");
 /// Counted in characters, as the input schema's `maxLength` counts them.
 const QUERY_CHARS: usize = 256;
 const MATCHES: usize = 3;
@@ -39,7 +39,7 @@ pub fn installed(preamble: &Preamble, name: &str) -> bool {
     preamble
         .tools
         .iter()
-        .any(|d| d.spec.name() == name && d.source.as_str() == source)
+        .any(|d| d.spec.name() == name && d.source.as_preamble() == Some(source))
 }
 
 /// Advertise the pair before applying child restrictions. The definitions are
@@ -48,7 +48,7 @@ pub fn declare(preamble: &mut Preamble, tools: &ToolRegistry) {
     if !preamble
         .system
         .iter()
-        .any(|block| block.source.as_str() == "preamble:optional-tools")
+        .any(|block| block.source.as_preamble() == Some(DeferredTools::INDEX_SOURCE))
         || [ToolLoad::SEARCH, DISPATCH].iter().any(|name| {
             tools.contains(name) || preamble.tools.iter().any(|d| d.spec.name() == *name)
         })
@@ -65,7 +65,7 @@ pub fn declare(preamble: &mut Preamble, tools: &ToolRegistry) {
     }
 }
 
-fn bindings(catalog: DeferredTools) -> [(&'static str, Arc<dyn Tool>); 2] {
+fn bindings(catalog: DeferredTools) -> [(PreambleSource<'static>, Arc<dyn Tool>); 2] {
     [
         (ToolLoad::SEARCH_SOURCE, Arc::new(Search(catalog))),
         (DISPATCH_SOURCE, Arc::new(Dispatch)),
@@ -277,7 +277,7 @@ mod tests {
         preamble
             .system
             .push(verona_provider::request::SystemBlock::new(
-                "preamble:optional-tools",
+                DeferredTools::INDEX_SOURCE,
                 DeferredTools::INDEX,
             ));
         install(&preamble, &DeferredTools::default(), &mut tools).unwrap();

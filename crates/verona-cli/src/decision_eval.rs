@@ -22,6 +22,7 @@ use clap::ValueEnum;
 use futures::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use verona_decision::{
     eval::{
         Corpus, Split,
@@ -30,7 +31,6 @@ use verona_decision::{
     },
     subq::MODEL,
 };
-use verona_provider::adapter::CancelToken;
 use verona_types::time::{Clock, SystemClock, Timestamp};
 
 use crate::Exit;
@@ -315,7 +315,7 @@ async fn drive(
     limits: Limits,
 ) -> Result<Exit> {
     let clock = worker.clock;
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let start = Instant::now();
     let mut running = FuturesUnordered::new();
     let mut exit = Exit::Success;

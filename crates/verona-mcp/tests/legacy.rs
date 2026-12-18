@@ -11,6 +11,7 @@ use std::{
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::{sync::Notify, time::timeout};
+use tokio_util::sync::CancellationToken;
 use verona_mcp::{
     Endpoint, Lifecycle, McpSource,
     legacy::{LegacyOptions, Message, Sample, Sampler},
@@ -21,7 +22,7 @@ use verona_roles::{
     role::RoleDef,
 };
 use verona_tools::{
-    context::{CancellationToken, ToolContext, test_operation_id},
+    context::{ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
     result::ToolError,
     source::SourceTrust,

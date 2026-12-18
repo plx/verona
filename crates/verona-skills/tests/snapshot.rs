@@ -3,7 +3,7 @@ use proptest::prelude::*;
 use verona_model::{capability::Index, id::ObjectRef};
 use verona_skills::{
     discover::{Discovery, LocatedSkill, Root},
-    skill::Skill,
+    skill::{Skill, SkillName},
     snapshot::{Inclusion, Snapshot},
 };
 
@@ -57,9 +57,10 @@ fn oversized_winner_keeps_its_precedence_and_a_later_small_skill_can_fit() {
             .collect::<Vec<_>>(),
         [Inclusion::OverLimit, Inclusion::Shadowed, Inclusion::Listed]
     );
-    assert!(snapshot.listed("large").is_none());
+    let name = |text: &str| SkillName::new(text).unwrap();
+    assert!(snapshot.listed(&name("large")).is_none());
     assert_eq!(
-        snapshot.listed("小").unwrap().manual_ref,
+        snapshot.listed(&name("小")).unwrap().manual_ref,
         selected.get("小").unwrap().reference
     );
 }
@@ -76,7 +77,7 @@ proptest! {
         for source in &snapshot.available {
             prop_assert_eq!(source.inclusion==Inclusion::Shadowed,!seen.insert(&source.name));
             if source.inclusion==Inclusion::Listed {
-                prop_assert_eq!(selected.get(&source.name).map(|s|s.reference),Some(source.manual_ref));
+                prop_assert_eq!(selected.get(source.name.as_str()).map(|s|s.reference),Some(source.manual_ref));
             }
         }
         prop_assert_eq!(capture(&discovery,cap).0,snapshot);

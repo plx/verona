@@ -61,11 +61,11 @@ fn reject_fallbacks_mismatched_questions_retries_and_replaced_directories() {
     let env = Arc::new(LocalEnvironment::new(&workspace).unwrap());
     let (operation, other) = (test_operation_id(1), test_operation_id(2));
     let approved = answer(operation, ApprovalSource::Approver);
-    for mode in Mode::ALL {
+    for mode in PermissionMode::ALL {
         let initial = sandbox.bind(env.clone(), mode);
         assert_eq!(initial.shell.args.len(), 4);
         let grant = sandbox.approved_retry(&initial, mode, operation, &approved);
-        if mode == Mode::Plan {
+        if mode == PermissionMode::Plan {
             assert!(grant.is_none());
             continue;
         }
@@ -96,13 +96,17 @@ fn reject_fallbacks_mismatched_questions_retries_and_replaced_directories() {
         }
     }
 
-    let original = sandbox.bind(env, Mode::Default);
-    assert!(sandbox.write_offer(&original, Mode::Default).is_some());
+    let original = sandbox.bind(env, PermissionMode::Default);
+    assert!(
+        sandbox
+            .write_offer(&original, PermissionMode::Default)
+            .is_some()
+    );
     fs::rename(&outside, temp.path().join("moved")).unwrap();
     fs::create_dir(&outside).unwrap();
     assert!(
         sandbox
-            .approved_retry(&original, Mode::Default, operation, &approved)
+            .approved_retry(&original, PermissionMode::Default, operation, &approved)
             .is_none()
     );
 }
