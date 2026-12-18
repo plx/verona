@@ -301,17 +301,18 @@ fn host_only_warnings(config: &Config) -> Vec<(Layer, &'static str, String)> {
 
 #[test]
 fn a_host_only_section_warns_in_the_project_file_and_not_in_the_user_file() {
-    let dir = scratch("host-only-project");
+    let tmp = scratch();
+    let dir = tmp.path();
     let user = dir.join("user.toml");
     write(&user, "[sandbox]\nenabled = false\n");
     write(
-        &project_file(&dir),
+        &project_file(dir),
         "[roles]\n\n[sandbox]\nenabled = true\nworker = 'w'\n\n\
          [profiles.team.sandbox]\nenabled = true\n",
     );
     let config = Loader::new()
         .user_file(&user)
-        .project_root(&dir)
+        .project_root(dir)
         .profile("team")
         .load()
         .expect("a host-only section only warns");
@@ -321,7 +322,7 @@ fn a_host_only_section_warns_in_the_project_file_and_not_in_the_user_file() {
     let expected = format!(
         "{}:3:2 (project layer): host-only section [sandbox] is ignored in the \
          project file; set it in the user or personal configuration file",
-        project_file(&dir).display()
+        project_file(dir).display()
     );
     assert_eq!(
         host_only_warnings(&config),
@@ -356,21 +357,22 @@ fn a_host_only_section_warns_in_the_project_file_and_not_in_the_user_file() {
 
 #[test]
 fn a_host_only_section_warns_in_the_checkout_local_file_and_not_in_the_personal_file() {
-    let dir = scratch("host-only-local");
+    let tmp = scratch();
+    let dir = tmp.path();
     let personal = dir.join("personal.toml");
     write(&personal, "[budgets.session]\ntokens = 10\n");
     write(
-        &local_file(&dir),
+        &local_file(dir),
         "credentials.anthropic.env = ['KEY']\ncredentials.openai.env = ['KEY']\n\
          [budgets.session]\ntokens = 99\n",
     );
     let config = Loader::new()
-        .project_root(&dir)
+        .project_root(dir)
         .personal_file(&personal)
         .load()
         .expect("host-only sections only warn");
 
-    let local = local_file(&dir);
+    let local = local_file(dir);
     let message = |at: &str, section: &str| {
         format!(
             "{}:{at} (local layer): host-only section [{section}] is ignored in the \
