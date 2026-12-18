@@ -26,7 +26,6 @@ rustix = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
-verona-types = { workspace = true }
 
 [dev-dependencies]
 wiremock = { workspace = true }
