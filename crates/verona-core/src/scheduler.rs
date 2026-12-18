@@ -11,6 +11,7 @@ mod file_changes;
 mod handoff;
 mod progress;
 mod redact;
+mod refusal;
 mod scripts;
 mod skills;
 mod spill_reader;
@@ -70,6 +71,7 @@ use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
 use crate::session::{EventDraft, SessionError};
 use arguments::{ArgumentCheck, Presented, RecordedRepair};
+use refusal::Refusal;
 
 /// How a loop schedules calls. The default uses normal permission rules and
 /// a headless approver that denies requests requiring a person.
@@ -89,7 +91,10 @@ pub struct SchedulerConfig {
     pub rules: RuleSet,
     /// Pre-approved grants for explicitly selected skill manifests (#249).
     pub skill_grants: verona_skills::grants::Policy,
-    /// The approver for calls that require a decision.
+    /// The approver for calls that require a decision. An engine built with
+    /// `EngineBuilder::interactive_approvals` keeps this flow's
+    /// [`ApprovalConfig`], so its timeout bounds how long a client's
+    /// approval may stay pending before the call is denied.
     pub approvals: ApprovalFlow,
     /// Settings destinations for approvals remembered beyond this session.
     pub approval_files: Option<ApprovalFiles>,
@@ -239,7 +244,7 @@ struct Pending<'a> {
     decision: Decision,
     control_revision: Option<EventRef>,
     approval: Option<ApprovalOutcome>,
-    denied: Option<String>,
+    denied: Option<Refusal>,
     context: ToolContext,
     diagnostic_paths: Vec<DiagnosticTarget>,
     retry: Option<escalation::Retry>,
@@ -375,14 +380,14 @@ pub(crate) struct TurnPolicy {
 /// What resolving a response's calls decided before authorization, by call
 /// index.
 struct Resolved {
-    refusals: std::collections::BTreeMap<usize, String>,
+    refusals: std::collections::BTreeMap<usize, Refusal>,
     arguments: std::collections::BTreeMap<usize, ArgumentCheck>,
 }
 
 impl Resolved {
     fn get(&self, index: usize) -> Resolution<'_> {
         Resolution {
-            refusal: self.refusals.get(&index).map(String::as_str),
+            refusal: self.refusals.get(&index),
             arguments: self.arguments.get(&index),
         }
     }
@@ -392,7 +397,7 @@ impl Resolved {
 #[derive(Clone, Copy)]
 struct Resolution<'a> {
     /// Why the call may not run.
-    refusal: Option<&'a str>,
+    refusal: Option<&'a Refusal>,
     /// What checking its arguments repaired or skipped.
     arguments: Option<&'a ArgumentCheck>,
 }
@@ -429,13 +434,26 @@ impl TurnPolicy {
         invocation: InvocationId,
         cause: EventRef,
     ) -> Result<Resolved, LoopError> {
-        let mut refusals = agent.resolve_dispatch(calls)?;
-        let checks = agent.check_arguments(&self.presented, calls, &mut refusals);
+        // None of these refusals is a permission decision. Rules, modes,
+        // approvals and the path policy are applied when each call is
+        // authorized.
+        let mut refusals = std::collections::BTreeMap::new();
+        let envelopes = agent.resolve_dispatch(&self.presented, calls, &mut refusals)?;
+        let checks = agent.check_arguments(&self.presented, calls, envelopes, &mut refusals);
+        let mut hooked = std::collections::BTreeMap::new();
         let edited = agent
-            .before_tool_hooks(calls, invocation, cause, &mut refusals)
+            .before_tool_hooks(calls, invocation, cause, &mut hooked)
             .await?;
+        for (index, reason) in hooked {
+            refusals.entry(index).or_insert(Refusal::Other(reason));
+        }
         checks.recheck(calls, &edited, &mut refusals);
-        refusals.extend(agent.resolve_skill_reads(calls));
+        refusals.extend(
+            agent
+                .resolve_skill_reads(calls)
+                .into_iter()
+                .map(|(index, reason)| (index, Refusal::Other(reason))),
+        );
         // No sibling proposed under read-only authority may run using
         // the new mode. Context transitions can reorder the final call.
         for (index, call) in calls.iter().enumerate() {
@@ -443,7 +461,7 @@ impl TurnPolicy {
                 && (index + 1 != calls.len() || agent.first_context_change(calls).is_some())
             {
                 refusals.entry(index).or_insert_with(|| {
-                    "Submit the plan last, separately from context changes.".into()
+                    Refusal::other("Submit the plan last, separately from context changes.")
                 });
             }
         }
@@ -452,7 +470,7 @@ impl TurnPolicy {
                 if call.name == WEB_SEARCH {
                     refusals.insert(
                         index,
-                        "This invocation did not offer local web search.".into(),
+                        Refusal::other("This invocation did not offer local web search."),
                     );
                 }
             }
@@ -531,6 +549,7 @@ impl AgentLoop {
         let ordered = self.settlement_order(calls, lifecycle, activation_first);
         let mut remaining = ordered.as_slice();
         let mut operations = vec![Vec::new(); calls.len()];
+        let early = Refusal::other("Load the capability after the scope transition completes.");
         while !remaining.is_empty() {
             let reads = self.ready_batch(remaining);
             let (batch, rest) = remaining.split_at(reads.max(1));
@@ -538,10 +557,9 @@ impl AgentLoop {
             let mut pending = Vec::with_capacity(batch.len());
             for &(index, call) in batch {
                 let mut resolution = decided.get(index);
-                resolution.refusal = resolution.refusal.or_else(|| {
-                    (!activation_first && self.activation(call))
-                        .then_some("Load the capability after the scope transition completes.")
-                });
+                resolution.refusal = resolution
+                    .refusal
+                    .or_else(|| (!activation_first && self.activation(call)).then_some(&early));
                 let op = auth
                     .prepare(self, call, invocation, cause, resolution, &spiller)
                     .await?;
@@ -775,15 +793,19 @@ impl AgentLoop {
         let revision = state.controls.revision.or(state.session.created_by);
         for op in pending {
             if op.decision.requested_mode != mode {
-                op.denied = Some("permission mode changed before dispatch".into());
+                op.denied = Some(Refusal::permission(
+                    "permission mode changed before dispatch",
+                ));
             } else if op.denied.is_none()
                 && op.call.name == verona_exec::shell_tool::SHELL_TOOL_NAME
                 && op.call.arguments.get("egress").is_some()
                 && op.control_revision != revision
             {
-                op.denied = Some("Session controls changed before shell network dispatch.".into());
+                op.denied = Some(Refusal::permission(
+                    "Session controls changed before shell network dispatch.",
+                ));
             } else if op.denied.is_none() && self.mcp_unavailable(&op.call.name) {
-                op.denied = Some("MCP catalogue changed before dispatch".into());
+                op.denied = Some(Refusal::other("MCP catalogue changed before dispatch"));
             }
         }
         Ok(self.steering.interrupted())
@@ -797,7 +819,7 @@ impl AgentLoop {
         group: Option<ProtocolGroupId>,
         first: Option<&ToolCallBlock>,
     ) -> Result<EventRef, LoopError> {
-        let refusal = op.denied.as_deref().or_else(|| first.map(|first| {
+        let refusal = op.denied.as_ref().map(Refusal::reason).or_else(|| first.map(|first| {
             if command == scope_tools::Command::Enter && first.name == op.call.name {
                 "A response can enter only one scope."
             } else {
@@ -1071,10 +1093,8 @@ impl AgentLoop {
         checked.denied = self.tool_denial(
             invocation,
             &call.name,
-            refusal.map(str::to_owned).or(checked.denied),
-            diagnostic_paths
-                .first()
-                .is_some_and(|target| target.readable),
+            refusal.cloned().or(checked.denied),
+            diagnostic_paths.first(),
         );
         self.observe_tool(source, &attribution, call, &info, &checked);
         let patch::Arguments {
@@ -1099,7 +1119,7 @@ impl AgentLoop {
                 mcp_description_id: info.mcp_description.as_ref().map(|d| d.id.as_str()),
                 decision: &decision,
                 approval: approval.as_ref(),
-                denial: denied.as_deref(),
+                denial: denied.as_ref().map(Refusal::reason),
                 control_revision,
                 argument_repairs: source.arguments().map_or(&[], ArgumentCheck::repairs),
                 argument_validation_skipped: source.arguments().and_then(ArgumentCheck::skipped),
@@ -1129,7 +1149,9 @@ impl AgentLoop {
         if let Some(rule) = approval.as_ref().and_then(|a| a.remembered.as_ref()) {
             match self.persist_approval(rule).await {
                 Ok(()) => at = self.remember(rule, &attribution, at)?,
-                Err(error) => denied = Some(error),
+                // The person allowed the call, but the approval could not
+                // be kept as asked.
+                Err(error) => denied = Some(Refusal::Other(error)),
             }
         }
         Ok(Pending {
@@ -1195,18 +1217,26 @@ impl AgentLoop {
         }
     }
 
+    /// Refuses a call to a tool this epoch does not offer, ahead of any
+    /// `initial` refusal, then a call that `initial` refuses, then an edit
+    /// this invocation was not offered and a diagnostic report on a file it
+    /// may not read.
     fn tool_denial(
         &self,
         invocation: InvocationId,
         name: &str,
-        initial: Option<String>,
-        readable: bool,
-    ) -> Option<String> {
+        initial: Option<Refusal>,
+        target: Option<&DiagnosticTarget>,
+    ) -> Option<Refusal> {
         if name == SUBMIT_PLAN && !self.has_frozen_builtin(name) {
-            return Some("plan submission is unavailable in this epoch".into());
+            return Some(Refusal::other(
+                "plan submission is unavailable in this epoch",
+            ));
         }
         if name == verona_tools_session::plan::NAME && !self.has_plan(name) {
-            return Some("the session plan tool is unavailable in this epoch".into());
+            return Some(Refusal::other(
+                "the session plan tool is unavailable in this epoch",
+            ));
         }
         if name == LSP
             && (!self.has_frozen_builtin(name)
@@ -1214,25 +1244,37 @@ impl AgentLoop {
                     .shared_environment()
                     .is_some_and(|e| e.kind() == verona_exec::env::EnvironmentKind::Local))
         {
-            return Some(
-                "LSP queries require a local workspace and an enabled tool in this epoch".into(),
-            );
+            return Some(Refusal::other(
+                "LSP queries require a local workspace and an enabled tool in this epoch",
+            ));
         }
         if name == verona_tools_session::ask_user::NAME && !self.has_frozen_builtin(name) {
-            return Some("the ask-user tool is unavailable in this epoch".into());
+            return Some(Refusal::other(
+                "the ask-user tool is unavailable in this epoch",
+            ));
         }
         if !self.setup.tools.contains(name) {
-            return Some(format!("unknown tool {name}"));
+            return Some(Refusal::other(format!("unknown tool {name}")));
         }
         if self.mcp_unavailable(name) {
-            return Some("the MCP tool is unavailable or changed since the epoch began".into());
+            return Some(Refusal::other(
+                "the MCP tool is unavailable or changed since the epoch began",
+            ));
         }
         initial
-            .or_else(|| self.edit_denial(invocation, name))
+            .or_else(|| self.edit_denial(invocation, name).map(Refusal::Other))
             .or_else(|| {
-                (name == crate::diagnostics::TOOL && !readable).then(|| {
-                    "diagnostic report requires read access to a local workspace file".into()
-                })
+                const UNREADABLE: &str =
+                    "diagnostic report requires read access to a local workspace file";
+                // A local workspace file that the read rules or the path
+                // policy keep from the model is a permission decision. No
+                // such file at all is not.
+                match target {
+                    _ if name != crate::diagnostics::TOOL => None,
+                    Some(target) if target.readable => None,
+                    Some(_) => Some(Refusal::permission(UNREADABLE)),
+                    None => Some(Refusal::other(UNREADABLE)),
+                }
             })
     }
 
@@ -1464,9 +1506,9 @@ impl AgentLoop {
         args: &Value,
         decision: &Decision,
         matcher: &Matcher,
-    ) -> Result<(Option<ApprovalOutcome>, Option<String>), LoopError> {
+    ) -> Result<(Option<ApprovalOutcome>, Option<Refusal>), LoopError> {
         match decision.effect {
-            Effect::Deny => return Ok((None, Some(decision.explanation()))),
+            Effect::Deny => return Ok((None, Some(Refusal::Permission(decision.explanation())))),
             _ if info.name == verona_exec::shell_tool::SHELL_TOOL_NAME
                 && args.get("egress").is_some() =>
             {
@@ -1488,12 +1530,17 @@ impl AgentLoop {
             )
             .await;
         if self.permission_mode()? != decision.requested_mode {
-            return Ok((None, Some("permission mode changed during approval".into())));
+            return Ok((
+                None,
+                Some(Refusal::permission(
+                    "permission mode changed during approval",
+                )),
+            ));
         }
         let denial = outcome
             .as_ref()
             .filter(|o| !o.is_allowed())
-            .map(|o| o.deny_message().unwrap_or("approval denied").to_owned());
+            .map(|o| Refusal::permission(o.deny_message().unwrap_or("approval denied")));
         Ok((outcome, denial))
     }
 
@@ -1610,7 +1657,7 @@ impl AgentLoop {
             result,
             decision: &op.decision,
             approval: op.approval.as_ref(),
-            denial: op.denied.as_deref(),
+            denial: op.denied.as_ref().map(Refusal::reason),
             truncation,
             plan_update: self
                 .settled_plan(op.call, matches!(end, End::Known) && !result.is_error)?,
@@ -1772,7 +1819,7 @@ impl<'a> RequestSource<'a> {
         }
     }
 
-    fn refusal(self) -> Option<&'a str> {
+    fn refusal(self) -> Option<&'a Refusal> {
         match self {
             Self::Tool(_, resolution) => resolution.refusal,
             Self::Check => None,
@@ -1902,9 +1949,9 @@ async fn observed_execute(
 }
 
 async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (ToolResult, End) {
-    if let Some(reason) = &op.denied {
+    if let Some(refusal) = &op.denied {
         return (
-            ToolResult::error(format!("Permission denied for {}: {reason}", op.call.name)),
+            ToolResult::error(refusal.message(&op.call.name)),
             End::Known,
         );
     }
@@ -2042,14 +2089,14 @@ fn check_argument_path(
     args: &mut Value,
     paths: &PathPolicy,
     env: Option<&SharedEnvironment>,
-) -> Result<Option<CheckedPath>, String> {
+) -> Result<Option<CheckedPath>, Refusal> {
     let Some(field) = info.path_args.first() else {
         return Ok(None);
     };
     let path = match args.get(field) {
         None | Some(Value::Null) => ".",
         Some(Value::String(s)) => s,
-        Some(_) => return Err(format!("{field} must be a path string")),
+        Some(_) => return Err(Refusal::other(format!("{field} must be a path string"))),
     };
     let access = if info.edits_files {
         Access::Write
@@ -2058,13 +2105,18 @@ fn check_argument_path(
     };
     let target = env.map_or_else(
         || Ok(PathBuf::from(path)),
-        |env| env.resolve(Path::new(path)).map_err(|e| e.to_string()),
+        |env| {
+            env.resolve(Path::new(path))
+                .map_err(|e| Refusal::environment(&e))
+        },
     )?;
-    let checked = paths.check(&target, access).map_err(|e| e.to_string())?;
+    let checked = paths
+        .check(&target, access)
+        .map_err(|e| Refusal::path(&e))?;
     let path = checked
         .canonical()
         .to_str()
-        .ok_or_else(|| format!("{field} does not resolve to a UTF-8 path"))?;
+        .ok_or_else(|| Refusal::other(format!("{field} does not resolve to a UTF-8 path")))?;
     if let Some(fields) = args.as_object_mut() {
         fields.insert(field.clone(), Value::String(path.to_owned()));
     }

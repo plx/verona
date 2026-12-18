@@ -4,10 +4,12 @@
 //! Owned by #58: Token estimator trait, heuristic fallback, and count cache.
 //!
 //! Every token count in Verona goes through [`TokenEstimator`]. An estimator
-//! belongs to one [`TokenizerFamily`], counts text synchronously, and may
-//! also count a whole request asynchronously (for example through a
-//! provider's count endpoint). Each [`TokenEstimate`] carries a
-//! [`Precision`] so callers know how far to trust it.
+//! belongs to one [`TokenizerFamily`] and counts text synchronously. Each
+//! [`TokenEstimate`] carries a [`Precision`] so callers know how far to
+//! trust it. An estimator may also count a whole [`CountRequest`]
+//! asynchronously. The engine never does. Only the scheduled token drift
+//! check (`crates/verona-tokens/tests/token_drift.rs`) asks a provider's
+//! count endpoint for a reference count this way.
 //!
 //! [`EstimatorRegistry`] maps a provider and model to a tokenizer family, and
 //! a tokenizer family to an estimator, falling back to the conservative
@@ -96,7 +98,8 @@ impl TokenEstimate {
         Self { tokens, precision }
     }
 
-    /// Whether this count came from the provider itself.
+    /// Whether this count came from the provider itself. The token drift
+    /// check uses it to accept only a provider's reference count.
     #[must_use]
     pub const fn is_exact(&self) -> bool {
         matches!(self.precision, Precision::Exact)
@@ -114,8 +117,11 @@ pub struct CountMessage {
 
 /// The parts of a model request that a whole-request count needs.
 ///
-/// This text-only shape supports local estimates. Use
-/// [`TokenEstimator::count_lowered`] for the full provider input.
+/// This shape is text only. The engine estimates its own requests from
+/// their fragments and never builds one. It exists for the scheduled token
+/// drift check (`crates/verona-tokens/tests/token_drift.rs`), which sends
+/// fixed messages to a provider's count endpoint through
+/// [`TokenEstimator::count_request`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountRequest {
     /// The provider's model id.
@@ -159,7 +165,9 @@ pub trait TokenEstimator: fmt::Debug + Send + Sync {
     /// Counts a whole request, including any per-message and tool overhead.
     ///
     /// Returns `Ok(None)` when the estimator cannot count whole requests,
-    /// which is the default.
+    /// which is the default. The engine does not call this. The scheduled
+    /// token drift check (`crates/verona-tokens/tests/token_drift.rs`) uses
+    /// it to get a provider's reference count.
     ///
     /// # Errors
     ///
@@ -170,19 +178,6 @@ pub trait TokenEstimator: fmt::Debug + Send + Sync {
         request: &CountRequest,
     ) -> Result<Option<TokenEstimate>, EstimateError> {
         let _ = request;
-        Ok(None)
-    }
-
-    /// Counts the provider's lowered input, including native blocks, tool schemas
-    /// and version headers. Returns `None` for offline-only estimators.
-    ///
-    /// # Errors
-    ///
-    /// When the input is invalid or the provider cannot return a count.
-    async fn count_lowered(
-        &self,
-        _request: crate::endpoint::LoweredCountRequest<'_>,
-    ) -> Result<Option<TokenEstimate>, EstimateError> {
         Ok(None)
     }
 
@@ -237,17 +232,13 @@ where
 /// Maps providers and models to tokenizer families, and tokenizer families
 /// to estimators.
 ///
-/// Lookup for a provider and model tries, in order: an exact model mapping,
-/// the longest matching model prefix, then the provider's default family.
-/// The default registry also recognizes versioned Claude models and the
-/// names supported by its pinned OpenAI tokenizer. Unmapped models and unregistered families use the fallback.
+/// Lookup recognizes versioned Claude models and the names supported by the
+/// pinned OpenAI tokenizer, when their families are registered, as they are
+/// in the default registry. Other models use the fallback.
 #[derive(Debug, Clone)]
 pub struct EstimatorRegistry {
     fallback: Arc<dyn TokenEstimator>,
     estimators: HashMap<TokenizerFamily, Arc<dyn TokenEstimator>>,
-    models: HashMap<(String, String), TokenizerFamily>,
-    prefixes: Vec<(String, String, TokenizerFamily)>,
-    providers: HashMap<String, TokenizerFamily>,
 }
 
 impl Default for EstimatorRegistry {
@@ -270,9 +261,6 @@ impl EstimatorRegistry {
         Self {
             fallback,
             estimators,
-            models: HashMap::new(),
-            prefixes: Vec::new(),
-            providers: HashMap::new(),
         }
     }
 
@@ -284,70 +272,20 @@ impl EstimatorRegistry {
         self
     }
 
-    /// Maps one model of `provider` to `family`.
-    pub fn map_model(
-        &mut self,
-        provider: impl Into<String>,
-        model: impl Into<String>,
-        family: TokenizerFamily,
-    ) -> &mut Self {
-        self.models.insert((provider.into(), model.into()), family);
-        self
-    }
-
-    /// Maps every model of `provider` whose id starts with `prefix` to
-    /// `family`. When several prefixes match, the longest wins.
-    pub fn map_model_prefix(
-        &mut self,
-        provider: impl Into<String>,
-        prefix: impl Into<String>,
-        family: TokenizerFamily,
-    ) -> &mut Self {
-        let (provider, prefix) = (provider.into(), prefix.into());
-        self.prefixes
-            .retain(|(p, x, _)| !(p == &provider && x == &prefix));
-        self.prefixes.push((provider, prefix, family));
-        self
-    }
-
-    /// Maps every otherwise unmapped model of `provider` to `family`.
-    pub fn map_provider(
-        &mut self,
-        provider: impl Into<String>,
-        family: TokenizerFamily,
-    ) -> &mut Self {
-        self.providers.insert(provider.into(), family);
-        self
-    }
-
-    /// The tokenizer family mapped for `provider` and `model`, if any.
+    /// The registered tokenizer family for `provider` and `model`, if any.
+    ///
+    /// `provider` is the adapter id of the adapter that lowers the request,
+    /// such as `anthropic`, not a provider's registration key.
     #[must_use]
     pub fn family_for(&self, provider: &str, model: &str) -> Option<&TokenizerFamily> {
-        if let Some(family) = self.models.get(&(provider.to_owned(), model.to_owned())) {
-            return Some(family);
-        }
-        let by_prefix = self
-            .prefixes
-            .iter()
-            .filter(|(p, prefix, _)| p == provider && model.starts_with(prefix.as_str()))
-            .max_by_key(|(_, prefix, _)| prefix.len())
-            .map(|(_, _, family)| family);
-        by_prefix
-            .or_else(|| self.providers.get(provider))
-            .or_else(|| {
-                let family = match provider {
-                    "anthropic" => {
-                        crate::ctok::ClaudeEstimator::for_model(provider, model)?.family()
-                    }
-                    "openai" => {
-                        crate::tiktoken::TiktokenEstimator::for_model(provider, model)?.family()
-                    }
-                    _ => return None,
-                };
-                self.estimators
-                    .get_key_value(family)
-                    .map(|(registered, _)| registered)
-            })
+        let family = match provider {
+            "anthropic" => crate::ctok::ClaudeEstimator::for_model(provider, model)?.family(),
+            "openai" => crate::tiktoken::TiktokenEstimator::for_model(provider, model)?.family(),
+            _ => return None,
+        };
+        self.estimators
+            .get_key_value(family)
+            .map(|(registered, _)| registered)
     }
 
     /// The estimator registered for `family`, if any.
@@ -357,7 +295,9 @@ impl EstimatorRegistry {
     }
 
     /// The estimator to use for `provider` and `model`, falling back when
-    /// no family is mapped or no estimator is registered for it.
+    /// no registered family matches.
+    ///
+    /// `provider` is an adapter id, as for [`Self::family_for`].
     #[must_use]
     pub fn estimator_for(&self, provider: &str, model: &str) -> Arc<dyn TokenEstimator> {
         self.family_for(provider, model)
@@ -408,10 +348,6 @@ mod tests {
         }
     }
 
-    fn per_char(id: &'static str) -> Arc<dyn TokenEstimator> {
-        Arc::new(PerChar(TokenizerFamily::from_static(id)))
-    }
-
     #[test]
     fn fit_returns_whole_text_when_it_fits() {
         let est = PerChar(TokenizerFamily::from_static("c"));
@@ -455,57 +391,6 @@ mod tests {
         let est = registry.estimator_for("anthropic", "claude-unknown");
         assert_eq!(est.family(), &TokenizerFamily::HEURISTIC);
         assert_eq!(registry.family_for("anthropic", "claude-unknown"), None);
-    }
-
-    #[test]
-    fn registry_prefers_exact_then_longest_prefix_then_provider() {
-        let mut registry = EstimatorRegistry::default();
-        registry
-            .register(per_char("opus-4-8"))
-            .register(per_char("claude-3"))
-            .register(per_char("exact"))
-            .map_provider("anthropic", TokenizerFamily::from_static("claude-3"))
-            .map_model_prefix(
-                "anthropic",
-                "claude-",
-                TokenizerFamily::from_static("claude-3"),
-            )
-            .map_model_prefix(
-                "anthropic",
-                "claude-opus-4-8",
-                TokenizerFamily::from_static("opus-4-8"),
-            )
-            .map_model(
-                "anthropic",
-                "claude-opus-4-8-special",
-                TokenizerFamily::from_static("exact"),
-            );
-
-        let family = |model: &str| registry.estimator_for("anthropic", model).family().clone();
-        assert_eq!(family("claude-opus-4-8-special").as_str(), "exact");
-        assert_eq!(family("claude-opus-4-8-20260101").as_str(), "opus-4-8");
-        assert_eq!(family("claude-haiku-3").as_str(), "claude-3");
-        assert_eq!(family("not-claude").as_str(), "claude-3");
-        assert_eq!(
-            registry.estimator_for("other-provider", "gpt-5").family(),
-            &TokenizerFamily::HEURISTIC
-        );
-    }
-
-    #[test]
-    fn registry_falls_back_when_family_has_no_estimator() {
-        let mut registry = EstimatorRegistry::default();
-        registry.map_provider("openai", TokenizerFamily::from_static("o200k"));
-        assert_eq!(
-            registry
-                .family_for("openai", "gpt-5")
-                .map(TokenizerFamily::as_str),
-            Some("o200k")
-        );
-        assert_eq!(
-            registry.estimator_for("openai", "gpt-5").family(),
-            &TokenizerFamily::HEURISTIC
-        );
     }
 
     #[test]

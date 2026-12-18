@@ -15,9 +15,19 @@
 //! - R0 ([`load`]): every `.rs` file under `crates/` parses and is reached
 //!   from a crate root, and every separate project under `crates/` is on
 //!   [`load::OUTSIDE_WORKSPACE`]. R0 has no baseline.
+//! - R1 ([`rules::r1`], #727): a field or parameter named for an id, such as
+//!   `model` or `session_id`, holds the id's newtype, not a string. A
+//!   finding in a crate that cannot depend on the newtype's crate is marked
+//!   blocked: the type has to move down first.
+//! - R2 ([`rules::r2`], #727): a field or parameter named `*_ms`,
+//!   `*_millis`, `*_secs` or `*_seconds` is not an integer, and an integer
+//!   named `tokens` or `*_tokens` is a `u64`.
 //! - R5 ([`rules::r5`]): no id type, `macro_rules!` macro, or string
 //!   constant with the same value is defined in two crates, and only
 //!   `verona-testkit` defines a `TempDir`, in test code too.
+//! - R6 ([`rules::r6`], #727): a tuple struct keeps its fields private, and
+//!   a type that derives `Debug` holds no secret in a string field or a
+//!   collection of strings.
 //! - R7 ([`rules::r7`]): an environment variable or a well-known file name
 //!   is spelled as a string literal in one crate only.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
@@ -92,7 +102,7 @@ use crate::rules::{Finding, family};
 
 /// The enforced rule families. Each has a test below, and every baseline
 /// line belongs to one. R0 has no baseline, so it is not here.
-const FAMILIES: &[&str] = &["R5", "R7", "glossary"];
+const FAMILIES: &[&str] = &["R1", "R2", "R5", "R6", "R7", "glossary"];
 
 /// Exceptions that are meant to stay: the rule, the subject (the file for
 /// `R5.tempdir`, otherwise the name or the literal), and why. Extend this
@@ -189,8 +199,23 @@ fn every_source_file_parses_and_is_reached() {
 }
 
 #[test]
+fn ids_are_held_in_their_newtypes() {
+    check("R1");
+}
+
+#[test]
+fn times_and_token_counts_have_their_types() {
+    check("R2");
+}
+
+#[test]
 fn definitions_are_not_repeated_across_crates() {
     check("R5");
+}
+
+#[test]
+fn tuple_fields_are_private_and_debug_prints_no_secret() {
+    check("R6");
 }
 
 #[test]
@@ -281,6 +306,11 @@ fn report() {
     for (rule, [production, test, allowed]) in &per_rule {
         println!("  {rule}: {production}, {test}, {allowed}");
     }
+    let blocked = findings()
+        .iter()
+        .filter(|f| f.enforced() && rules::r1::is_blocked(f))
+        .count();
+    println!("R1.id findings marked blocked: {blocked}");
     let lines = baseline::current(findings(), FAMILIES).len();
     println!("baseline lines for the current findings: {lines}");
     for finding in findings() {

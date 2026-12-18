@@ -26,7 +26,7 @@ use crate::{
     objects::{MediaType, ObjectStore},
     projections::{Projector, open_read_only},
     schema::StoreOptions,
-    search::{ArchiveQuery, ArchiveResults},
+    search::{ArchiveQuery, ArchiveRecordKind, ArchiveResults},
 };
 
 fn open(dir: &TempDir) -> ProjectStore {
@@ -583,6 +583,36 @@ fn failed_archive_insert_rolls_back_the_journal_and_all_projections() {
     );
 }
 
+#[test]
+fn a_stored_record_kind_that_does_not_parse_fails_the_search() {
+    use crate::search::SearchError;
+    let dir = TempDir::new();
+    let store = open(&dir);
+    let mut b = Builder::new();
+    note(&mut b, put(&store, &MediaType::TEXT_UTF8, b"granite"), None);
+    store
+        .append_events(&b.session, Seq::ZERO, &b.events)
+        .unwrap();
+    assert_eq!(
+        kinds(&store.search(&ArchiveQuery::new("granite")).unwrap()),
+        ["note"]
+    );
+    let conn = rusqlite::Connection::open(store.session_path(&b.session)).unwrap();
+    conn.execute("UPDATE archive_records SET kind = 'notes'", [])
+        .unwrap();
+    let err = store
+        .search(&ArchiveQuery::new("granite"))
+        .expect_err("an unknown stored kind");
+    assert!(
+        matches!(
+            &err,
+            SearchError::Sqlite(rusqlite::Error::FromSqlConversionFailure(3, _, source))
+                if source.to_string() == "unknown archive record kind \"notes\""
+        ),
+        "{err:?}"
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     #[test]
@@ -639,7 +669,7 @@ fn archived_pages_check_project_session_and_record_identity_and_preserve_unicode
     }
     for forged in [
         crate::search::ArchiveHandle {
-            kind: "outcome".into(),
+            kind: ArchiveRecordKind::Outcome,
             ..handle.clone()
         },
         crate::search::ArchiveHandle {
@@ -695,7 +725,7 @@ fn partial_archive_records_can_be_loaded_after_their_objects_arrive() {
     let id = note(&mut b, ObjectRef::of(bytes), None);
     let handle = ArchiveHandle {
         event: b.state.notes[&id].defined_by,
-        kind: "note".into(),
+        kind: ArchiveRecordKind::Note,
         record_id: id.to_string(),
     };
     store

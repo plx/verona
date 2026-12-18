@@ -288,7 +288,7 @@ mod tests {
         let roles = (
             "verona-roles",
             "crates/verona-roles/src/prefs.rs",
-            "pub struct ProviderId(pub String);",
+            "pub struct ProviderId(String);",
         );
         let found = enforced_in(&[types, catalog, roles]);
         assert_eq!(
@@ -335,6 +335,29 @@ mod tests {
                 ("R5.id", "CommandId", "verona-protocol"),
             ]
         );
+    }
+
+    #[test]
+    fn a_macro_call_that_lists_several_types_defines_each() {
+        let model = (
+            "verona-model",
+            "crates/verona-model/src/id.rs",
+            "macro_rules! define_id {\n    ($($name:ident, $prefix:literal;)+) => { $(pub struct $name(u128);)+ };\n}\ndefine_id! {\n    /// A session.\n    SessionId, \"ses\";\n\n    /// A command.\n    CommandId, \"cmd\";\n}\n",
+        );
+        let protocol = (
+            "verona-protocol",
+            "crates/verona-protocol/src/command.rs",
+            "pub struct CommandId(String);",
+        );
+        let found = enforced_in(&[model, protocol]);
+        assert_eq!(
+            rules(&found),
+            [
+                ("R5.id", "CommandId", "verona-model"),
+                ("R5.id", "CommandId", "verona-protocol"),
+            ]
+        );
+        assert_eq!(found[0].line, 9);
     }
 
     #[test]

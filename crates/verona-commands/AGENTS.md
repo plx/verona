@@ -35,8 +35,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Template digests are `TemplateDigest`, inside `verona-prompt`'s
   `TemplateRef`. Command and agent names are `String` until #775.
-  `ModelPin.provider` is a registration key, though its doc says adapter
-  name (#759).
+  `ModelPin.provider` is a registration key, never an adapter id.
 
 ## Tests
 

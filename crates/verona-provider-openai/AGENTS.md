@@ -8,8 +8,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `client::ResponsesTransport`, `stream::StreamDecoder` and
   `error::classify`. Azure and Open Responses go through them.
 - Owns `cuts::ResponsesRules`, the cut rules of every Responses adapter.
-  Today `verona-core` replays a recorded invocation with them only for the
-  adapter id `openai` (#839).
 - Model facts come from the catalog. Today `lower::lower` reads the bundled
   snapshot, and nothing calls `OpenAiClient::with_catalog` (#799).
 

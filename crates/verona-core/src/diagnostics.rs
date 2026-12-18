@@ -34,7 +34,7 @@ pub struct DiagnosticFeedback {
 }
 
 impl DiagnosticFeedback {
-    /// Enable the host's configured diagnostic mode for a local working tree.
+    /// Enable the registry's diagnostic mode for a local working tree.
     /// With the default disabled mode no server is launched.
     ///
     /// # Errors

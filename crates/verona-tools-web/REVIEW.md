@@ -22,8 +22,9 @@ to `verona-tools-web`.
   character boundary. `select` (`src/fetch.rs`) checks HTML depth and node
   count without recursion before the recursive conversion, which runs in
   `spawn_blocking` under a two-permit semaphore. `prompt` and `query` are
-  checked in characters, as their schemas' `maxLength` counts. Today the
-  messages restate limits as literals (#774).
+  checked in characters, as their schemas' `maxLength` counts. Messages format
+  each limit from its constant, a byte limit through `ByteSize`, never as a
+  literal.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))
 - Only the host's `[web_search]` settings choose the SearXNG endpoint: HTTPS or
   a loopback IP, with no credentials, query or fragment. Tool arguments carry
