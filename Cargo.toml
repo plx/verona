@@ -149,7 +149,8 @@ unused_result_ok = "warn"
 allow_attributes = "warn"
 derive_partial_eq_without_eq = "warn"
 same_name_method = "warn"
-# Ratchet batch 3, second part, measured the same way on top of batch 4:
+# Ratchet batch 3, second part, measured the same way on the head of #856
+# (7cb83a2), before later merges from main:
 # expect_used 1,092 / 84, plus 20 in tests with verona-provider-cloud's
 # optional transports. clippy.toml's allow-expect-in-tests covers #[test]
 # functions and #[cfg(test)] modules only.
