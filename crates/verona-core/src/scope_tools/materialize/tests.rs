@@ -144,6 +144,10 @@ fn open_scope(s: &mut Session, group: Option<ProtocolGroupId>) -> AttemptId {
     id
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
 fn close_scope(
     s: &mut Session,
     attempt_id: AttemptId,
@@ -640,6 +644,10 @@ fn fold_trace(
 }
 
 /// The fold `fold_trace` records, judged by the Messages rules.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
 fn fold_transition(
     s: &Session,
     after: EntryId,
@@ -1046,8 +1054,8 @@ fn scopes_choose_the_protocol_of_the_recorded_invocation_after_reopening() {
 #[test]
 fn live_rules_follow_the_adapter_dialect_rather_than_its_id() {
     use verona_provider::adapter::{AdapterInfo, ProviderAdapter};
-    use verona_provider::request::ModelId;
     use verona_testkit::scripted::{Script, ScriptedProvider};
+    use verona_types::ModelId;
 
     // Responses pairs a call with its output anywhere later in the input.
     // Messages needs the result in the user turn right after the call.

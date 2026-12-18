@@ -71,6 +71,10 @@ fn reorder_start_before_request(rows: &mut [RawEvent]) {
     }
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic; the error is the simulation's own"
+)]
 fn scenario(seed: u64, plant_bug: bool) -> Result<Trace, SimulationError> {
     let (gate, ready) = watch::channel(false);
     let script = Script::new().turn(

@@ -136,7 +136,6 @@ pub struct CountRequest {
 
 /// Why a whole-request count failed.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum EstimateError {
     /// The estimator's backend, such as a count endpoint, failed.
     #[error("token count failed: {message}")]
@@ -273,6 +272,9 @@ impl EstimatorRegistry {
     }
 
     /// The registered tokenizer family for `provider` and `model`, if any.
+    ///
+    /// `provider` is the adapter id of the adapter that lowers the request,
+    /// such as `anthropic`, not a provider's registration key.
     #[must_use]
     pub fn family_for(&self, provider: &str, model: &str) -> Option<&TokenizerFamily> {
         let family = match provider {
@@ -293,6 +295,8 @@ impl EstimatorRegistry {
 
     /// The estimator to use for `provider` and `model`, falling back when
     /// no registered family matches.
+    ///
+    /// `provider` is an adapter id, as for [`Self::family_for`].
     #[must_use]
     pub fn estimator_for(&self, provider: &str, model: &str) -> Arc<dyn TokenEstimator> {
         self.family_for(provider, model)

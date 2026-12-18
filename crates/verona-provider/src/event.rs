@@ -327,7 +327,9 @@ impl StopReason {
 /// A provider event kept verbatim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawEvent {
-    /// The provider that sent it.
+    /// The binding namespace of the decoder that kept it: `anthropic` for
+    /// the Messages decoder, under Bedrock and Vertex too, and the adapter id
+    /// for the Responses decoder. Not a registration key.
     pub provider: String,
     /// The provider's name for the event, such as an SSE `event:` field.
     #[serde(default, skip_serializing_if = "Option::is_none")]

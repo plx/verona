@@ -42,19 +42,6 @@ use crate::schema::{self, SchemaError, StoreOptions};
 /// head of a session with no events.
 pub use verona_model::id::Seq;
 
-/// A wall-clock time, at the name the journal used before #762 retired it
-/// for [`Timestamp`].
-///
-/// The alias keeps the name. It cannot keep the tuple constructor, the
-/// public `.0` field or `UnixMillis::now`: build one with
-/// `Timestamp::from_millis`, read it with `Timestamp::as_millis`, and take
-/// the time from a `verona_types::time::Clock`.
-#[deprecated(
-    since = "0.1.0",
-    note = "use verona_types::time::Timestamp; removal tracked in #762"
-)]
-pub type UnixMillis = Timestamp;
-
 /// An event to append. The journal assigns its sequence number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEvent {
@@ -177,7 +164,6 @@ pub type WithinAppend<'a> =
 
 /// An error from the journal.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum JournalError {
     /// The session's head was not the one the writer expected, so nothing was
     /// appended. Read the events after `expected`, then decide again.
@@ -1191,13 +1177,6 @@ mod tests {
         let s = session(1);
         journal.append(&s, Seq::ZERO, &[event(1)]).expect("append");
         assert_eq!(journal.head(&s).expect("head"), Seq::new(1));
-    }
-
-    #[test]
-    #[expect(deprecated, reason = "#762")]
-    fn unix_millis_names_timestamp_until_762_removes_it() {
-        let at: UnixMillis = Timestamp::from_millis(1_500);
-        assert_eq!(at.as_millis(), 1_500);
     }
 
     mod stored_form {

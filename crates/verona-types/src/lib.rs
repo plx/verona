@@ -93,10 +93,12 @@ mod index;
 pub use index::{BlockIndex, SummaryPartIndex};
 
 mod line;
+pub use line::{LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};
 
 mod media_type;
 
 mod model_id;
+pub use model_id::{ClaudeParts, ModelIdParts};
 
 mod money;
 pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
@@ -106,8 +108,10 @@ mod newtype;
 mod permission;
 
 mod provider;
+pub use provider::{ModelId, ProviderId};
 
 mod role;
+pub use role::RoleId;
 
 pub mod time;
 

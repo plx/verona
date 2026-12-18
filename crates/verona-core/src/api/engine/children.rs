@@ -15,6 +15,7 @@ use crate::controls::ModelOverride;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::ControlFlow,
     sync::Arc,
 };
 use verona_config::schema::BUDGETS;
@@ -31,8 +32,8 @@ use verona_protocol::{
     command::{ClientCommand, Command, PermissionMode},
     event::ErrorInfo,
 };
-use verona_roles::role::RoleId;
 use verona_store::objects::ObjectStore;
+use verona_types::RoleId;
 
 /// Maximum nested depth and immediate children in a project engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,22 +126,36 @@ impl SessionHandle {
     /// Run a short journal operation on the current single writer, even when
     /// a model or tool is waiting. A racing turn completion drops its command
     /// before running it or acknowledges it after the closure has finished.
+    /// An idle writer runs it on a blocking thread, and a running writer in
+    /// its turn.
     async fn with_writer<T: Send + 'static>(
         &self,
         f: impl Fn(&mut Session) -> Result<T, ErrorInfo> + Send + Sync + 'static,
     ) -> Result<T, ErrorInfo> {
         let f = Arc::new(f);
         loop {
-            let mut phase = self.inner.phase.subscribe();
-            let steering = {
-                let mut writer = lock(&self.inner.writer);
-                if let Some(agent) = writer.as_mut() {
-                    return f(agent.session_mut());
-                }
-                match &*phase.borrow_and_update() {
-                    RunState::Running(handle) => handle.clone(),
-                    RunState::Idle(_) => return Err(invalid("session writer has stopped")),
-                }
+            let phase = self.inner.phase.subscribe();
+            let task = f.clone();
+            let (mut phase, next) = self
+                .idle(move |handle| {
+                    let mut phase = phase;
+                    let mut writer = lock(&handle.inner.writer);
+                    let next = if let Some(agent) = writer.as_mut() {
+                        ControlFlow::Break(task(agent.session_mut()))
+                    } else {
+                        match &*phase.borrow_and_update() {
+                            RunState::Running(steering) => ControlFlow::Continue(steering.clone()),
+                            RunState::Idle(_) => {
+                                ControlFlow::Break(Err(invalid("session writer has stopped")))
+                            }
+                        }
+                    };
+                    (phase, next)
+                })
+                .await?;
+            let steering = match next {
+                ControlFlow::Continue(steering) => steering,
+                ControlFlow::Break(result) => return result,
             };
             let task = f.clone();
             if let Ok(result) = steering.with_writer(move |s| task(s)).await {
@@ -568,7 +583,9 @@ impl Engine {
             .with_writer(move |s| reserve(s, task, &text, &selection, profile.as_ref(), limits))
             .await?;
         let child = self.open_child(reserved).await?;
-        child.run_pending_child(task);
+        child
+            .idle(move |child| child.run_pending_child(task))
+            .await?;
         Ok(ChildSession {
             parent: parent.clone(),
             child,
@@ -592,7 +609,9 @@ impl Engine {
             })
             .await?;
         let child = self.open_child(reserved).await?;
-        child.run_pending_child(task);
+        child
+            .idle(move |child| child.run_pending_child(task))
+            .await?;
         Ok(ChildSession {
             parent: parent.clone(),
             child,

@@ -461,7 +461,6 @@ impl fmt::Display for Repair {
 /// an operation's authorization records a repair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-#[non_exhaustive]
 pub enum RepairKind {
     /// A string holding a JSON object or array, where the schema expects an
     /// object or array, was parsed.

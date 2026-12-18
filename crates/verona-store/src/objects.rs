@@ -28,10 +28,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use tempfile::TempPath;
 
 use crate::layout::staging_dir;
 
@@ -518,17 +518,22 @@ impl FsObjectStore {
         self.root.join(shard).join(rest)
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: the time only makes a temporary file name unique"
-    )]
-    fn temp_path(&self) -> PathBuf {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        staging_dir(&self.root).join(format!("{}-{nanos}-{n}.tmp", std::process::id()))
+    /// Creates a temporary file under `<root>/tmp/`, removed when the
+    /// returned path is dropped.
+    ///
+    /// The name is random, and the file is created only if no file has that
+    /// name; otherwise another name is tried. So a concurrent writer, in this
+    /// process or another, never shares the file, and a file that a crashed
+    /// writer left behind never blocks a write. The file has the permissions
+    /// `File::create` would give it, and the object it becomes keeps them.
+    fn temp_file(&self) -> io::Result<(File, TempPath)> {
+        let temp = tempfile::Builder::new()
+            .prefix("")
+            .suffix(".tmp")
+            .make_in(staging_dir(&self.root), |path| {
+                OpenOptions::new().write(true).create_new(true).open(path)
+            })?;
+        Ok(temp.into_parts())
     }
 
     /// Opens an object file and parses its header, leaving the reader at the
@@ -587,28 +592,21 @@ impl FsObjectStore {
             .ok_or_else(|| io::Error::other("object path has no parent"))?;
         fs::create_dir_all(shard)?;
 
-        let temp_path = self.temp_path();
-        let result = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp_path)?;
-            writeln!(file, "{FILE_MAGIC}")?;
-            writeln!(file, "{}", meta.media_type)?;
-            write_payload(&mut file)?;
-            file.sync_all()?;
-            drop(file);
-            // A hard link publishes the file atomically and, unlike a rename,
-            // fails instead of replacing a file another writer published
-            // first. That writer's metadata wins.
-            match fs::hard_link(&temp_path, &final_path) {
-                Ok(()) => Ok(true),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-                Err(err) => Err(err),
-            }
-        })();
-        let _ = fs::remove_file(&temp_path);
-        result
+        // Dropping `temp_path` removes the temporary file, however this ends.
+        let (mut file, temp_path) = self.temp_file()?;
+        writeln!(file, "{FILE_MAGIC}")?;
+        writeln!(file, "{}", meta.media_type)?;
+        write_payload(&mut file)?;
+        file.sync_all()?;
+        drop(file);
+        // A hard link publishes the file atomically and, unlike a rename,
+        // fails instead of replacing a file another writer published first.
+        // That writer's metadata wins.
+        match fs::hard_link(&temp_path, &final_path) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -680,6 +678,8 @@ impl ObjectStore for FsObjectStore {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
 
     /// A fresh directory under the system temp dir, removed on drop.
@@ -859,6 +859,48 @@ mod tests {
         let shard = path.parent().unwrap();
         assert_eq!(fs::read_dir(shard).unwrap().count(), 1);
         assert_eq!(fs::read_dir(staging_dir(&dir.0)).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_stray_temporary_file_neither_blocks_a_write_nor_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
+        // What a writer that crashed before removing its temporary file
+        // leaves behind, here under a name built from this process's id.
+        let stray = staging_dir(dir.path()).join(format!("{}-0.tmp", std::process::id()));
+        fs::write(&stray, b"left behind").unwrap();
+        for bytes in [&b"one"[..], b"two", b"three"] {
+            let digest = store
+                .put(&MediaType::OCTET_STREAM, bytes)
+                .unwrap()
+                .meta
+                .digest;
+            assert_eq!(store.get(&digest).unwrap().bytes, bytes);
+        }
+        let left: Vec<_> = fs::read_dir(staging_dir(dir.path()))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(left, [stray]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_object_file_has_the_permissions_of_a_created_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
+        let digest = store
+            .put(&MediaType::OCTET_STREAM, b"mode")
+            .unwrap()
+            .meta
+            .digest;
+        let created = dir.path().join("created");
+        File::create(&created).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+        // Not the owner-only mode a `tempfile` file is created with.
+        assert_eq!(mode(&store.object_path(&digest)), mode(&created));
     }
 
     #[test]

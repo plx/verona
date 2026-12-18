@@ -507,11 +507,7 @@ pub struct AgentLoop {
     output_schema: Option<CompiledSchema>,
     /// Compiled tool input schemas for checking tool call arguments (#796).
     pub(crate) argument_schemas: SchemaCache,
-    cache_plan: Option<(
-        verona_roles::prefs::ProviderId,
-        verona_roles::prefs::ModelId,
-        CachePlan,
-    )>,
+    cache_plan: Option<(verona_types::ProviderId, verona_types::ModelId, CachePlan)>,
     pub(crate) events: InvocationEvents,
 }
 
@@ -576,8 +572,11 @@ impl AgentLoop {
         mut providers: RoleProviders,
     ) -> Result<Self, LoopError> {
         let hooks = crate::hooks::Hooks::new(session.epoch().is_none());
-        let primary = setup.adapter.info().id;
-        if providers.get(&primary.as_str().into()).is_none() {
+        // The caller gives the loop one adapter and no registration key for
+        // it, so the adapter is registered under its adapter id. This is the
+        // one place an adapter id becomes a registration key.
+        let primary = verona_types::ProviderId::new(setup.adapter.info().id);
+        if providers.get(&primary).is_none() {
             providers.register(primary, setup.adapter.clone(), setup.credentials.clone());
         }
         providers.restore_health(&session)?;
@@ -1108,7 +1107,7 @@ impl AgentLoop {
             let catalog_model = self
                 .providers
                 .catalog
-                .get(choice.provider.as_str(), choice.model.as_str())
+                .get(&choice.provider, &choice.model)
                 .ok_or_else(|| {
                     LoopError::Compaction(
                         "the selected compaction model has no catalog limits".into(),
@@ -1199,7 +1198,7 @@ impl AgentLoop {
     async fn stream_credentials(
         &mut self,
         invocation: InvocationId,
-        provider_id: &verona_roles::prefs::ProviderId,
+        provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
     ) -> Result<Credentials, ProviderError> {
         let Some(account) = self.providers.oauth_account(provider_id) else {
@@ -1235,7 +1234,7 @@ impl AgentLoop {
         &mut self,
         dispatch: Dispatch,
         lowered: LoweredRequest,
-        provider_id: &verona_roles::prefs::ProviderId,
+        provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
         let invocation = dispatch.invocation;
@@ -1510,30 +1509,27 @@ pub(crate) fn result_blocks(result: &ToolResult) -> Vec<ContentBlock> {
     let mut blocks: Vec<ContentBlock> = result
         .content
         .iter()
-        .filter_map(|content| match content {
-            ToolContent::Text { text } => Some(ContentBlock::text(text.clone())),
-            ToolContent::Image { media_type, data } => Some(ContentBlock::Image(ImageBlock {
+        .map(|content| match content {
+            ToolContent::Text { text } => ContentBlock::text(text.clone()),
+            ToolContent::Image { media_type, data } => ContentBlock::Image(ImageBlock {
                 source: MediaSource::Base64 {
                     media_type: media_type.clone(),
                     data: data.clone(),
                 },
-            })),
+            }),
             ToolContent::Document {
                 media_type,
                 data,
                 title,
-            } => Some(ContentBlock::Document(
-                verona_content::block::DocumentBlock {
-                    source: MediaSource::Base64 {
-                        media_type: media_type.clone(),
-                        data: data.clone(),
-                    },
-                    title: Some(title.clone()),
-                    context: None,
-                    enable_citations: false,
+            } => ContentBlock::Document(verona_content::block::DocumentBlock {
+                source: MediaSource::Base64 {
+                    media_type: media_type.clone(),
+                    data: data.clone(),
                 },
-            )),
-            _ => None,
+                title: Some(title.clone()),
+                context: None,
+                enable_citations: false,
+            }),
         })
         .collect();
     if blocks.is_empty()
@@ -1542,6 +1538,62 @@ pub(crate) fn result_blocks(result: &ToolResult) -> Vec<ContentBlock> {
         blocks.push(ContentBlock::text(structured.to_string()));
     }
     blocks
+}
+
+/// The credential that [`every_tool_output`] puts in each text field and in
+/// the image's decoded bytes.
+#[cfg(test)]
+pub(crate) const FIXTURE_SECRET: &str = "fixture_secret";
+
+/// Tool results that together hold every `ToolContent` and `ClientRendering`
+/// variant: one result per rendering, each with one block of every content
+/// kind.
+#[cfg(test)]
+pub(crate) fn every_tool_output() -> Vec<ToolResult> {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    use verona_tools::result::{ClientRendering, FileDiff};
+
+    let content = vec![
+        ToolContent::text(format!("text {FIXTURE_SECRET}")),
+        ToolContent::image(
+            "image/png",
+            BASE64_STANDARD.encode(format!("image {FIXTURE_SECRET}")),
+        ),
+        ToolContent::Document {
+            media_type: "text/plain".into(),
+            data: BASE64_STANDARD.encode("plain document"),
+            title: format!("{FIXTURE_SECRET}.txt"),
+        },
+    ];
+    let renderings = vec![
+        ClientRendering::Text {
+            text: format!("text {FIXTURE_SECRET}"),
+        },
+        ClientRendering::Markdown {
+            text: format!("*{FIXTURE_SECRET}*"),
+        },
+        ClientRendering::Diff {
+            files: vec![FileDiff::new(
+                format!("{FIXTURE_SECRET}.rs"),
+                format!("+{FIXTURE_SECRET}\n"),
+            )],
+        },
+    ];
+    // These patterns stop being irrefutable when a variant is added, so the
+    // lists above must grow with it.
+    for part in &content {
+        let (ToolContent::Text { .. } | ToolContent::Image { .. } | ToolContent::Document { .. }) =
+            part;
+    }
+    for rendering in &renderings {
+        let (ClientRendering::Text { .. }
+        | ClientRendering::Markdown { .. }
+        | ClientRendering::Diff { .. }) = rendering;
+    }
+    renderings
+        .into_iter()
+        .map(|rendering| ToolResult::new(content.clone()).with_rendering(rendering))
+        .collect()
 }
 
 #[cfg(test)]
@@ -2819,5 +2871,33 @@ mod tests {
         .expect("start");
         assert!(matches!(agent.run().await, Err(LoopError::EmptyContext)));
         assert_eq!(agent.state(), LoopState::Idle);
+    }
+
+    #[test]
+    fn result_blocks_show_the_model_every_content_variant() {
+        use base64::prelude::{BASE64_STANDARD, Engine as _};
+        use verona_content::block::DocumentBlock;
+
+        let expected = vec![
+            ContentBlock::text(format!("text {FIXTURE_SECRET}")),
+            ContentBlock::Image(ImageBlock {
+                source: MediaSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: BASE64_STANDARD.encode(format!("image {FIXTURE_SECRET}")),
+                },
+            }),
+            ContentBlock::Document(DocumentBlock {
+                source: MediaSource::Base64 {
+                    media_type: "text/plain".into(),
+                    data: BASE64_STANDARD.encode("plain document"),
+                },
+                title: Some(format!("{FIXTURE_SECRET}.txt")),
+                context: None,
+                enable_citations: false,
+            }),
+        ];
+        for result in every_tool_output() {
+            assert_eq!(result_blocks(&result), expected);
+        }
     }
 }
