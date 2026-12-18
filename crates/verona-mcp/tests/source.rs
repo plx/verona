@@ -13,9 +13,10 @@ use std::{
     time::Duration,
 };
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 use verona_mcp::{Endpoint, Health, Lifecycle, McpSource};
 use verona_tools::{
-    context::{CancellationToken, ToolContext, test_operation_id},
+    context::{ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
     result::ToolError,
     source::{SourceTrust, ToolSource},

@@ -35,8 +35,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Use `verona_types::{ProviderId, ModelId}`, not the deprecated aliases in
   `model` (#759). Pass `Catalog::get` the typed ids where you hold them.
   Today `InvocationUsage` holds them as `String` (#759).
-- `ModelKind` has a twin, `verona-roles`' `RoleKind` (#777). `ModelFamily`
-  is not the tokenizer's `TokenizerFamily`.
+- `ModelKind` is also the kind of model a role needs; `verona-roles`'
+  `RoleKind` is a deprecated alias of it. `ModelFamily` is not the
+  tokenizer's `TokenizerFamily`.
 
 ## Tests
 

@@ -14,7 +14,7 @@ python3 -m venv "$HOME/.local/share/verona-monty"
 "$HOME/.local/share/verona-monty/bin/monty" --version
 ```
 
-Pass the trusted absolute path to `MontyRuntime::new` along with a private random 32-byte snapshot key. The constructor checks for worker version 1.7.0. Keep the executable and key under the host's control. The host must supply the same key after a restart.
+Pass the trusted absolute path to `MontyRuntime::new` along with a private random 32-byte snapshot key. The constructor checks for worker version 1.7.0, and fails if the worker does not report it within 10 seconds. Keep the executable and key under the host's control. The host must supply the same key after a restart.
 
 ## Enable scripts in an agent loop
 

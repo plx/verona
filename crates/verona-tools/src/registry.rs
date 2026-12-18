@@ -470,10 +470,11 @@ mod tests {
 
     use async_trait::async_trait;
     use serde_json::json;
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
+    use crate::context::test_operation_id;
     use crate::context::tests::block_on;
-    use crate::context::{CancellationToken, test_operation_id};
     use crate::result::ToolContent;
 
     /// A tool that returns a fixed outcome.

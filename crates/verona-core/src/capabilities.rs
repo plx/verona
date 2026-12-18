@@ -14,11 +14,11 @@ use verona_model::{
     refs::ActorRef,
     transition::{self, Append},
 };
-use verona_provider::request::{RequestItem, SystemBlock, ToolLoad};
+use verona_provider::request::{PreambleSource, RequestItem, SystemBlock, ToolLoad};
 use verona_store::objects::{Digest, ObjectError, ObjectStore};
 use verona_types::MediaType;
 
-const INDEX_SOURCE: &str = "preamble:capability-index";
+const INDEX_SOURCE: PreambleSource<'static> = PreambleSource::Block("capability-index");
 
 /// Invalid definitions or failures recording a manual or its load.
 #[derive(Debug, Error)]
@@ -131,7 +131,7 @@ impl RequestPreamble {
                 .base
                 .system
                 .iter_mut()
-                .find(|b| b.source.as_str() == INDEX_SOURCE)
+                .find(|b| b.source.as_preamble() == Some(INDEX_SOURCE))
             {
                 *old = block;
             } else {
