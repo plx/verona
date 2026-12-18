@@ -110,23 +110,23 @@ struct CountVisitor(Bounds);
 impl Visitor<'_> for CountVisitor {
     type Value = u64;
 
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, formatter)
     }
 
-    fn visit_u64<E: de::Error>(self, count: u64) -> Result<u64, E> {
-        if self.0.contains(count) {
-            Ok(count)
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<u64, E> {
+        if self.0.contains(v) {
+            Ok(v)
         } else {
-            Err(E::invalid_value(Unexpected::Unsigned(count), &self))
+            Err(E::invalid_value(Unexpected::Unsigned(v), &self))
         }
     }
 
     // TOML reads every integer as an `i64`.
-    fn visit_i64<E: de::Error>(self, count: i64) -> Result<u64, E> {
-        match u64::try_from(count) {
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<u64, E> {
+        match u64::try_from(v) {
             Ok(count) => self.visit_u64(count),
-            Err(_) => Err(E::invalid_value(Unexpected::Signed(count), &self)),
+            Err(_) => Err(E::invalid_value(Unexpected::Signed(v), &self)),
         }
     }
 }
