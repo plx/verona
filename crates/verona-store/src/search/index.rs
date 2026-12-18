@@ -244,6 +244,11 @@ fn owner(
     Ok(())
 }
 
+#[expect(
+    clippy::match_same_arms,
+    clippy::too_many_lines,
+    reason = "the match lists every kind, with one commented arm per family that adds no record"
+)]
 fn index_event(
     conn: &Connection,
     objects: &dyn ObjectStore,
@@ -334,7 +339,60 @@ fn index_event(
                 );
             }
         }
-        _ => return Ok(()),
+        // Every other kind is listed, so a new kind does not compile until
+        // it is placed. None of them adds an archive record.
+        //
+        // Session lifecycle and links are catalog facts, shown by
+        // `verona sessions`, not records of the work.
+        Payload::SessionCreated(_)
+        | Payload::SessionChildStarted(_)
+        | Payload::SessionChildOf(_)
+        | Payload::SessionProjectAssigned(_)
+        | Payload::SessionRenamed(_)
+        | Payload::SessionResumed(_)
+        | Payload::SessionSealed(_)
+        | Payload::SessionContinuedFrom(_) => return Ok(()),
+        // Configuration, policy and live controls are settings, not work.
+        Payload::ConfigApplied(_)
+        | Payload::PolicySelected(_)
+        | Payload::ControlChanged(_)
+        | Payload::GrantGiven(_)
+        | Payload::GrantRevoked(_)
+        | Payload::CancellationRequested(_) => return Ok(()),
+        // The message itself is indexed from `message.received`.
+        Payload::MessageDispositionRecorded(_) => return Ok(()),
+        // Epochs, snapshots, workspace references and pressure measurements
+        // are bookkeeping and hold no model-visible text.
+        Payload::EpochStarted(_)
+        | Payload::SnapshotRecorded(_)
+        | Payload::WorkspaceRefRecorded(_)
+        | Payload::PressureMeasured(_) => return Ok(()),
+        // Model calls and tool work add no record of their own: what the
+        // model wrote and what a tool returned enter the archive as the
+        // content entries a context transition commits.
+        Payload::InvocationPrepared(_)
+        | Payload::InvocationDispatched(_)
+        | Payload::InvocationCompleted(_)
+        | Payload::InvocationFailed(_)
+        | Payload::OperationRequested(_)
+        | Payload::OperationStarted(_)
+        | Payload::OperationCompleted(_)
+        | Payload::OperationFailed(_)
+        | Payload::OperationCancellationRequested(_)
+        | Payload::OperationCancelled(_)
+        | Payload::OperationOutcomeUnknown(_)
+        | Payload::OperationTransferred(_)
+        | Payload::OperationAdopted(_) => return Ok(()),
+        // Proposals, verdicts and signals decide what happens to a scope.
+        // The outcomes and entries that follow are indexed from the
+        // transition that commits them.
+        Payload::ProposalRecorded(_)
+        | Payload::VerdictRecorded(_)
+        | Payload::SignalRaised(_)
+        | Payload::SignalResolved(_) => return Ok(()),
+        // A learned rule reaches later work through promotion, not search:
+        // the candidate status is the gate (spec 11.3).
+        Payload::RuleCandidateRecorded(_) | Payload::RulePromoted(_) => return Ok(()),
     }
     let mut complete = true;
     for record in records {
@@ -354,14 +412,27 @@ fn index_event(
     Ok(())
 }
 
-// Index visible message text, including textual tool results. Opaque provider
-// payloads, encrypted reasoning, image bytes and credentials are not message text.
+// Index visible message text, including textual tool results.
+#[expect(
+    clippy::match_same_arms,
+    reason = "each arm's comment says why its blocks are not message text"
+)]
 fn visible(blocks: &[ContentBlock], text: &mut Vec<String>) {
     for block in blocks {
         match block {
             ContentBlock::Text(block) => text.push(block.text.clone()),
             ContentBlock::ToolResult(result) => visible(&result.content, text),
-            _ => {}
+            // Reasoning is the model's working, which providers may sign,
+            // encrypt or hide.
+            ContentBlock::Reasoning(_) => {}
+            // Call arguments are tool input and may hold credentials.
+            ContentBlock::ToolCall(_) | ContentBlock::ServerToolCall(_) => {}
+            // Images and documents are media, which the archive does not
+            // decode.
+            ContentBlock::Image(_) | ContentBlock::Document(_) => {}
+            // Provider-native payloads stay as the provider sent them, and
+            // some, such as web search results, are encrypted.
+            ContentBlock::ServerToolResult(_) | ContentBlock::Opaque(_) => {}
         }
     }
 }

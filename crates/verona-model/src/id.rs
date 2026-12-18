@@ -63,6 +63,8 @@
 //! | [`WorkspaceRefId`] | `wsr` |
 //! | [`ExportId`] | `exp` |
 //!
+//! [`GENERATED_ID_PREFIXES`] lists these prefixes.
+//!
 //! Ids come from an [`IdGen`]. [`SystemIdGen`] reads the clock;
 //! [`SequentialIdGen`] is deterministic, for tests and replay fixtures.
 //!
@@ -182,23 +184,41 @@ fn parse_prefixed_uuid(s: &str, prefix_sep: &'static str) -> Result<Uuid, ParseI
 /// Defines every generated id newtype, each with its prefix, text form,
 /// and serde.
 ///
-/// It is called once, with every generated id. Under `cfg(test)` that call
-/// also emits the prefix of each id and a function that round-trips each
-/// type, so the tests cover every id this module defines. A second call
-/// would emit them twice and fail to compile under test. The `@one` rule
-/// defines one type and is not called directly.
+/// It is called once, with every generated id. That call also emits
+/// [`GENERATED_ID_PREFIXES`], and under `cfg(test)` a function that
+/// round-trips each type, so the list and the tests cover every id this
+/// module defines. A second call would emit them twice and fail to compile.
+/// The `@one` rule defines one type and is not called directly.
 macro_rules! define_id {
     ($($(#[$meta:meta])* $name:ident, $prefix:literal;)+) => {
         $(define_id!(@one $(#[$meta])* $name, $prefix);)+
 
-        /// The prefix of every generated id type, in the order defined.
-        #[cfg(test)]
-        const GENERATED_PREFIXES: &[&str] = &[$(<$name as Id>::PREFIX),+];
+        /// The prefix of every generated id type, in the order the types are
+        /// defined.
+        ///
+        /// The text form of every generated id is one of these prefixes, an
+        /// underscore, and 32 lowercase hex digits. The list is generated
+        /// from the same definitions as the types, so it names every
+        /// generated id. [`PolicyId`] is not in it, because its text form is
+        /// a name and a version, not a UUID.
+        ///
+        /// ```
+        /// use verona_model::id::{GENERATED_ID_PREFIXES, NoteId, SessionId};
+        ///
+        /// assert!(GENERATED_ID_PREFIXES.contains(&SessionId::PREFIX));
+        /// assert!(GENERATED_ID_PREFIXES.contains(&NoteId::PREFIX));
+        /// ```
+        pub const GENERATED_ID_PREFIXES: &[&str] = &[$(<$name as Id>::PREFIX),+];
 
-        /// Round-trips an id of every generated type, made by `ids`.
+        /// Round-trips an id of every generated type, made by `ids`, and
+        /// returns their text forms in the order the types are defined.
         #[cfg(test)]
-        fn round_trip_every_id_type(ids: &impl IdGen) {
-            $(tests::round_trip(ids.next_id::<$name>());)+
+        fn round_trip_every_id_type(ids: &impl IdGen) -> Vec<String> {
+            vec![$({
+                let id = ids.next_id::<$name>();
+                tests::round_trip(id);
+                id.to_string()
+            }),+]
         }
     };
     (@one $(#[$meta:meta])* $name:ident, $prefix:literal) => {
@@ -793,9 +813,18 @@ mod tests {
     }
 
     #[test]
+    fn prefix_list_has_one_entry_per_id_type() {
+        let texts = round_trip_every_id_type(&SequentialIdGen::new());
+        assert_eq!(texts.len(), GENERATED_ID_PREFIXES.len());
+        for (text, prefix) in texts.iter().zip(GENERATED_ID_PREFIXES) {
+            assert!(text.starts_with(&format!("{prefix}_")), "{text} {prefix}");
+        }
+    }
+
+    #[test]
     fn prefixes_are_distinct() {
         let mut seen = HashSet::new();
-        for prefix in GENERATED_PREFIXES {
+        for prefix in GENERATED_ID_PREFIXES {
             assert!(seen.insert(*prefix), "duplicate prefix {prefix}");
         }
         assert!(seen.insert(PolicyId::PREFIX));

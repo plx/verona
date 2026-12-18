@@ -299,6 +299,81 @@ async fn sigterm_stops_the_server_while_the_first_open_waits_for_an_mcp_handshak
     drop(client);
 }
 
+/// Kills a credential helper's process group when the test ends. The helper
+/// leads its own group, and a stopped server leaves it running.
+#[cfg(unix)]
+struct HelperGroup(String);
+
+#[cfg(unix)]
+impl Drop for HelperGroup {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", self.0)])
+            .status();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_stops_the_server_while_the_first_open_waits_for_a_credential_helper() {
+    let fixture = Fixture::new();
+    let started = fixture.0.join("helper-started");
+    let helper = fixture.0.join("helper.sh");
+    // The helper records its process ID, then sleeps past this test's bound
+    // before it prints a key.
+    std::fs::write(
+        &helper,
+        "echo $$ > \"$1.partial\" && mv \"$1.partial\" \"$1\"\nsleep 60\necho helper-key\n",
+    )
+    .expect("write the credential helper");
+    let config = fixture.0.join("home/config");
+    std::fs::create_dir_all(&config).expect("host configuration directory");
+    std::fs::write(
+        config.join("config.toml"),
+        format!(
+            "[credentials.anthropic]\nhelper=['sh','{}','{}']\nhelper_timeout_secs=120\n",
+            helper.display(),
+            started.display()
+        ),
+    )
+    .expect("configure a slow credential helper");
+    let (mut child, mut client) = stdio(&fixture, "http://127.0.0.1:1", false);
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    let _helper = HelperGroup(
+        timeout(DEADLINE, async {
+            loop {
+                if let Ok(pid) = std::fs::read_to_string(&started) {
+                    break pid.trim().to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first open runs the credential helper"),
+    );
+    // The connection keeps answering while the helper runs.
+    let other = verona_model::id::IdGen::next_id::<verona_model::id::SessionId>(
+        &verona_model::id::SystemIdGen,
+    );
+    client
+        .send(3, "session/unsubscribe", json!({"session":other}))
+        .await;
+    assert_eq!(
+        client.until(|n| n["id"] == 3).await["result"]["session"],
+        json!(other)
+    );
+    signal(&child, "-TERM");
+    let status = timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("SIGTERM stops the server while the credential helper runs")
+        .expect("wait for the server");
+    assert_eq!(status.code(), Some(0));
+    drop(client);
+}
+
 #[tokio::test]
 async fn an_open_that_failed_on_invalid_project_configuration_succeeds_once_it_is_fixed() {
     let fixture = Fixture::new();

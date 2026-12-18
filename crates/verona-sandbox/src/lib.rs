@@ -24,6 +24,7 @@ use verona_exec::{
     process::{self, CommandSpec, Shell},
     shell_tool::{ConfinedShell, SharedEnvironment},
 };
+use verona_model::id::OperationId;
 use verona_permissions::{approval::ApprovalOutcome, mode::Mode};
 
 /// A host rule for one exact domain on a single sandboxed command (#239).
@@ -179,7 +180,7 @@ impl Sandbox {
         environment: SharedEnvironment,
         mode: Mode,
         domain: &str,
-        operation: &str,
+        operation: OperationId,
         approval: Option<&ApprovalOutcome>,
     ) -> ConfinedShell {
         let mut binding = self.bind(environment, mode);
@@ -187,7 +188,7 @@ impl Sandbox {
             (NetworkRule::Deny, _) | (NetworkRule::Ask, None) => false,
             (NetworkRule::Allow, None) => true,
             (_, Some(answer)) => {
-                answer.id.as_str() == operation
+                answers(answer, operation)
                     && matches!(
                         answer.decision,
                         verona_permissions::approval::ApprovalDecision::AllowOnce
@@ -243,6 +244,13 @@ impl Sandbox {
             egress: None,
         }
     }
+}
+
+/// Whether `answer` is the approval for `operation`. The engine asks with
+/// the operation's text as the approval id, so an answer to any other
+/// question, including one for another operation, grants nothing.
+fn answers(answer: &ApprovalOutcome, operation: OperationId) -> bool {
+    answer.id.as_str() == operation.to_string()
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

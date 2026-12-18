@@ -5,9 +5,10 @@
 //! trace, caused by the failed invocation. Neither creates a scope attempt.
 
 use std::collections::{BTreeSet, BinaryHeap};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 use verona_model::apply::Payload;
 use verona_model::id::{InvocationId, ObjectRef, OperationId};
 use verona_model::invocation::{InvocationInput, InvocationProgress, InvocationProgressed};
@@ -37,7 +38,8 @@ pub struct TransportAttempt {
     pub number: u32,
     /// The maximum number of sends the policy allowed for this provider.
     pub max_attempts: u32,
-    /// How long the transport ran before the result was observed.
+    /// How long the transport ran before the result was observed, by
+    /// tokio's clock, which a test can pause.
     pub elapsed: Duration,
     /// Comparison with this response's reported input usage, when available (#225).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -434,10 +436,6 @@ impl AgentLoop {
         }
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: each attempt's duration in its transport record"
-    )]
     async fn send_with_retry(
         &mut self,
         mut dispatch: Dispatch,

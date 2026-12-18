@@ -21,12 +21,13 @@ use verona_model::{
 use verona_protocol::{
     command::{CommandId, InputPart},
     event::{
-        ClientEvent, Disposition, Durable, DurableEvent, ToolCallStatus, ToolContent, ToolOutput,
+        ClientEvent, Disposition, Durable, DurableEvent, FileDiff, Rendering, ToolCallStatus,
+        ToolContent, ToolOutput,
     },
 };
 use verona_provider::event::DecodedResponse;
 use verona_store::objects::ObjectStore;
-use verona_tools::result::{ToolContent as ResultContent, ToolResult};
+use verona_tools::result::{ClientRendering, ToolContent as ResultContent, ToolResult};
 
 use super::ApiError;
 use crate::{r#loop::FailureRecord, prepare::FrozenModelConfig, roles::RecordedResolution, stream};
@@ -114,10 +115,13 @@ fn message_event(
     }
 }
 
-fn output(result: ToolResult) -> Result<ToolOutput, ApiError> {
-    let mut content = Vec::new();
-    for block in result.content {
-        content.push(match block {
+// Both matches are exhaustive over the tool layer's enums, so a variant added
+// there fails to compile here until the protocol mirror can carry it.
+fn output(result: ToolResult) -> ToolOutput {
+    let content = result
+        .content
+        .into_iter()
+        .map(|block| match block {
             ResultContent::Text { text } => ToolContent::Text { text },
             ResultContent::Image { media_type, data } => ToolContent::Image { media_type, data },
             ResultContent::Document {
@@ -129,18 +133,26 @@ fn output(result: ToolResult) -> Result<ToolOutput, ApiError> {
                 data,
                 title,
             },
-            _ => return Err(ApiError::Unsupported("tool output block")),
-        });
-    }
-    let rendering = result
-        .rendering
-        .map(|r| serde_json::from_value(serde_json::to_value(r)?))
-        .transpose()?;
-    Ok(ToolOutput {
+        })
+        .collect();
+    let rendering = result.rendering.map(|rendering| match rendering {
+        ClientRendering::Text { text } => Rendering::Text { text },
+        ClientRendering::Markdown { text } => Rendering::Markdown { text },
+        ClientRendering::Diff { files } => Rendering::Diff {
+            files: files
+                .into_iter()
+                .map(|file| FileDiff {
+                    path: file.path,
+                    unified: file.unified,
+                })
+                .collect(),
+        },
+    });
+    ToolOutput {
         content,
         structured: result.structured,
         rendering,
-    })
+    }
 }
 
 /// Inspect full journal facts that are needed to project events after a cursor.
@@ -258,7 +270,7 @@ fn settled_tool(
     let (result, denied) = if let Some(reference) = settled.result_ref {
         let value: serde_json::Value = read_object(store, reference)?;
         let denied = value.get("denial").is_some_and(|v| !v.is_null());
-        (output(serde_json::from_value(value)?)?, denied)
+        (output(serde_json::from_value(value)?), denied)
     } else {
         (ToolOutput::default(), false)
     };
@@ -319,7 +331,7 @@ fn unknown_tool(
     let result = if let Some(reference) = unknown.reason_ref {
         let object = store.get(reference.as_digest())?;
         if let Ok(result) = serde_json::from_slice::<ToolResult>(&object.bytes) {
-            output(result)?
+            output(result)
         } else if object.meta.media_type == verona_store::objects::MediaType::TEXT_UTF8 {
             ToolOutput::text(String::from_utf8(object.bytes)?)
         } else {
@@ -551,6 +563,52 @@ mod tests {
             "Already plain",
         ] {
             assert_eq!(headline_text(original.into(), true).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn tool_output_mirrors_every_content_and_rendering_variant() {
+        use crate::r#loop::{FIXTURE_SECRET, every_tool_output};
+        use base64::prelude::{BASE64_STANDARD, Engine as _};
+
+        let content = vec![
+            ToolContent::Text {
+                text: format!("text {FIXTURE_SECRET}"),
+            },
+            ToolContent::Image {
+                media_type: "image/png".into(),
+                data: BASE64_STANDARD.encode(format!("image {FIXTURE_SECRET}")),
+            },
+            ToolContent::Document {
+                media_type: "text/plain".into(),
+                data: BASE64_STANDARD.encode("plain document"),
+                title: format!("{FIXTURE_SECRET}.txt"),
+            },
+        ];
+        let renderings = [
+            Rendering::Text {
+                text: format!("text {FIXTURE_SECRET}"),
+            },
+            Rendering::Markdown {
+                text: format!("*{FIXTURE_SECRET}*"),
+            },
+            Rendering::Diff {
+                files: vec![FileDiff {
+                    path: format!("{FIXTURE_SECRET}.rs"),
+                    unified: format!("+{FIXTURE_SECRET}\n"),
+                }],
+            },
+        ];
+        let results = every_tool_output();
+        assert_eq!(results.len(), renderings.len());
+        for (result, rendering) in results.into_iter().zip(renderings) {
+            // The serde round trip this conversion replaced produced the same
+            // wire form.
+            let sent = serde_json::to_value(&result.rendering).unwrap();
+            let output = output(result);
+            assert_eq!(output.content, content);
+            assert_eq!(serde_json::to_value(&output.rendering).unwrap(), sent);
+            assert_eq!(output.rendering, Some(rendering));
         }
     }
 }

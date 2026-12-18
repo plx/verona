@@ -93,6 +93,7 @@ pub mod fingerprint;
 mod index;
 
 mod line;
+pub use line::{LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};
 
 mod media_type;
 

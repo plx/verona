@@ -63,10 +63,10 @@ pub struct Agent {
 
 /// Invalid native agent definition.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum AgentError {
     /// Bad filename or missing shared frontmatter delimiters.
     #[error(transparent)]
-    Format(#[from] command::Error),
+    Format(#[from] command::CommandError),
     /// Malformed or unknown YAML metadata.
     #[error("invalid agent frontmatter: {0}")]
     Yaml(#[source] Box<serde_saphyr::Error>),
@@ -81,24 +81,24 @@ impl Agent {
     /// # Errors
     ///
     /// Reports invalid YAML, fields, delimiters, names or an empty body.
-    pub fn parse(path: &Path, source: &str) -> Result<Self, Error> {
+    pub fn parse(path: &Path, source: &str) -> Result<Self, AgentError> {
         let name = definition_name(path)?;
         let (header, prompt) = frontmatter(source)?;
         let metadata: Metadata =
-            serde_saphyr::from_str(header).map_err(|e| Error::Yaml(Box::new(e)))?;
+            serde_saphyr::from_str(header).map_err(|e| AgentError::Yaml(Box::new(e)))?;
         for (field, value) in [
             ("description", metadata.description.as_str()),
             ("role", metadata.role.as_str()),
             ("prompt", prompt),
         ] {
             if value.trim().is_empty() {
-                return Err(Error::Empty(field));
+                return Err(AgentError::Empty(field));
             }
         }
         if let Some(pin) = &metadata.model
             && (pin.provider.as_str().trim().is_empty() || pin.model.as_str().trim().is_empty())
         {
-            return Err(Error::Empty("model pin"));
+            return Err(AgentError::Empty("model pin"));
         }
         if metadata
             .tools
@@ -106,7 +106,7 @@ impl Agent {
             .flatten()
             .any(|tool| tool.trim().is_empty())
         {
-            return Err(Error::Empty("tool name"));
+            return Err(AgentError::Empty("tool name"));
         }
         Ok(Self {
             name: name.to_owned(),

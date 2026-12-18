@@ -13,7 +13,7 @@ use verona_provider::event::DecodedResponse;
 use verona_telemetry::init::{Redact, SecretList};
 use verona_types::Blake3Digest;
 
-use super::{Error, Session, hash};
+use super::{ConsultationError, Session, hash};
 use crate::{
     prepare::{selected_observations, sequence},
     scope_tools::materialize::StoreMaterializer,
@@ -81,11 +81,16 @@ pub struct Boundary {
 }
 
 impl Boundary {
-    pub(super) fn capture(s: &Session, subject: &Subject) -> Result<Self, Error> {
+    pub(super) fn capture(s: &Session, subject: &Subject) -> Result<Self, ConsultationError> {
         let state = s.state();
         let invocation = subject
             .invocation()
-            .map(|id| state.invocations.get(id).ok_or(Error::UnknownInvocation))
+            .map(|id| {
+                state
+                    .invocations
+                    .get(id)
+                    .ok_or(ConsultationError::UnknownInvocation)
+            })
             .transpose()?;
         let grants: Vec<_> = state.grants.active().collect();
         let inbox: Vec<_> = state
@@ -100,19 +105,19 @@ impl Boundary {
             .collect();
         Ok(Self {
             session_id: s.id(),
-            epoch_id: state.epoch_id.ok_or(Error::NoContext)?,
-            revision: state.head_revision_id.ok_or(Error::NoContext)?,
+            epoch_id: state.epoch_id.ok_or(ConsultationError::NoContext)?,
+            revision: state.head_revision_id.ok_or(ConsultationError::NoContext)?,
             attempt_id: state
                 .context
                 .stack()
-                .map_err(|_| Error::NoContext)?
+                .map_err(|_| ConsultationError::NoContext)?
                 .top()
                 .map(|a| a.attempt_id),
             control_revision: state
                 .controls
                 .revision
                 .or(state.session.created_by)
-                .ok_or(Error::NoContext)?,
+                .ok_or(ConsultationError::NoContext)?,
             evidence_hash: hash(&(grants, configuration, &state.policies, inbox, invocation))?,
         })
     }
@@ -140,8 +145,12 @@ impl Context {
         subject: &Subject,
         cap: usize,
         secrets: Option<&SecretList>,
-    ) -> Result<Self, Error> {
-        let path = s.state().context.head().ok_or(Error::NoContext)?;
+    ) -> Result<Self, ConsultationError> {
+        let path = s
+            .state()
+            .context
+            .head()
+            .ok_or(ConsultationError::NoContext)?;
         let materializer =
             StoreMaterializer::for_invocation(s.store(), s.state(), subject.invocation());
         let mut builder = DecisionState::builder().max_chars(cap);

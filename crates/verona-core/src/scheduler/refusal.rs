@@ -74,7 +74,15 @@ impl Refusal {
             EnvError::OutsideRoots { .. } | EnvError::PermissionDenied { .. } => {
                 Self::Permission(reason)
             }
-            _ => Self::Other(reason),
+            EnvError::InvalidPath { .. }
+            | EnvError::EscapesRoots { .. }
+            | EnvError::NotFound { .. }
+            | EnvError::IsADirectory { .. }
+            | EnvError::NotADirectory { .. }
+            | EnvError::Unsupported { .. }
+            | EnvError::Io { .. }
+            | EnvError::Backend(_)
+            | EnvError::Process(_) => Self::Other(reason),
         }
     }
 }

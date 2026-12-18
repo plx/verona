@@ -48,10 +48,9 @@ Shared terms, including the two command ids, and the Types table are in the
     `Usage` and `ProviderError` (`crates/verona-core/src/stream.rs`),
     dropping a refusal's category and explanation.
   - `ToolContent`, `Rendering` and `Disposition` from the tools and model
-    types (`crates/verona-core/src/api/transcript.rs`); the last two through a
-    serde JSON round trip, so a new variant fails at run time. #758 replaces
-    the `Rendering` round trip with an exhaustive match; no issue in the epic
-    changes the `Disposition` one.
+    types (`crates/verona-core/src/api/transcript.rs`). `Disposition` goes
+    through a serde JSON round trip, so a new variant fails at run time; no
+    issue in the epic changes that.
 - **Approval shapes**: only `PendingApproval`
   (`crates/verona-protocol/src/wire.rs`) is built in production, from
   permissions' `ApprovalRequest` (`crates/verona-core/src/api/engine/wire.rs`).

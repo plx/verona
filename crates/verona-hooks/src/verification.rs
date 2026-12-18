@@ -1,11 +1,9 @@
 //! A bounded host check for natural turn endings (#278).
 
-use std::{
-    fmt, future,
-    time::{Duration, Instant},
-};
+use std::{fmt, future, time::Duration};
 
 use async_trait::async_trait;
+use tokio::time::Instant;
 use verona_exec::{
     output::{CaptureMode, CapturedStreams, OutputLimit},
     process::{self, CommandSpec, ProcessExit},
@@ -35,10 +33,6 @@ impl VerifyUntilGreen {
     ///
     /// # Errors
     /// Rejects a missing, zero or unrepresentable process timeout.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: this only checks that the timeout fits in an Instant"
-    )]
     pub fn new(command: CommandSpec) -> Result<Self, &'static str> {
         let timeout = command.timeout.ok_or("verification needs a timeout")?;
         if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {

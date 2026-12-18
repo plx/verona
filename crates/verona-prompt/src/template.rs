@@ -140,7 +140,6 @@ pub struct Rendered {
 
 /// An error from registering or rendering a template.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum TemplateError {
     /// The id is empty, absolute, or has an empty, `.`, or `..` segment.
     #[error("invalid template id {id:?}: {reason}")]

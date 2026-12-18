@@ -15,9 +15,15 @@
 //! `try_lock` that fails at once, such as a session's writer lease, is for
 //! leases, where waiting would be wrong.
 //!
-//! [`Engine::open`] follows the rule, and debug builds check it there. The
-//! session writer's commits and [`SessionReader`] replays called from async
-//! code do not follow it yet (#793).
+//! [`Engine::open`] and an engine's session writers follow the rule. A
+//! writer's turn runs as one task, and each poll of the turn runs on the
+//! blocking pool, so its commits never hold a runtime worker and each still
+//! finishes before the writer acts on it. Commands to an idle writer commit
+//! on a blocking thread. Debug builds check the open and every commit of a
+//! session an engine owns. An [`AgentLoop`](crate::loop::AgentLoop) that a
+//! host runs without an engine commits wherever the host polls it, and the
+//! check skips it. [`SessionReader`] replays called from async code do not
+//! follow the rule yet (#793).
 
 use std::{collections::VecDeque, sync::Arc};
 

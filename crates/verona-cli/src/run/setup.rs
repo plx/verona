@@ -6,9 +6,11 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use std::{
-    path::Path,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
+use verona_commands::agent::ModelPin;
 use verona_config::{
     paths::{ProjectDataPaths, ProjectSource, StorageLayout},
     personal::ProjectIdentity,
@@ -18,11 +20,15 @@ use verona_core::{
     api::{Engine, EngineBuilder},
     r#loop::{LoopConfig, LoopSetup},
     prepare::{ModelConfig, RequestPreamble},
+    roles::RoleProvider,
     scheduler::SchedulerConfig,
     structured::OutputContract,
 };
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
-use verona_model::session::{ProjectBasis, SessionProjectAssigned};
+use verona_model::{
+    id::SessionId,
+    session::{ProjectBasis, SessionProjectAssigned},
+};
 use verona_prompt::system::{
     self, EnvironmentFacts, GitFacts, GitState, ModelFamily, SystemPromptInput, ToolGuidance,
 };
@@ -50,7 +56,7 @@ use verona_types::time::Timestamp;
 pub(super) async fn engine(
     args: &RunArgs,
     logging: &LoggingArgs,
-    existing: Option<verona_model::id::SessionId>,
+    existing: Option<SessionId>,
 ) -> Result<(Engine, super::Opening, bool)> {
     let (builder, opening, structured) = builder(args, logging, existing, false).await?;
     Ok((builder.build(), opening, structured))
@@ -58,55 +64,205 @@ pub(super) async fn engine(
 
 /// Builds the engine that `verona serve` opens writers with. The server awaits
 /// it rather than blocking a thread, so it keeps handling its stop signal and
-/// other requests while configured MCP servers complete their handshakes.
+/// other requests while a credential helper runs or configured MCP servers
+/// complete their handshakes.
 pub(crate) async fn server_engine(args: &RunArgs, logging: &LoggingArgs) -> Result<Engine> {
     let (builder, _, _) = builder(args, logging, None, true).await?;
     Ok(builder.interactive_approvals().build())
 }
 
+/// Resolves the configuration, tools and providers an engine is built from.
+///
+/// Steps that read files, run credential helpers or walk the Git working tree
+/// run on Tokio's blocking pool, in three batches. Between them the calling
+/// task awaits the two asynchronous steps: opening the shell environment and
+/// attaching MCP servers. The steps run in a fixed order, so the first step
+/// that fails is the error reported. A caller that stops waiting, as
+/// `verona serve` does on a stop signal, leaves a started batch to finish on
+/// its blocking thread and drops the result. The process may exit first.
 async fn builder(
     args: &RunArgs,
     logging: &LoggingArgs,
-    existing: Option<verona_model::id::SessionId>,
+    existing: Option<SessionId>,
     server: bool,
 ) -> Result<(EngineBuilder, super::Opening, bool)> {
-    let cwd = settings::working_directory(args.cwd.as_deref())?;
-    let output_contract = output_contract(args, &cwd)?;
-    let layout = StorageLayout::from_env()?;
-    let project = ProjectIdentity::resolve(&cwd)?;
-    let (mut config, host) = settings::load(&cwd, &layout, &args.config)?;
-    crate::trust::before_run(&cwd, &layout, &mut config, &host, args)?;
-    let paths = layout.project_data(&project)?;
-    let recorded = existing.map(|id| Recorded::open(id, &paths)).transpose()?;
-    let chat = settings::providers::chat::Clients::load(&host)?;
-    let catalog = catalog(&layout, &paths, recorded.as_ref(), &chat)?;
-    let aliases = super::profiles::aliases(&catalog);
-    let providers = settings::providers::HeadlessProviders::load(&host, catalog, &chat)?;
-    let selection = startup_model(&providers, &config, args, recorded.as_ref())?;
-    let selected = providers
-        .registry
-        .get(&selection.provider)
-        .context("resolved transport is unavailable")?;
-    let secrets = provider_logging(&providers, logging)?;
-    let (environment, shell_sandbox) =
-        shell_environment(&cwd, &host, &config, &paths, providers.secret_env.clone()).await?;
-    let (mut tools, files) = tools(
-        shell_sandbox
-            .as_ref()
-            .is_some_and(verona_sandbox::Sandbox::supports_egress),
-    )?;
-    let diagnostics = language_tools(&config, &cwd, &mut tools)?;
-    let registration = register_search(&mut tools, &host)?;
-    let instructions = settings::instruction_settings(&config, &host)?;
-    mount_mcp(
-        &mut tools,
-        &config,
-        &host,
-        &layout,
-        &cwd,
-        &providers.secret_env,
+    let (args, logging) = (args.clone(), logging.clone());
+    let configured = blocking(move || Configured::load(args, logging, existing)).await?;
+    let (environment, shell_sandbox) = shell_environment(
+        &configured.cwd,
+        &configured.host,
+        &configured.config,
+        &configured.paths,
+        configured.providers.secret_env.clone(),
     )
     .await?;
+    let egress = shell_sandbox
+        .as_ref()
+        .is_some_and(verona_sandbox::Sandbox::supports_egress);
+    let (configured, mut tooling, servers) = blocking(move || {
+        let (tooling, servers) = Tooling::load(&configured, egress)?;
+        Ok((configured, tooling, servers))
+    })
+    .await?;
+    servers
+        .attach(&mut tooling.tools, std::time::Duration::from_secs(30))
+        .await?;
+    blocking(move || assemble(configured, tooling, environment, shell_sandbox, server)).await
+}
+
+/// Runs one batch of the build on Tokio's blocking pool and waits for it
+/// without holding the calling task. A panic in the batch resumes on the
+/// caller, as it would if the batch ran inline.
+async fn blocking<T: Send + 'static>(
+    batch: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    match tokio::task::spawn_blocking(batch).await {
+        Ok(result) => result,
+        Err(error) => match error.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(error) => Err(error).context("building the engine"),
+        },
+    }
+}
+
+/// What the build resolves before it opens the shell environment: settings
+/// and workspace trust, the session to resume, the model catalog, provider
+/// credentials and logging.
+struct Configured {
+    args: RunArgs,
+    logging: LoggingArgs,
+    cwd: PathBuf,
+    output_contract: Option<OutputContract>,
+    layout: StorageLayout,
+    project: ProjectIdentity,
+    config: verona_config::load::Config,
+    host: verona_config::load::Config,
+    paths: ProjectDataPaths,
+    recorded: Option<Recorded>,
+    chat: settings::providers::chat::Clients,
+    aliases: BTreeMap<String, ModelPin>,
+    providers: settings::providers::HeadlessProviders,
+    selection: verona_roles::resolve::Resolution,
+    selected: RoleProvider,
+    secrets: Arc<SecretList>,
+}
+
+impl Configured {
+    fn load(args: RunArgs, logging: LoggingArgs, existing: Option<SessionId>) -> Result<Self> {
+        let cwd = settings::working_directory(args.cwd.as_deref())?;
+        let output_contract = output_contract(&args, &cwd)?;
+        let layout = StorageLayout::from_env()?;
+        let project = ProjectIdentity::resolve(&cwd)?;
+        let (mut config, host) = settings::load(&cwd, &layout, &args.config)?;
+        crate::trust::before_run(&cwd, &layout, &mut config, &host, &args)?;
+        let paths = layout.project_data(&project)?;
+        let recorded = existing.map(|id| Recorded::open(id, &paths)).transpose()?;
+        let chat = settings::providers::chat::Clients::load(&host)?;
+        let catalog = catalog(&layout, &paths, recorded.as_ref(), &chat)?;
+        let aliases = super::profiles::aliases(&catalog);
+        let providers = settings::providers::HeadlessProviders::load(&host, catalog, &chat)?;
+        let selection = startup_model(&providers, &config, &args, recorded.as_ref())?;
+        let selected = providers
+            .registry
+            .get(&selection.provider)
+            .context("resolved transport is unavailable")?
+            .clone();
+        let secrets = provider_logging(&providers, &logging)?;
+        Ok(Self {
+            args,
+            logging,
+            cwd,
+            output_contract,
+            layout,
+            project,
+            config,
+            host,
+            paths,
+            recorded,
+            chat,
+            aliases,
+            providers,
+            selection,
+            selected,
+            secrets,
+        })
+    }
+}
+
+/// The built-in tools and the settings that go with them, before MCP servers
+/// attach.
+struct Tooling {
+    tools: ToolRegistry,
+    files: Arc<FileStateTracker>,
+    diagnostics: Option<Arc<verona_core::diagnostics::DiagnosticFeedback>>,
+    registration: Option<verona_tools_web::search::Registration>,
+    instructions: verona_instructions::imports::InstructionSettings,
+}
+
+impl Tooling {
+    /// Registers the built-in tools and discovers the configured MCP servers
+    /// for the caller to attach.
+    fn load(configured: &Configured, egress: bool) -> Result<(Self, verona_mcp::config::Servers)> {
+        let Configured {
+            cwd,
+            config,
+            host,
+            layout,
+            providers,
+            ..
+        } = configured;
+        let (mut tools, files) = tools(egress)?;
+        let diagnostics = language_tools(config, cwd, &mut tools)?;
+        let registration = register_search(&mut tools, host)?;
+        let instructions = settings::instruction_settings(config, host)?;
+        let servers = mcp_servers(config, host, layout, cwd, &providers.secret_env)?;
+        Ok((
+            Self {
+                tools,
+                files,
+                diagnostics,
+                registration,
+                instructions,
+            },
+            servers,
+        ))
+    }
+}
+
+/// Opens the project store, assembles the request preamble and returns the
+/// configured engine builder.
+fn assemble(
+    configured: Configured,
+    tooling: Tooling,
+    environment: Arc<dyn Environment>,
+    shell_sandbox: Option<verona_sandbox::Sandbox>,
+    server: bool,
+) -> Result<(EngineBuilder, super::Opening, bool)> {
+    let Configured {
+        args,
+        logging,
+        cwd,
+        output_contract,
+        layout,
+        project,
+        config,
+        host,
+        paths,
+        recorded,
+        chat,
+        aliases,
+        providers,
+        selection,
+        selected,
+        secrets,
+    } = configured;
+    let Tooling {
+        tools,
+        files,
+        diagnostics,
+        registration,
+        instructions,
+    } = tooling;
     let claude = instructions.sources.claude;
     let store = match &recorded {
         Some(recorded) => recorded.store.clone(),
@@ -131,8 +287,8 @@ async fn builder(
     let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
     loop_config.output_contract = output_contract;
     let setup = LoopSetup {
-        adapter: selected.adapter.clone(),
-        credentials: selected.credentials.clone(),
+        adapter: selected.adapter,
+        credentials: selected.credentials,
         preamble,
         tools: Arc::new(tools),
         environment: Some(EnvironmentHandle::new(environment)),
@@ -141,7 +297,7 @@ async fn builder(
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, project.root(), claude, &setup.tools, aliases);
     let assignment = assignment(&paths, &cwd)?;
-    let (opening, structured) = opening(recorded, args, selection.provider.as_str());
+    let (opening, structured) = opening(recorded, &args, selection.provider.as_str());
     let scheduler = SchedulerConfig {
         shell_sandbox,
         file_tracker: Some(files),
@@ -154,7 +310,7 @@ async fn builder(
         builder = builder.with_commands(crate::commands::registry(&layout, &cwd, claude));
     }
     Ok((
-        trace_sessions(builder, logging)?
+        trace_sessions(builder, &logging)?
             .with_archive_tools()
             .with_hooks(settings::hooks(&config, &host, &cwd)?)
             .with_child_tools(profiles)
@@ -252,28 +408,26 @@ fn register_search(
     Ok(Some(registration))
 }
 
-async fn mount_mcp(
-    tools: &mut ToolRegistry,
+/// Discovers the MCP servers the settings declare. Discovery launches none of
+/// them.
+fn mcp_servers(
     config: &verona_config::load::Config,
     host: &verona_config::load::Config,
     layout: &StorageLayout,
     cwd: &Path,
     secrets: &verona_credentials::environment::SecretEnvironment,
-) -> Result<()> {
+) -> Result<verona_mcp::config::Servers> {
     let claude = settings::claude_execution(config, host)?;
     let homes = settings::harness_homes();
     let state = homes.claude_state.as_deref().filter(|_| claude);
-    let servers = verona_mcp::config::Servers::discover(
+    verona_mcp::config::Servers::discover(
         config,
         &settings::config_root(cwd),
         layout.config_dir(),
         claude,
         state,
         secrets,
-    )?;
-    servers
-        .attach(tools, std::time::Duration::from_secs(30))
-        .await
+    )
 }
 
 fn opening(recorded: Option<Recorded>, args: &RunArgs, provider: &str) -> (super::Opening, bool) {
@@ -386,14 +540,14 @@ fn provider_logging(
 }
 
 struct Recorded {
-    id: verona_model::id::SessionId,
+    id: SessionId,
     store: Arc<ProjectStore>,
     settings: verona_core::controls::SessionSettings,
     frozen_epoch: bool,
 }
 
 impl Recorded {
-    fn open(id: verona_model::id::SessionId, paths: &ProjectDataPaths) -> Result<Self> {
+    fn open(id: SessionId, paths: &ProjectDataPaths) -> Result<Self> {
         anyhow::ensure!(
             paths
                 .dir()
