@@ -132,16 +132,16 @@ struct KillGroupOnDrop;
 impl process_wrap::tokio::CommandWrapper for KillGroupOnDrop {
     fn wrap_child(
         &mut self,
-        inner: Box<dyn ChildWrapper>,
+        child: Box<dyn ChildWrapper>,
         _core: &CommandWrap,
     ) -> io::Result<Box<dyn ChildWrapper>> {
-        let group = inner
+        let group = child
             .id()
             .and_then(|id| i32::try_from(id).ok())
             .and_then(rustix::process::Pid::from_raw);
         Ok(Box::new(GroupChild {
             guard: GroupGuard(group),
-            inner,
+            inner: child,
         }))
     }
 }
