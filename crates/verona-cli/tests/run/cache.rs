@@ -9,7 +9,7 @@ use std::process::Command;
 async fn extended_breakpoints_and_zero_hits_reach_the_offline_inspector() {
     let fixture = Fixture::new();
     let server = MockServer::start().await;
-    std::fs::write(fixture.0.join("notes"), "fixture").unwrap();
+    std::fs::write(fixture.root.join("notes"), "fixture").unwrap();
     Mock::given(method("POST"))
         .respond_with(|request: &wiremock::Request| {
             let body: Value = request.body_json().expect("Messages request");
@@ -59,8 +59,8 @@ async fn extended_breakpoints_and_zero_hits_reach_the_offline_inspector() {
         );
     }
     let inspected = Command::new(env!("CARGO_BIN_EXE_verona"))
-        .current_dir(&fixture.0)
-        .env("VERONA_HOME", fixture.0.join("home"))
+        .current_dir(&fixture.root)
+        .env("VERONA_HOME", fixture.root.join("home"))
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("OPENAI_API_KEY")
         .args(["inspect", "cache", "--json"])

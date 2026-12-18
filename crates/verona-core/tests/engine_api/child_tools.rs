@@ -137,7 +137,7 @@ async fn parent_spawns_named_agent_sends_guidance_and_uses_the_returned_result()
                 .any(|block| block.text.contains("observable facts"))
         );
     }
-    assert!(!f.0.join("effects").exists());
+    assert!(!f.root.join("effects").exists());
     let state = parent.reader().state().unwrap();
     let child = state.outbox.get(task).unwrap().sent.target_session_id;
     let returns = state
@@ -434,7 +434,6 @@ fn patching_worker() -> ScriptedProvider {
 #[tokio::test(start_paused = true)]
 async fn a_claude_agent_without_edit_cannot_patch_files() {
     let f = Fixture::new();
-    std::fs::create_dir_all(&f.0).expect("create workspace");
     let tools = file_tools();
     let profile = reviewer_without_edit(&tools);
     let allowed = profile.metadata.tools.clone().expect("frozen tool ceiling");
@@ -501,5 +500,5 @@ async fn a_claude_agent_without_edit_cannot_patch_files() {
         .map(|t| t.spec.name().to_owned())
         .collect::<Vec<_>>();
     assert_eq!(offered, ["read", "write"]);
-    assert!(!f.0.join("notes.txt").exists());
+    assert!(!f.root.join("notes.txt").exists());
 }

@@ -196,20 +196,6 @@ R5.id	ApprovalId	verona-permissions	1
 R5.id	ApprovalId	verona-protocol	1
 R5.id	CommandId	verona-model	1
 R5.id	CommandId	verona-protocol	1
-R5.tempdir	crates/verona-config/src/paths.rs	mod tests::struct TempDir	1
-R5.tempdir	crates/verona-config/src/personal.rs	mod tests::struct TempDir	1
-R5.tempdir	crates/verona-exec/src/local.rs	mod tests::struct TempDir	1
-R5.tempdir	crates/verona-exec/src/shell_tool.rs	mod tests::struct TempDir	1
-R5.tempdir	crates/verona-instructions/tests/load.rs	struct TempDir	1
-R5.tempdir	crates/verona-permissions/src/paths.rs	mod tests::struct TempDir	1
-R5.tempdir	crates/verona-store/src/journal.rs	mod tests::struct TempDir	1
-R5.tempdir	crates/verona-store/src/layout.rs	mod tests::struct TempDir	1
-R5.tempdir	crates/verona-store/src/objects.rs	mod tests::struct TempDir	1
-R5.tempdir	crates/verona-store/src/projections.rs	mod tests::struct TempDir	1
-R5.tempdir	crates/verona-tools-fs/src/glob.rs	mod tests::struct TempDir	1
-R5.tempdir	crates/verona-tools-fs/src/grep.rs	mod tests::struct TempDir	1
-R5.tempdir	crates/verona-tools-fs/src/ignore.rs	mod tests::struct TempDir	1
-R5.tempdir	crates/verona-tools-fs/src/read.rs	mod tests::struct TempDir	1
 R6.pub_field	crates/verona-core/src/prepare.rs	struct MaterializeError	1
 R6.pub_field	crates/verona-store/src/catalog.rs	struct UnknownLinkKind	1
 R6.pub_field	crates/verona-telemetry/src/init.rs	struct ContentSummary	1

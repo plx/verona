@@ -141,7 +141,7 @@ async fn contracted_command_loads_its_manual_uses_an_expiring_grant_and_validate
     reviewer.assert_finished();
     outer.assert_finished();
     assert_eq!(
-        std::fs::read_to_string(fixture.0.join("effects")).unwrap(),
+        std::fs::read_to_string(fixture.root.join("effects")).unwrap(),
         "approved command change\n"
     );
     let state = handle.reader().state().unwrap();

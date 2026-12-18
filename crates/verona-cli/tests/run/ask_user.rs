@@ -24,9 +24,9 @@ pub(super) fn assert_recorded(fixture: &Fixture, actor: &ActorRef, expected: &st
     use verona_store::{
         catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
     };
-    let layout = StorageLayout::under_home(fixture.0.join("home"));
+    let layout = StorageLayout::under_home(fixture.root.join("home"));
     let project = layout
-        .project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture identity"))
+        .project_data(&ProjectIdentity::resolve(&fixture.root).expect("fixture identity"))
         .expect("project data");
     let store = ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("project store");
     let sessions = store.session_ids().expect("open session IDs");

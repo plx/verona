@@ -1256,46 +1256,34 @@ fn trim_partial_utf8(bytes: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use verona_exec::local::LocalEnvironment;
     use verona_tools::context::{EnvironmentHandle, test_operation_id};
 
     use super::*;
 
-    /// A temporary directory, removed on drop.
-    struct TempDir(PathBuf);
+    /// A temporary workspace, removed on drop.
+    struct Workspace(tempfile::TempDir);
 
-    impl TempDir {
+    impl Workspace {
         fn new() -> Self {
-            static COUNTER: AtomicUsize = AtomicUsize::new(0);
-            let name = format!(
-                "verona-grep-test-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed)
-            );
-            let path = std::env::temp_dir().join(name);
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).expect("create temp dir");
-            Self(path)
+            Self(tempfile::tempdir().expect("create temp dir"))
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
         }
 
         fn write(&self, relative: &str, contents: impl AsRef<[u8]>) {
-            let path = self.0.join(relative);
+            let path = self.path().join(relative);
             fs::create_dir_all(path.parent().expect("has parent")).expect("create parent");
             fs::write(path, contents).expect("write file");
         }
 
         fn context(&self) -> ToolContext {
             let env: Arc<dyn Environment> =
-                Arc::new(LocalEnvironment::new(&self.0).expect("local environment"));
+                Arc::new(LocalEnvironment::new(self.path()).expect("local environment"));
             ToolContext::new(test_operation_id(1)).with_environment(EnvironmentHandle::new(env))
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -1315,9 +1303,9 @@ mod tests {
     }
 
     /// A small repository with ignore rules.
-    fn sample_repo() -> TempDir {
-        let dir = TempDir::new();
-        fs::create_dir_all(dir.0.join(".git")).expect("create .git");
+    fn sample_repo() -> Workspace {
+        let dir = Workspace::new();
+        fs::create_dir_all(dir.path().join(".git")).expect("create .git");
         dir.write(".gitignore", "target/\n*.log\n");
         dir.write(".veronaignore", "secrets/\n");
         dir.write(
@@ -1336,14 +1324,14 @@ mod tests {
         dir
     }
 
-    async fn run(tool: &GrepTool, dir: &TempDir, args: Value) -> ToolResult {
+    async fn run(tool: &GrepTool, dir: &Workspace, args: Value) -> ToolResult {
         match tool.call(&dir.context(), args).await {
             Ok(result) => result,
             Err(error) => error.into_result(),
         }
     }
 
-    async fn text(tool: &GrepTool, dir: &TempDir, args: Value) -> String {
+    async fn text(tool: &GrepTool, dir: &Workspace, args: Value) -> String {
         let result = run(tool, dir, args).await;
         assert!(!result.is_error, "{}", result.joined_text());
         result.joined_text()
@@ -1431,7 +1419,7 @@ mod tests {
 
     #[tokio::test]
     async fn context_lines_and_group_breaks() {
-        let dir = TempDir::new();
+        let dir = Workspace::new();
         let body = (1..=20).fold(String::new(), |mut body, n| {
             let _ = writeln!(body, "line {n}");
             body
@@ -1474,7 +1462,7 @@ mod tests {
 
     #[tokio::test]
     async fn multiline_matches_span_lines() {
-        let dir = TempDir::new();
+        let dir = Workspace::new();
         dir.write("a.rs", "struct Foo {\n    a: u8,\n}\n\nstruct Bar;\n");
         let args = json!({"pattern": r"struct Foo \{.*?\}", "output_mode": "content"});
         let result = run(&tool(), &dir, args).await;
@@ -1507,7 +1495,7 @@ mod tests {
 
     #[tokio::test]
     async fn case_and_literal_options() {
-        let dir = TempDir::new();
+        let dir = Workspace::new();
         dir.write("a.txt", "Hello (world)\nhello there\n");
         let out = text(
             &tool(),
@@ -1591,7 +1579,7 @@ mod tests {
 
     #[tokio::test]
     async fn limit_offset_and_truncation_notice() {
-        let dir = TempDir::new();
+        let dir = Workspace::new();
         for n in 0..5 {
             dir.write(&format!("f{n}.txt"), "needle\n");
         }
@@ -1650,7 +1638,7 @@ mod tests {
 
     #[tokio::test]
     async fn byte_cap_and_long_lines() {
-        let dir = TempDir::new();
+        let dir = Workspace::new();
         let body = (0..100).fold(String::new(), |mut body, n| {
             let _ = writeln!(body, "match {n:03} {}", "x".repeat(80));
             body
@@ -1694,7 +1682,7 @@ mod tests {
 
     #[tokio::test]
     async fn byte_caps_that_are_not_whole_kib_are_stated_exactly() {
-        let dir = TempDir::new();
+        let dir = Workspace::new();
         let body = (0..100).fold(String::new(), |mut body, n| {
             let _ = writeln!(body, "match {n:03} {}", "x".repeat(80));
             body
@@ -1740,7 +1728,7 @@ mod tests {
 
     #[tokio::test]
     async fn binary_files_are_skipped_and_other_encodings_are_searched() {
-        let dir = TempDir::new();
+        let dir = Workspace::new();
         dir.write("blob.bin", b"needle\x00\x01\x02\x03needle");
         let utf16: Vec<u8> = "first line\nneedle here\n"
             .encode_utf16()
@@ -1827,8 +1815,8 @@ mod tests {
         assert_eq!(out, "No matches found.");
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink("secrets", repo.0.join("door")).expect("link");
-            std::os::unix::fs::symlink("secrets/key.txt", repo.0.join("alias")).expect("link");
+            std::os::unix::fs::symlink("secrets", repo.path().join("door")).expect("link");
+            std::os::unix::fs::symlink("secrets/key.txt", repo.path().join("alias")).expect("link");
         }
         let mut refused = vec!["secrets", "secrets/key.txt", "src/../secrets/key.txt"];
         if cfg!(unix) {

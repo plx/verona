@@ -616,39 +616,7 @@ impl ObjectStore for FsObjectStore {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use super::*;
-
-    /// A fresh directory under the system temp dir, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the time only makes the test directory's name unique"
-        )]
-        fn new() -> Self {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "verona-objects-test-{}-{nanos}-{n}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     /// Deterministic pseudo-random bytes (xorshift), so large-blob tests do
     /// not compress or repeat trivially.
@@ -667,8 +635,8 @@ mod tests {
 
     fn each_store(test: impl Fn(&dyn ObjectStore)) {
         test(&MemoryObjectStore::new());
-        let dir = TempDir::new();
-        test(&FsObjectStore::open(dir.0.join("objects")).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        test(&FsObjectStore::open(dir.path().join("objects")).unwrap());
     }
 
     #[test]
@@ -795,8 +763,8 @@ mod tests {
 
     #[test]
     fn fs_store_keeps_one_file() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let mut digest = None;
         for _ in 0..3 {
             digest = Some(
@@ -810,7 +778,7 @@ mod tests {
         let path = store.object_path(&digest.unwrap());
         let shard = path.parent().unwrap();
         assert_eq!(fs::read_dir(shard).unwrap().count(), 1);
-        assert_eq!(fs::read_dir(staging_dir(&dir.0)).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(staging_dir(dir.path())).unwrap().count(), 0);
     }
 
     #[test]
@@ -991,8 +959,8 @@ mod tests {
 
     #[test]
     fn fs_store_detects_flipped_byte() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let digest = store
             .put(&MediaType::TEXT_UTF8, b"payload")
             .unwrap()
@@ -1018,8 +986,8 @@ mod tests {
 
     #[test]
     fn fs_store_detects_truncation() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let digest = store
             .put(&MediaType::TEXT_UTF8, b"payload")
             .unwrap()
@@ -1036,8 +1004,8 @@ mod tests {
 
     #[test]
     fn fs_store_detects_malformed_header() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let digest = store
             .put(&MediaType::TEXT_UTF8, b"payload")
             .unwrap()
@@ -1060,14 +1028,14 @@ mod tests {
 
     #[test]
     fn fs_store_reopens_with_existing_objects() {
-        let dir = TempDir::new();
-        let digest = FsObjectStore::open(&dir.0)
+        let dir = tempfile::tempdir().unwrap();
+        let digest = FsObjectStore::open(dir.path())
             .unwrap()
             .put(&MediaType::JSON, b"{\"a\":1}")
             .unwrap()
             .meta
             .digest;
-        let reopened = FsObjectStore::open(&dir.0).unwrap();
+        let reopened = FsObjectStore::open(dir.path()).unwrap();
         let object = reopened.get(&digest).unwrap();
         assert_eq!(object.bytes, b"{\"a\":1}");
         assert_eq!(object.meta.media_type, MediaType::JSON);
@@ -1076,8 +1044,8 @@ mod tests {
     #[test]
     fn racing_puts_agree_on_the_first_metadata() {
         for _ in 0..20 {
-            let dir = TempDir::new();
-            let store = Arc::new(FsObjectStore::open(&dir.0).unwrap());
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(FsObjectStore::open(dir.path()).unwrap());
             let barrier = Arc::new(std::sync::Barrier::new(8));
             let handles: Vec<_> = (0..8)
                 .map(|i| {
@@ -1095,14 +1063,14 @@ mod tests {
             assert_eq!(outcomes.iter().filter(|o| o.created).count(), 1);
             let stored = store.meta(&Blake3Digest::of(b"contested")).unwrap();
             assert!(outcomes.iter().all(|o| o.meta == stored));
-            assert_eq!(fs::read_dir(staging_dir(&dir.0)).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(staging_dir(dir.path())).unwrap().count(), 0);
         }
     }
 
     #[test]
     fn stores_are_usable_across_threads() {
-        let dir = TempDir::new();
-        let store: Arc<dyn ObjectStore> = Arc::new(FsObjectStore::open(&dir.0).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ObjectStore> = Arc::new(FsObjectStore::open(dir.path()).unwrap());
         let handles: Vec<_> = (0..8)
             .map(|i| {
                 let store = Arc::clone(&store);
