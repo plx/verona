@@ -161,7 +161,10 @@ async fn an_invalid_query_names_the_character_limit() {
     let web = tool("https://search.example.org/search".to_owned());
     for query in [" ".to_owned(), "x".repeat(MAX_QUERY + 1)] {
         let error = web
-            .call(&ToolContext::new("query"), json!({"query":query}))
+            .call(
+                &ToolContext::new(test_operation_id(1)),
+                json!({"query":query}),
+            )
             .await
             .unwrap_err();
         assert_eq!(
