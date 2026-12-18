@@ -528,7 +528,7 @@ mod tests {
 
     #[test]
     fn a_catalog_that_lists_a_new_model_enables_its_media_input() {
-        use verona_catalog::model::{Modality, ModelId as CatalogModelId};
+        use verona_catalog::model::Modality;
         use verona_content::{block::ContentBlock, item::Item};
         use verona_provider::request::RequestItem;
 
@@ -543,7 +543,7 @@ mod tests {
                 .get(PROVIDER, "claude-haiku-4-5")
                 .expect("bundled model")
                 .clone();
-            model.id = CatalogModelId::new(NEW);
+            model.id = ModelId::new(NEW);
             model.aliases.clear();
             model.modalities.input = vec![Modality::Text, Modality::Image, Modality::Pdf];
             Arc::new(
