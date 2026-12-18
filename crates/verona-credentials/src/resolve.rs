@@ -1111,7 +1111,7 @@ mod tests {
         );
         let settings = ProviderCredentials {
             helper: Some(sh(&script)),
-            helper_timeout_secs: Some(1),
+            helper_timeout_secs: Some(Secs::new(1).unwrap()),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
