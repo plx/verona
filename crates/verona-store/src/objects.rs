@@ -673,8 +673,8 @@ mod tests {
 
     #[test]
     fn objects_live_under_their_bare_hex_digest() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let digest = store
             .put(&MediaType::TEXT_UTF8, b"hello")
             .unwrap()
@@ -682,7 +682,7 @@ mod tests {
             .digest;
         assert_eq!(digest, Blake3Digest::of(b"hello"));
         let path = dir
-            .0
+            .path()
             .join("ea")
             .join("8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f");
         assert_eq!(store.object_path(&digest), path);
