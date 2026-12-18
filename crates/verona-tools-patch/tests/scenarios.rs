@@ -530,7 +530,7 @@ async fn a_link_chain_through_an_agent_ignored_directory_is_refused() {
 async fn the_tool_refuses_agent_ignored_paths_the_host_authorized() {
     use std::sync::Arc;
     use verona_tools::{
-        context::{EnvironmentHandle, ToolContext},
+        context::{EnvironmentHandle, ToolContext, test_operation_id},
         tool::Tool,
     };
     use verona_tools_patch::tool::{PatchAccess, PatchTool};
@@ -543,7 +543,8 @@ async fn the_tool_refuses_agent_ignored_paths_the_host_authorized() {
         .await
         .unwrap();
     let access = PatchAccess::new(Arc::clone(&env), [(given.to_owned(), physical)].into());
-    let ctx = ToolContext::new("op").with_environment(EnvironmentHandle::new(access));
+    let ctx =
+        ToolContext::new(test_operation_id(1)).with_environment(EnvironmentHandle::new(access));
     let tool = PatchTool::new(Arc::new(tracker));
     assert!(tool.description().ends_with(
         "Paths that a .veronaignore file excludes cannot be added, changed, moved or deleted, \

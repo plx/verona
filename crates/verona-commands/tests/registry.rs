@@ -84,7 +84,7 @@ struct Server {
 }
 
 impl PromptClient for Server {
-    fn get<'a>(&'a self, name: &'a str, args: BTreeMap<String, String>) -> mcp::Response<'a> {
+    fn get<'a>(&'a self, name: &'a str, arguments: BTreeMap<String, String>) -> mcp::Response<'a> {
         Box::pin(async move {
             if name == "error" {
                 return Err("server unavailable".into());
@@ -92,7 +92,7 @@ impl PromptClient for Server {
             self.calls
                 .lock()
                 .expect("record prompt calls")
-                .push((name.into(), args));
+                .push((name.into(), arguments));
             Ok(vec![
                 Message {
                     role: Role::User,

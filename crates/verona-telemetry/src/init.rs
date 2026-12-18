@@ -161,9 +161,8 @@ struct Secrets {
 }
 
 impl fmt::Debug for SecretList {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SecretList")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretList")
             .field("count", &self.len())
             .finish()
     }
@@ -609,9 +608,9 @@ impl<W: Write> RedactingWriter<'_, W> {
 }
 
 impl<W: Write> Write for RedactingWriter<'_, W> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.buf.extend_from_slice(bytes);
-        Ok(bytes.len())
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -638,18 +637,22 @@ pub(crate) mod tests {
 
     impl Capture {
         pub(crate) fn text(&self) -> String {
-            let bytes = self.0.lock().expect("capture lock").clone();
+            let bytes = self
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
             String::from_utf8(bytes).expect("utf-8 log output")
         }
     }
 
     impl Write for Capture {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.0
                 .lock()
-                .expect("capture lock")
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())

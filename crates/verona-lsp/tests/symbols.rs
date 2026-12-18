@@ -16,7 +16,7 @@ use verona_lsp::{
 };
 use verona_permissions::paths::{Access, PathPolicy};
 use verona_tools::{
-    context::{EnvironmentHandle, ReadPathFilter, ToolContext},
+    context::{EnvironmentHandle, ReadPathFilter, ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
     result::ToolError,
 };
@@ -74,7 +74,7 @@ impl Fixture {
             .expect("path policy")
             .check(&source, Access::Read)
             .expect("authorized source");
-        let ctx = ToolContext::new("source")
+        let ctx = ToolContext::new(test_operation_id(1))
             .with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)))
             .with_read_filter(Arc::new(Filter));
         Self { root, tools, ctx }
@@ -268,7 +268,7 @@ async fn cancelling_a_pending_symbol_request_notifies_the_server_and_releases_th
     });
     assert!(matches!(result, Err(ToolError::Cancelled)));
     marker("request-cancelled").await;
-    let next = ToolContext::new("next")
+    let next = ToolContext::new(test_operation_id(1))
         .with_environment(f.ctx.environment().unwrap().clone())
         .with_read_filter(Arc::new(Filter));
     f.tools

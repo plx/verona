@@ -79,6 +79,10 @@ enum Input {
     Reminder,
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic; None means the input did not enter the context"
+)]
 fn queue(s: &mut Session, input: Input, n: usize) -> Option<(EntryId, ObjectRef, String)> {
     match input {
         Input::User => {

@@ -10,12 +10,12 @@ use tokio::time::timeout;
 use url::Url;
 use verona_exec::process::{self, CommandSpec, ProcessError};
 
-use crate::client::{Client, ClientOptions, Error as ClientError};
+use crate::client::{Client, ClientError, ClientOptions};
 use crate::registry::{Definition, Registry, RegistryError, locate};
 
 /// Registry, path or server failures during a managed operation.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum ManagerError {
     /// No server handles this file under the configured roots.
     #[error("no managed language server for {}", .0.display())]
     Unmanaged(PathBuf),
@@ -81,12 +81,12 @@ impl Manager {
     pub fn new(
         registry: Registry,
         roots: impl IntoIterator<Item = PathBuf>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ManagerError> {
         let mut ordered = Vec::new();
         for root in roots {
             let root = root.canonicalize()?;
             if !root.is_dir() {
-                return Err(Error::Unmanaged(root));
+                return Err(ManagerError::Unmanaged(root));
             }
             ordered.push(root);
         }
@@ -121,7 +121,11 @@ impl Manager {
         self.route(path).is_ok()
     }
 
-    pub(crate) async fn synchronize(&mut self, path: &Path, text: String) -> Result<Uri, Error> {
+    pub(crate) async fn synchronize(
+        &mut self,
+        path: &Path,
+        text: String,
+    ) -> Result<Uri, ManagerError> {
         let route = self.route(path)?;
         if let Some(previous) = self
             .instances
@@ -142,7 +146,7 @@ impl Manager {
     ///
     /// # Errors
     /// Reports an unmanaged file, startup failure or failed buffer resync.
-    pub async fn client(&mut self, path: &Path) -> Result<&Client, Error> {
+    pub async fn client(&mut self, path: &Path) -> Result<&Client, ManagerError> {
         let route = self.route(path)?;
         let instance = self.instance(route.key).await?;
         instance
@@ -155,7 +159,7 @@ impl Manager {
     ///
     /// # Errors
     /// Reports unmanaged paths, duplicate opens and server failures.
-    pub async fn open(&mut self, path: &Path, text: String) -> Result<(), Error> {
+    pub async fn open(&mut self, path: &Path, text: String) -> Result<(), ManagerError> {
         let route = self.route(path)?;
         let instance = self.instance(route.key.clone()).await?;
         instance.client.as_mut().ok_or(ClientError::Closed)?.open(
@@ -179,7 +183,7 @@ impl Manager {
     ///
     /// # Errors
     /// Reports unopened documents, unsupported sync or server failures.
-    pub async fn replace(&mut self, path: &Path, text: String) -> Result<(), Error> {
+    pub async fn replace(&mut self, path: &Path, text: String) -> Result<(), ManagerError> {
         let route = self.route(path)?;
         let instance = self.instance(route.key).await?;
         let doc = instance
@@ -199,7 +203,7 @@ impl Manager {
     ///
     /// # Errors
     /// Reports unopened documents and server failures.
-    pub fn close(&mut self, path: &Path) -> Result<(), Error> {
+    pub fn close(&mut self, path: &Path) -> Result<(), ManagerError> {
         let route = self.route(path)?;
         let missing = || ClientError::Protocol("document is not open");
         let instance = self.instances.get_mut(&route.key).ok_or_else(missing)?;
@@ -219,26 +223,26 @@ impl Manager {
         Ok(())
     }
 
-    fn route(&self, path: &Path) -> Result<Route, Error> {
+    fn route(&self, path: &Path) -> Result<Route, ManagerError> {
         if let Some(route) = self.open_routes.get(path) {
             return Ok(route.clone());
         }
         // Editors can open files before their first save. Resolve the parent to
         // keep symlinks and nested roots consistent for these buffers too.
         if !path.is_absolute() {
-            return Err(Error::Unmanaged(path.to_owned()));
+            return Err(ManagerError::Unmanaged(path.to_owned()));
         }
         let (real, _) = verona_permissions::paths::resolve(path)
-            .map_err(|_| Error::Unmanaged(path.to_owned()))?;
+            .map_err(|_| ManagerError::Unmanaged(path.to_owned()))?;
         let root = self
             .roots
             .iter()
             .find(|p| real.starts_with(p))
-            .ok_or_else(|| Error::Unmanaged(real.clone()))?;
+            .ok_or_else(|| ManagerError::Unmanaged(real.clone()))?;
         let (server, language) = self
             .registry
             .detect(&real)
-            .ok_or_else(|| Error::Unmanaged(real.clone()))?;
+            .ok_or_else(|| ManagerError::Unmanaged(real.clone()))?;
         Ok(Route {
             key: Key {
                 root: root.clone(),
@@ -249,7 +253,7 @@ impl Manager {
         })
     }
 
-    async fn instance(&mut self, key: Key) -> Result<&mut Instance, Error> {
+    async fn instance(&mut self, key: Key) -> Result<&mut Instance, ManagerError> {
         let def = &self.registry.definitions[&key.server];
         let root = key.root.clone();
         let instance = self.instances.entry(key).or_default();
@@ -304,24 +308,24 @@ impl Manager {
     ///
     /// # Errors
     /// Returns the first shutdown error.
-    pub async fn shutdown(self) -> Result<(), Error> {
+    pub async fn shutdown(self) -> Result<(), ManagerError> {
         let mut result = Ok(());
         for instance in self.instances.into_values() {
             if let Some(client) = instance.client
                 && !client.disconnected()
             {
-                result = result.and(client.shutdown().await.map_err(Error::from));
+                result = result.and(client.shutdown().await.map_err(ManagerError::from));
             }
         }
         result
     }
 }
 
-fn file_uri(path: &Path) -> Result<Uri, Error> {
+fn file_uri(path: &Path) -> Result<Uri, ManagerError> {
     Url::from_file_path(path)
         .ok()
         .and_then(|url| url.as_str().parse().ok())
-        .ok_or_else(|| Error::Unmanaged(path.to_owned()))
+        .ok_or_else(|| ManagerError::Unmanaged(path.to_owned()))
 }
 
 async fn executable(
@@ -330,7 +334,7 @@ async fn executable(
     allow_install: bool,
     limit: Duration,
     secret_env: &verona_credentials::environment::SecretEnvironment,
-) -> Result<PathBuf, Error> {
+) -> Result<PathBuf, ManagerError> {
     if let Some(path) = locate(&def.command, search) {
         return Ok(path);
     }
@@ -351,12 +355,12 @@ async fn executable(
                 .await
                 .map_err(|error| match error {
                     ProcessError::Spawn { source, .. } | ProcessError::Wait(source) => {
-                        Error::Io(source)
+                        ManagerError::Io(source)
                     }
-                    ProcessError::Capture(error) => Error::Io(std::io::Error::other(error)),
+                    ProcessError::Capture(error) => ManagerError::Io(std::io::Error::other(error)),
                 })?;
         if !output.success() {
-            return Err(Error::Install(installer.clone()));
+            return Err(ManagerError::Install(installer.clone()));
         }
     }
     locate(&def.command, search).ok_or_else(|| RegistryError::Missing(def.command.clone()).into())

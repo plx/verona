@@ -502,7 +502,13 @@ pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<Pat
         EnvError::InvalidPath { reason, .. } => {
             ToolError::invalid_arguments(format!("`path` is invalid: {reason}"))
         }
-        other => ToolError::failed(format!("Cannot open `{path}`: {other}.")),
+        other @ (EnvError::IsADirectory { .. }
+        | EnvError::NotADirectory { .. }
+        | EnvError::PermissionDenied { .. }
+        | EnvError::Unsupported { .. }
+        | EnvError::Io { .. }
+        | EnvError::Backend(_)
+        | EnvError::Process(_)) => ToolError::failed(format!("Cannot open `{path}`: {other}.")),
     };
     let resolved = env.resolve(Path::new(path)).map_err(fail)?;
     let metadata = env.metadata(&resolved).await.map_err(fail)?;
@@ -597,7 +603,7 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use verona_exec::local::LocalEnvironment;
-    use verona_tools::context::EnvironmentHandle;
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
 
     use super::*;
 
@@ -647,7 +653,7 @@ pub(crate) mod tests {
     pub(crate) fn context(root: &Path) -> ToolContext {
         let env: Arc<dyn Environment> =
             Arc::new(LocalEnvironment::new(root).expect("local environment"));
-        ToolContext::new("op").with_environment(EnvironmentHandle::new(env))
+        ToolContext::new(test_operation_id(1)).with_environment(EnvironmentHandle::new(env))
     }
 
     /// A repository with ignored, hidden, agent-ignored and nested files.
@@ -938,7 +944,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn needs_an_environment_and_honors_cancellation() {
         let result = tool()
-            .call(&ToolContext::new("op"), json!({"pattern": "*"}))
+            .call(
+                &ToolContext::new(test_operation_id(1)),
+                json!({"pattern": "*"}),
+            )
             .await;
         assert!(matches!(result, Err(ToolError::Failed { .. })));
 

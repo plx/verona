@@ -5,6 +5,7 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use verona_context::tool_catalog::ToolReceipt;
 use verona_model::invocation::InvocationProgress;
+use verona_tools::context::{ToolContext, test_operation_id};
 
 use super::*;
 
@@ -93,7 +94,7 @@ proptest! {
         prop_assert_eq!(&preamble,&empty);
         tool_search::install(&preamble,epoch.deferred_tools(),&mut registry).unwrap();
         let outcome = futures::executor::block_on(registry.call(
-            "tool_search", &verona_tools::context::ToolContext::new("query"),
+            "tool_search", &ToolContext::new(test_operation_id(1)),
             json!({"query":"eCHO"})));
         let expected:Vec<_> = epoch.deferred_tools().definitions().iter()
             .take(3).map(|tool|tool.name.as_str()).collect();

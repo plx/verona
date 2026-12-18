@@ -42,6 +42,7 @@ struct Approval {
 
 /// A malformed host approval. No part of an invalid policy takes effect.
 #[derive(Debug, Error)]
+#[expect(clippy::error_impl_error, reason = "renamed by #790")]
 pub enum Error {
     /// The configuration or the approval table could not be decoded.
     #[error(transparent)]
