@@ -1,6 +1,7 @@
 //! Exercise the actual lowering, HTTP clients and response decoders (#298).
 
 use futures::TryStreamExt;
+use tokio_util::sync::CancellationToken;
 use verona_content::{
     block::ContentBlock,
     item::{Item, Role},
@@ -12,7 +13,7 @@ use verona_decision::{
     subq::SubqBackend,
 };
 use verona_provider::{
-    adapter::{CancelToken, Credentials, ProviderAdapter, Secret},
+    adapter::{Credentials, ProviderAdapter, Secret},
     event::{ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
     request::{CanonicalRequest, ReasoningControls, RequestItem},
@@ -67,7 +68,7 @@ pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Chec
     let mut stream = client.stream(
         lowered,
         Credentials::ApiKey(Secret::new("replay-only")),
-        CancelToken::new(),
+        CancellationToken::new(),
     );
     let mut response = ResponseAccumulator::new();
     while let Some(event) = stream.try_next().await.map_err(|_| Failure::Adapter)? {
@@ -112,7 +113,7 @@ async fn decisions(provider: Provider, port: u16, case: usize) -> Check {
     let response = if provider == Subq {
         let backend = SubqBackend::for_replay(port).map_err(|_| Failure::Adapter)?;
         let observation = backend
-            .evaluate(&state, &questions, &CancelToken::new())
+            .evaluate(&state, &questions, &CancellationToken::new())
             .await;
         let response = observation.result.map_err(|_| Failure::Adapter)?;
         let usage = observation.usage.ok_or(Failure::Contract)?;

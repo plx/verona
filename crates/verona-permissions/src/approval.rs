@@ -8,12 +8,13 @@
 //!
 //! # Defaults and timeouts
 //!
-//! A flow with no approver is headless and answers every request with the
-//! configured [`Fallback`] without asking. An interactive flow applies the
-//! same fallback when the approver takes longer than
-//! [`ApprovalConfig::timeout`] or reports that it cannot answer. The fallback
-//! denies unless configured to allow, and it never remembers anything.
-//! A changed MCP description always requires an explicit answer.
+//! When no person answers, the flow falls back to denying the call. A flow
+//! with no approver is headless and denies every request without asking. An
+//! interactive flow denies when the approver takes longer than
+//! [`ApprovalConfig::timeout`] or reports that it cannot answer. A fallback
+//! denial says why no one answered and never remembers anything, so only an
+//! explicit answer can allow a call. Hosts read the timeout from
+//! `permissions.approval_timeout_ms` with [`ApprovalConfig::from_config`].
 //!
 //! # Remembering
 //!
@@ -107,6 +108,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use verona_config::{load::Config, schema::PERMISSIONS};
 
 use crate::matcher::{Decision, Matcher, Reason, ToolInfo};
 use crate::rule::{
@@ -344,33 +346,26 @@ pub trait Approver: Send + Sync + fmt::Debug {
     /// # Errors
     ///
     /// Returns [`ApproverUnavailable`] when no one can be asked. The flow
-    /// then applies its [`Fallback`].
+    /// then denies the call.
     async fn approve(
         &self,
         request: &ApprovalRequest,
     ) -> Result<ApprovalDecision, ApproverUnavailable>;
 }
 
-/// What a flow answers when no person does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Fallback {
-    /// Deny the call, telling the model why.
-    #[default]
-    Deny,
-    /// Allow the call once.
-    Allow,
-}
+/// The `[permissions]` key that sets [`ApprovalConfig::timeout`], in
+/// milliseconds.
+pub const TIMEOUT_KEY: &str = "approval_timeout_ms";
 
-/// How an [`ApprovalFlow`] waits and what it does when no one answers.
+/// The longest timeout [`TIMEOUT_KEY`] accepts, one day, in milliseconds.
+pub const MAX_TIMEOUT_MS: u64 = 86_400_000;
+
+/// How long an [`ApprovalFlow`] waits for a person to answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ApprovalConfig {
-    /// How long to wait for the approver. `None`, the default, waits as long
-    /// as it takes.
+    /// How long to wait for the approver before denying the call. `None`,
+    /// the default, waits as long as it takes.
     pub timeout: Option<Duration>,
-    /// The answer when the flow is headless, the timeout passes, or the
-    /// approver cannot answer.
-    pub fallback: Fallback,
 }
 
 impl ApprovalConfig {
@@ -381,12 +376,39 @@ impl ApprovalConfig {
         self
     }
 
-    /// Answer `fallback` when no one does.
-    #[must_use]
-    pub fn with_fallback(mut self, fallback: Fallback) -> Self {
-        self.fallback = fallback;
-        self
+    /// The approval settings in `config`'s `[permissions]` section. Without
+    /// [`TIMEOUT_KEY`] the flow waits as long as it takes.
+    ///
+    /// Every layer may set the timeout, project files included: it can deny
+    /// a call but never allow one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApprovalConfigError::Timeout`] unless [`TIMEOUT_KEY`] is a
+    /// whole number from 1 through [`MAX_TIMEOUT_MS`].
+    pub fn from_config(config: &Config) -> Result<Self, ApprovalConfigError> {
+        let Some(value) = config.get(&PERMISSIONS.key([TIMEOUT_KEY])) else {
+            return Ok(Self::default());
+        };
+        value
+            .as_integer()
+            .and_then(|ms| u64::try_from(ms).ok())
+            .filter(|ms| (1..=MAX_TIMEOUT_MS).contains(ms))
+            .map(|ms| Self::default().with_timeout(Duration::from_millis(ms)))
+            .ok_or(ApprovalConfigError::Timeout)
     }
+}
+
+/// An invalid approval setting in the `[permissions]` section.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ApprovalConfigError {
+    /// [`TIMEOUT_KEY`] is out of range or not a whole number.
+    #[error(
+        "permissions.{} must be a whole number of milliseconds from 1 through {}",
+        TIMEOUT_KEY,
+        MAX_TIMEOUT_MS
+    )]
+    Timeout,
 }
 
 /// Who settled an [`ApprovalOutcome`].
@@ -395,14 +417,14 @@ impl ApprovalConfig {
 pub enum ApprovalSource {
     /// The approver answered.
     Approver,
-    /// The flow has no approver, so the fallback applied.
+    /// The flow has no approver, so it denied the call.
     Headless,
-    /// The approver did not answer in time, so the fallback applied.
+    /// The approver did not answer in time, so the flow denied the call.
     TimedOut {
         /// The timeout that passed.
         after: Duration,
     },
-    /// The approver could not ask anyone, so the fallback applied.
+    /// The approver could not ask anyone, so the flow denied the call.
     Unavailable {
         /// The approver's reason.
         reason: String,
@@ -410,7 +432,7 @@ pub enum ApprovalSource {
 }
 
 impl ApprovalSource {
-    /// Whether the flow's fallback answered instead of a person.
+    /// Whether the flow denied the call because no person answered.
     #[must_use]
     pub const fn is_fallback(&self) -> bool {
         !matches!(self, ApprovalSource::Approver)
@@ -480,7 +502,8 @@ impl ApprovalOutcome {
     }
 }
 
-/// Puts approval requests to an [`Approver`], with a timeout and a fallback.
+/// Puts approval requests to an [`Approver`], with a timeout, and denies
+/// when no one answers.
 #[derive(Debug, Clone)]
 pub struct ApprovalFlow {
     config: ApprovalConfig,
@@ -488,7 +511,7 @@ pub struct ApprovalFlow {
 }
 
 impl ApprovalFlow {
-    /// A flow with no approver. Every request gets the configured fallback.
+    /// A flow with no approver. It denies every request without asking.
     #[must_use]
     pub fn headless(config: ApprovalConfig) -> Self {
         ApprovalFlow {
@@ -518,26 +541,26 @@ impl ApprovalFlow {
         self.approver.is_none()
     }
 
-    /// Settle `request`: ask the approver, wait up to the timeout, and fall
-    /// back when no one answers.
+    /// Settle `request`: ask the approver, wait up to the timeout, and deny
+    /// when no one answers.
     ///
     /// The timeout needs a Tokio runtime with its time driver enabled.
     pub async fn ask(&self, request: &ApprovalRequest) -> ApprovalOutcome {
         let Some(approver) = &self.approver else {
-            return self.fall_back(request, ApprovalSource::Headless);
+            return fall_back(request, ApprovalSource::Headless);
         };
         let answer = match self.config.timeout {
             Some(after) => match tokio::time::timeout(after, approver.approve(request)).await {
                 Ok(answer) => answer,
                 Err(_elapsed) => {
-                    return self.fall_back(request, ApprovalSource::TimedOut { after });
+                    return fall_back(request, ApprovalSource::TimedOut { after });
                 }
             },
             None => approver.approve(request).await,
         };
         match answer {
             Ok(decision) => settle(request, decision),
-            Err(error) => self.fall_back(
+            Err(error) => fall_back(
                 request,
                 ApprovalSource::Unavailable {
                     reason: error.reason,
@@ -545,36 +568,35 @@ impl ApprovalFlow {
             ),
         }
     }
+}
 
-    fn fall_back(&self, request: &ApprovalRequest, source: ApprovalSource) -> ApprovalOutcome {
-        let decision = match self.config.fallback {
-            _ if request.reason == Reason::McpDescriptionChanged => ApprovalDecision::deny(
-                "The MCP description changed since the epoch began or the last approval. Explicit re-approval required.",
-            ),
-            Fallback::Allow => ApprovalDecision::AllowOnce,
-            Fallback::Deny => {
-                let why = match &source {
-                    ApprovalSource::Approver => "the approver denied it".to_owned(),
-                    ApprovalSource::Headless => "no one is available to approve it".to_owned(),
-                    ApprovalSource::TimedOut { after } => {
-                        format!("no one approved it within {after:?}")
-                    }
-                    ApprovalSource::Unavailable { reason } => {
-                        format!("no one could be asked to approve it ({reason})")
-                    }
-                };
-                ApprovalDecision::deny(format!(
-                    "The `{}` call was denied by default because {why}.",
-                    request.tool
-                ))
+/// The denial when no person answered `request`, saying why.
+fn fall_back(request: &ApprovalRequest, source: ApprovalSource) -> ApprovalOutcome {
+    let decision = if request.reason == Reason::McpDescriptionChanged {
+        ApprovalDecision::deny(
+            "The MCP description changed since the epoch began or the last approval. Explicit re-approval required.",
+        )
+    } else {
+        let why = match &source {
+            ApprovalSource::Approver => "the approver denied it".to_owned(),
+            ApprovalSource::Headless => "no one is available to approve it".to_owned(),
+            ApprovalSource::TimedOut { after } => {
+                format!("no one approved it within {after:?}")
+            }
+            ApprovalSource::Unavailable { reason } => {
+                format!("no one could be asked to approve it ({reason})")
             }
         };
-        ApprovalOutcome {
-            id: request.id.clone(),
-            decision,
-            source,
-            remembered: None,
-        }
+        ApprovalDecision::deny(format!(
+            "The `{}` call was denied by default because {why}.",
+            request.tool
+        ))
+    };
+    ApprovalOutcome {
+        id: request.id.clone(),
+        decision,
+        source,
+        remembered: None,
     }
 }
 
@@ -866,8 +888,14 @@ mod tests {
         let approval = request(&RuleSet::new(), &tool, &json!({}));
         assert!(approval.summary.contains("Re-approval required"));
         assert!(!approval.summary.contains('\u{1b}'));
-        let flow = ApprovalFlow::headless(ApprovalConfig::default().with_fallback(Fallback::Allow));
-        assert!(!flow.ask(&approval).await.is_allowed());
+        let flow = ApprovalFlow::headless(ApprovalConfig::default());
+        let outcome = flow.ask(&approval).await;
+        assert!(!outcome.is_allowed());
+        assert!(
+            outcome
+                .deny_message()
+                .is_some_and(|m| m.contains("Explicit re-approval required"))
+        );
         let mut rule = approval.suggested_rule.unwrap();
         rule.effect = Effect::Deny;
         assert!(Matcher::new(&RuleSet::new().with(Layer::Project, rule), bases()).is_err());
@@ -939,7 +967,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_timeout_falls_back_to_deny_by_default() {
+    async fn a_timeout_denies_the_call() {
         let approver = silent();
         let config = ApprovalConfig::default().with_timeout(Duration::from_millis(20));
         let flow = ApprovalFlow::interactive(config, approver.clone());
@@ -964,22 +992,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_timeout_falls_back_to_a_configured_allow() {
-        let config = ApprovalConfig::default()
-            .with_timeout(Duration::from_millis(20))
-            .with_fallback(Fallback::Allow);
-        let flow = ApprovalFlow::interactive(config, silent());
-        let request = request(&RuleSet::new(), &bash(), &json!({ "command": "make" }));
-
-        let outcome = flow.ask(&request).await;
-        assert!(matches!(outcome.source, ApprovalSource::TimedOut { .. }));
-        assert_eq!(outcome.decision, ApprovalDecision::AllowOnce);
-        assert!(outcome.is_allowed());
-        assert_eq!(outcome.deny_message(), None);
-        assert_eq!(outcome.remembered, None);
-    }
-
-    #[tokio::test]
     async fn an_answer_within_the_timeout_wins() {
         let config = ApprovalConfig::default().with_timeout(Duration::from_secs(60));
         let flow = ApprovalFlow::interactive(
@@ -995,7 +1007,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn headless_flows_answer_with_the_fallback_without_asking() {
+    async fn headless_flows_deny_without_asking() {
         let request = request(&RuleSet::new(), &bash(), &json!({ "command": "make" }));
 
         let flow = ApprovalFlow::headless(ApprovalConfig::default());
@@ -1008,12 +1020,47 @@ mod tests {
                 "The `Bash` call was denied by default because no one is available to approve it."
             )
         );
+        assert_eq!(outcome.remembered, None);
+    }
 
-        let flow = ApprovalFlow::headless(ApprovalConfig::default().with_fallback(Fallback::Allow));
-        assert_eq!(flow.config().fallback, Fallback::Allow);
-        let outcome = flow.ask(&request).await;
-        assert_eq!(outcome.source, ApprovalSource::Headless);
-        assert_eq!(outcome.decision, ApprovalDecision::AllowOnce);
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "setup failures panic, so they are not mistaken for the error under test"
+    )]
+    fn configured(flags: &[&str]) -> Result<ApprovalConfig, ApprovalConfigError> {
+        let config = verona_config::load::Loader::new()
+            .flags(flags.iter().copied())
+            .load()
+            .expect("valid configuration");
+        ApprovalConfig::from_config(&config)
+    }
+
+    #[test]
+    fn the_timeout_setting_is_optional_and_in_milliseconds() {
+        assert_eq!(configured(&[]), Ok(ApprovalConfig::default()));
+        assert_eq!(configured(&[]).unwrap().timeout, None);
+        assert_eq!(
+            configured(&["permissions.approval_timeout_ms=1500"])
+                .unwrap()
+                .timeout,
+            Some(Duration::from_millis(1500))
+        );
+        assert_eq!(
+            configured(&["permissions.approval_timeout_ms=86400000"])
+                .unwrap()
+                .timeout,
+            Some(Duration::from_hours(24))
+        );
+        for invalid in ["0", "-5", "86400001", "1.5", "'30s'"] {
+            let error = configured(&[&format!("permissions.approval_timeout_ms={invalid}")])
+                .expect_err(invalid);
+            assert_eq!(error, ApprovalConfigError::Timeout);
+            assert_eq!(
+                error.to_string(),
+                "permissions.approval_timeout_ms must be a whole number of milliseconds from 1 \
+                 through 86400000"
+            );
+        }
     }
 
     #[tokio::test]

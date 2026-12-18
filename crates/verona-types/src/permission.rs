@@ -1,9 +1,11 @@
-//! The permission mode, shared by the permission matcher, the client
-//! protocol and the CLI.
+//! [`PermissionMode`], the baseline for tool calls that no permission rule
+//! settles, shared by the permission matcher, the client protocol and the
+//! CLI; and [`ParsePermissionModeError`], the error for a name that is not a
+//! mode.
 //!
-//! Owned by #777. The definition moved here from
-//! `verona_permissions::mode::Mode`, and `limited_by` from
-//! `verona_protocol::command::PermissionMode`.
+//! Owned by #777: Define each duplicated closed vocabulary once. The
+//! definition moved here from `verona_permissions::mode::Mode`, and
+//! `limited_by` from `verona_protocol::command::PermissionMode`.
 
 use std::fmt;
 use std::str::FromStr;
@@ -78,7 +80,15 @@ impl fmt::Display for PermissionMode {
 /// The error returned when a string names no [`PermissionMode`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown permission mode `{0}`; expected default, accept-edits, plan or bypass")]
-pub struct ParsePermissionModeError(pub String);
+pub struct ParsePermissionModeError(String);
+
+impl ParsePermissionModeError {
+    /// The name as written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl FromStr for PermissionMode {
     type Err = ParsePermissionModeError;
@@ -109,7 +119,7 @@ mod tests {
     #[test]
     fn unknown_name_is_an_error() {
         let err = "acceptEdits".parse::<PermissionMode>().unwrap_err();
-        assert_eq!(err, ParsePermissionModeError("acceptEdits".to_owned()));
+        assert_eq!(err.as_str(), "acceptEdits");
         assert!(err.to_string().contains("accept-edits"));
     }
 

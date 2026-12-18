@@ -235,7 +235,7 @@ impl Outcome {
 /// Notes may be emitted during work as well as at closure. They are indexed
 /// by their own identity, with scope and ancestor metadata for filtering,
 /// and are not copied into each ancestor's result.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
     /// The note's id.
     pub id: NoteId,

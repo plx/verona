@@ -1,19 +1,19 @@
 //! Owned by #62: JSON Schema derivation, validation, and repair for tool arguments.
 //!
-//! This module produces the input schemas tools advertise and adapts them to
-//! what each provider accepts:
+//! This module produces the input schemas tools advertise, and rewrites a
+//! schema for a reader that understands less of JSON Schema:
 //!
 //! - [`input_schema_for`] derives a schema from a Rust argument type with
 //!   schemars, configured so that providers accept it: no `$schema` or root
 //!   `title`, subschemas inlined where the type is not recursive, and only the
 //!   `format` values JSON Schema defines.
-//! - [`SchemaSubset`] strips the keywords one provider does not support,
-//!   driven by a list, and can inline `$ref`s first for providers that do not
-//!   resolve them.
+//! - [`SchemaSubset`] strips a listed set of keywords from a schema, and can
+//!   inline `$ref`s first. Its only user is the script stub renderer in
+//!   `verona-script`. Provider adapters do not use it: they send each tool's
+//!   schema as the tool defines it.
 //!
 //! Validation and repair of the arguments a model sends live in
-//! [`crate::validate`]. They always run against the full schema, so a keyword
-//! stripped for a provider is still enforced locally.
+//! [`crate::validate`].
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -158,17 +158,22 @@ pub fn input_schema_for<T: JsonSchema + ?Sized>() -> Value {
     schema
 }
 
-/// The JSON Schema keywords one provider accepts, given as the list of
-/// keywords it does not.
+/// The JSON Schema keywords one reader of a schema accepts, given as the list
+/// of keywords it does not.
 ///
-/// A provider adapter builds one subset and applies it to each tool's schema
-/// before sending it. Applying a subset walks every subschema, including
-/// those under `$defs`, `properties`, `items`, and the composition keywords
-/// `allOf`, `anyOf`, and `oneOf`, and removes each listed keyword. Property
-/// names are never mistaken for keywords, so a property called `format` stays.
+/// Applying a subset walks every subschema, including those under `$defs`,
+/// `properties`, `items`, and the composition keywords `allOf`, `anyOf`, and
+/// `oneOf`, and removes each listed keyword. Property names are never
+/// mistaken for keywords, so a property called `format` stays.
 ///
-/// Stripping a keyword loosens what the provider sees, never what Verona
-/// accepts: [`crate::validate`] checks arguments against the full schema.
+/// No provider adapter applies a subset: tool schemas reach providers as the
+/// tools define them. The script stub renderer in `verona-script` applies
+/// [`SchemaSubset::full`] with [`SchemaSubset::with_inlined_refs`] to inline
+/// references before it writes type-checker declarations.
+///
+/// The filtered schema is for its reader only. Check arguments against the
+/// original schema with [`crate::validate`], so that a stripped keyword is
+/// still enforced.
 ///
 /// ```
 /// use serde_json::json;
@@ -204,7 +209,7 @@ pub struct SchemaSubset {
 }
 
 impl SchemaSubset {
-    /// A subset named `name` (usually the provider) that strips every keyword
+    /// A subset named `name` (usually its reader) that strips every keyword
     /// in `unsupported`.
     #[must_use]
     pub fn new<I, K>(name: impl Into<Cow<'static, str>>, unsupported: I) -> Self
@@ -226,7 +231,7 @@ impl SchemaSubset {
     }
 
     /// Replaces every `$ref` with the schema it points to before stripping,
-    /// for providers that do not resolve references.
+    /// for readers that do not resolve references.
     ///
     /// A recursive type cannot be inlined, so its `$ref`s stay in place.
     #[must_use]
@@ -325,9 +330,10 @@ impl SchemaSubset {
 }
 
 /// A schema after [`SchemaSubset::apply`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilteredSchema {
-    /// The schema to send to the provider.
+    /// The schema with references inlined, if the subset inlines them, and
+    /// the unsupported keywords removed.
     pub schema: Value,
     /// Each keyword that was removed, in document order.
     pub stripped: Vec<StrippedKeyword>,
@@ -376,7 +382,7 @@ mod tests {
 
     /// Arguments with nested structs, options, and integer formats.
     #[derive(Deserialize, JsonSchema)]
-    #[allow(dead_code, reason = "the tests read only the derived schema")]
+    #[expect(dead_code, reason = "the tests read only the derived schema")]
     struct EditArgs {
         /// File to edit.
         path: String,
@@ -388,7 +394,7 @@ mod tests {
 
     /// One replacement.
     #[derive(Deserialize, JsonSchema)]
-    #[allow(dead_code, reason = "the tests read only the derived schema")]
+    #[expect(dead_code, reason = "the tests read only the derived schema")]
     struct Edit {
         old_string: String,
         new_string: String,
@@ -396,7 +402,7 @@ mod tests {
 
     /// A recursive type, which cannot be inlined.
     #[derive(Deserialize, JsonSchema)]
-    #[allow(dead_code, reason = "the tests read only the derived schema")]
+    #[expect(dead_code, reason = "the tests read only the derived schema")]
     struct Tree {
         name: String,
         children: Vec<Tree>,

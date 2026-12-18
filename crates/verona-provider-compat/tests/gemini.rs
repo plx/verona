@@ -3,12 +3,13 @@
 
 use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::{
     block::{ContentBlock, ToolResultBlock},
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{CancelToken, Change, Credentials, LoweredRequest, ProviderAdapter, Secret},
+    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter, Secret},
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpConfig, ProxyConfig},
@@ -89,7 +90,7 @@ async fn answer(
     request: LoweredRequest,
 ) -> Result<DecodedResponse, ProviderError> {
     let mut response = ResponseAccumulator::new();
-    let mut stream = adapter.stream(request, key(), CancelToken::new());
+    let mut stream = adapter.stream(request, key(), CancellationToken::new());
     while let Some(event) = stream.try_next().await? {
         response.apply(&event).expect("canonical event sequence");
     }
@@ -272,7 +273,7 @@ async fn invalid_requests_and_cancellation_never_reach_the_server() {
     let adapter = client(&server);
     let req = question();
     let prepared = adapter.lower(&req).unwrap();
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     cancel.cancel();
     assert!(matches!(
         adapter.stream(prepared.clone(), key(), cancel).next().await,
@@ -280,7 +281,11 @@ async fn invalid_requests_and_cancellation_never_reach_the_server() {
     ));
     assert!(matches!(
         adapter
-            .stream(prepared.clone(), Credentials::None, CancelToken::new())
+            .stream(
+                prepared.clone(),
+                Credentials::None,
+                CancellationToken::new()
+            )
             .next()
             .await,
         Some(Err(ProviderError::Auth(_)))

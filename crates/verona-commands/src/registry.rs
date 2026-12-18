@@ -69,7 +69,7 @@ struct Entry {
 
 /// The result of invoking a slash command. A host displays help, runs a
 /// rendered command in its session, or presents the ordered MCP messages.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Invocation {
     /// The built-in /help command lists the same active namespace as the client.
@@ -88,7 +88,7 @@ pub enum Invocation {
 
 /// A registration or invocation failed.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum RegistryError {
     /// No active command has this name.
     #[error("unknown command /{0}")]
     Unknown(String),
@@ -97,7 +97,7 @@ pub enum Error {
     Invalid(String),
     /// A command could not render its goal.
     #[error(transparent)]
-    Render(#[from] command::Error),
+    Render(#[from] command::CommandError),
     /// An MCP server rejected the prompt or the connection failed.
     #[error("MCP prompt {name}: {reason}")]
     Mcp {
@@ -148,14 +148,14 @@ impl Registry {
     /// # Errors
     ///
     /// Rejects a collision with a connected MCP server’s qualified name.
-    pub fn register_file(&mut self, located: LocatedCommand) -> Result<(), Error> {
+    pub fn register_file(&mut self, located: LocatedCommand) -> Result<(), RegistryError> {
         let command = located.command;
         if self
             .entries
             .get(command.name())
             .is_some_and(|entry| matches!(entry.handler, Handler::Mcp { .. }))
         {
-            return Err(Error::Invalid(format!(
+            return Err(RegistryError::Invalid(format!(
                 "conflicting slash command /{}",
                 command.name()
             )));
@@ -196,9 +196,9 @@ impl Registry {
         server: &str,
         prompts: Vec<mcp::Prompt>,
         client: Arc<dyn mcp::PromptClient>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), RegistryError> {
         if !valid_part(server) {
-            return Err(Error::Invalid(format!(
+            return Err(RegistryError::Invalid(format!(
                 "invalid MCP server name {server:?}"
             )));
         }
@@ -211,14 +211,14 @@ impl Registry {
                     .iter()
                     .any(|a| a.name.trim().is_empty() || !arg_names.insert(&a.name))
             {
-                return Err(Error::Invalid(format!(
+                return Err(RegistryError::Invalid(format!(
                     "invalid MCP prompt or argument name on {server}: {:?}",
                     prompt.name
                 )));
             }
             let name = format!("mcp__{server}__{}", prompt.name);
             if pending.contains_key(&name) || self.entries.get(&name).is_some_and(|e| !matches!(&e.info.source, Source::Mcp {server: current,..} if current == server)) {
-                return Err(Error::Invalid(format!("conflicting slash command /{name}")));
+                return Err(RegistryError::Invalid(format!("conflicting slash command /{name}")));
             }
             let hint = prompt
                 .arguments
@@ -290,17 +290,17 @@ impl Registry {
         name: &str,
         args: &[String],
         input: &str,
-    ) -> Result<Invocation, Error> {
+    ) -> Result<Invocation, RegistryError> {
         let name = name.strip_prefix('/').unwrap_or(name);
         let entry = self
             .entries
             .get(name)
-            .ok_or_else(|| Error::Unknown(name.into()))?;
+            .ok_or_else(|| RegistryError::Unknown(name.into()))?;
         match &entry.handler {
             Handler::Help if args.is_empty() => Ok(Invocation::Help {
                 commands: self.list().cloned().collect(),
             }),
-            Handler::Help => Err(Error::Invalid("/help takes no arguments".into())),
+            Handler::Help => Err(RegistryError::Invalid("/help takes no arguments".into())),
             Handler::Template(command) => Ok(Invocation::Template(Box::new(
                 command.render_with_input(args, input)?,
             ))),
@@ -311,7 +311,7 @@ impl Registry {
                 if args.len() > arguments.len()
                     || arguments.iter().skip(args.len()).any(|a| a.required)
                 {
-                    return Err(Error::Invalid(format!(
+                    return Err(RegistryError::Invalid(format!(
                         "invalid arguments for /{name}: {}",
                         entry
                             .info
@@ -329,7 +329,7 @@ impl Registry {
                     self.clients[server]
                         .get(prompt, values)
                         .await
-                        .map_err(|reason| Error::Mcp {
+                        .map_err(|reason| RegistryError::Mcp {
                             name: name.into(),
                             reason,
                         })?;

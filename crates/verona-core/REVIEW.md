@@ -49,10 +49,7 @@ conversions to the client protocol.
   converts from, so a new variant fails to compile rather than at run time:
   `src/stream.rs`, `src/api/transcript.rs`, `src/api/approvals.rs` and the
   permission mode in `src/scheduler.rs`. Today `api/transcript.rs` converts
-  `Rendering` and `Disposition` through a serde JSON round trip. #758
-  replaces the `Rendering` one; no issue changes `Disposition`. A `ToolContent` variant that a match does not name is
-  dropped by `result_blocks` (`src/loop.rs`) and refused by `output`
-  (`src/api/transcript.rs`) (#758).
+  `Disposition` through a serde JSON round trip; no issue changes it.
   ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))
 - Store calls, file locks and replays run on a blocking thread, never inline on
   a runtime worker, and a `std::sync::Mutex` guard covers in-memory state only,
@@ -60,11 +57,13 @@ conversions to the client protocol.
   appends inline (`Session::commit_recorded`), `Engine`'s `sessions` map stays
   locked across `Engine::open`'s start lock, session scan and replay, and
   `Active.writer` across journal commits (`src/api/engine.rs`) (#793).
-- Adapter behavior is chosen from what the adapter declares, not by comparing
-  its id with a string. Today `with_adapter` (`src/scope_tools/materialize.rs`)
-  compares the adapter id with OpenAI's, and `model_config` (`src/roles.rs`)
-  writes role params under the adapter id, which Bedrock and Vertex reject
-  (#731).
+- Adapter behavior is chosen from what the adapter declares, such as
+  `ProviderAdapter::dialect`, not by comparing its id with a string. Replay,
+  compaction and scope cost take a recorded invocation's dialect from
+  `recorded_dialect` (`src/scope_tools/materialize.rs`), which reads the
+  recorded `wire_dialect` and falls back to the adapter id only for an input
+  recorded without one.
+  ([spec 13.1](../../docs/spec/data-model.md))
 - A tool is recognized by its registered instance or its metadata, as
   `scope_tools::command` does (the advertised name, then `Arc::ptr_eq` against
   `TOOLS`), never by its name alone. Today `tool_info` (`src/scheduler.rs`),

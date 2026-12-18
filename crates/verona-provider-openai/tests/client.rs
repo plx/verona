@@ -1,12 +1,18 @@
 //! Exercise the Responses adapter through its public transport API (#196).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the opt-in live test reads its key and model from the environment"
+)]
+
 use std::time::Duration;
 
 use futures::StreamExt;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
-use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter, Secret};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, Secret, WireDialect};
 use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
@@ -55,7 +61,7 @@ async fn collect(
     req: LoweredRequest,
     auth: Credentials,
 ) -> Result<DecodedResponse, ProviderError> {
-    let mut stream = client.stream(req, auth, CancelToken::new());
+    let mut stream = client.stream(req, auth, CancellationToken::new());
     let mut response = ResponseAccumulator::new();
     while let Some(event) = stream.next().await {
         response
@@ -186,6 +192,14 @@ async fn streamed_tool_call_returns_its_result_in_the_next_frozen_request() {
 }
 
 #[test]
+fn speaks_responses_and_reads_request_settings_under_its_own_id() {
+    let client = OpenAiClient::new().unwrap();
+    let dialect = client.dialect(&"gpt-5.4".into());
+    assert_eq!(dialect, WireDialect::Responses);
+    assert_eq!(dialect.extras_key(&client.info().id), "openai");
+}
+
+#[test]
 fn endpoint_headers_and_frozen_request_validation() {
     let client = OpenAiClient::new().unwrap();
     for base in [
@@ -303,7 +317,7 @@ async fn cancellation_before_send_and_while_waiting_for_headers() {
     let server = MockServer::start().await;
     let client = local_client(&server);
     let req = client.lower(&question("fixture-model")).unwrap();
-    let cancelled = CancelToken::new();
+    let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(matches!(
         client
@@ -319,7 +333,7 @@ async fn cancellation_before_send_and_while_waiting_for_headers() {
         .expect(1)
         .mount_as_scoped(&server)
         .await;
-    let token = CancelToken::new();
+    let token = CancellationToken::new();
     let mut stream = client.stream(req, api_key(), token.clone());
     let task = tokio::spawn(async move {
         let event = stream.next().await;
@@ -392,7 +406,7 @@ async fn a_rate_limited_responses_post_delays_the_next_session_locally() {
             .unwrap();
         let req = client.lower(&question("fixture")).unwrap();
         let result = client
-            .stream(req, Credentials::None, CancelToken::new())
+            .stream(req, Credentials::None, CancellationToken::new())
             .next()
             .await
             .unwrap();

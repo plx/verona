@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 serde = { workspace = true }
 verona-exec = { workspace = true }
+verona-model = { workspace = true }
 verona-permissions = { workspace = true }
 verona-types = { workspace = true }
 

@@ -23,6 +23,10 @@ impl ScopeCall<'_> {
         s: &Session,
         refusal: Option<&str>,
     ) -> Result<ScopeAction, LoopError> {
+        #[expect(
+            clippy::unwrap_in_result,
+            reason = "the built-in scope tool schemas are fixed and valid"
+        )]
         let schema = CompiledSchema::compile(&self.command.input_schema())
             .expect("built-in scope tool schema");
         let error = refusal.map(ToOwned::to_owned).or_else(|| {

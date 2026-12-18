@@ -17,11 +17,10 @@ definitions, provider preferences and the resolver.
   in `src/defaults.rs`).
 - A configuration error names the key and the file and line that set it, and a
   reference that is only suspicious is a `RolesWarning` (`src/config.rs`).
-  Today `RolesConfigError::source` returns that location and hides
-  `Error::source` on the concrete type (#723).
+  `RolesConfigError::location` returns that location, and `Error::source`
+  stays the underlying error.
 - Effort is `verona_types::ReasoningEffort`, and a role's kind is
   `verona_catalog::model::ModelKind`: no copy here. `prefs::Effort` and
   `role::RoleKind` stay deprecated aliases until they are removed.
 - "Provider" here always means the registration key, `ProviderId`, never an
-  adapter id. Today `ProviderId` and `ModelId` in `src/prefs.rs` copy the
-  catalog's (#759). ([GLOSSARY.md](../../GLOSSARY.md#provider))
+  adapter id. ([GLOSSARY.md](../../GLOSSARY.md#provider))

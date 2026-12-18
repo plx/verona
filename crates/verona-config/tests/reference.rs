@@ -1,10 +1,15 @@
-//! The configuration reference lists the built-in names, owners and
+//! The configuration reference lists the built-in names, owners, scopes and
 //! descriptions from the same registry used by the loader (#147).
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "VERONA_UPDATE_CONFIG_REFERENCE rewrites the checked-in reference"
+)]
 
 use std::fmt::Write;
 use std::path::Path;
 
-use verona_config::schema::Schema;
+use verona_config::schema::{Schema, SectionScope};
 
 #[test]
 fn reference_matches_the_registered_sections() {
@@ -14,12 +19,17 @@ fn reference_matches_the_registered_sections() {
     let end = "<!-- END generated configuration sections -->";
     let (before, section) = page.split_once(begin).expect("start of section table");
     let (_, after) = section.split_once(end).expect("end of section table");
-    let mut table =
-        String::from("| TOML section | Owning crate | Purpose |\n| --- | --- | --- |\n");
+    let mut table = String::from(
+        "| TOML section | Owning crate | Layers | Purpose |\n| --- | --- | --- | --- |\n",
+    );
     for section in Schema::builtin().sections() {
+        let scope = match section.scope {
+            SectionScope::Any => "All",
+            SectionScope::HostOnly => "Host only",
+        };
         writeln!(
             table,
-            "| `[{}]` | `{}` | {} |",
+            "| `[{}]` | `{}` | {scope} | {} |",
             section.name, section.owner, section.summary
         )
         .unwrap();

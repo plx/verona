@@ -5,6 +5,7 @@
 
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 use verona_content::{
     block::ContentBlock,
     item::{Item, Role},
@@ -16,7 +17,7 @@ use verona_decision::{
     question::DecisionQuestion,
 };
 use verona_provider::{
-    adapter::{AdapterInfo, CancelToken, LoweredRequest, SourceMap, Transformation},
+    adapter::{AdapterInfo, LoweredRequest, SourceMap, Transformation},
     event::{ResponseAccumulator, StopReason},
     request::{CanonicalRequest, RequestItem, SystemBlock, ToolChoice},
 };
@@ -63,7 +64,7 @@ pub(super) fn prepare(
 ) -> (Option<Box<LanguageRequest>>, Call) {
     let model = choice.model.as_str();
     let adapter = provider.adapter.info();
-    let Ok(config) = model_config(&ModelConfig::new(model), choice, &adapter.id) else {
+    let Ok(config) = model_config(&ModelConfig::new(model), choice, &*provider.adapter) else {
         return (None, Call::Skipped(Status::Unsupported));
     };
     // This advisory request cannot accept arbitrary provider fields or a
@@ -118,7 +119,7 @@ impl Prepared {
         &self,
         id: &str,
         question: &DecisionQuestion,
-        cancel: &CancelToken,
+        cancel: &CancellationToken,
     ) -> Observation {
         let start = tokio::time::Instant::now();
         let mut stream = self.transport.adapter.stream(

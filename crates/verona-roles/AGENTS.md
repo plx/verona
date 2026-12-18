@@ -21,15 +21,14 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A change to the built-in roles updates the table in
   [docs/roles.md](../../docs/roles.md#built-in-roles); each model they name
   stays in the bundled catalog, current and fit for its role.
-- A configuration error names the key and its file and line. Today
-  `RolesConfigError::source` hides `Error::source` on the concrete type
-  (#723).
+- A configuration error names the key and its file and line, which
+  `RolesConfigError::location` returns.
 
 ## Types
 
 - "Provider" here is the registration key, `ProviderId`, never an adapter
-  id. Today `prefs::ProviderId` and `prefs::ModelId` copy the catalog's
-  (#759).
+  id. Use `verona_types::{ProviderId, ModelId, RoleId}`, not the deprecated
+  aliases in `prefs` and `role` (#759).
 - Effort is `verona_types::ReasoningEffort` and a role's kind is
   `verona_catalog::model::ModelKind`. `prefs::Effort` and `role::RoleKind`
   are deprecated aliases.

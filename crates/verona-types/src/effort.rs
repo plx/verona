@@ -1,7 +1,7 @@
-//! The reasoning effort level, shared by role preferences, canonical
-//! requests and the provider adapters.
+//! [`ReasoningEffort`], how much reasoning to ask of a model, shared by role
+//! preferences, canonical requests and the provider adapters.
 //!
-//! Owned by #777.
+//! Owned by #777: Define each duplicated closed vocabulary once.
 
 use std::fmt;
 

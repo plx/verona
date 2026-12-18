@@ -17,30 +17,15 @@
 //! A model leaves the table once no platform serves it
 //! ([model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations)).
 
-use verona_types::ReasoningEffort;
+use verona_types::{ModelIdParts, ReasoningEffort};
 
-/// `claude-...` with any platform prefix, version and date suffix removed.
+/// The base id of a model id, such as `claude-opus-4-5` for
+/// `us.anthropic.claude-opus-4-5-20251101-v1:0`: the id without its routing
+/// prefix, platform prefix, or a Claude id's date, alias or platform revision
+/// ([`ModelIdParts::base`]).
 #[must_use]
 pub fn base_model_id(model: &str) -> &str {
-    let id = model.find("claude-").map_or(model, |start| &model[start..]);
-    let id = id.split(['@', ':']).next().unwrap_or(id);
-    let id = strip_numbered_suffix(id, "-v", 1);
-    strip_numbered_suffix(id, "-", 8)
-}
-
-/// `id` without a trailing `marker` and at least `digits` ASCII digits.
-fn strip_numbered_suffix<'a>(id: &'a str, marker: &str, digits: usize) -> &'a str {
-    match id.rfind(marker) {
-        Some(at) => {
-            let tail = &id[at + marker.len()..];
-            if tail.len() >= digits && tail.bytes().all(|byte| byte.is_ascii_digit()) {
-                &id[..at]
-            } else {
-                id
-            }
-        }
-        None => id,
-    }
+    ModelIdParts::parse(model).base()
 }
 
 /// Supported forms of thinking when it is enabled.
@@ -350,6 +335,7 @@ impl ModelCapabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{bedrock, family::ModelFamily};
 
     /// Every base id the table names.
     const NAMED: [&str; 22] = [
@@ -482,6 +468,83 @@ mod tests {
                     "{base} caps a mode it does not accept"
                 );
                 assert!(cap < highest, "{base} caps nothing");
+            }
+        }
+    }
+
+    /// Each provider's form of a model id, with its base id, its model
+    /// family, and the Bedrock deployment `bedrock::claude` picks, if any.
+    const FORMS: &[(&str, &str, &str, Option<&str>)] = &[
+        // Anthropic Messages API.
+        (
+            "claude-sonnet-4-6",
+            "claude-sonnet-4-6",
+            "claude",
+            Some("anthropic.claude-sonnet-4-6"),
+        ),
+        (
+            "claude-haiku-4-5-20251001",
+            "claude-haiku-4-5",
+            "claude",
+            Some("anthropic.claude-haiku-4-5-20251001-v1:0"),
+        ),
+        (
+            "claude-3-5-haiku-latest",
+            "claude-3-5-haiku",
+            "claude",
+            None,
+        ),
+        // Amazon Bedrock foundation ids and cross-region inference profiles.
+        (
+            "anthropic.claude-opus-4-6-v1",
+            "claude-opus-4-6",
+            "claude",
+            Some("anthropic.claude-opus-4-6-v1"),
+        ),
+        (
+            "us.anthropic.claude-sonnet-4-6",
+            "claude-sonnet-4-6",
+            "claude",
+            Some("us.anthropic.claude-sonnet-4-6"),
+        ),
+        (
+            "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+            "claude-haiku-4-5",
+            "claude",
+            Some("global.anthropic.claude-haiku-4-5-20251001-v1:0"),
+        ),
+        // Google Vertex AI.
+        (
+            "claude-opus-4-5@20251101",
+            "claude-opus-4-5",
+            "claude",
+            None,
+        ),
+        ("gemini-2.5-pro", "gemini-2.5-pro", "gemini", None),
+        // OpenRouter.
+        (
+            "anthropic/claude-sonnet-4.6",
+            "claude-sonnet-4.6",
+            "claude",
+            None,
+        ),
+        ("openai/o3-mini", "o3-mini", "gpt", None),
+        // OpenAI.
+        ("gpt-5", "gpt-5", "gpt", None),
+        ("gpt-4o-2024-08-06", "gpt-4o-2024-08-06", "gpt", None),
+        ("chatgpt-4o-latest", "chatgpt-4o-latest", "gpt", None),
+    ];
+
+    #[test]
+    fn every_provider_form_of_an_id_reads_with_one_grammar() {
+        for &(id, base, family, deployment) in FORMS {
+            assert_eq!(base_model_id(id), base, "{id}");
+            let found = ModelFamily::for_model_id(id).expect("a family");
+            assert_eq!(found.as_str(), family, "{id}");
+            let claude = bedrock::claude(id);
+            assert_eq!(claude.map(|c| c.deployment), deployment, "{id}");
+            if let Some(claude) = claude {
+                assert_eq!(claude.messages, base, "{id}");
             }
         }
     }

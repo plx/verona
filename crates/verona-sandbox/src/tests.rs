@@ -4,6 +4,8 @@ use super::*;
 use proptest::prelude::*;
 use std::{fs, os::unix::fs::symlink, sync::Arc};
 use verona_exec::local::LocalEnvironment;
+use verona_permissions::approval::{ApprovalDecision, ApprovalSource};
+use verona_tools::context::test_operation_id;
 
 #[test]
 fn worker_must_be_absolute_and_separate_from_the_workspace() {
@@ -87,7 +89,6 @@ fn only_exact_dns_names_can_be_configured() {
 
 #[test]
 fn only_an_explicit_answer_can_satisfy_ask() {
-    use verona_permissions::approval::{ApprovalDecision, ApprovalSource};
     let workspace = tempfile::tempdir().unwrap();
     let settings = Settings {
         enabled: true,
@@ -101,15 +102,16 @@ fn only_an_explicit_answer_can_satisfy_ask() {
     };
     let sandbox = settings.configured(workspace.path()).unwrap().unwrap();
     let env = Arc::new(LocalEnvironment::new(workspace.path()).unwrap());
+    let review = test_operation_id(1);
     for mode in PermissionMode::ALL {
         let grant = |domain, approval| {
             sandbox
-                .bind_egress(env.clone(), mode, domain, "review", approval)
+                .bind_egress(env.clone(), mode, domain, review, approval)
                 .egress
                 .is_some()
         };
         let answer = ApprovalOutcome {
-            id: "review".into(),
+            id: review.to_string().into(),
             decision: ApprovalDecision::AllowOnce,
             source: ApprovalSource::Approver,
             remembered: None,
@@ -145,6 +147,45 @@ fn only_an_explicit_answer_can_satisfy_ask() {
             grant("review.example", Some(&answer)),
             mode != PermissionMode::Plan
         );
+    }
+}
+
+#[test]
+fn an_approval_for_another_operation_grants_no_egress() {
+    let workspace = tempfile::tempdir().unwrap();
+    let settings = Settings {
+        enabled: true,
+        worker: Some("/bin/sh".into()),
+        network: BTreeMap::from([
+            ("review.example".into(), NetworkRule::Ask),
+            ("reader.example".into(), NetworkRule::Allow),
+        ]),
+        ..Settings::default()
+    };
+    let sandbox = settings.configured(workspace.path()).unwrap().unwrap();
+    let env = Arc::new(LocalEnvironment::new(workspace.path()).unwrap());
+    let (approved, other) = (test_operation_id(1), test_operation_id(2));
+    let answer = ApprovalOutcome {
+        id: approved.to_string().into(),
+        decision: ApprovalDecision::AllowOnce,
+        source: ApprovalSource::Approver,
+        remembered: None,
+    };
+    for domain in ["review.example", "reader.example"] {
+        let grant = |operation| {
+            sandbox
+                .bind_egress(
+                    env.clone(),
+                    PermissionMode::Default,
+                    domain,
+                    operation,
+                    Some(&answer),
+                )
+                .egress
+                .is_some()
+        };
+        assert!(grant(approved), "{domain}");
+        assert!(!grant(other), "{domain}");
     }
 }
 
@@ -187,7 +228,13 @@ fn write_retries_require_an_offline_original() {
             .write_offer(&ordinary, PermissionMode::Default)
             .is_some()
     );
-    let online = sandbox.bind_egress(env, PermissionMode::Default, "docs.example", "op", None);
+    let online = sandbox.bind_egress(
+        env,
+        PermissionMode::Default,
+        "docs.example",
+        test_operation_id(1),
+        None,
+    );
     assert!(online.egress.is_some());
     assert!(
         sandbox

@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, anyhow};
 use verona_catalog::model::Catalog;
-use verona_config::load::Config;
+use verona_config::{env_snapshot::EnvSnapshot, load::Config};
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_provider::adapter::ProviderAdapter;
@@ -14,10 +14,10 @@ use verona_provider_anthropic::client::AnthropicClient;
 use verona_provider_compat::gemini::{self, GeminiClient};
 use verona_provider_openai::client::OpenAiClient;
 use verona_roles::{
-    prefs::{ProviderId, SessionOverride},
+    prefs::SessionOverride,
     resolve::{Availability, ModelCatalog, ProviderAvailability, Resolution, Resolver},
-    role::RoleId,
 };
+use verona_types::{ProviderId, RoleId};
 
 /// A provider whose transport is built into this binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,38 +82,69 @@ impl BuiltinProvider {
         Self::ALL.into_iter().find(|provider| provider.id() == id)
     }
 
-    /// Build this provider's transport, honoring its base-URL variable.
-    pub(crate) fn adapter(self) -> Result<Arc<dyn ProviderAdapter>> {
-        let var = self.base_url_var();
-        let base = std::env::var_os(var)
-            .map(|base| {
-                base.into_string()
-                    .map_err(|_| anyhow!("{var} must be UTF-8"))
-            })
-            .transpose()?;
-        let base = base.as_deref();
+    /// Build this provider's transport, honoring its base-URL variable as
+    /// the [environment snapshot](super::env_snapshot) holds it.
+    ///
+    /// An adapter that checks model capabilities while lowering, such as
+    /// Anthropic's image and document support and media count limits or
+    /// OpenAI's reasoning support, reads them from `catalog`: the session's
+    /// effective catalog, after `verona models refresh` or as a resumed
+    /// session recorded it. `None` keeps the adapter's bundled snapshot,
+    /// which only suits checking that the transport can be built.
+    pub(crate) fn adapter(
+        self,
+        catalog: Option<&Arc<Catalog>>,
+    ) -> Result<Arc<dyn ProviderAdapter>> {
+        self.adapter_in(super::env_snapshot(), catalog)
+    }
+
+    /// Build this provider's transport with the base URL from `env`, as
+    /// [`adapter`](Self::adapter) does. An empty base-URL variable counts as
+    /// unset.
+    fn adapter_in(
+        self,
+        env: &EnvSnapshot,
+        catalog: Option<&Arc<Catalog>>,
+    ) -> Result<Arc<dyn ProviderAdapter>> {
         Ok(match self {
-            Self::Anthropic => {
-                let mut client = AnthropicClient::new()?;
-                if let Some(base) = base {
-                    client = client.with_base_url(base)?;
-                }
-                Arc::new(client)
-            }
-            Self::OpenAi => {
-                let mut client = OpenAiClient::new()?;
-                if let Some(base) = base {
-                    client = client.with_base_url(base)?;
-                }
-                Arc::new(client)
-            }
+            Self::Anthropic => Arc::new(anthropic(env, catalog)?),
+            Self::OpenAi => Arc::new(openai(env, catalog)?),
             Self::Google => {
                 let mut client = GeminiClient::new()?;
-                if let Some(base) = base {
+                if let Some(base) = env.base_url(self.base_url_var())? {
                     client = client.with_base_url(base)?;
                 }
                 Arc::new(client)
             }
+        })
+    }
+
+    /// This provider's headless transport with `catalog` and the base URL
+    /// the [environment snapshot](super::env_snapshot) holds, and, when the
+    /// transport reads model capabilities from its catalog, how to rebuild
+    /// it for another one. Rebuilt clients share the original's connection
+    /// pool.
+    fn cataloged(
+        self,
+        catalog: &Arc<Catalog>,
+    ) -> Result<(Arc<dyn ProviderAdapter>, Option<Rebuild>)> {
+        fn rebuildable<C: ProviderAdapter + Clone + 'static>(
+            client: C,
+            with_catalog: fn(C, Arc<Catalog>) -> C,
+        ) -> (Arc<dyn ProviderAdapter>, Option<Rebuild>) {
+            let template = client.clone();
+            let rebuild: Rebuild =
+                Box::new(move |catalog| Arc::new(with_catalog(template.clone(), catalog)));
+            (Arc::new(client), Some(rebuild))
+        }
+        let env = super::env_snapshot();
+        Ok(match self {
+            Self::Anthropic => rebuildable(
+                anthropic(env, Some(catalog))?,
+                AnthropicClient::with_catalog,
+            ),
+            Self::OpenAi => rebuildable(openai(env, Some(catalog))?, OpenAiClient::with_catalog),
+            Self::Google => (self.adapter_in(env, Some(catalog))?, None),
         })
     }
 }
@@ -129,11 +160,35 @@ pub(crate) const SUPPORTED: [&str; BuiltinProvider::ALL.len()] = {
     ids
 };
 
-pub(crate) fn adapter(provider: &str) -> Result<Arc<dyn ProviderAdapter>> {
-    BuiltinProvider::from_id(provider)
-        .context("no headless transport registered for this provider")?
-        .adapter()
+/// The Anthropic client, honoring its base-URL variable as `env` holds it
+/// and lowering against `catalog` when one is given.
+fn anthropic(env: &EnvSnapshot, catalog: Option<&Arc<Catalog>>) -> Result<AnthropicClient> {
+    let mut client = AnthropicClient::new()?;
+    if let Some(catalog) = catalog {
+        client = client.with_catalog(Arc::clone(catalog));
+    }
+    if let Some(base) = env.base_url(BuiltinProvider::Anthropic.base_url_var())? {
+        client = client.with_base_url(base)?;
+    }
+    Ok(client)
 }
+
+/// The OpenAI client, honoring its base-URL variable as `env` holds it and
+/// lowering against `catalog` when one is given.
+fn openai(env: &EnvSnapshot, catalog: Option<&Arc<Catalog>>) -> Result<OpenAiClient> {
+    let mut client = OpenAiClient::new()?;
+    if let Some(catalog) = catalog {
+        client = client.with_catalog(Arc::clone(catalog));
+    }
+    if let Some(base) = env.base_url(BuiltinProvider::OpenAi.base_url_var())? {
+        client = client.with_base_url(base)?;
+    }
+    Ok(client)
+}
+
+/// Rebuilds a transport for another model catalog. See
+/// [`RoleProviders::bind_catalog`].
+type Rebuild = Box<dyn Fn(Arc<Catalog>) -> Arc<dyn ProviderAdapter> + Send + Sync>;
 
 /// A single resolution snapshot. A credential helper is evaluated at most once per provider.
 pub(crate) struct HeadlessProviders {
@@ -151,13 +206,19 @@ impl HeadlessProviders {
         let secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);
         let resolver = CredentialResolver::new(credentials);
+        // Lowering and role resolution must agree on what each model supports.
+        let shared = Arc::new(catalog.clone());
         let mut registry = RoleProviders::new(catalog);
         let mut unavailable = BTreeMap::new();
+        let mut rebuilds = Vec::new();
         for provider in SUPPORTED.into_iter().chain(chat.names()) {
             let transport: Arc<dyn ProviderAdapter> = if let Some(client) = chat.client(provider) {
                 client
-            } else if let Ok(adapter) = adapter(provider) {
-                adapter
+            } else if let Some(builtin) = BuiltinProvider::from_id(provider)
+                && let Ok((transport, rebuild)) = builtin.cataloged(&shared)
+            {
+                rebuilds.extend(rebuild.map(|rebuild| (provider, rebuild)));
+                transport
             } else {
                 unavailable.insert(
                     provider.into(),
@@ -181,6 +242,12 @@ impl HeadlessProviders {
                 }
             };
             registry.register_resolved(provider, transport, key);
+        }
+        // A server builds these transports once. A session it resumes swaps
+        // in the catalog it recorded, and the Anthropic and OpenAI clients
+        // follow.
+        for (provider, rebuild) in rebuilds {
+            registry.bind_catalog(provider, rebuild);
         }
         Ok(Self {
             registry,
@@ -291,5 +358,36 @@ mod tests {
             assert_eq!(BuiltinProvider::from_id(provider.id()), Some(provider));
         }
         assert_eq!(BuiltinProvider::from_id("chat"), None);
+    }
+
+    #[test]
+    fn each_transport_reads_its_base_url_from_the_snapshot_and_an_empty_one_counts_as_unset() {
+        let vars = BuiltinProvider::ALL.map(BuiltinProvider::base_url_var);
+        let empty = EnvSnapshot::from_pairs(vars.map(|var| (var, "")), &vars);
+        let invalid = EnvSnapshot::from_pairs(vars.map(|var| (var, "file:///fixture")), &vars);
+        for provider in BuiltinProvider::ALL {
+            assert!(provider.adapter_in(&empty, None).is_ok(), "{provider:?}");
+            assert!(provider.adapter_in(&invalid, None).is_err(), "{provider:?}");
+            // Only the provider's own variable applies to it.
+            let others = EnvSnapshot::from_pairs(
+                vars.into_iter()
+                    .filter(|&var| var != provider.base_url_var())
+                    .map(|var| (var, "file:///fixture")),
+                &vars,
+            );
+            assert!(provider.adapter_in(&others, None).is_ok(), "{provider:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_base_url_that_is_not_unicode_names_its_variable() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let var = BuiltinProvider::OpenAi.base_url_var();
+        let env = EnvSnapshot::from_pairs([(OsStr::new(var), OsStr::from_bytes(b"\xff"))], &[var]);
+        let Err(err) = BuiltinProvider::OpenAi.adapter_in(&env, None) else {
+            panic!("a base URL that is not Unicode was accepted");
+        };
+        assert_eq!(err.to_string(), "OPENAI_BASE_URL must be UTF-8");
     }
 }

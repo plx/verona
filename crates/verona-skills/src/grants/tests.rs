@@ -64,7 +64,7 @@ fn revocation_reactivation_and_source_changes_cannot_repurpose_a_grant() {
     let removed = change(&mut tree, &active, CapabilityAction::Remove);
     let again = change(&mut tree, &removed, CapabilityAction::Add);
     let skill = Available {
-        name: "example".into(),
+        name: "example".parse().unwrap(),
         description: "Example".into(),
         path: "/skills/example/SKILL.md".into(),
         package_root: "/skills/example".into(),
@@ -122,4 +122,64 @@ fn revocation_reactivation_and_source_changes_cannot_repurpose_a_grant() {
         ..Ceiling::default()
     });
     assert_ne!(decide(&rules, PermissionMode::Default), Effect::Allow);
+}
+
+fn manifest(allowed: &str) -> (Available, Manual) {
+    let body =
+        format!("---\nname: café\ndescription: Example\nallowed-tools: {allowed}\n---\nUse it.\n");
+    let skill = Available {
+        name: "café".parse().unwrap(),
+        description: "Example".into(),
+        path: "/skills/café/SKILL.md".into(),
+        package_root: "/skills/café".into(),
+        boundary: "/skills".into(),
+        manual_ref: ObjectRef::of(body.as_bytes()),
+        inclusion: Inclusion::Listed,
+    };
+    let manual = Manual {
+        name: "café".into(),
+        description: "Example".into(),
+        body,
+    };
+    (skill, manual)
+}
+
+#[test]
+fn a_valid_manifest_within_its_ceiling_is_issued_a_permit() {
+    let (skill, manual) = manifest("Read Bash(printf a)");
+    let policy = Policy {
+        ceilings: BTreeMap::from([(skill.path.clone(), requests(&[0]))]),
+        untrusted_workspace: None,
+    };
+    let activation = SystemIdGen.next_id();
+    let permit = policy
+        .activate(&skill, &manual, activation)
+        .expect("a permit for the approved request");
+    assert_eq!(permit.name, skill.name);
+    assert_eq!(permit.manifest, skill.path);
+    assert_eq!(permit.manual_ref, skill.manual_ref);
+    assert_eq!(permit.activation, activation);
+    assert_eq!(permit.rules, requests(&[0]));
+
+    // The manual's name is a plain capability name and must equal the
+    // skill's exactly.
+    let renamed = Manual {
+        name: "cafe\u{301}".into(),
+        ..manual
+    };
+    assert!(policy.activate(&skill, &renamed, activation).is_none());
+}
+
+#[test]
+fn a_stored_permit_decodes_and_encodes_byte_for_byte() {
+    let stored = concat!(
+        r#"{"type":"verona_skill_activation","name":"café","#,
+        r#""manifest":"/skills/café/SKILL.md","#,
+        r#""manual_ref":"blake3:63f73d82b0478b296e80573f395df7c1d742df983f745a2bad5c10c9d76137f3","#,
+        r#""activation":"ent_0123456789012345678901234567890f","#,
+        r#""rules":[{"effect":"allow","tool":{"name":"shell"},"args":[{"command":"printf a"}]}]}"#,
+    );
+    let permit: Permit = serde_json::from_str(stored).expect("stored permit");
+    assert_eq!(permit.name.as_str(), "café");
+    assert_eq!(serde_json::to_string(&permit).unwrap(), stored);
 }

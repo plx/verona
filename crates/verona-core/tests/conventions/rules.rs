@@ -7,13 +7,16 @@
 //! [`crate::FAMILIES`] with a test in `main.rs`.
 
 pub(crate) mod glossary;
+pub(crate) mod r1;
+pub(crate) mod r2;
 pub(crate) mod r5;
 pub(crate) mod r6;
 pub(crate) mod r7;
+pub(crate) mod r8;
 
 use std::fmt;
 
-use crate::scan::Facts;
+use crate::scan::{Facts, Ty};
 
 /// One violation of a rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +33,8 @@ pub(crate) struct Finding {
     /// about one file, or the name or literal for a rule across crates.
     pub(crate) subject: String,
     /// Where the finding is, without a line number: an item-scoped name such
-    /// as `mod tests::struct TempDir`, a crate, or a file.
+    /// as `mod tests::struct TempDir` or `impl Catalog::fn get.model`, a
+    /// crate, or a file.
     pub(crate) key: String,
     pub(crate) message: String,
     /// How to fix it.
@@ -72,9 +76,12 @@ pub(crate) fn family(rule: &str) -> &str {
 /// excuse; they stay in the list for the report.
 pub(crate) fn run(facts: &Facts, table: Option<&[glossary::Row]>) -> Vec<Finding> {
     let mut out = Vec::new();
+    r1::check(facts, table, &mut out);
+    r2::check(facts, table, &mut out);
     r5::check(facts, &mut out);
     r6::check(facts, &mut out);
     r7::check(facts, &mut out);
+    r8::check(facts, &mut out);
     if let Some(rows) = table {
         glossary::check(rows, facts, &mut out);
     }
@@ -88,11 +95,33 @@ pub(crate) fn run(facts: &Facts, table: Option<&[glossary::Row]>) -> Vec<Finding
     out
 }
 
+/// Whether a type is a string: `String`, `&str`, `&String`, `Box<str>`,
+/// `Arc<str>`, `Rc<str>`, `Cow<str>` or `impl Into<String>`, also inside
+/// `Option`.
+pub(crate) fn is_string(ty: &Ty) -> bool {
+    match ty.unwrap_option() {
+        Ty::Path(name, args) if name == "String" => args.is_empty(),
+        Ty::Path(name, args) if matches!(name.as_str(), "Box" | "Arc" | "Rc" | "Cow") => {
+            matches!(args.as_slice(), [inner] if inner.is("str"))
+        }
+        Ty::Ref(inner) => inner.is("str") || inner.is("String"),
+        Ty::Impl(bounds) => bounds.iter().any(|bound| {
+            matches!(bound, Ty::Path(name, args)
+                if name == "Into" && matches!(args.as_slice(), [inner] if inner.is("String")))
+        }),
+        _ => false,
+    }
+}
+
 /// The enforced findings of the rules for in-memory sources of
 /// `(crate, path, code)`, for the rules' tests.
 pub(crate) fn enforced_in(sources: &[(&str, &str, &str)]) -> Vec<Finding> {
-    let facts = Facts::from_sources(sources);
-    run(&facts, None)
+    enforced(&Facts::from_sources(sources))
+}
+
+/// The enforced findings of the rules for `facts`, without a glossary.
+pub(crate) fn enforced(facts: &Facts) -> Vec<Finding> {
+    run(facts, None)
         .into_iter()
         .filter(Finding::enforced)
         .collect()

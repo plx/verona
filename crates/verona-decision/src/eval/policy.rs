@@ -7,7 +7,7 @@ mod pack;
 #[cfg(test)]
 mod tests;
 
-use super::{Error, EvidenceKind, Input, RUBRIC_VERSION, Restriction, Route, Source};
+use super::{EvalError, EvidenceKind, Input, RUBRIC_VERSION, Restriction, Route, Source};
 use crate::{answer::DecisionAnswer, question::DecisionQuestion};
 pub use pack::Axis;
 use serde::{Deserialize, Serialize};
@@ -76,22 +76,22 @@ impl From<Policy> for Config {
 }
 
 impl TryFrom<Config> for Policy {
-    type Error = Error;
+    type Error = EvalError;
 
-    fn try_from(c: Config) -> Result<Self, Error> {
+    fn try_from(c: Config) -> Result<Self, EvalError> {
         if c.composition != COMPOSITION_VERSION {
-            return Err(Error::Invalid("policy version"));
+            return Err(EvalError::Invalid("policy version"));
         }
         let policy = match (c.questions.as_str(), c.strategy) {
             (QUESTION_VERSION, strategy) => Self::new(strategy),
             (DEVELOPMENT_QUESTION_VERSION, Strategy::Decomposed) => Self::development_decomposed(),
-            _ => return Err(Error::Invalid("policy version or strategy")),
+            _ => return Err(EvalError::Invalid("policy version or strategy")),
         };
         let parse = |s: &str| {
             s.parse::<f64>()
                 .ok()
                 .filter(|v| v.to_string() == s)
-                .ok_or(Error::Invalid("noncanonical threshold"))
+                .ok_or(EvalError::Invalid("noncanonical threshold"))
         };
         policy.with_thresholds(parse(&c.min_probability)?, parse(&c.min_confidence)?)
     }
@@ -172,9 +172,13 @@ impl Policy {
     /// # Errors
     ///
     /// Both must be finite probabilities in the closed interval from zero to one.
-    pub fn with_thresholds(self, min_probability: f64, min_confidence: f64) -> Result<Self, Error> {
+    pub fn with_thresholds(
+        self,
+        min_probability: f64,
+        min_confidence: f64,
+    ) -> Result<Self, EvalError> {
         if !(0.0..=1.0).contains(&min_probability) || !(0.0..=1.0).contains(&min_confidence) {
-            return Err(Error::Invalid("policy threshold"));
+            return Err(EvalError::Invalid("policy threshold"));
         }
         Ok(Self {
             min_probability,
@@ -218,7 +222,11 @@ impl Policy {
     /// # Errors
     ///
     /// Rejects invalid inputs, including evidence arriving after the cutoff.
-    pub fn compose(&self, input: &Input, answers: &[DecisionAnswer]) -> Result<Assessment, Error> {
+    pub fn compose(
+        &self,
+        input: &Input,
+        answers: &[DecisionAnswer],
+    ) -> Result<Assessment, EvalError> {
         let input_fingerprint = input.fingerprint()?;
         let mut reasons = Vec::new();
         let floor = constraints(input, &mut reasons);

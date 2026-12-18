@@ -9,7 +9,10 @@ use verona_model::{
     id::{ObjectRef, Seq},
     invocation::InvocationInput,
 };
-use verona_skills::snapshot::{Inclusion, Snapshot};
+use verona_skills::{
+    skill::SkillName,
+    snapshot::{Inclusion, Snapshot},
+};
 use verona_store::{
     catalog::ModelIndexer,
     journal::Journal,
@@ -156,7 +159,9 @@ async fn installed_skills_are_snapshotted_while_only_selected_metadata_reaches_t
         String::from_utf8_lossy(&resumed.stderr)
     );
     let layout = StorageLayout::under_home(f.0.join("home"));
-    let data = layout.project_data(&ProjectIdentity::resolve(&f.0).unwrap());
+    let data = layout
+        .project_data(&ProjectIdentity::resolve(&f.0).unwrap())
+        .unwrap();
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).unwrap();
     let imported = ProjectStore::open(f.0.join("imported"), Arc::new(ModelIndexer)).unwrap();
     assert_portable(&store, sessions[0], &imported);
@@ -170,7 +175,8 @@ async fn installed_skills_are_snapshotted_while_only_selected_metadata_reaches_t
     {
         let e = evidence(&store, session);
         assert_eq!(e.catalog.available.len(), 2);
-        let source = e.catalog.listed("guide").unwrap();
+        let guide = SkillName::new("guide").unwrap();
+        let source = e.catalog.listed(&guide).unwrap();
         assert_eq!(source.path, dir.canonicalize().unwrap().join("SKILL.md"));
         assert_eq!(e.catalog.available[1].inclusion, Inclusion::Shadowed);
         assert_eq!(

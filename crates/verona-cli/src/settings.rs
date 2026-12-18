@@ -5,14 +5,16 @@ pub(crate) mod providers;
 use crate::args::ConfigOverride;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use verona_config::{
+    env_snapshot::EnvSnapshot,
     layer::Layer,
     load::{Config, Loader},
     paths::StorageLayout,
     personal::ProjectIdentity,
     schema::{INSTRUCTIONS, PERMISSIONS, default_permission_mode_key},
 };
-use verona_instructions::find_git_root;
+use verona_instructions::{find_git_root, layouts::HarnessHomes};
 use verona_permissions::claude::{SettingsSource, import_rules};
 use verona_permissions::rule::{Effect, Layer as RuleLayer, Rule, RuleSet};
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
@@ -37,7 +39,7 @@ pub(crate) fn instruction_loader(
     cwd: &Path,
     layout: &StorageLayout,
     instructions: verona_instructions::imports::InstructionSettings,
-    homes: verona_instructions::layouts::HarnessHomes,
+    homes: HarnessHomes,
 ) -> verona_instructions::InstructionLoader {
     verona_instructions::InstructionLoader::new(cwd)
         .with_settings(instructions)
@@ -102,7 +104,7 @@ pub(crate) fn claude_execution(config: &Config, host: &Config) -> Result<bool> {
 }
 
 pub(crate) fn hooks(config: &Config, host: &Config, cwd: &Path) -> Result<verona_hooks::Registry> {
-    let homes = verona_instructions::layouts::HarnessHomes::from_env();
+    let homes = harness_homes();
     Ok(verona_hooks::config::load(
         config,
         cwd,
@@ -124,12 +126,45 @@ pub(crate) fn loader(
         .project_root(&root)
         .personal_file(layout.personal_file(&ProjectIdentity::resolve(&root)?))
         .process_env()
-        .flags(overrides.iter().map(ConfigOverride::flag)))
+        .overrides(overrides.iter().cloned()))
 }
 
-/// Home base supplied to the runtime permission matcher and its validator.
+/// The process environment Verona interprets: the home directory, the other
+/// harnesses' directories, the shell, the search path and the built-in
+/// providers' base-URL variables. It is read on first use and kept for the
+/// life of the process, and the CLI reads those variables nowhere else.
+pub(crate) fn env_snapshot() -> &'static EnvSnapshot {
+    static SNAPSHOT: OnceLock<EnvSnapshot> = OnceLock::new();
+    SNAPSHOT.get_or_init(|| {
+        EnvSnapshot::read(
+            &providers::BuiltinProvider::ALL.map(providers::BuiltinProvider::base_url_var),
+        )
+    })
+}
+
+/// Home base supplied to the runtime permission matcher and its validator:
+/// the home directory in the [`env_snapshot`], as
+/// [`verona_config::paths::home_dir`] resolves it for the storage roots and
+/// key file paths too. [`harness_homes`] uses the same one.
 pub(crate) fn permission_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    env_snapshot().home().map(Path::to_path_buf)
+}
+
+/// The other harnesses' user directories, under the same home directory as
+/// [`permission_home`] and moved by `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
+pub(crate) fn harness_homes() -> HarnessHomes {
+    harness_homes_in(env_snapshot())
+}
+
+fn harness_homes_in(env: &EnvSnapshot) -> HarnessHomes {
+    let mut homes = env.home().map_or_default(HarnessHomes::under);
+    if let Some(dir) = env.claude_config_dir() {
+        homes = homes.with_claude_dir(dir);
+    }
+    if let Some(dir) = env.codex_home() {
+        homes = homes.with_codex_dir(dir);
+    }
+    homes
 }
 
 pub(crate) fn permission_mode(config: &Config) -> Result<PermissionMode> {
@@ -186,6 +221,55 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
         }
     }
     Ok(rules)
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use verona_config::env_snapshot::{CLAUDE_CONFIG_DIR, CODEX_HOME, HOME};
+
+    #[test]
+    fn harness_homes_follow_the_snapshot_home_and_its_absolute_overrides() {
+        let home = std::env::temp_dir().join("home");
+        let claude = std::env::temp_dir().join("claude");
+        let codex = std::env::temp_dir().join("codex");
+        let snapshot =
+            |pairs: &[(&str, &OsStr)]| EnvSnapshot::from_pairs(pairs.iter().copied(), &[]);
+        assert_eq!(
+            harness_homes_in(&snapshot(&[(HOME, home.as_os_str())])),
+            HarnessHomes::under(&home)
+        );
+        assert_eq!(
+            harness_homes_in(&snapshot(&[
+                (HOME, home.as_os_str()),
+                (CLAUDE_CONFIG_DIR, claude.as_os_str()),
+                (CODEX_HOME, codex.as_os_str()),
+            ])),
+            HarnessHomes::under(&home)
+                .with_claude_dir(&claude)
+                .with_codex_dir(&codex)
+        );
+        // An empty or relative override is ignored, as a relative home is.
+        assert_eq!(
+            harness_homes_in(&snapshot(&[
+                (HOME, home.as_os_str()),
+                (CLAUDE_CONFIG_DIR, OsStr::new("")),
+                (CODEX_HOME, OsStr::new("relative/codex")),
+            ])),
+            HarnessHomes::under(&home)
+        );
+        assert_eq!(
+            harness_homes_in(&snapshot(&[
+                (HOME, OsStr::new("relative/home")),
+                (CODEX_HOME, codex.as_os_str()),
+            ])),
+            HarnessHomes {
+                codex: Some(codex.clone()),
+                ..HarnessHomes::default()
+            }
+        );
+    }
 }
 
 #[cfg(test)]
