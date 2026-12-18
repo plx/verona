@@ -16,14 +16,15 @@
 //!
 //! ```no_run
 //! use futures::TryStreamExt;
-//! use verona_provider::{adapter::CancelToken, ws::WsClient};
+//! use tokio_util::sync::CancellationToken;
+//! use verona_provider::ws::WsClient;
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 //! let client = WsClient::new(Default::default())?;
 //! let response = client.send(
 //!     "wss://provider.example/events".parse()?,
 //!     http::HeaderMap::new(),
 //!     r#"{"type":"response.create"}"#.into(),
-//!     CancelToken::new(),
+//!     CancellationToken::new(),
 //! ).await?;
 //! let mut frames = response.into_events();
 //! while let Some(frame) = frames.try_next().await? {
@@ -50,10 +51,11 @@ use tokio_tungstenite::{
         protocol::{Role, WebSocketConfig, frame::coding::CloseCode},
     },
 };
+use tokio_util::sync::CancellationToken;
 use verona_types::time::{Clock, Timestamp};
 
 use crate::{
-    adapter::{CancelToken, ProviderStream},
+    adapter::ProviderStream,
     error::{ErrorDetail, ProviderError},
     event::{DecodedResponse, ProviderEvent},
     http::{
@@ -84,7 +86,7 @@ impl fmt::Debug for WsClient {
 /// A request already sent, ready for the adapter to consume.
 pub struct WsResponse {
     connection: WsConnection,
-    cancel: CancelToken,
+    cancel: CancellationToken,
     first: Option<Instant>,
     received: bool,
 }
@@ -130,7 +132,7 @@ fn deadline(duration: Option<Duration>) -> Option<Instant> {
 }
 
 async fn wait<T>(
-    cancel: &CancelToken,
+    cancel: &CancellationToken,
     until: Option<Instant>,
     id: Option<&str>,
     timeout: &'static str,
@@ -186,7 +188,7 @@ impl WsClient {
         url: Url,
         headers: HeaderMap,
         payload: String,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> Result<WsResponse> {
         self.send_with_reservation(url, headers, payload, cancel, None)
             .await
@@ -204,7 +206,7 @@ impl WsClient {
         url: Url,
         headers: HeaderMap,
         payload: String,
-        cancel: CancelToken,
+        cancel: CancellationToken,
         reservation: Option<Reservation>,
     ) -> Result<WsResponse> {
         let first = deadline(self.http.config().first_byte_timeout);
@@ -358,7 +360,7 @@ impl WsConnection {
     ///
     /// # Errors
     /// Returns cancellation, timeout or a failed write. Never retries a turn.
-    pub async fn send(self, payload: String, cancel: CancelToken) -> Result<WsResponse> {
+    pub async fn send(self, payload: String, cancel: CancellationToken) -> Result<WsResponse> {
         let first = deadline(self.first_byte);
         self.send_until(payload, cancel, first).await
     }
@@ -366,7 +368,7 @@ impl WsConnection {
     async fn send_until(
         mut self,
         payload: String,
-        cancel: CancelToken,
+        cancel: CancellationToken,
         first: Option<Instant>,
     ) -> Result<WsResponse> {
         let id = self.request_id.as_deref();

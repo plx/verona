@@ -1,0 +1,204 @@
+//! Owned by #751: Process trees for Tokio children: wrappers and kill.
+//!
+//! [`wrap`] chooses the `process_wrap` wrappers that put a child in a tree of
+//! its own and kill that tree when the child is dropped. [`terminate`] stops
+//! a spawned tree, and [`main_process`] reaches the program itself under the
+//! wrappers.
+
+use std::any::Any;
+use std::io;
+use std::time::Duration;
+
+use process_wrap::tokio::{ChildWrapper, CommandWrap};
+
+/// `SIGTERM`, which has this number on every Unix platform.
+#[cfg(unix)]
+const SIGTERM: i32 = 15;
+
+/// How a child's process tree is set apart from the harness on Unix.
+///
+/// On Windows every tree is a job object, whichever is chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Leader {
+    /// The child leads a new session, which also makes it the leader of a
+    /// new process group. The session has no controlling terminal, so a
+    /// program that opens `/dev/tty` to prompt for a password fails at once
+    /// instead of waiting on, or reading from, the user's terminal.
+    ///
+    /// Starting a session needs a `pre_exec` hook that calls `setsid`, and
+    /// any `pre_exec` hook makes the Rust standard library start the child
+    /// with `fork` instead of `posix_spawn`. On macOS a forked child can
+    /// abort before it runs `exec` (#676).
+    Session,
+    /// The child leads a new process group in the harness's session.
+    ///
+    /// The group is set with `CommandExt::process_group`, which the standard
+    /// library passes to `posix_spawn` as `POSIX_SPAWN_SETPGROUP`, so it
+    /// needs no `fork`. Other settings can still make the standard library
+    /// use `fork`, such as a bare program name with a `PATH` that the command
+    /// sets.
+    ///
+    /// The child keeps the harness's controlling terminal, and a signal that
+    /// the terminal sends to the foreground group, such as `SIGINT` for
+    /// Ctrl-C, does not reach it.
+    Group,
+}
+
+/// Make `command` start in a process tree of its own, and kill that whole
+/// tree when the spawned child is dropped.
+///
+/// On Unix the child leads a new session or a new process group, as
+/// `leader` says. Dropping the child sends `SIGKILL` to the group, including
+/// after the child has exited on its own, so a background job it left
+/// behind is killed too, unless the group has already been killed through
+/// the child (with [`terminate`] or `start_kill`). A process that leaves the
+/// group escapes this. On Windows the child runs in a job object, which is
+/// terminated when the child is dropped.
+pub fn wrap(command: &mut CommandWrap, leader: Leader) {
+    #[cfg(unix)]
+    {
+        match leader {
+            Leader::Session => command.wrap(process_wrap::tokio::ProcessSession),
+            Leader::Group => command.wrap(process_wrap::tokio::ProcessGroup::leader()),
+        };
+        command
+            .wrap(process_wrap::tokio::KillOnDrop)
+            .wrap(KillGroupOnDrop);
+    }
+    #[cfg(windows)]
+    {
+        let _ = leader;
+        command
+            .wrap(process_wrap::tokio::JobObject)
+            .wrap(process_wrap::tokio::KillOnDrop);
+    }
+}
+
+/// The program that was started, under the wrappers that [`wrap`] added.
+///
+/// Waiting on it waits for that one process. Waiting on the wrapped child
+/// can wait for more: on Windows a job object's wait lasts until every
+/// process in the job has exited.
+#[must_use]
+pub fn main_process(mut child: &mut dyn ChildWrapper) -> &mut dyn ChildWrapper {
+    // Each wrapper returns the layer it wraps. The innermost child returns
+    // itself, which is how `process_wrap` recognizes it too.
+    loop {
+        let address = std::ptr::from_mut(child).cast::<()>();
+        let kind = (&*child as &dyn Any).type_id();
+        let inner = child.inner_mut();
+        if std::ptr::eq(address, std::ptr::from_mut(inner).cast::<()>())
+            && kind == (&*inner as &dyn Any).type_id()
+        {
+            return inner;
+        }
+        child = inner;
+    }
+}
+
+/// Stop a spawned tree: kill every process in it, after an optional grace
+/// period.
+///
+/// With a nonzero `grace` on Unix, the whole tree is sent `SIGTERM` first,
+/// and the main process gets up to `grace` to exit before every process that
+/// is left is sent `SIGKILL`. With zero grace, and always on Windows, the
+/// tree is killed at once. This does not wait for the main process after the
+/// kill; wait on the child to reap it.
+///
+/// # Errors
+///
+/// Returns the error from the final kill, for example when every process in
+/// the tree has already exited.
+pub async fn terminate(child: &mut dyn ChildWrapper, grace: Duration) -> io::Result<()> {
+    #[cfg(unix)]
+    if !grace.is_zero() && child.signal(SIGTERM).is_ok() {
+        let _ = tokio::time::timeout(grace, main_process(child).wait()).await;
+    }
+    #[cfg(not(unix))]
+    let _ = grace;
+    child.start_kill()
+}
+
+/// Kills the child's process group when the child is dropped.
+///
+/// `process_wrap`'s `KillOnDrop` relies on Tokio's `kill_on_drop`, which
+/// kills only the group leader. This wraps the child so that dropping it
+/// also signals the rest of the group.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+struct KillGroupOnDrop;
+
+#[cfg(unix)]
+impl process_wrap::tokio::CommandWrapper for KillGroupOnDrop {
+    fn wrap_child(
+        &mut self,
+        child: Box<dyn ChildWrapper>,
+        _core: &CommandWrap,
+    ) -> io::Result<Box<dyn ChildWrapper>> {
+        let group = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw);
+        Ok(Box::new(GroupChild {
+            guard: GroupGuard(group),
+            inner: child,
+        }))
+    }
+}
+
+/// A child whose process group is killed when it is dropped.
+#[cfg(unix)]
+#[derive(Debug)]
+struct GroupChild {
+    // Declared first so it is dropped first: the group is signalled while the
+    // leader, if nobody has waited for it, still holds the group's ID.
+    guard: GroupGuard,
+    inner: Box<dyn ChildWrapper>,
+}
+
+#[cfg(unix)]
+impl ChildWrapper for GroupChild {
+    fn inner(&self) -> &dyn ChildWrapper {
+        self.inner.as_ref()
+    }
+
+    fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
+        self.inner.as_mut()
+    }
+
+    fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
+        let Self { mut guard, inner } = *self;
+        guard.0 = None;
+        inner
+    }
+
+    fn start_kill(&mut self) -> io::Result<()> {
+        let result = self.inner.start_kill();
+        // The inner layer signals the whole group. Once the group has been
+        // killed, or is already empty, nothing can rejoin it, so dropping the
+        // child need not signal it again after its leader has been reaped.
+        let killed = match &result {
+            Ok(()) => true,
+            Err(error) => error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()),
+        };
+        if killed {
+            self.guard.0 = None;
+        }
+        result
+    }
+}
+
+/// Sends `SIGKILL` to a process group when dropped. A group that is already
+/// gone, or any other failure, is ignored: a drop cannot report it.
+#[cfg(unix)]
+#[derive(Debug)]
+struct GroupGuard(Option<rustix::process::Pid>);
+
+#[cfg(unix)]
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        if let Some(group) = self.0.take() {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+    }
+}

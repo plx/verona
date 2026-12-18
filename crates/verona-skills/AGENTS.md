@@ -22,15 +22,18 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   copies this check: fix both.
 - `Permit`, `Activation` and `Snapshot` are stored: keep their JSON, and the
   `verona_skill_activation` tag that `verona-core` reads them by.
-- Normalize a model-supplied name to NFKC before comparing it. Today
-  `Snapshot::package` and `ScopedSkill::resolve` compare raw text (#775).
+- Look a skill up by a `SkillName` parsed from the caller's text, never by
+  the text: parsing normalizes it to NFKC as the manifest's name was.
+  Write and read `skill://` paths only with `resource_uri` and
+  `parse_resource_uri` (`crates/verona-skills/src/load.rs`).
 - Parsing follows the Agent Skills revision pinned in `README.md`.
 - Errors are typed. Today `resolve_resource` and `ScopedSkill::resolve`
   return `String`, which the model sees verbatim (#790).
 
 ## Types
 
-- Skill names are `String` until #775 adds `SkillName`; `skill_grants`
+- Skill names are `SkillName` (`crates/verona-skills/src/skill.rs`);
+  `Manual.name` in `verona-model` stays a `String`. `skill_grants`
   manifest paths are `PathBuf` until #770.
 
 ## Tests

@@ -261,22 +261,35 @@ The spec defines these. Their ids are in `verona_model::id`.
 
 ### Tokens
 
-- **Baseline tokens**: an offline count from a `TokenEstimator`
-  (`crates/verona-tokens/src/estimator.rs`), such as `InputEstimate.baseline`
-  (`crates/verona-tokens/src/endpoint.rs`).
-- **Estimated tokens**: a baseline adjusted by the overhead observed on a
-  compatible earlier request, `InputEstimate.estimated`. It predicts what the
-  provider will bill, so it is already in billed units.
-  `InputEstimate::at_baseline` applies the same adjustment to another baseline
-  count.
-- **Billed tokens**: what the provider reports, `Usage`
-  (`crates/verona-provider/src/event.rs`). A count the provider did not
-  report is `None`, not zero.
-- A baseline count is in baseline units. An estimate, a usage count and a
-  budget are in billed units. Never compare a baseline count with a billed
-  count without converting it with `at_baseline`. PR #518 fixed two bugs of
-  this kind. All are `u64` today; #773 adds `BaselineTokens` and
-  `BilledTokens`.
+- **Baseline tokens**: `BaselineTokens` (`crates/verona-types/src/tokens.rs`),
+  what a `verona-tokens` estimator gives for Verona's view of a request,
+  offline and before calibration: `TokenEstimate.tokens`
+  (`crates/verona-tokens/src/estimator.rs`), `InputEstimate.baseline`
+  (`crates/verona-tokens/src/endpoint.rs`), the counts of `RequestCosts`
+  (`crates/verona-core/src/prepare.rs`), and the budget of `fit_to_budget`.
+- **Billed tokens**: `BilledTokens` (`crates/verona-types/src/tokens.rs`), in
+  the provider's own units: what it reports in usage, what it bills, and what
+  its limits are stated in, such as the catalog's `context_window` and
+  `output_limit` and the pressure thresholds built from them. A count the
+  provider did not report is `None`, not zero.
+- **Estimated tokens**: `InputEstimate.estimated`, a billed count. It
+  predicts what the provider will bill: the baseline plus the overhead
+  observed on a compatible earlier request, which is that request's reported
+  input less its baseline. The overhead is additive, and
+  `InputEstimate::at_baseline` applies it to another whole request.
+- Neither kind compares, adds or subtracts with the other. Convert with
+  `InputEstimate::at_baseline` for a whole request,
+  `BaselineTokens::as_uncalibrated_billed` for a whole request with no prior
+  observation, and `BaselineTokens::as_marginal_billed` or
+  `BilledTokens::as_marginal_baseline` for a difference, such as one added
+  item or the room left under a budget. PR #518 fixed two bugs that mixed
+  the kinds; with the types, both fail to compile.
+- Still integers until #773's later slices: the request caps
+  (`OutputLimits.max_output_tokens`, `ReasoningControls.budget_tokens`), the
+  catalog limits, `Usage` and `Quota.tokens`. `verona-model`'s `TokenCosts`,
+  `Measurement`, `PressureThresholds` and `TransitionCost.tokens_billed_again`
+  stay `u64`, because spec 10.1 and 17 give them as numbers and do not say
+  which kind they hold; `verona-core` converts with `get()`.
 
 ### Bytes, characters and lines
 
@@ -485,6 +498,18 @@ forms, and keeps stored forms byte-identical.
 - #755 replaces `ApiKey` and `Secret` with one secret type in `verona-types`,
   and the three scrubbers with one.
 
+### Error messages and chains
+
+- An error's **message** is its `Display`. It describes only its own layer
+  and leaves out the error that `source()` returns (AGENTS.md).
+- Its **chain** is the message and then each source's message, joined by
+  `: `. anyhow's `{:#}` prints the chain of an `anyhow::Error`, and
+  `ErrorChain` (`crates/verona-types/src/error.rs`) prints the chain of any
+  other error.
+- Today 84 thiserror messages also interpolate their source, so a printed
+  chain shows the cause twice, and many sites print only the message, so
+  the cause shows only because of that interpolation. #739 fixes both.
+
 ### Other words with more than one meaning
 
 - **Attempt**: a scope attempt (spec 6, `AttemptId`); or one try of a
@@ -510,7 +535,7 @@ forms, and keeps stored forms byte-identical.
   `permissions.skill_grants` entry that caps what one skill may request
   (`Policy`, `crates/verona-skills/src/grants.rs`); or the most permissive
   permission mode a host or parent allows (`PermissionMode::limited_by`,
-  `crates/verona-protocol/src/command.rs`).
+  `crates/verona-types/src/permission.rs`).
 - **Checkpoint**: a context checkpoint (spec 5, `CheckpointId`); or a file
   checkpoint, a snapshot of workspace files in a private Git object database
   (`crates/verona-checkpoint/src/snapshot.rs`, spec 8.7). Rewinding a
@@ -566,10 +591,10 @@ forms, and keeps stored forms byte-identical.
   mapped in `crates/verona-core/src/controls.rs`; or the layer a permission
   rule came from (`Layer`, `crates/verona-permissions/src/rule.rs`).
 - **Mode**: the permission mode, `default`, `accept-edits`, `plan` or
-  `bypass` (`Mode`, `crates/verona-permissions/src/mode.rs`, and the
-  `PermissionMode` enums in `crates/verona-protocol/src/command.rs` and
-  `crates/verona-cli/src/args.rs`); the approval mode of one kind of
-  decision (`ApprovalMode`, `crates/verona-model/src/control.rs`); how a
+  `bypass` (`PermissionMode`, `crates/verona-types/src/permission.rs`, which
+  the client protocol and the `--permission-mode` flag mirror); the approval
+  mode of one kind of decision (`ApprovalMode`,
+  `crates/verona-model/src/control.rs`); how a
   decision point shares control with the LLM (`DecisionMode`,
   `crates/verona-decision/src/mode.rs`); or when the model sees new
   language-server diagnostics (`diagnostics::Mode`,
@@ -593,9 +618,10 @@ forms, and keeps stored forms byte-identical.
 - **Plan**: the session's task list (`Plan`,
   `crates/verona-tools-session/src/plan.rs`), which `update_plan` replaces;
   plan mode, the permission mode that denies every tool that is not
-  read-only (`Mode::Plan`, `crates/verona-permissions/src/mode.rs`), which
-  `submit_plan` asks to leave; or a decision-evaluation run specification
-  (`Plan`, `crates/verona-decision/src/eval/run.rs`).
+  read-only (`PermissionMode::Plan`,
+  `crates/verona-types/src/permission.rs`), which `submit_plan` asks to
+  leave; or a decision-evaluation run specification (`Plan`,
+  `crates/verona-decision/src/eval/run.rs`).
 - **Projection**: one rendering of an outcome at one level of detail
   (`Projection`, `crates/verona-model/src/outcome.rs`, spec 9.1); or a view
   derived from the journal and rebuilt from it, such as the session state
@@ -633,8 +659,8 @@ forms, and keeps stored forms byte-identical.
 - **Source reference**: a typed reference to a journal event, context entry,
   object or other record (`SourceRef`, `crates/verona-model/src/refs.rs`); or
   the string a caller gives each element of a canonical request so lowering
-  can map the body back to it (`SourceRef`,
-  `crates/verona-provider/src/request.rs`), which #777 renames.
+  can map the body back to it, the request source reference
+  (`RequestSourceRef`, `crates/verona-provider/src/request.rs`).
 
 ## Crate glossaries
 
@@ -799,7 +825,8 @@ by line, so every row keeps this format:
   the macro. A `string_id!` call spells out `pub struct Name(String);`, but
   `define_id!` takes each id's bare name, so a text search for
   `struct SessionId` finds nothing. A `pub use` re-export is not a
-  definition and is not listed.
+  definition and is not listed, and neither is a `#[deprecated]` alias at a
+  type's old path.
 - Two rows share a type name only when they are different concepts, as the
   two `CommandId` rows are. Each of their files may define the type.
 
@@ -831,7 +858,7 @@ by line, so every row keeps this format:
 | Who settled an approval request | `ApprovalSource` | `crates/verona-permissions/src/approval.rs` |  | a JSON object tagged by `kind`, such as `headless` |  |
 | An approval a person chose to remember as a rule | `RememberedRule` | `crates/verona-permissions/src/approval.rs` |  |  |  |
 | Where a remembered rule is kept | `RememberScope` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form) | `session`, `project`, `shared-project` or `user` |  |
-| Permission mode as a client or a CLI flag gives it, which verona-core converts to `Mode` in `crates/verona-permissions/src/mode.rs` | `PermissionMode` | `crates/verona-protocol/src/command.rs` | `crates/verona-cli/src/args.rs` (the CLI flag's form) | `default`, `accept-edits`, `plan` or `bypass` | #777 |
+| Permission mode, the baseline for tool calls no rule settles | `PermissionMode` | `crates/verona-types/src/permission.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form); `crates/verona-cli/src/args.rs` (the CLI flag's form) | `default`, `accept-edits`, `plan` or `bypass` |  |
 | Generated command id in the event envelope | `CommandId` | `crates/verona-model/src/id.rs` |  | `cmd_` followed by 32 lowercase hex digits |  |
 | Client-chosen command id | `CommandId` | `crates/verona-protocol/src/command.rs` |  | any string | #780 |
 | Generated ids that spec section 2 names, one per prefix in the `verona_model::id` module docs | `define_id!` | `crates/verona-model/src/id.rs` |  | the type's prefix and `_`, followed by 32 lowercase hex digits |  |
@@ -851,20 +878,25 @@ by line, so every row keeps this format:
 | Spill handle | `SpillHandle` | `crates/verona-context/src/spill.rs` |  | `spill:` followed by 64 lowercase hex digits | #760 |
 | Wall-clock instant | `Timestamp` | `crates/verona-types/src/time.rs` |  | a number: milliseconds since the Unix epoch, UTC |  |
 | Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
+| An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |
 | Credential secret in verona-credentials | `ApiKey` | `crates/verona-credentials/src/secret.rs` |  | never the value; `Display` prints `[REDACTED]` | #755 |
 | Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
+| Name a stored credential or OAuth grant is filed under | `CredentialName` | `crates/verona-credentials/src/keychain.rs` |  | 1 to 120 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit, such as `openai` |  |
+| Skill name | `SkillName` | `crates/verona-skills/src/skill.rs` |  | normalized to NFKC; 1 to 64 lowercase letters, digits and single inner hyphens, such as `review-notes` |  |
 | Media type | `MediaType` | `crates/verona-store/src/objects.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
 | Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | by `Display` exactly, such as `32 KiB` or `1500 bytes`; no serde form |  |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |
+| Baseline token count, from an offline estimator before calibration | `BaselineTokens` | `crates/verona-types/src/tokens.rs` |  | a decimal number |  |
+| Billed token count, in the provider's units: usage, bills and limits | `BilledTokens` | `crates/verona-types/src/tokens.rs` |  | a decimal number |  |
 | Billed token counts for one response | `Usage` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) |  |  |
 | An amount of US dollars, finite and not negative | `Usd` | `crates/verona-types/src/money.rs` |  | a bare number, such as `0.75` |  |
 | A price in US dollars per million tokens, finite and not negative | `UsdPerMTok` | `crates/verona-types/src/money.rs` |  | a bare number, such as `3.0` |  |
 | Whole millionths of a US dollar, the unit of cost budgets | `MicroUsd` | `crates/verona-types/src/money.rs` |  | a bare integer, such as `500000` |  |
-| Reasoning effort level in a canonical request | `ReasoningEffort` | `crates/verona-provider/src/request.rs` |  | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | #777 |
-| Reasoning effort level in role preferences, a second enum with the same seven levels | `Effort` | `crates/verona-roles/src/prefs.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | #777 |
-| What a catalog model is used for | `ModelKind` | `crates/verona-catalog/src/model.rs` |  | `llm` or `decision` | #777 |
-| What kind of model serves a role, a second enum with the catalog's two model kinds | `RoleKind` | `crates/verona-roles/src/role.rs` |  | `llm` or `decision` | #777 |
+| Reasoning effort level, in role preferences and canonical requests | `ReasoningEffort` | `crates/verona-types/src/effort.rs` |  | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` |  |
+| Reasoning effort level as the client protocol gives it, a mirror of `ReasoningEffort` that converts with `From` | `Effort` | `crates/verona-protocol/src/command.rs` | `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form, `low` to `max`) | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` |  |
+| What a model is used for: a catalog model's kind and the kind of model a role needs | `ModelKind` | `crates/verona-catalog/src/model.rs` |  | `llm` or `decision` |  |
+| Observed change to a workspace file the model has read, which a notice reports | `FileChange` | `crates/verona-tools-fs/src/watch.rs` |  | `created`, `modified` or `removed` |  |
 | Typed reference to the record something came from | `SourceRef` | `crates/verona-model/src/refs.rs` |  | a JSON object whose `type` names the kind, such as `entry` |  |
-| Source of one element of a canonical request | `SourceRef` | `crates/verona-provider/src/request.rs` |  | any string, such as `preamble:system:0` | #777 |
+| Source of one element of a canonical request | `RequestSourceRef` | `crates/verona-provider/src/request.rs` |  | `preamble:` and a `PreambleSource`, such as `preamble:system:0`, or a context entry id |  |
 | Why a model stopped one response | `StopReason` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) | snake_case variant names, such as `end_turn` or `stop_sequence` |  |
 | How an ACP prompt turn ended, a different concept with the same type name | `StopReason` | `crates/verona-acp/src/lib.rs` |  | `end_turn`, `cancelled`, `max_turn_requests`, `max_tokens` or `refusal` |  |

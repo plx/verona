@@ -3,7 +3,7 @@
 use std::{
     env, fmt,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -204,9 +204,12 @@ fn with_excludes_file(mut repo: gix::Repository) -> Result<gix::Repository> {
 
 /// Never inherit a caller's `GIT_DIR`, `GIT_OBJECT_DIRECTORY`,
 /// `GIT_INDEX_FILE`, alternate object databases or command-line config.
+///
+/// Standard input is the null device unless the caller replaces it, and
+/// both output streams are piped for [`output`].
 #[expect(
     clippy::disallowed_methods,
-    reason = "#751 starts Git through the shared process-tree primitive"
+    reason = "builds the Git command that `output` runs through verona_process::run, which kills its process group"
 )]
 pub(crate) fn command(cwd: &Path) -> Command {
     // Clearing and restoring PATH with a bare executable makes Rust fall
@@ -222,6 +225,9 @@ pub(crate) fn command(cwd: &Path) -> Command {
     #[cfg(not(target_os = "macos"))]
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd).env_clear();
+    // Copies these parent variables into Git's cleared environment as they
+    // are. Verona does not interpret them, so they do not come from the
+    // host's environment snapshot.
     #[expect(
         clippy::disallowed_methods,
         reason = "copies named parent variables into Git's cleared environment, which Verona does not interpret"
@@ -237,7 +243,21 @@ pub(crate) fn command(cwd: &Path) -> Command {
         "-c",
         "core.precomposeUnicode=false",
     ]);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     cmd
+}
+
+/// Run a command built with [`command`] until it exits, with no timeout,
+/// and return its output.
+///
+/// Git leads a process group of its own, and anything it leaves running in
+/// that group is killed when it exits. The group is set without a `pre_exec`
+/// hook, so on macOS the standard library still starts the absolute launcher
+/// with `posix_spawn`, not `fork` (#676).
+pub(crate) fn output(cmd: Command) -> Result<Output, verona_process::RunError> {
+    verona_process::run(cmd, None)
 }
 
 pub(crate) fn checked_output(output: Output, operation: &str) -> Result<Vec<u8>> {
@@ -258,11 +278,11 @@ fn silent_git_failure_includes_the_exit_status() -> Result<()> {
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("first"), "before")?;
     std::fs::write(dir.path().join("second"), "after")?;
-    let output = command(dir.path())
-        .env("GIT_CONFIG_NOSYSTEM", "1")
+    let mut diff = command(dir.path());
+    diff.env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", dir.path().join("no-config"))
-        .args(["diff", "--no-index", "--quiet", "--", "first", "second"])
-        .output()?;
+        .args(["diff", "--no-index", "--quiet", "--", "first", "second"]);
+    let output = output(diff)?;
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stderr, b"");
     let status = output.status;
@@ -293,10 +313,8 @@ fn mac_git_uses_an_absolute_launcher_and_the_supplied_path() -> Result<()> {
 
     // A relative search directory also checks that the launcher has already
     // switched to the requested working directory when it looks up Git.
-    let output = git
-        .env("PATH", "test tools")
-        .arg("literal $HOME *")
-        .output()?;
+    git.env("PATH", "test tools").arg("literal $HOME *");
+    let output = output(git)?;
     assert!(output.status.success());
     assert_eq!(
         output.stdout,
