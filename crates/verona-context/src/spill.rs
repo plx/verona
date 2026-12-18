@@ -54,7 +54,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use verona_store::objects::{MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::{TokenEstimator, fit_to_budget};
 use verona_tools::result::{ToolContent, ToolResult};
