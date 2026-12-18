@@ -117,7 +117,7 @@ Other sections can still take individual keys from host settings only, without a
 
 ### MCP servers
 
-Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. Use `url` for a Streamable HTTP endpoint.
+Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. Use `url` for a Streamable HTTP endpoint. Verona allows 10 seconds to connect to a Streamable HTTP server, identifies itself with a `verona/<version>` user agent and does not follow redirects.
 
 ```toml
 [mcp.servers.notes]

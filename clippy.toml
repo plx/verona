@@ -48,16 +48,17 @@ disallowed-methods = [
     { path = "std::time::SystemTime::elapsed", reason = "reads the wall clock: compare with a time from the injected clock (#762)" },
     { path = "std::time::Instant::now", reason = "use tokio::time::Instant, which follows tokio's paused test clock, or the injected clock (#762)" },
 
-    # HTTP clients. HttpClient applies the connect timeout, user agent and
+    # HTTP clients. verona_provider::http's HttpClient, and BlockingHttpClient
+    # for synchronous interfaces, apply the connect timeout, user agent and
     # proxy settings that a bare reqwest client lacks.
     { path = "reqwest::Client::new", reason = "build HTTP clients through verona_provider::http::HttpClient" },
     { path = "reqwest::Client::builder", reason = "build HTTP clients through verona_provider::http::HttpClient" },
     { path = "reqwest::ClientBuilder::new", reason = "build HTTP clients through verona_provider::http::HttpClient" },
     { path = "reqwest::get", reason = "build HTTP clients through verona_provider::http::HttpClient" },
-    { path = "reqwest::blocking::Client::new", reason = "build HTTP clients through verona_provider::http::HttpClient" },
-    { path = "reqwest::blocking::Client::builder", reason = "build HTTP clients through verona_provider::http::HttpClient" },
-    { path = "reqwest::blocking::ClientBuilder::new", reason = "build HTTP clients through verona_provider::http::HttpClient" },
-    { path = "reqwest::blocking::get", reason = "build HTTP clients through verona_provider::http::HttpClient" },
+    { path = "reqwest::blocking::Client::new", reason = "build blocking HTTP clients through verona_provider::http::BlockingHttpClient" },
+    { path = "reqwest::blocking::Client::builder", reason = "build blocking HTTP clients through verona_provider::http::BlockingHttpClient" },
+    { path = "reqwest::blocking::ClientBuilder::new", reason = "build blocking HTTP clients through verona_provider::http::BlockingHttpClient" },
+    { path = "reqwest::blocking::get", reason = "build blocking HTTP clients through verona_provider::http::BlockingHttpClient" },
 
     # The process environment. verona-config and verona-credentials resolve
     # environment variables and pass the values in, so the rest of the

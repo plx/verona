@@ -7665,6 +7665,7 @@ dependencies = [
  "url",
  "verona-config",
  "verona-process",
+ "verona-provider",
  "verona-types",
  "wiremock",
 ]
@@ -7797,6 +7798,7 @@ dependencies = [
  "verona-credentials",
  "verona-exec",
  "verona-model",
+ "verona-provider",
  "verona-roles",
  "verona-tools",
  "verona-tools-session",
@@ -7864,6 +7866,7 @@ dependencies = [
  "verona-content",
  "verona-exec",
  "verona-model",
+ "verona-provider",
  "verona-tools-fs",
  "verona-types",
  "wiremock",

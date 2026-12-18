@@ -12,7 +12,10 @@ use verona_prompt::attachments::{
     Attachment, AttachmentError, AttachmentLimits, AttachmentResolver, Mention, Origin,
 };
 use verona_types::{LineNumber, LineRange};
-use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{header, path},
+};
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -209,6 +212,37 @@ async fn explicit_urls_are_fetched_once_with_original_and_effective_provenance()
     assert_eq!(
         serde_json::from_slice::<Attachment>(&serde_json::to_vec(&fetched).unwrap()).unwrap(),
         fetched
+    );
+}
+
+#[tokio::test]
+async fn url_fetches_send_the_verona_user_agent_and_recheck_every_redirect() {
+    let server = MockServer::start().await;
+    Mock::given(path("/identified"))
+        .and(header("user-agent", verona_provider::http::USER_AGENT))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes("identified fixture"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/credentials"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", "http://user:pass@127.0.0.1:9/elsewhere"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let fixture = Fixture::new();
+    let env = fixture.environment();
+    let resolver = AttachmentResolver::new(&env, AttachmentLimits::default()).unwrap();
+    let mention: Mention = format!("{}/identified", server.uri()).parse().unwrap();
+    let fetched = resolver.resolve(&mention).await.unwrap();
+    assert_eq!(text(&fetched, 1), "identified fixture");
+    let mention: Mention = format!("{}/credentials", server.uri()).parse().unwrap();
+    let error = resolver.resolve(&mention).await.unwrap_err();
+    assert!(
+        matches!(&error, AttachmentError::Http(e) if e.is_redirect()),
+        "{error:?}"
     );
 }
 
