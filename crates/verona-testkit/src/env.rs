@@ -1,13 +1,14 @@
 //! On-off switches that tests read from the environment. Owned by #915.
 //!
 //! A test that can rewrite its checked-in files instead of comparing with
-//! them, or a harness that can record instead of replay, asks [`flag`]
-//! whether its switch is on. Every switch therefore reads its value the same
-//! way: unset, empty, `0`, `false`, `no` and `off` mean off, and any other
-//! value means on.
+//! them, or a harness that can record instead of replay, or a test that can
+//! keep its scratch project, asks [`flag`] whether its switch is on. Every
+//! switch therefore reads its value the same way: unset, empty, `0`,
+//! `false`, `no` and `off` mean off, and any other value means on.
 //!
 //! | Variable | When on |
 //! | --- | --- |
+//! | `VERONA_KEEP_EXAMPLE` | verona-cli's `inspect_a_finished_command` test keeps its example project and prints its directory and ids. |
 //! | `VERONA_RECORD` | [`CassetteSession`](crate::cassette::CassetteSession) records instead of replaying. |
 //! | `VERONA_UPDATE_CONFIG_REFERENCE` | verona-config's `reference` test rewrites the section table in `docs/configuration.md`. |
 //! | `VERONA_UPDATE_CONVENTIONS_BASELINE` | verona-core's `conventions` test rewrites `conventions.baseline` to the debt that remains. |

@@ -246,7 +246,7 @@ async fn exercise(granted: bool) -> (TempDir, Value) {
 #[tokio::test]
 async fn inspect_a_finished_command() {
     let (tmp, ids) = exercise(true).await;
-    if std::env::var("VERONA_KEEP_EXAMPLE").as_deref() == Ok("1") {
+    if verona_testkit::env::flag("VERONA_KEEP_EXAMPLE") {
         fs::write(tmp.path().join("ids.json"), format!("{ids}\n")).expect("example IDs");
         println!("Example directory: {}", tmp.keep().display());
         println!("{ids}");
