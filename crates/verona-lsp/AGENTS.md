@@ -32,7 +32,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - `AuthorizedFile` is built only from a `CheckedPath`.
-  `[lsp.diagnostics]` durations are integers until #774.
+  `[lsp.diagnostics]` durations are `verona_types::Millis`.
 
 ## Tests
 
