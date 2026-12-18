@@ -312,7 +312,8 @@ fn only_the_host_can_enable_jev_or_supply_its_credentials() {
     .unwrap();
     let mut config = Config::from_layers(Schema::builtin(), vec![project.clone()]).unwrap();
     config.set_workspace_trusted(true);
-    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new());
+    let resolver =
+        CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None);
     assert!(
         JevBackend::from_config(&config, &resolver)
             .unwrap()
@@ -338,7 +339,7 @@ fn only_the_host_can_enable_jev_or_supply_its_credentials() {
         Err(JevError::Credential)
     ));
     let env = BTreeMap::from([("OPENROUTER_API_KEY".to_owned(), "fixture-only".to_owned())]);
-    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), env);
+    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), env, None);
     let client = JevBackend::from_config(&config, &resolver)
         .unwrap()
         .unwrap();

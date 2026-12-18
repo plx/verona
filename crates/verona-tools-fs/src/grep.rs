@@ -49,7 +49,7 @@ use ignore::overrides::{Override, OverrideBuilder};
 use ignore::types::{Types, TypesBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind, Roots};
 use verona_syntax::structural::Query;
 use verona_tools::context::{CancellationToken, ToolContext};
 use verona_tools::meta::ToolMeta;
@@ -58,7 +58,7 @@ use verona_tools::tool::Tool;
 use verona_types::ByteSize;
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
-use crate::ignore::{IgnoreMatcher, IgnoreOptions, IgnoreStatus};
+use crate::ignore::{AgentAccess, IgnoreMatcher, IgnoreOptions, IgnoreStatus};
 use crate::structural::Dialect;
 use crate::text::{self, DecodeError};
 
@@ -380,7 +380,16 @@ impl Tool for GrepTool {
             }
         };
 
-        let roots: Vec<PathBuf> = env.roots().iter().map(Path::to_path_buf).collect();
+        // The walker applies agent rules below the path, but not rules that
+        // exclude the path itself or a directory above it, nor where a
+        // symbolic link leads, so the path goes through the check every
+        // path-taking tool makes.
+        self.config
+            .ignore
+            .refuse_agent_ignored(env.as_ref(), &target, is_dir, requested, AgentAccess::Read)
+            .await?;
+
+        let roots = env.roots().clone();
         let mut search = Search::new(&self.config, &args, target, is_dir, roots)?;
         search.read_filter = ctx.read_filter();
         let cancel = ctx.cancellation().clone();
@@ -433,8 +442,8 @@ struct Search {
     overrides: Override,
     target: PathBuf,
     is_dir: bool,
-    /// The environment's roots, primary first.
-    roots: Vec<PathBuf>,
+    /// The environment's roots.
+    roots: Roots,
 }
 
 impl Search {
@@ -444,7 +453,7 @@ impl Search {
         args: &GrepArgs,
         target: PathBuf,
         is_dir: bool,
-        roots: Vec<PathBuf>,
+        roots: Roots,
     ) -> Result<Self, ToolError> {
         let matcher = if let Some(language) = args.structural {
             if args.case_insensitive || args.literal {
@@ -499,7 +508,7 @@ impl Search {
 
     /// Runs the search and formats the result.
     fn run(self, cancel: &CancellationToken) -> Result<ToolResult, ToolError> {
-        let mut agent = self.check_agent_ignore()?;
+        let mut agent = self.agent_matcher();
         let mut run = Run {
             search: &self,
             collector: Collector::new(&self),
@@ -548,34 +557,17 @@ impl Search {
         Ok(run.finish())
     }
 
-    /// Refuses a search path that the agent ignore file excludes, and
-    /// returns the matcher for checking the files under it.
-    ///
-    /// The walker applies agent rules below the path, but not rules that
-    /// exclude the path itself or a directory above it, and a `glob` match
-    /// overrides them, so the agent rules are checked on their own as well.
-    fn check_agent_ignore(&self) -> Result<Option<IgnoreMatcher>, ToolError> {
-        let Some(root) = self
+    /// The matcher for checking the files under the search path against
+    /// the agent rules on their own, since a `glob` match overrides them in
+    /// the walker. The search path itself was checked before the search.
+    fn agent_matcher(&self) -> Option<IgnoreMatcher> {
+        self.ignore.agent_ignore_file.as_ref()?;
+        let root = self
             .roots
             .iter()
             .filter(|root| self.target.starts_with(root))
-            .max_by_key(|root| root.components().count())
-        else {
-            return Ok(None);
-        };
-        let mut matcher = self.ignore.matcher(root.clone());
-        if matcher.check(&self.target, self.is_dir) == IgnoreStatus::AgentIgnored {
-            let file = self
-                .ignore
-                .agent_ignore_file
-                .as_deref()
-                .unwrap_or("agent ignore");
-            return Err(ToolError::permission_denied(format!(
-                "`{}` is excluded by the {file} file, so the agent may not read it.",
-                self.display(&self.target)
-            )));
-        }
-        Ok(Some(matcher))
+            .max_by_key(|root| root.components().count())?;
+        Some(self.ignore.matcher(root.to_path_buf()))
     }
 
     /// The walker for a directory search.
@@ -603,20 +595,6 @@ impl Search {
             .bom_sniffing(true)
             .encoding(encoding);
         builder.build()
-    }
-
-    /// How a path appears in results: relative to the primary root when it
-    /// is under it, absolute otherwise.
-    fn display(&self, path: &Path) -> String {
-        let relative = self
-            .roots
-            .first()
-            .and_then(|primary| path.strip_prefix(primary).ok());
-        match relative {
-            Some(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
-            Some(relative) => relative.display().to_string(),
-            None => path.display().to_string(),
-        }
     }
 }
 
@@ -904,12 +882,12 @@ impl Run<'_> {
             Ok(Sniffed::Text(encoding)) => encoding,
             Err(error) => {
                 self.stats
-                    .record_error(&format!("{}: {error}", self.search.display(path)));
+                    .record_error(&format!("{}: {error}", self.search.roots.display(path)));
                 return Ok(true);
             }
         };
         self.stats.files_searched += 1;
-        let shown = self.search.display(path);
+        let shown = self.search.roots.display(path);
         self.collector.begin_file();
         let mut sink = FileSink {
             collector: &mut self.collector,
@@ -1833,7 +1811,16 @@ mod tests {
         repo.write(".veronaignore", "secrets/\n*.md\n");
         let out = text(&tool(), &repo, json!({"pattern": "add", "glob": "*.md"})).await;
         assert_eq!(out, "No matches found.");
-        for path in ["secrets", "secrets/key.txt"] {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("secrets", repo.0.join("door")).expect("link");
+            std::os::unix::fs::symlink("secrets/key.txt", repo.0.join("alias")).expect("link");
+        }
+        let mut refused = vec!["secrets", "secrets/key.txt", "src/../secrets/key.txt"];
+        if cfg!(unix) {
+            refused.extend(["door", "door/key.txt", "alias"]);
+        }
+        for path in refused {
             let result = run(&tool(), &repo, json!({"pattern": "add", "path": path})).await;
             assert!(result.is_error, "{path}");
             assert!(

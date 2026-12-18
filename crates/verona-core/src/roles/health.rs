@@ -9,7 +9,7 @@ use verona_model::refs::Timestamp;
 use verona_provider::error::ProviderError;
 use verona_provider::ratelimit::RateLimitError;
 use verona_provider::retry::GiveUpReason;
-use verona_roles::prefs::ProviderId;
+use verona_types::ProviderId;
 
 use crate::r#loop::InvocationFailure;
 
@@ -132,7 +132,6 @@ impl HealthChange {
             .retry_after()
             .unwrap_or_default()
             .max(Duration::from_secs(30));
-        let millis = i64::try_from(cooldown.as_millis()).unwrap_or(i64::MAX);
         let now = session.env().clock.now();
         Some(Self::CoolingDown(ProviderCooldown {
             provider: provider.clone(),
@@ -142,7 +141,7 @@ impl HealthChange {
             cause,
             observed_at: now,
             observed_through: session.head(),
-            retry_at: Timestamp::from_millis(now.as_millis().saturating_add(millis)),
+            retry_at: now.saturating_add(cooldown),
         }))
     }
 

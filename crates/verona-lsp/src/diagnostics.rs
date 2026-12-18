@@ -27,7 +27,14 @@ pub enum Mode {
     OnRequest,
 }
 
-/// Host-owned lsp.diagnostics settings.
+/// The `[lsp.diagnostics]` settings.
+///
+/// [`Registry::from_config`] reads them from the execution settings, as it
+/// does server definitions: the host layers, plus the project and
+/// checkout-local layers once the checkout is trusted. A trusted checkout can
+/// therefore turn diagnostics on for the servers it may already define.
+/// [`Registry::tools`] is the one `[lsp]` setting that only host settings
+/// control.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {

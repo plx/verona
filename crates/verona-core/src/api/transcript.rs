@@ -153,7 +153,7 @@ pub(super) fn project(
     let command = client_id(&row);
     let at = row.event_ref();
     let seq = row.seq;
-    let time = row.recorded_at.as_millis();
+    let time = row.recorded_at;
     let attribution = row.attribution.clone().unwrap_or_default();
     let event = AnyEvent::from_raw(row)?;
     state.apply(&event)?;
@@ -353,7 +353,7 @@ fn item_headline(outcome: &Outcome, projection: &Projection, t: &ContextTransiti
             (ActorRef::Harness, [SourceRef::Operation { .. }]) => t
                 .trigger
                 .as_ref()
-                .is_some_and(|trigger| trigger.kind.as_str() == "check_passed"),
+                .is_some_and(|trigger| trigger.kind.as_str() == crate::checks::CHECK_PASSED),
             _ => false,
         }
 }
@@ -504,6 +504,14 @@ mod tests {
                 json!([{"kind":"attachment_path","path":"/w/notes#L12"}]),
                 vec![InputPart::AttachmentPath {
                     path: "/w/notes#L12".into(),
+                    lines: None,
+                }],
+            ),
+            (
+                json!([{"kind":"attachment_path","path":"/w/a.rs","lines":{"start":10,"end":20}}]),
+                vec![InputPart::AttachmentPath {
+                    path: "/w/a.rs".into(),
+                    lines: verona_protocol::command::LineRange::new(10, 20),
                 }],
             ),
         ] {

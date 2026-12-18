@@ -16,8 +16,9 @@ use verona_decision::{
     },
     question::{DecisionQuestion, DecisionState},
 };
+use verona_types::time::Timestamp;
 
-use super::{Limits, now};
+use super::Limits;
 
 // The published text context window is a conservative bound on input usage.
 // A failed request without an observed count retains the entire reservation.
@@ -69,7 +70,7 @@ impl Limits {
 #[serde(tag = "record", rename_all = "snake_case", deny_unknown_fields)]
 enum Event {
     Run {
-        started_ms: u64,
+        started_ms: Timestamp,
         freeze: String,
         plan: Plan,
         limits: Limits,
@@ -77,7 +78,7 @@ enum Event {
     Reserved {
         id: String,
         freeze: String,
-        started_ms: u64,
+        started_ms: Timestamp,
         identity: Box<Identity>,
         policy: Policy,
         questions: Vec<DecisionQuestion>,
@@ -237,9 +238,16 @@ impl Ledger {
         Ok(())
     }
 
-    pub(super) fn start(&mut self, plan: &Plan, freeze: &str, limits: &Limits) -> Result<()> {
+    /// Appends the header of a run that started at `now`.
+    pub(super) fn start(
+        &mut self,
+        plan: &Plan,
+        freeze: &str,
+        limits: &Limits,
+        now: Timestamp,
+    ) -> Result<()> {
         self.append(Event::Run {
-            started_ms: now(),
+            started_ms: now,
             freeze: freeze.into(),
             plan: plan.clone(),
             limits: *limits,
@@ -258,12 +266,14 @@ impl Ledger {
         cost.requests <= limits.requests && cost.tokens <= limits.tokens
     }
 
+    /// Reserves `job`'s budget before it starts at `now`.
     pub(super) fn reserve(
         &mut self,
         job: &Job,
         freeze: &str,
         limits: &Limits,
         request_hash: Option<String>,
+        now: Timestamp,
     ) -> Result<()> {
         let questions = job.policy.questions();
         let credit = if questions.is_empty() {
@@ -274,7 +284,7 @@ impl Ledger {
         self.append(Event::Reserved {
             id: job.id.clone(),
             freeze: freeze.into(),
-            started_ms: now(),
+            started_ms: now,
             identity: Box::new(job.identity.clone()),
             policy: job.policy,
             questions,
@@ -315,14 +325,15 @@ mod tests {
             concurrency: 2,
             attempts: 3,
             timeout_ms: verona_decision::subq::SubqTimeout::new(1000).unwrap(),
-            stop_unix: Some(1),
+            stop_unix: Some(Timestamp::from_unix_secs(1)),
         };
+        let now = Timestamp::from_millis(500);
         {
             let mut log = Ledger::open(&path, true)?;
-            log.start(&plan, &freeze, &limits)?;
-            log.reserve(&jobs[1], &freeze, &limits, None)?;
+            log.start(&plan, &freeze, &limits, now)?;
+            log.reserve(&jobs[1], &freeze, &limits, None, now)?;
             assert!(log.fits(&limits));
-            log.reserve(&jobs[2], &freeze, &limits, None)?;
+            log.reserve(&jobs[2], &freeze, &limits, None, now)?;
             assert!(!log.fits(&limits));
             let mut failure = jobs[1].empty(Status::RateLimited);
             failure.attempts = vec![serde_json::json!({"status":429}); 2];
@@ -335,6 +346,7 @@ mod tests {
         assert!(log.complete(&jobs[1].id) && log.complete(&jobs[2].id));
         assert_eq!(log.records[&jobs[1].id].status, Status::RateLimited);
         assert_eq!(log.records[&jobs[2].id].status, Status::Uncertain);
+        assert_eq!(log.records[&jobs[2].id].started_ms, now);
         assert!(!log.fits(&Limits {
             requests: 8,
             ..limits

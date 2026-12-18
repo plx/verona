@@ -35,13 +35,12 @@ use verona_model::{
     refs::EventRef,
 };
 use verona_provider::adapter::CancelToken;
-use verona_roles::role::RoleId;
 use verona_store::objects::Digest;
-use verona_types::Millis;
+use verona_types::{Millis, RoleId, time::Clock};
 
 use crate::{
     roles::RoleProviders,
-    session::{Clock, Session, SessionError},
+    session::{Session, SessionError},
 };
 use roles::{Binding, Call};
 
@@ -417,7 +416,7 @@ impl Prepared {
         let id = self.event.event_id.to_string();
         let deadline = self.queued + self.request.config.timeout_ms.duration();
         let start = Instant::now();
-        let started_ms = millis(&*self.clock);
+        let started = self.clock.now();
         let mut observation = if self.cancelled || cancel.is_cancelled() {
             Observation::empty(id, Status::Cancelled)
         } else if self.request.context.unavailable {
@@ -432,8 +431,8 @@ impl Prepared {
                 evidence = self.ask(&id, cancel) => evidence?,
             }
         };
-        observation.started_ms = started_ms;
-        observation.ended_ms = millis(&*self.clock);
+        observation.started_ms = started;
+        observation.ended_ms = self.clock.now();
         observation.queued = start.saturating_duration_since(self.queued);
         observation.elapsed = start.elapsed();
         Ok(Completed {
@@ -463,10 +462,6 @@ impl Prepared {
             Call::Skipped(status) => Ok(Observation::empty(id.to_owned(), *status)),
         }
     }
-}
-
-fn millis(clock: &dyn Clock) -> u64 {
-    clock.now().as_millis().try_into().unwrap_or_default()
 }
 
 impl Completed {

@@ -10,7 +10,9 @@ Words common to all adapters, such as lowering and extras key, are in the
 
 - **Deployment selector**: what picks the deployed model, which differs per
   cloud. All are plain strings checked in constructors or at lowering; #789
-  types the Vertex and Azure ones, and #786 parses the Bedrock model id.
+  types the Vertex and Azure ones. `claude`
+  (`crates/verona-catalog/src/bedrock.rs`) reads the Bedrock model id with
+  `ModelIdParts`.
 - **Bedrock model id**: `CanonicalRequest.model` for `Bedrock`
   (`crates/verona-provider-cloud/src/bedrock.rs`) is a catalog name such as
   `claude-sonnet-4-6`, a foundation id such as `anthropic.claude-sonnet-4-6`,

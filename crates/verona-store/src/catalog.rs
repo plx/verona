@@ -35,9 +35,13 @@ use verona_model::event::JournalEvent;
 #[cfg(test)]
 use verona_model::event::RawEvent;
 use verona_model::id::{EventId, SessionId};
-use verona_model::refs::{ActorRef, EventRef};
+use verona_model::refs::{ActorRef, EventRef, Timestamp};
+use verona_model::state::SessionStatus;
 
-use crate::journal::{Journal, JournalError, Seq, SqlText, StoredEvent, UnixMillis};
+use crate::journal::{
+    Journal, JournalError, NegativeSeq, Seq, SqlText, StoredEvent, UnstorableSeq, seq_from_sql,
+    seq_to_sql,
+};
 use crate::schema::{self, SchemaError, StoreOptions};
 
 /// The catalog's schema migrations, in the order they apply. Append new
@@ -126,8 +130,8 @@ impl FromStr for LinkKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CatalogFact {
-    /// The session's status, in the data model's vocabulary.
-    Status(String),
+    /// The session's status (spec 3.8).
+    Status(SessionStatus),
     /// The session's title.
     Title(String),
     /// The session's working directory.
@@ -215,9 +219,9 @@ impl CatalogIndexer for ModelIndexer {
         let link = |kind, to| CatalogFact::Link { kind, to };
         let mut facts = match event.data {
             Payload::SessionCreated(_) | Payload::SessionResumed(_) => {
-                vec![CatalogFact::Status("active".to_owned())]
+                vec![CatalogFact::Status(SessionStatus::Active)]
             }
-            Payload::SessionSealed(_) => vec![CatalogFact::Status("sealed".to_owned())],
+            Payload::SessionSealed(_) => vec![CatalogFact::Status(SessionStatus::Sealed)],
             Payload::SessionRenamed(renamed) => vec![CatalogFact::Title(renamed.title)],
             Payload::SessionProjectAssigned(assigned) => vec![
                 assigned
@@ -274,11 +278,11 @@ pub struct SessionRecord {
     /// The last sequence number of the session that the catalog has indexed.
     pub head: Seq,
     /// When the session's first event was recorded, if it has one.
-    pub created_at: Option<UnixMillis>,
+    pub created_at: Option<Timestamp>,
     /// When the session's latest event was recorded, if it has one.
-    pub last_used_at: Option<UnixMillis>,
+    pub last_used_at: Option<Timestamp>,
     /// The latest status the session recorded.
-    pub status: Option<String>,
+    pub status: Option<SessionStatus>,
     /// The latest title the session recorded.
     pub title: Option<String>,
     /// The latest working directory the session recorded.
@@ -689,10 +693,10 @@ impl RawSession {
         Ok(SessionRecord {
             session_id: parse_session(self.session_id)?,
             file: PathBuf::from(self.file),
-            head: from_sql_seq(self.head)?,
-            created_at: self.created_at.map(UnixMillis),
-            last_used_at: self.last_used_at.map(UnixMillis),
-            status: self.status,
+            head: seq_from_sql(self.head, "head")?,
+            created_at: self.created_at.map(Timestamp::from_millis),
+            last_used_at: self.last_used_at.map(Timestamp::from_millis),
+            status: self.status.map(parse_status).transpose()?,
             title: self.title,
             working_dir: self.working_dir,
         })
@@ -706,18 +710,26 @@ fn parse_session(value: String) -> Result<SessionId, CatalogError> {
     })
 }
 
-fn from_sql_seq(value: i64) -> Result<Seq, CatalogError> {
-    u64::try_from(value)
-        .map(Seq::new)
-        .map_err(|_| CatalogError::Corrupt {
-            what: "head",
-            value: value.to_string(),
-        })
+fn parse_status(value: String) -> Result<SessionStatus, CatalogError> {
+    value.parse().map_err(|_| CatalogError::Corrupt {
+        what: "status",
+        value,
+    })
 }
 
-fn to_sql_seq(seq: Seq) -> Result<i64, CatalogError> {
-    i64::try_from(seq.get())
-        .map_err(|_| CatalogError::Journal(JournalError::OutOfRange("sequence number")))
+impl From<UnstorableSeq> for CatalogError {
+    fn from(err: UnstorableSeq) -> Self {
+        Self::Journal(err.into())
+    }
+}
+
+impl From<NegativeSeq> for CatalogError {
+    fn from(NegativeSeq { what, value }: NegativeSeq) -> Self {
+        Self::Corrupt {
+            what,
+            value: value.to_string(),
+        }
+    }
 }
 
 fn indexed_head(conn: &Connection, session: &SessionId) -> Result<Seq, CatalogError> {
@@ -725,7 +737,7 @@ fn indexed_head(conn: &Connection, session: &SessionId) -> Result<Seq, CatalogEr
         .prepare_cached("SELECT head FROM sessions WHERE session_id = ?1")?
         .query_row([SqlText(session)], |row| row.get(0))
         .optional()?;
-    head.map_or(Ok(Seq::ZERO), from_sql_seq)
+    head.map_or(Ok(Seq::ZERO), |head| Ok(seq_from_sql(head, "head")?))
 }
 
 /// Indexes `events`, which must follow `head` with no gap, into the
@@ -769,8 +781,8 @@ fn index_events(
     }
 
     if let (Some(first), Some(latest)) = (
-        events.first().map(|event| event.recorded_at.0),
-        events.last().map(|event| event.recorded_at.0),
+        events.first().map(|event| event.recorded_at.as_millis()),
+        events.last().map(|event| event.recorded_at.as_millis()),
     ) {
         tx.prepare_cached(
             "UPDATE sessions
@@ -779,7 +791,7 @@ fn index_events(
                  last_used_at = ?4
              WHERE session_id = ?1",
         )?
-        .execute((SqlText(session), to_sql_seq(next)?, first, latest))?;
+        .execute((SqlText(session), seq_to_sql(next)?, first, latest))?;
     }
     Ok(next)
 }
@@ -790,7 +802,7 @@ fn apply_fact(
     event_id: &str,
     fact: CatalogFact,
 ) -> Result<(), CatalogError> {
-    let set = |column: &str, value: Option<String>| -> Result<(), CatalogError> {
+    let set = |column: &str, value: Option<&str>| -> Result<(), CatalogError> {
         tx.prepare_cached(&format!(
             "UPDATE sessions SET {column} = ?2 WHERE session_id = ?1"
         ))?
@@ -798,9 +810,9 @@ fn apply_fact(
         Ok(())
     };
     match fact {
-        CatalogFact::Status(status) => set("status", Some(status)),
-        CatalogFact::Title(title) => set("title", Some(title)),
-        CatalogFact::WorkingDir(dir) => set("working_dir", Some(dir)),
+        CatalogFact::Status(status) => set("status", Some(status.as_str())),
+        CatalogFact::Title(title) => set("title", Some(&title)),
+        CatalogFact::WorkingDir(dir) => set("working_dir", Some(&dir)),
         CatalogFact::ClearWorkingDir => set("working_dir", None),
         CatalogFact::Link { kind, to } => {
             tx.prepare_cached(
@@ -831,7 +843,7 @@ mod tests {
             id: evt(n),
             kind: EventKind::parse(kind),
             schema_version: 1,
-            recorded_at: UnixMillis(at),
+            recorded_at: Timestamp::from_millis(at),
             payload: payload.as_bytes().to_vec(),
         }
     }
@@ -903,8 +915,8 @@ mod tests {
                 session_id: a,
                 file: file.to_path_buf(),
                 head: Seq::new(4),
-                created_at: Some(UnixMillis(10)),
-                last_used_at: Some(UnixMillis(40)),
+                created_at: Some(Timestamp::from_millis(10)),
+                last_used_at: Some(Timestamp::from_millis(40)),
                 status: None,
                 title: Some("second".to_owned()),
                 working_dir: None,
@@ -979,6 +991,54 @@ mod tests {
                 matches!(
                     read,
                     Err(CatalogError::Corrupt { what: "event ID", ref value }) if value == "e1"
+                ),
+                "{read:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_damaged_head_or_status_is_corrupt() {
+        let a: SessionId = SequentialIdGen::new().next_id();
+        let journal = SqliteJournal::open_in_memory().expect("journal");
+        let catalog = Catalog::open_in_memory().expect("catalog");
+        journal
+            .append(&a, Seq::ZERO, &[event(1, "k", 1, "")])
+            .expect("append");
+        catalog
+            .catch_up(&a, Path::new("a.db"), &journal, &EnvelopeOnly)
+            .expect("catch up");
+
+        catalog
+            .conn()
+            .execute("UPDATE sessions SET status = 'archived'", [])
+            .expect("damage the status");
+        for read in [catalog.session(&a).map(drop), catalog.sessions().map(drop)] {
+            assert!(
+                matches!(
+                    read,
+                    Err(CatalogError::Corrupt { what: "status", ref value }) if value == "archived"
+                ),
+                "{read:?}"
+            );
+        }
+
+        // The table's CHECK rules a negative head out, so only a damaged
+        // database can hold one.
+        let conn = catalog.conn();
+        conn.pragma_update(None, "ignore_check_constraints", true)
+            .expect("pragma");
+        conn.execute("UPDATE sessions SET head = -1, status = 'sealed'", [])
+            .expect("damage the head");
+        drop(conn);
+        for read in [
+            catalog.session(&a).map(drop),
+            catalog.indexed_head(&a).map(drop),
+        ] {
+            assert!(
+                matches!(
+                    read,
+                    Err(CatalogError::Corrupt { what: "head", ref value }) if value == "-1"
                 ),
                 "{read:?}"
             );
@@ -1095,7 +1155,7 @@ mod tests {
                     b.event("session.project_assigned", json!({
                         "project_id": "p", "basis": "declared", "working_directory": dir
                     }));
-                    b.events.last_mut().unwrap().recorded_at = verona_model::refs::Timestamp::from_millis(*time);
+                    b.events.last_mut().unwrap().recorded_at = Timestamp::from_millis(*time);
                 }
                 let journal = SqliteJournal::open_in_memory().unwrap();
                 let catalog = Catalog::open_in_memory().unwrap();
@@ -1108,8 +1168,8 @@ mod tests {
                 let incremental = catalog.session(&b.session).unwrap().unwrap();
                 let (dir, time) = events.last().unwrap();
                 proptest::prop_assert_eq!(incremental.working_dir.as_ref(), dir.as_ref());
-                proptest::prop_assert_eq!(incremental.created_at, Some(UnixMillis(1001)));
-                proptest::prop_assert_eq!(incremental.last_used_at, Some(UnixMillis(*time)));
+                proptest::prop_assert_eq!(incremental.created_at, Some(Timestamp::from_millis(1001)));
+                proptest::prop_assert_eq!(incremental.last_used_at, Some(Timestamp::from_millis(*time)));
                 catalog.rebuild([CatalogSource { session_id: b.session, file, journal: &journal }], &ModelIndexer).unwrap();
                 proptest::prop_assert_eq!(catalog.session(&b.session).unwrap(), Some(incremental));
             }
@@ -1199,7 +1259,7 @@ mod tests {
             }
 
             let record = catalog.session(&a.session).expect("read").expect("present");
-            assert_eq!(record.status.as_deref(), Some("sealed"));
+            assert_eq!(record.status, Some(SessionStatus::Sealed));
             assert_eq!(record.title.as_deref(), Some("Cited"));
             assert_eq!(record.working_dir.as_deref(), Some("/work"));
             assert_eq!(record.head, Seq::new(13));
@@ -1311,7 +1371,7 @@ mod tests {
                         id: ids.next_id(),
                         kind: EventKind::SessionCreated,
                         schema_version: 1,
-                        recorded_at: UnixMillis(1),
+                        recorded_at: Timestamp::from_millis(1),
                         payload: b"{}".to_vec(),
                     }],
                 )

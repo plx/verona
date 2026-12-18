@@ -13,12 +13,12 @@ use verona_decision::{
 };
 use verona_roles::{
     config::load_roles,
-    prefs::{ModelId, ProviderId},
     resolve::{
         Availability, ModelCatalog, ModelInfo, ProviderAvailability, Resolver, ResolverInput, Trace,
     },
-    role::{RoleId, RoleKind},
+    role::RoleKind,
 };
+use verona_types::{ModelId, ProviderId, RoleId};
 
 use super::{Backend, Context, Error, Point, Purpose, Registry, Subject};
 use crate::{roles::RoleProviders, session::Session};
@@ -31,7 +31,7 @@ pub const APPROVAL_ASSESSMENT: &str = "approval_assessment";
 /// How the requested role in [`Point`] was resolved at preparation time.
 /// The requested model is recorded in [`super::Request::model`]. The trace
 /// explains every provider skip and fallback without credential values.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "resolution", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoleResolution {
     /// The resolver selected a transport. Dispatch can still fail.

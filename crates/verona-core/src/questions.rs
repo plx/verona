@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::sync::{oneshot, watch};
+use verona_config::schema::ASK_USER;
 use verona_content::item::{Item, Role};
 use verona_model::{id::OperationId, refs::ActorRef};
 use verona_protocol::{
@@ -204,7 +205,7 @@ impl QuestionHost for Host {
             .with_writer(|session| {
                 session
                     .settings()
-                    .map(|s| s.ambient.get("ask_user").cloned())
+                    .map(|s| s.ambient.get(ASK_USER.name).cloned())
             })
             .await
             .map_err(failed)?

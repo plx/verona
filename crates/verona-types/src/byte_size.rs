@@ -9,6 +9,15 @@
 //! through [`ByteSize::approximate`]: `1.5 KiB`, `16.0 MiB`. Code names the
 //! approximate form where it uses it, so a limit is never rounded by
 //! accident.
+//!
+//! # Rules
+//!
+//! - Keep `Display` exact: `N MiB`, `N KiB` or `N bytes`. Tool descriptions
+//!   print it and are frozen into session preambles, so a changed rule
+//!   changes text that sessions already stored.
+//! - Offer a rounded form only as a named method, as
+//!   [`ByteSize::approximate`] is.
+//! - Keep the conversion to `usize` checked, as [`ByteSize::to_usize`] is.
 
 use core::fmt;
 

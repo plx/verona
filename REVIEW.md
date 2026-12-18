@@ -82,9 +82,7 @@ before they ask for review.
   counts characters. ([GLOSSARY.md](GLOSSARY.md#bytes-characters-and-lines))
 - Code picks behavior from what a thing declares, such as adapter metadata,
   tool metadata or a catalog entry, not by comparing its id or name with a
-  string. Today `with_adapter` in
-  `crates/verona-core/src/scope_tools/materialize.rs` compares the adapter id.
-  (#731, [GLOSSARY.md](GLOSSARY.md#provider))
+  string. ([GLOSSARY.md](GLOSSARY.md#provider))
 
 ## Errors
 
@@ -174,8 +172,12 @@ before they ask for review.
   constructor, with a comment saying so. (#758)
 - A lint exception is `#[expect(lint, reason = "...")]` on the smallest item
   that needs it, never `#[allow]` and never crate-wide. An `expect` fails the
-  build once its lint stops firing; an `allow` goes stale. Today 25 `#[allow]`
-  attributes remain under `crates/`. (#723)
+  build once its lint stops firing; an `allow` goes stale. Clippy's
+  `allow_attributes` and the `lint_exceptions_are_expectations` test in
+  `crates/verona-core/tests/workspace_layout.rs` enforce this. The one
+  `#[allow]` left, on the fold harness that two crates compile in
+  `crates/verona-model/tests/invariants.rs`, carries
+  `#[expect(clippy::allow_attributes)]`. (#723)
 
 ## Tests
 
@@ -193,8 +195,8 @@ Each crate's `REVIEW.md` lists the risks specific to that crate and links
 back here. A crate with no specific risks says so in one line.
 
 - [`verona-types`](crates/verona-types/REVIEW.md): no-I/O dependency list,
-  spec-named types, macro output in every crate, exact equality behind
-  `Borrow<str>`, absolute macro paths, secrets.
+  spec-named types, each module's stated rules, macro output in every
+  crate, exact equality behind `Borrow<str>`, absolute macro paths, secrets.
 - [`verona-model`](crates/verona-model/REVIEW.md): spec first, recorded
   events and schema versions, raw fallback, no I/O and a pure reducer,
   constructors that prove a check, new ids and their prefixes, new event

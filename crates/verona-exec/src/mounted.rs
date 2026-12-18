@@ -227,6 +227,10 @@ impl Environment for MountedEnvironment {
         self.files.physical_path(path).await
     }
 
+    async fn read_link(&self, path: &Path) -> EnvResult<Option<PathBuf>> {
+        self.files.read_link(path).await
+    }
+
     async fn remove_file(&self, path: &Path) -> EnvResult<()> {
         self.files.remove_file(path).await
     }

@@ -38,8 +38,8 @@ to `verona-tools-fs`.
   reported in the unit it is enforced in. A byte limit is written with
   `ByteSize`'s exact `Display`, formatted from the value it enforces; only
   a measured size, such as a file's length in `FileTooLarge`, uses
-  `ByteSize::approximate`. Today read, write, grep and glob each display
-  paths their own way (#771).
+  `ByteSize::approximate`. Every tool shows a workspace path with
+  `Roots::display`.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines),
   [GLOSSARY.md](../../GLOSSARY.md#paths))
 - Walks, searches and image and PDF work run in `spawn_blocking`, and each walk

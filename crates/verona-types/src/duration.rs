@@ -41,6 +41,17 @@
 //! );
 //! # Ok::<(), serde_json::Error>(())
 //! ```
+//!
+//! # Rules
+//!
+//! - Read and write a bare whole number of the unit. Serialize exactly the
+//!   number that was read, so no stored or configured value changes.
+//! - Check the bounds in every way to build one: `new`, `TryFrom<u64>`,
+//!   `FromStr` and `Deserialize`. Nothing else builds one.
+//! - A setting that moves to one of these types keeps its key, its integer
+//!   form and the range it accepted, so no value changes meaning.
+//! - Move a value to wider bounds only through `widen`, which does not
+//!   compile for narrower ones.
 
 use core::{fmt, str::FromStr};
 use std::time::Duration;

@@ -8,8 +8,8 @@ to `verona-tools-patch`.
   `allows(given, physical)` for each one, and `PatchTool` allows only a
   spelling whose physical target is the one the host authorized in
   `PatchAccess`. `recheck` compares the target and its bytes again before each
-  mutation. A new hunk kind or path goes through all three. Today the given and
-  physical paths are plain `PathBuf`s, told apart only by position (#771).
+  mutation. A new hunk kind or path goes through all three. The given path is a
+  `Path` and the physical one a `Physical`, so the two cannot be swapped.
 - `apply_patch` shares the `FileStateTracker` of the file tools: an existing
   file matches its last read, overwriting or deleting a whole file needs a full
   read, and a contextual update keeps the extent of a partial read. A failure

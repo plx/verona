@@ -1,6 +1,10 @@
 //! Exercise the real OS boundary in a fresh worker (#215).
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona-nono worker as a child process, and the separately built worker links no Verona crate"
+)]
 
 use std::{
     env, fs,
