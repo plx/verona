@@ -18,8 +18,8 @@ fn json_output(result: &Output) -> Value {
 async fn shadow_does_not_deny_the_read_and_exports_an_offline_report() {
     let server = MockServer::start().await;
     let fixture = Fixture::new();
-    std::fs::write(fixture.0.join("greeting.txt"), "outcome-only").unwrap();
-    let config = fixture.0.join("home/config");
+    std::fs::write(fixture.root.join("greeting.txt"), "outcome-only").unwrap();
+    let config = fixture.root.join("home/config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
@@ -94,7 +94,7 @@ confidence=1.0
 
 async fn replay(fixture: &Fixture, dataset: &Value) {
     let save = |name: &str, content: &Value| {
-        std::fs::write(fixture.0.join(name), content.to_string()).expect("write replay fixture");
+        std::fs::write(fixture.root.join(name), content.to_string()).expect("write replay fixture");
     };
     let mut corpus = dataset["corpus"].clone();
     save("corpus", &corpus);

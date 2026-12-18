@@ -26,6 +26,7 @@ url = { workspace = true }
 verona-commands = { workspace = true }
 verona-credentials = { workspace = true }
 verona-exec = { workspace = true }
+verona-provider = { workspace = true }
 verona-roles = { workspace = true }
 verona-tools = { workspace = true }
 verona-tools-session = { workspace = true }

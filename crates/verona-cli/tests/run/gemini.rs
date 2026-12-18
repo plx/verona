@@ -47,14 +47,14 @@ async fn google_role_keeps_signed_call_order_when_the_scheduler_settles_the_read
         .mount(&server)
         .await;
     let project = Fixture::new();
-    let skill = project.0.join(".verona/skills/guide");
+    let skill = project.root.join(".verona/skills/guide");
     std::fs::create_dir_all(&skill).unwrap();
     std::fs::write(
         skill.join("SKILL.md"),
         "---\nname: guide\ndescription: Read greetings.\n---\nIdentify the local greeting.\n",
     )
     .unwrap();
-    std::fs::write(project.0.join("greeting.txt"), "a local greeting").unwrap();
+    std::fs::write(project.root.join("greeting.txt"), "a local greeting").unwrap();
     let result = google(&project, &server, "run")
         .args([
             "Load guide and read greeting.txt.",

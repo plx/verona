@@ -531,8 +531,6 @@ fn create_dir(dir: &Path) -> Result<(), LayoutError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use verona_model::event::EventKind;
     use verona_model::id::{EventId, SequentialIdGen};
     use verona_model::refs::Timestamp;
@@ -542,31 +540,9 @@ mod tests {
     use crate::catalog::{CatalogFact, IndexError, LinkKind, SessionLink};
     use crate::objects::{MediaType, ObjectStore};
 
-    /// A directory under the system temp dir, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "verona-store-layout-{}-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed),
-                SystemClock.now().as_millis(),
-            ));
-            fs::create_dir_all(&path).expect("create temp dir");
-            Self(path)
-        }
-
-        fn project(&self) -> PathBuf {
-            self.0.join("projects").join("demo")
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    /// The project directory in `tmp`.
+    fn project(tmp: &tempfile::TempDir) -> PathBuf {
+        tmp.path().join("projects").join("demo")
     }
 
     /// Reads `title:<text>`, `status:<status>`, `cwd:<path>` and
@@ -634,8 +610,8 @@ mod tests {
 
     #[test]
     fn sessions_write_separate_files_and_share_objects() {
-        let tmp = TempDir::new();
-        let store = open(&tmp.project());
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let store = open(&project(&tmp));
         let (a, b) = two_sessions(&store);
 
         let a_file = store.session_path(&a);
@@ -652,14 +628,14 @@ mod tests {
 
         // One object store under the project, shared by every session.
         let objects = store.objects();
-        assert_eq!(objects.root(), objects_dir(&tmp.project()));
+        assert_eq!(objects.root(), objects_dir(&project(&tmp)));
         let put = objects
             .put(
                 &MediaType::new("text/plain").expect("media type"),
                 b"shared",
             )
             .expect("put");
-        let reopened = open(&tmp.project());
+        let reopened = open(&project(&tmp));
         assert!(reopened.objects().exists(&put.meta.digest).expect("exists"));
     }
 
@@ -684,8 +660,8 @@ mod tests {
 
     #[test]
     fn opening_a_project_creates_its_layout_owner_only() {
-        let tmp = TempDir::new();
-        let project = tmp.project();
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let project = project(&tmp);
         let store = open(&project);
 
         assert_eq!(store.dir(), project);
@@ -718,8 +694,8 @@ mod tests {
 
     #[test]
     fn appends_keep_the_catalog_current() {
-        let tmp = TempDir::new();
-        let store = open(&tmp.project());
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let store = open(&project(&tmp));
         let (a, b) = two_sessions(&store);
 
         let records = store.catalog().sessions().expect("sessions");
@@ -747,9 +723,9 @@ mod tests {
 
     #[test]
     fn rebuilding_a_deleted_catalog_gives_an_equal_catalog() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().expect("create temp dir");
         let (sessions, links) = {
-            let store = open(&tmp.project());
+            let store = open(&project(&tmp));
             two_sessions(&store);
             let catalog = store.catalog();
             (
@@ -761,7 +737,7 @@ mod tests {
         assert_eq!(links.len(), 1);
 
         for suffix in ["", "-wal", "-shm"] {
-            let path = tmp.project().join(format!("{CATALOG_FILE}{suffix}"));
+            let path = project(&tmp).join(format!("{CATALOG_FILE}{suffix}"));
             match fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -769,7 +745,7 @@ mod tests {
             }
         }
 
-        let store = open(&tmp.project());
+        let store = open(&project(&tmp));
         assert_eq!(store.catalog().sessions().expect("empty"), []);
         store.rebuild_catalog().expect("rebuild");
         assert_eq!(store.catalog().sessions().expect("sessions"), sessions);
@@ -785,8 +761,8 @@ mod tests {
 
     #[test]
     fn sync_catches_up_a_lagging_catalog() {
-        let tmp = TempDir::new();
-        let store = open(&tmp.project());
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let store = open(&project(&tmp));
         let (a, _) = two_sessions(&store);
         let expected = store.catalog().sessions().expect("sessions");
 
@@ -807,23 +783,23 @@ mod tests {
 
     #[test]
     fn locate_reads_only_the_catalog() {
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().expect("create temp dir");
         let (a, b) = {
-            let store = open(&tmp.project());
+            let store = open(&project(&tmp));
             two_sessions(&store)
         };
         // Damage session `b`'s file. Locating either session must not open
         // it, and must not open `a`'s file to locate `a` either.
-        fs::write(tmp.project().join(session_file(&b)), b"not a database").expect("damage b");
+        fs::write(project(&tmp).join(session_file(&b)), b"not a database").expect("damage b");
 
-        let store = open(&tmp.project());
+        let store = open(&project(&tmp));
         assert_eq!(
             store.locate(&a).expect("locate a"),
-            Some(tmp.project().join(session_file(&a)))
+            Some(project(&tmp).join(session_file(&a)))
         );
         assert_eq!(
             store.locate(&b).expect("locate b"),
-            Some(tmp.project().join(session_file(&b)))
+            Some(project(&tmp).join(session_file(&b)))
         );
         assert!(store.open_sessions().is_empty(), "no session was opened");
 
@@ -835,8 +811,8 @@ mod tests {
 
     #[test]
     fn reads_of_unknown_sessions_create_no_files() {
-        let tmp = TempDir::new();
-        let store = open(&tmp.project());
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let store = open(&project(&tmp));
         let id: SessionId = SequentialIdGen::new().next_id();
         assert_eq!(store.head(&id).expect("head"), Seq::ZERO);
         assert_eq!(store.read(&id, Seq::ZERO).expect("read"), []);
@@ -852,8 +828,8 @@ mod tests {
 
     #[test]
     fn stray_files_in_the_sessions_directory_are_skipped() {
-        let tmp = TempDir::new();
-        let store = open(&tmp.project());
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let store = open(&project(&tmp));
         let (a, b) = two_sessions(&store);
         fs::write(store.sessions_dir().join("notes.txt"), b"").expect("write");
         fs::write(store.sessions_dir().join("backup.db"), b"").expect("write");
@@ -867,12 +843,12 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().expect("create temp dir");
         let patient = StoreOptions {
             busy_timeout: Duration::from_secs(60),
         };
         let store = Arc::new(
-            ProjectStore::open_with(tmp.project(), Arc::new(indexer), patient).expect("open"),
+            ProjectStore::open_with(project(&tmp), Arc::new(indexer), patient).expect("open"),
         );
         let ids = SequentialIdGen::new();
         let (slow, fast): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
@@ -931,14 +907,14 @@ mod tests {
             }
         }
 
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().expect("create temp dir");
         // Each open waits this long for the lock below, which leaves the test
         // time to act after one open fails and before the next one does.
         let brief = StoreOptions {
             busy_timeout: Duration::from_secs(2),
         };
         let store = Arc::new(
-            ProjectStore::open_with(tmp.project(), Arc::new(indexer), brief).expect("open"),
+            ProjectStore::open_with(project(&tmp), Arc::new(indexer), brief).expect("open"),
         );
         let session: SessionId = SequentialIdGen::new().next_id();
         let open = || -> JoinHandle<Result<Arc<SqliteJournal>, JournalError>> {
@@ -988,8 +964,8 @@ mod tests {
 
     #[test]
     fn an_append_inside_another_sessions_append_does_not_wait_on_it() {
-        let tmp = TempDir::new();
-        let store = open(&tmp.project());
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let store = open(&project(&tmp));
         let ids = SequentialIdGen::new();
         let (a, b): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
 
@@ -1021,8 +997,8 @@ mod tests {
 
     #[test]
     fn project_store_works_behind_the_journal_trait() {
-        let tmp = TempDir::new();
-        let journal: Box<dyn Journal> = Box::new(open(&tmp.project()));
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let journal: Box<dyn Journal> = Box::new(open(&project(&tmp)));
         let id = SequentialIdGen::new().next_id::<SessionId>();
         journal
             .append(&id, Seq::ZERO, &[event(1, 1, ""), event(2, 2, "")])

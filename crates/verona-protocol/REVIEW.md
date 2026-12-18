@@ -5,8 +5,10 @@ client protocol: its Rust types, the JSON-RPC wire and the generated
 bindings that clients outside the workspace build against.
 
 - Version-1 clients keep working. No method, notification, field, serde tag
-  or variant is renamed or removed, and a field added to anything a client
-  sends is optional (`#[serde(default)]`, as on `Initialize.capabilities`).
+  or variant is renamed or removed (the owner approved one exception: #827
+  removed the two approval events that nothing sent), and a field added to
+  anything a client sends is optional (`#[serde(default)]`, as on
+  `Initialize.capabilities`).
   `initialize` (`src/wire/rpc.rs`) refuses every version but `VERSION`
   (`src/wire.rs`), so raising it cuts off every existing client.
   ([protocol reference](../../docs/protocol.md#out-of-process-clients))
@@ -28,10 +30,7 @@ bindings that clients outside the workspace build against.
 - This crate depends only on `verona-model`, `verona-content` and
   `verona-types`, so a tools, permissions or provider type is mirrored here
   and `verona-core` converts it ([its review notes](../verona-core/REVIEW.md)).
-  A new mirror is built on a production path. Today
-  `Durable::ApprovalRequested` and `ApprovalResolved` are in the schema but
-  nothing builds them, and no issue changes that.
-  ([GLOSSARY.md](GLOSSARY.md))
+  A new mirror is built on a production path ([GLOSSARY.md](GLOSSARY.md)).
 - `serve` (`src/wire/connection.rs`) calls `Connection::frame`,
   `WireEngine::open` and `WireEngine::subscribe` inside its `select!` loop, so
   work that waits goes into the returned future, never into those calls.

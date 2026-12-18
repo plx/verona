@@ -182,7 +182,7 @@ async fn real_rules_observe_both_boundaries_without_switching_model_or_extending
     assert_eq!(replay, live);
     assert_eq!(replay.len(), 2);
     let (route, advice) = &replay[0];
-    assert_eq!(route.point.as_str(), ROUTING);
+    assert_eq!(route.point, ROUTING);
     assert_eq!(route.subject, Subject::Session);
     assert!(
         matches!(&route.resolution, Some(RoleResolution::Selected { backend, language: None, .. }) if backend == "rules")
@@ -199,7 +199,7 @@ async fn real_rules_observe_both_boundaries_without_switching_model_or_extending
     let choice = serde_json::to_string(&route.question).unwrap();
     assert!(choice.contains("Role lite") && choice.contains("Role expert"));
     let (stop, check) = &replay[1];
-    assert_eq!(stop.point.as_str(), STOP_CHECK);
+    assert_eq!(stop.point, STOP_CHECK);
     assert_eq!(
         stop.subject,
         Subject::Invocation {
@@ -380,10 +380,7 @@ async fn exhausted_budget_and_unsupported_rules_do_not_create_a_completion_claim
     assert_eq!(observed.finish_turn_shadow().await, Losses::default());
     let rows = pairs(observed.session());
     assert_eq!(rows.len(), 2);
-    assert!(
-        rows.iter()
-            .all(|(request, _)| request.point.as_str() == ROUTING)
-    );
+    assert!(rows.iter().all(|(request, _)| request.point == ROUTING));
     assert_eq!(rows[0].1.observation.status, Status::Unsupported);
     assert_eq!(rows[1].1.observation.status, Status::Skipped);
 }
@@ -400,7 +397,7 @@ proptest! {
         point.policy = serde_json::from_value(json!({"mode":mode,"threshold":f64::from(threshold)/100.0})).unwrap();
         let try_registry = |p| {
             Registry::new(
-                BTreeMap::from([(DecisionPointKey::new(key).unwrap(), p)]),
+                BTreeMap::from([(key.clone(), p)]),
                 [Backend::Portable(scripted())],
             )
         };

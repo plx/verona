@@ -15,7 +15,7 @@ fn install(f: &Fixture, extra: usize) -> Discovery {
 }
 
 fn install_skill(f: &Fixture, extra: usize, metadata: &str) -> Discovery {
-    let directory = f.0.join("skills");
+    let directory = f.root.join("skills");
     std::fs::create_dir_all(directory.join("guide")).expect("create package");
     let source = format!(
         "---\nname: guide\ndescription: Test package\n{metadata}---\n{MARKER}\n{}",
@@ -24,7 +24,7 @@ fn install_skill(f: &Fixture, extra: usize, metadata: &str) -> Discovery {
     std::fs::write(directory.join("guide/SKILL.md"), source).expect("write guide");
     discover(&[Root {
         directory,
-        boundary: f.0.clone(),
+        boundary: f.root.clone(),
     }])
 }
 
@@ -306,7 +306,7 @@ async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
             .load()
             .unwrap();
         config.set_workspace_trusted(true);
-        policy.skill_grants = verona_skills::grants::Policy::from_config(&config, &f.0).unwrap();
+        policy.skill_grants = verona_skills::grants::Policy::from_config(&config, &f.root).unwrap();
         let provider = ScriptedProvider::new(
             Script::new()
                 .turn(enter("guide"))
@@ -328,7 +328,7 @@ async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
         assert_eq!(grants[0].scope, GrantScope::Attempt { attempt_id });
         h.id()
     };
-    std::fs::remove_file(f.0.join("skills/guide/SKILL.md")).unwrap();
+    std::fs::remove_file(f.root.join("skills/guide/SKILL.md")).unwrap();
     let provider =
         ScriptedProvider::new(Script::new().turn(finish()).turn(Turn::new().text("Done.")));
     let engine = f

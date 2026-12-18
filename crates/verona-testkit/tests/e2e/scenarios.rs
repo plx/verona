@@ -6,7 +6,7 @@
     reason = "VERONA_SIM_SEED replays one interleaving seed"
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use futures::TryStreamExt;
@@ -20,7 +20,7 @@ use verona_core::session::{Session, SessionEnv};
 use verona_exec::local::LocalEnvironment;
 use verona_exec::process::Shell;
 use verona_exec::shell_tool::{SharedEnvironment, ShellTool};
-use verona_model::id::{IdGen, Seq, SessionId, SystemIdGen};
+use verona_model::id::Seq;
 use verona_permissions::rule::{Layer, Rule, ToolSelector};
 use verona_prompt::system::SystemPrompt;
 use verona_protocol::event::ClientEvent;
@@ -35,23 +35,6 @@ use verona_tools::registry::{ToolOrigin, ToolRegistry};
 use verona_tools::tool::Tool;
 use verona_tools_fs::{edit::EditTool, read::ReadTool, state::FileStateTracker};
 
-struct Workspace(PathBuf);
-
-impl Workspace {
-    fn new() -> Self {
-        let unique: SessionId = SystemIdGen.next_id();
-        let path = std::env::temp_dir().join(format!("verona-e2e-{unique}"));
-        std::fs::create_dir(&path).expect("unique test directory");
-        Self(path)
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn storage(path: &Path) -> SessionEnv {
     SessionEnv::new(
         Arc::new(SqliteJournal::open(&path.join("journal.sqlite")).expect("open fixture journal")),
@@ -60,15 +43,15 @@ fn storage(path: &Path) -> SessionEnv {
 }
 
 struct Scenario {
-    files: Workspace,
+    files: tempfile::TempDir,
     model: Arc<ScriptedProvider>,
     agent: AgentLoop,
 }
 
 impl Scenario {
     fn start(script: Script, tools: Vec<Arc<dyn Tool>>) -> Self {
-        let files = Workspace::new();
-        let work = files.0.join("work");
+        let files = tempfile::tempdir().expect("unique test directory");
+        let work = files.path().join("work");
         std::fs::create_dir(&work).expect("create working directory");
         let environment: SharedEnvironment = Arc::new(
             LocalEnvironment::new(&work)
@@ -76,7 +59,7 @@ impl Scenario {
                 .with_shell(Shell::system()),
         );
         let fixtures = Fixtures::new();
-        let env = storage(&files.0)
+        let env = storage(files.path())
             .with_ids(Arc::new(fixtures.ids))
             .with_clock(Arc::new(fixtures.clock));
         let session = Session::create(env).expect("create session");
@@ -119,7 +102,7 @@ impl Scenario {
         let id = self.agent.session().id();
         let live = self.agent.session().state().clone();
         drop(self.agent);
-        let env = storage(&self.files.0);
+        let env = storage(self.files.path());
         let reopened = Session::open(env.clone(), id).expect("reopen session from disk");
         assert_eq!(*reopened.state(), live);
         let reader = SessionReader::open(&env, id).expect("reopen session reader");
@@ -131,7 +114,7 @@ impl Scenario {
             .expect("read durable events");
         let work = self
             .files
-            .0
+            .path()
             .join("work")
             .canonicalize()
             .expect("resolve the workspace");
@@ -220,7 +203,7 @@ async fn read_edit_shell_and_finish() {
             Arc::new(ShellTool::new()),
         ],
     );
-    let file = s.files.0.join("work/answer.txt");
+    let file = s.files.path().join("work/answer.txt");
     std::fs::write(&file, "before\n").unwrap();
     s.agent
         .submit(&Item::text(Role::User, "Change the answer and verify it."))
@@ -259,7 +242,7 @@ async fn interrupt_running_shell_and_continue() {
         .submit(&Item::text(Role::User, "Start the job."))
         .unwrap();
     let steering = s.agent.steering();
-    let ready = s.files.0.join("work/ready");
+    let ready = s.files.path().join("work/ready");
     let (run, _) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(s.agent.run(), async {
             while !ready.exists() {
@@ -412,7 +395,7 @@ async fn closing_a_scope_replaces_its_acknowledgement_with_the_outcome() {
         )])
         .unwrap();
     std::fs::write(
-        s.files.0.join("work/evidence.txt"),
+        s.files.path().join("work/evidence.txt"),
         "attempt-specific evidence\n",
     )
     .unwrap();

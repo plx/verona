@@ -87,9 +87,10 @@ use serde_json::Value;
 use verona_model::id::{
     AttemptId, EventId, InvocationId, MessageId, OperationId, OutcomeId, ScopeId, Seq, SessionId,
 };
+use verona_model::scope::ClosureDisposition;
 use verona_types::time::Timestamp;
 
-use crate::command::{ApprovalAnswer, CommandId, Control, Effort, InputPart, RememberScope};
+use crate::command::{CommandId, Control, Effort, InputPart};
 
 /// JSON Schemas for the `verona-model` types that appear on the wire.
 ///
@@ -423,6 +424,12 @@ impl EphemeralEvent {
 }
 
 /// A recorded fact, as a client sees it. Tagged by `type`.
+///
+/// Approvals are not durable events. A client learns of pending approvals
+/// only from the active writer's `session/approvals` feed, and answers them
+/// with an `answer_approval` command. A replay shows no approval requests or
+/// answers, only their effect on each call: a denied call finishes with
+/// status `denied`.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -517,8 +524,8 @@ pub enum Durable {
         #[cfg_attr(test, ts(optional, as = "Option<_>"))]
         usage: Usage,
     },
-    /// The harness took up a tool call: it will check permissions, perhaps
-    /// ask for approval, and run it.
+    /// The harness took up a tool call, after its permission check and any
+    /// approval. A denied call finishes without running.
     ToolCallStarted {
         /// The operation that tracks the call.
         #[cfg_attr(test, ts(as = "String"))]
@@ -550,11 +557,6 @@ pub enum Durable {
         /// The result.
         result: ToolOutput,
     },
-    /// A tool call needs a person's approval. Answer it with an
-    /// `answer_approval` command.
-    ApprovalRequested(ApprovalRequest),
-    /// An approval request was settled.
-    ApprovalResolved(ApprovalResolution),
     /// A scope attempt opened: a goal the agent is now working on.
     ScopeEntered {
         /// The scope: the goal.
@@ -620,8 +622,6 @@ impl Durable {
             Self::InvocationFinished { .. } => "invocation_finished",
             Self::ToolCallStarted { .. } => "tool_call_started",
             Self::ToolCallFinished { .. } => "tool_call_finished",
-            Self::ApprovalRequested(_) => "approval_requested",
-            Self::ApprovalResolved(_) => "approval_resolved",
             Self::ScopeEntered { .. } => "scope_entered",
             Self::ScopeClosed { .. } => "scope_closed",
             Self::Notice(_) => "notice",
@@ -1035,125 +1035,6 @@ pub struct FileDiff {
     pub unified: String,
 }
 
-/// The question a client puts to a person about one tool call.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ApprovalRequest {
-    /// The request's id. The answer names it.
-    pub approval: ApprovalId,
-    /// The operation the call runs as.
-    #[cfg_attr(test, ts(as = "String"))]
-    #[schemars(with = "OperationIdSchema")]
-    pub operation: OperationId,
-    /// The tool's full name.
-    pub tool: String,
-    /// What the call does, in brief: its command line, the paths it touches,
-    /// or its arguments as compact JSON.
-    pub summary: String,
-    /// Why the harness asked.
-    pub reason: ApprovalReason,
-    /// The harness's explanation, such as
-    /// ``ask: no rule matched and `Bash` is not read-only``.
-    pub explanation: String,
-    /// The allow rule that remembering the approval would add, in rule
-    /// syntax, such as `allow Bash(command "cargo test")`. When absent, no
-    /// rule could cover exactly this call, so a client should offer only
-    /// allowing once and denying.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suggested_rule: Option<String>,
-}
-
-/// Why the harness asked for approval.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum ApprovalReason {
-    /// An ask rule matched the call.
-    Rule {
-        /// The rule, in rule syntax.
-        rule: String,
-        /// The configuration layer the rule came from.
-        layer: RuleLayer,
-    },
-    /// No rule matched, and the tool is not read-only.
-    NotReadOnly,
-}
-
-/// The configuration layer a permission rule came from, spelled as in
-/// configuration.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-#[non_exhaustive]
-pub enum RuleLayer {
-    /// Policy set by an administrator.
-    Managed,
-    /// Rules given on the command line for one run.
-    Flags,
-    /// Rules remembered from approvals in this session.
-    Session,
-    /// The project's local, uncommitted configuration, for one checkout.
-    Local,
-    /// The person's own configuration for this project, kept outside it and
-    /// shared by every worktree of it.
-    Personal,
-    /// The project's shared configuration.
-    Project,
-    /// The user's own configuration.
-    User,
-    /// Rules Verona ships with.
-    Builtin,
-}
-
-/// The settled answer to an approval request.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ApprovalResolution {
-    /// The request's id.
-    pub approval: ApprovalId,
-    /// The answer that applies. A fallback denial carries a message saying
-    /// why no one answered.
-    pub answer: ApprovalAnswer,
-    /// Who answered.
-    pub source: ApprovalSource,
-    /// The rule added because the person chose to remember, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remembered: Option<RememberedRule>,
-}
-
-/// Who settled an approval request.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum ApprovalSource {
-    /// A person answered through a client.
-    Person,
-    /// No client can answer approvals, so the configured fallback applied.
-    Headless,
-    /// No one answered in time, so the configured fallback applied.
-    TimedOut {
-        /// The timeout that passed, in milliseconds.
-        after_ms: u64,
-    },
-    /// The client could not ask anyone, so the configured fallback applied.
-    Unavailable {
-        /// The client's reason.
-        reason: String,
-    },
-}
-
-/// A rule added because a person chose to remember an approval.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct RememberedRule {
-    /// Where the rule is kept.
-    pub scope: RememberScope,
-    /// The allow rule, in rule syntax.
-    pub rule: String,
-}
-
 /// How a scope attempt ended (spec 6.1). This describes execution and
 /// control flow, not whether the goal's answer was good news.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1173,6 +1054,21 @@ pub enum Disposition {
     Superseded,
     /// A successor attempt carries its work forward.
     Continued,
+}
+
+// Every variant is named, so a disposition added to the data model fails to
+// compile here until the protocol can carry it.
+impl From<ClosureDisposition> for Disposition {
+    fn from(disposition: ClosureDisposition) -> Self {
+        match disposition {
+            ClosureDisposition::Completed => Self::Completed,
+            ClosureDisposition::Failed => Self::Failed,
+            ClosureDisposition::Abandoned => Self::Abandoned,
+            ClosureDisposition::Unwound => Self::Unwound,
+            ClosureDisposition::Superseded => Self::Superseded,
+            ClosureDisposition::Continued => Self::Continued,
+        }
+    }
 }
 
 /// A notice for the person.
@@ -1596,32 +1492,6 @@ mod tests {
                     arguments,
                 },
             ),
-            ids.durable(
-                8,
-                Durable::ApprovalRequested(ApprovalRequest {
-                    approval: ApprovalId::new("toolu_01"),
-                    operation: ids.operation,
-                    tool: "Bash".into(),
-                    summary: "cargo test".into(),
-                    reason: ApprovalReason::NotReadOnly,
-                    explanation: "ask: no rule matched and `Bash` is not read-only".into(),
-                    suggested_rule: Some(r#"allow Bash(command "cargo test")"#.into()),
-                }),
-            ),
-            ids.durable(
-                9,
-                Durable::ApprovalResolved(ApprovalResolution {
-                    approval: ApprovalId::new("toolu_01"),
-                    answer: ApprovalAnswer::AllowAndRemember {
-                        scope: RememberScope::Project,
-                    },
-                    source: ApprovalSource::Person,
-                    remembered: Some(RememberedRule {
-                        scope: RememberScope::Project,
-                        rule: r#"allow Bash(command "cargo test")"#.into(),
-                    }),
-                }),
-            ),
             ids.ephemeral(Ephemeral::ToolCallProgress {
                 operation: ids.operation,
                 progress: 3.0,
@@ -1769,32 +1639,6 @@ mod tests {
                 },
             ),
             ids.durable(
-                25,
-                Durable::ApprovalRequested(ApprovalRequest {
-                    approval: ApprovalId::new("toolu_02"),
-                    operation: ids.operation,
-                    tool: "Bash".into(),
-                    summary: "rm -rf target".into(),
-                    reason: ApprovalReason::Rule {
-                        rule: "ask Bash(command \"rm *\")".into(),
-                        layer: RuleLayer::Personal,
-                    },
-                    explanation: "ask: rule 0 of the personal layer".into(),
-                    suggested_rule: None,
-                }),
-            ),
-            ids.durable(
-                26,
-                Durable::ApprovalResolved(ApprovalResolution {
-                    approval: ApprovalId::new("toolu_02"),
-                    answer: ApprovalAnswer::Deny {
-                        message: Some("No one answered within 30 seconds.".into()),
-                    },
-                    source: ApprovalSource::TimedOut { after_ms: 30_000 },
-                    remembered: None,
-                }),
-            ),
-            ids.durable(
                 27,
                 Durable::ScopeClosed {
                     scope: ids.scope,
@@ -1932,6 +1776,48 @@ mod tests {
         assert!(!jsonschema::is_valid(&event_schema(), &json));
     }
 
+    // Approvals reach clients only through the active writer's
+    // `session/approvals` feed, so the durable stream has no event for them
+    // (#827).
+    #[test]
+    fn approvals_are_not_durable_events() {
+        let ids = Ids::new();
+        let schema = event_schema();
+        let tags = schema_tags(&schema, "Durable", "type");
+        // The events as the protocol used to define them.
+        let removed = [
+            json!({
+                "type": "approval_requested",
+                "approval": "toolu_01",
+                "operation": ids.operation.to_string(),
+                "tool": "Bash",
+                "summary": "cargo test",
+                "reason": {"kind": "not_read_only"},
+                "explanation": "ask: no rule matched and `Bash` is not read-only",
+            }),
+            json!({
+                "type": "approval_resolved",
+                "approval": "toolu_01",
+                "answer": {"kind": "allow_once"},
+                "source": {"kind": "person"},
+            }),
+        ];
+        for event in removed {
+            let kind = event["type"].as_str().expect("a type tag");
+            assert!(!tags.contains(kind), "the schema lists `{kind}`");
+            let json = json!({
+                "delivery": "durable",
+                "session": ids.session.to_string(),
+                "seq": 3,
+                "id": ids.idgen.next_id::<EventId>().to_string(),
+                "recorded_at_ms": 0,
+                "event": event,
+            });
+            assert!(serde_json::from_value::<ClientEvent>(json.clone()).is_err());
+            assert!(!jsonschema::is_valid(&schema, &json));
+        }
+    }
+
     #[test]
     fn ids_of_the_wrong_kind_are_rejected() {
         let ids = Ids::new();
@@ -1940,6 +1826,39 @@ mod tests {
         json["session"] = json!(ids.scope.to_string());
         assert!(serde_json::from_value::<ClientEvent>(json.clone()).is_err());
         assert!(!jsonschema::is_valid(&event_schema(), &json));
+    }
+
+    #[test]
+    fn each_closure_disposition_converts_to_the_disposition_with_its_wire_name() {
+        let pairs = [
+            (ClosureDisposition::Completed, Disposition::Completed),
+            (ClosureDisposition::Failed, Disposition::Failed),
+            (ClosureDisposition::Abandoned, Disposition::Abandoned),
+            (ClosureDisposition::Unwound, Disposition::Unwound),
+            (ClosureDisposition::Superseded, Disposition::Superseded),
+            (ClosureDisposition::Continued, Disposition::Continued),
+        ];
+        for (closure, expected) in pairs {
+            // Fails to compile when the data model gains a disposition, so
+            // the list above grows with it.
+            match closure {
+                ClosureDisposition::Completed
+                | ClosureDisposition::Failed
+                | ClosureDisposition::Abandoned
+                | ClosureDisposition::Unwound
+                | ClosureDisposition::Superseded
+                | ClosureDisposition::Continued => {}
+            }
+            let converted = Disposition::from(closure);
+            assert_eq!(converted, expected);
+            let wire = serde_json::to_value(closure).expect("serializes");
+            assert_eq!(serde_json::to_value(converted).expect("serializes"), wire);
+        }
+        let distinct: BTreeSet<String> = pairs
+            .iter()
+            .map(|(_, disposition)| serde_json::to_string(disposition).expect("serializes"))
+            .collect();
+        assert_eq!(distinct.len(), pairs.len());
     }
 
     #[test]

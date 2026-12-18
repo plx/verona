@@ -13,10 +13,12 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   `mcp__{server}__{prompt}`. A built-in beats a file and the first file
   wins; the others stay in `shadowed`. Invoking one returns an
   `Invocation`.
-- **Command name**: a native file's stem, a `String` with no whitespace or
-  path separator (`definition_name`, `crates/verona-commands/src/command.rs`).
-  An imported Claude command joins its subdirectories with `:`. #775 adds
-  `CommandName` and `AgentName`.
+- **Command name**: `CommandName` (`crates/verona-commands/src/command.rs`):
+  not empty, with no `/`, `\` or whitespace. A native file's stem is one, an
+  imported Claude command joins its subdirectories with `:`, and an MCP
+  prompt is `mcp__{server}__{prompt}`. A user may type one leading `/`,
+  which `without_slash` strips. Agent names follow the same rule
+  (`AgentName`, `crates/verona-commands/src/agent.rs`).
 - **Native command**: `Command`, a Markdown file in `.verona/commands/` or
   `<config>/commands/` (`Origin`: `project` or `user`,
   `crates/verona-commands/src/discover.rs`), with YAML `Metadata` and a
@@ -32,7 +34,7 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   `agents/<name>.md` plus the `TemplateDigest` of the whole file, front
   matter included.
 - **Agent definition**: `Agent` (`crates/verona-commands/src/agent.rs`), a
-  named child-agent profile: a prompt, a `role` (default `child`), an optional
+  child-agent profile selected by its `AgentName`: a prompt, a `role` (default `child`), an optional
   `ModelPin`, `inherit_overrides`, and `tools`, an exact allow list.
   `ModelPin.provider` is a `ProviderId`, a
   [registration key](../../GLOSSARY.md#provider).

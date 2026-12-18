@@ -672,7 +672,6 @@ fn run_helper(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
     use std::time::Instant;
 
@@ -691,26 +690,11 @@ mod tests {
         }
     }
 
-    /// A temporary file removed on drop.
-    struct TempFile(PathBuf);
-
-    impl TempFile {
-        fn new(contents: &str) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "verona-credentials-{}-{}.key",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::write(&path, contents).expect("write temp file");
-            Self(path)
-        }
-    }
-
-    impl Drop for TempFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
+    /// A temporary file holding `contents`, removed on drop.
+    fn temp_file(contents: &str) -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::new().expect("create temp file");
+        std::fs::write(file.path(), contents).expect("write temp file");
+        file
     }
 
     fn sh(script: &str) -> Vec<String> {
@@ -765,9 +749,9 @@ mod tests {
 
     #[test]
     fn override_beats_env_file_and_helper() {
-        let file = TempFile::new("from-file");
+        let file = temp_file("from-file");
         let settings = ProviderCredentials {
-            file: Some(file.0.clone()),
+            file: Some(file.path().to_path_buf()),
             helper: Some(sh("echo from-helper")),
             ..ProviderCredentials::default()
         };
@@ -785,9 +769,9 @@ mod tests {
 
     #[test]
     fn env_beats_file_and_helper() {
-        let file = TempFile::new("from-file");
+        let file = temp_file("from-file");
         let settings = ProviderCredentials {
-            file: Some(file.0.clone()),
+            file: Some(file.path().to_path_buf()),
             helper: Some(sh("echo from-helper")),
             ..ProviderCredentials::default()
         };
@@ -807,16 +791,19 @@ mod tests {
 
     #[test]
     fn file_beats_helper() {
-        let file = TempFile::new("from-file\n");
+        let file = temp_file("from-file\n");
         let settings = ProviderCredentials {
-            file: Some(file.0.clone()),
+            file: Some(file.path().to_path_buf()),
             helper: Some(sh("echo from-helper")),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         assert_eq!(
             resolved(&resolver, "anthropic"),
-            ("from-file".to_owned(), KeySource::File(file.0.clone()))
+            (
+                "from-file".to_owned(),
+                KeySource::File(file.path().to_path_buf())
+            )
         );
     }
 
@@ -835,9 +822,9 @@ mod tests {
 
     #[test]
     fn blank_sources_fall_through() {
-        let file = TempFile::new("  \n");
+        let file = temp_file("  \n");
         let settings = ProviderCredentials {
-            file: Some(file.0.clone()),
+            file: Some(file.path().to_path_buf()),
             helper: Some(sh("echo from-helper")),
             ..ProviderCredentials::default()
         };
@@ -937,9 +924,9 @@ mod tests {
 
     #[test]
     fn not_found_lists_sources_without_values() {
-        let file = TempFile::new("");
+        let file = temp_file("");
         let settings = ProviderCredentials {
-            file: Some(file.0.clone()),
+            file: Some(file.path().to_path_buf()),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(
@@ -956,7 +943,7 @@ mod tests {
             checked,
             &[
                 KeySource::Env("ANTHROPIC_API_KEY".into()),
-                KeySource::File(file.0.clone())
+                KeySource::File(file.path().to_path_buf())
             ]
         );
         let message = err.to_string();
@@ -971,8 +958,9 @@ mod tests {
 
     #[test]
     fn missing_file_is_an_error() {
+        let dir = tempfile::tempdir().expect("create temp dir");
         let settings = ProviderCredentials {
-            file: Some(std::env::temp_dir().join("verona-credentials-does-not-exist.key")),
+            file: Some(dir.path().join("does-not-exist.key")),
             helper: Some(sh("echo from-helper")),
             ..ProviderCredentials::default()
         };
@@ -986,9 +974,14 @@ mod tests {
 
     #[test]
     fn file_path_expands_home() {
-        let file = TempFile::new("from-home");
-        let dir = file.0.parent().expect("parent");
-        let name = file.0.file_name().expect("name").to_str().expect("utf8");
+        let file = temp_file("from-home");
+        let dir = file.path().parent().expect("parent");
+        let name = file
+            .path()
+            .file_name()
+            .expect("name")
+            .to_str()
+            .expect("utf8");
         let settings = ProviderCredentials {
             file: Some(PathBuf::from(format!("~/{name}"))),
             ..ProviderCredentials::default()
@@ -1002,7 +995,10 @@ mod tests {
         );
         assert_eq!(
             resolved(&resolver, "anthropic"),
-            ("from-home".to_owned(), KeySource::File(file.0.clone()))
+            (
+                "from-home".to_owned(),
+                KeySource::File(file.path().to_path_buf())
+            )
         );
         // Without a home, `~` stays as written and is not taken from `HOME`.
         let resolver = CredentialResolver::with_env(
@@ -1052,11 +1048,8 @@ mod tests {
 
     #[test]
     fn helper_timeout_kills_descendants() {
-        let marker = std::env::temp_dir().join(format!(
-            "verona-credentials-grandchild-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&marker);
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let marker = dir.path().join("grandchild");
         // The helper times out after one second, well after it has started
         // the grandchild, so the kill reaches a settled process group.
         let script = format!("(sleep 2; touch '{}') & wait", marker.display());
@@ -1095,11 +1088,8 @@ mod tests {
         reason = "the test checks that the helper timed out and its grandchild exited in real time"
     )]
     fn helper_timeout_leaves_no_grandchild_running() {
-        let dir =
-            std::env::temp_dir().join(format!("verona-credentials-sleeper-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        let pid_file = dir.join("grandchild");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let pid_file = dir.path().join("grandchild");
         // The grandchild records its process ID and outlives the timeout by
         // far, and the helper itself sleeps past the timeout too.
         let script = format!(
@@ -1132,7 +1122,6 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(20));
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

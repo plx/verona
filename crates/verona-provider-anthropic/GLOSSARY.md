@@ -20,9 +20,9 @@ Words common to all adapters, such as lowering and extras key, are in the
 - **Model rules**: `ModelRules`
   (`crates/verona-provider-anthropic/src/lower.rs`), the Messages API rules
   that differ by model: assistant prefill, forced tool choice and system
-  messages. `ModelRules::for_model` matches the catalog's `base_model_id`; an
-  unknown model gets the most restrictive rules. #778 moves the table into the
-  catalog.
+  messages. `ModelRules::for_model` reads them from the catalog's
+  `ModelCapabilities`; a model the catalog does not name gets the most
+  restrictive rules.
 - **Violation and rejection**: a `Violation`
   (`crates/verona-provider-anthropic/src/lower.rs`) is one Messages API rule a
   request breaks. A `Rejection` is why `lower` refused a request: protocol

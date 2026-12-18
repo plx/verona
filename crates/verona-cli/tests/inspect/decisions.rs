@@ -19,7 +19,7 @@ fn missing_sessions_and_invalid_positions_leave_storage_untouched() {
         let result = fixture.run(args);
         assert!(!result.status.success());
         assert_eq!(result.stdout, b"");
-        assert!(!fixture.0.join("home").exists());
+        assert!(!fixture.root.join("home").exists());
     }
 
     let store = Arc::new(ProjectStore::open(fixture.project(), Arc::new(ModelIndexer)).unwrap());
@@ -134,7 +134,7 @@ fn an_escalation_and_its_later_verdict_need_no_object_contents_or_live_writer() 
     let head = s.head();
     drop(s);
     let objects = store.objects().root();
-    fs::rename(objects, fixture.0.join("parked")).unwrap();
+    fs::rename(objects, fixture.root.join("parked")).unwrap();
 
     let before = fixture.json(&["decisions", "--through", &pending]);
     assert_eq!(before["proposals"][0]["proposal_id"], id);

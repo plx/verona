@@ -42,6 +42,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use verona_types::ReasoningEffort;
 
 /// The `anthropic-version` header value these types follow.
 ///
@@ -587,6 +588,20 @@ pub enum Effort {
     /// Maximum effort.
     Max,
 }
+
+// jscpd:ignore-start The wire enum needs its own exhaustive From, as the protocol's has (#778).
+impl From<Effort> for ReasoningEffort {
+    fn from(effort: Effort) -> Self {
+        match effort {
+            Effort::Low => Self::Low,
+            Effort::Medium => Self::Medium,
+            Effort::High => Self::High,
+            Effort::Xhigh => Self::Xhigh,
+            Effort::Max => Self::Max,
+        }
+    }
+}
+// jscpd:ignore-end
 
 /// A complete, non-streaming response, and the shape a stream's
 /// `message_start` event carries before its content arrives.
