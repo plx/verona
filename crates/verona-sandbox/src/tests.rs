@@ -174,7 +174,13 @@ fn an_approval_for_another_operation_grants_no_egress() {
     for domain in ["review.example", "reader.example"] {
         let grant = |operation| {
             sandbox
-                .bind_egress(env.clone(), PermissionMode::Default, domain, operation, Some(&answer))
+                .bind_egress(
+                    env.clone(),
+                    PermissionMode::Default,
+                    domain,
+                    operation,
+                    Some(&answer),
+                )
                 .egress
                 .is_some()
         };
