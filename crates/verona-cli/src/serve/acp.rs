@@ -159,9 +159,8 @@ async fn read_state(
 ) -> Result<SessionState, ErrorInfo> {
     let reader = session.reader();
     match tokio::task::spawn_blocking(move || read(&reader)).await {
-        Ok(state) => {
-            state.map_err(|err| ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&err).to_string()))
-        }
+        Ok(state) => state
+            .map_err(|err| ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&err).to_string())),
         Err(error) => match error.try_into_panic() {
             Ok(panic) => std::panic::resume_unwind(panic),
             Err(error) => Err(ErrorInfo::new(ErrorKind::Internal, error.to_string())),
