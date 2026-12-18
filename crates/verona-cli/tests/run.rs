@@ -1372,7 +1372,7 @@ async fn a_refreshed_catalog_decides_anthropic_image_support() {
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
     let fixture = Fixture::new();
     std::fs::write(
-        fixture.0.join("pixel.png"),
+        fixture.root.join("pixel.png"),
         BASE64_STANDARD.decode(PNG).unwrap(),
     )
     .unwrap();

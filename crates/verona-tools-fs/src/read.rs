@@ -1112,7 +1112,7 @@ mod tests {
     #[tokio::test]
     async fn zero_offset_is_refused_with_a_message_that_names_the_field() {
         let fx = Fixture::new();
-        fx.dir.write("f.txt", "a\n");
+        fx.write("f.txt", "a\n");
         for (args, expected) in [
             (
                 json!({"path": "f.txt", "offset": 0}),

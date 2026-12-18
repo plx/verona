@@ -315,7 +315,7 @@ fn hold_catalog_lock(f: &Fixture) -> std::sync::mpsc::Sender<()> {
         schema::StoreOptions,
     };
     use verona_types::time::Timestamp;
-    let path = f.0.join("data").join(CATALOG_FILE);
+    let path = f.root.join("data").join(CATALOG_FILE);
     let (locked, wait) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {

@@ -678,8 +678,6 @@ impl ObjectStore for FsObjectStore {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use super::*;
 
     /// Deterministic pseudo-random bytes (xorshift), so large-blob tests do

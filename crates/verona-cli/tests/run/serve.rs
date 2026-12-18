@@ -317,8 +317,8 @@ impl Drop for HelperGroup {
 #[tokio::test]
 async fn sigterm_stops_the_server_while_the_first_open_waits_for_a_credential_helper() {
     let fixture = Fixture::new();
-    let started = fixture.0.join("helper-started");
-    let helper = fixture.0.join("helper.sh");
+    let started = fixture.root.join("helper-started");
+    let helper = fixture.root.join("helper.sh");
     // The helper records its process ID, then sleeps past this test's bound
     // before it prints a key.
     std::fs::write(
@@ -326,7 +326,7 @@ async fn sigterm_stops_the_server_while_the_first_open_waits_for_a_credential_he
         "echo $$ > \"$1.partial\" && mv \"$1.partial\" \"$1\"\nsleep 60\necho helper-key\n",
     )
     .expect("write the credential helper");
-    let config = fixture.0.join("home/config");
+    let config = fixture.root.join("home/config");
     std::fs::create_dir_all(&config).expect("host configuration directory");
     std::fs::write(
         config.join("config.toml"),

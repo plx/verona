@@ -843,12 +843,12 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().expect("create temp dir");
         let patient = StoreOptions {
             busy_timeout: Duration::from_secs(60),
         };
         let store = Arc::new(
-            ProjectStore::open_with(tmp.project(), Arc::new(indexer), patient).expect("open"),
+            ProjectStore::open_with(project(&tmp), Arc::new(indexer), patient).expect("open"),
         );
         let ids = SequentialIdGen::new();
         let (slow, fast): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
@@ -907,14 +907,14 @@ mod tests {
             }
         }
 
-        let tmp = TempDir::new();
+        let tmp = tempfile::tempdir().expect("create temp dir");
         // Each open waits this long for the lock below, which leaves the test
         // time to act after one open fails and before the next one does.
         let brief = StoreOptions {
             busy_timeout: Duration::from_secs(2),
         };
         let store = Arc::new(
-            ProjectStore::open_with(tmp.project(), Arc::new(indexer), brief).expect("open"),
+            ProjectStore::open_with(project(&tmp), Arc::new(indexer), brief).expect("open"),
         );
         let session: SessionId = SequentialIdGen::new().next_id();
         let open = || -> JoinHandle<Result<Arc<SqliteJournal>, JournalError>> {
