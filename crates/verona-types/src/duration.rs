@@ -288,7 +288,7 @@ bounded_duration! {
     ///
     /// Narrower bounds do not compile:
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0080
     /// use verona_types::Millis;
     ///
     /// let timeout: Millis<1, 60_000> = Millis::new(4000).expect("in range");
