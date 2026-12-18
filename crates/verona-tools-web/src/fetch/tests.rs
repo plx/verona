@@ -152,7 +152,7 @@ async fn content_types_match_ignoring_case_and_parameters() {
             .await;
         let result = tool
             .call(
-                &ToolContext::new(name),
+                &ToolContext::new(test_operation_id(1)),
                 json!({"url":format!("{}/{name}", server.uri())}),
             )
             .await;
