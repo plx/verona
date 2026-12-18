@@ -604,7 +604,7 @@ fn non_blank(mut raw: String) -> Option<ApiKey> {
 /// Runs a helper and returns its standard output.
 #[expect(
     clippy::disallowed_methods,
-    reason = "#762 decides: the credential helper's deadline. #751 spawns the helper through the shared process-tree primitive"
+    reason = "a blocking wait on recv_timeout and thread::sleep, which follow std's clock (#762). #751 spawns the helper through the shared process-tree primitive"
 )]
 fn run_helper(
     provider: &str,

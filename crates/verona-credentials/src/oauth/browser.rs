@@ -76,7 +76,7 @@ pub(super) fn authorize(
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "#762 decides: the deadline for the browser's callback"
+    reason = "a blocking wait paced by thread::sleep and socket timeouts, which follow std's clock (#762)"
 )]
 fn wait(
     listener: &TcpListener,
@@ -123,7 +123,7 @@ fn wait(
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "#762 decides: the read deadline for the callback request"
+    reason = "the read deadline for socket timeouts, which follow std's clock (#762)"
 )]
 fn parse_callback(
     socket: &mut TcpStream,
