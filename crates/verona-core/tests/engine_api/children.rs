@@ -111,6 +111,7 @@ async fn check_reopened(
             "resumed",
             Command::ResumeSession { session: id },
         ))
+        .await
         .expect("replay child outcome");
     let first = engine
         .spawn_child(&parent, first_id, "first task")
@@ -195,7 +196,7 @@ async fn two_child_sessions_deliver_isolated_results_once_across_restart() {
             max_children: 2,
         })
         .build();
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     parent.submit(message(&parent)).await.unwrap();
     parent.wait_idle().await.unwrap();
     let first_id: MessageId = SystemIdGen.next_id();
@@ -258,7 +259,7 @@ async fn concurrent_child_reservations_share_the_writer_and_obey_its_fan_out_cap
             max_children: 1,
         })
         .build();
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     parent.submit(message(&parent)).await.unwrap();
     let a = SystemIdGen.next_id();
     let b = SystemIdGen.next_id();
@@ -299,7 +300,7 @@ async fn unjoined_child_reports_original_outcome_after_restart_and_inherits_plan
                     .unwrap(),
             )
             .build();
-        let parent = engine.open(start()).unwrap();
+        let parent = engine.open(start()).await.unwrap();
         parent
             .submit(ClientCommand::new(
                 "restrict",
@@ -327,6 +328,7 @@ async fn unjoined_child_reports_original_outcome_after_restart_and_inherits_plan
             "resume",
             Command::ResumeSession { session: parent_id },
         ))
+        .await
         .unwrap();
     let child = engine
         .spawn_child(&parent, task, "plan a change")
@@ -398,6 +400,7 @@ async fn child_keeps_its_parents_plan_ceiling_after_checkout_trust_changes() {
                         }],
                     },
                 ))
+                .await
                 .unwrap();
             let child = engine
                 .spawn_child(&parent, SystemIdGen.next_id(), "plan only")
@@ -425,6 +428,7 @@ async fn child_keeps_its_parents_plan_ceiling_after_checkout_trust_changes() {
                     format!("open-{trusted}"),
                     Command::ResumeSession { session: child_id },
                 ))
+                .await
                 .unwrap();
             child
                 .submit(ClientCommand::new(
@@ -490,7 +494,7 @@ async fn concurrent_children_cannot_both_spend_the_last_family_allowance() {
             &[&format!("budgets.session.{name}={cap}")],
             1,
         );
-        let parent = engine.open(start()).unwrap();
+        let parent = engine.open(start()).await.unwrap();
         let (left, right) = tokio::join!(
             engine.spawn_child(&parent, SystemIdGen.next_id(), "left"),
             engine.spawn_child(&parent, SystemIdGen.next_id(), "right")
@@ -543,7 +547,7 @@ async fn inherited_child_limits_clip_each_child_and_replay_aggregate_cost_at_fro
     );
     let (parent_id, first_result) = {
         let engine = configured_budget(&f, p, &flags, 1);
-        let parent = engine.open(start()).unwrap();
+        let parent = engine.open(start()).await.unwrap();
         let child = engine.spawn_child(&parent, task, "first").await.unwrap();
         let result = child.join().await.unwrap();
         assert_eq!(result.status, verona_core::api::ChildStatus::Stopped);
@@ -569,6 +573,7 @@ async fn inherited_child_limits_clip_each_child_and_replay_aggregate_cost_at_fro
             "again",
             Command::ResumeSession { session: parent_id },
         ))
+        .await
         .unwrap();
     let first = engine.spawn_child(&parent, task, "first").await.unwrap();
     assert_eq!(first.join().await.unwrap(), first_result);
@@ -605,7 +610,7 @@ async fn child_elapsed_allowance_cancels_a_model_wait_before_its_parent_deadline
         ],
         1,
     );
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let child = engine
         .spawn_child(&parent, SystemIdGen.next_id(), "slow task")
         .await
@@ -636,7 +641,7 @@ async fn separate_engines_reopen_children_and_spend_the_last_ancestor_iteration_
                 .turn(Turn::new().text("second")),
         );
         let engine = configured_budget(&f, p, &flags, 1);
-        let root = engine.open(start()).unwrap();
+        let root = engine.open(start()).await.unwrap();
         let a = engine
             .spawn_child(&root, SystemIdGen.next_id(), "first task")
             .await
@@ -654,16 +659,17 @@ async fn separate_engines_reopen_children_and_spend_the_last_ancestor_iteration_
     );
     let first_engine = configured_budget(&f, p.clone(), &flags, 1);
     let second_engine = configured_budget(&f, p.clone(), &flags, 1);
-    let resume = |engine: &Engine, session: SessionId| {
+    let resume = async |engine: &Engine, session: SessionId| {
         engine
             .open(ClientCommand::new(
                 "reopen",
                 Command::ResumeSession { session },
             ))
+            .await
             .unwrap()
     };
-    let a = resume(&first_engine, a);
-    let b = resume(&second_engine, b);
+    let a = resume(&first_engine, a).await;
+    let b = resume(&second_engine, b).await;
     let (first, second) = tokio::join!(a.submit(message(&a)), b.submit(message(&b)));
     first.unwrap();
     second.unwrap();
@@ -688,7 +694,7 @@ async fn siblings_with_independent_allowances_can_dispatch_concurrently() {
             .turn(Turn::new().text("fast")),
     );
     let engine = configured_budget(&f, p.clone(), &["budgets.child.iterations=3"], 1);
-    let root = engine.open(start()).unwrap();
+    let root = engine.open(start()).await.unwrap();
     let first = engine
         .spawn_child(&root, SystemIdGen.next_id(), "slow")
         .await
@@ -724,7 +730,7 @@ async fn grandchildren_are_billed_once_at_every_ancestor() {
             .turn(Turn::new().usage(counts(3, 1)).text("second")),
     );
     let engine = configured_budget(&f, p.clone(), &["budgets.session.tokens=7"], 1);
-    let root = engine.open(start()).unwrap();
+    let root = engine.open(start()).await.unwrap();
     let child = engine
         .spawn_child(&root, SystemIdGen.next_id(), "first")
         .await
@@ -805,7 +811,7 @@ async fn children_freeze_their_role_and_parent_pins_across_retries_and_restart()
     let (parent_id, child_id) = {
         let p = ScriptedProvider::new(Script::new().turn(Turn::new().text("done")));
         let engine = f.builder_with_provider(p.clone()).build();
-        let parent = engine.open(start()).unwrap();
+        let parent = engine.open(start()).await.unwrap();
         pin_child_model(&parent, "child", "original").await;
         let child = engine
             .spawn_child(&parent, task, "investigate")
@@ -827,6 +833,7 @@ async fn children_freeze_their_role_and_parent_pins_across_retries_and_restart()
             "resume",
             Command::ResumeSession { session: parent_id },
         ))
+        .await
         .unwrap();
     let child = engine
         .spawn_child(&parent, task, "investigate")
@@ -872,7 +879,7 @@ async fn agent_role_can_replace_one_inherited_pin_or_opt_out_of_inheritance() {
             .turn(Turn::new().text("own preferences")),
     );
     let engine = f.builder_with_provider(p.clone()).build();
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     pin_child_model(&parent, "reviewer", "parent-review-model").await;
     for (model, inherit, expected) in [
         (None, true, "parent-review-model"),

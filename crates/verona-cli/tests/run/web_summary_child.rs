@@ -111,6 +111,7 @@ async fn only_a_child_answer_can_enter_the_parent_inbox() {
                     controls: vec![],
                 },
             ))
+            .await
             .unwrap();
         let task = SystemIdGen.next_id();
         let child = engine

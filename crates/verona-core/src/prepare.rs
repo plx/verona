@@ -83,8 +83,8 @@ use verona_prompt::system::SystemPrompt;
 use verona_provider::adapter::{Capabilities, Change, LoweredRequest, ProviderAdapter};
 use verona_provider::error::LowerError;
 use verona_provider::request::{
-    CanonicalRequest, ModelId, OutputLimits, Preamble, ReasoningControls,
-    SourceRef as ProviderSourceRef, SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
+    CanonicalRequest, OutputLimits, Preamble, ReasoningControls, SourceRef as ProviderSourceRef,
+    SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
 };
 use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
@@ -94,6 +94,7 @@ use verona_tools::{
     tool::ToolVariant,
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
+use verona_types::{ModelId, ProviderId};
 
 mod counts;
 mod pdf;
@@ -916,7 +917,7 @@ enum ThresholdSource<'a> {
     Fixed(PressureThresholds),
     Catalog {
         catalog: &'a Catalog,
-        provider: String,
+        provider: ProviderId,
         soft_percent: u8,
     },
 }
@@ -970,7 +971,7 @@ impl<'a> ContextFit<'a> {
     pub fn from_catalog(
         estimator: &'a dyn TokenEstimator,
         catalog: &'a Catalog,
-        provider: impl Into<String>,
+        provider: impl Into<ProviderId>,
     ) -> Self {
         Self {
             estimator,
@@ -1023,7 +1024,7 @@ impl<'a, H> ContextFit<'a, H> {
                 provider,
                 soft_percent,
             } => catalog
-                .get(provider, request.model.as_str())
+                .get(provider, &request.model)
                 .and_then(|model| fit_thresholds(model, &request.output, *soft_percent).ok()),
         }
     }
@@ -1614,6 +1615,11 @@ pub(crate) fn freeze_selection(
         control_revision_ref: *input.control_revision_ref,
         adapter_id: lowered.adapter.id.clone(),
         adapter_version: lowered.adapter.version.clone(),
+        // Replay chooses this invocation's conversation rules by the format
+        // it was lowered in, which its adapter id does not name (13.1).
+        wire_dialect: Some(crate::scope_tools::materialize::to_recorded(
+            adapter.dialect(&request.model),
+        )),
         model_config_ref,
         request_ref,
         source_map_ref: Some(source_map_ref),
@@ -2404,8 +2410,8 @@ mod tests {
 
     fn catalog_model(context_window: u64, output_limit: u64) -> CatalogModel {
         CatalogModel {
-            provider: verona_catalog::model::ProviderId::new("scripted"),
-            id: verona_catalog::model::ModelId::new("scripted-model"),
+            provider: ProviderId::new("scripted"),
+            id: ModelId::new("scripted-model"),
             aliases: Vec::new(),
             name: "Scripted".into(),
             kind: verona_catalog::model::ModelKind::default(),

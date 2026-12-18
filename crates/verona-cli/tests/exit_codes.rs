@@ -69,6 +69,7 @@ fn usage_errors_exit_usage() {
         &["run", "-c", "novalue"],
         &["run", "-c", " =x"],
         &["run", "-c", "a b=x"],
+        &["run", "-c", r#""a=b""#],
         &["config", "explain", "a b"],
     ] {
         let output = invoke(args, 2);

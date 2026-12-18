@@ -192,11 +192,7 @@ impl AgentLoop {
             prepared.input.preamble_ref,
             true,
         )?;
-        let Some(model) = self
-            .providers
-            .catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
-        else {
+        let Some(model) = self.providers.catalog.get(&choice.provider, &choice.model) else {
             return Ok(None);
         };
         let limits = fit_thresholds(
@@ -253,11 +249,7 @@ impl AgentLoop {
         choice: &Resolution,
         provider: &RoleProvider,
     ) -> Result<Option<PreparedInvocation>, LoopError> {
-        let Some(model) = self
-            .providers
-            .catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
-        else {
+        let Some(model) = self.providers.catalog.get(&choice.provider, &choice.model) else {
             return Ok(None);
         };
         let mut config = model_config(

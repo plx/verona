@@ -45,12 +45,12 @@ impl Events {
         })
     }
 
-    pub(crate) fn map(
+    pub(crate) async fn map(
         &mut self,
         event: &ClientEvent,
         cwd: &Path,
         history: bool,
-        internal: impl FnOnce(Seq, InvocationId, &str) -> Result<bool, ErrorInfo>,
+        internal: impl AsyncFnOnce(Seq, InvocationId, &str) -> Result<bool, ErrorInfo>,
     ) -> Result<Vec<Value>, ErrorInfo> {
         Ok(match event {
             ClientEvent::Durable(frame) if frame.seq > self.after => {
@@ -59,7 +59,7 @@ impl Events {
                 if let Durable::InvocationStarted {
                     invocation, role, ..
                 } = &frame.event
-                    && internal(frame.seq, *invocation, role)?
+                    && internal(frame.seq, *invocation, role).await?
                 {
                     self.silent.insert(*invocation);
                 }
@@ -320,8 +320,10 @@ fn created_file(filename: &str, patch: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::executor::block_on;
     use proptest::prelude::*;
     use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_model::refs::Timestamp;
     use verona_protocol::command::LineRange;
     use verona_protocol::event::{
         DurableEvent, EphemeralEvent, ErrorKind, FileDiff, InvocationOutcome, StopReason, Usage,
@@ -355,22 +357,23 @@ mod tests {
             ids.next_id(),
             Seq::new(1),
             ids.next_id(),
-            0,
+            Timestamp::UNIX_EPOCH,
             started(ids.next_id()),
         ));
         let mut events = Events::default();
         let cwd = Path::new("/project");
         let error = ErrorInfo::new(ErrorKind::Storage, "failed read");
         assert_eq!(
-            events.map(&start, cwd, false, |_, _, _| Err(error.clone())),
+            block_on(events.map(&start, cwd, false, async |_, _, _| Err(error.clone()))),
             Err(error)
         );
         assert_eq!(events.after, Seq::ZERO);
-        events.map(&start, cwd, false, |_, _, _| Ok(true)).unwrap();
+        block_on(events.map(&start, cwd, false, async |_, _, _| Ok(true))).unwrap();
         assert_eq!(events.after, Seq::new(1));
-        events
-            .map(&start, cwd, false, |_, _, _| panic!("repeated lookup"))
-            .unwrap();
+        block_on(events.map(&start, cwd, false, async |_, _, _| {
+            panic!("repeated lookup")
+        }))
+        .unwrap();
     }
 
     proptest! {
@@ -385,13 +388,14 @@ mod tests {
             let session = ids.next_id();
             let invocation = ids.next_id();
             let render = |events: &mut Events, event: &ClientEvent, history| {
-                text(events.map(event, Path::new("/project"), history, |seq, id, role| {
+                let lookup = async |seq, id, role: &str| {
                     assert_eq!((seq, id, role), (Seq::new(1), invocation, "compaction"));
                     Ok(internal)
-                }).unwrap())
+                };
+                text(block_on(events.map(event, Path::new("/project"), history, lookup)).unwrap())
             };
             let start = ClientEvent::Durable(DurableEvent::new(
-                session, Seq::new(1), ids.next_id(), 0, started(invocation),
+                session, Seq::new(1), ids.next_id(), Timestamp::UNIX_EPOCH, started(invocation),
             ));
             let previews: Vec<_> = parts.iter().enumerate().map(|(index, part)| {
                 let event = if index == 0 {
@@ -405,7 +409,7 @@ mod tests {
             }).collect();
             let full = parts.concat();
             let finish = ClientEvent::Durable(DurableEvent::new(
-                session, Seq::new(9), ids.next_id(), 0, Durable::InvocationFinished {
+                session, Seq::new(9), ids.next_id(), Timestamp::UNIX_EPOCH, Durable::InvocationFinished {
                     invocation, outcome: InvocationOutcome::Completed { stop: StopReason::EndTurn },
                     output: vec![OutputPart::Text { text: full.clone() }], usage: Usage::default(),
                 },

@@ -467,11 +467,13 @@ impl SqliteJournal {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The session's rows in `(after, through]`, or after `after` when
+    /// `through` is `None`.
     fn read_rows(
         &self,
         session: &SessionId,
         after: Seq,
-        through: i64,
+        through: Option<Seq>,
     ) -> Result<Vec<StoredEvent>, JournalError> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
@@ -480,7 +482,8 @@ impl SqliteJournal {
              WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3
              ORDER BY seq",
         )?;
-        let rows = stmt.query_map((SqlText(session), to_sql_seq(after)?, through), |row| {
+        let bounds = (SqlText(session), seq_to_sql(after)?, seq_bound(through));
+        let rows = stmt.query_map(bounds, |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
@@ -494,7 +497,7 @@ impl SqliteJournal {
             let (seq, id, kind, schema_version, recorded_at, payload) = row?;
             Ok(StoredEvent {
                 session: *session,
-                seq: from_sql_seq(seq)?,
+                seq: seq_from_sql(seq, STORED_SEQ)?,
                 id,
                 kind,
                 schema_version: u32::try_from(schema_version)
@@ -513,7 +516,7 @@ impl Journal for SqliteJournal {
     }
 
     fn read(&self, session: &SessionId, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
-        self.read_rows(session, after, i64::MAX)
+        self.read_rows(session, after, None)
     }
 
     fn read_events_through(
@@ -522,8 +525,7 @@ impl Journal for SqliteJournal {
         after: Seq,
         through: Seq,
     ) -> Result<Vec<RawEvent>, JournalError> {
-        let end = i64::try_from(through.get()).unwrap_or(i64::MAX);
-        decode_rows(self.read_rows(session, after, end)?)
+        decode_rows(self.read_rows(session, after, Some(through))?)
     }
 
     fn append_with(
@@ -563,7 +565,7 @@ impl Journal for SqliteJournal {
                     .ok_or(JournalError::OutOfRange("sequence number"))?;
                 let inserted = insert.execute((
                     SqlText(session),
-                    to_sql_seq(head)?,
+                    seq_to_sql(head)?,
                     SqlText(&event.id),
                     event.kind.as_str(),
                     i64::from(event.schema_version),
@@ -608,21 +610,66 @@ fn head_of(conn: &Connection, session: &SessionId) -> Result<Seq, JournalError> 
     let max: Option<i64> = conn
         .prepare_cached("SELECT MAX(seq) FROM events WHERE session_id = ?1")?
         .query_row([SqlText(session)], |row| row.get(0))?;
-    max.map_or(Ok(Seq::ZERO), from_sql_seq)
+    max.map_or(Ok(Seq::ZERO), |seq| Ok(seq_from_sql(seq, STORED_SEQ)?))
 }
 
-fn to_sql_seq(seq: Seq) -> Result<i64, JournalError> {
-    i64::try_from(seq.get()).map_err(|_| JournalError::OutOfRange("sequence number"))
-}
-
-fn from_sql_seq(value: i64) -> Result<Seq, JournalError> {
-    u64::try_from(value)
-        .map(Seq::new)
-        .map_err(|_| JournalError::OutOfRange("stored sequence number"))
-}
+/// What the journal calls a sequence number it reads back.
+const STORED_SEQ: &str = "stored sequence number";
 
 fn is_constraint_violation(err: &rusqlite::Error) -> bool {
     err.sqlite_error_code() == Some(ErrorCode::ConstraintViolation)
+}
+
+/// A [`Seq`] above `i64::MAX`, which SQLite's signed 64-bit integers cannot
+/// hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UnstorableSeq;
+
+/// A stored integer that is no [`Seq`] because it is negative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NegativeSeq {
+    /// Which number the caller read, for its error, such as
+    /// `"stored sequence number"`.
+    pub(crate) what: &'static str,
+    /// The value as stored.
+    pub(crate) value: i64,
+}
+
+/// The integer SQLite stores for `seq`.
+///
+/// The store keeps sequence numbers in `INTEGER` columns, and every
+/// conversion between the two goes through this function, [`seq_from_sql`]
+/// or [`seq_bound`]. The store's error types implement `From` for
+/// [`UnstorableSeq`] and [`NegativeSeq`], so each caller keeps its own error
+/// variant and message.
+pub(crate) fn seq_to_sql(seq: Seq) -> Result<i64, UnstorableSeq> {
+    i64::try_from(seq.get()).map_err(|_| UnstorableSeq)
+}
+
+/// The [`Seq`] a stored integer holds. `what` names the number in the error.
+pub(crate) fn seq_from_sql(value: i64, what: &'static str) -> Result<Seq, NegativeSeq> {
+    u64::try_from(value)
+        .map(Seq::new)
+        .map_err(|_| NegativeSeq { what, value })
+}
+
+/// The bound for a `seq <= ?` condition: `through`, or every row when it is
+/// `None`. SQLite stores no sequence number above `i64::MAX`, so a larger
+/// bound selects every row as well.
+pub(crate) fn seq_bound(through: Option<Seq>) -> i64 {
+    through.map_or(i64::MAX, |seq| seq_to_sql(seq).unwrap_or(i64::MAX))
+}
+
+impl From<UnstorableSeq> for JournalError {
+    fn from(_: UnstorableSeq) -> Self {
+        Self::OutOfRange("sequence number")
+    }
+}
+
+impl From<NegativeSeq> for JournalError {
+    fn from(err: NegativeSeq) -> Self {
+        Self::OutOfRange(err.what)
+    }
 }
 
 /// Binds a value to SQL as its `Display` text.
@@ -882,7 +929,7 @@ mod tests {
         for event in stored {
             tx.execute(
                 "INSERT INTO projection (seq, id) VALUES (?1, ?2)",
-                (to_sql_seq(event.seq)?, &event.id),
+                (seq_to_sql(event.seq)?, &event.id),
             )?;
         }
         Ok(())
@@ -1083,6 +1130,58 @@ mod tests {
         let winners = race(&journals, 25);
         assert!(winners.iter().all(|&count| count == 1), "{winners:?}");
         assert_eq!(journal.head(&session(1)).expect("head"), Seq::new(25));
+    }
+
+    #[test]
+    fn sequence_numbers_convert_to_sqlite_integers_and_back() {
+        assert_eq!(seq_to_sql(Seq::new(7)), Ok(7));
+        assert_eq!(seq_to_sql(Seq::new(i64::MAX.unsigned_abs())), Ok(i64::MAX));
+        assert_eq!(seq_to_sql(Seq::new(u64::MAX)), Err(UnstorableSeq));
+        assert_eq!(seq_from_sql(0, "n"), Ok(Seq::ZERO));
+        assert_eq!(
+            seq_from_sql(i64::MAX, "n"),
+            Ok(Seq::new(i64::MAX.unsigned_abs()))
+        );
+        assert_eq!(
+            seq_from_sql(-1, "n"),
+            Err(NegativeSeq {
+                what: "n",
+                value: -1
+            })
+        );
+        assert_eq!(seq_bound(Some(Seq::new(3))), 3);
+        assert_eq!(seq_bound(Some(Seq::new(u64::MAX))), i64::MAX);
+        assert_eq!(seq_bound(None), i64::MAX);
+        assert_eq!(
+            JournalError::from(UnstorableSeq).to_string(),
+            "sequence number is out of range"
+        );
+    }
+
+    #[test]
+    fn a_negative_stored_sequence_number_is_out_of_range() {
+        let journal = SqliteJournal::open_in_memory().expect("open");
+        let s = session(1);
+        {
+            // The table's CHECK rules the value out, so only a damaged
+            // database can hold it.
+            let conn = journal.conn();
+            conn.pragma_update(None, "ignore_check_constraints", true)
+                .expect("pragma");
+            conn.execute(
+                "INSERT INTO events
+                     (session_id, seq, event_id, kind, schema_version, recorded_at, payload)
+                 VALUES (?1, -1, ?2, 'k', 1, 0, x'')",
+                (SqlText(&s), SqlText(evt(1))),
+            )
+            .expect("insert a negative sequence number");
+        }
+        let err = journal.head(&s).expect_err("a negative head");
+        assert!(
+            matches!(err, JournalError::OutOfRange("stored sequence number")),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), "stored sequence number is out of range");
     }
 
     #[test]

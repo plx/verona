@@ -82,10 +82,7 @@ before they ask for review.
   counts characters. ([GLOSSARY.md](GLOSSARY.md#bytes-characters-and-lines))
 - Code picks behavior from what a thing declares, such as adapter metadata,
   tool metadata or a catalog entry, not by comparing its id or name with a
-  string. Today `recorded_dialect` in
-  `crates/verona-core/src/scope_tools/materialize.rs` reads a recorded
-  invocation's wire dialect off its adapter id.
-  (#839, [GLOSSARY.md](GLOSSARY.md#provider))
+  string. ([GLOSSARY.md](GLOSSARY.md#provider))
 
 ## Errors
 
@@ -197,8 +194,8 @@ Each crate's `REVIEW.md` lists the risks specific to that crate and links
 back here. A crate with no specific risks says so in one line.
 
 - [`verona-types`](crates/verona-types/REVIEW.md): no-I/O dependency list,
-  spec-named types, macro output in every crate, exact equality behind
-  `Borrow<str>`, absolute macro paths, secrets.
+  spec-named types, each module's stated rules, macro output in every
+  crate, exact equality behind `Borrow<str>`, absolute macro paths, secrets.
 - [`verona-model`](crates/verona-model/REVIEW.md): spec first, recorded
   events and schema versions, raw fallback, no I/O and a pure reducer,
   constructors that prove a check, new ids and their prefixes, new event
