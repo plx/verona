@@ -57,37 +57,9 @@ use verona_store::journal::{Journal, JournalError};
 use verona_store::layout::ProjectStore;
 use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
 use verona_telemetry::export::{Batch, Writer};
+use verona_types::time::{Clock, SystemClock};
 
 use crate::prepare::RequestPreamble;
-
-/// The clock trait, kept at its path before #762 for the migration.
-///
-/// It is defined in `verona_types::time`; import it from there. Stable Rust
-/// cannot alias a trait, and rustc ignores `#[deprecated]` on a `pub use`,
-/// so this path cannot warn. #762's final slice removes it.
-pub use verona_types::time::Clock;
-
-/// The system's wall clock, at its path before #762.
-#[deprecated(
-    since = "0.1.0",
-    note = "use verona_types::time::SystemClock; removal tracked in #762"
-)]
-pub type SystemClock = verona_types::time::SystemClock;
-
-/// The system's wall clock as a value, at its path before #762.
-///
-/// A type alias names only the type, so this constant keeps the old path
-/// working where a caller wrote the unit struct as a value, as in
-/// `Arc::new(SystemClock)`.
-#[deprecated(
-    since = "0.1.0",
-    note = "use verona_types::time::SystemClock; removal tracked in #762"
-)]
-#[expect(
-    non_upper_case_globals,
-    reason = "it stands in for the unit struct's value at its old path (#762)"
-)]
-pub const SystemClock: verona_types::time::SystemClock = verona_types::time::SystemClock;
 
 /// What a session needs from the world: where its events and objects go,
 /// where fresh ids come from, and the time.
@@ -111,7 +83,7 @@ impl SessionEnv {
             journal,
             store,
             ids: Arc::new(verona_model::id::SystemIdGen),
-            clock: Arc::new(verona_types::time::SystemClock),
+            clock: Arc::new(SystemClock),
         }
     }
 
@@ -297,6 +269,9 @@ pub struct Session {
     epoch: Option<Epoch>,
     pub(crate) notices: tokio::sync::broadcast::Sender<crate::api::Notice>,
     command: Option<(verona_model::id::CommandId, ClientCommandId)>,
+    /// Set once an engine owns this writer. Its commits then run only on
+    /// blocking threads, and debug builds check each one (#793).
+    pub(crate) off_workers: bool,
 }
 
 impl fmt::Debug for Session {
@@ -339,6 +314,7 @@ impl Session {
             archive: None,
             plan_cache: (Seq::ZERO, verona_tools_session::plan::Plan::default()),
             notices: tokio::sync::broadcast::channel(256).0,
+            off_workers: false,
         }
     }
 
@@ -438,6 +414,9 @@ impl Session {
         &mut self,
         drafts: Vec<EventDraft>,
     ) -> Result<Vec<RawEvent>, SessionError> {
+        if self.off_workers {
+            crate::api::assert_blocking_allowed();
+        }
         let expected = self.head();
         let mut spans = Batch::default();
         if self.trace.is_some() {
@@ -880,21 +859,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(deprecated, reason = "#762")]
-    fn the_clock_keeps_its_paths_from_before_762() {
-        use crate::session::{Clock as OldClock, SystemClock as OldSystemClock};
-        use verona_types::time::{Clock, SystemClock};
-
-        // The alias and the constant name the same unit struct, as a type
-        // and as a value, and the re-export names the same trait.
-        let typed: OldSystemClock = SystemClock;
-        let value: SystemClock = OldSystemClock;
-        let clock: Arc<dyn Clock> = Arc::new(value);
-        let old: &dyn OldClock = clock.as_ref();
-        assert_eq!(format!("{old:?} {typed:?}"), "SystemClock SystemClock");
-    }
-
-    #[test]
     fn a_created_session_opens_to_the_same_state() {
         let env = env();
         let mut session = Session::create(env.clone()).expect("create");
@@ -1063,6 +1027,46 @@ mod tests {
             session.commit(pending).unwrap();
             assert_eq!(writes.load(Ordering::SeqCst), 1);
         });
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn an_engine_session_commits_only_where_blocking_is_allowed() {
+        fn rename(session: &mut Session, title: &str) {
+            session
+                .commit(vec![EventDraft::new(
+                    session.next_id(),
+                    ActorRef::User,
+                    Payload::SessionRenamed(SessionRenamed {
+                        title: title.into(),
+                    }),
+                )])
+                .unwrap();
+        }
+        let session = Session::create(env()).unwrap();
+        // The check skips a session no engine owns.
+        let mut session = tokio::spawn(async move {
+            let mut session = session;
+            rename(&mut session, "On a worker");
+            session
+        })
+        .await
+        .unwrap();
+        session.off_workers = true;
+        let mut session = tokio::task::spawn_blocking(move || {
+            rename(&mut session, "On a blocking thread");
+            session
+        })
+        .await
+        .unwrap();
+        let panic = tokio::spawn(async move { rename(&mut session, "On a worker again") })
+            .await
+            .unwrap_err()
+            .into_panic();
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"blocking store work ran on an async worker; run it in spawn_blocking")
+        );
     }
 
     #[test]

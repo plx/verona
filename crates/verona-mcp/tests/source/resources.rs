@@ -74,7 +74,7 @@ disabled_tools = ["verona_read_resource"]
         snapshot.enabled.into_iter().collect::<Vec<_>>(),
         ["verona_list_resources"]
     );
-    let ctx = ToolContext::new("configured");
+    let ctx = ToolContext::new(test_operation_id(1));
     assert!(tools.try_call(LIST, &ctx, json!({})).await.is_ok());
     assert!(
         tools
@@ -92,7 +92,7 @@ async fn both_eras_page_resources_and_read_all_parts_through_the_tool_registry()
         let dir = tempfile::tempdir().unwrap();
         let server = source(dir.path(), lifecycle, "resources").await;
         let tools = mounted(server.clone()).await;
-        let ctx = ToolContext::new("resources");
+        let ctx = ToolContext::new(test_operation_id(1));
         assert_eq!(tools.definitions().len(), 2);
         assert_eq!(*tools.get(READ).unwrap().meta(), ToolMeta::conservative());
         let first = tools.try_call(LIST, &ctx, json!({})).await.unwrap();
@@ -195,7 +195,7 @@ async fn malformed_arguments_oversized_pages_and_multipart_overflow_return_only_
     let dir = tempfile::tempdir().unwrap();
     let server = source(dir.path(), Lifecycle::Discover, "resources").await;
     let tools = mounted(server.clone()).await;
-    let ctx = ToolContext::new("resources");
+    let ctx = ToolContext::new(test_operation_id(1));
     for (tool, args) in [
         (LIST, json!({"cursor":null})),
         (READ, json!({})),
@@ -231,7 +231,7 @@ async fn cancellation_reaches_the_server_and_a_restart_cannot_redirect_the_old_t
     let server = source(dir.path(), Lifecycle::Initialize, "resources").await;
     let tools = mounted(server.clone()).await;
     let token = CancellationToken::new();
-    let ctx = ToolContext::new("resources").with_cancellation(token.clone());
+    let ctx = ToolContext::new(test_operation_id(1)).with_cancellation(token.clone());
     let (result, id) = tokio::join!(
         tools.try_call(READ, &ctx, json!({"uri":"test:wait"})),
         async {
@@ -254,7 +254,11 @@ async fn cancellation_reaches_the_server_and_a_restart_cannot_redirect_the_old_t
             .contains("reserved")
     );
     let error = tools
-        .try_call(READ, &ToolContext::new("stale"), json!({"uri":"test:data"}))
+        .try_call(
+            READ,
+            &ToolContext::new(test_operation_id(1)),
+            json!({"uri":"test:data"}),
+        )
         .await
         .unwrap_err();
     assert!(error.to_string().contains("does not support resources"));

@@ -15,7 +15,7 @@ use std::{
 use tokio::time::timeout;
 use verona_mcp::{Endpoint, Health, Lifecycle, McpSource};
 use verona_tools::{
-    context::{CancellationToken, ToolContext},
+    context::{CancellationToken, ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
     result::ToolError,
     source::{SourceTrust, ToolSource},
@@ -161,7 +161,7 @@ async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_e
     let echo = registry
         .try_call(
             &origin.qualify("echo"),
-            &ToolContext::new("echo"),
+            &ToolContext::new(test_operation_id(1)),
             json!({"value":5}),
         )
         .await
@@ -172,14 +172,14 @@ async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_e
     assert!(registry.contains(&origin.qualify("crash")));
     let mut changes = source.subscribe().unwrap();
     source
-        .call("change", &ToolContext::new("change"), json!({}))
+        .call("change", &ToolContext::new(test_operation_id(1)), json!({}))
         .await
         .unwrap();
     timeout(LIMIT, changes.changed()).await.unwrap().unwrap();
     let cancel = CancellationToken::new();
     let pending = {
         let source = source.clone();
-        let ctx = ToolContext::new("hold").with_cancellation(cancel.clone());
+        let ctx = ToolContext::new(test_operation_id(1)).with_cancellation(cancel.clone());
         tokio::spawn(async move { source.call("hold", &ctx, json!({})).await })
     };
     let expected = wait_file(&dir.path().join("waiting")).await;
@@ -188,7 +188,7 @@ async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_e
     assert_eq!(wait_file(&dir.path().join("cancelled")).await, expected);
     assert!(
         source
-            .call("crash", &ToolContext::new("first"), json!({}))
+            .call("crash", &ToolContext::new(test_operation_id(1)), json!({}))
             .await
             .is_err()
     );
@@ -247,7 +247,7 @@ async fn modern_subscriptions_invalidate_the_catalogue_and_unresponsive_startup_
         .unwrap();
     let mut changes = source.subscribe().unwrap();
     source
-        .call("change", &ToolContext::new("notification"), json!({}))
+        .call("change", &ToolContext::new(test_operation_id(1)), json!({}))
         .await
         .unwrap();
     timeout(LIMIT, changes.changed()).await.unwrap().unwrap();
@@ -310,13 +310,13 @@ async fn http_failures_identify_the_transport_before_and_after_startup() {
         .unwrap();
     let list = source.list().await.unwrap_err();
     let call = source
-        .call("probe", &ToolContext::new("call"), json!({}))
+        .call("probe", &ToolContext::new(test_operation_id(1)), json!({}))
         .await
         .unwrap_err();
     let resources = source
         .call(
             "verona_list_resources",
-            &ToolContext::new("list"),
+            &ToolContext::new(test_operation_id(1)),
             json!({}),
         )
         .await
@@ -356,7 +356,7 @@ async fn stateless_http_lists_then_calls_with_the_negotiated_request_metadata() 
         .unwrap();
     assert_eq!(source.list().await.unwrap()[0].name, "probe");
     let output = source
-        .call("probe", &ToolContext::new("http"), json!({}))
+        .call("probe", &ToolContext::new(test_operation_id(1)), json!({}))
         .await
         .unwrap();
     assert!(output.is_error);

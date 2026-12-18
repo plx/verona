@@ -40,6 +40,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   line-ending type; the patch tool uses it.
   `ContentDigest` (`crates/verona-tools-fs/src/state.rs`) duplicates
   `verona-tokens`' until #760, and paths are `PathBuf`.
+- read's `offset` is a `LineNumber` once `Request::new` checks it. grep's
+  `offset` counts results to skip and is not a line number.
 
 ## Tests
 

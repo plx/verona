@@ -7,7 +7,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 use verona_tools::{
-    context::ToolContext,
+    context::{ToolContext, test_operation_id},
     meta::ToolMeta,
     result::{ToolError, ToolResult},
     tool::Tool,
@@ -99,7 +99,7 @@ async fn native_requests_share_one_tool_and_record_the_actual_variant() {
         let result = registry
             .call(
                 "demo__echo",
-                &ToolContext::new("op"),
+                &ToolContext::new(test_operation_id(1)),
                 json!({(field):"hello"}),
             )
             .await;

@@ -74,7 +74,6 @@ impl<'a> ArchiveQuery<'a> {
 /// handles given to the model hold each kind as its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[non_exhaustive]
 pub enum ArchiveRecordKind {
     /// A message the session received.
     MessageReceived,
@@ -175,7 +174,6 @@ pub struct ArchiveResults {
 
 /// Failure to synchronize or query a session archive index.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SearchError {
     /// The project's session databases could not be enumerated.
     #[error(transparent)]

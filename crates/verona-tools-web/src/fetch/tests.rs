@@ -2,6 +2,7 @@
 
 use super::*;
 use verona_provider::http::ProxyConfig;
+use verona_tools::context::test_operation_id;
 use verona_tools::registry::{ToolOrigin, ToolRegistry};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -44,7 +45,7 @@ async fn real_page_converts_to_markdown_with_explicit_untrusted_origin() {
     let result = tools
         .call(
             WEB_FETCH,
-            &ToolContext::new("page"),
+            &ToolContext::new(test_operation_id(1)),
             json!({"url":format!("{}/workshop#guide",server.uri())}),
         )
         .await;
@@ -80,7 +81,7 @@ async fn prompted_fetch_requires_a_fresh_host_handoff_and_withholds_the_page() {
         .mount(&server)
         .await;
     let tool = web(TIMEOUT);
-    let ctx = ToolContext::new("prompted");
+    let ctx = ToolContext::new(test_operation_id(1));
     let args = json!({"url":server.uri(),"prompt":"What is it?"});
     assert!(tool.call(&ctx, args.clone()).await.is_err());
     let ctx = ctx.with_environment(verona_tools::context::EnvironmentHandle::new(
@@ -113,7 +114,7 @@ async fn rejects_unapproved_redirects_credentials_and_unsupported_inputs() {
         .mount(&origin)
         .await;
     let tool = web(TIMEOUT);
-    let ctx = ToolContext::new("redirect");
+    let ctx = ToolContext::new(test_operation_id(1));
     for url in [
         target.uri().replace("http://", "http://user:fake@"),
         "file:///not-a-page".to_owned(),
@@ -170,7 +171,7 @@ async fn invalid_bodies_and_failed_responses_do_not_echo_page_bytes() {
             .await;
         let msg = tool
             .call(
-                &ToolContext::new(name),
+                &ToolContext::new(test_operation_id(1)),
                 json!({"url":format!("{}/{name}", server.uri())}),
             )
             .await
@@ -203,7 +204,7 @@ async fn an_unannounced_body_cannot_cross_the_download_limit() {
     });
     let result = web(TIMEOUT)
         .call(
-            &ToolContext::new("stream"),
+            &ToolContext::new(test_operation_id(1)),
             json!({"url":format!("http://{addr}/")}),
         )
         .await
@@ -221,7 +222,10 @@ async fn unicode_truncation_preserves_the_last_complete_character() {
         .mount(&server)
         .await;
     let result = web(TIMEOUT)
-        .call(&ToolContext::new("unicode"), json!({"url":server.uri()}))
+        .call(
+            &ToolContext::new(test_operation_id(1)),
+            json!({"url":server.uri()}),
+        )
         .await
         .expect("truncate");
     assert!(result.joined_text().ends_with("a\n\n[Page truncated]"));
@@ -236,7 +240,7 @@ async fn deadline_and_cancellation_stop_a_stalled_response() {
         .mount(&server)
         .await;
     let args = json!({"url":server.uri()});
-    let ctx = ToolContext::new("slow");
+    let ctx = ToolContext::new(test_operation_id(1));
     let tool = web(Duration::from_millis(100));
     assert!(matches!(
         tool.call(&ctx, args.clone()).await,

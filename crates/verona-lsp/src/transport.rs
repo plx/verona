@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_lsp::ResponseError;
@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWr
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
-use crate::client::Error;
+use crate::client::ClientError;
 
 const MAX_HEADERS: usize = 8192;
 const MAX_BODY: usize = 64 * 1024 * 1024;
@@ -96,11 +96,11 @@ fn method_message(method: &str, params: Value) -> Value {
     message
 }
 
-impl<T> From<mpsc::error::TrySendError<T>> for Error {
+impl<T> From<mpsc::error::TrySendError<T>> for ClientError {
     fn from(error: mpsc::error::TrySendError<T>) -> Self {
         match error {
-            mpsc::error::TrySendError::Full(_) => Error::Busy,
-            mpsc::error::TrySendError::Closed(_) => Error::Closed,
+            mpsc::error::TrySendError::Full(_) => ClientError::Busy,
+            mpsc::error::TrySendError::Closed(_) => ClientError::Closed,
         }
     }
 }
@@ -124,48 +124,61 @@ impl Connection {
     }
 
     pub(super) fn close(&self) {
-        self.pending.lock().expect("pending request lock").take();
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
 
     pub(super) fn is_closed(&self) -> bool {
-        self.pending.lock().expect("pending request lock").is_none()
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
     }
 
-    pub(super) async fn writable(&self) -> Result<(), Error> {
-        let permit = self.outgoing.reserve().await.map_err(|_| Error::Closed)?;
+    pub(super) async fn writable(&self) -> Result<(), ClientError> {
+        let permit = self
+            .outgoing
+            .reserve()
+            .await
+            .map_err(|_| ClientError::Closed)?;
         drop(permit);
         Ok(())
     }
 
-    fn send(&self, value: Value) -> Result<(), Error> {
-        self.outgoing.try_send(value).map_err(Error::from)
+    fn send(&self, value: Value) -> Result<(), ClientError> {
+        self.outgoing.try_send(value).map_err(ClientError::from)
     }
 
-    pub(super) fn notify(&self, method: &str, params: Value) -> Result<(), Error> {
-        if self.pending.lock().expect("pending request lock").is_none() {
-            return Err(Error::Closed);
+    pub(super) fn notify(&self, method: &str, params: Value) -> Result<(), ClientError> {
+        if self.is_closed() {
+            return Err(ClientError::Closed);
         }
         self.send(method_message(method, params))
     }
 
-    pub(super) async fn reply(&self, value: Value) -> Result<(), Error> {
-        self.outgoing.send(value).await.map_err(|_| Error::Closed)
+    pub(super) async fn reply(&self, value: Value) -> Result<(), ClientError> {
+        self.outgoing
+            .send(value)
+            .await
+            .map_err(|_| ClientError::Closed)
     }
 
-    pub(super) fn deliver(&self, message: &Value) -> Result<(), Error> {
+    pub(super) fn deliver(&self, message: &Value) -> Result<(), ClientError> {
         let id = message["id"]
             .as_i64()
             .and_then(|id| i32::try_from(id).ok())
-            .ok_or(Error::Protocol("invalid response id"))?;
+            .ok_or(ClientError::Protocol("invalid response id"))?;
         let result = match (message.get("error"), message.get("result")) {
             (Some(error), None) => Err(serde_json::from_value(error.clone())?),
             (None, Some(result)) => Ok(result.clone()),
-            _ => return Err(Error::Protocol("invalid response payload")),
+            _ => return Err(ClientError::Protocol("invalid response payload")),
         };
         if let Some(tx) = self
             .pending
             .lock()
-            .expect("pending request lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .as_mut()
             .and_then(|p| p.replies.remove(&id))
         {
@@ -178,25 +191,25 @@ impl Connection {
         &self,
         params: R::Params,
         limit: Duration,
-    ) -> Result<R::Result, Error> {
+    ) -> Result<R::Result, ClientError> {
         let mut message = method_message(R::METHOD, serde_json::to_value(params)?);
         let (tx, rx) = oneshot::channel();
         let cancel = self
             .outgoing
             .clone()
             .try_reserve_owned()
-            .map_err(Error::from)?;
+            .map_err(ClientError::from)?;
         let id = {
-            let mut lock = self.pending.lock().expect("pending request lock");
-            let pending = lock.as_mut().ok_or(Error::Closed)?;
+            let mut lock = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            let pending = lock.as_mut().ok_or(ClientError::Closed)?;
             // Keep room for server-to-client replies even with stalled requests.
             if pending.replies.len() >= 128 {
-                return Err(Error::Busy);
+                return Err(ClientError::Busy);
             }
             let id = pending.next_id;
             pending.next_id = id
                 .checked_add(1)
-                .ok_or(Error::Protocol("request ID space exhausted"))?;
+                .ok_or(ClientError::Protocol("request ID space exhausted"))?;
             pending.replies.insert(id, tx);
             id
         };
@@ -210,8 +223,8 @@ impl Connection {
         guard.cancel = Some(cancel);
         let response = timeout(limit, rx)
             .await
-            .map_err(|_| Error::Timeout(R::METHOD))?
-            .map_err(|_| Error::Closed)??;
+            .map_err(|_| ClientError::Timeout(R::METHOD))?
+            .map_err(|_| ClientError::Closed)??;
         Ok(serde_json::from_value(response)?)
     }
 }
@@ -230,7 +243,7 @@ impl Drop for Pending<'_> {
             .connection
             .pending
             .lock()
-            .expect("pending request lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .as_mut()
             .and_then(|p| p.replies.remove(&self.id))
             .is_some();

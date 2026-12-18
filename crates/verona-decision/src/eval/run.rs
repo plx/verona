@@ -6,14 +6,15 @@
 //! argument. The caller owns scheduling, cancellation and persistence.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 use verona_types::Usd;
 use verona_types::time::Timestamp;
 
 use super::policy::{Policy, Strategy};
-use super::{Corpus, Error, Input, Split, valid_id};
+use super::{Corpus, EvalError, Input, Split, valid_id};
 use crate::backend::{DecisionBackend, DecisionError, DecisionResponse};
 use crate::question::{DEFAULT_STATE_CHARS, DecisionQuestion, DecisionState};
 use crate::subq::{SubqFailure, SubqObservation};
@@ -153,9 +154,9 @@ impl Plan {
     /// # Errors
     /// Rejects empty plans, duplicate trials, unsupported versions, mismatched
     /// hashes and cross-partition selections.
-    pub fn jobs(&self, corpus: &Corpus) -> Result<Vec<Job>, Error> {
+    pub fn jobs(&self, corpus: &Corpus) -> Result<Vec<Job>, EvalError> {
         if self.split != Split::Development && self.policies.iter().any(Policy::development_only) {
-            return Err(Error::Invalid(
+            return Err(EvalError::Invalid(
                 "question revision requires the development split",
             ));
         }
@@ -168,7 +169,7 @@ impl Plan {
                 .iter()
                 .any(|p| !strategies.insert(p.strategy()))
         {
-            return Err(Error::Invalid("plan or duplicate policy"));
+            return Err(EvalError::Invalid("plan or duplicate policy"));
         }
         let mut cases = self.cases.clone();
         let mut packets = BTreeMap::new();
@@ -179,7 +180,7 @@ impl Plan {
             }
         }
         if cases.is_empty() {
-            return Err(Error::Invalid("empty evaluation split"));
+            return Err(EvalError::Invalid("empty evaluation split"));
         }
         cases.sort_by_key(|c| c.priority);
         let mut ids = BTreeSet::new();
@@ -187,7 +188,7 @@ impl Plan {
         for case in cases {
             let input = packets
                 .get(case.case_id.as_str())
-                .ok_or(Error::Invalid("case outside split"))?;
+                .ok_or(EvalError::Invalid("case outside split"))?;
             if !valid_id(&case.builder_version)
                 || !valid_id(&case.variant)
                 || case
@@ -195,7 +196,7 @@ impl Plan {
                     .as_deref()
                     .is_some_and(|v| !valid_id(v))
             {
-                return Err(Error::Invalid("context description"));
+                return Err(EvalError::Invalid("context description"));
             }
             let state = input.state(case.max_chars)?;
             let rendered_hash = digest(state.render().as_bytes());
@@ -204,13 +205,13 @@ impl Plan {
                 .as_ref()
                 .is_some_and(|hash| hash != &rendered_hash)
             {
-                return Err(Error::Invalid("rendered state hash"));
+                return Err(EvalError::Invalid("rendered state hash"));
             }
             for &policy in &self.policies {
                 let identity = self.identity(corpus, &case, input, &rendered_hash, policy)?;
                 let id = digest(&serde_json::to_vec(&identity)?);
                 if !ids.insert(id.clone()) {
-                    return Err(Error::Invalid("duplicate experiment"));
+                    return Err(EvalError::Invalid("duplicate experiment"));
                 }
                 jobs.push(Job {
                     id,
@@ -231,7 +232,7 @@ impl Plan {
         input: &Input,
         rendered_hash: &str,
         policy: Policy,
-    ) -> Result<Identity, Error> {
+    ) -> Result<Identity, EvalError> {
         Ok(Identity {
             case_id: case.case_id.clone(),
             corpus_version: corpus.manifest().corpus_version.clone(),
@@ -253,7 +254,7 @@ impl Plan {
     ///
     /// # Errors
     /// Rejects the same invalid inputs as [`Self::jobs`].
-    pub fn freeze(&self, corpus: &Corpus) -> Result<String, Error> {
+    pub fn freeze(&self, corpus: &Corpus) -> Result<String, EvalError> {
         let ids: Vec<_> = self.jobs(corpus)?.into_iter().map(|job| job.id).collect();
         Ok(digest(&serde_json::to_vec(&(
             "evaluation-v1",
@@ -350,10 +351,6 @@ impl Job {
 impl Observation {
     /// Run any decision backend against explicit questions and retain only
     /// validated, typed evidence. The caller owns deadlines and correlation.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: the query's elapsed time"
-    )]
     pub async fn query(
         id: &str,
         backend: &dyn DecisionBackend,

@@ -6,13 +6,10 @@
 mod input;
 mod output;
 
-use std::{
-    fmt, future,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{fmt, future, path::Path, time::Duration};
 
 use async_trait::async_trait;
+use tokio::time::Instant;
 use verona_exec::{
     output::{CaptureMode, CapturedStreams, OutputLimit},
     process::{self, CommandSpec, ProcessExit},
@@ -50,10 +47,6 @@ impl CommandHook {
     /// # Errors
     /// Rejects a missing, zero or unrepresentable timeout, or a working
     /// directory that cannot be represented as an absolute UTF-8 path.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: this only checks that the timeout fits in an Instant"
-    )]
     pub fn new(command: CommandSpec) -> Result<Self, &'static str> {
         let timeout = command.timeout.ok_or("command hook needs a timeout")?;
         if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
