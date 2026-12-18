@@ -155,22 +155,7 @@ R1.id	crates/verona-tools-web/src/search.rs	fn hosted_tool.provider	1
 R1.id	crates/verona-tools-web/src/search.rs	fn responses_search.model	1
 R1.id	crates/verona-tools-web/src/search.rs	impl Registration::fn select.provider	1
 R1.id	crates/verona-tools/src/tool.rs	impl ToolVariant::fn select.model	1
-R2.time	crates/verona-cli/src/decision_eval.rs	struct Args.timeout_ms	1
-R2.time	crates/verona-cli/src/decision_eval.rs	struct Limits.timeout_ms	1
 R2.time	crates/verona-core/src/budgets.rs	struct Quota.elapsed_ms	1
-R2.time	crates/verona-core/src/decisions.rs	struct Point.timeout_ms	1
-R2.time	crates/verona-core/src/decisions/shadow.rs	struct Settings.timeout_ms	1
-R2.time	crates/verona-core/src/questions.rs	struct Settings.timeout_ms	1
-R2.time	crates/verona-credentials/src/resolve.rs	struct ProviderCredentials.helper_timeout_secs	1
-R2.time	crates/verona-decision/src/jev.rs	struct JevConfig.timeout_ms	1
-R2.time	crates/verona-decision/src/subq.rs	struct SubqConfig.timeout_ms	1
-R2.time	crates/verona-exec/src/login.rs	struct LoginSettings.timeout_ms	1
-R2.time	crates/verona-exec/src/shell_tool.rs	struct ShellArgs.timeout_ms	1
-R2.time	crates/verona-hooks/src/config.rs	enum Definition::Command.timeout_secs	1
-R2.time	crates/verona-hooks/src/config.rs	enum Definition::Http.timeout_secs	1
-R2.time	crates/verona-hooks/src/config.rs	enum Definition::VerifyUntilGreen.timeout_secs	1
-R2.time	crates/verona-lsp/src/diagnostics.rs	struct Settings.quiet_ms	1
-R2.time	crates/verona-lsp/src/diagnostics.rs	struct Settings.timeout_ms	1
 R2.time	crates/verona-mcp/src/catalog.rs	struct Hints.ttl_ms	1
 R2.time	crates/verona-mcp/src/catalog.rs	struct Snapshot.ttl_ms	1
 R2.time	crates/verona-model/src/id.rs	impl SequentialIdGen::fn starting_at.start_millis	1
