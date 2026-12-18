@@ -9,8 +9,9 @@
 
 //!
 //! ```
-//! use verona_prompt::notices::{FileChange, Notice, notice_registry};
+//! use verona_prompt::notices::{Notice, notice_registry};
 //! use verona_content::item::{Item, Role};
+//! use verona_tools_fs::watch::FileChange;
 //!
 //! let registry = notice_registry()?;
 //! let notice = Notice::FileChanged { path: "src/lib.rs".into(), change: FileChange::Modified };
@@ -71,17 +72,10 @@ pub fn notice_registry() -> Result<TemplateRegistry, TemplateError> {
     TemplateRegistry::from_embedded(NOTICE_TEMPLATES.iter().copied())
 }
 
-/// The observed change to a file. A notice reports the observation without changing the file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FileChange {
-    /// The file was added.
-    Created,
-    /// Its contents changed.
-    Modified,
-    /// The file was removed.
-    Removed,
-}
+/// Moved to [`verona_tools_fs::watch::FileChange`], which the file watch
+/// reports and [`Notice::FileChanged`] carries.
+#[deprecated(note = "use verona_tools_fs::watch::FileChange (#777)")]
+pub type FileChange = verona_tools_fs::watch::FileChange;
 
 /// Facts supplied by the harness. Rendering reads no files, environment variables or clocks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,7 +105,7 @@ pub enum Notice {
         /// The observed path, preserved as supplied by the caller.
         path: String,
         /// How the file changed.
-        change: FileChange,
+        change: verona_tools_fs::watch::FileChange,
     },
     /// The current date changed during the session.
     DateChanged {

@@ -665,7 +665,8 @@ fn human_duration(duration: Duration) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use verona_tools::context::{CancellationToken, EnvironmentHandle, test_operation_id};
+    use tokio_util::sync::CancellationToken;
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
     use verona_tools::registry::{ToolOrigin, ToolRegistry};
     use verona_tools::validate::CompiledSchema;
 

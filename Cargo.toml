@@ -246,6 +246,7 @@ verona-lsp = { path = "crates/verona-lsp" }
 verona-mcp = { path = "crates/verona-mcp" }
 verona-model = { path = "crates/verona-model" }
 verona-permissions = { path = "crates/verona-permissions" }
+verona-process = { path = "crates/verona-process" }
 verona-prompt = { path = "crates/verona-prompt" }
 verona-protocol = { path = "crates/verona-protocol" }
 verona-provider = { path = "crates/verona-provider" }
@@ -348,8 +349,9 @@ chardetng = "1.0.0"
 infer = "0.22.0"
 similar = "3.2.1"
 
-# Execution (#24).
-process-wrap = { version = "11.0.0", features = ["tokio1"] }
+# Execution (#24). The `std` flavor serves blocking runs outside an async
+# runtime (#751).
+process-wrap = { version = "11.0.0", features = ["tokio1", "std"] }
 
 # Web article extraction and Markdown (#25).
 htmd = "=0.7.0"

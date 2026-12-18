@@ -32,7 +32,7 @@ fn worker_must_be_absolute_and_separate_from_the_workspace() {
 proptest! {
     #[test]
     fn the_mode_never_expands_the_workspace(
-        mode in proptest::sample::select(Mode::ALL.to_vec()),
+        mode in proptest::sample::select(PermissionMode::ALL.to_vec()),
         name in "[a-zA-Z0-9 '$()_-]{1,28}",
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -46,7 +46,7 @@ proptest! {
         let canonical = root.canonicalize().unwrap();
         prop_assert_eq!(&args[1], canonical.as_os_str());
         prop_assert_eq!(&args[1], binding.root.as_os_str());
-        let expected = if mode == Mode::Plan { "--verona-nono-v2-read" } else { "--verona-nono-v2-write" };
+        let expected = if mode == PermissionMode::Plan { "--verona-nono-v2-read" } else { "--verona-nono-v2-write" };
         prop_assert_eq!(&args[0], expected);
     }
 }
@@ -103,7 +103,7 @@ fn only_an_explicit_answer_can_satisfy_ask() {
     let sandbox = settings.configured(workspace.path()).unwrap().unwrap();
     let env = Arc::new(LocalEnvironment::new(workspace.path()).unwrap());
     let review = test_operation_id(1);
-    for mode in Mode::ALL {
+    for mode in PermissionMode::ALL {
         let grant = |domain, approval| {
             sandbox
                 .bind_egress(env.clone(), mode, domain, review, approval)
@@ -127,7 +127,7 @@ fn only_an_explicit_answer_can_satisfy_ask() {
         assert!(!grant("offline.example", Some(&answer)));
         assert!(!grant("other.example", Some(&answer)));
         assert!(!grant("reader.example", Some(&denied)));
-        assert_eq!(grant("reader.example", None), mode != Mode::Plan);
+        assert_eq!(grant("reader.example", None), mode != PermissionMode::Plan);
         assert!(!grant("review.example", None));
         assert!(!grant("review.example", Some(&denied)));
         assert!(!grant("review.example", Some(&fallback)));
@@ -143,7 +143,10 @@ fn only_an_explicit_answer_can_satisfy_ask() {
             ..answer.clone()
         };
         assert!(!grant("review.example", Some(&wrong)));
-        assert_eq!(grant("review.example", Some(&answer)), mode != Mode::Plan);
+        assert_eq!(
+            grant("review.example", Some(&answer)),
+            mode != PermissionMode::Plan
+        );
     }
 }
 
@@ -171,7 +174,13 @@ fn an_approval_for_another_operation_grants_no_egress() {
     for domain in ["review.example", "reader.example"] {
         let grant = |operation| {
             sandbox
-                .bind_egress(env.clone(), Mode::Default, domain, operation, Some(&answer))
+                .bind_egress(
+                    env.clone(),
+                    PermissionMode::Default,
+                    domain,
+                    operation,
+                    Some(&answer),
+                )
                 .egress
                 .is_some()
         };
@@ -213,15 +222,23 @@ fn write_retries_require_an_offline_original() {
     .unwrap()
     .unwrap();
     let env = Arc::new(LocalEnvironment::new(workspace.path()).unwrap());
-    let ordinary = sandbox.bind(env.clone(), Mode::Default);
-    assert!(sandbox.write_offer(&ordinary, Mode::Default).is_some());
+    let ordinary = sandbox.bind(env.clone(), PermissionMode::Default);
+    assert!(
+        sandbox
+            .write_offer(&ordinary, PermissionMode::Default)
+            .is_some()
+    );
     let online = sandbox.bind_egress(
         env,
-        Mode::Default,
+        PermissionMode::Default,
         "docs.example",
         test_operation_id(1),
         None,
     );
     assert!(online.egress.is_some());
-    assert!(sandbox.write_offer(&online, Mode::Default).is_none());
+    assert!(
+        sandbox
+            .write_offer(&online, PermissionMode::Default)
+            .is_none()
+    );
 }

@@ -19,16 +19,32 @@ pub type ProviderId = verona_types::ProviderId;
 #[deprecated(note = "use verona_types::ModelId (#759)")]
 pub type ModelId = verona_types::ModelId;
 
-/// What a model is used for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// What a model is used for: the kind of a catalog model, and the kind of
+/// model a role needs.
+///
+/// A role in `verona-roles` names the kind it needs, and its resolver checks
+/// that the chosen model is of that kind.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelKind {
-    /// A general language model that drives the agent loop.
+    /// A general language model that takes a conversation, produces content
+    /// and can drive the agent loop.
     #[default]
     Llm,
-    /// A decision model: a model used to make a narrow decision, such as a
-    /// classification, rather than to drive the loop.
+    /// A decision model: a model used to answer a narrow, structured
+    /// question, such as a classification, rather than to drive the loop.
     Decision,
+}
+
+impl fmt::Display for ModelKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Llm => "llm",
+            Self::Decision => "decision",
+        })
+    }
 }
 
 /// A kind of input or output a model accepts or produces.

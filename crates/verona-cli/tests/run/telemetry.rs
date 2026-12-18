@@ -60,7 +60,7 @@ async fn an_actual_read_logs_only_live_committed_metadata_across_reopen() {
             };
             ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
         })
-        .expect(4)
+        .expect(5)
         .mount(&model)
         .await;
     let url = model.uri();
@@ -111,22 +111,22 @@ async fn an_actual_read_logs_only_live_committed_metadata_across_reopen() {
     assert_ne!(next["invocation_id"], a["invocation_id"]);
     assert_ne!(next["invocation_id"], b["invocation_id"]);
 
-    let quiet = f
-        .command(&url)
-        .env_remove("VERONA_LOG")
-        .env_remove("RUST_LOG")
-        .args([
-            "private-quiet",
-            "--log-format",
-            "json",
-            "--log-file",
-            "quiet",
-        ])
-        .output()
-        .await
-        .unwrap();
-    assert!(quiet.status.success());
-    assert_eq!(events(&f, "quiet"), Vec::<Value>::new());
+    // With no log variable the CLI's default level applies, and a blank one
+    // counts as unset, as it does in verona-telemetry.
+    for (name, blank) in [("quiet", false), ("blank", true)] {
+        let mut command = f.command(&url);
+        command.env_remove("VERONA_LOG").env_remove("RUST_LOG");
+        if blank {
+            command.env("VERONA_LOG", "").env("RUST_LOG", " ");
+        }
+        let quiet = command
+            .args(["private-quiet", "--log-format", "json", "--log-file", name])
+            .output()
+            .await
+            .unwrap();
+        assert!(quiet.status.success(), "{name}");
+        assert_eq!(events(&f, name), Vec::<Value>::new(), "{name}");
+    }
 }
 
 async fn provider() -> MockServer {

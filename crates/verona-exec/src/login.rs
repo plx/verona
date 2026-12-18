@@ -266,6 +266,9 @@ async fn probe(
     .env_clear()
     .timeout(Duration::from_millis(settings.timeout_ms.get().into()))
     .limit(OutputLimit::new(LIMIT));
+    // Copies these parent variables into the probe's cleared environment as
+    // they are. Verona does not interpret them, so they do not come from the
+    // host's environment snapshot.
     for &name in STARTUP.iter().chain(PATHS) {
         if !secrets.names().any(|secret| secret == name)
             && let Some(value) = std::env::var_os(name)

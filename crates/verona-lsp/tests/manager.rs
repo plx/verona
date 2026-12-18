@@ -35,8 +35,18 @@ fn definition() -> Definition {
     }))
     .expect("decode fixture server definition")
 }
+/// The test process's `PATH`, which the host would pass to the registry.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test passes its own PATH to the registry, as the host passes its snapshot's"
+)]
+fn host_path() -> Vec<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect()
+}
 fn registry(def: Definition) -> Registry {
-    Registry::new([("test".into(), def)].into()).expect("index fixture languages")
+    Registry::new([("test".into(), def)].into())
+        .expect("index fixture languages")
+        .with_search_path(host_path())
 }
 async fn probe(manager: &mut Manager, path: &Path, argument: &str) -> Value {
     manager
@@ -136,6 +146,23 @@ async fn missing_binary_uses_an_installer_only_when_the_host_opts_in() {
     let mut manager = manager.with_installation(true);
     manager.open(&input, "installed".into()).await.unwrap();
     assert!(executable.exists());
+    manager.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_program_named_without_a_path_is_found_only_on_the_search_path_the_host_supplies() {
+    let space = Workspace::new();
+    let input = space.0.join("text.txt");
+    let unsearched = Registry::new([("test".into(), definition())].into()).unwrap();
+    let mut manager = Manager::new(unsearched, [space.0.clone()]).unwrap();
+    assert!(matches!(
+        manager.client(&input).await,
+        Err(ManagerError::Registry(RegistryError::Missing(program))) if program == Path::new("python3")
+    ));
+    let mut manager = Manager::new(registry(definition()), [space.0.clone()])
+        .unwrap()
+        .with_timeout(Duration::from_secs(4));
+    manager.open(&input, "found".into()).await.unwrap();
     manager.shutdown().await.unwrap();
 }
 
@@ -287,11 +314,10 @@ async fn only_a_trusted_checkout_can_start_its_language_server() {
     assert!(untrusted.detect(&path).is_none());
     config.set_workspace_trusted(true);
     assert!(!Registry::from_config(&config).unwrap().tools());
-    let mut manager = Manager::new(
-        Registry::from_config(&config).unwrap(),
-        [space.root.clone()],
-    )
-    .unwrap();
+    let registry = Registry::from_config(&config)
+        .unwrap()
+        .with_search_path(host_path());
+    let mut manager = Manager::new(registry, [space.root.clone()]).unwrap();
     manager.open(&path, "sample".into()).await.unwrap();
     let response = probe(&mut manager, &path, "fixture").await;
     assert!(response.is_object(), "{response}");

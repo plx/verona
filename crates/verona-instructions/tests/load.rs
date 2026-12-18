@@ -852,3 +852,29 @@ fn an_already_loaded_hidden_instruction_still_allows_a_new_parent_instruction() 
         .unwrap();
     assert_eq!(paths(&fresh), [new]);
 }
+
+#[test]
+fn harness_directory_overrides_move_only_their_own_directories() {
+    use verona_instructions::layouts::HarnessHomes;
+    let home = PathBuf::from("/home/ada");
+    let claude = PathBuf::from("/opt/claude");
+    let codex = PathBuf::from("/opt/codex");
+    assert_eq!(
+        HarnessHomes::under(&home)
+            .with_claude_dir(&claude)
+            .with_codex_dir(&codex),
+        HarnessHomes {
+            home: Some(home.clone()),
+            claude: Some(claude.clone()),
+            claude_state: Some(claude.join(".claude.json")),
+            codex: Some(codex.clone()),
+        }
+    );
+    assert_eq!(
+        HarnessHomes::default().with_codex_dir(&codex),
+        HarnessHomes {
+            codex: Some(codex),
+            ..HarnessHomes::default()
+        }
+    );
+}

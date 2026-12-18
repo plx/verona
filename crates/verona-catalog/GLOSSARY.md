@@ -10,9 +10,9 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   `Catalog::get` matches the id or one of the model's `aliases`, and
   prefers an id match over an alias.
 - **Model kind**: `ModelKind` (`crates/verona-catalog/src/model.rs`), `llm` or
-  `decision`. `RoleKind` (`crates/verona-roles/src/role.rs`) has the same two
-  values, and `verona-core` converts one to the other by hand
-  (`crates/verona-core/src/roles.rs`). #777 defines the kind once.
+  `decision`: what a catalog model is used for, and the kind of model a role
+  needs (`RoleDef.kind`, `crates/verona-roles/src/role.rs`). `RoleKind` in
+  that file is a deprecated alias of it.
 - **Context window, input limit and output limit**: token counts on `Model`.
   `context_window` holds input and output together; `input_limit` is set only
   when the provider caps input below the window; `output_limit` caps one

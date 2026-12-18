@@ -15,7 +15,7 @@ use std::sync::{Arc, LazyLock};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use verona_provider::request::{SystemBlock, ToolDefinition};
+use verona_provider::request::{PreambleSource, SystemBlock, ToolDefinition};
 use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::registry::{RegistryError, ToolOrigin};
@@ -76,16 +76,16 @@ impl LoopSetup {
         for (command, tool) in TOOLS.iter() {
             registry.register(ToolOrigin::Builtin, tool.clone())?;
             self.preamble.base.tools.push(ToolDefinition::function(
-                format!("preamble:tool:{}", command.name()),
+                PreambleSource::Tool(command.name()),
                 command.name(),
                 command.description(),
                 command.input_schema(),
             ));
         }
-        self.preamble
-            .base
-            .system
-            .push(SystemBlock::new("preamble:scope-guidance", SCOPE_GUIDANCE));
+        self.preamble.base.system.push(SystemBlock::new(
+            PreambleSource::Block("scope-guidance"),
+            SCOPE_GUIDANCE,
+        ));
         Ok(self)
     }
 }

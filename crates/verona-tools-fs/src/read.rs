@@ -1695,7 +1695,7 @@ mod tests {
     async fn cancelled_call_does_nothing() {
         let fx = Fixture::new();
         fx.write("a.txt", "a\n");
-        let token = verona_tools::context::CancellationToken::new();
+        let token = tokio_util::sync::CancellationToken::new();
         token.cancel();
         let ctx = fx.ctx.clone().with_cancellation(token);
         let result = fx.tool.call(&ctx, json!({"path": "a.txt"})).await;

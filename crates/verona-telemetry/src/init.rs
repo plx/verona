@@ -21,14 +21,18 @@
 //!
 //! 1. [`LogConfig::filter`], directives that a binary derives from its
 //!    command-line flags, such as `verona_core=debug,info`.
-//! 2. The [`LOG_ENV_VAR`] environment variable, then `RUST_LOG`.
+//! 2. The [`LOG_ENV_VAR`] environment variable, then `RUST_LOG`, as
+//!    [`env_directives`] reads them. A value that is empty, only whitespace,
+//!    or not valid Unicode counts as unset.
 //! 3. `info`.
 //!
 //! This crate does not map `-v` or `-q` flags to a level. A binary that has
 //! such flags maps them itself and passes the level as [`LogConfig::filter`],
 //! as the `verona` CLI does with `-v`, `-q` and `--log-level`.
 //!
-//! Directives use the [`EnvFilter`] syntax.
+//! Directives use the [`EnvFilter`] syntax. This module is the one reader of
+//! the two log variables and of `NO_COLOR`. A host that picks its own
+//! default level asks [`env_directives`] whether the environment sets one.
 //!
 //! # Content and secrets
 //!
@@ -61,7 +65,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 /// The environment variable read for filter directives.
 pub const LOG_ENV_VAR: &str = "VERONA_LOG";
 
-/// The environment variable read when [`LOG_ENV_VAR`] is unset.
+/// The environment variable read when [`LOG_ENV_VAR`] is unset or empty.
 pub const FALLBACK_ENV_VAR: &str = "RUST_LOG";
 
 /// The target of every event that carries content. See [`record_content`].
@@ -330,8 +334,8 @@ type Base = Layered<EnvFilter, Registry>;
 type BoxedLayer = Box<dyn Layer<Base> + Send + Sync>;
 
 impl LogConfig {
-    /// Chooses the filter directives. `env` is the value of [`LOG_ENV_VAR`],
-    /// or of [`FALLBACK_ENV_VAR`] when that is unset. Empty values count as
+    /// Chooses the filter directives. `env` is the value of the log
+    /// variables, as [`env_directives`] reads them. Empty values count as
     /// absent.
     #[must_use]
     pub fn resolve_filter(&self, env: Option<&str>) -> ResolvedFilter {
@@ -398,9 +402,10 @@ impl LogConfig {
     )]
     pub fn build(&self) -> Result<Dispatch, InitError> {
         let ansi = self.ansi.unwrap_or_else(|| {
+            // This module owns `NO_COLOR`; nothing else in Verona reads it.
             io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
         });
-        self.build_inner(io::stderr, ansi, read_env().as_deref())
+        self.build_inner(io::stderr, ansi, env_directives().as_deref())
     }
 
     /// Builds a dispatcher that writes what would go to stderr to `writer`
@@ -496,15 +501,25 @@ impl fmt::Debug for ContentSummary<'_> {
     }
 }
 
+/// The filter directives the environment sets: the value of [`LOG_ENV_VAR`],
+/// or of [`FALLBACK_ENV_VAR`] when that is unset. A value that is empty, only
+/// whitespace, or not valid Unicode counts as unset. `None` means the
+/// environment sets no filter, and [`LogConfig::build`] then falls back to
+/// [`DEFAULT_DIRECTIVES`] unless a flag chose one.
+#[must_use]
 #[expect(
     clippy::disallowed_methods,
     reason = "verona-telemetry is the one reader of VERONA_LOG and RUST_LOG"
 )]
-fn read_env() -> Option<String> {
-    [LOG_ENV_VAR, FALLBACK_ENV_VAR]
-        .into_iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .find(|v| !v.trim().is_empty())
+pub fn env_directives() -> Option<String> {
+    // This module owns the log variables. Hosts ask here rather than reading
+    // them, so that an empty value means the same thing everywhere.
+    first_directives([LOG_ENV_VAR, FALLBACK_ENV_VAR].map(|name| std::env::var(name).ok()))
+}
+
+/// The first of `values` that is set and not blank.
+fn first_directives(values: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    values.into_iter().flatten().find(|v| !v.trim().is_empty())
 }
 
 fn open_log_file(path: &Path) -> Result<File, InitError> {
@@ -742,6 +757,65 @@ pub(crate) mod tests {
                     directives: "info".into(),
                     source: FilterSource::Default
                 }
+            );
+        }
+    }
+
+    #[test]
+    fn a_blank_log_variable_counts_as_unset_and_yields_to_the_fallback() {
+        let set = |value: &str| Some(value.to_owned());
+        assert_eq!(first_directives([set("debug"), set("trace")]), set("debug"));
+        assert_eq!(first_directives([set(""), set("trace")]), set("trace"));
+        assert_eq!(first_directives([set(" \t"), set("trace")]), set("trace"));
+        assert_eq!(first_directives([None, set("trace")]), set("trace"));
+        assert_eq!(first_directives([set(""), None]), None);
+        assert_eq!(first_directives([None, set("  ")]), None);
+        assert_eq!(first_directives([None, None]), None);
+    }
+
+    /// Runs this test binary again with blank log variables, so that
+    /// `env_directives` reads a real environment without mutating this
+    /// process's.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself with the log variables set in the child's environment"
+    )]
+    fn env_directives_reads_the_log_variables_of_the_process() {
+        const CHILD: &str = "VERONA_TELEMETRY_ENV_TEST_CHILD";
+        if let Some(expected) = std::env::var_os(CHILD) {
+            let expected = expected.into_string().expect("UTF-8 expectation");
+            assert_eq!(env_directives(), Some(expected).filter(|e| !e.is_empty()));
+            return;
+        }
+        let exe = std::env::current_exe().expect("current exe");
+        for (verona, rust, expected) in [
+            (Some(""), None, ""),
+            (Some("  "), Some(""), ""),
+            (Some(""), Some("debug"), "debug"),
+            (Some("trace"), Some("debug"), "trace"),
+        ] {
+            let mut command = std::process::Command::new(&exe);
+            command
+                .args([
+                    "--exact",
+                    "init::tests::env_directives_reads_the_log_variables_of_the_process",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, expected)
+                .env_remove(LOG_ENV_VAR)
+                .env_remove(FALLBACK_ENV_VAR);
+            for (name, value) in [(LOG_ENV_VAR, verona), (FALLBACK_ENV_VAR, rust)] {
+                if let Some(value) = value {
+                    command.env(name, value);
+                }
+            }
+            let output = command.output().expect("run child test");
+            assert!(
+                output.status.success(),
+                "child test with {LOG_ENV_VAR}={verona:?} {FALLBACK_ENV_VAR}={rust:?} failed:\n{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
             );
         }
     }

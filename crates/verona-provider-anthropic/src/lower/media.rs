@@ -9,7 +9,7 @@ use base64::prelude::{BASE64_STANDARD, Engine as _};
 use imagesize::{ImageSize, ImageType};
 use verona_catalog::model::{Catalog, Modality};
 use verona_content::block::{ContentBlock, MediaSource};
-use verona_provider::request::{CanonicalRequest, SourceRef};
+use verona_provider::request::{CanonicalRequest, RequestSourceRef};
 
 pub(crate) const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -236,7 +236,11 @@ fn check_limit(kind: &'static str, actual: usize, limit: usize) -> Result<(), Me
     }
 }
 
-fn record(errors: &mut Vec<Violation>, (at, block): (&SourceRef, usize), reason: MediaError) {
+fn record(
+    errors: &mut Vec<Violation>,
+    (at, block): (&RequestSourceRef, usize),
+    reason: MediaError,
+) {
     errors.push(Violation::Media {
         at: at.clone(),
         block,

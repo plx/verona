@@ -86,8 +86,8 @@
 //!
 //! ```
 //! use futures::{StreamExt, executor::block_on, stream};
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::block::ContentBlock;
-//! use verona_provider::adapter::CancelToken;
 //! use verona_provider::error::ProviderError;
 //! use verona_provider::event::{ResponseAccumulator, StopReason};
 //! use verona_provider_anthropic::stream::StreamDecoder;
@@ -108,7 +108,7 @@
 //!     "\n\n",
 //! );
 //! let chunks = stream::iter([Ok::<_, ProviderError>(body.as_bytes())]);
-//! let events = StreamDecoder::new().into_stream(chunks, CancelToken::new());
+//! let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
 //!
 //! let mut accumulator = ResponseAccumulator::new();
 //! for event in block_on(events.collect::<Vec<_>>()) {
@@ -129,12 +129,13 @@ use futures::stream::Stream;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{
     Citation, CitationRange, CitationTarget, ContentBlock, NativePayload, OpaqueBlock,
     ProviderBinding, RangeUnit, ReasoningBlock, ServerToolCallBlock, ServerToolResultBlock,
     TextBlock, ToolCallBlock, ToolCaller,
 };
-use verona_provider::adapter::{CancelToken, ProviderStream};
+use verona_provider::adapter::ProviderStream;
 use verona_provider::error::{ErrorDetail, EventSequenceError, ProviderError};
 use verona_provider::event::{Delta, ProviderEvent, RawEvent, StopReason, Usage};
 use verona_provider::sse::{SseDecoder, SseEvent, decoded_stream};
@@ -340,7 +341,7 @@ impl StreamDecoder {
     /// is yielded as [`ProviderError::StreamInterrupted`] carrying everything
     /// decoded so far, and a body that ends before `message_stop` counts as
     /// such a failure.
-    pub fn into_stream<S, B>(self, chunks: S, cancel: CancelToken) -> ProviderStream
+    pub fn into_stream<S, B>(self, chunks: S, cancel: CancellationToken) -> ProviderStream
     where
         S: Stream<Item = Result<B, ProviderError>> + Send + 'static,
         B: AsRef<[u8]> + Send + 'static,
@@ -1260,7 +1261,8 @@ mod tests {
             .chunks(chunk.max(1))
             .map(|chunk| Ok(chunk.to_vec()))
             .collect();
-        let events = StreamDecoder::new().into_stream(stream::iter(chunks), CancelToken::new());
+        let events =
+            StreamDecoder::new().into_stream(stream::iter(chunks), CancellationToken::new());
         outcome(block_on(events.collect()))
     }
 
@@ -1839,7 +1841,7 @@ mod tests {
             let chunks = stream::iter([Ok::<_, ProviderError>(body.as_bytes().to_vec())]);
             let events = StreamDecoder::new()
                 .with_request_id(Some("req_header".into()))
-                .into_stream(chunks, CancelToken::new());
+                .into_stream(chunks, CancellationToken::new());
             outcome(block_on(events.collect())).1.expect("an error")
         };
         // The event's own id wins over the header's.
@@ -1874,7 +1876,7 @@ mod tests {
             Err(failure.clone()),
             Ok(b"event: ping\ndata: {\"type\":\"ping\"}\n\n".to_vec()),
         ]);
-        let events = StreamDecoder::new().into_stream(chunks, CancelToken::new());
+        let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
         let (events, error) = outcome(block_on(events.collect()));
         assert_eq!(events.len(), 3);
         let Some(ProviderError::StreamInterrupted { cause, decoded }) = error else {
@@ -1886,7 +1888,7 @@ mod tests {
 
         // A failure before any event comes alone.
         let chunks = stream::iter([Err::<Vec<u8>, _>(failure.clone())]);
-        let events = StreamDecoder::new().into_stream(chunks, CancelToken::new());
+        let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
         assert_eq!(outcome(block_on(events.collect())), (vec![], Some(failure)));
     }
 
@@ -1894,7 +1896,7 @@ mod tests {
     fn the_stream_stops_reading_after_message_stop() {
         let failure = ProviderError::Network(ErrorDetail::new("read past the end"));
         let chunks = stream::iter([Ok(body("text")), Err(failure)]);
-        let events = StreamDecoder::new().into_stream(chunks, CancelToken::new());
+        let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
         let (events, error) = outcome(block_on(events.collect()));
         assert!(error.is_none(), "{error:?}");
         assert!(matches!(events.last(), Some(ProviderEvent::Stop { .. })));
@@ -1903,7 +1905,7 @@ mod tests {
     #[test]
     fn cancelling_stops_the_stream() {
         // Cancelled before anything arrives: the error comes alone.
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         cancel.cancel();
         let chunks = stream::iter([Ok(body("text"))]);
         let events = StreamDecoder::new().into_stream(chunks, cancel);
@@ -1913,7 +1915,7 @@ mod tests {
         );
 
         // Cancelled while waiting for more: what arrived is kept.
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         let chunks = stream::iter([Ok(STARTED.as_bytes().to_vec())]).chain(stream::pending());
         let events = StreamDecoder::new().into_stream(chunks, cancel.clone());
         let canceller = std::thread::spawn(move || {

@@ -10,19 +10,28 @@ use std::{
 };
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::{Deserialize, Serialize};
 use verona_exec::env::{EnvError, Environment, FileKind};
 
 use crate::state::{ContentDigest, FileSnapshot, FileStateTracker};
 
-/// The change to a previously read workspace file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The observed change to a workspace file the model has read: what the
+/// file watch reports, and what a `file_changed` notice from `verona-prompt`
+/// tells the model. Observing a change does not change the file.
+///
+/// Changes serialize in snake case, `created`, `modified` and `removed`. A
+/// notice renders that name into model-visible text, and recorded notices
+/// keep it, so the names stay as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FileChange {
+    /// The file exists again after it was missing, as when a removed file
+    /// reappears.
+    Created,
     /// The contents differ from the recorded read.
     Modified,
     /// The file disappeared.
     Removed,
-    /// A removed file reappeared.
-    Created,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,6 +328,22 @@ mod tests {
     use proptest::prelude::*;
     use std::{fs, time::Duration};
     use verona_exec::local::LocalEnvironment;
+
+    #[test]
+    fn changes_keep_their_snake_case_names() {
+        for (change, name) in [
+            (FileChange::Created, "created"),
+            (FileChange::Modified, "modified"),
+            (FileChange::Removed, "removed"),
+        ] {
+            let json = serde_json::to_value(change).expect("serializes");
+            assert_eq!(json, serde_json::Value::from(name));
+            assert_eq!(
+                serde_json::from_value::<FileChange>(json).expect("parses"),
+                change
+            );
+        }
+    }
 
     fn physical(path: &Path) -> PathBuf {
         fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
