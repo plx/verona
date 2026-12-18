@@ -80,7 +80,15 @@ impl fmt::Display for PermissionMode {
 /// The error returned when a string names no [`PermissionMode`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown permission mode `{0}`; expected default, accept-edits, plan or bypass")]
-pub struct ParsePermissionModeError(pub String);
+pub struct ParsePermissionModeError(String);
+
+impl ParsePermissionModeError {
+    /// The name as written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl FromStr for PermissionMode {
     type Err = ParsePermissionModeError;
@@ -111,7 +119,7 @@ mod tests {
     #[test]
     fn unknown_name_is_an_error() {
         let err = "acceptEdits".parse::<PermissionMode>().unwrap_err();
-        assert_eq!(err, ParsePermissionModeError("acceptEdits".to_owned()));
+        assert_eq!(err.as_str(), "acceptEdits");
         assert!(err.to_string().contains("accept-edits"));
     }
 

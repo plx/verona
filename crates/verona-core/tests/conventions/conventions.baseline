@@ -211,7 +211,6 @@ R5.tempdir	crates/verona-tools-fs/src/grep.rs	mod tests::struct TempDir	1
 R5.tempdir	crates/verona-tools-fs/src/ignore.rs	mod tests::struct TempDir	1
 R5.tempdir	crates/verona-tools-fs/src/read.rs	mod tests::struct TempDir	1
 R6.pub_field	crates/verona-core/src/prepare.rs	struct MaterializeError	1
-R6.pub_field	crates/verona-permissions/src/mode.rs	struct ParseModeError	1
 R6.pub_field	crates/verona-store/src/catalog.rs	struct UnknownLinkKind	1
 R6.pub_field	crates/verona-telemetry/src/init.rs	struct ContentSummary	1
 R7.env	VERONA_LOG	verona-config	1
