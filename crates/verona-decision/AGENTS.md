@@ -34,9 +34,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `DecisionPointKey` and `Threshold` validate; `eval` thresholds are raw
-  `f64` until #775. Costs are `Usd`; a wire struct keeps its `f64` and
-  converts with `Usd::new` where it is decoded.
+- `DecisionPointKey`, `Threshold` and `eval::policy::Cutoffs` validate.
+  Name a key fixed in code with `DecisionPointKey::from_static`. Costs are
+  `Usd`; a wire struct keeps its `f64` and converts with `Usd::new` where it
+  is decoded.
 - A `timeout_ms` setting is a `verona_types::Millis` whose bounds are its
   range. `SubqTimeout` also types `verona decision-eval --timeout-ms`.
 

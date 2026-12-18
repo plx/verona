@@ -333,6 +333,7 @@ mod tests {
 
     use super::*;
     use crate::id::{EventId, IdGen, SequentialIdGen, SessionId};
+    use crate::testing::round_trip;
 
     fn event_ref(ids: &SequentialIdGen) -> EventRef {
         let session_id: SessionId = ids.next_id();
@@ -341,16 +342,6 @@ mod tests {
             session_id,
             event_id,
         }
-    }
-
-    fn round_trip<T>(value: &T) -> serde_json::Value
-    where
-        T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug,
-    {
-        let json = serde_json::to_value(value).expect("serialize");
-        let back: T = serde_json::from_value(json.clone()).expect("deserialize");
-        assert_eq!(&back, value);
-        json
     }
 
     fn policy() -> PolicyId {

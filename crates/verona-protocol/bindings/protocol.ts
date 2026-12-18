@@ -12,80 +12,6 @@ message?: string | null, };
 
 export type ApprovalId = string;
 
-export type ApprovalReason = { "kind": "rule",
-/**
- * The rule, in rule syntax.
- */
-rule: string,
-/**
- * The configuration layer the rule came from.
- */
-layer: RuleLayer, } | { "kind": "not_read_only" };
-
-export type ApprovalRequest = {
-/**
- * The request's id. The answer names it.
- */
-approval: ApprovalId,
-/**
- * The operation the call runs as.
- */
-operation: string,
-/**
- * The tool's full name.
- */
-tool: string,
-/**
- * What the call does, in brief: its command line, the paths it touches,
- * or its arguments as compact JSON.
- */
-summary: string,
-/**
- * Why the harness asked.
- */
-reason: ApprovalReason,
-/**
- * The harness's explanation, such as
- * ``ask: no rule matched and `Bash` is not read-only``.
- */
-explanation: string,
-/**
- * The allow rule that remembering the approval would add, in rule
- * syntax, such as `allow Bash(command "cargo test")`. When absent, no
- * rule could cover exactly this call, so a client should offer only
- * allowing once and denying.
- */
-suggested_rule?: string | null, };
-
-export type ApprovalResolution = {
-/**
- * The request's id.
- */
-approval: ApprovalId,
-/**
- * The answer that applies. A fallback denial carries a message saying
- * why no one answered.
- */
-answer: ApprovalAnswer,
-/**
- * Who answered.
- */
-source: ApprovalSource,
-/**
- * The rule added because the person chose to remember, if any.
- */
-remembered?: RememberedRule | null, };
-
-export type ApprovalSource = { "kind": "person" } | { "kind": "headless" } | { "kind": "timed_out",
-/**
- * The timeout that passed, in milliseconds.
- */
-after_ms: number, } | { "kind": "unavailable",
-/**
- * The client's reason.
- */
-reason: string, };
-
 export type Approvals = {
 /**
  * Session issuing the questions.
@@ -333,7 +259,7 @@ status: ToolCallStatus,
 /**
  * The result.
  */
-result: ToolOutput, } | { "type": "approval_requested" } & ApprovalRequest | { "type": "approval_resolved" } & ApprovalResolution | { "type": "scope_entered",
+result: ToolOutput, } | { "type": "scope_entered",
 /**
  * The scope: the goal.
  */
@@ -748,16 +674,6 @@ error: ErrorInfo, };
 
 export type RememberScope = "session" | "project" | "shared-project" | "user";
 
-export type RememberedRule = {
-/**
- * Where the rule is kept.
- */
-scope: RememberScope,
-/**
- * The allow rule, in rule syntax.
- */
-rule: string, };
-
 export type Rendering = { "kind": "text",
 /**
  * The text.
@@ -771,8 +687,6 @@ text: string, } | { "kind": "diff",
  * One entry per changed file, in the order the tool made them.
  */
 files: Array<FileDiff>, };
-
-export type RuleLayer = "managed" | "flags" | "session" | "local" | "personal" | "project" | "user" | "builtin";
 
 export type SessionRef = {
 /**

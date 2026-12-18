@@ -35,9 +35,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `AgentLoop::observe_local_file` match name literals (#765, #766).
 - Pass every `ToolResult` through `redact::result` before the journal or
   the spill store sees it.
-- Convert a wire mirror with one `From` impl whose match names every
-  variant. Today `crates/verona-core/src/api/transcript.rs` converts
-  `Disposition` through serde JSON (no issue changes it).
+- Convert a wire mirror with one `From` impl whose match names every variant.
 - Decide whether a run completed in one place: `StopReason::ends_turn`.
 - Keep a failure's cause. Today `edit_denial` reports a failed object read
   as "was not offered" (#791).

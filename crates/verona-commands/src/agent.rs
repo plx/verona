@@ -1,6 +1,7 @@
-//! Named child-agent profiles with a prompt, tool allow-list and model role (#209).
+//! Named child-agent profiles with a prompt, tool allow-list and model role (#209),
+//! and the validated agent name (#775).
 
-use crate::command::{self, definition_name, frontmatter};
+use crate::command::{self, definition_name, frontmatter, is_name};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
 use thiserror::Error;
@@ -21,6 +22,31 @@ pub struct ModelPin {
     pub provider: ProviderId,
     /// The model id on that provider.
     pub model: ModelId,
+}
+
+/// Text that is not an [`AgentName`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("use an agent name that is not empty and has no '/', '\\' or whitespace")]
+pub struct AgentNameError;
+
+verona_types::validated_string! {
+    /// The name that selects an agent profile: not empty, and no `/`, `\` or
+    /// whitespace. A native profile is named by its file's stem, and a
+    /// Claude-compatible profile by its declared name, which also has to be
+    /// lowercase letters, digits and hyphens.
+    ///
+    /// ```
+    /// use verona_commands::agent::AgentName;
+    ///
+    /// let name: AgentName = "auditor".parse()?;
+    /// assert_eq!(name.as_str(), "auditor");
+    /// assert!("".parse::<AgentName>().is_err());
+    /// assert!("code reviewer".parse::<AgentName>().is_err());
+    /// # Ok::<(), verona_commands::agent::AgentNameError>(())
+    /// ```
+    pub struct AgentName(String);
+    error = AgentNameError;
+    validate = |name: &str| if is_name(name) { Ok(()) } else { Err(AgentNameError) };
 }
 
 fn child_role() -> RoleId {
@@ -51,8 +77,9 @@ pub struct Metadata {
 /// Named profile ready to use when delegating to a child session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
-    /// Filename stem used to select the agent.
-    pub name: String,
+    /// Name used to select the agent: a native file's stem, or a Claude
+    /// profile's declared name.
+    pub name: AgentName,
     /// Parsed metadata and role policy.
     pub metadata: Metadata,
     /// Original Markdown body following the closing delimiter.
@@ -82,7 +109,7 @@ impl Agent {
     ///
     /// Reports invalid YAML, fields, delimiters, names or an empty body.
     pub fn parse(path: &Path, source: &str) -> Result<Self, AgentError> {
-        let name = definition_name(path)?;
+        let name: AgentName = definition_name(path)?;
         let (header, prompt) = frontmatter(source)?;
         let metadata: Metadata =
             serde_saphyr::from_str(header).map_err(|e| AgentError::Yaml(Box::new(e)))?;
@@ -109,13 +136,13 @@ impl Agent {
             return Err(AgentError::Empty("tool name"));
         }
         Ok(Self {
-            name: name.to_owned(),
-            metadata,
-            prompt: prompt.to_owned(),
             reference: TemplateRef {
                 id: format!("agents/{name}.md"),
                 digest: TemplateDigest::of(source),
             },
+            name,
+            metadata,
+            prompt: prompt.to_owned(),
         })
     }
 

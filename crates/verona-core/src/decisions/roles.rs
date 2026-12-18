@@ -26,7 +26,8 @@ use crate::{roles::RoleProviders, session::Session};
 pub use language::LanguageRequest;
 
 /// This point always leaves the existing permission path in charge.
-pub const APPROVAL_ASSESSMENT: &str = "approval_assessment";
+pub const APPROVAL_ASSESSMENT: DecisionPointKey =
+    DecisionPointKey::from_static("approval_assessment");
 
 /// How the requested role in [`Point`] was resolved at preparation time.
 /// The requested model is recorded in [`super::Request::model`]. The trace
@@ -57,17 +58,17 @@ pub enum RoleResolution {
 type Points = BTreeMap<DecisionPointKey, Point>;
 
 impl Point {
-    pub(super) fn is_approval_assessment(&self, key: &str) -> bool {
-        key == APPROVAL_ASSESSMENT || self.purpose == Purpose::ApprovalAssessment
+    pub(super) fn is_approval_assessment(&self, key: &DecisionPointKey) -> bool {
+        *key == APPROVAL_ASSESSMENT || self.purpose == Purpose::ApprovalAssessment
     }
 
-    pub(super) fn validate(&self, key: &str) -> Result<(), ConsultationError> {
+    pub(super) fn validate(&self, key: &DecisionPointKey) -> Result<(), ConsultationError> {
         // A generic guard can defer to the proposer. Even an abstention
         // must leave the independent permission and approval path in charge.
         if self.is_approval_assessment(key)
             && (!self.shadow || self.policy.mode != DecisionMode::Assist)
         {
-            return Err(ConsultationError::ApprovalPolicy(key.to_owned()));
+            return Err(ConsultationError::ApprovalPolicy(key.to_string()));
         }
         let valid_target = match &self.role {
             Some(role) => !role.as_str().trim().is_empty() && self.backend.is_empty(),
@@ -78,7 +79,7 @@ impl Point {
             || (super::turn::observes(key) && (!self.shadow || self.is_approval_assessment(key)))
             || self.prompt_version.trim().is_empty()
         {
-            return Err(ConsultationError::Configuration(key.to_owned()));
+            return Err(ConsultationError::Configuration(key.to_string()));
         }
         Ok(())
     }
@@ -102,7 +103,7 @@ pub(super) fn settings(config: &Config) -> Result<(Points, ResolverInput), Consu
         ResolverInput::default()
     };
     for (key, point) in &points {
-        point.validate(key.as_str())?;
+        point.validate(key)?;
         let Some(role) = point.role.as_ref() else {
             continue;
         };
@@ -113,9 +114,7 @@ pub(super) fn settings(config: &Config) -> Result<(Points, ResolverInput), Consu
                 .roles
                 .get(id)
                 .ok_or_else(|| ConsultationError::Configuration(key.to_string()))?;
-            if (id == role
-                || point.is_approval_assessment(key.as_str())
-                || super::turn::observes(key.as_str()))
+            if (id == role || point.is_approval_assessment(key) || super::turn::observes(key))
                 && def.kind != ModelKind::Decision
             {
                 return Err(ConsultationError::Configuration(key.to_string()));
@@ -173,7 +172,7 @@ impl Registry {
         };
         let mut points = BTreeMap::new();
         for (key, point) in config {
-            point.validate(key.as_str())?;
+            point.validate(&key)?;
             let binding = match (&point.role, &available) {
                 (Some(role), Some(registrations)) => {
                     Binding::Role(role.clone(), registrations.clone())

@@ -33,7 +33,7 @@ pub(super) async fn trust(fixture: &Fixture, flag: &str) {
 }
 
 fn settings(fixture: &Fixture) {
-    let config = fixture.0.join("home/config");
+    let config = fixture.root.join("home/config");
     std::fs::create_dir_all(&config).expect("config directory");
     std::fs::write(
         config.join("config.toml"),
@@ -119,7 +119,7 @@ async fn new_load_and_call_bind_the_editor_server_only_to_its_session() {
     let fixture = Fixture::new();
     settings(&fixture);
     trust(&fixture, "--yes").await;
-    let cwd = fixture.0.canonicalize().unwrap();
+    let cwd = fixture.root.canonicalize().unwrap();
     let mut editor = Editor::start(&fixture, &provider.uri());
     editor.init().await;
     let open = json!({"cwd":cwd,"mcpServers":[server()]});
@@ -220,7 +220,7 @@ async fn a_changed_deferred_tool_also_requires_a_new_editor_session() {
         .await;
     let fixture = Fixture::new();
     trust(&fixture, "--yes").await;
-    let cwd = fixture.0.canonicalize().unwrap();
+    let cwd = fixture.root.canonicalize().unwrap();
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/catalog.py");
     let servers = json!([{
@@ -281,9 +281,9 @@ async fn a_changed_deferred_tool_also_requires_a_new_editor_session() {
 async fn a_pending_handshake_does_not_block_another_sessions_cancel() {
     let provider = write_provider(1).await;
     let fixture = Fixture::new();
-    policy(&fixture.0);
+    policy(&fixture.root);
     trust(&fixture, "--yes").await;
-    let cwd = fixture.0.canonicalize().unwrap();
+    let cwd = fixture.root.canonicalize().unwrap();
     let mut editor = Editor::start(&fixture, &provider.uri());
     editor.init().await;
     let session = editor
@@ -322,7 +322,7 @@ async fn a_pending_handshake_does_not_block_another_sessions_cancel() {
 #[tokio::test]
 async fn launch_requires_valid_servers_and_current_checkout_approval() {
     let fixture = Fixture::new();
-    let cwd = fixture.0.canonicalize().unwrap();
+    let cwd = fixture.root.canonicalize().unwrap();
     settings(&fixture);
     let mut editor = Editor::start(&fixture, "http://127.0.0.1:1");
     editor.init().await;

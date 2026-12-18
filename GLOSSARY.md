@@ -369,17 +369,23 @@ Given and resolved paths are `PathBuf` or `&Path`.
 
 ### Digests
 
-All are 32-byte BLAKE3 digests. #760 plans one digest type with explicit text
-forms, and keeps stored forms byte-identical.
+All are 32-byte BLAKE3 digests. The one digest type is `Blake3Digest`
+(`crates/verona-types/src/digest.rs`). It has two text forms, and code names
+the one it writes: bare hex, 64 lowercase hex digits (`to_hex`,
+`from_hex`, and its `Display`, `FromStr` and serde), and prefixed, `blake3:`
+followed by the same digits (`to_prefixed`, `parse_prefixed`, and
+`#[serde(with = "verona_types::digest::prefixed")]`). #760 folds the other
+digest types into it and keeps stored forms byte-identical.
 
-- **Object reference**: `ObjectRef` (`verona_model::id`, spec 3.2),
-  written `blake3:` followed by 64 lowercase hex digits. `TemplateDigest`
+- **Object reference**: `ObjectRef` (`verona_model::id`, spec 3.2), a
+  `Blake3Digest` written in the prefixed form. `as_digest` returns the
+  digest, and `From` converts both ways. `TemplateDigest`
   (`crates/verona-prompt/src/template.rs`) uses the same form.
-- **Store digest**: `Digest` (`crates/verona-store/src/objects.rs`), written
-  as the 64 hex digits alone. It names the object's file:
-  `FsObjectStore::object_path` uses the first two digits as a directory.
-  Code converts between it and `ObjectRef` by hand, as
-  `Digest::from_bytes(*reference.digest())`.
+- **Store digest**: the `Blake3Digest` that addresses an object, written as
+  the bare hex. It names the object's file: `FsObjectStore::object_path`
+  uses the first two digits as a directory. `ObjectMeta::object_ref`
+  (`crates/verona-store/src/objects.rs`) gives the journal's reference to a
+  stored object. `verona_store::objects::Digest` is a deprecated alias.
 - **Spill handle**: `SpillHandle` (`crates/verona-context/src/spill.rs`),
   written `spill:` followed by the store digest's 64 hex digits; parsing also
   accepts the bare digest. The model reads spilled output with it.
@@ -710,7 +716,7 @@ defined once, in its module docs.
   SDK credentials.
 - [`verona-catalog`](crates/verona-catalog/GLOSSARY.md): model entry, model
   kind, limits, features, pricing, snapshot, overrides, catalog cache, frozen
-  catalog, base model id, reasoning capabilities.
+  catalog, base model id, model capabilities, reasoning capabilities.
 - [`verona-roles`](crates/verona-roles/GLOSSARY.md): role definition, role
   kind, requirements, fallback chain, preference, provider priority, session
   override, params, effort, resolution, availability and model info.
@@ -867,9 +873,9 @@ by line, so every row keeps this format:
 | Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-protocol/src/event.rs` |  | the provider's id, such as `toolu_01A…` | #764 |
 | Tool call id of a tool the provider runs | `String` | `crates/verona-content/src/block.rs` |  | the provider's id | #764 |
 | Approval request id | `ApprovalId` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (duplicate, removed by #780) | any string; the engine uses the operation id's text | #780 |
-| The question put to a person about one tool call | `ApprovalRequest` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) |  |  |
-| Who settled an approval request | `ApprovalSource` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) | a JSON object tagged by `kind`, such as `headless` |  |
-| An approval a person chose to remember as a rule | `RememberedRule` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) |  |  |
+| The question put to a person about one tool call | `ApprovalRequest` | `crates/verona-permissions/src/approval.rs` |  |  |  |
+| Who settled an approval request | `ApprovalSource` | `crates/verona-permissions/src/approval.rs` |  | a JSON object tagged by `kind`, such as `headless` |  |
+| An approval a person chose to remember as a rule | `RememberedRule` | `crates/verona-permissions/src/approval.rs` |  |  |  |
 | Where a remembered rule is kept | `RememberScope` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form) | `session`, `project`, `shared-project` or `user` |  |
 | Permission mode, the baseline for tool calls no rule settles | `PermissionMode` | `crates/verona-types/src/permission.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form); `crates/verona-cli/src/args.rs` (the CLI flag's form) | `default`, `accept-edits`, `plan` or `bypass` |  |
 | Generated command id in the event envelope | `CommandId` | `crates/verona-model/src/id.rs` |  | `cmd_` followed by 32 lowercase hex digits |  |
@@ -884,8 +890,8 @@ by line, so every row keeps this format:
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
 | Captured workspace state | `WorkspaceRef` | `crates/verona-model/src/workspace.rs` |  |  |  |
 | Path that the permission policy allowed | `CheckedPath` | `crates/verona-permissions/src/paths.rs` |  |  |  |
-| Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits | #760 |
-| Object store digest | `Digest` | `crates/verona-store/src/objects.rs` |  | 64 lowercase hex digits | #760 |
+| BLAKE3 digest, and the address of a stored object | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits; by name, `blake3:` followed by them | #760 |
+| Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits | #760 |
 | Content digest for caches and file state | `ContentDigest` | `crates/verona-tokens/src/cache.rs` | `crates/verona-tools-fs/src/state.rs` (duplicate, removed by #760) | 64 lowercase hex digits, by `Display` only | #760 |
 | Spill handle | `SpillHandle` | `crates/verona-context/src/spill.rs` |  | `spill:` followed by 64 lowercase hex digits | #760 |
@@ -896,6 +902,11 @@ by line, so every row keeps this format:
 | Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
 | Name a stored credential or OAuth grant is filed under | `CredentialName` | `crates/verona-credentials/src/keychain.rs` |  | 1 to 120 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit, such as `openai` |  |
 | Skill name | `SkillName` | `crates/verona-skills/src/skill.rs` |  | normalized to NFKC; 1 to 64 lowercase letters, digits and single inner hyphens, such as `review-notes` |  |
+| Slash command name, without the leading slash | `CommandName` | `crates/verona-commands/src/command.rs` |  | not empty, with no `/`, `\` or whitespace, such as `review` or `maintenance:describe` |  |
+| Name that selects a child agent profile | `AgentName` | `crates/verona-commands/src/agent.rs` |  | not empty, with no `/`, `\` or whitespace, such as `auditor` |  |
+| Decision point key | `DecisionPointKey` | `crates/verona-decision/src/mode.rs` |  | not empty, with no whitespace, such as `stop_check` |  |
+| Cutoff that a probability or a confidence has to reach | `Threshold` | `crates/verona-decision/src/mode.rs` |  | a number from 0 to 1 |  |
+| Probability and confidence cutoffs of an offline approval policy | `Cutoffs` | `crates/verona-decision/src/eval/policy.rs` |  | a two-element array, `[probability, confidence]` |  |
 | Media type | `MediaType` | `crates/verona-store/src/objects.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
 | Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | by `Display` exactly, such as `32 KiB` or `1500 bytes`; no serde form |  |
 | Configured duration in milliseconds, within bounds | `Millis` | `crates/verona-types/src/duration.rs` |  | a bare whole number of milliseconds, such as `4000` |  |

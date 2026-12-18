@@ -9,10 +9,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   crate, so no per-model table goes here.
 - Owns status-to-`ProviderError` mapping; adapters add only codes they
   recognize. Today each adapter has its own table (#748).
-- Owns `HttpClient` (`crates/verona-provider/src/http.rs`), which builds
-  every `reqwest` client but the sandbox proxy's. Today MCP, attachments
-  and OAuth bypass it, and `HttpResponse::bytes` and `text` read without a
-  byte limit (#749).
+- Owns `HttpClient` and `BlockingHttpClient`
+  (`crates/verona-provider/src/http.rs`), which build every `reqwest` client
+  but the sandbox proxy's. Today `HttpResponse::bytes` and `text` read
+  without a byte limit (#749).
 
 ## Rules
 

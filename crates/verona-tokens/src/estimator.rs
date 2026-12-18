@@ -323,20 +323,7 @@ impl EstimatorRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Counts one token per `char`, like a tokenizer without merges.
-    #[derive(Debug)]
-    struct PerChar(TokenizerFamily);
-
-    impl TokenEstimator for PerChar {
-        fn family(&self) -> &TokenizerFamily {
-            &self.0
-        }
-
-        fn count_text(&self, text: &str) -> TokenEstimate {
-            TokenEstimate::new(text.chars().count() as u64, Precision::Offline)
-        }
-    }
+    use crate::testing::PerChar;
 
     /// Counts that are not monotonic in prefix length, like a BPE tokenizer
     /// whose merges make a longer prefix cheaper.
@@ -358,14 +345,14 @@ mod tests {
 
     #[test]
     fn fit_returns_whole_text_when_it_fits() {
-        let est = PerChar(TokenizerFamily::from_static("c"));
+        let est = PerChar::new(TokenizerFamily::from_static("c"));
         assert_eq!(est.fit_to_budget("hello", BaselineTokens::new(5)), "hello");
         assert_eq!(est.fit_to_budget("", BaselineTokens::ZERO), "");
     }
 
     #[test]
     fn fit_finds_longest_prefix_for_monotonic_counts() {
-        let est = PerChar(TokenizerFamily::from_static("c"));
+        let est = PerChar::new(TokenizerFamily::from_static("c"));
         for chars in 0..12 {
             let budget = u64::try_from(chars).expect("small");
             let cut = est.fit_to_budget("héllo wörld", BaselineTokens::new(budget));
@@ -404,7 +391,7 @@ mod tests {
 
     #[test]
     fn default_request_count_is_unsupported() {
-        let est = PerChar(TokenizerFamily::from_static("c"));
+        let est = PerChar::new(TokenizerFamily::from_static("c"));
         let request = CountRequest::default();
         let result = futures::executor::block_on(est.count_request(&request));
         assert!(matches!(result, Ok(None)));

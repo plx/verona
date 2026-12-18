@@ -1,11 +1,19 @@
 //! The shared HTTP client every provider adapter sends requests through.
 //!
-//! Owned by #53 (HTTP client and retry mechanics).
+//! Owned by #53 (HTTP client and retry mechanics). The constructor options
+//! and `BlockingHttpClient` are owned by #749 (one client policy).
 //!
 //! [`HttpClient`] wraps one [`reqwest::Client`] built from an [`HttpConfig`]:
-//! rustls for TLS, a connect timeout, the proxy environment variables, and a
-//! `verona/<version>` user agent. On top of reqwest it adds two timeouts that
-//! fit streaming model responses better than reqwest's own:
+//! rustls for TLS, a connect timeout, the proxy choice, and a
+//! `verona/<version>` user agent. Verona builds its HTTP clients through this
+//! policy. A caller may choose its redirect policy
+//! ([`HttpClient::with_redirect_policy`]), and code that must block uses
+//! `BlockingHttpClient` (the `blocking` feature), but neither can drop the
+//! policy's settings. `clippy.toml` bans reqwest's client constructors
+//! everywhere else; a client that cannot take this policy, such as the
+//! sandbox egress client, carries the `#[expect]` exception it describes. On
+//! top of reqwest, [`HttpClient::execute`] adds two timeouts that fit
+//! streaming model responses better than reqwest's own:
 //!
 //! - a *first-byte* timeout, from sending the request until the response
 //!   headers arrive, and
@@ -265,6 +273,28 @@ impl Retryable for HttpError {
     }
 }
 
+/// Applies Verona's client policy to a reqwest builder, async or blocking:
+/// rustls, the connect timeout, the user agent and the proxy choice from an
+/// [`HttpConfig`]. It runs after the caller's own settings, so they cannot
+/// drop or override it. Evaluates to the builder, or returns
+/// [`HttpError::Config`] from the enclosing function for a bad proxy URL.
+macro_rules! client_policy {
+    ($builder:expr, $config:expr) => {{
+        let config: &HttpConfig = $config;
+        let builder = $builder
+            .tls_backend_rustls()
+            .connect_timeout(config.connect_timeout)
+            .user_agent(config.user_agent.as_str());
+        match &config.proxy {
+            ProxyConfig::Environment => builder,
+            ProxyConfig::Disabled => builder.no_proxy(),
+            ProxyConfig::Url(url) => {
+                builder.proxy(reqwest::Proxy::all(url.as_str()).map_err(HttpError::Config)?)
+            }
+        }
+    }};
+}
+
 /// The HTTP client shared by every provider adapter.
 ///
 /// Cloning is cheap and shares the connection pool and the clock.
@@ -289,6 +319,27 @@ impl HttpClient {
     )]
     pub fn new(config: HttpConfig) -> Result<Self, HttpError> {
         Self::build(config, reqwest::Client::builder())
+    }
+
+    /// Builds a client from `config` that follows redirects as `redirects`
+    /// decides, instead of reqwest's default of up to ten hops.
+    ///
+    /// The redirect policy is the only reqwest setting a caller chooses here.
+    /// The TLS backend, connect timeout, user agent and proxy still come from
+    /// `config`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::new`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "HttpClient is where reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
+    pub fn with_redirect_policy(
+        config: HttpConfig,
+        redirects: reqwest::redirect::Policy,
+    ) -> Result<Self, HttpError> {
+        Self::build(config, reqwest::Client::builder().redirect(redirects))
     }
 
     /// Build a client that never follows redirects or silently retries sends.
@@ -317,18 +368,9 @@ impl HttpClient {
     }
 
     fn build(config: HttpConfig, builder: reqwest::ClientBuilder) -> Result<Self, HttpError> {
-        let mut builder = builder
-            .tls_backend_rustls()
-            .connect_timeout(config.connect_timeout)
-            .user_agent(config.user_agent.clone());
-        builder = match &config.proxy {
-            ProxyConfig::Environment => builder,
-            ProxyConfig::Disabled => builder.no_proxy(),
-            ProxyConfig::Url(url) => {
-                builder.proxy(reqwest::Proxy::all(url.as_str()).map_err(HttpError::Config)?)
-            }
-        };
-        let inner = builder.build().map_err(HttpError::Config)?;
+        let inner = client_policy!(builder, &config)
+            .build()
+            .map_err(HttpError::Config)?;
         Ok(Self {
             inner,
             config: Arc::new(config),
@@ -475,6 +517,93 @@ impl HttpClient {
                 .into_status_error(self.config.max_error_body_bytes, self.clock.as_ref())
                 .await)
         }
+    }
+}
+
+/// A blocking HTTP client with the same policy as [`HttpClient`]: rustls, the
+/// connect timeout, the user agent and the proxy choice from its
+/// [`HttpConfig`].
+///
+/// Use it only where an interface is synchronous, such as
+/// `oauth2::SyncHttpClient`. It has no [`HttpClient::execute`], so the
+/// config's first-byte and idle timeouts, request id headers and error body
+/// limit do not apply. A blocking call cannot be cancelled by dropping a
+/// future either, so the caller sets a total timeout instead, which
+/// [`Self::request`] applies to each request. Requires the `blocking`
+/// feature.
+///
+/// Build and use it outside an async runtime, or on a blocking worker such
+/// as `tokio::task::spawn_blocking`: reqwest's blocking client panics when it
+/// blocks an async runtime thread.
+///
+/// Cloning is cheap and shares the connection pool.
+#[cfg(feature = "blocking")]
+#[derive(Debug, Clone)]
+pub struct BlockingHttpClient {
+    inner: reqwest::blocking::Client,
+    config: Arc<HttpConfig>,
+    timeout: Duration,
+}
+
+#[cfg(feature = "blocking")]
+impl BlockingHttpClient {
+    /// Builds a blocking client from `config` that follows redirects as
+    /// `redirects` decides and gives each request at most `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
+    /// for example an unparsable proxy URL or user agent.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "BlockingHttpClient is where blocking reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
+    pub fn new(
+        config: HttpConfig,
+        redirects: reqwest::redirect::Policy,
+        timeout: Duration,
+    ) -> Result<Self, HttpError> {
+        let builder = reqwest::blocking::Client::builder()
+            .redirect(redirects)
+            .timeout(timeout);
+        let inner = client_policy!(builder, &config)
+            .build()
+            .map_err(HttpError::Config)?;
+        Ok(Self {
+            inner,
+            config: Arc::new(config),
+            timeout,
+        })
+    }
+
+    /// The configuration this client was built from.
+    #[must_use]
+    pub fn config(&self) -> &HttpConfig {
+        &self.config
+    }
+
+    /// The total time allowed for each request.
+    #[must_use]
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// Starts a request that must finish, from connecting until its body has
+    /// been read, within [`Self::timeout`].
+    pub fn request(
+        &self,
+        method: Method,
+        url: impl reqwest::IntoUrl,
+    ) -> reqwest::blocking::RequestBuilder {
+        self.inner.request(method, url).timeout(self.timeout)
+    }
+
+    /// The underlying reqwest client. A request started here rather than with
+    /// [`Self::request`] gets [`Self::timeout`] for each wait instead of in
+    /// total: once for the response headers, then again for each body read.
+    #[must_use]
+    pub fn reqwest(&self) -> &reqwest::blocking::Client {
+        &self.inner
     }
 }
 
@@ -851,5 +980,99 @@ mod tests {
             };
             HttpClient::new(config).expect("client builds");
         }
+    }
+
+    /// A loopback server that answers one request with a redirect, and the
+    /// request head it read.
+    fn redirecting_server() -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/start", listener.local_addr().expect("address"));
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut head = Vec::new();
+            let mut buf = [0_u8; 1024];
+            while !head.ends_with(b"\r\n\r\n") {
+                let read = stream.read(&mut buf).expect("read request");
+                if read == 0 {
+                    break;
+                }
+                head.extend_from_slice(&buf[..read]);
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nlocation: /elsewhere\r\n\
+                      content-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .expect("write response");
+            send.send(String::from_utf8_lossy(&head).into_owned())
+                .expect("report request");
+        });
+        (url, receive)
+    }
+
+    fn user_agent_of(head: &str) -> Option<&str> {
+        head.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("user-agent")
+                .then_some(value.trim())
+        })
+    }
+
+    #[tokio::test]
+    async fn a_callers_redirect_policy_keeps_the_client_policy() {
+        let (url, request) = redirecting_server();
+        let config = HttpConfig {
+            connect_timeout: Duration::from_secs(3),
+            proxy: ProxyConfig::Disabled,
+            ..HttpConfig::default()
+        };
+        let client =
+            HttpClient::with_redirect_policy(config, reqwest::redirect::Policy::none()).unwrap();
+        assert_eq!(client.config().connect_timeout, Duration::from_secs(3));
+
+        let response = client.reqwest().get(&url).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+        let head = request.recv().unwrap();
+        assert_eq!(user_agent_of(&head), Some(USER_AGENT), "{head}");
+    }
+
+    #[cfg(feature = "blocking")]
+    #[test]
+    fn the_blocking_client_applies_the_same_policy() {
+        for proxy in [
+            ProxyConfig::Environment,
+            ProxyConfig::Disabled,
+            ProxyConfig::Url("http://127.0.0.1:9".to_owned()),
+        ] {
+            let config = HttpConfig {
+                proxy,
+                ..HttpConfig::default()
+            };
+            let redirects = reqwest::redirect::Policy::none();
+            BlockingHttpClient::new(config, redirects, Duration::from_secs(5))
+                .expect("client builds");
+        }
+
+        let (url, request) = redirecting_server();
+        let config = HttpConfig {
+            connect_timeout: Duration::from_secs(3),
+            proxy: ProxyConfig::Disabled,
+            ..HttpConfig::default()
+        };
+        let redirects = reqwest::redirect::Policy::none();
+        let client = BlockingHttpClient::new(config, redirects, Duration::from_secs(7)).unwrap();
+        assert_eq!(client.config().connect_timeout, Duration::from_secs(3));
+        assert_eq!(client.timeout(), Duration::from_secs(7));
+
+        let started = client.request(Method::GET, &url);
+        let built = started.try_clone().unwrap().build().unwrap();
+        assert_eq!(built.timeout(), Some(&Duration::from_secs(7)));
+        let response = started.send().unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+        let head = request.recv().unwrap();
+        assert_eq!(user_agent_of(&head), Some(USER_AGENT), "{head}");
     }
 }

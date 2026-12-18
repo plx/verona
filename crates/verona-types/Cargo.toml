@@ -17,6 +17,7 @@ publish.workspace = true
 # the tests and doctests use it, and cargo's `unused_dependencies` lint is
 # `deny`.
 [dependencies]
+blake3 = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

@@ -24,11 +24,12 @@ use crate::{
     registry::TemplateRegistry,
     template::{TemplateError, TemplateRef},
 };
-use reqwest::{Client, Url};
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, str::FromStr, time::Duration};
 use verona_content::block::ContentBlock;
 use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_provider::http::{HttpClient, HttpConfig, HttpError};
 use verona_types::{LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};
 
 mod content;
@@ -183,6 +184,9 @@ pub enum AttachmentError {
     /// The environment denied the path or could not read it.
     #[error(transparent)]
     Environment(#[from] EnvError),
+    /// The HTTP client could not be built.
+    #[error(transparent)]
+    Client(#[from] HttpError),
     /// The HTTP fetch failed.
     #[error("fetching attachment: {0}")]
     Http(#[from] reqwest::Error),
@@ -217,11 +221,15 @@ fn checked_url(raw: &str) -> Result<Url, AttachmentError> {
     Ok(url)
 }
 
+/// The most time a URL attachment may take, from connecting until its body
+/// has been read, redirects included.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// A resolver for explicit user inputs. It carries no provider credentials.
 #[derive(Debug)]
 pub struct AttachmentResolver<'a> {
     environment: &'a dyn Environment,
-    http: Client,
+    http: HttpClient,
     limits: AttachmentLimits,
     templates: TemplateRegistry,
 }
@@ -229,13 +237,13 @@ pub struct AttachmentResolver<'a> {
 impl<'a> AttachmentResolver<'a> {
     /// Build a resolver with bounded HTTP reads and the embedded source template.
     ///
+    /// URL fetches use Verona's HTTP client policy, including its connect
+    /// timeout and user agent, and may take 30 seconds in all. Each redirect
+    /// must lead to another HTTP(S) URL without credentials, at most ten times.
+    ///
     /// # Errors
     ///
     /// Returns a client setup or template error.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#749 builds the attachment client through HttpClient"
-    )]
     pub fn new(
         environment: &'a dyn Environment,
         limits: AttachmentLimits,
@@ -249,10 +257,7 @@ impl<'a> AttachmentResolver<'a> {
             }
             hop.follow()
         });
-        let http = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(redirects)
-            .build()?;
+        let http = HttpClient::with_redirect_policy(HttpConfig::default(), redirects)?;
         let templates = TemplateRegistry::from_embedded([(
             "attachments/source.md",
             include_str!("../templates/attachments/source.md"),
@@ -306,8 +311,7 @@ impl<'a> AttachmentResolver<'a> {
             }
             Mention::Url { url } => {
                 let mut response = self
-                    .http
-                    .get(checked_url(url)?)
+                    .fetch(checked_url(url)?)
                     .send()
                     .await?
                     .error_for_status()?;
@@ -351,6 +355,14 @@ impl<'a> AttachmentResolver<'a> {
             blocks,
         })
     }
+
+    /// A `GET` for a URL attachment. The body is read straight from reqwest,
+    /// outside `HttpClient::execute`, so the config's first-byte and idle
+    /// timeouts do not apply: [`FETCH_TIMEOUT`] bounds the whole fetch
+    /// instead, as a per-request timeout.
+    fn fetch(&self, url: Url) -> reqwest::RequestBuilder {
+        self.http.reqwest().get(url).timeout(FETCH_TIMEOUT)
+    }
 }
 
 #[cfg(test)]
@@ -392,5 +404,21 @@ mod tests {
             over.truncation.as_deref(),
             Some("Showing 3 of the directory's entries.")
         );
+    }
+
+    #[test]
+    fn url_fetches_have_a_connect_timeout_and_a_total_bound() {
+        let environment = verona_exec::local::LocalEnvironment::new(".").unwrap();
+        let resolver = AttachmentResolver::new(&environment, AttachmentLimits::default()).unwrap();
+        // docs/user-guide.md states both limits for URL attachments.
+        assert_eq!(
+            resolver.http.config().connect_timeout,
+            Duration::from_secs(10)
+        );
+        let request = resolver
+            .fetch(Url::parse("https://example.com/notes").unwrap())
+            .build()
+            .unwrap();
+        assert_eq!(request.timeout(), Some(&Duration::from_secs(30)));
     }
 }

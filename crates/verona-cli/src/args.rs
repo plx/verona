@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use clap::builder::TypedValueParser;
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+use verona_commands::command::CommandName;
 use verona_config::layer::Override;
 use verona_telemetry::export::OtlpEndpoint;
 
@@ -230,8 +231,13 @@ pub(crate) struct RunArgs {
     pub(crate) prompt: Option<String>,
 
     /// Run a registered Markdown command.
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["prompt", "attachments"])]
-    pub(crate) command: Option<String>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        value_parser = CommandName::from_typed,
+        conflicts_with_all = ["prompt", "attachments"]
+    )]
+    pub(crate) command: Option<CommandName>,
 
     /// Pass one command argument. Repeat to preserve argument boundaries.
     #[arg(

@@ -23,7 +23,7 @@ use verona_model::state::SessionState;
 use crate::catalog::{CatalogError, SessionRecord};
 use crate::journal::{Journal, JournalError};
 use crate::layout::ProjectStore;
-use crate::objects::{Digest, ObjectError, ObjectStore};
+use crate::objects::{ObjectError, ObjectStore};
 use crate::projections::{ProjectionError, Projector};
 
 /// Recorded inputs for a new session (spec 3.1). The project key and
@@ -280,8 +280,7 @@ impl ProjectStore {
         let mut events = Vec::new();
         for payload in payloads {
             if let Payload::ConfigApplied(config) = &payload {
-                self.objects()
-                    .meta(&Digest::from_bytes(*config.values_ref.digest()))?;
+                self.objects().meta(config.values_ref.as_digest())?;
             }
             seq = seq
                 .next()
@@ -312,7 +311,7 @@ impl ProjectStore {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf, sync::Arc};
+    use std::{fs, sync::Arc};
 
     use verona_model::{
         apply::AnyEvent,
@@ -332,24 +331,16 @@ mod tests {
         schema::StoreOptions,
     };
 
-    struct Projects(PathBuf);
+    /// Project directories under one temporary directory, removed on drop.
+    struct Projects(tempfile::TempDir);
 
     impl Projects {
         fn new() -> Self {
-            Self(std::env::temp_dir().join(format!(
-                "verona-sessions-{}",
-                SystemIdGen.next_id::<SessionId>()
-            )))
+            Self(tempfile::tempdir().unwrap())
         }
 
         fn open(&self, name: &str) -> ProjectStore {
-            ProjectStore::open(self.0.join(name), Arc::new(ModelIndexer)).unwrap()
-        }
-    }
-
-    impl Drop for Projects {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            ProjectStore::open(self.0.path().join(name), Arc::new(ModelIndexer)).unwrap()
         }
     }
 
@@ -370,7 +361,7 @@ mod tests {
         let stored = store.objects().put(&MediaType::JSON, bytes).unwrap();
         ConfigApplied {
             layer,
-            values_ref: ObjectRef::from_digest(*stored.meta.digest.as_bytes()),
+            values_ref: stored.meta.object_ref(),
             source: None,
         }
     }
@@ -529,7 +520,7 @@ mod tests {
         assert_eq!(other.list_sessions().unwrap()[0].session_id, other_id);
         let store = dirs.open("one");
         // If listing scans a journal, it cannot produce this record.
-        fs::rename(store.session_path(&id), dirs.0.join("offline.db")).unwrap();
+        fs::rename(store.session_path(&id), dirs.0.path().join("offline.db")).unwrap();
         let listed = store.list_sessions().unwrap();
         assert_eq!(listed.len(), 1);
         let record = &listed[0];
