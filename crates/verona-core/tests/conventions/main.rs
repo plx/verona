@@ -107,11 +107,19 @@ const FAMILIES: &[&str] = &["R1", "R2", "R5", "R6", "R7", "glossary"];
 /// Exceptions that are meant to stay: the rule, the subject (the file for
 /// `R5.tempdir`, otherwise the name or the literal), and why. Extend this
 /// list deliberately.
-const ALLOWED: &[(&str, &str, &str)] = &[(
-    "R7.env",
-    "XDG_CONFIG_HOME",
-    "an operating-system variable that sandboxed commands pass through by name",
-)];
+const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "R1.id",
+        "crates/verona-mcp/src/authorization/transport.rs",
+        "rmcp's StreamableHttpClient names these parameters session_id and types them Arc<str>; \
+         they carry an MCP server's session id, not a SessionId",
+    ),
+    (
+        "R7.env",
+        "XDG_CONFIG_HOME",
+        "an operating-system variable that sandboxed commands pass through by name",
+    ),
+];
 
 /// The workspace, parsed once for every test in this file.
 fn workspace() -> &'static Workspace {
