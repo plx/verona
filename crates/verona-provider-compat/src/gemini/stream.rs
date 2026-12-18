@@ -395,7 +395,7 @@ impl SseDecoder for Decoder {
 mod tests {
     use super::*;
     use verona_provider::adapter::{AdapterInfo, SourceMap};
-    use verona_provider::request::ModelId;
+    use verona_types::ModelId;
 
     fn thought(text: &str) -> SseEvent {
         let part = json!({"text": text, "thought": true});
