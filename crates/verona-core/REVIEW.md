@@ -48,8 +48,7 @@ conversions to the client protocol.
 - A wire mirror is converted in one function that names every variant it
   converts from, so a new variant fails to compile rather than at run time:
   `src/stream.rs`, `src/api/transcript.rs`, `src/api/approvals.rs` and the
-  permission mode in `src/scheduler.rs`. Today `api/transcript.rs` converts
-  `Disposition` through a serde JSON round trip; no issue changes it.
+  permission mode in `src/scheduler.rs`.
   ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))
 - Store calls, file locks and replays run on a blocking thread, never inline on
   a runtime worker, and a `std::sync::Mutex` guard covers in-memory state only,

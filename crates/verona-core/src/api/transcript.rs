@@ -21,8 +21,8 @@ use verona_model::{
 use verona_protocol::{
     command::{CommandId, Effort, InputPart},
     event::{
-        ClientEvent, Disposition, Durable, DurableEvent, FileDiff, Rendering, ToolCallStatus,
-        ToolContent, ToolOutput,
+        ClientEvent, Durable, DurableEvent, FileDiff, Rendering, ToolCallStatus, ToolContent,
+        ToolOutput,
     },
 };
 use verona_provider::event::DecodedResponse;
@@ -412,8 +412,6 @@ fn scope_change(
         let Some(attempt) = state.attempts.get(closure.attempt_id) else {
             return Ok(None);
         };
-        let disposition: Disposition =
-            serde_json::from_value(serde_json::to_value(closure.disposition)?)?;
         let headline = closure
             .outcome_id
             .and_then(|id| state.context.outcome(id))
@@ -429,7 +427,7 @@ fn scope_change(
         Ok(Some(Durable::ScopeClosed {
             scope: attempt.scope_id,
             attempt: attempt.id,
-            disposition,
+            disposition: closure.disposition.into(),
             outcome: closure.outcome_id,
             headline,
         }))
