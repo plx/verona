@@ -41,12 +41,13 @@ use verona_catalog::bedrock::claude;
 use verona_provider::{
     adapter::{
         AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        ProviderStream, WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
 };
 use verona_provider_anthropic::{lower, stream::StreamDecoder};
+use verona_types::ModelId;
 
 /// A Bedrock runtime client for Anthropic Messages requests.
 ///
@@ -143,6 +144,10 @@ impl ProviderAdapter for Bedrock {
 
     fn capabilities(&self, model: &ModelId) -> Capabilities {
         messages::capabilities(model)
+    }
+
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Messages
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {

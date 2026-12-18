@@ -255,8 +255,12 @@ async fn first_byte_timeout_is_retried() {
     )
     .await;
 
+    // The first response waits 5 s, so any timeout well under that fails the
+    // first attempt. A whole second leaves the retry, which answers at once,
+    // room on a slow runner; at 200 ms a loaded macOS runner timed out the
+    // retry too and the third attempt found no mock left.
     let client = client(HttpConfig {
-        first_byte_timeout: Some(Duration::from_millis(200)),
+        first_byte_timeout: Some(Duration::from_secs(1)),
         ..HttpConfig::default()
     });
     let url = format!("{}/v1/messages", server.uri());

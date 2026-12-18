@@ -10,6 +10,7 @@ use std::{
 };
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_model::id::{Seq, SessionId};
+use verona_model::state::SessionStatus;
 use verona_store::{
     catalog::{Catalog, CatalogFact, CatalogIndexer, ModelIndexer, SessionRecord},
     journal::{Journal, SqliteJournal},
@@ -67,18 +68,20 @@ enum Status {
     Active,
     Sealed,
 }
-impl Status {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Sealed => "sealed",
+
+impl From<Status> for SessionStatus {
+    fn from(status: Status) -> Self {
+        match status {
+            Status::Active => Self::Active,
+            Status::Sealed => Self::Sealed,
         }
     }
 }
 
 fn record(row: &SessionRecord) -> Value {
     json!({
-        "session":row.session_id, "title":row.title, "status":row.status, "head":row.head,
+        "session":row.session_id, "title":row.title,
+        "status":row.status.map(SessionStatus::as_str), "head":row.head,
         "created_at_ms":row.created_at,
         "last_used_at_ms":row.last_used_at, "working_directory":row.working_dir,
     })
@@ -86,7 +89,7 @@ fn record(row: &SessionRecord) -> Value {
 
 pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
     let cwd = crate::settings::working_directory(args.cwd.as_deref())?;
-    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?);
+    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?)?;
     match &args.command {
         Some(Action::Show { id }) => {
             show(project.dir(), *id, args.json, &mut std::io::stdout().lock())?;
@@ -105,7 +108,7 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
     if let Some(Action::Resume { prompt, .. }) = &args.command {
         let id = rows
             .iter()
-            .find(|r| r.status.as_deref() == Some("active"))
+            .find(|r| r.status == Some(SessionStatus::Active))
             .context("this project has no active sessions")?
             .session_id;
         return crate::run::resume(id, cwd, prompt.clone(), args.json, logging);
@@ -118,7 +121,7 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
     {
         let needle = title.as_deref().map(str::to_lowercase);
         rows.retain(|r| {
-            status.is_none_or(|s| r.status.as_deref() == Some(s.name()))
+            status.is_none_or(|s| r.status == Some(s.into()))
                 && needle.as_ref().is_none_or(|t| {
                     r.title
                         .as_ref()
@@ -142,7 +145,7 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
                 out,
                 "{}  {}  {}",
                 r.session_id,
-                r.status.as_deref().unwrap_or("unknown"),
+                r.status.map_or("unknown", SessionStatus::as_str),
                 r.title.as_deref().unwrap_or_default()
             )?;
         }
@@ -220,16 +223,16 @@ fn list_current(project: &Path) -> Result<Vec<SessionRecord>> {
 fn show(project: &Path, id: SessionId, json_output: bool, out: &mut impl Write) -> Result<()> {
     let state = crate::inspect::state_at(project, id, None)?;
     let status = if state.session.is_sealed() {
-        "sealed"
+        SessionStatus::Sealed
     } else {
-        "active"
+        SessionStatus::Active
     };
     let project = state.session.project.map(|p| p.assigned);
     let invocations = state.invocations.records().count();
     let operations = state.operations.records().count();
     if json_output {
         let summary = json!({
-            "session":id, "title":state.session.title, "status":status, "head":state.applied_through_seq,
+            "session":id, "title":state.session.title, "status":status.as_str(), "head":state.applied_through_seq,
             "last_used_at_ms":state.last_recorded_at, "project":project, "sealed":state.session.sealed.map(|s|s.sealed),
             "revision":state.head_revision_id, "epoch":state.epoch_id, "invocations":invocations,"operations":operations
         });

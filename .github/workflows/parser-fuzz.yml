@@ -2,6 +2,8 @@ name: Parser fuzzing
 
 on:
   pull_request:
+  # Runs on merge-queue groups too, like ci.yml.
+  merge_group:
   push:
     branches: [main]
   schedule:
@@ -26,6 +28,8 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v6
+      # This pin, the one in crates/verona-testkit/tests/fuzz-parsers.sh and
+      # the compile_fail job's (.github/workflows/ci.yml) move together.
       - run: rustup toolchain install nightly-2026-12-09 --profile minimal
       - uses: Swatinem/rust-cache@v2
       - run: cargo install cargo-bolero --version 0.13.5 --locked --no-default-features --features libfuzzer

@@ -38,7 +38,7 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
-use crate::ignore::{IgnoreOptions, IgnoreStatus};
+use crate::ignore::{AgentAccess, IgnoreOptions};
 
 /// The order glob results are reported in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -253,7 +253,6 @@ impl Tool for GlobTool {
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
         let ignore = walk_options(&self.config.ignore, args.include_ignored);
         refuse_agent_ignored(env.as_ref(), &dir, path_arg, &ignore).await?;
-        let root = env.roots().primary().to_path_buf();
         ctx.check_cancelled()?;
 
         let scan = GlobScan {
@@ -272,9 +271,9 @@ impl Tool for GlobTool {
         let paths: Vec<String> = found
             .paths
             .iter()
-            .map(|path| display_path(&root, path))
+            .map(|path| env.roots().display(path))
             .collect();
-        let shown_dir = display_path(&root, &dir);
+        let shown_dir = env.roots().display(&dir);
         let truncated = found.total > paths.len();
 
         let mut text = String::new();
@@ -521,36 +520,19 @@ pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<Pat
 /// A walk applies ignore rules only below its starting directory, so naming
 /// an ignored directory would otherwise list its contents. That is fine for
 /// `.gitignore` rules, which only keep files out of searches, but the agent
-/// ignore file asks to keep the agent away altogether. The directory is
-/// checked against the rules of the environment root that contains it.
+/// ignore file asks to keep the agent away altogether. The directory goes
+/// through [`IgnoreOptions::refuse_agent_ignored`], the check every
+/// path-taking tool makes, so a link to an excluded directory is refused
+/// too.
 pub(crate) async fn refuse_agent_ignored(
     env: &dyn Environment,
     dir: &Path,
     path: &str,
     options: &IgnoreOptions,
 ) -> Result<(), ToolError> {
-    if options.agent_ignore_file.is_none() {
-        return Ok(());
-    }
-    let Some(root) = env
-        .roots()
-        .iter()
-        .filter(|root| dir.starts_with(root))
-        .max_by_key(|root| root.components().count())
-        .map(Path::to_path_buf)
-    else {
-        return Ok(());
-    };
-    let dir = dir.to_path_buf();
-    let options = options.clone();
-    let status = run_blocking(move || Ok(options.matcher(root).check(&dir, true))).await?;
-    if status == IgnoreStatus::AgentIgnored {
-        Err(ToolError::permission_denied(format!(
-            "`{path}` is excluded by the agent ignore file."
-        )))
-    } else {
-        Ok(())
-    }
+    options
+        .refuse_agent_ignored(env, dir, true, path, AgentAccess::Read)
+        .await
 }
 
 /// The ignore rules for one call: the configured ones, or with
@@ -579,17 +561,6 @@ where
     tokio::task::spawn_blocking(walk)
         .await
         .map_err(|err| ToolError::failed(format!("The directory walk failed: {err}")))?
-}
-
-/// A path for the model: relative to the workspace root with `/`
-/// separators, `.` for the root itself, or absolute when the path is in
-/// another root.
-pub(crate) fn display_path(root: &Path, path: &Path) -> String {
-    match path.strip_prefix(root) {
-        Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
-        Ok(relative) => slash_path(relative),
-        Err(_) => path.display().to_string(),
-    }
 }
 
 /// A relative path joined with `/`, whatever the platform's separator.
@@ -778,6 +749,21 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(paths(&result), [".github/workflows/ci.yml"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_to_an_agent_ignored_directory_is_not_walked() {
+        let repo = sample_repo();
+        std::os::unix::fs::symlink("secrets", repo.0.join("door")).expect("link");
+        for path in ["secrets", "door"] {
+            let result = glob(&repo.0, json!({"pattern": "**", "path": path})).await;
+            assert!(
+                result.joined_text().starts_with("Permission denied:"),
+                "{path}: {}",
+                result.joined_text()
+            );
+        }
     }
 
     #[tokio::test]
@@ -969,17 +955,6 @@ pub(crate) mod tests {
         assert_eq!(pattern_depth("src/*.rs"), Some(2));
         assert_eq!(pattern_depth("{a,b/c}/*.rs"), Some(3));
         assert_eq!(pattern_depth("src/**/*.rs"), None);
-    }
-
-    #[test]
-    fn display_paths_are_workspace_relative() {
-        let root = Path::new("/work");
-        assert_eq!(display_path(root, Path::new("/work")), ".");
-        assert_eq!(
-            display_path(root, Path::new("/work/src/lib.rs")),
-            "src/lib.rs"
-        );
-        assert_eq!(display_path(root, Path::new("/other/x")), "/other/x");
     }
 
     #[test]
