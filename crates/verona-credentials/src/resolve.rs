@@ -1135,7 +1135,9 @@ mod tests {
         };
         let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         let started = Instant::now();
-        let err = resolver.resolve(&"anthropic".into()).expect_err("times out");
+        let err = resolver
+            .resolve(&"anthropic".into())
+            .expect_err("times out");
         assert!(
             matches!(err, CredentialError::HelperTimeout { .. }),
             "{err}"
