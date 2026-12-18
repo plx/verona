@@ -7,14 +7,22 @@ use crate::estimator::{Precision, TokenEstimate, TokenEstimator, TokenizerFamily
 
 /// Counts one token per `char`, like a tokenizer without merges.
 ///
-/// [`PerChar::default`] counts for the `per-char` family; construct the tuple
-/// directly to count for another.
+/// [`PerChar::default`] counts for the `per-char` family; [`PerChar::new`]
+/// counts for another.
 #[derive(Debug)]
-pub struct PerChar(pub TokenizerFamily);
+pub struct PerChar(TokenizerFamily);
+
+impl PerChar {
+    /// An estimator that counts for `family`.
+    #[must_use]
+    pub fn new(family: TokenizerFamily) -> Self {
+        Self(family)
+    }
+}
 
 impl Default for PerChar {
     fn default() -> Self {
-        Self(TokenizerFamily::from_static("per-char"))
+        Self::new(TokenizerFamily::from_static("per-char"))
     }
 }
 
