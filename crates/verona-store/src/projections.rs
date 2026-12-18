@@ -67,7 +67,7 @@ use verona_model::operation::{OperationAnchor, OperationRecord};
 use verona_model::refs::Timestamp;
 use verona_model::revision::ContextRevision;
 use verona_model::scope::{AttemptClosure, Scope, ScopeAttempt};
-use verona_model::state::{SessionState, SessionStatus, UnknownSessionStatus};
+use verona_model::state::{SessionState, SessionStatus};
 
 use crate::journal::{
     Appended, Journal, JournalError, NegativeSeq, NewEvent, Seq, SqlText, StoredEvent,
@@ -212,7 +212,6 @@ impl Table {
 
 /// An error while projecting or reading projections.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum ProjectionError {
     /// The journal failed, or refused the append.
     #[error(transparent)]
@@ -1120,7 +1119,7 @@ impl<'c> Projections<'c> {
         let status = status
             .map(|status| status.parse::<SessionStatus>())
             .transpose()
-            .map_err(|UnknownSessionStatus(other)| corrupt(format!("unknown status {other:?}")))?;
+            .map_err(|other| corrupt(format!("unknown status {:?}", other.as_str())))?;
         Ok(Some(SessionHead {
             session_id: *session,
             applied_through_seq: seq_from_sql(seq, "projected sequence number")?,

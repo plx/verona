@@ -7543,6 +7543,7 @@ dependencies = [
  "verona-prompt",
  "verona-roles",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7582,6 +7583,7 @@ dependencies = [
  "verona-store",
  "verona-tokens",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7705,6 +7707,7 @@ dependencies = [
  "tracing",
  "uuid",
  "verona-credentials",
+ "verona-model",
  "verona-tools",
 ]
 
@@ -7787,6 +7790,7 @@ dependencies = [
  "verona-config",
  "verona-credentials",
  "verona-exec",
+ "verona-model",
  "verona-roles",
  "verona-tools",
  "verona-tools-session",
@@ -7845,6 +7849,7 @@ dependencies = [
  "verona-exec",
  "verona-model",
  "verona-tools-fs",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7955,6 +7960,7 @@ dependencies = [
  "verona-provider-anthropic",
  "verona-provider-compat",
  "verona-provider-openai",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8025,6 +8031,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "verona-exec",
+ "verona-model",
  "verona-permissions",
  "verona-tools",
  "verona-types",
@@ -8168,6 +8175,7 @@ dependencies = [
  "verona-catalog",
  "verona-provider",
  "verona-provider-anthropic",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8185,6 +8193,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "verona-catalog",
+ "verona-model",
 ]
 
 [[package]]
@@ -8244,6 +8253,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "verona-model",
  "verona-protocol",
  "verona-tools",
 ]

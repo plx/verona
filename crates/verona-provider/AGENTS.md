@@ -31,9 +31,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Use `ModelId` (this crate keeps a copy until #759), `Usage`,
-  `verona_types::ReasoningEffort` and `Secret` (a plain `String` until
-  #755). Adapter ids stay `String` until #785.
+- Use `verona_types::ModelId`, not the deprecated `request::ModelId`
+  (#759), and `Usage`, `verona_types::ReasoningEffort` and `Secret` (a
+  plain `String` until #755). Adapter ids stay `String` until #785. The
+  `quota` of `HttpClient::execute_model` is a quota scope, not a
+  registration key.
 - Build and read a `preamble:` source only with `RequestSourceRef::preamble`
   and `as_preamble` (`crates/verona-provider/src/request.rs`). An adapter
   reads no source but `ToolLoad::SEARCH_SOURCE`.

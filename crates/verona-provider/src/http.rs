@@ -360,9 +360,16 @@ impl HttpClient {
         self
     }
 
-    /// Admits a model request under its provider and credential limits,
+    /// Admits a model request under its quota scope and credential limits,
     /// then observes quota headers before reading a success or error body.
     /// The first-byte timeout starts after admission.
+    ///
+    /// `quota` is the quota scope: requests with the same scope, URL origin
+    /// and credential share one queue and one set of learned limits (see
+    /// [`RateLimitKey`]). It is often the adapter's id, but an endpoint with
+    /// limits of its own gets a scope of its own, such as
+    /// `anthropic/count_tokens`, and so does each Vertex project. It is not
+    /// a provider's registration key.
     ///
     /// # Errors
     ///
@@ -371,11 +378,11 @@ impl HttpClient {
     pub async fn execute_model(
         &self,
         request: reqwest::Request,
-        provider: &str,
+        quota: &str,
         credentials: Credentials,
         budget: TokenBudget,
     ) -> Result<HttpResponse, HttpError> {
-        let key = RateLimitKey::new(provider, request.url(), &credentials);
+        let key = RateLimitKey::new(quota, request.url(), &credentials);
         drop(credentials);
         let reservation = self.rate_limits.acquire(key, budget).await?;
         self.execute_inner(request, Some(reservation)).await

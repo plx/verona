@@ -80,8 +80,17 @@ dependencies for `verona-types` and for the two pure crates.
   tool arguments.
 - Use a tagging newtype where a value crosses crates or where one primitive
   carries two meanings.
+- Hold an id in its newtype, a duration in `Duration`, a wall-clock
+  instant in `Timestamp` and a token count in a `u64`, converting a string
+  or number where it enters. A tuple struct's field is never `pub`.
 - Convert a wire mirror of a type with one `From` impl, not field by field.
-- A secret never sits in a `String` field of a type that derives `Debug`.
+- A secret never sits in a `String` field, or a collection of strings, of a
+  type that derives `Debug`.
+- Use `#[non_exhaustive]` only on types that Rust code outside the workspace
+  matches, which today means `verona-protocol`. Elsewhere it only forces
+  wildcard arms, which take in a new variant without a compile error. A
+  struct may use it to force construction through a constructor, with a
+  comment saying so.
 - Migrations use the deprecation ledger. The old path keeps working as an
   item marked `#[deprecated(note = "... #N")]`: a `pub type` alias for a
   type, such as `pub type Old = new_home::Type;`, a wrapper fn for a

@@ -2,11 +2,11 @@
 //!
 //! Owned by #56: Role schema and runtime resolver.
 //!
-//! A role is named by a free-form [`RoleId`]. There is no fixed list of roles:
-//! the built-in ones ship as data, and users and projects add their own in
-//! config. `main` is only a convention used by the default data.
+//! A role is named by a free-form [`RoleId`](verona_types::RoleId). There is
+//! no fixed list of roles: the built-in ones ship as data, and users and
+//! projects add their own in config. `main` is only a convention used by the
+//! default data.
 
-use std::borrow::Borrow;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -15,56 +15,9 @@ use verona_catalog::model::ModelKind;
 
 use crate::prefs::Params;
 
-/// The name of a role, such as `main`, `summarizer` or a user's own `reviewer`.
-///
-/// Any string is a valid role id. The resolver treats ids as opaque and
-/// compares them exactly.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct RoleId(String);
-
-impl RoleId {
-    /// Creates a role id from any string.
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
-    }
-
-    /// Returns the id as a string slice.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for RoleId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl From<&str> for RoleId {
-    fn from(id: &str) -> Self {
-        Self::new(id)
-    }
-}
-
-impl From<String> for RoleId {
-    fn from(id: String) -> Self {
-        Self(id)
-    }
-}
-
-impl AsRef<str> for RoleId {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Borrow<str> for RoleId {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
+/// Moved to [`verona_types::RoleId`].
+#[deprecated(note = "use verona_types::RoleId (#759)")]
+pub type RoleId = verona_types::RoleId;
 
 /// Moved to [`verona_catalog::model::ModelKind`], which says what kind of
 /// model a role needs.
@@ -146,7 +99,7 @@ pub struct RoleDef {
     pub requirements: RoleRequirements,
     /// The role to try when no provider can serve this one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fallback: Option<RoleId>,
+    pub fallback: Option<verona_types::RoleId>,
     /// Default request parameters for the role, such as an output limit.
     ///
     /// Provider preferences and session overrides take precedence over these.
@@ -156,6 +109,8 @@ pub struct RoleDef {
 
 #[cfg(test)]
 mod tests {
+    use verona_types::RoleId;
+
     use super::*;
 
     #[test]

@@ -1,5 +1,6 @@
 //! Project engine, session command dispatch and the active writer (#116, #631, #693, #793).
 
+mod blocking;
 mod child_tools;
 mod children;
 mod client_tools;
@@ -265,31 +266,19 @@ impl Engine {
     }
 
     /// Runs the blocking part of an open on a blocking thread. It holds the
-    /// open gate until it ends, even if the caller stops waiting.
+    /// open gate until it ends, even if the caller stops waiting. The new
+    /// session's span sees a subscriber the caller scoped to the open.
     async fn offload<T: Send + 'static>(
         &self,
         open: impl FnOnce(&Self) -> Result<T, ErrorInfo> + Send + 'static,
     ) -> Result<T, ErrorInfo> {
         let gate = Arc::clone(&self.opening).lock_owned().await;
         let engine = self.clone();
-        // A library host can scope its subscriber to the open (see
-        // `docs/user-guide.md`). The new session span must see it.
-        let dispatch = tracing::dispatcher::get_default(tracing::Dispatch::clone);
-        let span = tracing::Span::current();
-        let work = tokio::task::spawn_blocking(move || {
+        blocking::run("the session open", move || {
             let _gate = gate;
-            tracing::dispatcher::with_default(&dispatch, || span.in_scope(|| open(&engine)))
-        });
-        match work.await {
-            Ok(result) => result,
-            Err(error) => match error.try_into_panic() {
-                Ok(panic) => std::panic::resume_unwind(panic),
-                Err(error) => Err(ErrorInfo::new(
-                    ErrorKind::Internal,
-                    format!("the session open did not finish: {error}"),
-                )),
-            },
-        }
+            open(&engine)
+        })
+        .await?
     }
 
     /// Stops accepting work and interrupts all active turns, including children.
@@ -429,9 +418,16 @@ impl Engine {
             .store
             .try_session_writer(id)
             .map(EngineLock)
-            .map_err(|error| match error {
-                verona_store::sessions::SessionError::ActiveWriter(_) => invalid(error.to_string()),
-                other => storage(other),
+            .map_err(|error| {
+                use verona_store::sessions::SessionError;
+                match error {
+                    SessionError::ActiveWriter(_) => invalid(error.to_string()),
+                    SessionError::NotFound(_)
+                    | SessionError::Lease(_)
+                    | SessionError::Object(_)
+                    | SessionError::Journal(_)
+                    | SessionError::Projection(_) => storage(error),
+                }
             })
     }
 
@@ -559,6 +555,8 @@ impl Engine {
     fn attach(&self, agent: AgentLoop, lease: EngineLock) -> SessionHandle {
         // On unwind, drop the agent before the lease parameter.
         let mut agent = agent;
+        // From here on, the writer commits only on blocking threads.
+        agent.session_mut().off_workers = true;
         agent.family.directory = Some(self.builder.store.dir().to_path_buf());
         let approvals = Arc::new(Approvals::default());
         let mut scheduler = self.builder.permissions.clone();
@@ -772,12 +770,15 @@ impl SessionHandle {
     }
 
     async fn suspend(&self) -> Result<(), ErrorInfo> {
-        let current = {
-            // Pair with dispatch_idle and run_pending_child before deciding that
-            // an idle writer has no work left to settle.
-            let _writer = lock(&self.inner.writer);
-            self.inner.phase.borrow().clone()
-        };
+        // Pair with dispatch_idle and run_pending_child before deciding that
+        // an idle writer has no work left to settle. They hold the writer
+        // while they commit, so wait for it on a blocking thread.
+        let current = self
+            .idle(|handle| {
+                let _writer = lock(&handle.inner.writer);
+                handle.inner.phase.borrow().clone()
+            })
+            .await?;
         if let RunState::Running(steering) = current {
             let receipt = steering.interrupt(None).await;
             // The writer publishes Idle after journaling the terminal outcome.
@@ -909,7 +910,7 @@ impl SessionHandle {
             Command::Shutdown { .. } => return Err(invalid("durable shutdown is not supported")),
             _ => return Err(invalid("unsupported session command")),
         };
-        self.dispatch(&command.id, &action).await
+        self.dispatch(&command.id, action).await
     }
 
     /// Resolves a new user prompt while the caller may still cancel attachment
@@ -934,8 +935,7 @@ impl SessionHandle {
                 .next_id::<verona_model::id::CommandId>()
                 .to_string(),
         );
-        self.dispatch(&id, &Action::Message(Arc::new(input)))
-            .await?;
+        self.dispatch(&id, Action::Message(Arc::new(input))).await?;
         Ok(true)
     }
 
@@ -954,17 +954,22 @@ impl SessionHandle {
         );
         let input = Incoming::notice(notice)
             .map_err(|e| ErrorInfo::new(ErrorKind::Internal, e.to_string()))?;
-        self.dispatch(&id, &Action::Message(Arc::new(input))).await
+        self.dispatch(&id, Action::Message(Arc::new(input))).await
     }
 
-    async fn dispatch(&self, command_id: &CommandId, action: &Action) -> CommandResult {
+    async fn dispatch(&self, command_id: &CommandId, action: Action) -> CommandResult {
+        let action = Arc::new(action);
         loop {
             let mut phase = self.inner.phase.subscribe();
-            let Some(steering) = self.dispatch_idle(command_id, action)? else {
+            let idle = {
+                let (id, action) = (command_id.clone(), Arc::clone(&action));
+                self.idle(move |handle| handle.dispatch_idle(&id, &action))
+            };
+            let Some(steering) = idle.await?? else {
                 return Ok(());
             };
             let id = Some(command_id.clone());
-            let result = match action {
+            let result = match &*action {
                 Action::Command(_) => {
                     phase
                         .changed()
@@ -979,7 +984,7 @@ impl SessionHandle {
                 Action::Interrupt => steering.interrupt(id).await.map(|_| ()),
             };
             match result {
-                Err(SteeringError::RunEnded) if !matches!(action, Action::Interrupt) => {
+                Err(SteeringError::RunEnded) if !matches!(*action, Action::Interrupt) => {
                     // Finishing the old run may race an accepted caller. Try
                     // the same untouched command against the next idle writer.
                     phase
@@ -994,28 +999,54 @@ impl SessionHandle {
         }
     }
 
+    /// Runs `work` with this handle on a blocking thread. Use it for work on
+    /// the idle writer, which commits, and for waiting for the writer's lock,
+    /// which such work holds while it commits.
+    async fn idle<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> T + Send + 'static,
+    ) -> Result<T, ErrorInfo> {
+        let handle = self.clone();
+        blocking::run("the session writer", move || work(&handle)).await
+    }
+
+    /// Runs the writer's turn as one task, with each poll of the turn on the
+    /// blocking pool. Its commits, and the rest of its synchronous work,
+    /// then never hold a runtime worker.
     fn launch(&self, mut agent: AgentLoop) {
         self.inner
             .phase
             .send_replace(RunState::Running(agent.steering()));
-        let inner = self.inner.clone();
-        tokio::spawn(async move {
+        let turn = async move {
             let result = std::panic::AssertUnwindSafe(agent.run())
                 .catch_unwind()
                 .await;
-            let mut writer = lock(&inner.writer);
-            let outcome = match result {
+            match result {
                 Ok(result) => {
                     let result = result.map(Some).map_err(run_error);
                     let saved = children::finish_turn(agent.session_mut(), &result);
-                    *writer = Some(agent);
-                    saved.and(result)
+                    (Some(agent), saved.and(result))
                 }
-                Err(_) => Err(ErrorInfo::new(
-                    ErrorKind::Internal,
-                    "session writer panicked",
-                )),
-            };
+                Err(_) => (
+                    None,
+                    Err(ErrorInfo::new(
+                        ErrorKind::Internal,
+                        "session writer panicked",
+                    )),
+                ),
+            }
+        };
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            // An error means the runtime is shutting down and dropped the turn.
+            let (agent, outcome) = blocking::off_workers(turn)
+                .await
+                .unwrap_or_else(|error| (None, Err(error)));
+            // Until now the writer looked busy, so other callers waited for
+            // this change of phase. Return the writer and report it idle
+            // together.
+            let mut writer = lock(&inner.writer);
+            *writer = agent;
             inner.phase.send_replace(RunState::Idle(outcome));
         });
     }

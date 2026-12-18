@@ -47,18 +47,23 @@ session model; this file points to it instead of repeating it.
 
 ### Provider
 
-"Provider" means four things. Code spells all four `provider` today. #759
-types the registration key and renames the quota scope's parameter to
-`quota`; #785 gives the adapter id and the binding namespace types of their
-own.
+"Provider" means four things. Only the registration key has a type. The
+adapter id and the binding namespace are `String` fields still named
+`provider`, and #785 gives them types of their own. The quota scope is a
+`&str` named `quota`.
 
-- **Registration key**: the name a provider is registered under, shared by
-  the catalog, the credentials configuration and role preferences, such as
-  `anthropic`. Type: `ProviderId` (`crates/verona-catalog/src/model.rs`, with
-  a copy in `crates/verona-roles/src/prefs.rs`). Some code still holds it as
-  a string: `CredentialsConfig.providers`
+- **Registration key**: the name a provider is registered and configured
+  under, shared by the catalog, the credentials configuration and role
+  preferences, such as `anthropic`. Type: `ProviderId`
+  (`crates/verona-types/src/provider.rs`). Some code still holds it as a
+  string until #759 types it: `CredentialsConfig.providers`
   (`crates/verona-credentials/src/resolve.rs`), `InputEstimate.provider`
-  (`crates/verona-tokens/src/endpoint.rs`) and `Catalog::get`.
+  (`crates/verona-tokens/src/endpoint.rs`), `InvocationUsage.provider`
+  (`crates/verona-catalog/src/usage.rs`) and the protocol's `Control` and
+  `Durable::InvocationStarted` (`crates/verona-protocol/src/`). The loop
+  turns an adapter id into a registration key in one place, when it
+  registers the adapter it was started with (`start_registered`,
+  `crates/verona-core/src/loop.rs`).
 - **Adapter id**: an adapter's own name, `AdapterInfo.id: String`
   (`crates/verona-provider/src/adapter.rs`), journaled as
   `InvocationInput.adapter_id: String`
@@ -74,7 +79,8 @@ own.
   [verona-provider glossary](crates/verona-provider/GLOSSARY.md)). For the
   adapters the CLI registers, the adapter id and the registration key are the
   same text (`SUPPORTED` in `crates/verona-cli/src/settings/providers.rs`).
-  Replay takes a recorded invocation's format from
+  `EstimatorRegistry::family_for` (`crates/verona-tokens/src/estimator.rs`)
+  takes one as `provider`. Replay takes a recorded invocation's format from
   `InvocationInput.wire_dialect` and falls back to this id only for an
   input recorded without one (`recorded_dialect` in
   `crates/verona-core/src/scope_tools/materialize.rs`). #785 gives the id
@@ -82,13 +88,14 @@ own.
 - **Binding namespace**: who may read provider-bound content (spec 4.5),
   `ProviderBinding.provider: String` (`crates/verona-content/src/block.rs`).
   A stream decoder fills it with its own provider name, as the OpenAI one
-  does (`crates/verona-provider-openai/src/stream.rs`). The same name, in
-  the `provider` field of `NativePayload`, `OpaqueBlock`, the server tool
-  blocks and `MediaSource::File`, says whose format the value is in, and a
-  lowerer omits such a block when the name is not its own ("Format
+  does (`crates/verona-provider-openai/src/stream.rs`), and writes the same
+  name to `RawEvent.provider` (`crates/verona-provider/src/event.rs`). The
+  same name, in the `provider` field of `NativePayload`, `OpaqueBlock`, the
+  server tool blocks and `MediaSource::File`, says whose format the value is
+  in, and a lowerer omits such a block when the name is not its own ("Format
   provider" in the [verona-content glossary](crates/verona-content/GLOSSARY.md)).
 - **Quota scope**: the key under which requests share rate limits, the
-  `provider: &str` argument of `HttpClient::execute_model`
+  `quota: &str` argument of `HttpClient::execute_model`
   (`crates/verona-provider/src/http.rs`). `RateLimitKey`
   (`crates/verona-provider/src/ratelimit.rs`) joins it with the URL origin
   and a hash of the credential. Callers pass `"anthropic/count_tokens"`
@@ -100,22 +107,33 @@ own.
 
 - **Model id**: the provider's own name for a model, as its API expects it,
   such as `claude-opus-5-5`. Type: `ModelId`
-  (`crates/verona-catalog/src/model.rs`); #759 removes the copies in
-  `crates/verona-provider/src/request.rs` and
-  `crates/verona-roles/src/prefs.rs`. A model id is unique only within its
-  provider: `Catalog::get` takes both, and also matches the model's `aliases`.
+  (`crates/verona-types/src/provider.rs`). A model id is unique only within
+  its provider: `Catalog::get` takes a `ProviderId` and a `ModelId`, and
+  also matches the model's `aliases`.
 - **`provider/model`**: the text form of the pair in messages and
   configuration. Decision backend names split it at the first slash
   (`crates/verona-core/src/decisions/roles.rs`, docs/roles.md), so a model id
-  may contain `/`. `ModelFamily::for_model_id` reads the text after the last
-  slash. #786 plans one parser.
+  may contain `/`. Within a model id, everything through the last slash is
+  its routing prefix.
+- **Model id parts**: the pieces of a model id that `ModelIdParts`
+  (`crates/verona-types/src/model_id.rs`) reads, the one parser of model
+  ids. In order: the **routing prefix** through the last `/`, such as
+  OpenRouter's `anthropic/`; the **platform prefix**, dot-terminated words
+  such as the `us.anthropic.` of the Bedrock profile
+  `us.anthropic.claude-sonnet-4-6`; the **base id**, such as
+  `claude-sonnet-4-6`; and, for a Claude id only, the **suffix**: a date
+  (`-20251001`, `@20251101`), the `-latest` alias or a Bedrock version
+  (`-v1:0`). The base id and suffix together are the id's **name**. A Claude
+  id's name also has a **model line** (`opus`), a **version** (`4-5`) and a
+  **date**, from `ClaudeParts`. `base_model_id`
+  (`crates/verona-catalog/src/anthropic.rs`) returns the base id.
 - **Model family**: the key that selects prompt and tool variants, such as
   `claude` or `gpt`. Type: `ModelFamily`
   (`crates/verona-catalog/src/family.rs`), a validated string.
-  `ModelFamily::for_model_id` takes the model id's first hyphen-separated
-  part, and maps `chatgpt` and the `o<digits>` reasoning models to `gpt`. It
-  is not the tokenizer family, `TokenizerFamily`
-  (`crates/verona-tokens/src/estimator.rs`).
+  `ModelFamily::for_model_id` takes the first hyphen-separated part of the
+  model id's name, after both prefixes, and maps `chatgpt` and the
+  `o<digits>` reasoning models to `gpt`. It is not the tokenizer family,
+  `TokenizerFamily` (`crates/verona-tokens/src/estimator.rs`).
 
 ### Session, project and workspace
 
@@ -265,6 +283,13 @@ The spec defines these. Their ids are in `verona_model::id`.
 - A byte count is `str::len`, in UTF-8 bytes. A character count is
   `str::chars().count()`, in Unicode scalar values. The read tool's `offset`
   and `limit` count lines (or PDF pages, or notebook cells), from 1.
+- A **line number** counts from 1 and is a `LineNumber`. An inclusive range
+  of lines, such as an attachment selection `path#L2-L7`, is a `LineRange`,
+  which never ends before it starts. A count of lines, such as the read
+  tool's `limit` or a `ReadWindow`'s `count`, is a plain integer. Where a
+  stored or model-facing form writes 0 for "no line", the field is an
+  `Option<LineNumber>` and keeps writing 0 (`SpillPage` in
+  `crates/verona-context/src/spill.rs`).
 - JSON Schema `maxLength` counts characters, so a limit that a tool's schema
   advertises with `maxLength` is checked in characters. `archive_search` does
   this (`crates/verona-context/src/archive.rs`). `tool_search` checks bytes
@@ -388,10 +413,6 @@ forms, and keeps stored forms byte-identical.
   `retry-after` dates and rate-limit resets, `OAuthAccount` and the MCP
   `TokenStore` for token freshness, and `CatalogCache` for the cached
   catalog's age.
-- Until #762's final slice, the paths from before it still compile:
-  `verona_store::journal::UnixMillis` and `verona_core::session::SystemClock`
-  are deprecated aliases, and `verona_core::session::Clock` is a plain
-  re-export, which cannot warn. Use the `verona_types::time` paths.
 - **Duration**: `std::time::Duration` in code. Configuration and tool
   arguments hold milliseconds or seconds as numbers, such as `timeout_ms`
   (`crates/verona-decision/src/jev.rs`) and `timeout_secs`
@@ -399,10 +420,17 @@ forms, and keeps stored forms byte-identical.
   the Claude hook setting `timeout` holds seconds as an `f64`
   (`crates/verona-hooks/src/config/claude.rs`).
 - Timestamps never decide order; `Seq` does (spec 2).
-- #762 also moves monotonic reads to `tokio::time::Instant` where they
-  run on a runtime, so they follow a paused test clock. #774 reads
-  durations at configuration and tool boundaries into bounded `Duration`
-  values.
+- **Elapsed time**: a deadline or a measured span is monotonic, not a
+  `Timestamp`. Code that runs on a tokio runtime, including its blocking
+  pool, reads `tokio::time::Instant`, so a test that pauses time controls
+  it, as `RetryPolicy::run` (`crates/verona-provider/src/retry.rs`) does
+  for each attempt's `elapsed`. A wait that blocks its thread on
+  `thread::sleep`, `recv_timeout` or a socket timeout keeps
+  `std::time::Instant`, which those follow: the OAuth browser callback
+  (`crates/verona-credentials/src/oauth/browser.rs`) and the credential
+  helper (`run_helper`, `crates/verona-credentials/src/resolve.rs`).
+- #774 reads durations at configuration and tool boundaries into bounded
+  `Duration` values.
 
 ### Money
 
@@ -546,6 +574,15 @@ forms, and keeps stored forms byte-identical.
   `crates/verona-decision/src/mode.rs`); or when the model sees new
   language-server diagnostics (`diagnostics::Mode`,
   `crates/verona-lsp/src/diagnostics.rs`).
+- **Offset**: the read tool's `offset`, the first line, PDF page or notebook
+  cell to return, which `Request::new` (`crates/verona-tools-fs/src/read.rs`)
+  checks into a `LineNumber`; grep's `offset`, how many results to skip
+  (`crates/verona-tools-fs/src/grep.rs`); or a byte offset, how many bytes
+  come before, as in the spill reader's `offset`
+  (`crates/verona-core/src/scheduler/spill_reader.rs`), `ReadWindow::Bytes`
+  and `SpillPage.offset` (`crates/verona-context/src/spill.rs`). Only the
+  read tool's counts from 1 and is a line number. The others are skip
+  counts: 0 skips nothing.
 - **Outcome**: what a scope attempt produced (spec 9.1, `Outcome`,
   `crates/verona-model/src/outcome.rs`); why a command ended (`Outcome`,
   `crates/verona-exec/src/process.rs`); what a hook handler returns
@@ -570,7 +607,7 @@ forms, and keeps stored forms byte-identical.
   `crates/verona-provider-anthropic/src/wire.rs` and
   `crates/verona-commands/src/registry/mcp.rs`); or a named role that
   selects a model, such as `main` (`RoleId`,
-  `crates/verona-roles/src/role.rs`).
+  `crates/verona-types/src/role.rs`).
 - **Runtime**: a script backend (the `Runtime` trait,
   `crates/verona-script/src/lib.rs`); the container or micro-VM runtime of a
   mounted environment (`Runtime`, `crates/verona-exec/src/mounted.rs`); or
@@ -770,13 +807,15 @@ by line, so every row keeps this format:
 
 | Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |
 | --- | --- | --- | --- | --- | --- |
-| Provider registration key | `ProviderId` | `crates/verona-catalog/src/model.rs` | `crates/verona-roles/src/prefs.rs` (duplicate, removed by #759) | any string, such as `anthropic` | #759 |
-| Model id, the provider's name for a model | `ModelId` | `crates/verona-catalog/src/model.rs` | `crates/verona-provider/src/request.rs` (duplicate, removed by #759); `crates/verona-roles/src/prefs.rs` (duplicate, removed by #759) | any string, such as `claude-opus-5-5` | #759 |
-| Role name | `RoleId` | `crates/verona-roles/src/role.rs` |  | any string, such as `main` | #759 |
+| Provider registration key | `ProviderId` | `crates/verona-types/src/provider.rs` |  | any string, such as `anthropic` | #759 |
+| Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` |  | any string, such as `claude-opus-5-5` | #759 |
+| Role name | `RoleId` | `crates/verona-types/src/role.rs` |  | any string, such as `main` | #759 |
 | Model family for prompt and tool variants | `ModelFamily` | `crates/verona-catalog/src/family.rs` |  | lowercase ASCII letters, digits, `-` and `_`, such as `claude` |  |
+| Parts of a model id: prefixes, base id and suffix | `ModelIdParts` | `crates/verona-types/src/model_id.rs` |  |  |  |
+| Model line, version and date of a Claude model id | `ClaudeParts` | `crates/verona-types/src/model_id.rs` |  |  |  |
 | Adapter id | `String` | `crates/verona-provider/src/adapter.rs` |  | such as `anthropic` or `azure.<namespace>.<deployment>` | #785 |
 | Binding namespace of provider-bound content | `String` | `crates/verona-content/src/block.rs` |  | such as `openai` | #785 |
-| Quota scope for rate limits | `&str` | `crates/verona-provider/src/http.rs` |  | such as `anthropic/count_tokens` | #759 |
+| Quota scope for rate limits | `&str` | `crates/verona-provider/src/http.rs` |  | such as `anthropic/count_tokens` |  |
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Tool name, as a tool gives it | `&str` | `crates/verona-tools/src/tool.rs` |  | ASCII letters, digits, `_` and `-` | #767 |
 | Qualified tool name, as the model calls it | `String` | `crates/verona-tools/src/registry.rs` |  | `read`, `{namespace}__{name}` or `mcp__{server}__{name}` | #767 |
@@ -785,6 +824,8 @@ by line, so every row keeps this format:
 | Model-facing content block of a tool result | `ToolContent` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) | a JSON object tagged by `type`, such as `text`; the protocol form is tagged by `kind` |  |
 | One file's change as a unified diff, shown to the client | `FileDiff` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) |  |  |
 | Line-ending style of a text file | `LineEnding` | `crates/verona-tools-fs/src/text.rs` |  |  |  |
+| Line number, counting from 1 | `LineNumber` | `crates/verona-types/src/line.rs` |  | a plain integer, at least 1 |  |
+| Inclusive range of line numbers | `LineRange` | `crates/verona-types/src/line.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form) | an object with `start` and `end`, such as `{"start":2,"end":7}`; an attachment selection writes `#L2-L7` |  |
 | Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-protocol/src/event.rs` |  | the provider's id, such as `toolu_01A…` | #764 |
 | Tool call id of a tool the provider runs | `String` | `crates/verona-content/src/block.rs` |  | the provider's id | #764 |
 | Approval request id | `ApprovalId` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (duplicate, removed by #780) | any string; the engine uses the operation id's text | #780 |

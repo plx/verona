@@ -30,6 +30,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Use `SpillHandle`, `ObjectRef`, and `verona-tokens`' `ContentDigest` until
   #760. The archive tools' project is a `String` until #784.
+- Line numbers are `LineNumber`. Keep the spill JSON: an empty `SpillPage`
+  has `None` lines and writes 0, and a `ReadWindow` start of 0 reads as
+  line 1.
 
 ## Tests
 

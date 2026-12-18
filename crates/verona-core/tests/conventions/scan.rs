@@ -8,7 +8,10 @@
 //! - the `macro_rules!` macros that define a type from an argument, such as
 //!   `define_id!` and `string_id!`, and every call to a macro in item
 //!   position, so that [`Facts::resolve`] can count the types they generate;
-//! - the string literals that R7 looks at.
+//! - the string literals that R7 looks at;
+//! - every field, and every function parameter bound to a plain name, with
+//!   the shape of its type and the traits that a field's type derives, which
+//!   R1, R2 and R6 look at (#727).
 //!
 //! A `#[deprecated]` item is not a definition: it is the deprecation
 //! ledger's alias at a type's old path (`AGENTS.md`, "Types and shared
@@ -16,11 +19,17 @@
 //! renames and error messages, are not collected, and neither are literals
 //! inside `env!`, `option_env!`, `concat!` and `include_*`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Expr, Item, Lit, Meta, Token, Visibility};
+use syn::{
+    Attribute, Expr, FnArg, GenericArgument, Item, Lit, Meta, Pat, PathArguments, Token, Type,
+    TypeParamBound, Visibility,
+};
 
 use crate::rules::r7;
 
@@ -159,6 +168,89 @@ pub(crate) struct Literal {
     pub(crate) value: String,
 }
 
+/// A type as the rules see it, as plain data. A path keeps only its last
+/// segment and that segment's type arguments; lifetimes and const
+/// arguments are dropped, and parentheses are looked through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ty {
+    /// A path such as `Option<String>`: its last segment and the segment's
+    /// type arguments.
+    Path(String, Vec<Ty>),
+    /// `&T` or `&mut T`.
+    Ref(Box<Ty>),
+    /// `[T]` or `[T; N]`.
+    Slice(Box<Ty>),
+    /// `impl A + B`: each trait bound, as a path.
+    Impl(Vec<Ty>),
+    /// Anything else, such as a tuple, a trait object or a function pointer.
+    Other,
+}
+
+impl Ty {
+    /// The type inside an `Option`, or the type itself.
+    pub(crate) fn unwrap_option(&self) -> &Self {
+        match self {
+            Self::Path(name, args) if name == "Option" && args.len() == 1 => &args[0],
+            _ => self,
+        }
+    }
+
+    /// Whether it is the path `name` with no type arguments, such as `u64`.
+    pub(crate) fn is(&self, name: &str) -> bool {
+        matches!(self, Self::Path(n, args) if n == name && args.is_empty())
+    }
+}
+
+/// What a [`Binding`] binds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Binds {
+    /// A named field of a struct, an enum variant or a union.
+    Field,
+    /// A field of a tuple struct or a tuple variant, named by its index.
+    TupleField,
+    /// A function parameter bound to a plain name, such as `model: &str`.
+    Parameter,
+}
+
+/// A field, or a function parameter bound to a plain name.
+#[derive(Debug, Clone)]
+pub(crate) struct Binding {
+    pub(crate) krate: String,
+    pub(crate) path: String,
+    pub(crate) line: usize,
+    /// The items around it, such as `impl Catalog::fn get`. A variant's
+    /// field is in its variant, such as `enum Event::Run`.
+    pub(crate) scope: String,
+    pub(crate) binds: Binds,
+    /// The name, or a tuple field's index.
+    pub(crate) name: String,
+    pub(crate) ty: Ty,
+    /// The type as written, without the spaces that tokens add.
+    pub(crate) text: String,
+    /// Whether a field is plain `pub`.
+    pub(crate) public: bool,
+    /// The last path segment of each trait that a field's type derives;
+    /// empty for a parameter.
+    pub(crate) derives: Vec<String>,
+    pub(crate) test: bool,
+}
+
+impl Binding {
+    /// Its item-scoped name, such as `impl Catalog::fn get.model`. It has no
+    /// line number, so moving code does not change it.
+    pub(crate) fn key(&self) -> String {
+        format!("{}.{}", self.scope, self.name)
+    }
+
+    /// `field` or `parameter`, for messages.
+    pub(crate) fn what(&self) -> &'static str {
+        match self.binds {
+            Binds::Field | Binds::TupleField => "field",
+            Binds::Parameter => "parameter",
+        }
+    }
+}
+
 /// What the scanned files contribute to the rules.
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
@@ -166,6 +258,12 @@ pub(crate) struct Facts {
     pub(crate) type_macros: Vec<TypeMacro>,
     pub(crate) macro_calls: Vec<MacroCall>,
     pub(crate) literals: Vec<Literal>,
+    pub(crate) bindings: Vec<Binding>,
+    /// Each crate's workspace dependencies, from its manifest rather than
+    /// its files: normal and build dependencies, target-specific ones
+    /// included. Cargo allows a dev-dependency cycle, so dev-dependencies
+    /// are left out.
+    pub(crate) deps: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Facts {
@@ -186,6 +284,11 @@ impl Facts {
             .extend(other.literals.into_iter().map(|mut l| {
                 l.test |= file_is_test;
                 l
+            }));
+        self.bindings
+            .extend(other.bindings.into_iter().map(|mut b| {
+                b.test |= file_is_test;
+                b
             }));
     }
 
@@ -350,6 +453,7 @@ pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
         src,
         test: 0,
         scope: Vec::new(),
+        enclosing_derives: Vec::new(),
         facts: Facts::default(),
     };
     scan.visit_file(ast);
@@ -361,6 +465,8 @@ struct FileScan<'a> {
     /// How many enclosing items are test code; above zero means test code.
     test: usize,
     scope: Vec<String>,
+    /// What each enclosing struct, enum or union derives, innermost last.
+    enclosing_derives: Vec<Vec<String>>,
     facts: Facts,
 }
 
@@ -413,6 +519,36 @@ impl FileScan<'_> {
             value,
             derives: derives(attrs),
             generated_by: None,
+        });
+    }
+
+    fn binding(
+        &mut self,
+        binds: Binds,
+        name: String,
+        span: Span,
+        ty: &Type,
+        vis: &Visibility,
+        attrs: &[Attribute],
+    ) {
+        let derives = match binds {
+            Binds::Parameter => Vec::new(),
+            Binds::Field | Binds::TupleField => {
+                self.enclosing_derives.last().cloned().unwrap_or_default()
+            }
+        };
+        self.facts.bindings.push(Binding {
+            krate: self.src.krate.to_owned(),
+            path: self.src.path.to_owned(),
+            line: line(span),
+            scope: self.scope(),
+            binds,
+            name,
+            ty: shape(ty),
+            text: compact(ty),
+            public: matches!(vis, Visibility::Public(_)),
+            derives,
+            test: self.in_test() || is_test_code(attrs),
         });
     }
 
@@ -499,101 +635,160 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
         // error messages. `enter` reads the attributes that mark test code.
     }
 
-    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
-        let test = self.enter(&node.attrs, format!("mod {}", node.ident));
-        visit::visit_item_mod(self, node);
+    fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
+        let test = self.enter(&i.attrs, format!("mod {}", i.ident));
+        visit::visit_item_mod(self, i);
         self.leave(test);
     }
 
-    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
-        let test = self.enter(&node.attrs, format!("fn {}", node.sig.ident));
-        visit::visit_item_fn(self, node);
+    fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
+        let test = self.enter(&i.attrs, format!("fn {}", i.sig.ident));
+        visit::visit_item_fn(self, i);
         self.leave(test);
     }
 
-    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
-        let test = self.enter(&node.attrs, format!("fn {}", node.sig.ident));
-        visit::visit_impl_item_fn(self, node);
+    fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
+        let test = self.enter(&i.attrs, format!("fn {}", i.sig.ident));
+        visit::visit_impl_item_fn(self, i);
         self.leave(test);
     }
 
-    fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
-        let test = self.enter(&node.attrs, format!("fn {}", node.sig.ident));
-        visit::visit_trait_item_fn(self, node);
+    fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
+        let test = self.enter(&i.attrs, format!("fn {}", i.sig.ident));
+        visit::visit_trait_item_fn(self, i);
         self.leave(test);
     }
 
-    fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
-        let name = match &*node.self_ty {
-            syn::Type::Path(p) => p
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        let name = match &*i.self_ty {
+            Type::Path(p) => p
                 .path
                 .segments
                 .last()
                 .map_or_else(String::new, |s| s.ident.to_string()),
             other => other.to_token_stream().to_string(),
         };
-        let test = self.enter(&node.attrs, format!("impl {name}"));
-        visit::visit_item_impl(self, node);
+        let test = self.enter(&i.attrs, format!("impl {name}"));
+        visit::visit_item_impl(self, i);
         self.leave(test);
     }
 
-    fn visit_item_trait(&mut self, node: &'ast syn::ItemTrait) {
-        self.def(Kind::Trait, &node.ident, &node.vis, &node.attrs, None);
-        let test = self.enter(&node.attrs, format!("trait {}", node.ident));
-        visit::visit_item_trait(self, node);
+    fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
+        self.def(Kind::Trait, &i.ident, &i.vis, &i.attrs, None);
+        let test = self.enter(&i.attrs, format!("trait {}", i.ident));
+        visit::visit_item_trait(self, i);
         self.leave(test);
     }
 
-    fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
-        self.def(Kind::Struct, &node.ident, &node.vis, &node.attrs, None);
-        let test = self.enter(&node.attrs, format!("struct {}", node.ident));
-        visit::visit_item_struct(self, node);
+    fn visit_item_struct(&mut self, i: &'ast syn::ItemStruct) {
+        self.def(Kind::Struct, &i.ident, &i.vis, &i.attrs, None);
+        let test = self.enter(&i.attrs, format!("struct {}", i.ident));
+        self.enclosing_derives.push(derives(&i.attrs));
+        visit::visit_item_struct(self, i);
+        self.enclosing_derives.pop();
         self.leave(test);
     }
 
-    fn visit_item_enum(&mut self, node: &'ast syn::ItemEnum) {
-        self.def(Kind::Enum, &node.ident, &node.vis, &node.attrs, None);
-        let test = self.enter(&node.attrs, format!("enum {}", node.ident));
-        visit::visit_item_enum(self, node);
+    fn visit_item_enum(&mut self, i: &'ast syn::ItemEnum) {
+        self.def(Kind::Enum, &i.ident, &i.vis, &i.attrs, None);
+        let test = self.enter(&i.attrs, format!("enum {}", i.ident));
+        self.enclosing_derives.push(derives(&i.attrs));
+        visit::visit_item_enum(self, i);
+        self.enclosing_derives.pop();
         self.leave(test);
     }
 
-    fn visit_item_union(&mut self, node: &'ast syn::ItemUnion) {
-        self.def(Kind::Union, &node.ident, &node.vis, &node.attrs, None);
-        let test = self.enter(&node.attrs, format!("union {}", node.ident));
-        visit::visit_item_union(self, node);
+    fn visit_item_union(&mut self, i: &'ast syn::ItemUnion) {
+        self.def(Kind::Union, &i.ident, &i.vis, &i.attrs, None);
+        let test = self.enter(&i.attrs, format!("union {}", i.ident));
+        self.enclosing_derives.push(derives(&i.attrs));
+        visit::visit_item_union(self, i);
+        self.enclosing_derives.pop();
         self.leave(test);
     }
 
-    fn visit_item_type(&mut self, node: &'ast syn::ItemType) {
-        self.def(Kind::TypeAlias, &node.ident, &node.vis, &node.attrs, None);
-        visit::visit_item_type(self, node);
-    }
-
-    fn visit_item_const(&mut self, node: &'ast syn::ItemConst) {
-        let value = Some(value(&node.expr));
-        self.def(Kind::Const, &node.ident, &node.vis, &node.attrs, value);
-        let test = self.enter(&node.attrs, format!("const {}", node.ident));
-        visit::visit_item_const(self, node);
+    fn visit_variant(&mut self, i: &'ast syn::Variant) {
+        let test = self.enter(&i.attrs, i.ident.to_string());
+        visit::visit_variant(self, i);
         self.leave(test);
     }
 
-    fn visit_item_static(&mut self, node: &'ast syn::ItemStatic) {
-        let value = Some(value(&node.expr));
-        self.def(Kind::Static, &node.ident, &node.vis, &node.attrs, value);
-        let test = self.enter(&node.attrs, format!("static {}", node.ident));
-        visit::visit_item_static(self, node);
+    fn visit_fields_named(&mut self, i: &'ast syn::FieldsNamed) {
+        for field in &i.named {
+            if let Some(ident) = &field.ident {
+                let name = ident.to_string();
+                self.binding(
+                    Binds::Field,
+                    name,
+                    ident.span(),
+                    &field.ty,
+                    &field.vis,
+                    &field.attrs,
+                );
+            }
+            self.visit_field(field);
+        }
+    }
+
+    fn visit_fields_unnamed(&mut self, i: &'ast syn::FieldsUnnamed) {
+        for (index, field) in i.unnamed.iter().enumerate() {
+            self.binding(
+                Binds::TupleField,
+                index.to_string(),
+                field.span(),
+                &field.ty,
+                &field.vis,
+                &field.attrs,
+            );
+            self.visit_field(field);
+        }
+    }
+
+    fn visit_fn_arg(&mut self, i: &'ast FnArg) {
+        if let FnArg::Typed(typed) = i
+            && let Pat::Ident(pat) = &*typed.pat
+        {
+            self.binding(
+                Binds::Parameter,
+                pat.ident.to_string(),
+                pat.ident.span(),
+                &typed.ty,
+                &Visibility::Inherited,
+                &typed.attrs,
+            );
+        }
+        visit::visit_fn_arg(self, i);
+    }
+
+    fn visit_item_type(&mut self, i: &'ast syn::ItemType) {
+        self.def(Kind::TypeAlias, &i.ident, &i.vis, &i.attrs, None);
+        visit::visit_item_type(self, i);
+    }
+
+    fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {
+        let value = Some(value(&i.expr));
+        self.def(Kind::Const, &i.ident, &i.vis, &i.attrs, value);
+        let test = self.enter(&i.attrs, format!("const {}", i.ident));
+        visit::visit_item_const(self, i);
         self.leave(test);
     }
 
-    fn visit_item_macro(&mut self, node: &'ast syn::ItemMacro) {
-        let test = is_test_code(&node.attrs);
+    fn visit_item_static(&mut self, i: &'ast syn::ItemStatic) {
+        let value = Some(value(&i.expr));
+        self.def(Kind::Static, &i.ident, &i.vis, &i.attrs, value);
+        let test = self.enter(&i.attrs, format!("static {}", i.ident));
+        visit::visit_item_static(self, i);
+        self.leave(test);
+    }
+
+    fn visit_item_macro(&mut self, i: &'ast syn::ItemMacro) {
+        let test = is_test_code(&i.attrs);
         if test {
             self.test += 1;
         }
-        if node.mac.path.is_ident("macro_rules") {
-            if let Some(ident) = &node.ident {
-                let body = node.mac.tokens.to_string();
+        if i.mac.path.is_ident("macro_rules") {
+            if let Some(ident) = &i.ident {
+                let body = i.mac.tokens.to_string();
                 if body.contains("struct $") || body.contains("enum $") {
                     self.facts.type_macros.push(TypeMacro {
                         name: ident.to_string(),
@@ -601,11 +796,11 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
                     });
                 }
                 let public = Visibility::Public(<Token![pub]>::default());
-                self.def(Kind::Macro, ident, &public, &node.attrs, None);
-                self.literal_types_in(&ident.to_string(), node.mac.tokens.clone());
+                self.def(Kind::Macro, ident, &public, &i.attrs, None);
+                self.literal_types_in(&ident.to_string(), i.mac.tokens.clone());
             }
-        } else if let Some(segment) = node.mac.path.segments.last() {
-            for (type_name, line, public) in macro_type_names(&node.mac.tokens) {
+        } else if let Some(segment) = i.mac.path.segments.last() {
+            for (type_name, line, public) in macro_type_names(&i.mac.tokens) {
                 self.facts.macro_calls.push(MacroCall {
                     krate: self.src.krate.to_owned(),
                     path: self.src.path.to_owned(),
@@ -618,14 +813,14 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
                 });
             }
         }
-        visit::visit_item_macro(self, node);
+        visit::visit_item_macro(self, i);
         if test {
             self.test -= 1;
         }
     }
 
-    fn visit_macro(&mut self, node: &'ast syn::Macro) {
-        let name = node
+    fn visit_macro(&mut self, i: &'ast syn::Macro) {
+        let name = i
             .path
             .segments
             .last()
@@ -635,19 +830,80 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
         }
         // Most macros take expressions: visit them like code. Otherwise
         // look at the tokens for string literals.
-        match node.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+        match i.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
             Ok(exprs) => {
                 for expr in &exprs {
                     self.visit_expr(expr);
                 }
             }
-            Err(_) => self.scan_tokens(node.tokens.clone()),
+            Err(_) => self.scan_tokens(i.tokens.clone()),
         }
     }
 
-    fn visit_lit_str(&mut self, node: &'ast syn::LitStr) {
-        self.literal(node.value(), node.span());
+    fn visit_lit_str(&mut self, i: &'ast syn::LitStr) {
+        self.literal(i.value(), i.span());
     }
+}
+
+/// The shape of a type, for the rules. See [`Ty`].
+fn shape(ty: &Type) -> Ty {
+    match ty {
+        Type::Path(p) if p.qself.is_none() => path_shape(&p.path),
+        Type::Reference(r) => Ty::Ref(Box::new(shape(&r.elem))),
+        Type::Slice(s) => Ty::Slice(Box::new(shape(&s.elem))),
+        Type::Array(a) => Ty::Slice(Box::new(shape(&a.elem))),
+        Type::Paren(p) => shape(&p.elem),
+        Type::Group(g) => shape(&g.elem),
+        Type::ImplTrait(i) => Ty::Impl(
+            i.bounds
+                .iter()
+                .filter_map(|bound| match bound {
+                    TypeParamBound::Trait(t) => Some(path_shape(&t.path)),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => Ty::Other,
+    }
+}
+
+fn path_shape(path: &syn::Path) -> Ty {
+    let Some(last) = path.segments.last() else {
+        return Ty::Other;
+    };
+    let args = match &last.arguments {
+        PathArguments::AngleBracketed(args) => args
+            .args
+            .iter()
+            .filter_map(|arg| match arg {
+                GenericArgument::Type(ty) => Some(shape(ty)),
+                _ => None,
+            })
+            .collect(),
+        PathArguments::None | PathArguments::Parenthesized(_) => Vec::new(),
+    };
+    Ty::Path(last.ident.to_string(), args)
+}
+
+/// Tokens as text, without the spaces that printing tokens adds around
+/// `<`, `>`, `&`, `:` and the like.
+fn compact(node: &impl quote::ToTokens) -> String {
+    let text = node.to_token_stream().to_string();
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ' ' {
+            let next = chars.peek().copied().unwrap_or(' ');
+            let previous = out.chars().last().unwrap_or(' ');
+            if matches!(next, '<' | '>' | ',' | ':' | ')' | ']' | ';')
+                || matches!(previous, '<' | '&' | ':' | '(' | '[')
+            {
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A `mod name;` declaration, which the module walk resolves to a file.
@@ -701,4 +957,25 @@ fn path_attr(attrs: &[Attribute]) -> Option<String> {
         },
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Facts;
+
+    #[test]
+    fn the_fields_of_a_test_variant_are_test_code() {
+        let code = "pub enum Event {\n    Run { model: String },\n    #[cfg(test)]\n    Probe { model: String },\n    #[cfg(test)]\n    Pair(String, u64),\n}\n";
+        let facts = Facts::from_sources(&[("verona-roles", "crates/verona-roles/src/a.rs", code)]);
+        let shown: Vec<(String, bool)> = facts.bindings.iter().map(|b| (b.key(), b.test)).collect();
+        assert_eq!(
+            shown,
+            [
+                ("enum Event::Run.model".to_owned(), false),
+                ("enum Event::Probe.model".to_owned(), true),
+                ("enum Event::Pair.0".to_owned(), true),
+                ("enum Event::Pair.1".to_owned(), true),
+            ]
+        );
+    }
 }

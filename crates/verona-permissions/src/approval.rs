@@ -1023,6 +1023,10 @@ mod tests {
         assert_eq!(outcome.remembered, None);
     }
 
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "setup failures panic, so they are not mistaken for the error under test"
+    )]
     fn configured(flags: &[&str]) -> Result<ApprovalConfig, ApprovalConfigError> {
         let config = verona_config::load::Loader::new()
             .flags(flags.iter().copied())

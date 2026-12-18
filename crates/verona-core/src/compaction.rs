@@ -76,6 +76,10 @@ impl AgentLoop {
         else {
             return Ok((estimate, None));
         };
+        #[expect(
+            clippy::unwrap_in_result,
+            reason = "fit_thresholds caps the soft percent at 100, so the soft threshold never exceeds the budget"
+        )]
         let thresholds = fit_thresholds(
             model,
             &prepared.request.output,
@@ -262,7 +266,7 @@ impl Pending {
         extras_key: &str,
     ) {
         let catalog_limit = catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
+            .get(&choice.provider, &choice.model)
             .and_then(|m| u32::try_from(m.output_limit).ok())
             .unwrap_or(u32::MAX);
         let max_tokens = self
@@ -291,6 +295,10 @@ impl Pending {
         let mut request = CanonicalRequest::new(input.config.model.clone());
         input.config.apply_to(&mut request);
         request.tool_choice = ToolChoice::None;
+        #[expect(
+            clippy::unwrap_in_result,
+            reason = "fit_thresholds caps the soft percent at 100, so the soft threshold never exceeds the budget"
+        )]
         let limit = fit_thresholds(model, &request.output, crate::prepare::DEFAULT_SOFT_PERCENT)
             .expect("valid percentage")
             .budget_tokens();

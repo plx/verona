@@ -5,6 +5,7 @@ use crate::Settings;
 use proptest::prelude::*;
 use verona_exec::local::LocalEnvironment;
 use verona_permissions::approval::ApprovalSource;
+use verona_tools::context::test_operation_id;
 
 fn settings(root: PathBuf) -> Settings {
     Settings {
@@ -37,9 +38,9 @@ fn a_retry_must_be_separate_from_the_worker_and_workspace() {
     assert!(disabled.configured(&workspace).is_err());
 }
 
-fn answer(source: ApprovalSource) -> ApprovalOutcome {
+fn answer(operation: OperationId, source: ApprovalSource) -> ApprovalOutcome {
     ApprovalOutcome {
-        id: "retry".into(),
+        id: operation.to_string().into(),
         decision: ApprovalDecision::AllowOnce,
         source,
         remembered: None,
@@ -58,11 +59,12 @@ fn reject_fallbacks_mismatched_questions_retries_and_replaced_directories() {
         .unwrap()
         .unwrap();
     let env = Arc::new(LocalEnvironment::new(&workspace).unwrap());
-    let approved = answer(ApprovalSource::Approver);
+    let (operation, other) = (test_operation_id(1), test_operation_id(2));
+    let approved = answer(operation, ApprovalSource::Approver);
     for mode in PermissionMode::ALL {
         let initial = sandbox.bind(env.clone(), mode);
         assert_eq!(initial.shell.args.len(), 4);
-        let grant = sandbox.approved_retry(&initial, mode, "retry", &approved);
+        let grant = sandbox.approved_retry(&initial, mode, operation, &approved);
         if mode == PermissionMode::Plan {
             assert!(grant.is_none());
             continue;
@@ -74,7 +76,7 @@ fn reject_fallbacks_mismatched_questions_retries_and_replaced_directories() {
         assert!(sandbox.write_offer(&retry, mode).is_none());
         assert!(
             sandbox
-                .approved_retry(&initial, mode, "other", &approved)
+                .approved_retry(&initial, mode, other, &approved)
                 .is_none()
         );
         for source in [
@@ -88,7 +90,7 @@ fn reject_fallbacks_mismatched_questions_retries_and_replaced_directories() {
         ] {
             assert!(
                 sandbox
-                    .approved_retry(&initial, mode, "retry", &answer(source))
+                    .approved_retry(&initial, mode, operation, &answer(operation, source))
                     .is_none()
             );
         }
@@ -104,7 +106,7 @@ fn reject_fallbacks_mismatched_questions_retries_and_replaced_directories() {
     fs::create_dir(&outside).unwrap();
     assert!(
         sandbox
-            .approved_retry(&original, PermissionMode::Default, "retry", &approved)
+            .approved_retry(&original, PermissionMode::Default, operation, &approved)
             .is_none()
     );
 }

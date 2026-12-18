@@ -23,8 +23,10 @@
 //!   crate.
 //!
 //! Timestamps never decide the order of events; the session's sequence
-//! numbers do (spec 2). Monotonic time for timeouts and elapsed spans is
-//! `Instant`, not this module.
+//! numbers do (spec 2). Monotonic time for timeouts and elapsed spans is an
+//! `Instant`, not this module: `tokio::time::Instant` on a tokio runtime, so
+//! a test that pauses time controls it, and `std::time::Instant` in a wait
+//! that blocks its thread.
 //!
 //! [`SystemTime`]: std::time::SystemTime
 //!

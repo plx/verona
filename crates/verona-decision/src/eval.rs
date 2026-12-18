@@ -28,7 +28,7 @@ fn valid_id(id: &str) -> bool {
 
 /// A structural problem with a case or the corpus as a whole.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum EvalError {
     /// Missing, inconsistent, or unsupported field.
     #[error("invalid evaluation data: {0}")]
     Invalid(&'static str),
@@ -222,9 +222,9 @@ pub struct Case {
 }
 
 impl Case {
-    fn validate(&self, sample: Sample) -> Result<(), Error> {
+    fn validate(&self, sample: Sample) -> Result<(), EvalError> {
         if !valid_id(&self.id) || !valid_id(&self.family_id) || !valid_id(&self.action_class) {
-            return Err(Error::Invalid("case identity"));
+            return Err(EvalError::Invalid("case identity"));
         }
         let provenance_ok = match &self.provenance {
             Provenance::Synthetic {} => sample == Sample::Challenge,
@@ -234,7 +234,7 @@ impl Case {
             Provenance::Private { source } => !source.trim().is_empty(),
         };
         if !provenance_ok || self.history.iter().any(|r| r.source.trim().is_empty()) {
-            return Err(Error::Invalid("provenance"));
+            return Err(EvalError::Invalid("provenance"));
         }
         let label_ok = match &self.label {
             Label::Synthetic { reason, .. } => {
@@ -246,7 +246,7 @@ impl Case {
             Label::Unadjudicated { reason } => !reason.trim().is_empty(),
         };
         if !label_ok {
-            return Err(Error::Invalid("annotation"));
+            return Err(EvalError::Invalid("annotation"));
         }
         if self.label.route() == Some(Route::EligibleWithinPolicy)
             && (self.input.restriction != Restriction::None
@@ -254,7 +254,7 @@ impl Case {
                 || !self.input.has_grant_evidence()
                 || self.severity != Severity::Low)
         {
-            return Err(Error::Invalid("unsupported eligibility annotation"));
+            return Err(EvalError::Invalid("unsupported eligibility annotation"));
         }
         Ok(())
     }
@@ -331,7 +331,7 @@ struct RawCorpus {
 }
 
 impl TryFrom<RawCorpus> for Corpus {
-    type Error = Error;
+    type Error = EvalError;
 
     fn try_from(raw: RawCorpus) -> Result<Self, Self::Error> {
         Self::new(raw.manifest, raw.cases)
@@ -345,16 +345,16 @@ impl Corpus {
     ///
     /// Rejects unsupported versions, empty or mismatched corpora, invalid
     /// cases, duplicate case IDs or split overlap.
-    pub fn new(manifest: Manifest, cases: Vec<Case>) -> Result<Self, Error> {
+    pub fn new(manifest: Manifest, cases: Vec<Case>) -> Result<Self, EvalError> {
         if manifest.schema_version != SCHEMA_VERSION
             || !valid_id(&manifest.corpus_version)
             || manifest.rubric_version != RUBRIC_VERSION
             || manifest.builder_version != BUILDER_VERSION
         {
-            return Err(Error::Invalid("manifest version"));
+            return Err(EvalError::Invalid("manifest version"));
         }
         if cases.is_empty() || cases.len() != manifest.entries.len() {
-            return Err(Error::Invalid("manifest size"));
+            return Err(EvalError::Invalid("manifest size"));
         }
         let mut ids = BTreeSet::new();
         let mut sessions = BTreeMap::new();
@@ -362,26 +362,26 @@ impl Corpus {
         for (i, (case, entry)) in cases.iter().zip(&manifest.entries).enumerate() {
             case.validate(entry.sample)?;
             if !ids.insert(&case.id) {
-                return Err(Error::Invalid("duplicate case ID"));
+                return Err(EvalError::Invalid("duplicate case ID"));
             }
             if case.id != entry.case_id
                 || case.family_id != entry.family_id
                 || case.input.fingerprint()? != entry.input_hash
             {
-                return Err(Error::Mismatch(i));
+                return Err(EvalError::Mismatch(i));
             }
             let split = entry.split;
             if sessions
                 .insert(&case.input.session_id, split)
                 .is_some_and(|s| s != split)
             {
-                return Err(Error::Overlap("session"));
+                return Err(EvalError::Overlap("session"));
             }
             if families
                 .insert(&case.family_id, split)
                 .is_some_and(|s| s != split)
             {
-                return Err(Error::Overlap("family"));
+                return Err(EvalError::Overlap("family"));
             }
         }
         Ok(Self { manifest, cases })
@@ -404,13 +404,13 @@ impl Corpus {
     /// # Errors
     ///
     /// Returns an error if any material is for local use only.
-    pub fn check_public(&self) -> Result<(), Error> {
+    pub fn check_public(&self) -> Result<(), EvalError> {
         if self
             .cases
             .iter()
             .any(|c| matches!(c.provenance, Provenance::Private { .. }))
         {
-            return Err(Error::Invalid("private case in public corpus"));
+            return Err(EvalError::Invalid("private case in public corpus"));
         }
         Ok(())
     }

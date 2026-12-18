@@ -27,8 +27,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - "Provider" here is the registration key, `ProviderId`, never an adapter
-  id. Today `prefs::ProviderId` and `prefs::ModelId` copy the catalog's
-  (#759).
+  id. Use `verona_types::{ProviderId, ModelId, RoleId}`, not the deprecated
+  aliases in `prefs` and `role` (#759).
 - Effort is `verona_types::ReasoningEffort` and a role's kind is
   `verona_catalog::model::ModelKind`. `prefs::Effort` and `role::RoleKind`
   are deprecated aliases.

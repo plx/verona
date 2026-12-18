@@ -23,5 +23,4 @@ definitions, provider preferences and the resolver.
   `verona_catalog::model::ModelKind`: no copy here. `prefs::Effort` and
   `role::RoleKind` stay deprecated aliases until they are removed.
 - "Provider" here always means the registration key, `ProviderId`, never an
-  adapter id. Today `ProviderId` and `ModelId` in `src/prefs.rs` copy the
-  catalog's (#759). ([GLOSSARY.md](../../GLOSSARY.md#provider))
+  adapter id. ([GLOSSARY.md](../../GLOSSARY.md#provider))
