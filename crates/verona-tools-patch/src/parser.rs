@@ -28,6 +28,17 @@
 //!
 //! The parser below is a little more lenient than the explicit spec and allows for
 //! leading/trailing whitespace around patch markers.
+
+// Upstream's unit tests sit at the bottom of this file, outside a tests
+// module, and only they call to_string on a &str.
+#![cfg_attr(
+    test,
+    expect(
+        clippy::str_to_string,
+        reason = "adapted from Codex; keeps upstream's spelling so syncs stay small (see UPSTREAM.md)"
+    )
+)]
+
 use crate::ApplyPatchArgs;
 use crate::streaming_parser::StreamingPatchParser;
 use std::path::Path;

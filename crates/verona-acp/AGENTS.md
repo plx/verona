@@ -28,7 +28,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Today variable names are checked by hand (#769).
 - Comment each wildcard arm over a protocol enum in
   `crates/verona-acp/src/events.rs` with what a new variant does there.
-  Today they have no comment (#758).
 - Send a resource link's path as a literal path
   (`InputPart::AttachmentPath`), never as mention syntax.
 - Take a tool call's ACP `kind` from the tool. Today `tool_kind` matches

@@ -53,7 +53,6 @@ enum Record {
 
 /// An export or import failed before the destination session was published.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum BundleError {
     /// The stream or private staging directory could not be read or written.
     #[error(transparent)]

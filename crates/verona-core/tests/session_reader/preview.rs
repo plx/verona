@@ -123,6 +123,10 @@ impl ObjectStore for PausedReads {
         panic!("a preview must not write to the object store")
     }
 
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a test double fails the test instead of returning an error to the code under test"
+    )]
     fn get(&self, digest: &Digest) -> Result<Object, ObjectError> {
         let gate = self.gate.lock().expect("read gate").take();
         if let Some(started) = gate {

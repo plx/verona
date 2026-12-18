@@ -34,9 +34,9 @@ Agent Client Protocol adapter between an editor and a served project.
 - A wildcard arm over a protocol enum in `src/events.rs` has a comment saying
   what a new variant does there, and a variant that carries text, input or a
   tool result for the editor gets its own arm. Protocol enums keep
-  `#[non_exhaustive]`, so the arms stay. Today they have no comment (#758), and
-  a `file:` resource link becomes an attachment that verona-core reads as
-  mention syntax, so a `#L<digit>` in its path changes its meaning (#734).
+  `#[non_exhaustive]`, so the arms stay. Today a `file:` resource link becomes
+  an attachment that verona-core reads as mention syntax, so a `#L<digit>` in
+  its path changes its meaning (#734).
 - A permission request's `toolCallId` is the approval id, and a started call's
   is the operation id. They name one call only because verona-core builds every
   approval id from the operation id's text, so a new approval site does the

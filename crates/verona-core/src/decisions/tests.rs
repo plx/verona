@@ -677,7 +677,7 @@ async fn outcome_cannot_enter_frozen_evidence_or_reopen_an_operation() {
     );
     assert!(matches!(
         registry.prepare(&mut s, "route", &action, question()),
-        Err(Error::AlreadyRequested)
+        Err(ConsultationError::AlreadyRequested)
     ));
     assert_eq!(
         s.state().operations.get(id).unwrap().request_ref,
