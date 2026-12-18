@@ -12,7 +12,6 @@ R1.id	crates/verona-catalog/src/usage.rs	struct InvocationUsage.provider	1
 R1.id	crates/verona-cli/src/args.rs	struct RunArgs.model	1
 R1.id	crates/verona-cli/src/run/setup.rs	fn controls.provider	1
 R1.id	crates/verona-cli/src/run/setup.rs	fn opening.provider	1
-R1.id	crates/verona-cli/src/settings/providers.rs	fn adapter.provider	1
 R1.id	crates/verona-cli/src/settings/providers.rs	impl HeadlessProviders::fn select.model	1
 R1.id	crates/verona-content/src/block.rs	enum MediaSource::File.provider	1
 R1.id	crates/verona-content/src/block.rs	impl OpaqueBlock::fn new.provider	1

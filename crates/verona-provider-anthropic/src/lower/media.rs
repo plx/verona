@@ -7,11 +7,7 @@ use super::{Draft, PROVIDER, Violation, base_model_id};
 use crate::wire::{CitationConfig, ContentBlockParam, DocumentParam, ImageParam, MediaSourceParam};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use imagesize::{ImageSize, ImageType};
-use std::sync::LazyLock;
-use verona_catalog::{
-    model::{Catalog, Modality},
-    snapshot,
-};
+use verona_catalog::model::{Catalog, Modality};
 use verona_content::block::{ContentBlock, MediaSource};
 use verona_provider::request::{CanonicalRequest, SourceRef};
 use verona_types::MediaType;
@@ -51,13 +47,13 @@ pub(crate) struct Support {
     pub(crate) count_limit: usize,
 }
 
-pub(crate) fn support(model: &str) -> Support {
-    static CATALOG: LazyLock<Option<Catalog>> = LazyLock::new(|| snapshot::bundled().ok());
-    let model = CATALOG.as_ref().and_then(|catalog| {
-        catalog
-            .get(PROVIDER, model)
-            .or_else(|| catalog.get(PROVIDER, base_model_id(model)))
-    });
+/// What `catalog` says `model` accepts, looked up by its id and then by its
+/// [base id](base_model_id). A model the catalog does not list accepts no
+/// media and gets the smaller count limit.
+pub(crate) fn support(catalog: &Catalog, model: &str) -> Support {
+    let model = catalog
+        .get(PROVIDER, model)
+        .or_else(|| catalog.get(PROVIDER, base_model_id(model)));
     Support {
         images: model.is_some_and(|m| m.modalities.accepts(&Modality::Image)),
         documents: model.is_some_and(|m| m.modalities.accepts(&Modality::Pdf)),
@@ -94,9 +90,9 @@ pub(super) struct MediaInput {
 }
 
 impl MediaInput {
-    pub(super) fn new(request: &CanonicalRequest) -> Self {
+    pub(super) fn new(request: &CanonicalRequest, catalog: &Catalog) -> Self {
         Self {
-            support: support(request.model.as_str()),
+            support: support(catalog, request.model.as_str()),
             inline_bytes: 0,
             pdf_pages: 0,
         }
@@ -298,7 +294,7 @@ fn image_size(media_type: &str, data: &str, max_side: usize) -> Result<(), Media
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Rejection, lower};
+    use super::super::{Rejection, bundled_catalog, lower, lower_with_catalog};
     use super::*;
     use proptest::prelude::*;
     use verona_content::{
@@ -595,8 +591,9 @@ mod tests {
             ));
         }
         let img = inline_image(1, 1);
-        assert!(!support("unlisted-model").images);
-        assert!(!support("unlisted-model").documents);
+        let bundled = bundled_catalog();
+        assert!(!support(&bundled, "unlisted-model").images);
+        assert!(!support(&bundled, "unlisted-model").documents);
         assert!(matches!(
             reasons(&request("unlisted-model", vec![img.clone()])).as_slice(),
             [MediaError::Invalid(_)]
@@ -610,6 +607,62 @@ mod tests {
         ));
         assert!(
             matches!(lower(&req),Err(Rejection::Violations(v)) if matches!(v.as_slice(),[Violation::UnsupportedBlock{kind:"image",..}]))
+        );
+    }
+
+    #[test]
+    fn a_catalog_window_of_a_million_tokens_raises_the_count_limit_to_600() {
+        let bundled = bundled_catalog();
+        let model = "claude-haiku-4-5";
+        let models = bundled.models().cloned().map(|mut m| {
+            if m.provider.as_str() == PROVIDER && m.id.as_str() == model {
+                m.context_window = 1_000_000;
+            }
+            m
+        });
+        let catalog = Catalog::new(None, models).unwrap();
+        assert_eq!(support(&bundled, model).count_limit, 100);
+        assert_eq!(support(&catalog, model).count_limit, 600);
+
+        let pages = request(model, vec![pdf(101)]);
+        assert_eq!(
+            reasons(&pages),
+            [MediaError::Limit {
+                kind: "PDF pages",
+                actual: 101,
+                limit: 100
+            }]
+        );
+        assert!(lower_with_catalog(&pages, &catalog).is_ok());
+        assert_eq!(
+            lower_with_catalog(&request(model, vec![pdf(601)]), &catalog).unwrap_err(),
+            Rejection::Violations(vec![Violation::Media {
+                at: "user".into(),
+                block: 0,
+                reason: MediaError::Limit {
+                    kind: "PDF pages",
+                    actual: 601,
+                    limit: 600
+                },
+            }])
+        );
+        let file = image(MediaSource::File {
+            provider: PROVIDER.into(),
+            file_id: "file-image".into(),
+        });
+        let images = request(model, vec![file; 101]);
+        assert!(matches!(
+            reasons(&images).as_slice(),
+            [MediaError::Limit {
+                kind: "image count",
+                actual: 101,
+                limit: 100
+            }]
+        ));
+        assert!(lower_with_catalog(&images, &catalog).is_ok());
+        assert_eq!(
+            lower_with_catalog(&images, &bundled).unwrap_err(),
+            lower(&images).unwrap_err()
         );
     }
 
