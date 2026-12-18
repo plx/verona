@@ -335,15 +335,15 @@ fn a_provider_id_that_is_not_a_credential_name_skips_the_store_and_oauth_steps()
         CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
             .with_store(store);
     assert!(matches!(
-        resolver.resolve("openai"),
+        resolver.resolve(&"openai".into()),
         Err(crate::resolve::CredentialError::Store(StoreError::Files(_)))
     ));
-    let error = resolver.resolve("openai/compat").unwrap_err();
+    let error = resolver.resolve(&"openai/compat".into()).unwrap_err();
     assert!(
         matches!(
             &error,
             crate::resolve::CredentialError::NotFound { provider, checked }
-                if provider == "openai/compat" && checked.is_empty()
+                if provider.as_str() == "openai/compat" && checked.is_empty()
         ),
         "{error:?}"
     );

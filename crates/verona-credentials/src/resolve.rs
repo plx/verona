@@ -534,7 +534,7 @@ impl<E: EnvSource> CredentialResolver<E> {
         // credential name. An id that is not a valid name, such as
         // `openai/compat`, can have nothing filed under it, so both steps
         // are skipped and the error lists only the sources checked so far.
-        let Ok(name) = CredentialName::new(provider) else {
+        let Ok(name) = CredentialName::new(provider.as_str()) else {
             return Err(not_found(provider, checked));
         };
         let platform;
@@ -1135,7 +1135,7 @@ mod tests {
         };
         let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         let started = Instant::now();
-        let err = resolver.resolve("anthropic").expect_err("times out");
+        let err = resolver.resolve(&"anthropic".into()).expect_err("times out");
         assert!(
             matches!(err, CredentialError::HelperTimeout { .. }),
             "{err}"
