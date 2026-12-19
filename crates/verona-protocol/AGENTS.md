@@ -21,9 +21,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Raising `VERSION` cuts off every client.
 - Keep `#[non_exhaustive]` on wire types: Rust code outside the workspace
   matches them.
-- Add a new notification, method or top-level params type to `schema()`
-  (`crates/verona-protocol/src/bindings.rs`) by hand, or the schema omits
-  it and the drift test still passes.
+- Classify commands in `command_methods!` (`crates/verona-protocol/src/command.rs`).
+  Reuse wire names in `schema()` (`crates/verona-protocol/src/bindings.rs`).
 - After a wire type changes, run `just protocol-bindings`, update the
   insta snapshots in `crates/verona-protocol/src/snapshots/` and
   `crates/verona-protocol/tests/typescript/client.ts`, and read the diffs.

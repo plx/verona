@@ -12,11 +12,14 @@ bindings that clients outside the workspace build against.
   `initialize` (`src/wire/rpc.rs`) refuses every version but `VERSION`
   (`src/wire.rs`), so raising it cuts off every existing client.
   ([protocol reference](../../docs/protocol.md#out-of-process-clients))
-- The generated artifacts change with the types. `schema()` in
-  `src/bindings.rs` lists the notifications and non-command methods by hand
-  and reaches types only from `Roots`, so a new notification, method or
-  top-level params type is added there, or the schema omits it while the
-  drift test still passes. The PR regenerates `bindings/`
+- Classify every command in `command_methods!` (`src/command.rs`) as base,
+  gated by approvals or questions, or local-only. Keep `Shutdown` local.
+  Check the negotiated order and both peers' capabilities in `tests/wire.rs`.
+  `methods_by_tag` in `src/bindings.rs` checks the descriptors against the
+  derived command tags after removing only explicit local cases.
+- Use the same control and notification names from `src/wire.rs` in dispatch,
+  emission and `schema()`. Register new payloads in `Roots` and validate
+  emitted frames against the exported schema. The PR regenerates `bindings/`
   (`just protocol-bindings`) and the snapshots in `src/snapshots/`, and
   updates `tests/typescript/client.ts`, which only CI's docs job
   type-checks with `tsc --strict`; `just ci` does not.

@@ -1,14 +1,18 @@
 //! Generate client types and check the committed artifacts for drift (#292).
 
-use std::{collections::BTreeMap, fmt::Write, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    path::Path,
+};
 
 use schemars::JsonSchema;
 use serde_json::{Value, json};
 use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::{
-    command::ClientCommand,
-    event::{ClientEvent, ErrorInfo, Rejection},
+    command::{COMMANDS, ClientCommand, CommandMethod, Interaction, LOCAL_COMMANDS},
+    event::{ClientEvent, ErrorInfo, Rejection, testing::schema_tags},
     wire::{self, Approvals, Initialize, Initialized, Questions, SessionRef, Subscribe},
 };
 
@@ -49,13 +53,48 @@ fn method(name: &str, params: Value, request: bool) -> Value {
     envelope
 }
 
+// Derive the expected set from the serde-tagged enum, independently of what
+// a connection can advertise. Only explicit local commands are exempt.
+fn methods_by_tag(
+    roots: &Value,
+    commands: &[CommandMethod],
+) -> Result<BTreeMap<&'static str, &'static str>, String> {
+    let mut expected = schema_tags(roots, "Command", "type");
+    let variants = roots["$defs"]["Command"]["oneOf"].as_array().unwrap();
+    if expected.len() != variants.len() {
+        return Err("duplicate command type in the generated schema".to_owned());
+    }
+    for &local in LOCAL_COMMANDS {
+        if !expected.remove(local) {
+            return Err(format!("unknown or duplicate local command tag {local}"));
+        }
+    }
+    let mut methods = BTreeMap::new();
+    for command in commands {
+        if methods.insert(command.tag, command.name).is_some() {
+            return Err(format!(
+                "duplicate command descriptor for {} ({})",
+                command.tag, command.name
+            ));
+        }
+        if !expected.remove(command.tag) {
+            return Err(format!("unexpected wire command tag {}", command.tag));
+        }
+    }
+    if !expected.is_empty() {
+        return Err(format!("missing wire command descriptors for {expected:?}"));
+    }
+    Ok(methods)
+}
+
 fn schema() -> Value {
     let roots = serde_json::to_value(schemars::schema_for!(Roots)).unwrap();
+    let methods = methods_by_tag(&roots, COMMANDS).unwrap();
     let mut defs = roots["$defs"].clone();
     let mut requests = vec![
-        method("initialize", reference("Initialize"), true),
-        method("session/subscribe", reference("Subscribe"), true),
-        method("session/unsubscribe", reference("SessionRef"), true),
+        method(wire::INITIALIZE, reference("Initialize"), true),
+        method(wire::SUBSCRIBE, reference("Subscribe"), true),
+        method(wire::UNSUBSCRIBE, reference("SessionRef"), true),
     ];
     let variants = defs["Command"]["oneOf"]
         .as_array()
@@ -64,8 +103,7 @@ fn schema() -> Value {
         let kind = variant["properties"]["type"]["const"]
             .as_str()
             .expect("Rust command tag");
-        let name = format!("session/{kind}");
-        if !command_methods().any(|method| method == name) {
+        if LOCAL_COMMANDS.contains(&kind) {
             continue;
         }
         let mut params = variant.clone();
@@ -75,18 +113,24 @@ fn schema() -> Value {
         required.retain(|field| field != "type");
         required.push(json!("command_id"));
         params["not"] = json!({"required":["type"]});
-        requests.push(method(&name, params, true));
+        requests.push(method(methods[kind], params, true));
     }
-    assert_eq!(requests.len(), 3 + command_methods().count());
     defs["RpcId"] = json!({"type":["string","number","null"]});
     defs["Request"] = json!({"oneOf":requests});
     defs["Notification"] = json!({"oneOf":[
-        method("session/event",reference("ClientEvent"),false),
-        method("session/approvals",reference("Approvals"),false),
-        method("session/questions",reference("Questions"),false),
-        method("session/subscription_closed",reference("SessionRef"),false),
-        method("session/subscription_error",json!({"type":"object","required":["session","error"],"properties":{"session":reference("SessionId"),"error":reference("ErrorInfo")}}),false)
+        method(wire::EVENT,reference("ClientEvent"),false),
+        method(Interaction::Approvals.notification(),reference("Approvals"),false),
+        method(Interaction::Questions.notification(),reference("Questions"),false),
+        method(wire::SUBSCRIPTION_CLOSED,reference("SessionRef"),false),
+        method(wire::SUBSCRIPTION_ERROR,json!({"type":"object","required":["session","error"],"properties":{"session":reference("SessionId"),"error":reference("ErrorInfo")}}),false)
     ]});
+    let mut names = BTreeSet::new();
+    for kind in ["Request", "Notification"] {
+        for frame in defs[kind]["oneOf"].as_array().unwrap() {
+            let name = frame["properties"]["method"]["const"].as_str().unwrap();
+            assert!(names.insert(name), "duplicate wire method {name}");
+        }
+    }
     let response = |field: &str, payload: Value| {
         let other = if field == "result" { "error" } else { "result" };
         json!({"type":"object","additionalProperties":false,"not":{"required":[other]},"required":["jsonrpc","id",field],"properties":{
@@ -104,10 +148,7 @@ fn schema() -> Value {
 }
 
 fn command_methods() -> impl Iterator<Item = &'static str> {
-    wire::COMMANDS
-        .iter()
-        .copied()
-        .chain([wire::ANSWER, wire::ANSWER_QUESTION])
+    COMMANDS.iter().map(|command| command.name)
 }
 
 struct Declarations {
@@ -130,6 +171,32 @@ impl TypeVisitor for Declarations {
 }
 
 mod typescript;
+
+#[test]
+fn command_coverage_names_missing_duplicate_and_unclassified_tags() {
+    let mut roots = serde_json::to_value(schemars::schema_for!(Roots)).unwrap();
+    let capabilities = ["pending_approvals".into(), "structured_questions".into()];
+    let mut fixture: Vec<_> = wire::available_commands(&capabilities).copied().collect();
+    methods_by_tag(&roots, &fixture).unwrap();
+    fixture.retain(|method| method.tag != "invoke_command");
+    let missing = methods_by_tag(&roots, &fixture).unwrap_err();
+    assert_eq!(
+        missing,
+        r#"missing wire command descriptors for {"invoke_command"}"#
+    );
+    fixture.push(fixture[0]);
+    let duplicate = methods_by_tag(&roots, &fixture).unwrap_err();
+    assert!(
+        duplicate.contains("duplicate") && duplicate.contains("start_session"),
+        "{duplicate}"
+    );
+    roots["$defs"]["Command"]["oneOf"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"properties":{"type":{"const":"new_command"}}}));
+    let extra = methods_by_tag(&roots, COMMANDS).unwrap_err();
+    assert!(extra.contains("new_command"), "{extra}");
+}
 
 #[test]
 fn checked_in_client_bindings_match_the_protocol() {

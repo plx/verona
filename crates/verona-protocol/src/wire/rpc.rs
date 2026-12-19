@@ -9,11 +9,12 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{
-    ANSWER, ANSWER_QUESTION, COMMANDS, Initialize, Initialized, SessionRef, Subscribe, VERSION,
-    WireEngine, WireSession, connection::Connection,
+    ATTACHMENT_PATHS, INITIALIZE, Initialize, Initialized, LIVE_PREVIEWS, SUBSCRIBE, SessionRef,
+    Subscribe, UNSUBSCRIBE, VERSION, WireEngine, WireSession, available_commands,
+    connection::Connection,
 };
 use crate::{
-    command::{ClientCommand, Command},
+    command::{ClientCommand, Command, Interaction},
     event::{ErrorInfo, ErrorKind, Rejection},
 };
 
@@ -223,28 +224,27 @@ impl<'a, E: WireEngine> Connection<'a, E> {
             ));
         }
         let mut capabilities = Vec::new();
-        let mut commands: Vec<_> = COMMANDS.iter().map(|s| (*s).to_owned()).collect();
         // `attachment_paths` only reports that `send_message` accepts
         // `attachment_path` input parts. It changes nothing on the connection.
-        for name in ["live_previews", "pending_approvals", "attachment_paths"] {
-            if hello.capabilities.iter().any(|cap| cap == name)
-                && (name != "pending_approvals" || self.engine.interactive_approvals())
-            {
+        for (name, supported) in [
+            (LIVE_PREVIEWS, true),
+            (
+                Interaction::Approvals.capability(),
+                self.engine.interactive_approvals(),
+            ),
+            (ATTACHMENT_PATHS, true),
+            (
+                Interaction::Questions.capability(),
+                self.engine.interactive_questions(),
+            ),
+        ] {
+            if supported && hello.capabilities.iter().any(|cap| cap == name) {
                 capabilities.push(name.to_owned());
             }
         }
-        if capabilities.iter().any(|c| c == "pending_approvals") {
-            commands.push(ANSWER.to_owned());
-        }
-        if self.engine.interactive_questions()
-            && hello
-                .capabilities
-                .iter()
-                .any(|cap| cap == "structured_questions")
-        {
-            capabilities.push("structured_questions".into());
-            commands.push(ANSWER_QUESTION.into());
-        }
+        let commands = available_commands(&capabilities)
+            .map(|method| method.name.to_owned())
+            .collect();
         let reply = Initialized {
             version: VERSION,
             capabilities,
@@ -260,7 +260,7 @@ impl<'a, E: WireEngine> Connection<'a, E> {
         method: &str,
         params: Value,
     ) -> Result<Dispatched<'a, E::Session>, ErrorObjectOwned> {
-        if method == "initialize" {
+        if method == INITIALIZE {
             return self
                 .initialize(params)
                 .map(|value| Dispatched::Reply(complete(value)));
@@ -270,23 +270,23 @@ impl<'a, E: WireEngine> Connection<'a, E> {
             .as_ref()
             .ok_or_else(|| unavailable("initialize this connection first"))?;
         match method {
-            "session/subscribe" => {
+            SUBSCRIBE => {
                 let sub: Subscribe = decode(params)?;
                 self.follow(sub)?;
                 return Ok(Dispatched::Reply(complete(json!(SessionRef {
                     session: sub.session
                 }))));
             }
-            "session/unsubscribe" => {
+            UNSUBSCRIBE => {
                 let target: SessionRef = decode(params)?;
                 self.stop(target.session);
                 return Ok(Dispatched::Reply(complete(json!(target))));
             }
-            _ if !hello.commands.iter().any(|name| name == method) => {
-                return Err(standard(ErrorCode::MethodNotFound));
-            }
             _ => {}
         }
+        let descriptor = available_commands(&hello.capabilities)
+            .find(|item| item.name == method)
+            .ok_or_else(|| standard(ErrorCode::MethodNotFound))?;
         let Value::Object(mut fields) = params else {
             return Err(invalid("command needs named params"));
         };
@@ -296,7 +296,7 @@ impl<'a, E: WireEngine> Connection<'a, E> {
         if fields.contains_key("type") {
             return Err(invalid("the method names the command type"));
         }
-        fields.insert("type".into(), json!(method.trim_start_matches("session/")));
+        fields.insert("type".into(), json!(descriptor.tag));
         let command = ClientCommand {
             id: decode(id)?,
             command: decode(Value::Object(fields))?,

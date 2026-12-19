@@ -8,12 +8,15 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::io;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use verona_model::id::{IdGen, SequentialIdGen, SessionId};
+use verona_model::id::{IdGen, OperationId, Seq, SequentialIdGen, SessionId};
 use verona_protocol::{
     command::ClientCommand,
-    event::{ErrorInfo, ErrorKind, Rejection},
-    wire::{self, Subscribe, Subscription, WireEngine, WireSession},
+    event::{Durable, DurableEvent, Ephemeral, EphemeralEvent, ErrorInfo, ErrorKind, Rejection},
+    wire::{
+        self, Approvals, FeedItem, Questions, Subscribe, Subscription, WireEngine, WireSession,
+    },
 };
+use verona_types::time::Timestamp;
 
 #[derive(Clone)]
 struct Example;
@@ -46,6 +49,15 @@ impl WireSession for Example {
     fn id(&self) -> SessionId {
         SequentialIdGen::new().next_id()
     }
+    fn questions(&self) -> Option<stream::BoxStream<'static, Questions>> {
+        Some(
+            stream::iter([Questions {
+                session: self.id(),
+                pending: vec![],
+            }])
+            .boxed(),
+        )
+    }
     async fn submit(&self, command: ClientCommand) -> Result<(), Rejection> {
         Err(Rejection::new(
             command.id,
@@ -53,6 +65,71 @@ impl WireSession for Example {
             ErrorInfo::new(ErrorKind::InvalidCommand, "fixture rejection"),
         ))
     }
+}
+
+struct Interactive {
+    approvals: bool,
+    questions: bool,
+}
+
+#[async_trait]
+impl WireEngine for Interactive {
+    type Session = Example;
+    fn interactive_approvals(&self) -> bool {
+        self.approvals
+    }
+    fn interactive_questions(&self) -> bool {
+        self.questions
+    }
+    async fn open(&self, _: ClientCommand) -> Result<Self::Session, Rejection> {
+        Ok(Example)
+    }
+    fn subscribe(
+        &self,
+        request: Subscribe,
+        approvals: bool,
+    ) -> Result<Subscription<Example>, ErrorInfo> {
+        let session = request.session;
+        let durable = DurableEvent::new(
+            session,
+            Seq::new(1),
+            SequentialIdGen::new().next_id(),
+            Timestamp::from_millis(0),
+            Durable::SessionResumed {},
+        );
+        let preview = EphemeralEvent::new(
+            session,
+            Ephemeral::Error {
+                error: ErrorInfo::new(ErrorKind::Storage, "fixture"),
+            },
+        );
+        let mut items = vec![
+            FeedItem::Event(Box::new(durable.into())),
+            FeedItem::PreviewGap,
+            FeedItem::Event(Box::new(preview.into())),
+        ];
+        // Even a host that pushes snapshots on an unnegotiated feed must
+        // not leak them to the client.
+        items.push(FeedItem::Approvals(Approvals {
+            session,
+            pending: vec![],
+        }));
+        if !approvals {
+            items.push(FeedItem::Questions(Questions {
+                session,
+                pending: vec![],
+            }));
+        }
+        Ok(Subscription {
+            active: Some(Example),
+            feed: stream::iter(items).map(Ok).boxed(),
+        })
+    }
+}
+
+fn exported_schema() -> jsonschema::Validator {
+    let schema = serde_json::from_str(include_str!("../bindings/protocol.schema.json")).unwrap();
+    jsonschema::validator_for(&schema).unwrap()
 }
 
 fn request(id: impl Into<Value>, method: &str, params: impl Into<Value>) -> Value {
@@ -84,6 +161,160 @@ async fn exchange(host: &impl WireEngine, data: &[u8], chunk: usize) -> io::Resu
         .filter(|line| !line.is_empty())
         .map(serde_json::from_slice)
         .collect::<Result<Vec<_>, _>>()?)
+}
+
+#[tokio::test]
+async fn answer_methods_require_both_peers_and_keep_the_advertised_order() {
+    let schema = exported_schema();
+    let session = Example.id();
+    let operation: OperationId = SequentialIdGen::new().next_id();
+    let support = [(false, false), (true, false), (false, true), (true, true)];
+    for (approvals, questions) in support {
+        let host = Interactive {
+            approvals,
+            questions,
+        };
+        for (ask_approval, ask_question) in support {
+            // Offer names out of order, including a duplicate and an unknown name.
+            let mut offered = vec![
+                "future",
+                "attachment_paths",
+                "live_previews",
+                "live_previews",
+            ];
+            if ask_question {
+                offered.push("structured_questions");
+            }
+            if ask_approval {
+                offered.push("pending_approvals");
+            }
+            let batch = json!([
+                request(1, "initialize", json!({"version":1,"capabilities":offered})),
+                request(2, "session/start_session", json!({"command_id":"open"})),
+                request(
+                    3,
+                    "session/answer_approval",
+                    json!({"session":session,"command_id":"grant",
+                    "approval":"one","answer":{"kind":"allow_once"}})
+                ),
+                request(
+                    4,
+                    "session/answer_question",
+                    json!({"session":session,"command_id":"answer",
+                    "operation":operation,"answer":{"kind":"option","number":1}})
+                )
+            ]);
+            assert!(schema.is_valid(&batch), "{batch}");
+            let shutdown = request(5, "session/shutdown", json!({"command_id":"local"}));
+            let data = format!("{batch}\n{shutdown}\n");
+            let frames = exchange(&host, data.as_bytes(), 512).await.unwrap();
+            assert_eq!(frames.len(), 2);
+            for frame in &frames {
+                assert!(schema.is_valid(frame), "{frame}");
+            }
+            let replies = &frames[0];
+            let can_approve = approvals && ask_approval;
+            let can_answer = questions && ask_question;
+            let mut caps = vec!["live_previews"];
+            let mut methods = vec![
+                "session/start_session",
+                "session/resume_session",
+                "session/send_message",
+                "session/invoke_command",
+                "session/set_control",
+                "session/interrupt",
+            ];
+            if can_approve {
+                caps.push("pending_approvals");
+                methods.push("session/answer_approval");
+            }
+            caps.push("attachment_paths");
+            if can_answer {
+                caps.push("structured_questions");
+                methods.push("session/answer_question");
+            }
+            assert_eq!(
+                replies[0]["result"],
+                json!({"version":1,"capabilities":caps,"commands":methods})
+            );
+            // A negotiated answer reaches the rejecting session. An unnegotiated
+            // method is unknown to the connection.
+            for (reply, negotiated) in [(&replies[2], can_approve), (&replies[3], can_answer)] {
+                assert_eq!(
+                    reply["error"]["code"],
+                    if negotiated { -32003 } else { -32601 }
+                );
+            }
+            assert_eq!(frames[1]["error"]["code"], -32601);
+        }
+    }
+}
+
+#[tokio::test]
+async fn subscriptions_emit_only_negotiated_frames_in_the_exported_schema() {
+    use tokio::io::AsyncBufReadExt;
+    let schema = exported_schema();
+    let host = Interactive {
+        approvals: true,
+        questions: true,
+    };
+    for enabled in [false, true] {
+        let offered = if enabled {
+            vec!["pending_approvals", "structured_questions", "live_previews"]
+        } else {
+            vec!["unknown"]
+        };
+        let (client, server) = tokio::io::duplex(4096);
+        let (incoming, outgoing) = tokio::io::split(server);
+        let talk = async {
+            let (read, mut write) = tokio::io::split(client);
+            let mut lines = tokio::io::BufReader::new(read).lines();
+            let init = request(1, "initialize", json!({"version":1,"capabilities":offered}));
+            let sub = request(2, "session/subscribe", json!({"session":Example.id()}));
+            write
+                .write_all(format!("{init}\n{sub}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut seen = vec![];
+            let mut deliveries = vec![];
+            loop {
+                let line = lines.next_line().await.unwrap().unwrap();
+                let frame: Value = serde_json::from_str(&line).unwrap();
+                assert!(schema.is_valid(&frame), "{frame}");
+                if let Some(name) = frame["method"].as_str() {
+                    if name == "session/subscription_closed" {
+                        break;
+                    }
+                    if name == "session/event" {
+                        deliveries.push(frame["params"]["delivery"].clone());
+                    }
+                    seen.push(name.to_owned());
+                }
+            }
+            seen.sort();
+            if enabled {
+                assert_eq!(deliveries, ["durable", "ephemeral"]);
+                assert_eq!(
+                    seen,
+                    [
+                        "session/approvals",
+                        "session/event",
+                        "session/event",
+                        "session/questions"
+                    ]
+                );
+            } else {
+                assert_eq!(deliveries, ["durable"]);
+                assert_eq!(seen, ["session/event"]);
+            }
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(wire::serve(&host, incoming, outgoing), talk)
+        })
+        .await
+        .expect("subscription closes");
+        result.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -232,6 +463,7 @@ async fn local_socket_accepts_the_current_user_and_preserves_existing_paths() {
 #[tokio::test]
 async fn a_subscription_read_error_closes_that_feed_and_keeps_the_connection_available() {
     use tokio::io::AsyncBufReadExt;
+    let schema = exported_schema();
     let (client, server) = tokio::io::duplex(1024);
     let (incoming, outgoing) = tokio::io::split(server);
     let host = wire::serve(&Example, incoming, outgoing);
@@ -253,6 +485,9 @@ async fn a_subscription_read_error_closes_that_feed_and_keeps_the_connection_ava
             let line = lines.next_line().await.unwrap().unwrap();
             frames.push(serde_json::from_str::<Value>(&line).unwrap());
         }
+        for frame in &frames {
+            assert!(schema.is_valid(frame), "{frame}");
+        }
         assert_eq!(frames[2]["method"], "session/subscription_error");
         assert_eq!(frames[2]["params"]["error"]["message"], "first");
         assert_eq!(frames[3]["method"], "session/subscription_closed");
@@ -264,6 +499,7 @@ async fn a_subscription_read_error_closes_that_feed_and_keeps_the_connection_ava
         let result: Value =
             serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(result["id"], 3);
+        assert!(schema.is_valid(&result), "{result}");
     };
     let (result, ()) = tokio::join!(host, talk);
     result.unwrap();

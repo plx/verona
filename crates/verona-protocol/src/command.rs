@@ -184,21 +184,62 @@ pub enum Command {
     },
 }
 
+/// The host features that can gate a command and its subscription feed.
+#[derive(Clone, Copy)]
+pub(crate) enum Interaction {
+    Approvals,
+    Questions,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CommandMethod {
+    pub(crate) tag: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) requires: Option<Interaction>,
+}
+
+// Keep the exhaustive Rust match and the ordered methods together. Serde
+// derives its tags independently from the enum above.
+macro_rules! command_methods {
+    (wire { $($variant:ident => $tag:literal, $requires:expr;)+ }
+     local { $($local:ident => $local_tag:literal;)+ }) => {
+        pub(crate) const COMMANDS: &[CommandMethod] = &[
+            $(CommandMethod { tag: $tag, name: concat!("session/", $tag), requires: $requires },)+
+        ];
+
+        #[cfg(test)]
+        pub(crate) const LOCAL_COMMANDS: &[&str] = &[$($local_tag,)+];
+
+        const fn command_tag(command: &Command) -> &'static str {
+            match command {
+                $(Command::$variant { .. } => $tag,)+
+                $(Command::$local { .. } => $local_tag,)+
+            }
+        }
+    };
+}
+
+command_methods! {
+    wire {
+        StartSession => "start_session", None;
+        ResumeSession => "resume_session", None;
+        SendMessage => "send_message", None;
+        InvokeCommand => "invoke_command", None;
+        SetControl => "set_control", None;
+        Interrupt => "interrupt", None;
+        AnswerApproval => "answer_approval", Some(Interaction::Approvals);
+        AnswerQuestion => "answer_question", Some(Interaction::Questions);
+    }
+    local {
+        Shutdown => "shutdown";
+    }
+}
+
 impl Command {
     /// The `type` tag this command serializes with, such as `"send_message"`.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
-        match self {
-            Self::StartSession { .. } => "start_session",
-            Self::ResumeSession { .. } => "resume_session",
-            Self::SendMessage { .. } => "send_message",
-            Self::InvokeCommand { .. } => "invoke_command",
-            Self::Interrupt { .. } => "interrupt",
-            Self::AnswerApproval { .. } => "answer_approval",
-            Self::AnswerQuestion { .. } => "answer_question",
-            Self::SetControl { .. } => "set_control",
-            Self::Shutdown { .. } => "shutdown",
-        }
+        command_tag(self)
     }
 
     /// The session the command is for. `None` for a command that creates a
