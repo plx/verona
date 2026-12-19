@@ -121,7 +121,9 @@ dependencies for `verona-types` and for the two pure crates.
 The conventions test, `crates/verona-core/tests/conventions/`, checks these
 rules where they span crates, and its module docs list the rules it checks.
 Fix a finding instead of adding it to the test's baseline. The baseline
-only shrinks, and every `ALLOWED` entry needs a reason.
+only shrinks. Each `ALLOWED` entry needs a reason and the exact positive
+count for one rule, subject and key from `just conventions-report`. Remove
+the entry when the last matching finding goes away.
 
 ## Layout
 

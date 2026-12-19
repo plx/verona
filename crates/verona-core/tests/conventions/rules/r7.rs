@@ -216,17 +216,29 @@ mod tests {
     }
 
     #[test]
-    fn an_allowed_variable_is_not_enforced() {
-        let a = (
-            "verona-a",
-            "crates/verona-a/src/lib.rs",
-            r#"pub const A: &str = "XDG_CONFIG_HOME";"#,
+    fn the_os_variable_exception_is_per_crate_and_counted() {
+        let checkpoint = (
+            "verona-checkpoint",
+            "crates/verona-checkpoint/src/git.rs",
+            r#"fn command() { pass("XDG_CONFIG_HOME"); }"#,
         );
-        let b = (
-            "verona-b",
-            "crates/verona-b/src/lib.rs",
-            r#"pub const B: &str = "XDG_CONFIG_HOME";"#,
+        let exec = (
+            "verona-exec",
+            "crates/verona-exec/src/login.rs",
+            r#"const STARTUP: &[&str] = &["XDG_CONFIG_HOME"];"#,
         );
-        assert_none(&enforced_in(&[a, b]));
+        assert_none(&enforced_in(&[checkpoint, exec]));
+        for krate in ["verona-another", "verona-exec"] {
+            let path = format!("crates/{krate}/src/other.rs");
+            let extra = (
+                krate,
+                path.as_str(),
+                r#"fn read() { get("XDG_CONFIG_HOME"); }"#,
+            );
+            let found = enforced_in(&[checkpoint, exec, extra]);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].identity(), ("R7.env", "XDG_CONFIG_HOME", krate));
+            assert_eq!(found[0].path, path);
+        }
     }
 }

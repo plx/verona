@@ -93,12 +93,9 @@ pub(crate) fn current(findings: &[Finding], families: &[&str]) -> Counts {
         .iter()
         .filter(|f| f.enforced() && families.contains(&f.family()))
     {
+        let (rule, subject, key) = finding.identity();
         *counts
-            .entry((
-                finding.rule.to_owned(),
-                finding.subject.clone(),
-                finding.key.clone(),
-            ))
+            .entry((rule.to_owned(), subject.to_owned(), key.to_owned()))
             .or_default() += 1;
     }
     counts
@@ -135,7 +132,7 @@ pub(crate) fn compare(family: &str, findings: &[Finding], baseline: &Counts) -> 
         );
         for finding in findings
             .iter()
-            .filter(|f| f.enforced() && f.rule == rule && &f.subject == subject && &f.key == item)
+            .filter(|f| f.enforced() && f.identity() == (rule, subject, item))
         {
             let _ = writeln!(new, "  {}", finding.to_string().replace('\n', "\n  "));
         }
@@ -155,8 +152,8 @@ pub(crate) fn compare(family: &str, findings: &[Finding], baseline: &Counts) -> 
         let _ = write!(
             message,
             "new {family} findings. Fix them rather than adding them to the baseline. For an \
-             exception that is meant to stay, add an entry with its reason to ALLOWED in \
-             tests/conventions/main.rs.\n{new}"
+             exception that is meant to stay, add the rule, subject, key, exact count and \
+             reason to ALLOWED in tests/conventions/main.rs.\n{new}"
         );
     }
     if !paid.is_empty() {

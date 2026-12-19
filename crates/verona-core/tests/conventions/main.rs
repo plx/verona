@@ -66,10 +66,17 @@
 //! # Exceptions and the baseline
 //!
 //! Fix a finding rather than recording it. An exception that is meant to
-//! stay goes in [`ALLOWED`] with its reason. Debt that predates a rule is
-//! listed in `conventions.baseline`, next to this file, which may only
-//! shrink ([`baseline`]): a new finding fails, and so does a baseline line
-//! whose debt has been paid. After paying debt, rewrite the baseline with
+//! stay goes in [`ALLOWED`] with its reason and exact positive count (#1030).
+//! Take the rule, subject and key from `just conventions-report`. For R1
+//! these identify one binding in one file, and for R7 one literal in one
+//! crate. Line numbers can change. An extra occurrence fails, as does a
+//! duplicate entry or a count that needs lowering. Remove an entry once
+//! its last occurrence is gone.
+//!
+//! Debt that predates a rule is listed in `conventions.baseline`, next to
+//! this file, which may only shrink ([`baseline`]). A new finding fails,
+//! and so does a baseline line whose debt has been paid. After paying
+//! debt, rewrite the baseline with
 //!
 //! ```sh
 //! VERONA_UPDATE_CONVENTIONS_BASELINE=1 cargo test -p verona-core --test conventions
@@ -81,7 +88,7 @@
 //!
 //! # Adding a rule
 //!
-//! A rule is a module under `rules/`, called from [`rules::run`]. It reads
+//! A rule is a module under `rules/`, called from [`rules::check`]. It reads
 //! the facts that [`scan::file`] gathers from each parsed file, and its
 //! tests run it on in-memory sources. Its code is `<family>.<rule>`, and
 //! its family is on [`FAMILIES`] with a test below that compares the
@@ -100,28 +107,44 @@ use std::sync::OnceLock;
 
 use crate::load::Workspace;
 use crate::rules::glossary::{self, Row};
-use crate::rules::{Finding, family};
+use crate::rules::{Exception, Finding};
 
 /// The enforced rule families. Each has a test below, and every baseline
 /// line belongs to one. R0 has no baseline, so it is not here.
 const FAMILIES: &[&str] = &["R1", "R2", "R5", "R6", "R7", "R8", "glossary"];
 
-/// Exceptions that are meant to stay: the rule, the subject (the file for
-/// `R5.tempdir`, otherwise the name or the literal), and why. Extend this
-/// list deliberately.
-const ALLOWED: &[(&str, &str, &str)] = &[
-    (
-        "R1.id",
-        "crates/verona-mcp/src/authorization/transport.rs",
-        "rmcp's StreamableHttpClient names these parameters session_id and types them Arc<str>; \
-         they carry an MCP server's session id, not a SessionId",
-    ),
-    (
-        "R7.env",
-        "XDG_CONFIG_HOME",
-        "an operating-system variable that sandboxed commands pass through by name",
-    ),
+/// Exceptions that are meant to stay. Each key matches only its listed count.
+const ALLOWED: &[Exception] = &[
+    rmcp_session_id("impl Client::fn post_message.session_id"),
+    rmcp_session_id("impl Client::fn post_message_with_max_sse_event_size.session_id"),
+    rmcp_session_id("impl Client::fn post_message_with_response_limits.session_id"),
+    rmcp_session_id("impl Client::fn delete_session.session_id"),
+    rmcp_session_id("impl Client::fn get_stream.session_id"),
+    rmcp_session_id("impl Client::fn get_stream_with_max_sse_event_size.session_id"),
+    Exception {
+        identity: ("R7.env", "XDG_CONFIG_HOME", "verona-checkpoint"),
+        count: 1,
+        reason: "git::command passes the operating-system variable through to Git",
+    },
+    Exception {
+        identity: ("R7.env", "XDG_CONFIG_HOME", "verona-exec"),
+        count: 1,
+        reason: "login::probe passes the operating-system variable through to the login shell",
+    },
 ];
+
+const fn rmcp_session_id(key: &'static str) -> Exception {
+    Exception {
+        identity: (
+            "R1.id",
+            "crates/verona-mcp/src/authorization/transport.rs",
+            key,
+        ),
+        count: 1,
+        reason: "rmcp's StreamableHttpClient takes the MCP server's session id as Arc<str> \
+                 or Option<Arc<str>>",
+    }
+}
 
 /// The workspace, parsed once for every test in this file.
 fn workspace() -> &'static Workspace {
@@ -139,14 +162,19 @@ fn glossary_rows() -> &'static Result<Vec<Row>, Vec<String>> {
     })
 }
 
-/// Every finding of every rule but R0. The glossary rule runs only when its
-/// table parses.
-fn findings() -> &'static [Finding] {
-    static FINDINGS: OnceLock<Vec<Finding>> = OnceLock::new();
-    FINDINGS.get_or_init(|| {
+/// Check the exceptions once against the whole workspace. The glossary rule
+/// runs only when its table parses.
+fn results() -> &'static rules::Results {
+    static RESULTS: OnceLock<rules::Results> = OnceLock::new();
+    RESULTS.get_or_init(|| {
         let rows = glossary_rows().as_ref().ok().map(Vec::as_slice);
-        rules::run(&workspace().facts, rows)
+        rules::check(&workspace().facts, rows, ALLOWED)
     })
+}
+
+/// Every finding of every rule but R0, including the exceptions.
+fn findings() -> &'static [Finding] {
+    &results().findings
 }
 
 /// The baseline. With the update variable set, the first test to ask
@@ -268,22 +296,8 @@ fn every_rule_belongs_to_an_enforced_family() {
 
 #[test]
 fn every_allowed_entry_excuses_a_finding() {
-    for (rule, subject, reason) in ALLOWED {
-        assert!(
-            !reason.is_empty(),
-            "ALLOWED {rule} {subject} needs a reason"
-        );
-        assert!(
-            FAMILIES.contains(&family(rule)),
-            "ALLOWED names {rule}, which is not an enforced rule"
-        );
-        assert!(
-            findings()
-                .iter()
-                .any(|f| f.rule == *rule && f.subject == *subject && f.allowed.is_some()),
-            "ALLOWED {rule} {subject} excuses nothing; remove it"
-        );
-    }
+    let errors = &results().exception_errors;
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
 /// Prints every finding, including those in test code, those that
