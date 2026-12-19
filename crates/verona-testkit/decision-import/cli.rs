@@ -83,6 +83,8 @@ impl Trial {
                 "/synthetic",
                 "fixture-",
                 "toolu_",
+                "synthetic-subagent",
+                "55000000-0000-4000-8000-",
                 "Synthetic classification",
             ] {
                 assert!(
@@ -96,6 +98,40 @@ impl Trial {
             serde_json::from_slice(&out.stderr).expect("coverage report"),
         )
     }
+}
+
+#[test]
+fn projected_hook_pairs_keep_the_old_bytes_and_case_order() {
+    let expected = include_bytes!("fixtures/projected-v1.jsonl");
+    let trial = Trial::new();
+    for raw in HOOKS.lines() {
+        let hook: Value = serde_json::from_str(raw).unwrap();
+        if matches!(
+            hook["tool_use_id"].as_str(),
+            Some("toolu_fixture_2" | "toolu_fixture_6")
+        ) {
+            trial.capture(raw);
+        }
+    }
+    assert_eq!(fs::read(&trial.log).unwrap(), expected);
+    let (corpus, _) = trial.checked(None);
+    let cases = corpus
+        .entries()
+        .map(|(case, _)| (case.id.as_str(), case.outcome))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        cases,
+        [
+            (
+                "2a833fbc43eac0004bb853f406e8f977acd1e3f1f250f518ea5b0a5c7464fe71",
+                Outcome::Cancelled
+            ),
+            (
+                "c9ff9225c9c39e68eeeb147fc032cc357d1ee2f35d2b425fbeb7fb92d85c8e4f",
+                Outcome::Succeeded
+            ),
+        ]
+    );
 }
 
 #[test]
