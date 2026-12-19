@@ -512,10 +512,11 @@ converts with `as_digest` and `From`, never by copying bytes.
   the tool, as the shell tool checks its `timeout_ms` against its maximum
   (`crates/verona-exec/src/shell_tool.rs`). Not every name carries its unit:
   the Claude hook setting `timeout` holds fractional seconds as an `f64` in
-  Claude's own format (`crates/verona-hooks/src/config/claude.rs`). Some
-  durations stay plain integers: a server's hint such as the MCP
-  `Snapshot.ttl_ms` (`crates/verona-mcp/src/catalog.rs`), and budget
-  amounts such as `Quota.elapsed_ms` (`crates/verona-core/src/budgets.rs`).
+  Claude's own format (`crates/verona-hooks/src/config/claude.rs`).
+  `Quota.elapsed_ms` (`crates/verona-core/src/budgets.rs`) and the MCP
+  catalogue lifetime `Snapshot.ttl_ms` (`crates/verona-mcp/src/catalog.rs`)
+  use the full range of `Millis`, including zero. The keys remain
+  `elapsed_ms` in budget settings and `ttlMs` in snapshot JSON.
 - Timestamps never decide order; `Seq` does (spec 2).
 - **Elapsed time**: a deadline or a measured span is monotonic, not a
   `Timestamp`. Code that runs on a tokio runtime, including its blocking
@@ -984,7 +985,7 @@ by line, so every row keeps this format:
 | Probability and confidence cutoffs of an offline approval policy | `Cutoffs` | `crates/verona-decision/src/eval/policy.rs` |  | a two-element array, `[probability, confidence]` |  |
 | Media type | `MediaType` | `crates/verona-types/src/media_type.rs` |  | `type/subtype` with optional parameters, kept as given; a recorded field also reads text that does not validate, which matches no type |  |
 | Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | bare integer count of bytes, exact `Display` such as `32 KiB` or `1500 bytes` |  |
-| Configured duration in milliseconds, within bounds | `Millis` | `crates/verona-types/src/duration.rs` |  | a bare whole number of milliseconds, such as `4000` |  |
+| Duration in milliseconds, within bounds | `Millis` | `crates/verona-types/src/duration.rs` |  | a bare whole number of milliseconds, such as `4000` |  |
 | Configured duration in seconds, within bounds | `Secs` | `crates/verona-types/src/duration.rs` |  | a bare whole number of seconds, such as `5` |  |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |
 | Baseline token count, from an offline estimator before calibration | `BaselineTokens` | `crates/verona-types/src/tokens.rs` |  | a decimal number |  |
