@@ -167,16 +167,6 @@ impl SpillPolicy {
     }
 }
 
-/// The handle the model reads spilled output with, at its path before #760
-/// moved it to `verona_types`.
-#[deprecated(note = "use `verona_types::SpillHandle` (#760)")]
-pub type SpillHandle = verona_types::SpillHandle;
-
-/// The error returned when a string is not a valid spill handle, at its path
-/// before #760 moved it to `verona_types`.
-#[deprecated(note = "use `verona_types::ParseSpillHandleError` (#760)")]
-pub type ParseSpillHandleError = verona_types::ParseSpillHandleError;
-
 /// The size of a piece of text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TextSize {

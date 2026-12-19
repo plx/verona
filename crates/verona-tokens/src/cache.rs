@@ -16,17 +16,6 @@ use verona_types::Blake3Digest;
 
 use crate::estimator::{TokenEstimate, TokenEstimator, TokenizerFamily};
 
-/// The digest a [`CountCache`] keys counts by, at its name before #760
-/// folded it into [`Blake3Digest`].
-///
-/// The alias keeps the name, `from_bytes`, `as_bytes` and the bare-hex
-/// `Display`. It cannot keep `of_bytes` or `of_text`: hash with
-/// [`Blake3Digest::of`].
-#[deprecated(
-    note = "use `verona_types::Blake3Digest`, and `Blake3Digest::of` for `of_bytes` and `of_text` (#760)"
-)]
-pub type ContentDigest = Blake3Digest;
-
 /// Counters describing how a [`CountCache`] has been used.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CacheStats {
