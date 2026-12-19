@@ -49,6 +49,10 @@ fn fixture_runs_as_a_versioned_verona_command() {
     assert!(rendered.goal.contains("Invocation: store   \"new users\""));
     assert_eq!(rendered.tool_grants, ["grep", "read", "view_image"]);
     assert_eq!(
+        rendered.template.id.as_str(),
+        "claude/commands/maintenance:describe.md"
+    );
+    assert_eq!(
         rendered.template.digest,
         verona_prompt::template::TemplateDigest::of(FIXTURE)
     );
@@ -112,7 +116,11 @@ fn imports_agent_model_prompt_and_exact_tool_ceiling() {
         Some(tools(&["read", "mcp__issues__get"]))
     );
     assert_eq!(report.warnings[0].message, "color");
-    assert_eq!(profile.reference.id, "claude/agents/profile.md");
+    assert_eq!(profile.reference.id.as_str(), "claude/agents/profile.md");
+    assert_eq!(
+        profile.reference.digest,
+        verona_prompt::template::TemplateDigest::of(source)
+    );
     let limited = source.replace("color: green", "tools: [Read, Edit, 'Bash(cargo test *)']");
     let imported = agent(Path::new("agent.md"), &limited, &sources).unwrap();
     assert_eq!(

@@ -34,6 +34,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
+- Use `TemplateId` for registered templates and recorded references.
+  Keep names from a MiniJinja lookup as text until a registry entry matches.
 - Template digests are `TemplateDigest`, which wraps
   `verona_types::Blake3Digest`; convert with `as_digest` and `From`.
   `Attachment.source_digest` is an optional `Blake3Digest` of the complete

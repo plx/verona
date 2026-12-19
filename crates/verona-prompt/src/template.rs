@@ -1,4 +1,4 @@
-//! The template engine: environment setup, digests, filters, and errors.
+//! The template engine: environment setup, ids (#1005), digests, filters, and errors.
 //!
 //! Owned by #59: Template engine with versioned templates.
 //!
@@ -98,11 +98,20 @@ impl FromStr for TemplateDigest {
     }
 }
 
+verona_types::validated_string! {
+    /// A relative slash path in a template registry, such as `system/base.md`.
+    /// [`validate_id`] checks each segment without changing its spelling,
+    /// including when a recorded [`TemplateRef`] is read.
+    pub struct TemplateId(String);
+    error = TemplateError;
+    validate = validate_id;
+}
+
 /// The identity of a template, as recorded in the journal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TemplateRef {
     /// The template's id in the registry, such as `system/base.md`.
-    pub id: String,
+    pub id: TemplateId,
     /// The digest of the template's source text.
     pub digest: TemplateDigest,
 }
@@ -134,7 +143,7 @@ pub struct Rendered {
 /// An error from registering or rendering a template.
 #[derive(Debug, thiserror::Error)]
 pub enum TemplateError {
-    /// The id is empty, absolute, or has an empty, `.`, or `..` segment.
+    /// The id is empty, absolute, contains a backslash, or has an empty, `.`, or `..` segment.
     #[error("invalid template id {id:?}: {reason}")]
     InvalidId {
         /// The rejected id.
@@ -383,7 +392,7 @@ mod tests {
     #[test]
     fn template_ref_serializes_digest_as_string() {
         let template = TemplateRef {
-            id: "system/base.md".to_owned(),
+            id: TemplateId::new("system/base.md").unwrap(),
             digest: TemplateDigest::of("x"),
         };
         let json = serde_json::to_value(&template).expect("serialize");
@@ -399,7 +408,7 @@ mod tests {
         let hex = "ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f";
         let json = format!(r#"{{"id":"system/base.md","digest":"blake3:{hex}"}}"#);
         let template = TemplateRef {
-            id: "system/base.md".to_owned(),
+            id: TemplateId::new("system/base.md").unwrap(),
             digest: TemplateDigest::of("hello"),
         };
         assert_eq!(serde_json::to_string(&template).expect("serialize"), json);
@@ -407,6 +416,8 @@ mod tests {
             serde_json::from_str::<TemplateRef>(&json).expect("deserialize"),
             template
         );
+        let invalid = json.replace("system/base.md", "a/../b");
+        assert!(serde_json::from_str::<TemplateRef>(&invalid).is_err());
         assert_eq!(
             format!("{:?}", template.digest),
             format!("TemplateDigest(blake3:{hex})")
@@ -419,14 +430,50 @@ mod tests {
 
     #[test]
     fn ids_are_relative_slash_paths() {
-        for good in ["a", "system/base.md", "notices/tool-error.j2"] {
-            assert!(validate_id(good).is_ok(), "{good:?} rejected");
+        use crate::registry::TemplateRegistry;
+
+        let mut registry = TemplateRegistry::new();
+        for good in [
+            "a",
+            "system/base.md",
+            "notices/tool-error.j2",
+            "a/..md",
+            "é:Test 2.md",
+        ] {
+            let id = TemplateId::new(good).unwrap();
+            registry
+                .insert(good, "hello", TemplateOrigin::Embedded)
+                .unwrap();
+            assert_eq!(registry.get(good).unwrap().id(), &id);
+            let data = serde_json::json!({"id": good, "digest": TemplateDigest::of("hello")});
+            let reference: TemplateRef = serde_json::from_value(data).unwrap();
+            assert_eq!(reference.id.as_str(), good);
+            assert_eq!(registry.template_ref(good).unwrap(), reference);
         }
-        for bad in ["", "/abs", "a//b", "a/", "./a", "a/../b", "..", "a\\b"] {
-            assert!(
-                matches!(validate_id(bad), Err(TemplateError::InvalidId { .. })),
-                "{bad:?} accepted"
-            );
+        for (bad, reason) in [
+            ("", "it is empty"),
+            ("/abs", "it is absolute"),
+            ("a//b", "it has an empty segment"),
+            ("a/", "it has an empty segment"),
+            ("./a", "it has a `.` or `..` segment"),
+            ("a/../b", "it has a `.` or `..` segment"),
+            ("..", "it has a `.` or `..` segment"),
+            ("a\\b", "it contains a backslash"),
+        ] {
+            let expected = TemplateError::InvalidId {
+                id: bad.to_owned(),
+                reason,
+            }
+            .to_string();
+            assert_eq!(TemplateId::new(bad).unwrap_err().to_string(), expected);
+            let error = registry
+                .insert(bad, "hello", TemplateOrigin::Embedded)
+                .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            assert!(registry.get(bad).is_none());
+            let data = serde_json::json!({"id": bad, "digest": TemplateDigest::of("hello")});
+            let error = serde_json::from_value::<TemplateRef>(data).unwrap_err();
+            assert_eq!(error.to_string(), expected);
         }
     }
 

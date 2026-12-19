@@ -5,7 +5,7 @@ use crate::command::{self, definition_name, frontmatter, is_name};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
 use thiserror::Error;
-use verona_prompt::template::{TemplateDigest, TemplateRef};
+use verona_prompt::template::TemplateRef;
 use verona_roles::{
     prefs::SessionOverride,
     resolve::{
@@ -136,10 +136,7 @@ impl Agent {
             return Err(AgentError::Empty("tool name"));
         }
         Ok(Self {
-            reference: TemplateRef {
-                id: format!("agents/{name}.md"),
-                digest: TemplateDigest::of(source),
-            },
+            reference: command::definition_ref(format!("agents/{name}.md"), source)?,
             name,
             metadata,
             prompt: prompt.to_owned(),

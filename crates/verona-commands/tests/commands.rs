@@ -28,7 +28,7 @@ fn renders_scope_fields_and_identifies_the_complete_definition() {
         rendered.result_contract.unwrap(),
         json!({"type":"object","required":["summary"]})
     );
-    assert_eq!(rendered.template.id, "commands/review.md");
+    assert_eq!(rendered.template.id.as_str(), "commands/review.md");
     assert_eq!(rendered.template.digest, TemplateDigest::of(SOURCE));
     let changed = SOURCE.replace("repo-guide", "another-guide");
     let other = Command::parse(path, &changed)
@@ -38,6 +38,45 @@ fn renders_scope_fields_and_identifies_the_complete_definition() {
     assert_eq!(rendered.goal, other.goal);
     assert_ne!(rendered.template.digest, other.template.digest);
     assert!(command.render(&[]).is_err());
+}
+
+#[test]
+fn file_derived_references_keep_the_full_source_and_exact_filename() {
+    use verona_commands::{agent::Agent, claude};
+    use verona_prompt::template::TemplateRef;
+
+    let source = "---\nname: worker\ndescription: Example.\n---\nRead $ARGUMENTS.\n";
+    let sources = claude::Sources::default();
+    let native = "---\ndescription: Example.\n---\nRead {{ args[0] }}.\n";
+    // A dot or two dots are legal stems. The suffix stays on the last segment.
+    for file in ["..md", "...md", "réview.v2.md"] {
+        let path = Path::new(file);
+        let command = Command::parse(path, native)
+            .unwrap()
+            .render(&["topic".into()])
+            .unwrap();
+        let agent = Agent::parse(path, native).unwrap();
+        let imported = claude::command(path, source, &sources)
+            .unwrap()
+            .value
+            .render(&[])
+            .unwrap();
+        let profile = claude::agent(path, source, &sources).unwrap().value;
+        for (reference, prefix, file_source) in [
+            (command.template, "commands", native),
+            (agent.reference, "agents", native),
+            (imported.template, "claude/commands", source),
+            (profile.reference, "claude/agents", source),
+        ] {
+            let digest = TemplateDigest::of(file_source);
+            let old = format!(r#"{{"id":"{prefix}/{file}","digest":"{digest}"}}"#);
+            assert_eq!(serde_json::to_string(&reference).unwrap(), old);
+            assert_eq!(
+                serde_json::from_str::<TemplateRef>(&old).unwrap(),
+                reference
+            );
+        }
+    }
 }
 
 #[test]
