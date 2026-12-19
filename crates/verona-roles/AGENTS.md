@@ -29,8 +29,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - "Provider" here is the registration key, `ProviderId`, never an adapter
   id. Use `verona_types::{ProviderId, ModelId, RoleId}`.
 - Effort is `verona_types::ReasoningEffort` and a role's kind is
-  `verona_catalog::model::ModelKind`. `prefs::Effort` and `role::RoleKind`
-  are deprecated aliases.
+  `verona_catalog::model::ModelKind`.
 
 ## Tests
 

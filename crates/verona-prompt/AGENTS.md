@@ -14,7 +14,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   attachment client (`crates/verona-prompt/src/attachments.rs`) chooses only
   its redirect check and per-request timeout.
 - A notice's file change is `verona_tools_fs::watch::FileChange`. Define
-  no other; `notices::FileChange` is a deprecated alias.
+  no other.
 - A directory attachment marks each entry with
   `verona_tools_fs::list::kind_suffix`, as the list tool does.
 

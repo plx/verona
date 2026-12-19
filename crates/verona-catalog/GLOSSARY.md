@@ -11,8 +11,7 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   prefers an id match over an alias.
 - **Model kind**: `ModelKind` (`crates/verona-catalog/src/model.rs`), `llm` or
   `decision`: what a catalog model is used for, and the kind of model a role
-  needs (`RoleDef.kind`, `crates/verona-roles/src/role.rs`). `RoleKind` in
-  that file is a deprecated alias of it.
+  needs (`RoleDef.kind`, `crates/verona-roles/src/role.rs`).
 - **Context window, input limit and output limit**: billed token counts
   (`BilledTokens`) on `Model`. `context_window` holds input and output
   together; `input_limit` is set only when the provider caps input below the

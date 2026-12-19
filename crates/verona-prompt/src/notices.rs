@@ -72,11 +72,6 @@ pub fn notice_registry() -> Result<TemplateRegistry, TemplateError> {
     TemplateRegistry::from_embedded(NOTICE_TEMPLATES.iter().copied())
 }
 
-/// Moved to [`verona_tools_fs::watch::FileChange`], which the file watch
-/// reports and [`Notice::FileChanged`] carries.
-#[deprecated(note = "use verona_tools_fs::watch::FileChange (#777)")]
-pub type FileChange = verona_tools_fs::watch::FileChange;
-
 /// Facts supplied by the harness. Rendering reads no files, environment variables or clocks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

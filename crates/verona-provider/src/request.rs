@@ -78,10 +78,6 @@ impl RequestSourceRef {
     }
 }
 
-/// Moved to [`RequestSourceRef`], which names what the reference is for.
-#[deprecated(note = "use verona_provider::request::RequestSourceRef (#777)")]
-pub type SourceRef = RequestSourceRef;
-
 impl fmt::Display for RequestSourceRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -666,10 +662,6 @@ pub struct ReasoningControls {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<ReasoningSummary>,
 }
-
-/// Moved to [`verona_types::ReasoningEffort`].
-#[deprecated(note = "use verona_types::ReasoningEffort (#777)")]
-pub type ReasoningEffort = verona_types::ReasoningEffort;
 
 /// How much of the model's reasoning to return.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

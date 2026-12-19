@@ -14,10 +14,6 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use verona_types::{ModelId, ProviderId, ReasoningEffort, RoleId};
 
-/// Moved to [`verona_types::ReasoningEffort`].
-#[deprecated(note = "use verona_types::ReasoningEffort (#777)")]
-pub type Effort = ReasoningEffort;
-
 /// A request parameter value, such as a temperature or an output limit.
 ///
 /// Values are kept as data: the resolver merges them by key and the provider

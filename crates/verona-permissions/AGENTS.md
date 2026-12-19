@@ -39,8 +39,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Use `verona_types::PermissionMode`, `ApprovalId`, `ApprovalRequest`,
   `ApprovalSource`, `RememberedRule`, `RememberScope`, `CheckedPath` and,
-  for the MCP description id, `McpDescriptionId`. `mode::Mode` is a
-  deprecated alias.
+  for the MCP description id, `McpDescriptionId`.
 
 ## Tests
 

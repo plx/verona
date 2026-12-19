@@ -17,8 +17,7 @@ In this crate "provider" always means the registration key, `ProviderId`.
 - **Role kind**: the kind of model a role needs, `RoleDef.kind`
   (`crates/verona-roles/src/role.rs`), `llm` or `decision`. Its type is the
   catalog's `ModelKind` (`crates/verona-catalog/src/model.rs`), so the
-  resolver compares a role's kind with a model's directly. `RoleKind` is a
-  deprecated alias of it.
+  resolver compares a role's kind with a model's directly.
 - **Requirements**: `RoleRequirements` (`crates/verona-roles/src/role.rs`):
   tools, vision, reasoning and a minimum context window. A model must meet the
   union of the requirements of every role on the way down the fallback chain.
@@ -50,8 +49,7 @@ In this crate "provider" always means the registration key, `ProviderId`.
   reads (`WireDialect::extras_key`).
 - **Effort**: `ReasoningEffort` (`crates/verona-types/src/effort.rs`), the
   same type a canonical request carries, so `verona-core` passes a resolved
-  effort on unchanged. `Effort` (`crates/verona-roles/src/prefs.rs`) is a
-  deprecated alias of it. The protocol's `Effort`
+  effort on unchanged. The protocol's `Effort`
   (`crates/verona-protocol/src/command.rs`) is the client's mirror and
   converts with `From`.
 - **Resolution**: `Resolution` (`crates/verona-roles/src/resolve.rs`), the
