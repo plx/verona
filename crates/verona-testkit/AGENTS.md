@@ -12,7 +12,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `tests/decision-evaluation/contexts.rs` build as `verona-core` tests;
   `tests/decision-evaluation/runner.rs`, `tests/prompt-regressions/` and
   `decision-import/` build as `verona-cli` code, and
-  `decision-import/mod.rs` ships in the `verona` binary.
+  `decision-import/mod.rs` ships in the `verona` binary. The config and
+  role integration tests compile `tests/layered-config/mod.rs`.
 
 ## Rules
 
@@ -48,7 +49,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `cargo test -p verona-testkit`. Borrowed sources run with the crate that
   compiles them: `cargo test -p verona-core --test e2e` or
   `--test engine_api`, and `cargo test -p verona-cli --test run`,
-  `--test decision_eval` or `--test decision_import`.
+  `--test decision_eval` or `--test decision_import`. The layered config
+  fixture runs with `cargo test -p verona-config --test loader --test profiles`
+  and `cargo test -p verona-roles --test config`.
 - `cargo clippy -p verona-testkit --all-targets -- -D warnings`
 - `cargo test -p verona-testkit --test parser_fuzz_shell` crashes with
   SIGSEGV about one run in ten. Rerun it before you blame your change

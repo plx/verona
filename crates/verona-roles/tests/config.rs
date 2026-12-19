@@ -3,11 +3,12 @@
 
 #![cfg(test)]
 
+#[path = "../../verona-testkit/tests/layered-config/mod.rs"]
+mod fixture;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
-use tempfile::TempDir;
 use verona_config::layer::{Layer, Location, Origin};
 use verona_config::load::{ConfigError, Loader, local_file, project_file};
 use verona_config::schema::{PROVIDERS, ROLES};
@@ -17,17 +18,7 @@ use verona_roles::prefs::ParamValue;
 use verona_roles::resolve::{ModelInfo, Resolver};
 use verona_types::{ModelId, ProviderId, ReasoningEffort, RoleId};
 
-/// A fresh directory under Cargo's per-target temporary directory, holding
-/// an empty `.verona` directory. It is removed when the `TempDir` drops.
-fn scratch() -> TempDir {
-    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("create scratch dir");
-    fs::create_dir(dir.path().join(".verona")).expect("create .verona");
-    dir
-}
-
-fn write(path: &Path, text: &str) {
-    fs::write(path, text).expect("write config file");
-}
+use fixture::{scratch, write};
 
 fn role(id: &str) -> RoleId {
     RoleId::from(id)
@@ -89,7 +80,7 @@ fn load(dir: &Path) -> Result<RolesConfig, RolesConfigError> {
 
 #[test]
 fn built_in_roles_load_without_any_files() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     let roles = load(dir).expect("loads");
     let input = &roles.input;
@@ -107,7 +98,7 @@ fn built_in_roles_load_without_any_files() {
 
 #[test]
 fn project_overrides_user_overrides_built_in() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     write(
         &dir.join("user.toml"),
@@ -213,7 +204,7 @@ model = "local-a"
 
 #[test]
 fn merged_input_drives_the_resolver() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     write(
         &project_file(dir),
@@ -257,7 +248,7 @@ model = "review-o"
 
 #[test]
 fn unknown_fallback_names_the_file_line_and_key() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     write(
         &project_file(dir),
@@ -297,7 +288,7 @@ fallback = "primary"
 
 #[test]
 fn fallback_cycle_across_layers_names_the_closing_key() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     // The built-in chain is summarizer -> utility -> main; the user closes
     // it into a loop.
@@ -321,7 +312,7 @@ fn fallback_cycle_across_layers_names_the_closing_key() {
 
 #[test]
 fn schema_errors_name_the_file_and_key() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     write(
         &dir.join("user.toml"),
@@ -347,7 +338,7 @@ effort = "extreme"
 
 #[test]
 fn unknown_role_field_is_an_error() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     write(&local_file(dir), "[roles.main]\nbackup = \"utility\"\n");
     let err = load(dir).expect_err("unknown field");
@@ -357,7 +348,7 @@ fn unknown_role_field_is_an_error() {
 
 #[test]
 fn shipped_defaults_load_cleanly() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     let config = Loader::new()
         .defaults(builtin_table().expect("built-in data parses"))
