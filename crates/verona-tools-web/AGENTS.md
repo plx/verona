@@ -9,8 +9,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   (`Registration::select`, `crates/verona-tools-web/src/search.rs`).
 - Calls, never copies: `verona_permissions::domain::destination` parses
   fetch targets. Send both tools' requests with
-  `verona_provider::http::HttpClient::single_request` and pass `MAX_BODY`
-  to `HttpResponse::bytes_limited` (`crates/verona-provider/src/http.rs`).
+  `verona_provider::http::HttpClient::single_request` and pass
+  `MAX_BODY_BYTES` to `HttpResponse::bytes_limited`
+  (`crates/verona-provider/src/http.rs`).
 
 ## Rules
 
