@@ -2305,6 +2305,58 @@ mod tests {
     }
 
     #[test]
+    fn responses_omits_a_titled_tool_image_only_for_the_text_only_invocation() {
+        use verona_provider::adapter::Transformation;
+        use verona_provider_compat::responses::{Feature, OpenResponsesClient};
+
+        let (fixture, receipt, catalog) = tool_image_file(ProviderId::new(ProviderId::OPENAI));
+        let client = verona_provider_openai::client::OpenAiClient::new()
+            .unwrap()
+            .with_catalog(catalog);
+        let output = |prepared: &PreparedInvocation| {
+            let body: Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
+            body["input"][2]["output"][1].clone()
+        };
+        let file = json!({
+            "type": "input_file",
+            "filename": "chart.png",
+            "file_data": format!("data:image/png;base64,{PNG}")
+        });
+        let compatible = OpenResponsesClient::new("lab", "http://127.0.0.1:8080/v1")
+            .unwrap()
+            .with_model("files", [Feature::Documents]);
+        let profile = compatible.capabilities(&ModelId::new("files"));
+        assert!(profile.documents && !profile.images);
+        let files = fixture.prepare_for("files", &NoHooks, &compatible).unwrap();
+        assert_eq!(output(&files), file);
+
+        let prepared = fixture.prepare_for("text", &NoHooks, &client).unwrap();
+        assert_eq!(
+            output(&prepared),
+            json!({
+                "type": "input_text",
+                "text": "[Tool image omitted because this model does not support image input]"
+            })
+        );
+        let report = load_object(
+            &fixture.store,
+            &prepared.input.reported_transformations_ref.unwrap(),
+        );
+        assert!(!std::str::from_utf8(&report).unwrap().contains("PDF"));
+        let changes: Vec<Transformation> = serde_json::from_slice(&report).unwrap();
+        assert!(changes.contains(&Transformation {
+            source: entry_source(receipt),
+            block: Some(0),
+            change: Change::Converted {
+                reason: "Replaced tool image for a model without image input (part 1)".into(),
+            },
+        }));
+
+        let capable = fixture.prepare_for("vision", &NoHooks, &client).unwrap();
+        assert_eq!(output(&capable), file);
+    }
+
+    #[test]
     fn chat_still_rejects_a_direct_user_image() {
         let mut fixture = Fixture::new();
         fixture.add(&Item::user(vec![png_image(MediaType::IMAGE_PNG)]));
