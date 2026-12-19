@@ -13,7 +13,8 @@ use verona_exec::process::CommandSpec;
 use verona_types::Secs;
 
 use crate::{
-    FailurePolicy, Point, Registry, VerifyUntilGreen, command::CommandHook, http::HttpHook,
+    FailurePolicy, HandlerName, Point, Registry, VerifyUntilGreen, command::CommandHook,
+    http::HttpHook,
 };
 
 pub(crate) use claude::Selector;
@@ -51,7 +52,7 @@ type Timeout = Secs<1>;
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Definition {
     Command {
-        name: String,
+        name: HandlerName,
         point: Point,
         command: String,
         args: Option<Vec<String>>,
@@ -59,14 +60,14 @@ enum Definition {
         failure_policy: Option<FailurePolicy>,
     },
     Http {
-        name: String,
+        name: HandlerName,
         point: Point,
         url: String,
         timeout_secs: Timeout,
         failure_policy: Option<FailurePolicy>,
     },
     VerifyUntilGreen {
-        name: String,
+        name: HandlerName,
         command: String,
         args: Option<Vec<String>>,
         timeout_secs: Timeout,
@@ -90,7 +91,7 @@ impl Definition {
                 let spec = spec(command, args, cwd, timeout_secs.duration())?;
                 let command =
                     CommandHook::new(spec)?.with_failure_policy(policy(point, failure_policy)?);
-                registry.register(point, name, Arc::new(command))
+                registry.register_when(point, name, Arc::new(command), None)
             }
             Self::Http {
                 name,
@@ -104,7 +105,7 @@ impl Definition {
                     timeout_secs.duration(),
                     policy(point, failure_policy)?,
                 )?;
-                registry.register(point, name, Arc::new(hook))
+                registry.register_when(point, name, Arc::new(hook), None)
             }
             Self::VerifyUntilGreen {
                 name,
@@ -113,7 +114,12 @@ impl Definition {
                 timeout_secs,
             } => {
                 let spec = spec(command, args, cwd, timeout_secs.duration())?;
-                registry.register(Point::Stop, name, Arc::new(VerifyUntilGreen::new(spec)?))
+                registry.register_when(
+                    Point::Stop,
+                    name,
+                    Arc::new(VerifyUntilGreen::new(spec)?),
+                    None,
+                )
             }
         }
     }

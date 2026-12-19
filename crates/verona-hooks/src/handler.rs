@@ -147,11 +147,28 @@ impl Event {
     }
 }
 
+/// A handler name was empty or contained only whitespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("expected a nonblank hook handler name")]
+pub struct HandlerNameError;
+
+verona_types::validated_string! {
+    /// A nonblank registration name. All whitespace and punctuation are
+    /// significant. The registry enforces uniqueness at each hook point.
+    pub struct HandlerName(String);
+    error = HandlerNameError;
+    validate = |name: &str| if name.trim().is_empty() {
+        Err(HandlerNameError)
+    } else {
+        Ok(())
+    };
+}
+
 /// Immutable request recorded before invoking the handler.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     /// The host-provided registration name.
-    pub handler: String,
+    pub handler: HandlerName,
     /// Session whose lifecycle is being observed.
     pub session_id: SessionId,
     /// The source event when this notification follows a journal event.
@@ -266,7 +283,7 @@ pub trait Handler: Send + Sync {
 #[derive(Clone)]
 struct Registration {
     point: Point,
-    name: String,
+    name: HandlerName,
     handler: Arc<dyn Handler>,
     filter: Option<crate::config::Selector>,
 }
@@ -290,10 +307,12 @@ impl Default for Registry {
 impl std::fmt::Debug for Registry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
-            .entries(self.handlers.iter().map(|r| (r.point, &r.name)))
+            .entries(self.handlers.iter().map(|r| (r.point, r.name.as_str())))
             .finish()
     }
 }
+
+const INVALID_NAME: &str = "expected a unique nonempty handler name at this hook point";
 
 impl Registry {
     /// Set the maximum number of extra turns per run, shared by every
@@ -323,18 +342,19 @@ impl Registry {
         name: impl Into<String>,
         handler: Arc<dyn Handler>,
     ) -> Result<(), &'static str> {
-        self.register_when(point, name.into(), handler, None)
+        let name = HandlerName::new(name).map_err(|_| INVALID_NAME)?;
+        self.register_when(point, name, handler, None)
     }
 
     pub(crate) fn register_when(
         &mut self,
         point: Point,
-        name: String,
+        name: HandlerName,
         handler: Arc<dyn Handler>,
         filter: Option<crate::config::Selector>,
     ) -> Result<(), &'static str> {
-        if name.trim().is_empty() || self.matching(point).any(|(n, _)| n == name) {
-            return Err("expected a unique nonempty handler name at this hook point");
+        if self.matching(point).any(|(n, _)| n == &name) {
+            return Err(INVALID_NAME);
         }
         self.handlers.push(Registration {
             point,
@@ -352,16 +372,19 @@ impl Registry {
     }
 
     /// All subscriptions at this point, before applying event filters.
-    pub fn matching(&self, point: Point) -> impl Iterator<Item = (&str, &Arc<dyn Handler>)> {
+    pub fn matching(
+        &self,
+        point: Point,
+    ) -> impl Iterator<Item = (&HandlerName, &Arc<dyn Handler>)> {
         self.handlers
             .iter()
-            .filter_map(move |r| (r.point == point).then_some((r.name.as_str(), &r.handler)))
+            .filter_map(move |r| (r.point == point).then_some((&r.name, &r.handler)))
     }
 
     /// Handlers to invoke, in registration order. Select before recording
     /// operations so a nonmatching Claude hook leaves no synthetic receipt.
     #[must_use]
-    pub fn for_event(&self, event: &Event) -> Vec<(&str, &Arc<dyn Handler>)> {
+    pub fn for_event(&self, event: &Event) -> Vec<(&HandlerName, &Arc<dyn Handler>)> {
         let mut selected = std::collections::BTreeSet::new();
         self.handlers
             .iter()
@@ -371,7 +394,7 @@ impl Registry {
                         .as_ref()
                         .is_none_or(|f| f.select(event, &mut selected))
             })
-            .map(|r| (r.name.as_str(), &r.handler))
+            .map(|r| (&r.name, &r.handler))
             .collect()
     }
 }

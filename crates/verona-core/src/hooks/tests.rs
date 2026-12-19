@@ -179,7 +179,7 @@ async fn blocked_call_reaches_the_model_with_its_reason_and_no_tool_effect() {
         .records()
         .find(|op| {
             read_object::<Request>(agent.session(), op.request_ref)
-                .is_ok_and(|r| r.handler == "context")
+                .is_ok_and(|r| r.handler.as_str() == "context")
         })
         .unwrap();
     assert!(
@@ -244,10 +244,94 @@ async fn blocked_call_reaches_the_model_with_its_reason_and_no_tool_effect() {
     }
 }
 
+#[test]
+fn hook_actors_require_the_prefix_and_a_nonblank_suffix() {
+    assert_eq!(actor_handler(&ActorRef::Harness), None);
+    for name in ["", "hook", "other:hook:cleanup", "hook:", "hook: \u{2003}"] {
+        let actor = ActorRef::External { name: name.into() };
+        assert_eq!(actor_handler(&actor), None);
+    }
+    let handler = HandlerName::new("hook:cleanup").unwrap();
+    assert_eq!(actor_handler(&hook_actor(&handler)), Some(handler));
+}
+
+fn record_external_operation(session: &mut Session, actor: &str, request: &Value) {
+    use verona_model::operation::OperationRecord;
+
+    let op = OperationRecord::requested(
+        session.next_id(),
+        session.id(),
+        None,
+        None,
+        session.put_json(request).unwrap(),
+    );
+    let actor = ActorRef::External { name: actor.into() };
+    let settled = OperationSettled {
+        operation_id: op.id,
+        result_ref: None,
+    };
+    session
+        .commit(vec![
+            EventDraft::new(
+                session.next_id(),
+                actor.clone(),
+                Payload::OperationRequested(op),
+            ),
+            EventDraft::new(
+                session.next_id(),
+                actor,
+                Payload::OperationCompleted(settled),
+            ),
+        ])
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_blank_name_does_not_hide_a_corrupt_record() {
+    let trace = Arc::new(Trace::default());
+    let mut agent = agent(&trace, Script::new(), &[(Point::SessionEnd, "cleanup")]).await;
+    record_external_operation(&mut agent.session, "hook:cleanup", &json!({"handler":" "}));
+    assert!(matches!(
+        agent.end_session().await,
+        Err(LoopError::Settings(
+            crate::controls::SettingsError::Decode { .. }
+        ))
+    ));
+    assert_eq!(trace.points(), Vec::<Point>::new());
+}
+
+#[tokio::test]
+async fn replay_keeps_unrelated_external_operations_out_of_end_delivery() {
+    let trace = Arc::new(Trace::default());
+    let mut session = agent(&trace, Script::new(), &[]).await.into_session();
+    for (actor, handler) in [
+        ("other", "cleanup"),
+        ("hook:", "cleanup"),
+        ("hook:cleanup", "other"),
+        ("hook:cleanup", "  "),
+    ] {
+        let request = json!({
+            "handler": handler,
+            "session_id": session.id(),
+            "source": null,
+            "event": {"point": "session_end"}
+        });
+        record_external_operation(&mut session, actor, &request);
+    }
+    let reopened = Session::open(session.env().clone(), session.id()).unwrap();
+    let mut resumed = AgentLoop::start(reopened, setup(&trace, Script::new())).unwrap();
+    resumed
+        .install_hooks(trace.hooks(&[(Point::SessionEnd, "cleanup")]))
+        .await
+        .unwrap();
+    resumed.end_session().await.unwrap();
+    assert_eq!(trace.points(), [Point::SessionEnd]);
+}
+
 #[tokio::test]
 async fn resuming_between_end_delivery_and_sealing_does_not_repeat_cleanup() {
     let trace = Arc::new(Trace::default());
-    let subscriptions = [(Point::SessionEnd, "cleanup")];
+    let subscriptions = [(Point::SessionEnd, "  終了:a:b ")];
     let mut original = agent(
         &trace,
         Script::new().turn(Turn::new().text("done")),
@@ -259,6 +343,19 @@ async fn resuming_between_end_delivery_and_sealing_does_not_repeat_cleanup() {
     // end_session. The handler's outcome is durable, but the seal is not.
     original.notify(None, &mut Event::SessionEnd).await.unwrap();
     let session = original.into_session();
+    let rows = session
+        .env()
+        .journal
+        .read_events(&session.id(), Seq::ZERO)
+        .unwrap();
+    let requested = rows
+        .iter()
+        .find(|row| row.kind == verona_model::event::EventKind::OperationRequested)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_string(&requested.actor).unwrap(),
+        r#"{"type":"external","name":"hook:  終了:a:b "}"#
+    );
     let reopened = Session::open(session.env().clone(), session.id()).unwrap();
     let mut resumed = AgentLoop::start(reopened, setup(&trace, Script::new())).unwrap();
     resumed
@@ -319,7 +416,7 @@ async fn reconcile_interrupted_end(outcome: OperationState) {
         resumed
     };
     assert!(
-        matches!(resumed.end_session().await,Err(LoopError::InterruptedEndHandler { operation_id, handler }) if operation_id == id && handler == "timeout")
+        matches!(resumed.end_session().await,Err(LoopError::InterruptedEndHandler { operation_id, handler }) if operation_id == id && handler.as_str() == "timeout")
     );
     assert_eq!(
         resumed.session().state().operations.get(id).unwrap().state,
@@ -343,7 +440,7 @@ async fn reconcile_interrupted_end(outcome: OperationState) {
     assert!(replay.state().session.is_sealed());
     assert_eq!(replay.state().operations.get(id).unwrap().state, outcome);
     assert_eq!(trace.points(), [Point::SessionEnd, Point::SessionEnd]);
-    assert_eq!(trace.seen.lock().unwrap()[1].handler, "cleanup");
+    assert_eq!(trace.seen.lock().unwrap()[1].handler.as_str(), "cleanup");
 }
 
 #[tokio::test]

@@ -94,7 +94,8 @@ async fn policy_controls_only_failure_and_keeps_the_failed_record() {
             .operations
             .records()
             .find(|op| {
-                read_object::<Request>(session, op.request_ref).is_ok_and(|r| r.handler == "report")
+                read_object::<Request>(session, op.request_ref)
+                    .is_ok_and(|r| r.handler.as_str() == "report")
             })
             .unwrap();
         assert_eq!(hook.state, OperationState::Failed);
