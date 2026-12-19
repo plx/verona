@@ -760,7 +760,10 @@ fn check_index(
         if !in_index {
             continue;
         }
-        let Some(entry) = line.strip_prefix('|').or_else(|| line.strip_prefix("- ")) else {
+        let Some(entry) = line.strip_prefix('|').or_else(|| {
+            line.strip_prefix(['-', '*', '+'])
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+        }) else {
             continue;
         };
         let Some(link) = entry.trim_start().strip_prefix('[') else {
@@ -818,7 +821,8 @@ fn crate_index_checks_only_entries_in_the_named_section() {
     assert_eq!(check(&format!("| {link} | See {link}. |")), Ok(()));
     for (rows, cause) in [
         (String::new(), "add links"),
-        (format!("- {link}\n- {link}"), "duplicate"),
+        (format!("- {link}\n* {link}"), "duplicate"),
+        (format!("- {link}\n+ {link}"), "duplicate"),
         (format!("|{link}|\n|  {link} |"), "duplicate"),
         (format!("- {link}\n{heading}"), "duplicate heading"),
         (
