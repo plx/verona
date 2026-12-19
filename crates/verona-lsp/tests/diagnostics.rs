@@ -170,6 +170,17 @@ async fn a_server_that_never_publishes_fails_instead_of_reporting_nothing() {
 }
 
 #[tokio::test]
+async fn a_diagnostic_at_eof_displays_the_same_end_as_a_symbol_preview() {
+    let (_dir, root) = workspace();
+    let mut feedback = feedback(&root, "python3", &[SERVER, "--eof-diagnostic"], 5000);
+    let file = root.join("end.diag");
+    let baseline = feedback.before(file.clone()).await.unwrap().unwrap();
+    fs::write(file, "🚩 def greet\r\nbody\rheading\n🍵 target").unwrap();
+    let report = feedback.after(baseline).await.unwrap().unwrap();
+    assert_eq!(report.messages, ["4:10 error: at EOF"]);
+}
+
+#[tokio::test]
 async fn the_same_fixture_reports_new_diagnostics_when_it_publishes() {
     let (_dir, root) = workspace();
     let mut feedback = feedback(&root, "python3", &[SERVER, "--edit-diagnostics"], 5000);

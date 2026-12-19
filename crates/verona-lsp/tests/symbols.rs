@@ -177,6 +177,32 @@ async fn call_sites_belong_to_the_caller_even_if_preparation_selected_a_differen
 }
 
 #[tokio::test]
+async fn code_actions_include_only_diagnostics_on_the_symbol() {
+    let f = Fixture::new("--diagnostics");
+    let actions = f
+        .query(json!({"operation":"code_actions","symbol":"greet"}))
+        .await;
+    assert_eq!(actions["items"][0]["title"], "Rename");
+}
+
+#[tokio::test]
+async fn a_text_match_at_eof_uses_the_same_utf16_end_as_an_incremental_edit() {
+    let f = Fixture::new("--eof");
+    fs::write(
+        f.root.join("names #1.sym"),
+        "🚩 def greet\r\nbody\rheading\n🍵 target",
+    )
+    .unwrap();
+    let actions = f
+        .query(json!({"operation":"code_actions","symbol":"target"}))
+        .await;
+    assert_eq!(
+        actions["items"][0]["edits"][0]["range"],
+        json!({"start":{"line":4,"column":4},"end":{"line":4,"column":10}})
+    );
+}
+
+#[tokio::test]
 async fn edits_are_complete_previews_and_never_change_files_or_invoke_commands() {
     let f = Fixture::new("--record");
     let rename = f

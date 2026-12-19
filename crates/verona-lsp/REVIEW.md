@@ -16,10 +16,11 @@ to `verona-lsp`.
   the call's read filter are hidden, an edit with an inaccessible target is
   withheld, and nothing applies an edit or runs a server command.
   `AuthorizedFile::new` takes only a `CheckedPath`. ([GLOSSARY.md](GLOSSARY.md))
-- LSP positions count lines from 0 and columns in UTF-16 code units; the
-  tool shows both from 1, columns still in UTF-16 units. Conversions go
-  through `src/symbols/positions.rs`. The model names a symbol and an
-  occurrence, never a position.
+- LSP positions use zero-based lines and UTF-16 columns. The tool and edit
+  diagnostics display both from 1. Conversions go through `src/position.rs`.
+  Code actions include overlapping diagnostics and points inside the
+  selected range, including the start and excluding the end. The model
+  names a symbol and an occurrence, never a position.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))
 - Model-facing limits fail whole: a source file is UTF-8 and at most
   2 MiB, a query has 30 s, lists stop at 200 with a truncation flag, and an

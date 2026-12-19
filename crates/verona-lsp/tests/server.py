@@ -44,6 +44,13 @@ while (msg := receive()) is not None:
     elif "--never-publish" in sys.argv and method in ("textDocument/didOpen", "textDocument/didChange"):
         # Accept the document without ever publishing its diagnostics.
         notifications.append([method, params])
+    elif "--eof-diagnostic" in sys.argv and method == "textDocument/didOpen":
+        doc = params["textDocument"]
+        lines = doc["text"].splitlines()
+        end = {"line": len(lines) - 1, "character": len(lines[-1].encode("utf-16-le")) // 2}
+        point = {"range": {"start": end, "end": end}, "message": "at EOF", "severity": 1}
+        send(method="textDocument/publishDiagnostics",
+             params={"uri": doc["uri"], "version": doc["version"], "diagnostics": [point]})
     elif "--edit-diagnostics" in sys.argv and method in ("textDocument/didOpen", "textDocument/didChange"):
         doc = params["textDocument"]
         text = doc.get("text") if method.endswith("didOpen") else params["contentChanges"][-1]["text"]

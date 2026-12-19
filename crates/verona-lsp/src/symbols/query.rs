@@ -14,6 +14,7 @@ use super::{
     too_many, unavailable,
 };
 use crate::client::Client;
+use crate::position::diagnostic_intersects;
 
 const LIMIT: usize = 200;
 
@@ -190,7 +191,7 @@ async fn actions(
         .diagnostics(uri)
         .into_iter()
         .flat_map(|p| p.diagnostics)
-        .filter(|d| d.range.start <= range.end && d.range.end >= range.start)
+        .filter(|d| diagnostic_intersects(range, d.range))
         .take(LIMIT)
         .collect();
     let result = ask::<request::CodeActionRequest>(
