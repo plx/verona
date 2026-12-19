@@ -927,3 +927,7 @@ timeout_ms = 30000
 ```
 
 The built-in defaults are option 1 and 30 seconds. Set `default_option` to 1 through 4 and `timeout_ms` to 1 through 86400000. If a question offers fewer choices than the configured number, the fallback returns a tool error. The general tool deadline and session interruption also apply. These settings come from host-owned layers and are frozen in the session.
+
+When a session loads an invalid value from `[ask_user]` or `[budgets]`,
+the error names the full key, such as `ask_user.timeout_ms`, and the file
+and line that set it when available.

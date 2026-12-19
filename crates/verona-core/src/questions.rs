@@ -23,17 +23,34 @@ use verona_tools::result::ToolError;
 use verona_tools_session::ask_user::{Answer, AnswerCheck, AnswerSource, Question, QuestionHost};
 use verona_types::{Millis, error::ErrorChain};
 
+/// One-based fallback choice. Check it while the config reader can
+/// still locate the field, and again when reading a recorded layer.
+#[derive(Deserialize)]
+#[serde(try_from = "u8")]
+struct DefaultOption(u8);
+
+impl TryFrom<u8> for DefaultOption {
+    type Error = &'static str;
+
+    fn try_from(number: u8) -> Result<Self, Self::Error> {
+        match number {
+            1..=4 => Ok(Self(number)),
+            _ => Err("ask_user.default_option must be 1 through 4"),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
-    default_option: u8,
+    default_option: DefaultOption,
     timeout_ms: Millis<1, 86_400_000>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            default_option: 1,
+            default_option: DefaultOption(1),
             timeout_ms: const { Millis::new(30_000).expect("30 seconds is in range") },
         }
     }
@@ -41,17 +58,11 @@ impl Default for Settings {
 
 impl Settings {
     pub(crate) fn read(value: Option<toml::Value>) -> Result<Self, ToolError> {
-        let settings: Self = value
+        value
             .map(toml::Value::try_into)
             .transpose()
-            .map_err(failed)?
-            .unwrap_or_default();
-        if !(1..=4).contains(&settings.default_option) {
-            return Err(ToolError::failed(
-                "ask_user.default_option must be 1 through 4",
-            ));
-        }
-        Ok(settings)
+            .map(Option::unwrap_or_default)
+            .map_err(failed)
     }
 }
 
@@ -217,7 +228,7 @@ impl QuestionHost for Host {
             .map_err(failed)?;
         let settings = Settings::read(value)?;
         let fallback = Answer::Option {
-            number: settings.default_option,
+            number: settings.default_option.0,
         };
         let session_has_client = self.broker.updates.receiver_count() > 0;
         let mut submission = None;
