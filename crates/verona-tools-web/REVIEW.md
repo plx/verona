@@ -31,10 +31,9 @@ to `verona-tools-web`.
   only the query, and `Settings`' `Debug` hides the URL. Today
   `WebSearch::build` checks the URL by hand (#768).
 - `Registration` is frozen in each epoch (`RequestPreamble.web_search`,
-  `crates/verona-core/src/prepare.rs`), with the endpoint as the BLAKE3 hash of
-  its URL text, serialized as 32 integers, for resume checks. Its fields, their
-  serde form and the hashed text stay as they are; #761 types the hash and
-  keeps that form.
+  `crates/verona-core/src/prepare.rs`). `SearchEndpointDigest` covers the
+  bytes of the parsed URL's `as_str()` for resume checks. Keep its 32-integer
+  array, `null` for absence and the original field order.
 - `hosted_tool` offers provider search by adapter id (`anthropic`, `openai`)
   and by model tables (`claude_search`, `responses_search`). Hosted search is a
   per-provider feature, so #731 keeps this id match, and #785 types the id. A

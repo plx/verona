@@ -7,11 +7,11 @@ use verona_context::tool_search::DISPATCH;
 use verona_provider::request::{PreambleSource, ToolDefinition, ToolLoad, ToolSpec};
 use verona_script::{
     HostReply, Limits, Runtime,
-    stubs::ToolStubs,
+    stubs::{StubFingerprint, ToolStubs},
     tools::{self, BROWSE, Batch, RUN},
 };
 use verona_tools::registry::{RegistryError, ToolOrigin};
-use verona_types::ToolCallId;
+use verona_types::{ParseDigestError, ToolCallId};
 
 use super::{
     AgentLoop, Authorizer, End, ExecutionResult, InvocationId, LoopError, Observations,
@@ -34,13 +34,17 @@ fn script_call_id(parent: OperationId, index: usize) -> ToolCallId {
 
 // The script tools and stub fingerprint an epoch recorded, read from the
 // source of its `run_script` definition.
-fn selection(preamble: &RequestPreamble) -> Option<PreambleSource<'_>> {
-    preamble.base.tools.iter().find_map(|tool| {
-        (tool.spec.name() == RUN)
-            .then(|| tool.source.as_preamble())
-            .flatten()
-            .filter(|source| matches!(source, PreambleSource::Script { .. }))
-    })
+fn selection(
+    preamble: &RequestPreamble,
+) -> Result<Option<(&str, StubFingerprint)>, ParseDigestError> {
+    for definition in &preamble.base.tools {
+        if definition.spec.name() == RUN
+            && let Some(PreambleSource::Script { tool, stubs }) = definition.source.as_preamble()
+        {
+            return Ok(Some((tool, stubs.parse()?)));
+        }
+    }
+    Ok(None)
 }
 
 impl LoopSetup {
@@ -63,7 +67,7 @@ impl LoopSetup {
             }
         }
         let stubs = ToolStubs::from_registry(&selected)?;
-        let fingerprint = stubs.fingerprint();
+        let fingerprint = stubs.fingerprint().to_string();
         for tool in tools::tools(runtime, limits, stubs) {
             let name = tool.name();
             if self.preamble.tool_names().any(|n| n == name) {
@@ -91,7 +95,9 @@ impl LoopSetup {
     // An old epoch must not gain declarations from a newly assembled
     // registry. Preserve its recorded preamble and withhold both handles.
     pub(crate) fn restrict_scripts(&mut self, frozen: &RequestPreamble) {
-        if selection(&self.preamble) != selection(frozen) {
+        if !matches!((selection(&self.preamble), selection(frozen)),
+            (Ok(current), Ok(saved)) if current == saved)
+        {
             let tools = Arc::make_mut(&mut self.tools);
             tools.unregister(RUN);
             tools.unregister(BROWSE);
@@ -132,7 +138,7 @@ impl AgentLoop {
         op.denied.is_none()
             && op.call.name == RUN
             && self.has_frozen_builtin(RUN)
-            && selection(&self.setup.preamble).is_some()
+            && matches!(selection(&self.setup.preamble), Ok(Some(_)))
     }
 
     pub(super) async fn run_script(

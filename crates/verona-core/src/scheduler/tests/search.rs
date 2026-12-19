@@ -3,6 +3,50 @@
 use super::*;
 use verona_model::entry::Retention;
 
+#[tokio::test]
+async fn frozen_search_route_only_resumes_with_the_same_endpoint() {
+    use verona_tools_web::search::{Settings, WEB_SEARCH, WebSearch};
+
+    let setup = |endpoint: &str| {
+        let search = WebSearch::configured(Settings {
+            hosted: true,
+            searxng_url: Some(endpoint.to_owned()),
+        })
+        .unwrap()
+        .unwrap();
+        let registration = search.registration();
+        loop_fixture(
+            Script::new().turn(Turn::new().text("done")),
+            vec![Arc::new(search)],
+            None,
+            |prompt, registry| {
+                let mut preamble = RequestPreamble::assemble(prompt, registry);
+                preamble.set_web_search(Some(registration));
+                preamble
+            },
+        )
+    };
+    let (session, original) = setup("https://example.org/search");
+    let mut first = AgentLoop::start(session, original).unwrap();
+    first
+        .submit(&Item::text(Role::User, "Run the checks."))
+        .unwrap();
+    first.run().await.unwrap();
+    for (endpoint, retained) in [
+        ("https://EXAMPLE.org:443/search", true),
+        ("https://example.org/other", false),
+    ] {
+        let session = Session::open(first.session.env().clone(), first.session.id()).unwrap();
+        let (_, next) = setup(endpoint);
+        let reopened = AgentLoop::start(session, next).unwrap();
+        assert_eq!(reopened.setup.tools.contains(WEB_SEARCH), retained);
+        assert_eq!(
+            reopened.setup.preamble.web_search(),
+            first.setup.preamble.web_search()
+        );
+    }
+}
+
 fn deferred(script: Script, trace: &Arc<Timeline>) -> AgentLoop {
     agent_with_preamble(script, probes(trace), None, |prompt, tools| {
         RequestPreamble::assemble_with_deferred(prompt, tools, |_| true)

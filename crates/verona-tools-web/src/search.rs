@@ -22,7 +22,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-use verona_types::{ByteSize, ReasoningEffort};
+use verona_types::{Blake3Digest, ByteSize, ReasoningEffort};
 
 /// The shared name for native and harness web search.
 pub const WEB_SEARCH: &str = "web_search";
@@ -50,12 +50,36 @@ impl std::fmt::Debug for Settings {
     }
 }
 
+/// BLAKE3 of the parsed fallback URL's `Url::as_str` bytes. Epochs have
+/// always stored the 32 bytes as an array of integers (#1001).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(from = "[u8; 32]", into = "[u8; 32]")]
+struct SearchEndpointDigest(Blake3Digest);
+
+impl SearchEndpointDigest {
+    fn of(url: &Url) -> Self {
+        Self(Blake3Digest::of(url.as_str().as_bytes()))
+    }
+}
+
+impl From<[u8; 32]> for SearchEndpointDigest {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self(Blake3Digest::from_bytes(bytes))
+    }
+}
+
+impl From<SearchEndpointDigest> for [u8; 32] {
+    fn from(endpoint: SearchEndpointDigest) -> Self {
+        *endpoint.0.as_bytes()
+    }
+}
+
 /// The host choices frozen in the epoch. The endpoint stays out of the
 /// declaration and only its fingerprint participates in resume checks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Registration {
     hosted: bool,
-    endpoint: Option<[u8; 32]>,
+    endpoint: Option<SearchEndpointDigest>,
 }
 
 impl Registration {
@@ -209,7 +233,7 @@ impl WebSearch {
             hosted: settings.hosted,
             endpoint: fallback
                 .as_ref()
-                .map(|(url, _)| *blake3::hash(url.as_str().as_bytes()).as_bytes()),
+                .map(|(url, _)| SearchEndpointDigest::of(url)),
         };
         Ok(Some(Self {
             registration,

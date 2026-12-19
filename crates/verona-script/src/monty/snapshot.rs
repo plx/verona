@@ -15,7 +15,7 @@ fn mac(runtime: &MontyRuntime, payload: &[u8]) -> blake3::Hash {
         // existing wire format for hosts without a tool registry.
         hasher
             .update(b"typed-tools-v1")
-            .update(stubs.binding.as_bytes());
+            .update(stubs.fingerprint().as_digest().as_bytes());
     }
     hasher
         .update(RUNTIME.as_bytes())

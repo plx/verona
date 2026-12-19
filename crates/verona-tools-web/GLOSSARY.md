@@ -11,8 +11,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   as a `ToolSpec::Native`. Harness search is `WebSearch`, which queries the
   host's SearXNG endpoint. A request offers at most one of them.
 - **Registration**: `Registration`, the search choices frozen in the epoch:
-  whether hosted search is on, and a BLAKE3 hash of the SearXNG URL instead of
-  the URL. `Registration::select` swaps in the hosted tool. Its
+  whether hosted search is on, and an optional `SearchEndpointDigest`.
+  This BLAKE3 digest covers the parsed SearXNG URL bytes. Only its 32
+  integers enter the epoch. `Registration::select` swaps in the hosted tool. Its
   `provider: &str` parameter receives the adapter id, and only `anthropic` and
   `openai`, for some models, get hosted search, so a `bedrock` or `vertex`
   request uses SearXNG or drops the tool. #785 types adapter ids.

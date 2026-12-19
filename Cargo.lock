@@ -8098,6 +8098,7 @@ dependencies = [
  "tokio",
  "verona-process",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -8314,7 +8315,6 @@ name = "verona-tools-web"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "blake3",
  "futures",
  "htmd",
  "http",

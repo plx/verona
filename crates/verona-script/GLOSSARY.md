@@ -38,8 +38,9 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   Python function (`Stub.function`: `tool_<name>`, or `toolx_…` when the name
   has a `-`). #767 gives the qualified name the type `ToolName` and keeps the
   function name apart.
-- **Stub fingerprint**: `ToolStubs::fingerprint`, BLAKE3 over the selected
-  definitions and declarations, as 64 hex digits in a `String`. A host can
-  freeze it in the epoch to notice drift when a session reopens.
+- **Stub fingerprint**: `ToolStubs::fingerprint` returns a `StubFingerprint`.
+  It covers the JSON tuples of origin, local name, full tool definition and
+  declaration in registry order. The epoch records its 64 lowercase hex
+  digits to detect drift on reopen.
 - **Tool names**: `RUN` (`run_script`) and `BROWSE` (`script_tools`), yet
   another naming style for built-in tool name constants.
