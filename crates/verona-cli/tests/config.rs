@@ -43,6 +43,98 @@ impl Project {
     fn write(&self, file: &str, text: &str) {
         fs::write(self.root.join(file), text).expect("write fixture");
     }
+
+    fn validate_mcp(&self, expected_error: Option<&str>) {
+        for json in [true, false] {
+            let mut cmd = self.run(&["validate"]);
+            if json {
+                cmd.arg("--json");
+            }
+            let result = cmd.output().unwrap();
+            let stdout = String::from_utf8(result.stdout).unwrap();
+            let stderr = String::from_utf8(result.stderr).unwrap();
+            assert!(!stdout.contains("private-sentinel") && !stderr.contains("private-sentinel"));
+            assert_eq!(
+                result.status.code(),
+                Some(i32::from(expected_error.is_some())),
+                "{stdout} {stderr}"
+            );
+            if json {
+                let value: Value = serde_json::from_str(&stdout).unwrap();
+                assert_eq!(value["valid"], expected_error.is_none());
+            }
+            if let Some(label) = expected_error {
+                assert!(
+                    stdout.contains(label) || stderr.contains(label),
+                    "{stdout} {stderr}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn validate_mcp_checks_active_native_declarations_without_running_helpers() {
+    let project = Project::new();
+    let marker = project.root.join("executed");
+    let config = |server: &str| {
+        project.write(
+            "home/config/config.toml",
+            &format!(
+                "[credentials.anthropic]\nenv=['PRIVATE_ALIAS']\nhelper=['touch', '{0}']\n\
+             [mcp.servers.notes]\n{server}\n",
+                marker.display()
+            ),
+        );
+    };
+    config("command='private-sentinel'\nenabled='no'");
+    project.validate_mcp(Some("notes"));
+    config("enabled=true");
+    project.validate_mcp(Some("notes"));
+    config("url='https://example.org'\ncommand='private-sentinel'");
+    project.validate_mcp(Some("notes"));
+    config(&format!("command='touch'\nargs=['{}']", marker.display()));
+    project.validate_mcp(None);
+    assert!(!marker.exists());
+}
+
+#[test]
+fn validate_mcp_obeys_trust_import_order_overrides_and_compatibility_switches() {
+    let project = Project::new();
+    let manifest = "work/.mcp.json";
+    let host = "home/config/config.toml";
+    let local = "work/.verona/config.toml";
+    let trust = verona_permissions::trust::WorkspaceTrust::new(
+        &verona_config::paths::StorageLayout::under_home(project.root.join("home")),
+        &project.root.join("work"),
+    )
+    .unwrap();
+    project.validate_mcp(None);
+    project.write(manifest, "private-sentinel");
+    project.write(
+        local,
+        "[mcp.servers.checkout]\ncommand='private-sentinel'\nenabled='no'",
+    );
+    project.validate_mcp(None);
+    trust.decide(true).unwrap();
+    project.validate_mcp(Some(".mcp.json"));
+    project.write(manifest, r#"{"mcpServers":{}}"#);
+    project.validate_mcp(Some("checkout"));
+    project.write(local, "");
+    project.write(manifest, r#"{"private-sentinel":{}}"#);
+    project.validate_mcp(Some(".mcp.json"));
+    project.write(
+        manifest,
+        r#"{"mcpServers":{"imported":{"url":"private-sentinel"}}}"#,
+    );
+    project.validate_mcp(Some("imported"));
+    project.write(host, "[mcp.servers.imported]\nenabled=false");
+    project.validate_mcp(None);
+    project.write(".claude.json", "private-sentinel");
+    project.validate_mcp(Some(".claude.json"));
+    project.write(host, "[instructions.sources]\nclaude=false");
+    project.write(local, "[instructions.sources]\nclaude=true");
+    project.validate_mcp(None);
 }
 
 fn output(cmd: &mut Command, status: i32) -> String {

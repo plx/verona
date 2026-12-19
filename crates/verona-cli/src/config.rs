@@ -68,7 +68,8 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
     if matches!(args.view, View::Watch) {
         return watch(args, &cwd, out);
     }
-    let (config, host) = settings::load(&cwd, &StorageLayout::from_env()?, &args.overrides)?;
+    let layout = StorageLayout::from_env()?;
+    let (config, host) = settings::load(&cwd, &layout, &args.overrides)?;
     match &args.view {
         View::Watch => unreachable!("watch runs against an ongoing loader"),
         View::Show => {
@@ -123,7 +124,10 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             verona_core::controls::anthropic_cache_ttl(config.values())?;
             settings::validate_permissions(&config, &host, &cwd, settings::permission_home())?;
             verona_skills::grants::Policy::from_config(&config, &settings::config_root(&cwd))?;
-            host.get_section::<CredentialsConfig>()?;
+            let credentials = host.get_section::<CredentialsConfig>()?.unwrap_or_default();
+            let secrets =
+                verona_credentials::environment::SecretEnvironment::from_config(&credentials);
+            settings::mcp_servers(&config, &host, &layout, &cwd, &secrets)?;
             verona_core::checks::command(execution.values())?;
             let mut warnings: Vec<_> = config.warnings().iter().map(ToString::to_string).collect();
             warnings.extend(

@@ -215,7 +215,7 @@ impl Tooling {
         let diagnostics = language_tools(config, cwd, &mut tools)?;
         let registration = register_search(&mut tools, host)?;
         let instructions = settings::instruction_settings(config, host)?;
-        let servers = mcp_servers(config, host, layout, cwd, &providers.secret_env)?;
+        let servers = settings::mcp_servers(config, host, layout, cwd, &providers.secret_env)?;
         Ok((
             Self {
                 tools,
@@ -409,28 +409,6 @@ fn register_search(
     let registration = search.registration();
     tools.register(ToolOrigin::Builtin, Arc::new(search))?;
     Ok(Some(registration))
-}
-
-/// Discovers the MCP servers the settings declare. Discovery launches none of
-/// them.
-fn mcp_servers(
-    config: &verona_config::load::Config,
-    host: &verona_config::load::Config,
-    layout: &StorageLayout,
-    cwd: &Path,
-    secrets: &verona_credentials::environment::SecretEnvironment,
-) -> Result<verona_mcp::config::Servers> {
-    let claude = settings::claude_execution(config, host)?;
-    let homes = settings::harness_homes();
-    let state = homes.claude_state.as_deref().filter(|_| claude);
-    verona_mcp::config::Servers::discover(
-        config,
-        &settings::config_root(cwd),
-        layout.config_dir(),
-        claude,
-        state,
-        secrets,
-    )
 }
 
 fn opening(
