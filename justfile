@@ -2,10 +2,6 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# The jscpd release that `dupes` and `dupes-report` run. Keep it in step with
-# JSCPD_VERSION in the `dupes` job of .github/workflows/ci.yml.
-jscpd_version := "5.4.3"
-
 # List available recipes.
 default:
     @just --list
@@ -95,23 +91,18 @@ doc *args:
 audit:
     cargo deny --locked check advisories bans licenses
 
-# jscpd scans each crate's `src` with the settings in .jscpd.json, scans the
-# tree at `base` the same way, and fails on any cross-crate clone of at least
-# 50 tokens and 5 lines that `base` does not have. Fetch `base` first. The
-# `dupes` CI job runs the same command against a pull request's base branch.
-#
-# Move copied code to one home instead. A copy that has to stay is wrapped in
-# `// jscpd:ignore-start <reason, #issue>` and `// jscpd:ignore-end`.
-#
-# `just ci` and the hk hooks leave this out: it needs Node, network access for
-# the first `npm exec`, and a base ref, which a pre-commit hook does not have.
-[doc("Fail if the working tree adds a copy of code that another crate already has.")]
-dupes base="origin/main":
-    npm exec --yes --package=jscpd@{{ jscpd_version }} -- jscpd crates/*/src --config .jscpd.json --baseline-from-ref "{{ base }}" --fail-on-new-clones
+# Check suppression comments without running Node or fetching a base.
+dupes-markers:
+    @python3 .github/scripts/dupes.py markers
 
-# Print every cross-crate clone in the tree and write them to target/jscpd/jscpd-report.json.
+# Check suppressions and new cross-crate copies against a fetched commit.
+[positional-arguments]
+dupes base="origin/main":
+    @python3 .github/scripts/dupes.py check "$1"
+
+# Group copies by file pair, including same-crate and integration-test matches (advisory).
 dupes-report:
-    npm exec --yes --package=jscpd@{{ jscpd_version }} -- jscpd crates/*/src --config .jscpd.json --reporters console,json --output target/jscpd
+    @python3 .github/scripts/dupes.py report
 
 # Build and open the docs in a browser.
 doc-open:

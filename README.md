@@ -52,14 +52,51 @@ Common commands (run `just` for the full list):
 | `just audit`        | Check dependency licenses, RustSec advisories and bans |
 | `just conventions-report` | Print every finding of the conventions test |
 | `just lint`         | Run every hk check against all files                   |
-| `just dupes`        | Fail on new copies of code across crates (needs Node)  |
-| `just dupes-report` | List every copy of code across crates                  |
+| `just dupes-markers` | Check duplicate-code suppressions offline |
+| `just dupes`        | Check suppressions and new cross-crate copies against the fetched base |
+| `just dupes-report` | Review copies by file pair, including local code and integration tests |
 
 The engine interleaving tests run offline with a virtual clock. They exercise a user message racing an interrupt while a tool completes cleanup. The following command replays a failing seed and checks every journal prefix.
 
 ```sh
 VERONA_SIM_SEED=17 cargo test -p verona-core --test e2e interleavings::replay_engine_seed
 ```
+
+### Duplicate code
+
+Run `git fetch origin main` and `just dupes origin/main`. The check uses
+Git, Python 3.8 or later, Node.js 18 or later and npm with `npm exec`.
+The first scan needs network access to fetch the pinned
+[jscpd package](.github/scripts/dupes.py). CI uses the exact base commit
+from the pull request or merge group. To repeat that comparison locally,
+pass its SHA to `just dupes`. If a new base removed a copy still present
+in your older checkout, the check can flag it as new. Rebase onto the
+fetched base and check again.
+
+The [detector settings](.jscpd.json) require an exact Rust match of at
+least 50 tokens and five lines in different `crates/*/src` trees. This
+includes unit tests under `src`. Move repeated logic to one owner. If
+a copy needs to stay, explain why on the opening line and cite its issue.
+
+```rust
+// jscpd:ignore-start Each wire mirror needs an exhaustive conversion, #777
+// ... conversion ...
+// jscpd:ignore-end
+```
+
+`just dupes-markers` needs only Git and Python. It checks comments in
+Rust files under `crates/*/src` and `crates/*/tests`, including untracked
+files that Git does not ignore. Ranges must close in the same file and
+cannot nest. Marker text inside a Rust string is ignored.
+
+`just dupes-report` needs the same tools as `just dupes` and no base.
+It groups current matches by file pair and line ranges, including copies
+within a crate and matches involving integration tests. It skips generated
+outputs and vendored code. The JSON is in `target/jscpd/jscpd-report.json`.
+These results are advisory. Share identical setup, such as creating a
+layered config project, in a test fixture. Keep independent test oracles
+and expected values local. Check whether two protocol mirrors have to
+evolve independently before sharing a definition.
 
 ### Git hooks
 
