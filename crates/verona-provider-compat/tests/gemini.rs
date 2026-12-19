@@ -6,8 +6,9 @@
 use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
+use verona_catalog::model::{Catalog, Modality};
 use verona_content::{
-    block::{ContentBlock, ToolResultBlock},
+    block::{ContentBlock, DocumentBlock, ImageBlock, MediaSource, ToolCallBlock, ToolResultBlock},
     item::{Item, Role},
 };
 use verona_provider::{
@@ -21,7 +22,7 @@ use verona_provider::{
     },
 };
 use verona_provider_compat::gemini::GeminiClient;
-use verona_types::{BilledTokens, ReasoningEffort};
+use verona_types::{BilledTokens, MediaType, ReasoningEffort};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path, query_param},
@@ -335,20 +336,149 @@ fn api_root_accepts_loopback_http_and_refuses_remote_http() {
 }
 
 #[test]
+fn bundled_gemma_declares_images_and_refuses_pdf_attachments() {
+    let client = GeminiClient::new().unwrap();
+    for id in ["gemma-4-26b-a4b-it", "gemma-4-31b-it"] {
+        let mut request = CanonicalRequest::new(id);
+        let capabilities = client.capabilities(&request.model);
+        assert!(capabilities.images && !capabilities.documents, "{id}");
+        request
+            .items
+            .push(RequestItem::new("pdf", Item::user(vec![pdf(None)])));
+        let error = client.lower(&request).unwrap_err();
+        assert!(error.to_string().contains("PDF input"), "{error}");
+    }
+}
+
+fn inline(media_type: MediaType) -> MediaSource {
+    MediaSource::Base64 {
+        media_type,
+        data: "YQ==".into(),
+    }
+}
+
+fn pdf(title: Option<&str>) -> ContentBlock {
+    DocumentBlock {
+        source: inline(MediaType::new("Application/PDF; name=manual.pdf").unwrap()),
+        title: title.map(str::to_owned),
+        context: None,
+        enable_citations: false,
+    }
+    .into()
+}
+
+fn with_part(block: ContentBlock, nested: bool) -> CanonicalRequest {
+    let mut request = question();
+    if nested {
+        let call = ToolCallBlock::new("call", "read", json!({}));
+        let result = ToolResultBlock::new("call", vec![block]);
+        request
+            .items
+            .push(RequestItem::new("call", Item::assistant(vec![call.into()])));
+        request
+            .items
+            .push(RequestItem::new("result", Item::user(vec![result.into()])));
+    } else {
+        request.items[0].item.content.push(block);
+    }
+    request
+}
+
+fn catalog_with(input: Modality) -> std::sync::Arc<Catalog> {
+    let bundled = verona_catalog::snapshot::bundled().unwrap();
+    let mut model = bundled.get("google", MODEL).unwrap().clone();
+    model.modalities.input = vec![Modality::Text, input];
+    Catalog::new(None, [model]).unwrap().into()
+}
+
+#[test]
+fn native_media_policy_covers_user_parts_and_function_results() {
+    let client = GeminiClient::new().unwrap();
+    let image: ContentBlock = ImageBlock {
+        source: inline(MediaType::IMAGE_PNG),
+    }
+    .into();
+    let text: ContentBlock = DocumentBlock {
+        source: MediaSource::Text {
+            media_type: MediaType::TEXT_PLAIN,
+            text: "plain document".into(),
+        },
+        title: None,
+        context: None,
+        enable_citations: false,
+    }
+    .into();
+    for images in [true, false] {
+        let adapter = client.clone().with_catalog(catalog_with(if images {
+            Modality::Image
+        } else {
+            Modality::Pdf
+        }));
+        let caps = adapter.capabilities(&MODEL.into());
+        assert_eq!((caps.images, caps.documents), (images, !images));
+        for nested in [true, false] {
+            let (accepted, refused, reason) = if images {
+                (image.clone(), pdf(Some("manual.pdf")), "PDF input")
+            } else {
+                (pdf(None), image.clone(), "image input")
+            };
+            let (_, body) = lower(&adapter, &with_part(accepted, nested));
+            assert!(body.to_string().contains("inlineData"));
+            let error = adapter.lower(&with_part(refused, nested)).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+            let (_, body) = lower(&adapter, &with_part(text.clone(), nested));
+            assert!(body.to_string().contains("plain document"));
+            assert!(!body.to_string().contains("inlineData"));
+        }
+        let error = adapter
+            .lower(&with_part(pdf(Some("private.pdf")), false))
+            .unwrap_err();
+        let reason = if images {
+            "PDF input"
+        } else {
+            "document title"
+        };
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(!error.to_string().contains("private.pdf"));
+    }
+    let unknown = client.with_catalog(Catalog::default().into());
+    let caps = unknown.capabilities(&MODEL.into());
+    assert!(caps.images && caps.documents);
+    lower(&unknown, &with_part(image, false));
+    lower(&unknown, &with_part(pdf(None), true));
+    let error = unknown
+        .lower(&with_part(pdf(Some("manual.pdf")), true))
+        .unwrap_err();
+    assert!(error.to_string().contains("annotation"), "{error}");
+}
+
+#[tokio::test]
+async fn a_catalog_change_keeps_frozen_gemini_bytes_dispatchable() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(ANSWER, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let adapter = client(&server).with_catalog(catalog_with(Modality::Pdf));
+    let request = with_part(pdf(None), false);
+    let (frozen, _) = lower(&adapter, &request);
+    let changed = adapter.with_catalog(catalog_with(Modality::Image));
+    assert!(changed.lower(&request).is_err());
+    answer(&changed, frozen.clone()).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[0].body, frozen.body);
+}
+
+#[test]
 fn lowering_maps_native_controls_media_and_cache_evidence() {
-    use verona_content::block::{DocumentBlock, ImageBlock, MediaSource};
     use verona_provider::request::CacheBreakpoint;
-    use verona_types::MediaType;
     let adapter = GeminiClient::new().unwrap();
     let mut request = question();
     request.preamble.system[0].cache_breakpoint = Some(CacheBreakpoint::default());
     request.output.stop_sequences = vec!["<done>".into()];
     request.output_schema = Some(json!({"type":"object","properties":{"value":{"type":"string"}}}));
     request.tool_choice = ToolChoice::None;
-    let inline = |media_type: MediaType| MediaSource::Base64 {
-        media_type,
-        data: "YQ==".into(),
-    };
     request.items[0].item.content.push(
         ImageBlock {
             source: inline(MediaType::IMAGE_PNG),

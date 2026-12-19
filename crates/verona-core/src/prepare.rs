@@ -2019,8 +2019,7 @@ mod tests {
         assert_eq!(observations(&selected(&fixture)), Observations::Absent);
     }
 
-    #[test]
-    fn pdf_tool_receipts_adapt_to_each_invocation_from_the_same_frozen_path() {
+    fn tool_pdf_fixture() -> (Fixture, ContentBlock) {
         use base64::prelude::{BASE64_STANDARD, Engine as _};
         let mut fixture = Fixture::new();
         fixture.add(&Item::user(vec![ContentBlock::text("Read the manual.")]));
@@ -2042,6 +2041,41 @@ mod tests {
         fixture.add(&Item::user(vec![
             verona_content::block::ToolResultBlock::new("doc", vec![document.clone()]).into(),
         ]));
+        (fixture, document)
+    }
+
+    #[test]
+    fn gemini_prepares_a_titled_tool_pdf_against_the_selected_model() {
+        let adapter = verona_provider_compat::gemini::GeminiClient::new().unwrap();
+        let (fixture, document) = tool_pdf_fixture();
+        for (model, supported) in [("gemma-4-31b-it", false), ("gemini-4-carbon", true)] {
+            let prepared = fixture.prepare_for(model, &NoHooks, &adapter).unwrap();
+            let body: Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
+            let reply = &body["contents"][2]["parts"][0]["functionResponse"];
+            let ContentBlock::ToolResult(result) = &prepared.request.items[2].item.content[0]
+            else {
+                panic!("expected tool result")
+            };
+            if supported {
+                assert_eq!(result.content[1], document);
+                assert_eq!(
+                    reply["parts"][0]["inlineData"]["displayName"],
+                    "fixture.pdf"
+                );
+            } else {
+                assert!(reply["parts"].is_null());
+                assert!(
+                    reply["response"]["output"]
+                        .to_string()
+                        .contains("second page text")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pdf_tool_receipts_adapt_to_each_invocation_from_the_same_frozen_path() {
+        let (fixture, document) = tool_pdf_fixture();
         for documents in [true, false, true] {
             let adapter = ScriptedProvider::new(Script::new().capabilities(Capabilities {
                 documents,

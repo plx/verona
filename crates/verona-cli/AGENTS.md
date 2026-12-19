@@ -37,6 +37,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Read credentials, provider endpoints, `chat_completions` registrations
   and `instructions.external_imports` from `Config::host_settings`, and
   anything that starts a process from `Config::execution_settings`.
+- Build native transports through `BuiltinProvider::cataloged` in
+  `crates/verona-cli/src/settings/providers.rs` so a resumed session can
+  restore its catalog and reuse the connection pool.
 - Add every credential value the CLI resolves to the one `SecretList`
   (`provider_logging`, `crates/verona-cli/src/run/setup.rs`) with
   `add_credential`.

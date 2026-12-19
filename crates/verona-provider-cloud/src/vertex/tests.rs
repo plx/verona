@@ -820,6 +820,42 @@ async fn google_managed_claude_loads_manuals_and_keeps_ordinary_system_messages(
 }
 
 #[tokio::test]
+async fn vertex_gemini_keeps_its_own_inline_media_support() {
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    let mut request = question(GEMINI);
+    let capabilities = client.capabilities(&request.model);
+    assert!(capabilities.images && capabilities.documents);
+    let pdf = ContentBlock::Document(DocumentBlock {
+        source: MediaSource::Base64 {
+            media_type: MediaType::APPLICATION_PDF,
+            data: "YQ==".into(),
+        },
+        title: None,
+        context: None,
+        enable_citations: false,
+    });
+    tool_turn(&mut request, "read", pdf);
+    let wire = client.lower(&request).unwrap();
+    let body: Value = serde_json::from_slice(&wire.body).unwrap();
+    assert_eq!(
+        body["contents"][2]["parts"][0]["functionResponse"]["parts"][0]["inlineData"]["mimeType"],
+        "application/pdf"
+    );
+    let ContentBlock::ToolResult(result) = &mut request.items[2].item.content[0] else {
+        panic!("tool result")
+    };
+    let ContentBlock::Document(doc) = &mut result.content[0] else {
+        panic!("PDF")
+    };
+    doc.title = Some("manual.pdf".into());
+    assert!(matches!(
+        client.lower(&request),
+        Err(LowerError::Unsupported { .. })
+    ));
+}
+
+#[tokio::test]
 async fn google_managed_claude_requires_inline_media_in_messages_and_results() {
     let server = MockServer::start().await;
     let credentials = Rotating::default();

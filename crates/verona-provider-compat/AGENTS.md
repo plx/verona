@@ -18,6 +18,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   new error path gets a test that a private string does not leak.
 - Chat Completions maps an error payload with one function
   (`chat::classify`) on the HTTP and stream paths.
+- Use `GeminiClient::media_inputs` in
+  `crates/verona-provider-compat/src/gemini.rs` for native Google
+  capabilities and lowering, including function responses. Keep the
+  original inline media profile for unknown models and for Vertex.
 - Status fallbacks come from `verona-provider`. Today `chat::http_error` and
   `gemini::error::response` keep their own tables (#748).
 - A change in lowered bytes bumps that adapter's version, including
