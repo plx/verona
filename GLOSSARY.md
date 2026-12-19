@@ -160,8 +160,8 @@ the provider's checked root or a `BaseUrlError` naming its variable.
 ### Session, project and workspace
 
 - **Session**: spec sections 2 and 3.7. Type: `SessionId`. The `Journal` trait
-  takes a session as `&str`, and `StoredEvent.session` is a `String`
-  (`crates/verona-store/src/journal.rs`); #763 types them.
+  takes a `&SessionId`, and `StoredEvent.session` is a `SessionId`
+  (`crates/verona-store/src/journal.rs`).
 - **Project**: spec sections 2 and 3.7. The code has two project identities,
   both `String`, and #784 types them. Both have the form
   `<name>-<16 hex digits>`, or the 16 digits alone when the name part is

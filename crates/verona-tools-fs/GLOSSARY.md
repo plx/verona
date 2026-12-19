@@ -19,14 +19,12 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   [content digest](../../GLOSSARY.md#digests) as a tool saw it. It is not a file checkpoint; see
   [snapshot](../../GLOSSARY.md#other-words-with-more-than-one-meaning).
 - **Text format**: `TextFormat` (`crates/verona-tools-fs/src/text.rs`), the
-  encoding, byte order mark and `LineEnding` that `decode` found, so that
-  `TextFormat::encode` writes text back the same way. Tools edit
-  `Decoded::normalized` text, which uses `\n` only.
+  encoding, byte order mark and preferred `LineEnding` that `decode` found.
+  `TextFormat::encode` converts all line endings to that style.
+  `TextFormat::encode_verbatim` keeps each ending as supplied.
 - **Dominant line ending**: `LineEndingCounts::dominant`, the most common
-  style; ties go to `\n`, then `\r\n`. Edits write new line breaks in it.
-  `apply_patch` uses the first style in the file instead
-  (`crates/verona-tools-patch/src/text_file.rs`); #746 gives both tools this
-  policy.
+  style. Ties favor `\n`, then `\r\n`. Edits and `apply_patch`
+  (`crates/verona-tools-patch/src/text_file.rs`) use it for new line breaks.
 - **Binary**: what `classify` (`crates/verona-tools-fs/src/detect.rs`) calls
   a file whose first `SNIFF_LEN` (8 KiB) bytes hold a zero byte outside
   UTF-16, many control characters, or a PDF header. `FileLimits` caps a

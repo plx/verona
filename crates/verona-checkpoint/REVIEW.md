@@ -18,12 +18,12 @@ to `verona-checkpoint`.
   workspace root only as a `CheckpointPath`: normal components only, and no
   `.git`. `tree::relative` makes one from Git's names, and a stored
   `Snapshot.skipped` runs the same check when it is read.
-- A capture failure keeps its cause. `Workspace::capture` returns `Option` by
-  design, because a missing reference means drift is unknown (spec 8.7), but
-  the error is logged or exposed, not dropped. Today `Evidence::capture` calls
-  `.ok()`, and one oversized untracked file with a non-UTF-8 name fails every
-  capture (#737). Skipped names stay exact, because `restore_files` protects
-  them. ([spec](../../docs/spec/data-model.md))
+- On failure `Workspace::capture` returns `None`, so drift is unknown
+  (spec 8.7). `Evidence::capture_error` exposes the cause and
+  `Checkpoints::observe` (`crates/verona-core/src/checkpoints.rs`) logs a
+  warning. `Snapshot.skipped` stores non-UTF-8 names as `{"bytes":"<hex>"}`.
+  Skipped names stay exact, because `restore_files` protects them.
+  ([spec](../../docs/spec/data-model.md))
 - `git::inspect` (`src/git.rs`) returns `Ok(None)` only if discovery finds
   no repository. A bare repository, a failed status walk or an unreadable
   HEAD returns an error that the caller can report.

@@ -41,5 +41,4 @@ to `verona-prompt`.
   read stops at `source_bytes + 1`. The resolver holds no credentials. Replay
   uses the stored `Attachment` and never reads the path or URL again. The
   client comes from `HttpClient::with_redirect_policy`, so it keeps the shared
-  connect timeout and user agent. Today a literal path that contains `#L` and
-  a digit parses as a selection (#734).
+  connect timeout and user agent.

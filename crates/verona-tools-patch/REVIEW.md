@@ -26,9 +26,11 @@ to `verona-tools-patch`.
   `tests/fixtures/codex-scenarios.json` and `codex-line-cases.json` are
   upstream data and pass without edits; when a change breaks one, stop and say
   so on the issue. ([AGENTS.md](../../AGENTS.md#working-agreement))
-- Patch and the edit tools insert line breaks the same way. Today patch takes
-  the file's first line ending, through a private `LineEnding`
-  (`SourceFile::parse`), and reads only UTF-8 (#746).
+- Patch updates and edits use `LineEndingCounts::dominant` from
+  `verona_tools_fs::text` for inserted lines (`SourceFile::parse` in
+  `src/text_file.rs`). `decode_for_update` (`src/lib.rs`) refuses a lossy
+  decode. `TextFormat::encode_verbatim` preserves the file's encoding,
+  byte order mark and unchanged line endings.
 - `MAX_BYTES` (16 MiB) bounds the patch text and each file, in bytes, and files
   are read with `read_prefix` so a growing file cannot pass it. Messages state
   the limit by formatting `MAX_BYTES` as a `ByteSize`, never as a literal.

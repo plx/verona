@@ -26,11 +26,11 @@ to `verona-tools-fs`.
   that applies to it, or it silently loses that check. `read`, `view_image`,
   `glob`, `list` and `grep` declare `ToolMeta::read_only()`, so they run
   without approval and in plan mode. (#765, #766)
-- Edits keep bytes nobody edited. They work on `Decoded::normalized` and write
-  back with `TextFormat::encode`, which keeps the encoding, byte order mark and
-  line endings, and new line breaks take `LineEndingCounts::dominant`. A file
-  that `decode` marks `lossy` is refused. Today `apply_patch` inserts the
-  file's first line ending instead (#746).
+- Edits keep bytes nobody edited. They match on a normalized view and splice
+  into `Decoded.text` (`src/edit.rs`). Edits and patch updates refuse a
+  `lossy` decode, use `LineEndingCounts::dominant` for new line breaks and
+  write with `TextFormat::encode_verbatim` to preserve the encoding, byte
+  order mark and unchanged line endings.
 - Model-facing text is stable. The read tool's line prefix
   (`{number:>width$}\t` in `src/read.rs`) and `strip_line_numbers`
   (`src/edit.rs`) change together. Results come in path order so that paging is
