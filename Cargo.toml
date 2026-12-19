@@ -395,7 +395,7 @@ clap = { version = "4.6", features = ["derive"] }
 
 # Testing (#5, #44).
 proptest = "1.12.0"
-bolero = "0.12"
+bolero = "0.13"
 tempfile = "3.27.0"
 insta = { version = "1.49.0", features = ["json", "redactions"] }
 # Source convention checks (crates/verona-core/tests/conventions/). All three
