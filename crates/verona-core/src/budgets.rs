@@ -24,7 +24,7 @@ use verona_model::{
     refs::{ActorRef, Timestamp},
 };
 use verona_prompt::notices::Notice;
-use verona_types::{BilledTokens, MicroUsd};
+use verona_types::{BilledTokens, MicroUsd, Millis};
 
 use crate::{
     api,
@@ -44,7 +44,7 @@ pub struct Quota {
     /// Estimated provider token cost in millionths of one USD.
     pub cost_microusd: Option<MicroUsd>,
     /// Wall-clock milliseconds since the session or scope was created.
-    pub elapsed_ms: Option<u64>,
+    pub elapsed_ms: Option<Millis>,
     /// Distinct model invocations, including fallbacks. HTTP retries belong to one invocation.
     pub iterations: Option<u64>,
 }
@@ -143,7 +143,7 @@ impl Metric {
         match self {
             Self::Tokens => quota.tokens.map(BilledTokens::get),
             Self::CostMicrousd => quota.cost_microusd.map(MicroUsd::get),
-            Self::ElapsedMs => quota.elapsed_ms,
+            Self::ElapsedMs => quota.elapsed_ms.map(Millis::get),
             Self::Iterations => quota.iterations,
         }
     }
@@ -561,12 +561,52 @@ mod tests {
     }
 
     #[test]
+    fn elapsed_budget_keeps_the_recorded_json_and_host_toml() {
+        let json = r#"{"tokens":null,"cost_microusd":null,"elapsed_ms":18446744073709551615,"iterations":null}"#;
+        let max: Quota = serde_json::from_str(json).unwrap();
+        assert_eq!(Metric::ElapsedMs.limit(&max), Some(u64::MAX));
+        assert_eq!(serde_json::to_string(&max).unwrap(), json);
+        assert!(serde_json::from_str::<Quota>(r#"{"elapsed_ms":18446744073709551616}"#).is_err());
+
+        // The host loads settings through toml::Value, whose integers are signed.
+        for (toml, expected) in [
+            ("", None),
+            ("elapsed_ms = 0\n", Some(0)),
+            (
+                "elapsed_ms = 9223372036854775807\n",
+                Some(i64::MAX.unsigned_abs()),
+            ),
+        ] {
+            let value: toml::Value = toml::from_str(toml).unwrap();
+            let quota: Quota = value.try_into().unwrap();
+            assert_eq!(Metric::ElapsedMs.limit(&quota), expected);
+            assert_eq!(toml::to_string(&quota).unwrap(), toml);
+        }
+        assert!(toml::from_str::<toml::Value>("elapsed_ms = 9223372036854775808").is_err());
+        assert!(toml::from_str::<Quota>("elapsed_ms = -1").is_err());
+    }
+
+    #[test]
+    fn elapsed_budget_tightens_an_inherited_session_limit() {
+        let limits: Limits =
+            toml::from_str("[session]\nelapsed_ms = 120000\n[child]\nelapsed_ms = 60000\n")
+                .unwrap();
+        let inherited = limits.session.tightened(limits.child);
+        assert_eq!(Metric::ElapsedMs.limit(&inherited), Some(60_000));
+        assert_eq!(inherited.tightened(limits.session), inherited);
+        assert_eq!(inherited.tightened(Quota::default()), inherited);
+        let zero: Quota = toml::from_str("elapsed_ms = 0").unwrap();
+        assert_eq!(inherited.tightened(zero), zero);
+    }
+
+    #[test]
     fn scope_limits_inherit_each_metric_and_keep_explicit_zero() {
         use verona_model::id::{IdGen, SequentialIdGen};
 
         let id = SequentialIdGen::new().next_id();
         let scope = Quota {
             tokens: Some(BilledTokens::new(700)),
+            elapsed_ms: Millis::new(45_000),
             iterations: Some(4),
             ..Quota::default()
         };
@@ -579,7 +619,10 @@ mod tests {
         limits.scopes.entry(id).or_default().tokens = Some(BilledTokens::ZERO);
         let quota = limits.quota(Some(id));
         assert_eq!(quota.tokens, Some(BilledTokens::ZERO));
+        assert_eq!(Metric::ElapsedMs.limit(&quota), Some(45_000));
         assert_eq!(quota.iterations, Some(4));
+        limits.scopes.entry(id).or_default().elapsed_ms = Millis::new(0);
+        assert_eq!(Metric::ElapsedMs.limit(&limits.quota(Some(id))), Some(0));
     }
 
     #[test]

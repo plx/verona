@@ -17,6 +17,7 @@ use verona_tools::{
     registry::{ToolOrigin, ToolRegistry},
     source::{SourceTrust, SourceUpdate, ToolSource},
 };
+use verona_types::Millis;
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -57,7 +58,7 @@ async fn complete_catalogues_expire_at_the_shortest_ttl_and_never_cross_connecti
         let source = connect(dir.path(), mode).await;
         let listing = source.list_with_snapshot().await.unwrap();
         let snapshot: Snapshot = serde_json::from_value(listing.snapshot.unwrap()).unwrap();
-        assert_eq!(snapshot.ttl_ms, expected_ttl);
+        assert_eq!(snapshot.ttl_ms, Millis::new(expected_ttl).unwrap());
         assert_eq!(snapshot.cache_scope, scope);
         assert_eq!(snapshot.offered, listing.tools);
         assert_eq!(reads(dir.path()), 2);

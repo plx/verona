@@ -51,7 +51,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - The client's command id is `verona-protocol`'s `CommandId`, imported as
   `ClientCommandId`, and `Approvals` keys approvals by `String`. #780 types
   both.
-- Keep `Quota.tokens` in `BilledTokens`.
+- Use `BilledTokens` and `Millis` in `Quota`.
 
 ## Tests
 

@@ -56,9 +56,6 @@ R1.id	crates/verona-tools-patch/src/selection.rs	impl EditPolicy::fn select.mode
 R1.id	crates/verona-tools-web/src/search.rs	fn claude_search.model	1
 R1.id	crates/verona-tools-web/src/search.rs	fn responses_search.model	1
 R1.id	crates/verona-tools/src/tool.rs	impl ToolVariant::fn select.model	1
-R2.time	crates/verona-core/src/budgets.rs	struct Quota.elapsed_ms	1
-R2.time	crates/verona-mcp/src/catalog.rs	struct Hints.ttl_ms	1
-R2.time	crates/verona-mcp/src/catalog.rs	struct Snapshot.ttl_ms	1
 R2.time	crates/verona-model/src/id.rs	impl SequentialIdGen::fn starting_at.start_millis	1
 R2.time	crates/verona-model/src/id.rs	struct SequentialIdGen.start_millis	1
 R2.time	crates/verona-testkit/src/golden.rs	struct TestClock.tick_millis	1
