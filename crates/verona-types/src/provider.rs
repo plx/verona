@@ -1,13 +1,33 @@
 //! Provider registration and model names (#759), adapter identities and
-//! binding namespaces (#785).
+//! binding namespaces (#785), reasoning item and file ids (#1007).
 //!
 //! # Rules
 //!
-//! All four names stay bare strings in recorded requests. A [`ProviderId`]
+//! All these ids stay bare strings in recorded requests. A [`ProviderId`]
 //! selects a registration, a [`ModelId`] selects one of its models, and an
 //! [`AdapterId`] identifies the adapter that lowered a request. Only a
 //! [`BindingNamespace`] identifies a reader of provider-native content.
 //! The built-in clients use the same spelling for all three provider names.
+//!
+//! Providers choose the text of [`ReasoningItemId`] and [`ProviderFileId`].
+//! Preserve every string exactly and leave input checks to the adapter.
+//! The ids remain distinct even when their text matches.
+//!
+//! ```
+//! use verona_types::{ProviderFileId, ReasoningItemId};
+//!
+//! let item = ReasoningItemId::new("xyz");
+//! let file = ProviderFileId::new("xyz");
+//! let _: (ReasoningItemId, ProviderFileId) = (item, file);
+//! ```
+//!
+//! ```compile_fail,E0308
+//! use verona_types::{ProviderFileId, ReasoningItemId};
+//!
+//! let item = ReasoningItemId::new("xyz");
+//! let file = ProviderFileId::new("xyz");
+//! let _: (ReasoningItemId, ProviderFileId) = (file, item);
+//! ```
 
 use std::sync::LazyLock;
 
@@ -87,6 +107,16 @@ crate::string_id! {
     /// A model id is unique only within its provider, so code that looks a
     /// model up takes a [`ProviderId`] as well.
     pub struct ModelId(String);
+}
+
+crate::string_id! {
+    /// A provider's opaque id for one returned reasoning item.
+    pub struct ReasoningItemId(String);
+}
+
+crate::string_id! {
+    /// A file in a provider's store, referenced by media and citations.
+    pub struct ProviderFileId(String);
 }
 
 #[cfg(test)]
