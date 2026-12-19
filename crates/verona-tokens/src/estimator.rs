@@ -185,56 +185,101 @@ pub trait TokenEstimator: fmt::Debug + Send + Sync {
         Ok(None)
     }
 
-    /// Returns the longest prefix of `text` that fits in `budget` tokens.
-    ///
-    /// See [`fit_to_budget`] for the guarantees.
+    /// Returns a prefix of `text` within `budget`. See [`fit_to_budget`]
+    /// for when the prefix is guaranteed to be the longest that fits.
     fn fit_to_budget<'a>(&self, text: &'a str, budget: BaselineTokens) -> &'a str {
         fit_to_budget(self, text, budget)
     }
 }
 
-/// Returns a prefix of `text`, cut on a `char` boundary, whose count under
-/// `estimator` is at most `budget`.
+/// Returns a prefix of `text` ending on a `char` boundary within the
+/// baseline token budget.
 ///
-/// The budget is a baseline count, as the estimator's counts are. To fit
-/// text into room left under a billed limit, convert that difference with
-/// [`BilledTokens::as_marginal_baseline`](verona_types::BilledTokens::as_marginal_baseline).
+/// The prefix is the longest that fits if appending characters never
+/// reduces the count. Otherwise it still fits but may be shorter. See
+/// [`fit_suffix`] for the corresponding cut from the other end.
 ///
-/// Estimators may return counts without token boundaries, so this searches
-/// on counts: a binary search over prefix lengths that only ever keeps a
-/// prefix it has counted and found within budget. The result therefore never
-/// exceeds the budget. When counts grow with prefix length, as they do for
-/// the heuristic, the result is also the longest prefix that fits; when they
-/// do not, it is still within budget but may be shorter than the best cut.
-///
-/// The empty prefix is assumed to fit, as every estimator counts the empty
-/// string as zero tokens.
+/// To fit text into room left under a billed limit, convert that difference
+/// with [`BilledTokens::as_marginal_baseline`](verona_types::BilledTokens::as_marginal_baseline).
 pub fn fit_to_budget<'a, E>(estimator: &E, text: &'a str, budget: BaselineTokens) -> &'a str
 where
     E: TokenEstimator + ?Sized,
 {
-    let fits = |end: usize| estimator.count_text(&text[..end]).tokens <= budget;
-    if fits(text.len()) {
-        return text;
+    Side::Prefix.fit(estimator, text, budget)
+}
+
+/// Returns a suffix of `text` starting on a `char` boundary within the
+/// baseline token budget.
+///
+/// The suffix is the longest that fits if prepending characters never
+/// reduces the count. Otherwise it still fits but may be shorter. See
+/// [`fit_to_budget`] for the corresponding prefix.
+pub fn fit_suffix<'a, E>(estimator: &E, text: &'a str, budget: BaselineTokens) -> &'a str
+where
+    E: TokenEstimator + ?Sized,
+{
+    Side::Suffix.fit(estimator, text, budget)
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Prefix,
+    Suffix,
+}
+
+impl Side {
+    fn fit<'a>(
+        self,
+        estimator: &(impl TokenEstimator + ?Sized),
+        text: &'a str,
+        budget: BaselineTokens,
+    ) -> &'a str {
+        if estimator.count_text(text).tokens <= budget {
+            return text;
+        }
+        // The empty slice fits by contract. Keep one fitting boundary and
+        // one over budget, even when counts fall as the slice grows.
+        let (mut fits, mut over) = match self {
+            Self::Prefix => (0, text.len()),
+            Self::Suffix => (text.len(), 0),
+        };
+        loop {
+            let mid = self.probe(text, fits, over);
+            if mid == over {
+                return self.slice(text, fits);
+            }
+            if estimator.count_text(self.slice(text, mid)).tokens <= budget {
+                fits = mid;
+            } else {
+                over = mid;
+            }
+        }
     }
-    // Invariant: `text[..lo]` fits (or `lo` is zero), and `text[..hi]` does not.
-    let mut lo = 0;
-    let mut hi = text.len();
-    loop {
-        let mut mid = text.floor_char_boundary(lo + (hi - lo) / 2);
-        if mid <= lo {
-            mid = text.ceil_char_boundary(lo + 1);
-        }
-        if mid >= hi {
-            break;
-        }
-        if fits(mid) {
-            lo = mid;
-        } else {
-            hi = mid;
+
+    fn slice(self, text: &str, boundary: usize) -> &str {
+        match self {
+            Self::Prefix => &text[..boundary],
+            Self::Suffix => &text[boundary..],
         }
     }
-    &text[..lo]
+
+    // Round the byte midpoint down in both directions, then snap toward
+    // the fitting boundary. The order matters for nonmonotone counts.
+    fn probe(self, text: &str, fits: usize, over: usize) -> usize {
+        let mid = fits.midpoint(over);
+        let boundary = match self {
+            Self::Prefix => text.floor_char_boundary(mid),
+            Self::Suffix => text.ceil_char_boundary(mid),
+        };
+        if boundary != fits {
+            return boundary;
+        }
+        // Advance one character or reach the other boundary and stop.
+        match self {
+            Self::Prefix => text.ceil_char_boundary(fits + 1),
+            Self::Suffix => text.floor_char_boundary(fits - 1),
+        }
+    }
 }
 
 /// Maps providers and models to tokenizer families, and tokenizer families
@@ -321,8 +366,7 @@ mod tests {
     use super::*;
     use crate::testing::PerChar;
 
-    /// Counts that are not monotonic in prefix length, like a BPE tokenizer
-    /// whose merges make a longer prefix cheaper.
+    /// A BPE merge can make a longer prefix or suffix cheaper.
     #[derive(Debug)]
     struct Bumpy;
 
@@ -346,34 +390,80 @@ mod tests {
         assert_eq!(est.fit_to_budget("", BaselineTokens::ZERO), "");
     }
 
-    #[test]
-    fn fit_finds_longest_prefix_for_monotonic_counts() {
-        let est = PerChar::new(TokenizerFamily::from_static("c"));
-        for chars in 0..12 {
-            let budget = u64::try_from(chars).expect("small");
-            let cut = est.fit_to_budget("héllo wörld", BaselineTokens::new(budget));
-            let expected: String = "héllo wörld".chars().take(chars).collect();
-            assert_eq!(cut, expected, "budget {budget}");
-        }
-    }
+    const TEXTS: &[&str] = &[
+        "",
+        "a",
+        "é",
+        "日",
+        "🙂",
+        "héllo wörld",
+        "e\u{301}x生日🙂",
+        "🙂aé日b🙂é",
+        "日本語のテキスト🙂と絵文字🎉",
+        "abcdefghijklmnopqrstuvwxyz0123456789",
+    ];
 
     #[test]
-    fn fit_cuts_on_char_boundaries() {
-        let est = HeuristicEstimator::new();
-        let text = "日本語のテキスト🙂と絵文字🎉";
-        for budget in 0..20 {
-            let cut = est.fit_to_budget(text, BaselineTokens::new(budget));
-            assert!(text.is_char_boundary(cut.len()));
+    fn monotone_fits_match_an_exhaustive_search_of_character_boundaries() {
+        let counters: [&dyn TokenEstimator; 2] = [&PerChar::default(), &HeuristicEstimator::new()];
+        for est in counters {
+            for &text in TEXTS {
+                for n in 0..=text.len() as u64 + 1 {
+                    let budget = BaselineTokens::new(n);
+                    let mut boundaries = text.char_indices().map(|(i, _)| i).chain([text.len()]);
+                    let end = boundaries
+                        .clone()
+                        .rfind(|&i| est.count_text(&text[..i]).tokens <= budget)
+                        .expect("the empty prefix fits");
+                    let start = boundaries
+                        .find(|&i| est.count_text(&text[i..]).tokens <= budget)
+                        .expect("the empty suffix fits");
+                    assert_eq!(
+                        (
+                            est.fit_to_budget(text, budget),
+                            fit_suffix(est, text, budget)
+                        ),
+                        (&text[..end], &text[start..]),
+                        "{est:?}, {text:?}, budget {budget}"
+                    );
+                }
+            }
         }
     }
 
     #[test]
     fn fit_never_exceeds_budget_for_non_monotonic_counts() {
-        let text = "abcdefghijklmnopqrstuvwxyz0123456789";
-        for budget in 0..40 {
-            let budget = BaselineTokens::new(budget);
-            let cut = Bumpy.fit_to_budget(text, budget);
-            assert!(Bumpy.count_text(cut).tokens <= budget, "budget {budget}");
+        for &text in TEXTS {
+            for n in 0..=text.len() as u64 + 1 {
+                let budget = BaselineTokens::new(n);
+                let head = Bumpy.fit_to_budget(text, budget);
+                let tail = fit_suffix(&Bumpy, text, budget);
+                assert!(text.starts_with(head) && text.ends_with(tail));
+                for cut in [head, tail] {
+                    assert!(
+                        Bumpy.count_text(cut).tokens <= budget,
+                        "{text:?}, budget {budget}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bumpy_keeps_the_original_midpoint_rounding_and_whole_text_check() {
+        // Captured from the separate searches before #1045. With five
+        // bytes the same midpoint probes two prefix bytes and three suffix
+        // bytes. Bumpy counts those slices as two tokens and one token.
+        for (text, n, head, tail) in [
+            ("aaaaa", 1, "a", "aaa"),
+            ("aaaa日", 4, "aaaa", "aaa日"),
+            ("aaaé日", 3, "aaa", "aé日"),
+            ("éééé", 3, "é", "é"),
+            ("aaéé", 3, "aaéé", "aaéé"),
+        ] {
+            let budget = BaselineTokens::new(n);
+            assert_eq!(Bumpy.fit_to_budget(text, budget), head);
+            assert_eq!(fit_suffix(&Bumpy, text, budget), tail);
         }
     }
 

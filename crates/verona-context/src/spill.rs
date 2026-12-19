@@ -57,7 +57,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use verona_store::objects::{ObjectError, ObjectStore};
-use verona_tokens::estimator::{TokenEstimator, fit_to_budget};
+use verona_tokens::estimator::{TokenEstimator, fit_suffix, fit_to_budget};
 use verona_tools::result::{ToolContent, ToolResult};
 use verona_types::{BaselineTokens, ByteSize, LineNumber, MediaType, ZeroLineNumber};
 
@@ -656,38 +656,6 @@ fn line_start(text: &str, line: LineNumber) -> usize {
         .map_or(text.len(), |(index, _)| index + 1)
 }
 
-/// The longest suffix of `text`, starting on a `char` boundary, whose count
-/// under `estimator` is at most `budget`. The mirror of [`fit_to_budget`].
-fn fit_suffix<'a>(
-    estimator: &(impl TokenEstimator + ?Sized),
-    text: &'a str,
-    budget: BaselineTokens,
-) -> &'a str {
-    let fits = |start: usize| estimator.count_text(&text[start..]).tokens <= budget;
-    if fits(0) {
-        return text;
-    }
-    // Invariant: `text[hi..]` fits (or `hi` is the end), and `text[lo..]`
-    // does not.
-    let mut lo = 0;
-    let mut hi = text.len();
-    loop {
-        let mut mid = text.ceil_char_boundary(lo + (hi - lo) / 2);
-        if mid >= hi {
-            mid = text.floor_char_boundary(hi - 1);
-        }
-        if mid <= lo {
-            break;
-        }
-        if fits(mid) {
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    &text[hi..]
-}
-
 /// `percent` percent of `value`, rounded down, without overflow.
 fn percent_of(value: u64, percent: u8) -> u64 {
     let scaled = u128::from(value) * u128::from(percent) / 100;
@@ -834,6 +802,23 @@ mod tests {
         assert_eq!(
             out.text,
             "[... 400 bytes elided (lines 1-40, about 134 tokens). The full output (400 bytes, 40 lines) is saved as spill:87da16d7bbd433af18220941a9583b1b07f577e38c8908fb7bc321bf5de5f313; read that handle to see the elided part.]\n"
+        );
+    }
+
+    #[test]
+    fn token_limited_spill_keeps_the_same_complete_lines_around_the_marker() {
+        let (spiller, _) = spiller(SpillPolicy::new(test_limits(1_000, 87)));
+        let line = "éa🙂日e\u{301}\n";
+        let text = line.repeat(40);
+        let out = spill(&spiller, "shell", &text);
+        assert_consistent(&spiller, &text, &out);
+        // Captured with the two separate searches before #1045.
+        assert_eq!((out.record.head_bytes, out.record.tail_bytes), (14, 14));
+        assert_eq!(
+            out.text,
+            format!(
+                "{line}[... 532 bytes elided (lines 2-39, about 178 tokens). The full output (560 bytes, 40 lines) is saved as spill:23e2f7f2d697be47f2dee83ffe1380416f45e5c1c1913d4ff46fc98842c1b3c9; read that handle to see the elided part.]\n{line}"
+            )
         );
     }
 
@@ -1165,6 +1150,17 @@ mod tests {
                 assert_eq!((part.first_line, part.last_line), (None, None));
             }
         }
+    }
+
+    #[test]
+    fn a_zero_token_page_still_advances_one_character() {
+        let (spiller, _) = spiller(SpillPolicy::new(test_limits(100, 0)));
+        let handle = spill(&spiller, "shell", "🙂a").record.handle;
+        let page = spiller
+            .read(&handle, ReadWindow::Bytes { offset: 0, len: 5 })
+            .expect("reads");
+        assert_eq!(page.text, "🙂");
+        assert!(page.cut_short);
     }
 
     #[test]

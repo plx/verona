@@ -4,9 +4,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Ownership
 
-- Owns offline token estimation (`TokenEstimator`, `EstimatorRegistry`,
-  `fit_to_budget` in `crates/verona-tokens/src/estimator.rs`), the Claude
-  and OpenAI tokenizers, `CountCache` and calibration (`InputEstimate`).
+- Owns offline token estimation (`TokenEstimator`, `EstimatorRegistry`),
+  prefix and suffix fitting (`fit_to_budget` and `fit_suffix` in
+  `crates/verona-tokens/src/estimator.rs`), the Claude and OpenAI tokenizers,
+  `CountCache` and calibration (`InputEstimate`).
 - `verona-provider` depends on this crate, so outside tests it uses no
   provider or catalog type. The Anthropic count endpoint is
   `AnthropicClient::token_estimator`, in that adapter.
