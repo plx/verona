@@ -704,15 +704,19 @@ fn cut_after(plan: &mut VecDeque<Planned>, events: usize, error: ProviderError) 
     plan.push_back(Planned::Fail(error));
 }
 
-/// The events that stream `block` as block `index`.
 /// The block index after `index`. Scripts are written by hand and never come
 /// near the last block index.
+#[expect(
+    clippy::expect_used,
+    reason = "a script is test data written by hand, so one that runs past the last block index fails the test"
+)]
 fn after(index: BlockIndex) -> BlockIndex {
     index
         .checked_next()
         .expect("a script stays below the last block index")
 }
 
+/// The events that stream `block` as block `index`.
 fn block_events(index: BlockIndex, block: ContentBlock, chunking: Chunking) -> Vec<ProviderEvent> {
     match block {
         ContentBlock::Text(text) => {
