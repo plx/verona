@@ -27,9 +27,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   depth and node checks in `select`. `prompt` and `query` limits count
   characters. Messages format each limit from its constant, a byte limit
   through `ByteSize`.
-- `Registration` is frozen in each epoch: keep its fields, serde form and
-  the hashed URL text. Today the hash is a bare `[u8; 32]`; #761 types it
-  and keeps its form.
+- Keep `Registration` frozen across epochs. `SearchEndpointDigest` in
+  `crates/verona-tools-web/src/search.rs` hashes the parsed URL text.
+  Preserve its 32-integer array and `null` for no fallback.
 - `hosted_tool` matches the adapter ids `anthropic` and `openai` on
   purpose: hosted search is per provider, not per dialect, and #731 leaves
   this match alone. A model added to `claude_search` or `responses_search`

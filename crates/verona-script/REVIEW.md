@@ -26,8 +26,8 @@ to `verona-script`.
   logged, serialized or copied into another type that derives `Debug` (#755
   gives it its own type). ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - `ToolStubs::from_registry` hashes each origin, local name, definition and
-  declaration in registry order. The epoch freezes the fingerprint in the
-  script tool's source (`with_scripts`,
+  declaration in registry order. The epoch freezes `StubFingerprint` as
+  bare hex in the script tool's source (`with_scripts`,
   `crates/verona-core/src/scheduler/scripts.rs`), and typed snapshots are bound
   to it, so a PR that changes the hashed values, their serde form or the output
   of `render::declaration` says so. A tool has three names here: qualified,

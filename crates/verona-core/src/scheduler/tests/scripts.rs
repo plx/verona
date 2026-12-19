@@ -244,7 +244,7 @@ async fn declarations_exclude_control_tools_and_an_untyped_backend_cannot_call_t
     }
 }
 
-struct Wait;
+struct Wait(Value);
 
 #[async_trait]
 impl Tool for Wait {
@@ -255,7 +255,7 @@ impl Tool for Wait {
         "Wait cooperatively for cancellation."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object"})
+        self.0.clone()
     }
     fn meta(&self) -> ToolMeta {
         ToolMeta::read_only()
@@ -270,7 +270,11 @@ impl Tool for Wait {
 async fn elapsed_expiry_cancels_parent_and_current_call_without_resuming() {
     for range in ["session", "scope"] {
         let script = Script::new().turn(enter()).turn(run(r#"["hold","hold"]"#));
-        let (mut agent, _) = scripted(script, MemoryRuntime, vec![Arc::new(Wait)]);
+        let (mut agent, _) = scripted(
+            script,
+            MemoryRuntime,
+            vec![Arc::new(Wait(json!({"type":"object"})))],
+        );
         let config = verona_config::load::Loader::new()
             .flag(format!("budgets.{range}.elapsed_ms=60000"))
             .load()
@@ -312,6 +316,68 @@ proptest::proptest! {
             assert_eq!(result["is_error"]==true, n>LIMITS.host_calls);
         });
     }
+}
+
+#[tokio::test]
+async fn frozen_script_binding_preserves_the_source_and_rejects_schema_drift() {
+    let configured_tools = |schema| {
+        let mut tools = probes(&Arc::new(Timeline::default()));
+        tools.push(Arc::new(Wait(schema)));
+        tools
+    };
+    let schema = json!({"type":"object","properties":{"key":{"type":"string","minLength":1}}});
+    let (mut first, _) = scripted(
+        Script::new().turn(Turn::new().text("done")),
+        MemoryRuntime,
+        configured_tools(schema.clone()),
+    );
+    first.run().await.unwrap();
+    let source = first
+        .setup
+        .preamble
+        .base
+        .tools
+        .iter()
+        .find(|tool| tool.spec.name() == RUN)
+        .unwrap()
+        .source
+        .as_str();
+    // The pre-#1001 writer at c286536c built this source from all three tools.
+    assert_eq!(
+        source,
+        concat!(
+            "preamble:verona:scripts:run_script:",
+            "beaaa9209e24eb7c9e64644eaae1e38d6993459506b5c1f93b56e16309018fed"
+        )
+    );
+    let mut changed = schema.clone();
+    changed["properties"]["key"]["minLength"] = json!(2);
+    for (input, retained) in [(schema, true), (changed, false)] {
+        let session = Session::open(first.session.env().clone(), first.session.id()).unwrap();
+        let (new, _) = configured(Script::new(), MemoryRuntime, configured_tools(input));
+        let reopened = AgentLoop::start(session, new.setup.clone()).unwrap();
+        for name in [RUN, BROWSE] {
+            assert_eq!(reopened.setup.tools.contains(name), retained);
+        }
+    }
+}
+
+#[test]
+fn a_malformed_historical_script_source_cannot_retain_handles() {
+    let (mut agent, _) = configured(Script::new(), MemoryRuntime, vec![]);
+    let mut frozen = agent.setup.preamble.clone();
+    let run = frozen
+        .base
+        .tools
+        .iter_mut()
+        .find(|tool| tool.spec.name() == RUN)
+        .unwrap();
+    let source = "preamble:verona:scripts:run_script:ab12";
+    run.source = source.into();
+    assert_eq!(run.source.as_str(), source);
+    agent.setup.restrict_scripts(&frozen);
+    assert!(!agent.setup.tools.contains(RUN));
+    assert!(!agent.setup.tools.contains(BROWSE));
 }
 
 #[tokio::test]

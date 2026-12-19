@@ -24,6 +24,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 verona-process = { workspace = true, optional = true }
 verona-tools = { workspace = true }
+verona-types = { workspace = true }
 
 [lints]
 workspace = true

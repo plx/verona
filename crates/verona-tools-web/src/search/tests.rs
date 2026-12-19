@@ -24,6 +24,44 @@ fn tool(endpoint: String) -> WebSearch {
 }
 
 #[test]
+fn frozen_search_registration_keeps_the_original_endpoint_array() {
+    let hosted = WebSearch::configured(Settings {
+        hosted: true,
+        searxng_url: None,
+    })
+    .unwrap()
+    .unwrap()
+    .registration();
+    let endpoint = tool("https://EXAMPLE.org:443/search".into()).registration();
+    for (registration, frozen) in [
+        (hosted, r#"{"hosted":true,"endpoint":null}"#),
+        (
+            endpoint,
+            concat!(
+                r#"{"hosted":true,"endpoint":[122,148,80,226,26,147,146,134,125,183,52,255,24,126,123,22,"#,
+                "159,203,241,119,85,140,187,31,204,196,8,216,146,23,137,181]}"
+            ),
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&registration).unwrap(), frozen);
+        assert_eq!(
+            serde_json::from_str::<Registration>(frozen).unwrap(),
+            registration
+        );
+    }
+    assert_eq!(
+        endpoint,
+        tool("https://example.org/search".into()).registration()
+    );
+    for invalid in [vec![0; 31], vec![0; 33], vec![256; 32], vec![-1; 32]] {
+        assert!(
+            serde_json::from_value::<Registration>(json!({"hosted":true,"endpoint":invalid}))
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn only_supported_adapters_with_a_surviving_approved_tool_offer_native_search() {
     let registration = tool("https://example.org/search".into()).registration();
     assert!(

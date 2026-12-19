@@ -10,7 +10,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,6 +19,7 @@ use verona_tools::{
     schema::SchemaError,
     validate::CompiledSchema,
 };
+use verona_types::{Blake3Digest, ParseDigestError};
 
 use crate::RuntimeError;
 
@@ -88,7 +89,35 @@ pub struct ToolStubs {
     functions: BTreeMap<String, Stub>,
     // Bind a suspended typed script to the same host tool definitions.
     // The declarations alone omit constraints such as minLength.
-    pub(crate) binding: blake3::Hash,
+    binding: StubFingerprint,
+}
+
+/// BLAKE3 of consecutive compact JSON tuples in registry order. Each tuple
+/// contains the origin, local name, complete definition and generated
+/// declaration of one selected tool. Epoch sources use bare lowercase hex.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StubFingerprint(Blake3Digest);
+
+impl StubFingerprint {
+    /// The digest whose bytes bind a suspended runtime to its tool selection.
+    #[must_use]
+    pub const fn as_digest(&self) -> &Blake3Digest {
+        &self.0
+    }
+}
+
+impl fmt::Display for StubFingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for StubFingerprint {
+    type Err = ParseDigestError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Blake3Digest::from_hex(text).map(Self)
+    }
 }
 
 /// An input or output schema could not be prepared for a typed script.
@@ -152,7 +181,7 @@ impl ToolStubs {
         Ok(Self {
             tree,
             functions,
-            binding: binding.finalize(),
+            binding: StubFingerprint(binding.finalize().into()),
         })
     }
 
@@ -160,8 +189,8 @@ impl ToolStubs {
     /// schemas and generated declarations. Hosts can freeze it in the
     /// epoch to detect drift when reopening an existing session.
     #[must_use]
-    pub fn fingerprint(&self) -> String {
-        self.binding.to_hex().to_string()
+    pub const fn fingerprint(&self) -> StubFingerprint {
+        self.binding
     }
 
     /// Return one JSON page for a model, or `None` for an unknown path.
