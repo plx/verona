@@ -22,8 +22,17 @@ before they ask for review.
   elsewhere is minimal and called out in the PR.
   ([AGENTS.md](AGENTS.md#working-agreement))
 - The PR says `Closes #N` only if it completes issue N. A PR for an
-  earlier slice says `Part of #N`.
+  earlier slice says `Part of #N`. For sliced work, match each remaining
+  item to a landed change and test, an agreed deferral with a linked
+  owner, or a reason to keep the issue open. Check the combined tree
+  after rebasing and verify the result on main before updating checklists.
   ([AGENTS.md](AGENTS.md#working-agreement))
+- Run `just review-issue N` to check remaining promises in the working
+  tree, including planned changes, deprecations, lint expectations and
+  clone suppressions. It needs Git and Python 3.8 or later. Read historical
+  references in context. The same advisory report appears in the CI
+  summary for closing keywords in PR prose. A clean report alone does
+  not establish completion.
 - The PR lists each mechanical move of an existing definition to its
   canonical home, and the moved definition is unchanged. A move that is not
   mechanical gets a follow-up issue instead.

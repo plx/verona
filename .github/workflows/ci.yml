@@ -197,6 +197,13 @@ jobs:
         with:
           # Both event SHAs must be resolvable, including a queued group's base.
           fetch-depth: 0
+          persist-credentials: false
+      - name: Check issue report fixtures
+        run: python3 .github/scripts/test-review-issue.py
+      - name: Review remaining references to closing issues
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: python3 .github/scripts/review-issue.py --event < "$GITHUB_EVENT_PATH" >> "$GITHUB_STEP_SUMMARY"
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: taiki-e/install-action@v2

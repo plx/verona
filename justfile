@@ -11,6 +11,11 @@ default:
 owners term *options:
     @python3 .github/scripts/owners.py "$@"
 
+# Find promises and historical references before closing an issue (offline, read-only).
+[positional-arguments]
+review-issue number:
+    @python3 .github/scripts/review-issue.py "$1"
+
 # Build every crate in the workspace.
 build *args:
     cargo build --workspace --all-targets {{ args }}
