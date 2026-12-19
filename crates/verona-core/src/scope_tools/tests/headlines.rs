@@ -81,7 +81,7 @@ async fn a_finish_keeps_the_result_and_replays_the_exact_line_only_when_supplied
             let bytes = serde_json::to_vec(&Item::text(Role::User, line)).unwrap();
             agent
                 .session()
-                .put(&verona_store::objects::MediaType::TEXT_UTF8, &bytes)
+                .put(&verona_types::MediaType::TEXT_UTF8, &bytes)
                 .unwrap();
         }
         let reader = agent.session().reader();

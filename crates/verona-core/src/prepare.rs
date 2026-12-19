@@ -86,7 +86,7 @@ use verona_provider::request::{
     CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestSourceRef,
     SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
 };
-use verona_store::objects::{MediaType, ObjectError, ObjectStore};
+use verona_store::objects::{ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
 use verona_tokens::heuristic::{MESSAGE_OVERHEAD_TOKENS, REQUEST_OVERHEAD_TOKENS};
 use verona_tools::{
@@ -94,7 +94,7 @@ use verona_tools::{
     tool::ToolVariant,
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
-use verona_types::{BaselineTokens, BilledTokens, ModelId, ProviderId, ToolCallId};
+use verona_types::{BaselineTokens, BilledTokens, MediaType, ModelId, ProviderId, ToolCallId};
 
 mod counts;
 mod pdf;
@@ -2050,6 +2050,78 @@ mod tests {
                 assert!(changes.contains("PDF tool result"));
             }
         }
+    }
+
+    #[test]
+    fn a_tool_pdf_is_recognized_whatever_the_case_or_parameters_of_its_media_type() {
+        use base64::prelude::{BASE64_STANDARD, Engine as _};
+        let mut fixture = Fixture::new();
+        fixture.add(&Item::user(vec![ContentBlock::text("Read the manual.")]));
+        fixture.add(&Item::assistant(vec![
+            ToolCallBlock::new("doc", "enter", json!({})).into(),
+        ]));
+        let document = ContentBlock::Document(DocumentBlock {
+            source: MediaSource::Base64 {
+                media_type: "Application/PDF; name=fixture.pdf".into(),
+                data: BASE64_STANDARD.encode(include_bytes!(
+                    "../../verona-tools-fs/tests/fixtures/three-pages.pdf"
+                )),
+            },
+            title: Some("fixture.pdf".into()),
+            context: None,
+            enable_citations: false,
+        });
+        fixture.add(&Item::user(vec![
+            verona_content::block::ToolResultBlock::new("doc", vec![document]).into(),
+        ]));
+        let adapter = ScriptedProvider::new(Script::new().capabilities(Capabilities {
+            documents: false,
+            ..Capabilities::default()
+        }));
+        let prepared = fixture.prepare_with(&NoHooks, &adapter).unwrap();
+        let rendered = serde_json::to_string(&prepared.request.items.last().unwrap().item).unwrap();
+        assert!(rendered.contains("second page text") && !rendered.contains("base64"));
+    }
+
+    #[test]
+    fn a_tool_image_typed_image_png_in_uppercase_prepares_for_an_anthropic_model() {
+        use verona_content::block::{ImageBlock, ToolResultBlock};
+        // A 1x1 PNG.
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmz8AAAAASUVORK5CYII=";
+        let mut fixture = Fixture::new();
+        fixture.add(&Item::user(vec![ContentBlock::text("Show the chart.")]));
+        fixture.add(&Item::assistant(vec![
+            ToolCallBlock::new("chart", "enter", json!({})).into(),
+        ]));
+        // As an MCP server may type it.
+        let image = ContentBlock::Image(ImageBlock {
+            source: MediaSource::Base64 {
+                media_type: "image/PNG".into(),
+                data: PNG.into(),
+            },
+        });
+        fixture.add(&Item::user(vec![
+            ToolResultBlock::new("chart", vec![image.clone()]).into(),
+        ]));
+        fixture.add(&Item::text(Role::User, "Continue."));
+        let adapter = verona_provider_anthropic::client::AnthropicClient::new().unwrap();
+        let prepared = fixture
+            .prepare_for("claude-opus-5-5", &NoHooks, &adapter)
+            .expect("a tool image typed image/PNG lowers for Anthropic");
+
+        // The canonical request keeps the recorded text.
+        let ContentBlock::ToolResult(result) = &prepared.request.items[2].item.content[0] else {
+            panic!("expected the tool result")
+        };
+        assert!(result.content.contains(&image));
+        // The wire carries the spelling the Messages API lists.
+        let body: Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
+        let parts = body["messages"][2]["content"][0]["content"]
+            .as_array()
+            .unwrap();
+        let sent = parts.iter().find(|part| part["type"] == "image").unwrap();
+        assert_eq!(sent["source"]["media_type"], "image/png");
+        assert_eq!(sent["source"]["data"], PNG);
     }
 
     #[tokio::test]

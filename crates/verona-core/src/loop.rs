@@ -571,12 +571,13 @@ impl AgentLoop {
         mut providers: RoleProviders,
     ) -> Result<Self, LoopError> {
         let hooks = crate::hooks::Hooks::new(session.epoch().is_none());
-        // The caller gives the loop one adapter and no registration key for
-        // it, so the adapter is registered under its adapter id. This is the
-        // one place an adapter id becomes a registration key.
-        let primary = verona_types::ProviderId::new(setup.adapter.info().id);
+        let primary = crate::roles::primary_provider(&setup.adapter.info().id);
         if providers.get(&primary).is_none() {
-            providers.register(primary, setup.adapter.clone(), setup.credentials.clone());
+            providers.register(
+                primary.clone(),
+                setup.adapter.clone(),
+                setup.credentials.clone(),
+            );
         }
         providers.restore_health(&session)?;
         let recorded = session.settings()?;
@@ -600,14 +601,9 @@ impl AgentLoop {
             ));
         } else if recorded.loop_config().is_err() {
             let frozen = providers.catalog.freeze().map_err(RoleError::from)?;
-            catalog_ref = Some(session.put(&verona_store::objects::MediaType::JSON, &frozen)?);
+            catalog_ref = Some(session.put(&verona_types::MediaType::JSON, &frozen)?);
         }
-        session.initialize_settings(
-            setup.adapter.info().id,
-            &setup.config,
-            ambient,
-            catalog_ref,
-        )?;
+        session.initialize_settings(primary, &setup.config, ambient, catalog_ref)?;
         if let Some(epoch) = session.epoch() {
             let configured = setup.preamble.web_search;
             let frozen = read_object(&session, epoch.preamble_ref)?;
@@ -987,7 +983,7 @@ impl AgentLoop {
             )?;
             let (estimate, pressure) = self.measure_input(
                 &prepared,
-                choice.provider.as_str(),
+                &choice.provider,
                 &provider.adapter.info(),
                 compaction.is_some(),
             )?;
@@ -1050,6 +1046,10 @@ impl AgentLoop {
             .revision
             .or(state.session.created_by)
             .ok_or(LoopError::NoControlRevision)?;
+        #[expect(
+            clippy::expect_used,
+            reason = "the resolver chooses only among registered providers"
+        )]
         let provider = self
             .providers
             .get(&choice.provider)
@@ -2428,7 +2428,11 @@ mod tests {
         let usage = reader.usage().unwrap();
         let first = &usage.invocations[&a.invocations[0]];
         assert_eq!(
-            (&*first.role, &*first.provider, &*first.model),
+            (
+                first.role.as_str(),
+                first.provider.as_str(),
+                first.model.as_str()
+            ),
             ("main", "scripted", "served")
         );
         assert_eq!(first.usage.output_tokens, Some(125_000));
@@ -2449,7 +2453,10 @@ mod tests {
         h.agent.submit(&Item::text(Role::User, "one more")).unwrap();
         let c = h.agent.run().await.unwrap();
         let usage = reader.usage().unwrap();
-        assert_eq!(usage.invocations[&c.invocations[0]].model, "unlisted");
+        assert_eq!(
+            usage.invocations[&c.invocations[0]].model.as_str(),
+            "unlisted"
+        );
         assert_eq!(
             usage
                 .for_invocations(&catalog, &a.invocations)

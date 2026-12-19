@@ -1,5 +1,6 @@
 //! End-to-end checkpoint tests using only disposable fixture workspaces (#190).
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the tests build fixture repositories with the git command, which needs the parent's PATH"

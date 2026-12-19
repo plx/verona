@@ -7,8 +7,8 @@ use verona_core::{
     prepare::{PrepareError, entry_of},
 };
 use verona_provider::request::{SystemBlock, ToolChoice};
-use verona_store::objects::{MediaType, Object, ObjectError, ObjectMeta, ObjectStore, PutOutcome};
-use verona_types::Blake3Digest;
+use verona_store::objects::{Object, ObjectError, ObjectMeta, ObjectStore, PutOutcome};
+use verona_types::{Blake3Digest, MediaType};
 
 #[tokio::test]
 async fn previews_and_historical_inputs_are_independent() {

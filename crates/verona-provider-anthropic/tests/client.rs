@@ -9,6 +9,7 @@
 //! skips itself when no key resolves; run it with
 //! `ANTHROPIC_API_KEY=... cargo test -p verona-provider-anthropic --test client -- --ignored`.
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the opt-in live smoke test reads its base URL and model from the environment"

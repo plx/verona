@@ -542,8 +542,8 @@ impl StreamDecoder {
             );
         }
         let wire_index = (i, None);
-        match kind {
-            "message" => {
+        match (kind, function) {
+            ("message", _) => {
                 if let Some(parts) = value["content"].as_array() {
                     for (p, part) in parts.iter().enumerate() {
                         self.part_snapshot(
@@ -556,13 +556,8 @@ impl StreamDecoder {
                     }
                 }
             }
-            _ if function.is_some() => {
-                self.start(
-                    wire_index,
-                    BlockKind::Arguments,
-                    function.expect("constructed tool call block").into(),
-                    out,
-                )?;
+            (_, Some(function)) => {
+                self.start(wire_index, BlockKind::Arguments, function.into(), out)?;
                 // A client search supplies a complete arguments object at
                 // completion, unlike a function's streamed JSON fragments.
                 if !client_search || done {
@@ -581,7 +576,7 @@ impl StreamDecoder {
                     self.tool_call = true;
                 }
             }
-            "reasoning" => {
+            ("reasoning", _) => {
                 self.start(
                     wire_index,
                     BlockKind::Reasoning,
@@ -605,7 +600,10 @@ impl StreamDecoder {
             for (_, block) in self.blocks.range_mut((i, None)..=(i, Some(u32::MAX))) {
                 block.stop(out);
             }
-            self.items.get_mut(&i).expect("item exists").done = true;
+            self.items
+                .get_mut(&i)
+                .ok_or_else(|| format!("unknown output item {i}"))?
+                .done = true;
         }
         Ok(())
     }

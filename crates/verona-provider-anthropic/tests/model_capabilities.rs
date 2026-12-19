@@ -14,6 +14,8 @@
 //! them, so the rows hold however the lookups are arranged. A change to a row
 //! is a change in behavior, and the pull request that makes it says why.
 
+#![cfg(test)]
+
 use serde_json::{Value, json};
 use verona_catalog::anthropic::{ModelCapabilities, Reasoning};
 use verona_content::item::{Item, Role};

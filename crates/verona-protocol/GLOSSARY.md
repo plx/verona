@@ -29,7 +29,8 @@ Shared terms, including the two command ids, and the Types table are in the
 - **Session control**: `Control` (`crates/verona-protocol/src/command.rs`):
   `role`, `model_override`, `clear_model_override` or `permission_mode`. Its
   `role`, `provider` and `model`, like those of `Durable::InvocationStarted`,
-  are `String`; #759 types them without changing the schema.
+  are `RoleId`, `ProviderId` and `ModelId`, which the schema and bindings
+  show as strings.
 - **Output part and index**: `OutputPart` is one block of a finished model
   output. The `index` of `BlockStarted` and the deltas is a `BlockIndex`
   (`crates/verona-types/src/index.rs`), the provider's block index copied

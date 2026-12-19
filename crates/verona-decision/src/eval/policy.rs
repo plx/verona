@@ -251,6 +251,10 @@ impl Policy {
     ///
     /// Only if the built-in table or configuration ceases to be serializable.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "the policy and the fixed question table hold only strings, numbers and unit enums, which serde_json always serializes"
+    )]
     pub fn fingerprint(&self) -> String {
         let bytes = serde_json::to_vec(&(RUBRIC_VERSION, self, pack::definitions(self)))
             .expect("policy and fixed question table contain only JSON data");

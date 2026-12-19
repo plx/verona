@@ -1,5 +1,7 @@
 //! Independent donor and recipient journals for operation transfer (spec 12.2, #515).
 
+#![cfg(test)]
+
 use proptest::prelude::*;
 use verona_model::{
     apply::{AnyEvent, Event, Payload, apply_event},

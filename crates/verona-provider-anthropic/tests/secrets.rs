@@ -7,6 +7,8 @@
 //! before this test's capturing subscriber is in place, hiding lines from
 //! it.
 
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;

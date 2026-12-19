@@ -1,5 +1,6 @@
 //! Command exit status and output streams through the real binary (#643).
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the tests run the verona binary as a child process"

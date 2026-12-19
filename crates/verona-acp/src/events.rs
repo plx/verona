@@ -60,7 +60,7 @@ impl Events {
                 if let Durable::InvocationStarted {
                     invocation, role, ..
                 } = &frame.event
-                    && internal(frame.seq, *invocation, role).await?
+                    && internal(frame.seq, *invocation, role.as_str()).await?
                 {
                     self.silent.insert(*invocation);
                 }
@@ -180,10 +180,10 @@ impl Events {
             } => {
                 let mut text = format!("Entered scope {scope} for {goal} (attempt {attempt}");
                 if let Some(parent) = parent_attempt {
-                    write!(text, ", inside attempt {parent}").expect("write to String");
+                    let _ = write!(text, ", inside attempt {parent}");
                 }
                 if let Some(previous) = retry_of {
-                    write!(text, ", retrying attempt {previous}").expect("write to String");
+                    let _ = write!(text, ", retrying attempt {previous}");
                 }
                 text.push_str(")\n");
                 vec![assistant(&text)]

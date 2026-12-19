@@ -40,7 +40,7 @@ Shared terms and the Types table are in the
   the namespace of a [qualified tool name](../../GLOSSARY.md#tool-names).
 - **Media source**: where an image's or document's content comes from,
   `MediaSource` (`crates/verona-content/src/block.rs`): `base64`, `text`,
-  `url` or `file`. Its `media_type` is a `String`. The Anthropic lowerer
-  compares it case-sensitively, so `image/PNG` fails to lower
-  (`crates/verona-provider-anthropic/src/lower/media.rs`). #772 gives it a
-  type that compares case-insensitively.
+  `url` or `file`. Its `media_type` is a `String`. Code compares it by
+  parsing it as a `verona_types::MediaType`, without regard to case or
+  parameters, and a value that does not parse matches nothing. #772 gives
+  the field that type.

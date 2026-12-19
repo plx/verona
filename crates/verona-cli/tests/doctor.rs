@@ -1,5 +1,6 @@
 //! End-to-end setup diagnostics with isolated keys, config and storage (#293).
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the tests run the verona binary as a child process, with the parent's PATH"
