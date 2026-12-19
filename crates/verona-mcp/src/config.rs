@@ -30,6 +30,8 @@ use verona_tools::{
 
 use crate::{Endpoint, Lifecycle, McpSource};
 
+const PROJECT_MANIFEST: &str = ".mcp.json";
+
 type Entries = BTreeMap<String, Result<Entry, ServerError>>;
 type Declarations = BTreeMap<String, Map<String, Value>>;
 
@@ -149,7 +151,7 @@ impl Servers {
             None
         };
         let project = if claude_project && config.workspace_trusted() {
-            let path = root.join(".mcp.json");
+            let path = root.join(PROJECT_MANIFEST);
             read_project_manifest(&path).with_context(|| reading(&path))?
         } else {
             None
@@ -202,7 +204,7 @@ impl Servers {
         };
         let mut project_entries = None;
         let project = if claude_project {
-            read_project_manifest(&root.join(".mcp.json")).map(|manifest| {
+            read_project_manifest(&root.join(PROJECT_MANIFEST)).map(|manifest| {
                 project_entries = manifest;
                 project_entries.as_ref().map(Declarations::len)
             })
