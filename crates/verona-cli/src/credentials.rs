@@ -13,6 +13,9 @@ use verona_credentials::{
     oauth::{OAuthAccount, OAuthClient, OAuthError},
     secret::ApiKey,
 };
+use verona_types::{HttpEndpoint, endpoint::OAuthUrl};
+
+use crate::args::EndpointParser;
 
 #[derive(Debug, Args)]
 pub(crate) struct CredentialArgs {
@@ -25,7 +28,7 @@ enum Action {
     /// Read a credential from standard input or a hidden terminal prompt.
     Add { name: CredentialName },
     /// Authorize a public OAuth client in the browser or by device code.
-    Login(LoginArgs),
+    Login(Box<LoginArgs>),
     /// Print stored credential names, one per line.
     List,
     /// Remove the credential with this name.
@@ -40,18 +43,20 @@ struct LoginArgs {
     #[arg(long)]
     client_id: String,
     /// Token exchange and refresh endpoint.
-    #[arg(long)]
-    token_url: String,
+    #[arg(long, allow_hyphen_values = true, value_parser = EndpointParser::<OAuthUrl>::new("an OAuth endpoint"))]
+    token_url: HttpEndpoint<OAuthUrl>,
     /// Browser authorization endpoint, for a client supporting loopback redirects.
     #[arg(
         long,
+        allow_hyphen_values = true,
+        value_parser = EndpointParser::<OAuthUrl>::new("an OAuth endpoint"),
         conflicts_with = "device_url",
         required_unless_present = "device_url"
     )]
-    authorization_url: Option<String>,
+    authorization_url: Option<HttpEndpoint<OAuthUrl>>,
     /// Device authorization endpoint for a headless login.
-    #[arg(long)]
-    device_url: Option<String>,
+    #[arg(long, allow_hyphen_values = true, value_parser = EndpointParser::<OAuthUrl>::new("an OAuth endpoint"))]
+    device_url: Option<HttpEndpoint<OAuthUrl>>,
     /// Requested scope. Repeat for each scope.
     #[arg(long = "scope")]
     scopes: Vec<String>,
@@ -59,13 +64,13 @@ struct LoginArgs {
 
 impl LoginArgs {
     fn authorize(&self, store: &CredentialStore, out: &mut impl Write) -> Result<()> {
-        let mut client = OAuthClient::new(&self.client_id, &self.token_url)?;
+        let mut client = OAuthClient::new(&self.client_id, self.token_url.clone())?;
         for scope in &self.scopes {
             client = client.with_scope(scope);
         }
         let account = OAuthAccount::new(store, self.name.clone());
         if let Some(endpoint) = &self.authorization_url {
-            client.sign_in_browser(&account, endpoint, |url| {
+            client.sign_in_browser(&account, endpoint.clone(), |url| {
                 writeln!(
                     out,
                     "Open this URL in your browser to authorize Verona.\n{url}"
@@ -74,7 +79,7 @@ impl LoginArgs {
                 .map_err(|_| OAuthError::Presentation)
             })?;
         } else if let Some(endpoint) = &self.device_url {
-            client.sign_in_device(&account, endpoint, |url, code| {
+            client.sign_in_device(&account, endpoint.clone(), |url, code| {
                 writeln!(
                     out,
                     "Open {url} in your browser and enter {}.",

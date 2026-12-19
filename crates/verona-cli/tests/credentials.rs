@@ -31,6 +31,31 @@ fn text(output: &Output) -> String {
 }
 
 #[test]
+fn login_rejects_bad_endpoints_without_echoing_them_or_touching_the_store() {
+    let home = TempDir::new().unwrap();
+    let valid = "https://example.invalid/oauth?tenant=1";
+    for (flag, invalid) in [
+        ("--token-url", "https://user:private@example.invalid/token"),
+        ("--authorization-url", "http://example.invalid/private"),
+        ("--device-url", "https://example.invalid/device#private"),
+        ("--device-url", "--private"),
+    ] {
+        let mut cmd = command(&home);
+        cmd.args(["credentials", "login", "fixture", "--client-id", "example"]);
+        if flag == "--token-url" {
+            cmd.args(["--device-url", valid]);
+        } else {
+            cmd.args(["--token-url", valid]);
+        }
+        let out = cmd.args([flag, invalid]).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+        assert!(text(&out).contains(flag));
+        assert!(!text(&out).contains("private"));
+        assert!(!home.path().join("data/credentials").exists());
+    }
+}
+
+#[test]
 fn listing_an_empty_home_never_initializes_or_prompts_for_a_keychain() {
     let home = TempDir::new().unwrap();
     let output = command(&home)

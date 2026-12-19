@@ -3,28 +3,9 @@
 use std::{io::Read, time::Duration};
 
 use oauth2::{HttpRequest, HttpResponse};
-use url::{Host, Url};
 use verona_provider::http::{BlockingHttpClient, HttpConfig};
 
 use super::OAuthError;
-
-pub(super) fn endpoint(raw: &str) -> Result<Url, OAuthError> {
-    let url = Url::parse(raw).map_err(|_| OAuthError::Endpoint)?;
-    let loopback = match url.host() {
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        _ => false,
-    };
-    if url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || !(url.scheme() == "https" || url.scheme() == "http" && loopback)
-    {
-        return Err(OAuthError::Endpoint);
-    }
-    Ok(url)
-}
 
 /// The most time one token endpoint request may take, from connecting until
 /// its body has been read.

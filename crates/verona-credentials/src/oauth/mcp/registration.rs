@@ -6,7 +6,7 @@ use oauth2::SyncHttpClient;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{McpError, ServerMetadata, http, key};
+use super::{HttpEndpoint, McpError, OAuthError, OAuthUrl, ServerMetadata, http, identifier, key};
 use crate::{
     keychain::CredentialStore,
     oauth::browser::CALLBACK,
@@ -28,7 +28,7 @@ impl ClientMetadata {
     /// # Errors
     /// Rejects missing names and URLs without an HTTPS origin and non-root path.
     pub fn new(document_url: &str, name: &str) -> Result<Self, McpError> {
-        let url = http::endpoint(document_url).map_err(|_| McpError::Metadata)?;
+        let url = identifier(document_url).map_err(|_| McpError::Metadata)?;
         if name.trim().is_empty() || url.scheme() != "https" || url.path() == "/" {
             return Err(McpError::Metadata);
         }
@@ -44,7 +44,7 @@ impl ClientMetadata {
     /// # Errors
     /// Rejects an invalid issuer or an empty client identifier.
     pub fn with_registration(mut self, issuer: &str, id: &str) -> Result<Self, McpError> {
-        if http::endpoint(issuer)?.query().is_some() || id.trim().is_empty() {
+        if identifier(issuer)?.query().is_some() || id.trim().is_empty() {
             return Err(McpError::Registration);
         }
         self.registered.insert(issuer.to_owned(), id.to_owned());
@@ -89,7 +89,7 @@ impl ClientMetadata {
             .registration_endpoint
             .as_deref()
             .ok_or(McpError::Unregistered)?;
-        let endpoint = http::endpoint(endpoint)?;
+        let endpoint = HttpEndpoint::<OAuthUrl>::new(endpoint).map_err(OAuthError::from)?;
         let _guard = registrations.account_lock(&name)?;
         if let Some(id) = registrations.get(&name)? {
             return Ok(id.expose_secret().to_owned());

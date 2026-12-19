@@ -27,6 +27,12 @@ the next part of the browser's request within that deadline.
 
 Register Verona as a public client with your service. For browser sign-in, use a registration that accepts a loopback redirect on a dynamic port and the path `/oauth/callback`. Supply the endpoints published by your service and any requested scopes.
 
+Use HTTPS for OAuth endpoints. HTTP is accepted only on
+[loopback](#provider-endpoints), including `localhost`. URLs may include
+a query but cannot carry a user name, password or fragment. Invalid
+`--authorization-url`, `--device-url` and `--token-url` values exit with
+code 2. The error names the flag and omits the URL.
+
 ```sh
 verona credentials login SERVICE --client-id CLIENT_ID --authorization-url AUTHORIZATION_URL --token-url TOKEN_URL --scope SCOPE
 verona credentials login SERVICE --client-id CLIENT_ID --device-url DEVICE_AUTHORIZATION_URL --token-url TOKEN_URL

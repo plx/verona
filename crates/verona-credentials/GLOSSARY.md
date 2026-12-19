@@ -41,7 +41,8 @@ are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-credentials/src/oauth.rs`) names one keychain record that
   holds a grant: the tokens plus the client and token endpoint that issued
   them. `access_token` refreshes before expiry, one refresh at a time across
-  processes. `OAuthClient` is the host's public client registration. This
+  processes. `OAuthClient` is the host's public client registration. Its
+  `HttpEndpoint<OAuthUrl>` writes the normalized URL text into the grant. This
   grant is not a journal grant; see
   [grant](../../GLOSSARY.md#other-words-with-more-than-one-meaning).
 - **MCP grant target**: `Target`

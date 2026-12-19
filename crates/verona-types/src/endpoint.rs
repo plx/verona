@@ -67,6 +67,15 @@ impl EndpointPolicy for TlsOrLoopback {
     const HTTP: PlainHttp = PlainHttp::Loopback;
 }
 
+/// OAuth endpoints may include a provider's query parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OAuthUrl;
+
+impl EndpointPolicy for OAuthUrl {
+    const HTTP: PlainHttp = TlsOrLoopback::HTTP;
+    const QUERY: bool = true;
+}
+
 /// A local model server's versioned API root. HTTPS must also stay local.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LocalApiRoot;
@@ -325,7 +334,7 @@ impl<P: EndpointPolicy> From<HttpEndpoint<P>> for String {
     }
 }
 
-/// A provider constructor accepts either an already checked endpoint or
+/// A constructor accepts either an already checked endpoint or
 /// borrowed text that it validates under exactly the same policy.
 pub trait IntoEndpoint<P: EndpointPolicy> {
     /// Return the checked endpoint.
