@@ -60,6 +60,7 @@ use verona_config::load::Config;
 use verona_content::block::{ContentBlock, ImageBlock, MediaSource, ToolCallBlock};
 use verona_content::item::Item;
 use verona_context::cache::CachePlan;
+use verona_hooks::HandlerName;
 use verona_model::apply::Payload;
 use verona_model::entry::EntryBody;
 use verona_model::event::Attribution;
@@ -266,7 +267,7 @@ pub enum LoopError {
         /// The operation to reconcile.
         operation_id: OperationId,
         /// The registered handler that was interrupted.
-        handler: String,
+        handler: HandlerName,
     },
     /// The context cannot be compacted into a valid, fitting continuation.
     #[error("could not compact working context: {0}")]

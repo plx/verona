@@ -9,5 +9,8 @@ mod handler;
 pub mod http;
 mod verification;
 
-pub use handler::{Event, FailurePolicy, Handler, Outcome, Point, Registry, Request, Stop};
+pub use handler::{
+    Event, FailurePolicy, Handler, HandlerName, HandlerNameError, Outcome, Point, Registry,
+    Request, Stop,
+};
 pub use verification::VerifyUntilGreen;

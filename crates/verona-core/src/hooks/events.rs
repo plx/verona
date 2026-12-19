@@ -1,7 +1,8 @@
 //! Observe only events committed since host registration, never replay (#261).
 
+use serde_json::Value;
 use std::collections::BTreeMap;
-use verona_hooks::{Event, Point, Request};
+use verona_hooks::{Event, HandlerName, Point, Request};
 use verona_model::{
     apply::{AnyEvent, Payload},
     event::{EventKind, JournalEvent},
@@ -11,15 +12,32 @@ use verona_model::{
 };
 
 use crate::{
-    controls::read_object,
+    controls::{SettingsError, read_object},
     r#loop::{AgentLoop, LoopError},
-    session::SessionError,
+    session::{Session, SessionError},
 };
+
+// Older readers accepted blank request names and ignored them on mismatch
+// with a nonblank actor. Verify the name is the only invalid field without
+// accepting this object as a request or changing the recorded bytes.
+fn blank_recorded_name(session: &Session, object: ObjectRef, actor: &HandlerName) -> bool {
+    let Ok(mut value) = read_object::<Value>(session, object) else {
+        return false;
+    };
+    if value["handler"]
+        .as_str()
+        .is_none_or(|name| HandlerName::new(name).is_ok())
+    {
+        return false;
+    }
+    value["handler"] = Value::String(actor.as_str().to_owned());
+    serde_json::from_value::<Request>(value).is_ok()
+}
 
 impl AgentLoop {
     /// Match only end requests from this session's own hook runner. A host
     /// may reconnect after starting a handler but before committing the seal.
-    pub(super) fn end_handlers(&self) -> Result<BTreeMap<OperationId, String>, LoopError> {
+    pub(super) fn end_handlers(&self) -> Result<BTreeMap<OperationId, HandlerName>, LoopError> {
         let mut handlers = BTreeMap::new();
         let rows = self
             .session
@@ -28,26 +46,33 @@ impl AgentLoop {
             .read_events(&self.session.id(), Seq::ZERO)
             .map_err(SessionError::Journal)?;
         for row in rows {
-            if row.seq > self.session.head()
-                || row.kind != EventKind::OperationRequested
-                || !matches!(&row.actor, ActorRef::External { name } if name.starts_with("hook:"))
-            {
+            if row.seq > self.session.head() || row.kind != EventKind::OperationRequested {
                 continue;
             }
+            let Some(handler) = super::actor_handler(&row.actor) else {
+                continue;
+            };
             let seq = row.seq;
             let event =
                 AnyEvent::from_raw(row).map_err(|source| SessionError::Decode { seq, source })?;
             if let JournalEvent::Known(envelope) = event
-                && let ActorRef::External { name } = envelope.actor
                 && let Payload::OperationRequested(op) = envelope.data
                 && op.origin_invocation_id.is_none()
                 && op.origin_attempt_id.is_none()
             {
-                let request: Request = read_object(&self.session, op.request_ref)?;
+                let request: Request = match read_object(&self.session, op.request_ref) {
+                    Ok(request) => request,
+                    Err(SettingsError::Decode { .. })
+                        if blank_recorded_name(&self.session, op.request_ref, &handler) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 if request.session_id == self.session.id()
                     && request.source.is_none()
                     && request.event == Event::SessionEnd
-                    && name.strip_prefix("hook:") == Some(&request.handler)
+                    && handler == request.handler
                 {
                     handlers.insert(op.id, request.handler);
                 }

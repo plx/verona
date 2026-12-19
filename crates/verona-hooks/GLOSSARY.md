@@ -13,8 +13,9 @@ Shared terms, including [scope](../../GLOSSARY.md#session-data-model) and
   `AgentLoop::end_session` (`crates/verona-core/src/hooks.rs`), which only
   tests call, emits `session_end`; #795 wires it in or stops documenting it.
 - **Handler and registry**: a `Handler` runs for one event and returns an
-  `Outcome`. `Registry` keeps registrations in order, with names unique per
-  point. `Request` is the input recorded before a run. The engine records
+  `Outcome`. `Registry` keeps registrations in order. A `HandlerName` is
+  nonblank and unique at its point. `Request` records the exact name,
+  including whitespace and colons, before a run. The engine records
   each run as its own operation, apart from the tool operation it observes.
 - **Outcome**: `continue`, `require_continuation`, `block`, `modify_input`,
   `modify_input_and_add_context` or `add_context`. `Outcome::validate` ties

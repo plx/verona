@@ -7,7 +7,7 @@ use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use runner::Directive;
 use verona_content::block::ToolCallBlock;
-use verona_hooks::{Event, Point, Registry, Stop};
+use verona_hooks::{Event, HandlerName, Point, Registry, Stop};
 use verona_model::{
     apply::Payload,
     id::{InvocationId, OperationId, Seq},
@@ -20,6 +20,22 @@ use crate::{
     r#loop::{AgentLoop, LoopError, LoopStop},
     session::EventDraft,
 };
+
+const HOOK_ACTOR_PREFIX: &str = "hook:";
+
+fn hook_actor(handler: &HandlerName) -> ActorRef {
+    ActorRef::External {
+        name: format!("{HOOK_ACTOR_PREFIX}{handler}"),
+    }
+}
+
+fn actor_handler(actor: &ActorRef) -> Option<HandlerName> {
+    let ActorRef::External { name } = actor else {
+        return None;
+    };
+    // External names are open. A blank suffix cannot name a registration.
+    HandlerName::new(name.strip_prefix(HOOK_ACTOR_PREFIX)?).ok()
+}
 
 #[derive(Debug)]
 pub(crate) struct Hooks {
@@ -247,7 +263,7 @@ impl AgentLoop {
         invocation_id: InvocationId,
         cause: EventRef,
         refusals: &mut BTreeMap<usize, String>,
-    ) -> Result<BTreeMap<usize, String>, LoopError> {
+    ) -> Result<BTreeMap<usize, HandlerName>, LoopError> {
         let mut edited = BTreeMap::new();
         if !self.hooks.observes(Point::BeforeTool) {
             return Ok(edited);

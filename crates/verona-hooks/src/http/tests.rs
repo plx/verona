@@ -12,7 +12,7 @@ use wiremock::{
 fn request() -> Request {
     Request {
         session_id: SequentialIdGen::default().next_id(),
-        handler: "fixture".into(),
+        handler: "fixture".parse().unwrap(),
         source: None,
         event: Event::SessionStart,
     }

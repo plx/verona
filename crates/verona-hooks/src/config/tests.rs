@@ -52,7 +52,7 @@ fn discover(root: &Path, trust: bool) -> Result<Registry, Error> {
 fn names<'a>(r: &'a Registry, event: &Event) -> Vec<&'a str> {
     r.for_event(event)
         .into_iter()
-        .map(|(name, _)| name)
+        .map(|(name, _)| name.as_str())
         .collect()
 }
 
@@ -69,6 +69,16 @@ fn command() -> Value {
 
 fn commands(matcher: &str) -> Value {
     json!({"matcher":matcher, "hooks":[command()]})
+}
+
+#[test]
+fn handler_names_keep_significant_whitespace_and_colons() {
+    let dir = tempfile::tempdir().unwrap();
+    let names_in_order = ["  終了:a:b ", "終了:a:b"];
+    let config: String = names_in_order.iter().map(|name| native(name)).collect();
+    put(dir.path(), "user.toml", config);
+    let registry = discover(dir.path(), false).unwrap();
+    assert_eq!(names(&registry, &proposal("probe")), names_in_order);
 }
 
 #[test]
@@ -95,6 +105,7 @@ fn untrusted_checkout_is_excluded_even_when_files_are_invalid_or_too_large() {
     for invalid in [
         native("duplicate").repeat(2),
         native(""),
+        native("  \u{2003}"),
         native("tool").replace("before_tool", "scope_enter"),
         native("tool").replace("= 3", "= 0"),
         native("tool").replace("= 3", "= 3\nunrecognized = true"),
