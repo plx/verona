@@ -1,8 +1,11 @@
 //! Offline wire fixtures and source-map invariants for #155.
 use super::*;
+use crate::client::OpenAiClient;
 use proptest::prelude::*;
+use verona_catalog::model::Modality;
 use verona_content::block::{ImageBlock, OpaqueBlock, ProviderBinding, ToolCallBlock};
 use verona_content::item::{Item, Role};
+use verona_provider::adapter::{Credentials, ProviderAdapter};
 use verona_provider::request::{ReasoningControls, SystemBlock, ToolDefinition};
 
 fn base() -> CanonicalRequest {
@@ -465,8 +468,6 @@ fn inline_media_types_match_ignoring_case_and_parameters_and_keep_their_text() {
 
 #[test]
 fn bundled_media_inputs_match_the_client_and_keep_unknown_models_permissive() {
-    use crate::client::OpenAiClient;
-    use verona_provider::adapter::ProviderAdapter;
     let client = OpenAiClient::new().unwrap();
     for (id, pdf, reasoning) in [
         ("gpt-5", false, true),
@@ -503,30 +504,40 @@ fn bundled_media_inputs_match_the_client_and_keep_unknown_models_permissive() {
     }
 }
 
-#[test]
-fn catalog_media_checks_apply_to_messages_and_tool_results_before_freezing() {
-    use crate::client::OpenAiClient;
-    use verona_catalog::model::Modality;
-    use verona_provider::adapter::{Credentials, ProviderAdapter};
-
-    let client = OpenAiClient::new().unwrap();
+fn media_catalog(input: Modality) -> Arc<Catalog> {
     let catalog = bundled_catalog().unwrap();
     let mut model = catalog.get(ProviderId::OPENAI, "gpt-5").unwrap().clone();
-    let request = |block, nested| {
-        let mut req = CanonicalRequest::new("gpt-5");
-        let input = if nested {
-            req.items.push(RequestItem::new(
-                "call",
-                Item::assistant(vec![call("a", "manual")]),
-            ));
-            ToolResultBlock::new("a", vec![block]).into()
-        } else {
-            block
-        };
-        req.items
-            .push(RequestItem::new("answer", Item::user(vec![input])));
-        req
+    model.modalities.input = vec![Modality::Text, input];
+    Arc::new(Catalog::new(None, [model]).unwrap())
+}
+
+fn media_request(block: ContentBlock, nested: bool) -> CanonicalRequest {
+    let mut req = CanonicalRequest::new("gpt-5");
+    let input = if nested {
+        req.items.push(RequestItem::new(
+            "call",
+            Item::assistant(vec![call("a", "manual")]),
+        ));
+        ToolResultBlock::new("a", vec![block]).into()
+    } else {
+        block
     };
+    req.items
+        .push(RequestItem::new("answer", Item::user(vec![input])));
+    req
+}
+
+fn media_part(body: &Value, nested: bool) -> &Value {
+    if nested {
+        &body["input"][1]["output"][0]
+    } else {
+        &body["input"][0]["content"][0]
+    }
+}
+
+#[test]
+fn catalog_media_checks_apply_to_messages_and_tool_results_before_freezing() {
+    let client = OpenAiClient::new().unwrap();
     let image = image("IMAGE/png; x=y");
     let pdf = document(inline("Application/PDF; x=y"));
     let image_file = ContentBlock::Document(DocumentBlock {
@@ -539,8 +550,7 @@ fn catalog_media_checks_apply_to_messages_and_tool_results_before_freezing() {
         (Modality::Image, &image, &pdf, "PDF", "input_image"),
         (Modality::Pdf, &pdf, &image, "image", "input_file"),
     ] {
-        model.modalities.input = vec![Modality::Text, input];
-        let replacement = Arc::new(Catalog::new(None, [model.clone()]).unwrap());
+        let replacement = media_catalog(input);
         let adapter = client.clone().with_catalog(Arc::clone(&replacement));
         let caps = adapter.capabilities(&"gpt-5".into());
         assert_eq!(
@@ -550,7 +560,7 @@ fn catalog_media_checks_apply_to_messages_and_tool_results_before_freezing() {
         // A filename makes an image representable as input_file. Both
         // ordinary messages and function outputs still carry image bytes.
         let image_files = [false, true].map(|nested| {
-            let file = request(image_file.clone(), nested);
+            let file = media_request(image_file.clone(), nested);
             let compatible = lower_for(&file, AdapterInfo::new("lab", "1"), false).unwrap();
             let body: Value = serde_json::from_slice(&compatible.body).unwrap();
             assert!(body.to_string().contains("data:Image/PNG; x=y;base64,AA=="));
@@ -565,28 +575,23 @@ fn catalog_media_checks_apply_to_messages_and_tool_results_before_freezing() {
         });
         assert_eq!(image_files, [caps.images; 2]);
         for nested in [false, true] {
-            let canonical = request(allowed.clone(), nested);
+            let canonical = media_request(allowed.clone(), nested);
             let frozen = adapter.lower(&canonical).unwrap();
             assert_eq!(
                 frozen,
                 lower_with_catalog(&canonical, &replacement).unwrap()
             );
             let wire: Value = serde_json::from_slice(&frozen.body).unwrap();
-            let part = if nested {
-                &wire["input"][1]["output"][0]
-            } else {
-                &wire["input"][0]["content"][0]
-            };
-            assert_eq!(part["type"], kind);
+            assert_eq!(media_part(&wire, nested)["type"], kind);
             let error = adapter
-                .lower(&request(rejected.clone(), nested))
+                .lower(&media_request(rejected.clone(), nested))
                 .unwrap_err();
             assert!(error.to_string().contains(reason), "{error}");
             let text = document(MediaSource::Text {
                 media_type: MediaType::TEXT_PLAIN,
                 text: "the plain text".into(),
             });
-            let text_wire = adapter.lower(&request(text, nested)).unwrap();
+            let text_wire = adapter.lower(&media_request(text, nested)).unwrap();
             let body: Value = serde_json::from_slice(&text_wire.body).unwrap();
             assert!(body.to_string().contains("the plain text"));
             assert!(!body.to_string().contains("input_file"));
@@ -600,6 +605,95 @@ fn catalog_media_checks_apply_to_messages_and_tool_results_before_freezing() {
             }
         }
     }
+}
+
+#[test]
+fn image_urls_and_file_ids_require_image_input_in_messages_and_tool_results() {
+    let client = OpenAiClient::new()
+        .unwrap()
+        .with_catalog(media_catalog(Modality::Pdf));
+    let url = "https://example.org/chart.png";
+    let file_id = "file-chart";
+    for (source, field, value) in [
+        (MediaSource::Url { url: url.into() }, "image_url", url),
+        (
+            MediaSource::File {
+                provider: OPENAI_NAMESPACE.clone(),
+                file_id: file_id.into(),
+            },
+            "file_id",
+            file_id,
+        ),
+    ] {
+        let image = ContentBlock::Image(ImageBlock { source });
+        for nested in [false, true] {
+            let request = media_request(image.clone(), nested);
+            let (_, allowed) = checked(&request);
+            assert_eq!(media_part(&allowed, nested)[field], value);
+            let error = client.lower(&request).unwrap_err();
+            assert!(
+                error.to_string().contains("image input"),
+                "{field}, nested={nested}: {error}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_frozen_v1_tool_pdf_survives_a_catalog_change_on_the_wire() {
+    use futures::TryStreamExt;
+    use tokio_util::sync::CancellationToken;
+    use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
+    use wiremock::matchers::{body_bytes, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    // Captured from lower() at 592e7cfc before native media checks (#1048).
+    const V1_BODY: &str = concat!(
+        r#"{"model":"gpt-5","stream":true,"store":false,"include":["reasoning.encrypted_content"],"#,
+        r#""input":[{"arguments":"{\"path\":\"manual\"}","call_id":"a","name":"read","#,
+        r#""type":"function_call"},{"call_id":"a","output":[{"file_data":"data:Application/PDF; x=y;base64,AA==","#,
+        r#""filename":"document.pdf","type":"input_file"}],"type":"function_call_output"}]}"#,
+    );
+    let request = media_request(document(inline("Application/PDF; x=y")), true);
+    let frozen = lower_with_catalog(&request, &media_catalog(Modality::Pdf)).unwrap();
+    assert_eq!(
+        frozen.adapter,
+        AdapterInfo::new(OPENAI_ADAPTER.clone(), "1")
+    );
+    assert_eq!(frozen.headers, []);
+    assert_eq!(std::str::from_utf8(&frozen.body).unwrap(), V1_BODY);
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .and(body_bytes(V1_BODY.as_bytes()))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            concat!(
+                include_str!("../../tests/fixtures/stream/snapshot-only.sse"),
+                "\n\n"
+            ),
+            "text/event-stream",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let http = HttpClient::new(HttpConfig {
+        proxy: ProxyConfig::Disabled,
+        ..HttpConfig::default()
+    })
+    .unwrap();
+    let client = OpenAiClient::with_http(http)
+        .unwrap()
+        .with_catalog(media_catalog(Modality::Image))
+        .with_base_url(&server.uri())
+        .unwrap();
+    let error = client.lower(&request).unwrap_err();
+    assert!(error.to_string().contains("PDF input"), "{error}");
+    client
+        .stream(frozen, Credentials::None, CancellationToken::new())
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
 }
 
 #[test]
