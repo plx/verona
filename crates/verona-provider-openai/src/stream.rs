@@ -46,7 +46,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent, decoded_stream},
 };
-use verona_types::{BlockIndex, ServerToolCallId, SummaryPartIndex};
+use verona_types::{BilledTokens, BlockIndex, ServerToolCallId, SummaryPartIndex};
 
 const PROVIDER: &str = "openai";
 /// Error code used when a known Responses event violates the wire protocol.
@@ -770,13 +770,13 @@ fn usage(response: &Value) -> WireResult<Usage> {
         .and_then(|input| input.checked_sub(write.unwrap_or_default()))
         .ok_or("cached tokens exceed input tokens")?;
     Ok(Usage {
-        input_tokens: Some(input),
-        output_tokens: Some(counts.output_tokens),
-        cache_read_tokens: read,
-        cache_write_tokens: write,
+        input_tokens: Some(BilledTokens::new(input)),
+        output_tokens: Some(BilledTokens::new(counts.output_tokens)),
+        cache_read_tokens: read.map(BilledTokens::new),
+        cache_write_tokens: write.map(BilledTokens::new),
         reasoning_tokens: counts
             .output_tokens_details
-            .map(|d| d.reasoning_tokens.into()),
+            .map(|d| BilledTokens::new(d.reasoning_tokens.into())),
         service_tier: response["service_tier"].as_str().map(str::to_owned),
         ..Usage::default()
     })

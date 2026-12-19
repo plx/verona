@@ -11,7 +11,7 @@ use serde_json::Value;
 use verona_catalog::anthropic;
 use verona_model::id::ObjectRef;
 use verona_provider::{event::Usage, request::CacheTtl};
-use verona_types::{ReasoningEffort, time::Timestamp};
+use verona_types::{BilledTokens, ReasoningEffort, time::Timestamp};
 
 /// Parse a configured Messages cache lifetime.
 #[must_use]
@@ -31,9 +31,9 @@ pub struct CacheReport {
     /// First differing prefix block compared with the preceding request for this model.
     pub first_difference: Option<String>,
     /// Input tokens read from a cached prefix, if the provider reported them.
-    pub read_tokens: Option<u64>,
+    pub read_tokens: Option<BilledTokens>,
     /// Input tokens written to a new entry, if reported.
-    pub creation_tokens: Option<u64>,
+    pub creation_tokens: Option<BilledTokens>,
     /// Classification based on the available measurements.
     pub status: CacheStatus,
     /// Consecutive zero-read responses with an apparently reusable prefix.
@@ -137,7 +137,7 @@ impl CacheHistory {
         let changed_cache = previous.live_until.keys().any(|i| *i >= common && live(i))
             && first_difference.is_some();
         let status = match usage.cache_read_tokens {
-            Some(n) if n > 0 => CacheStatus::Hit,
+            Some(n) if n > BilledTokens::ZERO => CacheStatus::Hit,
             _ if marks.is_empty() => CacheStatus::Unmarked,
             None => CacheStatus::Unreported,
             Some(_) if expected.is_some() => CacheStatus::ExpectedMiss,
@@ -174,7 +174,9 @@ impl CacheHistory {
         // A first hit (or one after local expiry) may have read a cache
         // populated outside this history. The actual endpoint is unknown;
         // keep the current marks as candidates until they expire.
-        if usage.cache_write_tokens.is_some_and(|n| n > 0)
+        if usage
+            .cache_write_tokens
+            .is_some_and(|n| n > BilledTokens::ZERO)
             || (status == CacheStatus::Hit && expected.is_none())
         {
             for (i, b) in marks {
@@ -396,8 +398,8 @@ mod tests {
 
     fn usage(read: Option<u64>, write: Option<u64>) -> Usage {
         Usage {
-            cache_read_tokens: read,
-            cache_write_tokens: write,
+            cache_read_tokens: read.map(BilledTokens::new),
+            cache_write_tokens: write.map(BilledTokens::new),
             ..Usage::default()
         }
     }

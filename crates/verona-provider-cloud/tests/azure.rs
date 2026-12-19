@@ -31,7 +31,7 @@ use verona_provider::{
     request::{CanonicalRequest, Provenance, RequestItem},
 };
 use verona_provider_cloud::azure::{Azure, AzureError, DeploymentName, ResourceOrigin};
-use verona_types::ModelId;
+use verona_types::{BilledTokens, ModelId};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_bytes, header, method, path},
@@ -203,10 +203,10 @@ async fn replay_exact_prepared_bytes_through_key_and_sdk_authentication() {
         assert_eq!(response.stop, Some(StopReason::EndTurn));
         assert_eq!(response.blocks.last(), Some(&ContentBlock::text("42")));
         // Responses includes the four cached tokens in its input total.
-        assert_eq!(response.usage.input_tokens, Some(8));
-        assert_eq!(response.usage.output_tokens, Some(5));
-        assert_eq!(response.usage.cache_read_tokens, Some(4));
-        assert_eq!(response.usage.reasoning_tokens, Some(3));
+        assert_eq!(response.usage.input_tokens, Some(BilledTokens::new(8)));
+        assert_eq!(response.usage.output_tokens, Some(BilledTokens::new(5)));
+        assert_eq!(response.usage.cache_read_tokens, Some(BilledTokens::new(4)));
+        assert_eq!(response.usage.reasoning_tokens, Some(BilledTokens::new(3)));
         let sent = server.received_requests().await.expect("request log");
         assert!(sent[0].url.query().is_none());
         assert!(!sent[0].headers.contains_key("api-key"));

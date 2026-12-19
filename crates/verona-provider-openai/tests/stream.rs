@@ -13,6 +13,7 @@ use verona_provider::{
     sse::SseEvent,
 };
 use verona_provider_openai::stream::{MALFORMED_STREAM, StreamDecoder};
+use verona_types::BilledTokens;
 
 const INTERLEAVED: &str = include_str!("fixtures/stream/interleaved.sse");
 const SNAPSHOT: &str = include_str!("fixtures/stream/snapshot-only.sse");
@@ -113,8 +114,8 @@ fn completed_reasoning_and_tool_arguments_are_replayable_and_usage_is_not_double
     }
     let response = acc.finish();
     assert_eq!(response.stop, Some(StopReason::ToolUse));
-    assert_eq!(response.usage.total_input_tokens(), 100);
-    assert_eq!(response.usage.reasoning_tokens, Some(7));
+    assert_eq!(response.usage.total_input_tokens(), BilledTokens::new(100));
+    assert_eq!(response.usage.reasoning_tokens, Some(BilledTokens::new(7)));
     let ContentBlock::ToolCall(tool) = &response.blocks[1] else {
         panic!("tool")
     };
@@ -228,7 +229,7 @@ fn failed_terminal_snapshot_delivers_unstreamed_output_and_usage_before_the_erro
         decoded.blocks,
         [ContentBlock::text("received only at failure")]
     );
-    assert_eq!(decoded.usage.input_tokens, Some(5));
+    assert_eq!(decoded.usage.input_tokens, Some(BilledTokens::new(5)));
     assert!(!decoded.is_complete());
 }
 

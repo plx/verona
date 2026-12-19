@@ -9,6 +9,7 @@ use verona_content::item::Role;
 use verona_model::invocation::InvocationInput;
 use verona_model::operation::{OperationCancellationRequested, OperationStarted};
 use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
+use verona_types::BilledTokens;
 
 fn fixture() -> Session {
     let env = SessionEnv::new(
@@ -179,8 +180,8 @@ fn usage_survives_the_gap_between_observing_a_response_and_settling_it() {
     let unsent = invocation(&mut s, 0);
     let sent = invocation(&mut s, 1);
     let counts = Usage {
-        input_tokens: Some(12),
-        output_tokens: Some(3),
+        input_tokens: Some(BilledTokens::new(12)),
+        output_tokens: Some(BilledTokens::new(3)),
         ..Usage::default()
     };
     let output_ref = s

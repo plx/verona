@@ -6,6 +6,7 @@ use super::*;
 use verona_core::api::{ChildLimits, ChildResult, ChildSession, Engine};
 use verona_model::{id::MessageId, refs::ActorRef};
 use verona_testkit::scripted::Matcher;
+use verona_types::BilledTokens;
 
 fn assert_routing(
     parent: &SessionHandle,
@@ -449,8 +450,8 @@ async fn child_keeps_its_parents_plan_ceiling_after_checkout_trust_changes() {
 
 fn counts(input: u64, output: u64) -> verona_provider::event::Usage {
     verona_provider::event::Usage {
-        input_tokens: Some(input),
-        output_tokens: Some(output),
+        input_tokens: Some(BilledTokens::new(input)),
+        output_tokens: Some(BilledTokens::new(output)),
         ..Default::default()
     }
 }

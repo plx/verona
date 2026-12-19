@@ -114,7 +114,7 @@ use verona_provider::event::{
     DecodedResponse, Delta, ProviderEvent, ResponseAccumulator, StopReason, Usage,
 };
 use verona_provider::request::CanonicalRequest;
-use verona_types::{BlockIndex, ModelId, SummaryPartIndex, ToolCallId};
+use verona_types::{BilledTokens, BlockIndex, ModelId, SummaryPartIndex, ToolCallId};
 
 /// The adapter id a [`ScriptedProvider`] reports by default.
 pub const ADAPTER_ID: &str = "scripted";
@@ -518,8 +518,8 @@ impl Turn {
     #[must_use]
     pub fn tokens(self, input: u64, output: u64) -> Self {
         self.usage(Usage {
-            input_tokens: Some(input),
-            output_tokens: Some(output),
+            input_tokens: Some(BilledTokens::new(input)),
+            output_tokens: Some(BilledTokens::new(output)),
             ..Usage::default()
         })
     }
@@ -1569,17 +1569,17 @@ mod tests {
     #[tokio::test]
     async fn usage_reports_merge() {
         let provider = one(Turn::new().tokens(100, 1).text("ok").usage(Usage {
-            output_tokens: Some(12),
-            cache_read_tokens: Some(900),
+            output_tokens: Some(BilledTokens::new(12)),
+            cache_read_tokens: Some(BilledTokens::new(900)),
             ..Usage::default()
         }));
         let response = respond(&provider, &request()).await.expect("ok");
         assert_eq!(
             response.usage,
             Usage {
-                input_tokens: Some(100),
-                output_tokens: Some(12),
-                cache_read_tokens: Some(900),
+                input_tokens: Some(BilledTokens::new(100)),
+                output_tokens: Some(BilledTokens::new(12)),
+                cache_read_tokens: Some(BilledTokens::new(900)),
                 ..Usage::default()
             }
         );

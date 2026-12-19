@@ -610,10 +610,7 @@ impl AgentLoop {
 fn reconcile(estimate: &InputEstimate, response: &DecodedResponse) -> Option<Reconciliation> {
     response.usage.input_tokens?;
     let input = response.usage.total_input_tokens();
-    Some(estimate.reconcile(
-        BilledTokens::new(input),
-        BilledTokens::new((input / 20).max(16)),
-    ))
+    Some(estimate.reconcile(input, BilledTokens::new((input.get() / 20).max(16))))
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use verona_model::{
     refs::Timestamp,
     session::SessionChildOf,
 };
-use verona_types::Usd;
+use verona_types::{BilledTokens, Usd};
 
 use super::{Limits, Meter, Metric, Quota, Spend};
 use crate::{
@@ -24,7 +24,7 @@ use crate::{
 /// the charges from each member's own frozen catalog.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Totals {
-    tokens: Option<u64>,
+    tokens: Option<BilledTokens>,
     usd: Option<Usd>,
     iterations: u64,
 }
@@ -32,7 +32,7 @@ pub(super) struct Totals {
 impl Default for Totals {
     fn default() -> Self {
         Self {
-            tokens: Some(0),
+            tokens: Some(BilledTokens::ZERO),
             usd: Some(Usd::ZERO),
             iterations: 0,
         }
@@ -59,7 +59,7 @@ impl Totals {
 
     pub(super) fn value(self, metric: Metric, age: Duration) -> Option<u64> {
         match metric {
-            Metric::Tokens => self.tokens,
+            Metric::Tokens => self.tokens.map(BilledTokens::get),
             Metric::CostMicrousd => self.usd.map(|usd| usd.floor_micro_usd().get()),
             Metric::Iterations => Some(self.iterations),
             Metric::ElapsedMs => Some(u64::try_from(age.as_millis()).unwrap_or(u64::MAX)),

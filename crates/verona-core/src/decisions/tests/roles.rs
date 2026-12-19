@@ -91,8 +91,8 @@ async fn missing_decision_providers_use_the_configured_language_role_and_freeze_
             .reasoning("private reasoning [0,1]")
             .text("[0.85,0.15]")
             .usage(Usage {
-                input_tokens: Some(51),
-                output_tokens: Some(6),
+                input_tokens: Some(BilledTokens::new(51)),
+                output_tokens: Some(BilledTokens::new(6)),
                 ..Usage::default()
             }),
     );

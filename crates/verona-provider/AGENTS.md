@@ -45,6 +45,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `ReasoningControls.budget_tokens`) are `BilledTokens`. An adapter whose
   API field is narrower narrows a cap once and refuses a count that does not
   fit, never truncating it.
+- Convert provider token counts to `BilledTokens` when building `Usage`
+  (`crates/verona-provider/src/event.rs`). Keep `server_tool_requests` as
+  request counts.
 
 ## Tests
 

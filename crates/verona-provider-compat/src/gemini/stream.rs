@@ -13,7 +13,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent},
 };
-use verona_types::BlockIndex;
+use verona_types::{BilledTokens, BlockIndex};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,15 +94,16 @@ impl Tokens {
         Usage {
             input_tokens: self
                 .prompt
-                .map(|n| n.saturating_sub(self.cached.unwrap_or_default())),
-            cache_read_tokens: self.cached,
+                .map(|n| BilledTokens::new(n.saturating_sub(self.cached.unwrap_or_default()))),
+            cache_read_tokens: self.cached.map(BilledTokens::new),
             // A hard token cap can end generation while thinking, before
             // Google reports any candidate tokens. These are still billed.
             output_tokens: self
                 .candidates
                 .map(|n| n.saturating_add(self.thoughts.unwrap_or_default()))
-                .or(self.thoughts),
-            reasoning_tokens: self.thoughts,
+                .or(self.thoughts)
+                .map(BilledTokens::new),
+            reasoning_tokens: self.thoughts.map(BilledTokens::new),
             ..Usage::default()
         }
     }

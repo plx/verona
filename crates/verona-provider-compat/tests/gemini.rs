@@ -146,10 +146,10 @@ async fn native_tool_exchange_replays_only_bound_originals_and_exact_frozen_byte
     assert_first_request(&prepared, &body);
     let first = answer(&adapter, prepared.clone()).await.unwrap();
     assert_eq!(first.stop, Some(StopReason::ToolUse));
-    assert_eq!(first.usage.input_tokens, Some(81));
-    assert_eq!(first.usage.total_input_tokens(), 105);
-    assert_eq!(first.usage.output_tokens, Some(25));
-    assert_eq!(first.usage.reasoning_tokens, Some(6));
+    assert_eq!(first.usage.input_tokens, Some(BilledTokens::new(81)));
+    assert_eq!(first.usage.total_input_tokens(), BilledTokens::new(105));
+    assert_eq!(first.usage.output_tokens, Some(BilledTokens::new(25)));
+    assert_eq!(first.usage.reasoning_tokens, Some(BilledTokens::new(6)));
     assert_eq!(
         first
             .blocks

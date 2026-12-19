@@ -27,10 +27,10 @@ impl Pricing {
         let output = usage.output_tokens?;
         let writes = write_tokens(usage)?;
         let prices = [
-            (u128::from(input), Some(self.input)),
-            (u128::from(output), Some(self.output)),
+            (u128::from(input.get()), Some(self.input)),
+            (u128::from(output.get()), Some(self.output)),
             (
-                u128::from(usage.cache_read_tokens.unwrap_or(0)),
+                u128::from(usage.cache_read_tokens.unwrap_or_default().get()),
                 self.cache_read,
             ),
             (writes, self.cache_write),
@@ -49,13 +49,13 @@ impl Pricing {
 // When only part of that breakdown is known, its complete price is unknown.
 fn write_tokens(usage: &Usage) -> Option<u128> {
     if let Some(total) = usage.cache_write_tokens {
-        return Some(u128::from(total));
+        return Some(u128::from(total.get()));
     }
     match (
         usage.cache_write_default_ttl_tokens,
         usage.cache_write_extended_ttl_tokens,
     ) {
-        (Some(short), Some(long)) => Some(u128::from(short) + u128::from(long)),
+        (Some(short), Some(long)) => Some(u128::from(short.get()) + u128::from(long.get())),
         (None, None) => Some(0),
         _ => None,
     }
@@ -128,14 +128,14 @@ impl UsageTotals {
     pub fn add(&mut self, invocation: &InvocationUsage, catalog: &Catalog) {
         let u = &invocation.usage;
         self.invocations += 1;
-        self.input_tokens += u128::from(u.input_tokens.unwrap_or(0));
-        self.output_tokens += u128::from(u.output_tokens.unwrap_or(0));
-        self.cache_read_tokens += u128::from(u.cache_read_tokens.unwrap_or(0));
+        self.input_tokens += u128::from(u.input_tokens.unwrap_or_default().get());
+        self.output_tokens += u128::from(u.output_tokens.unwrap_or_default().get());
+        self.cache_read_tokens += u128::from(u.cache_read_tokens.unwrap_or_default().get());
         self.cache_write_tokens += write_tokens(u).unwrap_or_else(|| {
-            u128::from(u.cache_write_default_ttl_tokens.unwrap_or(0))
-                + u128::from(u.cache_write_extended_ttl_tokens.unwrap_or(0))
+            u128::from(u.cache_write_default_ttl_tokens.unwrap_or_default().get())
+                + u128::from(u.cache_write_extended_ttl_tokens.unwrap_or_default().get())
         });
-        self.reasoning_tokens += u128::from(u.reasoning_tokens.unwrap_or(0));
+        self.reasoning_tokens += u128::from(u.reasoning_tokens.unwrap_or_default().get());
         self.cost_usd = self
             .cost_usd
             .zip(invocation.cost_usd(catalog))
@@ -198,6 +198,7 @@ mod tests {
     use super::*;
     use crate::model::rate;
     use crate::snapshot::from_models_dev_value;
+    use verona_types::BilledTokens;
 
     const PRICES: Pricing = Pricing {
         input: rate(4.0),
@@ -212,13 +213,13 @@ mod tests {
 
     fn usage() -> Usage {
         Usage {
-            input_tokens: Some(250_000),
-            output_tokens: Some(125_000),
-            cache_read_tokens: Some(500_000),
-            cache_write_tokens: Some(250_000),
-            reasoning_tokens: Some(100_000),
-            cache_write_default_ttl_tokens: Some(200_000),
-            cache_write_extended_ttl_tokens: Some(50_000),
+            input_tokens: Some(BilledTokens::new(250_000)),
+            output_tokens: Some(BilledTokens::new(125_000)),
+            cache_read_tokens: Some(BilledTokens::new(500_000)),
+            cache_write_tokens: Some(BilledTokens::new(250_000)),
+            reasoning_tokens: Some(BilledTokens::new(100_000)),
+            cache_write_default_ttl_tokens: Some(BilledTokens::new(200_000)),
+            cache_write_extended_ttl_tokens: Some(BilledTokens::new(50_000)),
             ..Usage::default()
         }
     }
@@ -233,7 +234,7 @@ mod tests {
         assert_eq!(cost(PRICES, &counts), Some(5.0));
         counts.cache_write_extended_ttl_tokens = None;
         assert_eq!(cost(PRICES, &counts), None);
-        counts.cache_write_default_ttl_tokens = Some(0);
+        counts.cache_write_default_ttl_tokens = Some(BilledTokens::ZERO);
         assert_eq!(cost(PRICES, &counts), None);
     }
 
@@ -249,8 +250,8 @@ mod tests {
         assert_eq!(cost(rates, &counts), None);
         assert_eq!(cost(rates, &Usage::default()), None);
         let empty = Usage {
-            input_tokens: Some(0),
-            output_tokens: Some(0),
+            input_tokens: Some(BilledTokens::ZERO),
+            output_tokens: Some(BilledTokens::ZERO),
             ..Usage::default()
         };
         assert_eq!(cost(rates, &empty), Some(0.0));
@@ -269,8 +270,30 @@ mod tests {
         rates.output = rate(f64::MAX);
         assert_eq!(cost(rates, &usage()), None);
         let mut counts = usage();
-        counts.output_tokens = Some(0);
+        counts.output_tokens = Some(BilledTokens::ZERO);
         assert_eq!(cost(rates, &counts), Some(3.0));
+    }
+
+    #[test]
+    fn cumulative_usage_adds_lifetime_counts_beyond_u64() {
+        let maximum = Some(BilledTokens::new(u64::MAX));
+        let invocation = InvocationUsage {
+            role: "main".into(),
+            provider: "demo".into(),
+            model: "unpriced".into(),
+            usage: Usage {
+                input_tokens: maximum,
+                cache_write_default_ttl_tokens: maximum,
+                cache_write_extended_ttl_tokens: maximum,
+                ..Usage::default()
+            },
+        };
+        let mut totals = UsageTotals::default();
+        let catalog = Catalog::default();
+        totals.add(&invocation, &catalog);
+        totals.add(&invocation, &catalog);
+        assert_eq!(totals.input_tokens, 2 * u128::from(u64::MAX));
+        assert_eq!(totals.cache_write_tokens, 4 * u128::from(u64::MAX));
     }
 
     #[test]
@@ -329,8 +352,10 @@ mod tests {
             splits in prop::array::uniform4(any::<u32>()),
         ) {
             let price = |[i, o, r, w]: [u32; 4]| cost(PRICES, &Usage {
-                input_tokens: Some(i.into()), output_tokens: Some(o.into()),
-                cache_read_tokens: Some(r.into()), cache_write_tokens: Some(w.into()),
+                input_tokens: Some(BilledTokens::new(i.into())),
+                output_tokens: Some(BilledTokens::new(o.into())),
+                cache_read_tokens: Some(BilledTokens::new(r.into())),
+                cache_write_tokens: Some(BilledTokens::new(w.into())),
                 ..Usage::default()
             }).unwrap();
             let left = std::array::from_fn(|i| splits[i] % (counts[i] + 1));

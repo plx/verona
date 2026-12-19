@@ -13,6 +13,7 @@ use verona_provider::{
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     request::RequestItem,
 };
+use verona_types::BilledTokens;
 
 const ANSWER: &str = concat!(include_str!("../../tests/fixtures/gemini/answer.sse"), "\n");
 const CALL: &str = concat!(include_str!("../../tests/fixtures/gemini/read.sse"), "\n");
@@ -204,9 +205,9 @@ async fn signed_text_keeps_its_own_part_and_counters_can_arrive_across_frames() 
     ])
     .await
     .unwrap();
-    assert_eq!(reply.usage.input_tokens, Some(88));
-    assert_eq!(reply.usage.total_input_tokens(), 100);
-    assert_eq!(reply.usage.output_tokens, Some(10));
+    assert_eq!(reply.usage.input_tokens, Some(BilledTokens::new(88)));
+    assert_eq!(reply.usage.total_input_tokens(), BilledTokens::new(100));
+    assert_eq!(reply.usage.output_tokens, Some(BilledTokens::new(10)));
     let mut request = CanonicalRequest::new("gemini-4-carbon");
     request.items.push(RequestItem::new(
         "start",
@@ -373,8 +374,8 @@ async fn exhausting_the_output_budget_while_thinking_still_counts_billed_tokens(
     .unwrap();
     assert_eq!(response.stop, Some(StopReason::MaxOutputTokens));
     assert_eq!(response.blocks, []);
-    assert_eq!(response.usage.output_tokens, Some(42));
-    assert_eq!(response.usage.reasoning_tokens, Some(42));
+    assert_eq!(response.usage.output_tokens, Some(BilledTokens::new(42)));
+    assert_eq!(response.usage.reasoning_tokens, Some(BilledTokens::new(42)));
 }
 
 #[tokio::test]

@@ -143,8 +143,8 @@ async fn replays_a_signed_messages_exchange_with_exact_prepared_bytes() {
     let result = observed.finish();
     assert_eq!(result.response_id.as_deref(), Some("fixture-1"));
     assert_eq!(result.stop, Some(StopReason::EndTurn));
-    assert_eq!(result.usage.total_input_tokens(), 24);
-    assert_eq!(result.usage.output_tokens, Some(3));
+    assert_eq!(result.usage.total_input_tokens(), BilledTokens::new(24));
+    assert_eq!(result.usage.output_tokens, Some(BilledTokens::new(3)));
     assert!(
         serde_json::to_string(&result.blocks)
             .unwrap()

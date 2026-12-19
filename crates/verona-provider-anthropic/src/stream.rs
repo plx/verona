@@ -118,7 +118,7 @@
 //! assert!(response.is_complete());
 //! assert_eq!(response.blocks, [ContentBlock::text("Hello!")]);
 //! assert_eq!(response.stop, Some(StopReason::EndTurn));
-//! assert_eq!(response.usage.output_tokens, Some(15));
+//! assert_eq!(response.usage.output_tokens, Some(verona_types::BilledTokens::new(15)));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -139,7 +139,7 @@ use verona_provider::adapter::ProviderStream;
 use verona_provider::error::{ErrorDetail, EventSequenceError, ProviderError};
 use verona_provider::event::{Delta, ProviderEvent, RawEvent, StopReason, Usage};
 use verona_provider::sse::{SseDecoder, SseEvent, decoded_stream};
-use verona_types::{BlockIndex, ServerToolCallId};
+use verona_types::{BilledTokens, BlockIndex, ServerToolCallId};
 
 use crate::error::{AnthropicErrorType, classify, error_code};
 
@@ -758,13 +758,13 @@ fn usage(wire: WireUsage) -> (Usage, bool) {
         }
     }
     let usage = Usage {
-        input_tokens: wire.input_tokens,
-        output_tokens: wire.output_tokens,
-        cache_read_tokens: wire.cache_read_input_tokens,
-        cache_write_tokens: wire.cache_creation_input_tokens,
-        reasoning_tokens,
-        cache_write_default_ttl_tokens: default_ttl,
-        cache_write_extended_ttl_tokens: extended_ttl,
+        input_tokens: wire.input_tokens.map(BilledTokens::new),
+        output_tokens: wire.output_tokens.map(BilledTokens::new),
+        cache_read_tokens: wire.cache_read_input_tokens.map(BilledTokens::new),
+        cache_write_tokens: wire.cache_creation_input_tokens.map(BilledTokens::new),
+        reasoning_tokens: reasoning_tokens.map(BilledTokens::new),
+        cache_write_default_ttl_tokens: default_ttl.map(BilledTokens::new),
+        cache_write_extended_ttl_tokens: extended_ttl.map(BilledTokens::new),
         server_tool_requests,
         service_tier: wire.service_tier,
         speed: wire.speed,
@@ -1665,21 +1665,24 @@ mod tests {
         assert_eq!(
             response.usage,
             Usage {
-                input_tokens: Some(18),
-                output_tokens: Some(64),
-                cache_read_tokens: Some(3400),
-                cache_write_tokens: Some(1200),
-                cache_write_default_ttl_tokens: Some(1200),
-                cache_write_extended_ttl_tokens: Some(0),
+                input_tokens: Some(BilledTokens::new(18)),
+                output_tokens: Some(BilledTokens::new(64)),
+                cache_read_tokens: Some(BilledTokens::new(3400)),
+                cache_write_tokens: Some(BilledTokens::new(1200)),
+                cache_write_default_ttl_tokens: Some(BilledTokens::new(1200)),
+                cache_write_extended_ttl_tokens: Some(BilledTokens::ZERO),
                 service_tier: Some("standard".into()),
                 ..Usage::default()
             }
         );
-        assert_eq!(response.usage.total_input_tokens(), 4618);
+        assert_eq!(response.usage.total_input_tokens(), BilledTokens::new(4618));
 
         let response = accumulate(&body_events("redacted_thinking"));
-        assert_eq!(response.usage.reasoning_tokens, Some(120));
-        assert_eq!(response.usage.output_tokens, Some(187));
+        assert_eq!(
+            response.usage.reasoning_tokens,
+            Some(BilledTokens::new(120))
+        );
+        assert_eq!(response.usage.output_tokens, Some(BilledTokens::new(187)));
     }
 
     /// A body with no blocks that stops for `reason`.

@@ -47,7 +47,7 @@ use std::fmt::Display;
 use tracing::field::Empty;
 use tracing::subscriber::NoSubscriber;
 use tracing::{Dispatch, Span};
-use verona_types::{ModelId, ProviderId};
+use verona_types::{BilledTokens, ModelId, ProviderId};
 
 /// Span names.
 pub mod names {
@@ -190,12 +190,16 @@ pub fn record_outcome(span: &Span, outcome: Outcome) {
 
 /// Records token counts on an invocation span. A count the provider did not
 /// report stays empty.
-pub(crate) fn record_counts(span: &Span, input: Option<u64>, output: Option<u64>) {
+pub(crate) fn record_counts(
+    span: &Span,
+    input: Option<BilledTokens>,
+    output: Option<BilledTokens>,
+) {
     if let Some(input) = input {
-        span.record(fields::INPUT_TOKENS, input);
+        span.record(fields::INPUT_TOKENS, input.get());
     }
     if let Some(output) = output {
-        span.record(fields::OUTPUT_TOKENS, output);
+        span.record(fields::OUTPUT_TOKENS, output.get());
     }
 }
 
@@ -288,7 +292,11 @@ mod tests {
             let invocation =
                 invocation_span("inv-4", &"anthropic".into(), &"claude-opus-5-5".into());
             let _i = invocation.enter();
-            record_counts(&invocation, Some(1200), Some(34));
+            record_counts(
+                &invocation,
+                Some(BilledTokens::new(1200)),
+                Some(BilledTokens::new(34)),
+            );
             record_outcome(&invocation, Outcome::Ok);
             tracing::info!("response complete");
         });
@@ -313,7 +321,7 @@ mod tests {
         let out = capture(&json(), None, || {
             let invocation = invocation_span("inv-5", &"openai".into(), &"gpt-6.2".into());
             let _i = invocation.enter();
-            record_counts(&invocation, None, Some(34));
+            record_counts(&invocation, None, Some(BilledTokens::new(34)));
             tracing::info!("response complete");
         });
         assert!(out.contains(r#""output_tokens":34"#), "{out}");

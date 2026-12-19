@@ -646,7 +646,7 @@ mod tests {
     use verona_provider::adapter::{AdapterInfo, Change, SourceMap, Transformation};
     use verona_provider::event::{ResponseAccumulator, StopReason, Usage};
     use verona_provider::request::RequestSourceRef;
-    use verona_types::{BlockIndex, SummaryPartIndex};
+    use verona_types::{BilledTokens, BlockIndex, SummaryPartIndex};
 
     fn text(index: u32, text: &str) -> ProviderEvent {
         ProviderEvent::BlockDelta {
@@ -718,8 +718,8 @@ mod tests {
         );
         events.push(stop(2));
         events.push(ProviderEvent::Usage(Usage {
-            input_tokens: Some(812),
-            output_tokens: Some(37),
+            input_tokens: Some(BilledTokens::new(812)),
+            output_tokens: Some(BilledTokens::new(37)),
             ..Usage::default()
         }));
         events.push(ProviderEvent::Stop {
