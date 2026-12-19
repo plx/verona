@@ -169,7 +169,10 @@ Each crate has an `AGENTS.md` with the rules for working in it, a
   deletes the clause.
 - `crates/verona-core/tests/workspace_layout.rs` fails when a crate lacks
   `AGENTS.md` or `REVIEW.md`, when its `AGENTS.md` reaches 3 KiB, or when
-  its `CLAUDE.md` holds anything but `@AGENTS.md`.
+  its `CLAUDE.md` holds anything but `@AGENTS.md`. Keep exactly one link
+  per crate in the crate map and the root review index. The root glossary
+  index links once to each crate that has a `GLOSSARY.md`. The same test
+  checks all three indexes against workspace members and their files.
 
 A crate's `AGENTS.md` is titled `# Agent notes: <crate>` and says in one
 line that this file applies first. Then come these headings, in this
