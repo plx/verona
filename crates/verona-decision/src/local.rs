@@ -202,11 +202,7 @@ impl LocalBackend {
         body: Vec<u8>,
         question: &DecisionQuestion,
     ) -> Result<DecisionAnswer, DecisionError> {
-        let bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
-        let budget = TokenBudget {
-            input: bytes.div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
-            output: 1,
-        };
+        let budget = TokenBudget::for_body(&body, Some(1));
         let request = self
             .http
             .post(self.endpoint.clone())
@@ -372,6 +368,18 @@ mod tests {
 
     use super::*;
     use crate::question::DecisionOption;
+
+    #[tokio::test]
+    async fn reserves_one_output_token_for_the_label() {
+        crate::admission::check("local-decision", None, 1, async |server, http, body| {
+            let config =
+                serde_json::from_value(json!({"endpoint":server.uri(),"model":"fixture"})).unwrap();
+            let client = LocalBackend::new(config, http).unwrap();
+            let question = DecisionQuestion::yes_no("Continue?").unwrap();
+            drop(client.score(body, &question).await);
+        })
+        .await;
+    }
 
     #[test]
     fn calibrating_equal_option_mass_is_independent_of_token_spelling_count() {

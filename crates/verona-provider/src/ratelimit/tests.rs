@@ -6,6 +6,63 @@ use futures::future::{join_all, poll_immediate};
 use http::HeaderValue;
 use proptest::prelude::*;
 
+#[test]
+fn frozen_bytes_round_up_and_only_an_absent_reservation_uses_the_default() {
+    for (body, input) in [
+        ("", 0),
+        ("a", 1),
+        ("ab", 1),
+        ("abc", 1),
+        ("abcd", 2),
+        ("日é", 2),
+    ] {
+        for (reservation, output) in [
+            (None, 1024),
+            (Some(0), 0),
+            (Some(1), 1),
+            (Some(u64::MAX), u64::MAX),
+        ] {
+            assert_eq!(
+                TokenBudget::for_body(body.as_bytes(), reservation),
+                TokenBudget { input, output },
+                "{body:?}, {reservation:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cap_precedence_includes_zero_and_falls_back_on_malformed_json() {
+    use crate::adapter::{AdapterInfo, SourceMap};
+    for (body, output) in [
+        ("{}", 1024),
+        ("{", 1024),
+        (r#"{"max_tokens":null}"#, 1024),
+        (r#"{"max_tokens":-1}"#, 1024),
+        (r#"{"max_tokens":5,"max_output_tokens":"invalid"}"#, 1024),
+        (r#"{"max_tokens":5}"#, 5),
+        (r#"{"max_tokens":5,"max_completion_tokens":1}"#, 1),
+        (
+            r#"{"max_tokens":5,"max_completion_tokens":1,"max_output_tokens":0}"#,
+            0,
+        ),
+        (r#"{"max_output_tokens":18446744073709551615}"#, u64::MAX),
+    ] {
+        let request = LoweredRequest::new(
+            AdapterInfo::new("fixture", "test"),
+            "model".into(),
+            body,
+            SourceMap::new(),
+        );
+        let budget = TokenBudget::for_request(&request);
+        assert_eq!(budget.output, output, "{body}");
+        assert_eq!(budget.input, u64::try_from(body.len()).unwrap().div_ceil(3));
+        if output == u64::MAX {
+            assert_eq!(budget.charges()[Dimension::Tokens], u64::MAX);
+        }
+    }
+}
+
 fn key(quota: &str, secret: Option<&str>) -> RateLimitKey {
     RateLimitKey::new(
         quota,

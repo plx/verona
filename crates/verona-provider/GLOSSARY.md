@@ -67,9 +67,11 @@ are in the [root glossary](../../GLOSSARY.md).
   `RetryPolicy.retry_after_output` is set.
 - **Admission**: `RateLimits::acquire`
   (`crates/verona-provider/src/ratelimit.rs`) queues a request under its
-  `RateLimitKey` and grants a `Reservation`. `TokenBudget::for_request`
-  reserves the body's bytes divided by `DEFAULT_BYTES_PER_TOKEN` as input, not
-  a tokenizer count, plus the output cap or 1,024.
+  `RateLimitKey` and grants a `Reservation`. `TokenBudget::for_body`
+  divides the frozen byte length by `DEFAULT_BYTES_PER_TOKEN`, rounding up.
+  It reserves the specified output count, including zero, or 1,024 when
+  absent. `TokenBudget::for_request` reads the first cap present in the
+  order `max_output_tokens`, `max_completion_tokens`, `max_tokens`.
 - **Capabilities**: `Capabilities` (`crates/verona-provider/src/adapter.rs`),
   what a model supports through one adapter. The catalog's `Features`
   (`crates/verona-catalog/src/model.rs`) is what the model supports at all.

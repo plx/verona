@@ -138,13 +138,7 @@ impl JevBackend {
     }
 
     async fn send(&self, body: Vec<u8>) -> Result<Vec<u8>, DecisionError> {
-        let budget = TokenBudget {
-            input: u64::try_from(body.len())
-                .unwrap_or(u64::MAX)
-                .div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
-            // Same admission allowance as uncapped model requests.
-            output: 1024,
-        };
+        let budget = TokenBudget::for_body(&body, None);
         let key = self.key.expose_secret();
         let request = self
             .http

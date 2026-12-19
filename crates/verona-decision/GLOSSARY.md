@@ -44,6 +44,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   probabilities from an OpenAI-compatible server), `SubqBackend`,
   `JevBackend` (OpenRouter's Decisions API) and, for tests,
   `ScriptedBackend`. They read the `[decision]` section.
+  For [admission](../verona-provider/GLOSSARY.md), Jev reserves the default
+  output allowance, local reserves one label token and SubQ reserves zero.
 - **Approval evaluation**: `eval` (`crates/verona-decision/src/eval/mod.rs`)
   holds offline data for comparing approval routes: a `Case` with its
   pre-action `Input` and an independent `Label` naming a `Route`

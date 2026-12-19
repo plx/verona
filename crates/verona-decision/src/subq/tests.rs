@@ -19,6 +19,21 @@ fn fixture_backend(origin: &str, key: ApiKey) -> SubqBackend {
     backend
 }
 
+#[tokio::test]
+async fn reserves_input_without_output() {
+    crate::admission::check(
+        "subq",
+        Some("fixture-only"),
+        0,
+        async |server, http, body| {
+            let mut client = fixture_backend(&server.uri(), "fixture-only".into());
+            client.http = http;
+            drop(client.send(&body, &mut SubqAttempt::default()).await);
+        },
+    )
+    .await;
+}
+
 fn cases() -> Vec<(DecisionState, Vec<DecisionQuestion>)> {
     let yes = DecisionQuestion::yes_no("Did every test pass?").unwrap();
     let choice = DecisionQuestion::choice(

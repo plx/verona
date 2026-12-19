@@ -393,12 +393,7 @@ impl SubqBackend {
             .body(body.to_vec())
             .build()
             .map_err(HttpError::Request)?;
-        let budget = TokenBudget {
-            input: u64::try_from(body.len())
-                .unwrap_or(u64::MAX)
-                .div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
-            output: 0,
-        };
+        let budget = TokenBudget::for_body(body, Some(0));
         let response = self
             .http
             .execute_model(

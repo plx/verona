@@ -18,6 +18,34 @@ use verona_types::BilledTokens;
 const ANSWER: &str = concat!(include_str!("../../tests/fixtures/gemini/answer.sse"), "\n");
 const CALL: &str = concat!(include_str!("../../tests/fixtures/gemini/read.sse"), "\n");
 
+#[test]
+fn native_output_limit_overrides_the_shared_reservation() {
+    for (body, expected) in [
+        (r#"{"generationConfig":{"maxOutputTokens":17}}"#, 17),
+        (
+            r#"{"max_tokens":7,"generationConfig":{"maxOutputTokens":0}}"#,
+            0,
+        ),
+        (
+            r#"{"max_tokens":7,"generationConfig":{"maxOutputTokens":null}}"#,
+            7,
+        ),
+        ("{}", 1024),
+    ] {
+        let request = LoweredRequest::new(
+            AdapterInfo::new(PROVIDER, "test"),
+            ModelId::new("gemini-4-carbon"),
+            body,
+            SourceMap::new(),
+        );
+        assert_eq!(
+            budget(&request).input,
+            TokenBudget::for_request(&request).input
+        );
+        assert_eq!(budget(&request).output, expected, "{body}");
+    }
+}
+
 fn decoder() -> stream::Decoder {
     let frozen = LoweredRequest::new(
         AdapterInfo::new(PROVIDER, "test"),

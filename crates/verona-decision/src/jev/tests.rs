@@ -34,6 +34,21 @@ fn post() -> wiremock::MockBuilder {
         .and(header("authorization", "Bearer fixture-only"))
 }
 
+#[tokio::test]
+async fn reserves_the_uncapped_output_allowance() {
+    crate::admission::check(
+        "openrouter",
+        Some("fixture-only"),
+        1024,
+        async |server, http, body| {
+            let mut client = fixture(server);
+            client.http = http;
+            drop(client.send(body).await);
+        },
+    )
+    .await;
+}
+
 fn inputs() -> (DecisionState, [DecisionQuestion; 2]) {
     let state = DecisionState::builder()
         .max_chars(15)

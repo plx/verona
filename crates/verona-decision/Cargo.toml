@@ -20,7 +20,6 @@ futures = { workspace = true }
 minijinja = { workspace = true }
 reqwest = { workspace = true }
 verona-provider = { workspace = true }
-verona-tokens = { workspace = true }
 regex = { workspace = true }
 verona-config = { workspace = true }
 verona-credentials = { workspace = true }
