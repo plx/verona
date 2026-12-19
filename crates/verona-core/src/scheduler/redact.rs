@@ -54,16 +54,16 @@ pub(super) fn result(secrets: &SecretList, mut output: ToolResult) -> ToolResult
 }
 
 // Binary attachments cannot be rewritten while preserving their format.
-fn attachment_matches(secrets: &SecretList, media_type: &str, data: &str) -> bool {
-    if secrets.contains_bytes(media_type.as_bytes()) || secrets.contains_bytes(data.as_bytes()) {
+fn attachment_matches(secrets: &SecretList, media_type: &MediaType, data: &str) -> bool {
+    if secrets.contains_bytes(media_type.as_str().as_bytes())
+        || secrets.contains_bytes(data.as_bytes())
+    {
         return true;
     }
     let Ok(bytes) = BASE64_STANDARD.decode(data) else {
         return true;
     };
-    let pdf = MediaType::new(media_type)
-        .is_ok_and(|media_type| media_type.is(&MediaType::APPLICATION_PDF))
-        || bytes.starts_with(b"%PDF-");
+    let pdf = media_type.is(&MediaType::APPLICATION_PDF) || bytes.starts_with(b"%PDF-");
     secrets.contains_bytes(&bytes)
         || (pdf
             && verona_tools_fs::documents::pdf_text_matches(&bytes, |page| {
@@ -132,7 +132,7 @@ mod tests {
     fn documents_redact_titles_and_withhold_matching_metadata_bytes_or_extracted_pdf_text() {
         fn document(media_type: &str, data: &str, title: &str) -> ToolContent {
             ToolContent::Document {
-                media_type: media_type.into(),
+                media_type: MediaType::new(media_type).unwrap(),
                 data: data.into(),
                 title: title.into(),
             }
@@ -179,8 +179,11 @@ mod tests {
         secrets.add_credential("fake_token");
         let input = ToolResult::new(vec![
             ToolContent::text("a fake_token b"),
-            ToolContent::image("image/png", BASE64_STANDARD.encode(b"\xff note=fake_token")),
-            ToolContent::image("image/png", "aGVsbG8="),
+            ToolContent::image(
+                MediaType::IMAGE_PNG,
+                BASE64_STANDARD.encode(b"\xff note=fake_token"),
+            ),
+            ToolContent::image(MediaType::IMAGE_PNG, "aGVsbG8="),
         ])
         .with_structured(serde_json::json!({"nested":[{"fake_token":"fake_token"}]}))
         .with_rendering(ClientRendering::Diff {
@@ -191,7 +194,7 @@ mod tests {
         assert_eq!(clean.content[1].as_text(), Some(REDACTED));
         assert_eq!(
             clean.content[2],
-            ToolContent::image("image/png", "aGVsbG8=")
+            ToolContent::image(MediaType::IMAGE_PNG, "aGVsbG8=")
         );
         assert_eq!(
             clean.structured.as_ref().unwrap()["nested"][0][REDACTED],
@@ -215,7 +218,7 @@ mod tests {
             // The image's decoded bytes hold the credential, so it is withheld.
             ToolContent::text(REDACTED),
             ToolContent::Document {
-                media_type: "text/plain".into(),
+                media_type: MediaType::TEXT_PLAIN,
                 data: BASE64_STANDARD.encode("plain document"),
                 title: "[REDACTED].txt".into(),
             },

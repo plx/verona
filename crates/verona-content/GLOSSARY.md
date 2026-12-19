@@ -40,7 +40,7 @@ Shared terms and the Types table are in the
   the namespace of a [qualified tool name](../../GLOSSARY.md#tool-names).
 - **Media source**: where an image's or document's content comes from,
   `MediaSource` (`crates/verona-content/src/block.rs`): `base64`, `text`,
-  `url` or `file`. Its `media_type` is a `String`. Code compares it by
-  parsing it as a `verona_types::MediaType`, without regard to case or
-  parameters, and a value that does not parse matches nothing. #772 gives
-  the field that type.
+  `url` or `file`. Its `media_type` is a `verona_types::MediaType`,
+  compared without regard to case or parameters. It reads leniently, so a
+  recorded value that does not validate still loads, keeps its text and
+  matches no type.

@@ -34,7 +34,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use verona_types::{ServerToolCallId, ToolCallId};
+use verona_types::{MediaType, ServerToolCallId, ToolCallId};
 
 /// One unit of canonical content.
 ///
@@ -464,14 +464,23 @@ pub enum MediaSource {
     /// Inline bytes, base64-encoded.
     Base64 {
         /// The IANA media type, such as `image/png` or `application/pdf`.
-        media_type: String,
+        ///
+        /// Read leniently: blocks recorded before this field had a type may
+        /// hold text that does not validate, and must still load and keep
+        /// their bytes. Such a value matches no media type. See
+        /// [`MediaType::deserialize_recorded`].
+        #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+        media_type: MediaType,
         /// The base64-encoded bytes.
         data: String,
     },
     /// Inline text. Valid for documents only.
     Text {
         /// The IANA media type, such as `text/plain`.
-        media_type: String,
+        ///
+        /// Read leniently, as [`MediaSource::Base64`]'s is.
+        #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+        media_type: MediaType,
         /// The text.
         text: String,
     },
@@ -705,14 +714,14 @@ mod tests {
             .into(),
             ImageBlock {
                 source: MediaSource::Base64 {
-                    media_type: "image/png".into(),
+                    media_type: MediaType::IMAGE_PNG,
                     data: "iVBORw0KGgo=".into(),
                 },
             }
             .into(),
             DocumentBlock {
                 source: MediaSource::Text {
-                    media_type: "text/plain".into(),
+                    media_type: MediaType::TEXT_PLAIN,
                     text: "Some notes.".into(),
                 },
                 title: Some("Notes".into()),
@@ -893,6 +902,31 @@ mod tests {
                 block
             );
         }
+    }
+
+    #[test]
+    fn recorded_media_types_keep_their_bytes() {
+        let recorded = [
+            r#"{"type":"image","source":{"kind":"base64","media_type":"image/PNG","data":"iVBORw0KGgo="}}"#,
+            r#"{"type":"image","source":{"kind":"base64","media_type":"png","data":"iVBORw0KGgo="}}"#,
+            r#"{"type":"document","source":{"kind":"text","media_type":"Text/Plain; charset=utf-8","text":"x"}}"#,
+            r#"{"type":"document","source":{"kind":"text","media_type":"","text":"x"}}"#,
+        ];
+        for json in recorded {
+            let block: ContentBlock = serde_json::from_str(json).expect("a recorded block loads");
+            assert_eq!(serde_json::to_string(&block).expect("serialize"), json);
+            round_trip(&block);
+        }
+        let block: ContentBlock = serde_json::from_str(recorded[1]).expect("deserialize");
+        let ContentBlock::Image(ImageBlock {
+            source: MediaSource::Base64 { media_type, .. },
+        }) = block
+        else {
+            panic!("expected a base64 image");
+        };
+        assert_eq!(media_type.as_str(), "png");
+        assert_eq!(media_type.essence(), None);
+        assert!(!media_type.is(&MediaType::IMAGE_PNG));
     }
 
     #[test]

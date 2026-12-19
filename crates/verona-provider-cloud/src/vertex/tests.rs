@@ -22,7 +22,7 @@ use verona_provider::{
     http::ProxyConfig,
     request::{Provenance, RequestItem, ToolDefinition, ToolLoad},
 };
-use verona_types::BilledTokens;
+use verona_types::{BilledTokens, MediaType};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
@@ -860,7 +860,7 @@ async fn google_managed_claude_requires_inline_media_in_messages_and_results() {
         &mut request,
         "read",
         document(MediaSource::Text {
-            media_type: "text/plain".into(),
+            media_type: MediaType::TEXT_PLAIN,
             text: "inline".into(),
         }),
     );

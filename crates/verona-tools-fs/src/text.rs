@@ -605,6 +605,7 @@ pub(crate) fn sniff_utf16(sample: &[u8]) -> Option<&'static Encoding> {
 mod tests {
     use super::*;
     use crate::detect::BinaryCategory;
+    use verona_types::MediaType;
 
     /// Decodes `bytes`, checks the format, and checks that both encoders
     /// reproduce the bytes.
@@ -816,7 +817,7 @@ mod tests {
         match decode(png) {
             Err(DecodeError::Binary(info)) => {
                 assert_eq!(info.category, BinaryCategory::Image);
-                assert_eq!(info.mime_type, Some("image/png"));
+                assert_eq!(info.mime_type, Some(MediaType::IMAGE_PNG));
             }
             other => panic!("expected a binary error, got {other:?}"),
         }

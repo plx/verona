@@ -14,7 +14,7 @@ use verona_protocol::{
         ToolContent, ToolOutput,
     },
 };
-use verona_types::BlockIndex;
+use verona_types::{BlockIndex, MediaType};
 
 /// Maintains the last durable cursor and the text already displayed for a live invocation.
 #[derive(Default)]
@@ -230,7 +230,7 @@ fn user_block(part: &InputPart) -> Option<Value> {
 pub(super) fn text_block(text: &str) -> Value {
     json!({"type":"text","text":text})
 }
-fn image(data: &str, mime: &str) -> Value {
+fn image(data: &str, mime: &MediaType) -> Value {
     json!({"type":"image","data":data,"mimeType":mime})
 }
 pub(super) fn assistant(text: &str) -> Value {

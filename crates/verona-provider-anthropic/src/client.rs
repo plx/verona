@@ -585,7 +585,7 @@ mod tests {
                 ContentBlock::text("Describe it."),
                 ContentBlock::Image(verona_content::block::ImageBlock {
                     source: verona_content::block::MediaSource::Base64 {
-                        media_type: "image/png".into(),
+                        media_type: verona_types::MediaType::IMAGE_PNG,
                         data: PNG.into(),
                     },
                 }),

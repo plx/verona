@@ -89,7 +89,9 @@ use verona_model::id::{
     AttemptId, EventId, InvocationId, MessageId, OperationId, OutcomeId, ScopeId, Seq, SessionId,
 };
 use verona_model::scope::ClosureDisposition;
-use verona_types::{BlockIndex, ModelId, ProviderId, RoleId, SummaryPartIndex, time::Timestamp};
+use verona_types::{
+    BlockIndex, MediaType, ModelId, ProviderId, RoleId, SummaryPartIndex, time::Timestamp,
+};
 
 use crate::command::{CommandId, Control, Effort, InputPart};
 
@@ -1008,14 +1010,25 @@ pub enum ToolContent {
     /// An image.
     Image {
         /// The IANA media type, such as `image/png`.
-        media_type: String,
+        // Read leniently: a result recorded before this field had a type may
+        // hold text that does not validate, and must still load and keep its
+        // bytes. Such a value matches no media type. A plain comment, so the
+        // schema and bindings keep their description.
+        #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+        #[schemars(with = "String")]
+        #[cfg_attr(test, ts(as = "String"))]
+        media_type: MediaType,
         /// The image bytes, base64-encoded.
         data: String,
     },
     /// An inline document, base64-encoded.
     Document {
         /// The document's media type.
-        media_type: String,
+        // Read leniently, as an image's is.
+        #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+        #[schemars(with = "String")]
+        #[cfg_attr(test, ts(as = "String"))]
+        media_type: MediaType,
         /// The bytes of the returned document.
         data: String,
         /// The display filename.
@@ -1645,7 +1658,7 @@ mod tests {
                                 text: "Denied by the person.".into(),
                             },
                             ToolContent::Image {
-                                media_type: "image/png".into(),
+                                media_type: MediaType::IMAGE_PNG,
                                 data: "iVBORw0KGgo=".into(),
                             },
                         ],

@@ -57,6 +57,8 @@ An in-process client sends a command envelope with a client-chosen string ID and
 }
 ```
 
+An `image` part of `send_message` carries base64 `data` and a `media_type` such as `image/png`. The engine compares media types without regard to case or parameters, and rejects a part whose media type is not of the form `type/subtype`, such as `png`, as `invalid_command`. Recorded messages and tool results keep their media type as it was recorded, so a session that recorded such a value before this check still opens and replays.
+
 ## Events and reconnects
 
 Send `invoke_command` to run a local Markdown definition registered by the engine host. Supply the target `session`, command `name` and its positional `arguments`. The `name` may start with one `/`. A name that is then empty or has a `/`, `\` or whitespace is rejected as an invalid command. An optional `input` preserves original spelling and spacing for templates that use the whole input. The optional `grants` array explicitly approves a subset of the definition's requested tools for one contracted attempt.

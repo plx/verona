@@ -26,6 +26,8 @@ Shared terms and the Types table are in the
   (`ObjectStore`, `FsObjectStore`, `crates/verona-store/src/objects.rs`).
   Every read checks the digest again. The first `put` of some bytes decides
   their `MediaType`; a later `put` under another media type keeps it.
+  `put` refuses an unrecognized `MediaType`, so every object it stores
+  reads back.
 - **Project store**: `ProjectStore` (`crates/verona-store/src/layout.rs`)
   keeps one project data directory: `sessions/<session_id>.db` per session,
   `objects/` and `catalog.db`. It implements `Journal` by routing each session

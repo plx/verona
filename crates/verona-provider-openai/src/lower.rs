@@ -690,17 +690,17 @@ fn content_part(
     }
 }
 
-/// Whether `media_type` validates and its type name is `image`, in any case.
-/// The data URL keeps the recorded text.
-fn is_image(media_type: &str) -> bool {
-    MediaType::new(media_type)
-        .is_ok_and(|media_type| media_type.type_name().eq_ignore_ascii_case("image"))
+/// Whether `media_type` is recognized and its type name is `image`, in any
+/// case. The data URL keeps the recorded text.
+fn is_image(media_type: &MediaType) -> bool {
+    media_type
+        .type_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("image"))
 }
 
 /// The file name an untitled inline document gets, from its media type
 /// ignoring case and parameters. The API needs a name for inline file data.
-fn default_file_name(media_type: &str) -> Option<&'static str> {
-    let media_type = MediaType::new(media_type).ok()?;
+fn default_file_name(media_type: &MediaType) -> Option<&'static str> {
     if media_type.is(&MediaType::APPLICATION_PDF) {
         Some("document.pdf")
     } else if media_type.is(&MediaType::TEXT_PLAIN) {

@@ -377,8 +377,9 @@ fn a_token_count_too_wide_for_the_api_is_rejected_not_truncated() {
 
 #[test]
 fn inline_media_types_match_ignoring_case_and_parameters_and_keep_their_text() {
+    // Read as recorded, so text that does not validate is kept.
     let inline = |media_type: &str| MediaSource::Base64 {
-        media_type: media_type.into(),
+        media_type: MediaType::deserialize_recorded(Value::from(media_type)).unwrap(),
         data: "AA==".into(),
     };
     let image = |media_type: &str| {

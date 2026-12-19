@@ -2398,7 +2398,7 @@ mod tests {
         use verona_content::block::DocumentBlock;
         let inline = ContentBlock::Image(ImageBlock {
             source: MediaSource::Base64 {
-                media_type: "image/png".into(),
+                media_type: verona_types::MediaType::IMAGE_PNG,
                 data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmz8AAAAASUVORK5CYII=".into(),
             },
         });
@@ -2427,7 +2427,7 @@ mod tests {
         });
         let text = ContentBlock::Document(DocumentBlock {
             source: MediaSource::Text {
-                media_type: "text/plain".into(),
+                media_type: verona_types::MediaType::TEXT_PLAIN,
                 text: "Supplement".into(),
             },
             title: None,

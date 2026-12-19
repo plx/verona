@@ -107,11 +107,11 @@ async fn inline_images_and_pdf_documents_remain_native_and_oversize_media_is_omi
         .await
         .unwrap();
     assert!(
-        matches!(&image.blocks[1],ContentBlock::Image(image) if matches!(&image.source,MediaSource::Base64{media_type,data} if media_type=="image/png" && data.starts_with("iVBOR")))
+        matches!(&image.blocks[1],ContentBlock::Image(image) if matches!(&image.source,MediaSource::Base64{media_type,data} if media_type.as_str()=="image/png" && data.starts_with("iVBOR")))
     );
     let pdf = resolver.resolve(&"doc".parse().unwrap()).await.unwrap();
     assert!(
-        matches!(&pdf.blocks[1],ContentBlock::Document(doc) if matches!(&doc.source,MediaSource::Base64{media_type,..} if media_type=="application/pdf"))
+        matches!(&pdf.blocks[1],ContentBlock::Document(doc) if matches!(&doc.source,MediaSource::Base64{media_type,..} if media_type.as_str()=="application/pdf"))
     );
     let limited = AttachmentResolver::new(
         &env,
