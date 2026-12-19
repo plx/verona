@@ -332,7 +332,7 @@ fn unknown_tool(
         let object = store.get(reference.as_digest())?;
         if let Ok(result) = serde_json::from_slice::<ToolResult>(&object.bytes) {
             output(result)
-        } else if object.meta.media_type == verona_store::objects::MediaType::TEXT_UTF8 {
+        } else if object.meta.media_type == verona_types::MediaType::TEXT_UTF8 {
             ToolOutput::text(String::from_utf8(object.bytes)?)
         } else {
             ToolOutput::text(format!(
@@ -392,7 +392,7 @@ fn scope_change(
             return Ok(None);
         };
         let object = store.get(scope.shown_goal_ref().as_digest())?;
-        let goal = if object.meta.media_type == verona_store::objects::MediaType::JSON {
+        let goal = if object.meta.media_type == verona_types::MediaType::JSON {
             serde_json::from_slice(&object.bytes)?
         } else if super::model_scope_goal(state, scope)
             && let Ok(text) = serde_json::from_slice::<String>(&object.bytes)
@@ -492,7 +492,7 @@ mod tests {
             id::{IdGen, SequentialIdGen},
             message::MessageReceived,
         };
-        use verona_store::objects::{MediaType, MemoryObjectStore};
+        use verona_store::objects::MemoryObjectStore;
 
         let store = MemoryObjectStore::new();
         let ids = SequentialIdGen::new();
@@ -531,7 +531,7 @@ mod tests {
                 "submitted_parts": parts,
             });
             let bytes = serde_json::to_vec(&record).unwrap();
-            store.put(&MediaType::JSON, &bytes).unwrap();
+            store.put(&verona_types::MediaType::JSON, &bytes).unwrap();
             let recv = MessageReceived {
                 message_id: ids.next_id(),
                 from: ActorRef::User,

@@ -7467,6 +7467,7 @@ dependencies = [
  "verona-process",
  "verona-store",
  "verona-tools-fs",
+ "verona-types",
 ]
 
 [[package]]

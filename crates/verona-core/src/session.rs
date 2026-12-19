@@ -55,8 +55,9 @@ use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::command::CommandId as ClientCommandId;
 use verona_store::journal::{Journal, JournalError};
 use verona_store::layout::ProjectStore;
-use verona_store::objects::{MediaType, ObjectError, ObjectStore};
+use verona_store::objects::{ObjectError, ObjectStore};
 use verona_telemetry::export::{Batch, Writer};
+use verona_types::MediaType;
 use verona_types::time::{Clock, SystemClock};
 
 use crate::prepare::RequestPreamble;

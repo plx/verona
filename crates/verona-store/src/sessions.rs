@@ -326,10 +326,10 @@ mod tests {
     use super::*;
     use crate::{
         catalog::ModelIndexer,
-        objects::MediaType,
         projections::{Projections, open_read_only},
         schema::StoreOptions,
     };
+    use verona_types::MediaType;
 
     /// Project directories under one temporary directory, removed on drop.
     struct Projects(tempfile::TempDir);

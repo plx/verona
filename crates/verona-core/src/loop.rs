@@ -600,7 +600,7 @@ impl AgentLoop {
             ));
         } else if recorded.loop_config().is_err() {
             let frozen = providers.catalog.freeze().map_err(RoleError::from)?;
-            catalog_ref = Some(session.put(&verona_store::objects::MediaType::JSON, &frozen)?);
+            catalog_ref = Some(session.put(&verona_types::MediaType::JSON, &frozen)?);
         }
         session.initialize_settings(
             setup.adapter.info().id,

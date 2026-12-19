@@ -6,6 +6,7 @@ use verona_provider::{
     request::CanonicalRequest,
 };
 use verona_tools_fs::documents::{extract_pdf_text, pdf_page_count};
+use verona_types::MediaType;
 
 #[derive(Default)]
 struct Cost {
@@ -29,7 +30,7 @@ impl Cost {
         };
         let (bytes, pages) = match source {
             MediaSource::Base64 { media_type, data } => {
-                let pages = if images == 0 && media_type == "application/pdf" {
+                let pages = if images == 0 && is_pdf(media_type) {
                     // The adapter handles invalid source attachments. Unreadable
                     // tool PDFs cannot displace a valid native page window.
                     pdf_page_count(data).unwrap_or(usize::MAX)
@@ -61,11 +62,17 @@ impl Cost {
     }
 }
 
+/// Whether `media_type` validates and names a PDF, ignoring case and
+/// parameters.
+fn is_pdf(media_type: &str) -> bool {
+    MediaType::new(media_type).is_ok_and(|media_type| media_type.is(&MediaType::APPLICATION_PDF))
+}
+
 fn adaptable(block: &ContentBlock) -> bool {
     match block {
         ContentBlock::Image(_) => true,
         ContentBlock::Document(d) => {
-            matches!(&d.source, MediaSource::Base64 {media_type,..} if media_type=="application/pdf")
+            matches!(&d.source, MediaSource::Base64 { media_type, .. } if is_pdf(media_type))
         }
         _ => false,
     }

@@ -13,9 +13,10 @@ use verona_store::{
     catalog::ModelIndexer,
     journal::{Appended, Journal, JournalError, NewEvent, StoredEvent, WithinAppend},
     layout::{OBJECTS_DIR, ProjectStore},
-    objects::{FsObjectStore, MediaType},
+    objects::FsObjectStore,
     schema::StoreOptions,
 };
+use verona_types::MediaType;
 
 fn scope_agent(writer: Session, adapter: Arc<ScriptedProvider>, model: ModelConfig) -> AgentLoop {
     let setup = LoopSetup {

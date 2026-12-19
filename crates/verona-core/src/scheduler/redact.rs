@@ -6,6 +6,7 @@ use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde_json::Value;
 use verona_telemetry::init::{REDACTED, Redact, SecretList};
 use verona_tools::result::{ClientRendering, ToolContent, ToolResult};
+use verona_types::MediaType;
 
 pub(super) fn result(secrets: &SecretList, mut output: ToolResult) -> ToolResult {
     if secrets.is_empty() {
@@ -60,8 +61,9 @@ fn attachment_matches(secrets: &SecretList, media_type: &str, data: &str) -> boo
     let Ok(bytes) = BASE64_STANDARD.decode(data) else {
         return true;
     };
-    let mime = media_type.split(';').next().unwrap_or(media_type).trim();
-    let pdf = mime.eq_ignore_ascii_case("application/pdf") || bytes.starts_with(b"%PDF-");
+    let pdf = MediaType::new(media_type)
+        .is_ok_and(|media_type| media_type.is(&MediaType::APPLICATION_PDF))
+        || bytes.starts_with(b"%PDF-");
     secrets.contains_bytes(&bytes)
         || (pdf
             && verona_tools_fs::documents::pdf_text_matches(&bytes, |page| {

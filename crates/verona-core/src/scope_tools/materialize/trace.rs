@@ -9,8 +9,7 @@ use verona_model::refs::{EntryRef, SourceRef};
 use verona_model::scope::ClosureDisposition;
 use verona_provider::request::{Provenance, RequestItem};
 
-use verona_store::objects::MediaType;
-use verona_types::ToolCallId;
+use verona_types::{MediaType, ToolCallId};
 
 use super::StoreMaterializer;
 use crate::prepare::{MaterializeError, MaterializedItem, ResultLowering, load_item, sequence};

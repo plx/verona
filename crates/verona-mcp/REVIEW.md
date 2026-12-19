@@ -38,5 +38,6 @@ to `verona-mcp`.
   again. `Snapshot` is the stored object of a `snapshot.recorded` event
   under `mcp:<server>`; its camelCase JSON stays readable.
 - A value from a server that other crates rely on is checked where it enters.
-  Today `tool_result` copies an image's `mime_type` unchecked, so `image/PNG`
-  makes later Anthropic requests fail to lower (#772).
+  Today `tool_result` copies an image's `mime_type` unchecked, so one that
+  does not validate, such as `png`, makes later Anthropic requests fail to
+  lower (#772).
