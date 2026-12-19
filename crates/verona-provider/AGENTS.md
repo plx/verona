@@ -23,6 +23,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `LoweredRequest.headers`, a URL or an `ErrorDetail`.
 - Keep the serde form of what `verona-core` stores: `AdapterInfo`,
   `SourceMap`, `Transformation`, `DecodedResponse`.
+- Override `ProviderAdapter::uses_inline_media_types` when inline
+  image files require the model's image capability.
 - Read the wall clock from the `HttpClient`'s `Clock`
   (`HttpClient::with_clock`), never from `SystemTime`: a `retry-after`
   date and a rate-limit reset are measured against it.

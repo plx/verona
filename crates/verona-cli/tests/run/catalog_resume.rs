@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use wiremock::matchers::path;
 
+// A 1x1 PNG.
+const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_lowers_a_resumed_session_against_its_recorded_catalog() {
     let fixture = Fixture::new();
@@ -68,10 +72,7 @@ async fn a_server_lowers_a_resumed_session_against_its_recorded_catalog() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_checks_a_resumed_sessions_images_against_its_recorded_catalog() {
-    // A 1x1 PNG.
-    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
     let fixture = Fixture::new();
-    let models = MockServer::start().await;
     let provider = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
@@ -79,40 +80,14 @@ async fn a_server_checks_a_resumed_sessions_images_against_its_recorded_catalog(
         .expect(2)
         .mount(&provider)
         .await;
-    let anthropic = |subcommand: &str| fixture.subcommand(&provider.uri(), subcommand);
-    // The bundled snapshot lists claude-haiku-4-5 with image input, and the
-    // session records that catalog.
-    let run = anthropic("run")
-        .args(["--model", "claude-haiku-4-5", "--output-format", "json"])
-        .arg("hello")
-        .output()
-        .await
-        .unwrap();
-    succeeded(&run);
-    let session = serde_json::from_slice::<Value>(&run.stdout).unwrap()["session"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    // A refresh drops its image input, so the server starts with a catalog
-    // under which the Anthropic adapter would refuse the image.
-    let mut feed: Value = serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
-    feed["anthropic"]["models"]["claude-haiku-4-5"]["modalities"]["input"] = json!(["text", "pdf"]);
-    refresh(anthropic("models"), &models, feed).await;
-    resume_and_send(
+    let body = recorded_image(
         &fixture,
-        anthropic("serve"),
-        &session,
-        json!([
-            {"kind":"text","text":"Describe it."},
-            {"kind":"image","media_type":"image/png","data":PNG},
-        ]),
+        &provider,
+        "anthropic",
+        "claude-haiku-4-5",
+        |cmd| fixture.subcommand(&provider.uri(), cmd),
     )
     .await;
-    let requests = provider.received_requests().await.unwrap();
-    let [_, resumed] = &requests[..] else {
-        panic!("expected two Messages requests, got {}", requests.len());
-    };
-    let body: Value = resumed.body_json().unwrap();
     assert_eq!(body["model"], "claude-haiku-4-5");
     // The recorded catalog still lists image input, so the image is sent.
     let images = body["messages"]
@@ -128,6 +103,82 @@ async fn a_server_checks_a_resumed_sessions_images_against_its_recorded_catalog(
         [&json!({"type":"base64","media_type":"image/png","data":PNG})],
         "{body}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_gemini_session_keeps_its_image_support() {
+    use super::super::gemini;
+    let fixture = Fixture::new();
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1beta/models/gemini-4-carbon:streamGenerateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(gemini::ANSWER, "text/event-stream"))
+        .expect(2)
+        .mount(&provider)
+        .await;
+    let body = recorded_image(&fixture, &provider, "google", "gemini-4-carbon", |cmd| {
+        gemini::google(&fixture, &provider, cmd)
+    })
+    .await;
+    assert!(
+        gemini::parts(&body)
+            .iter()
+            .any(|part| part["inlineData"] == json!({"mimeType":"image/png","data":PNG}))
+    );
+}
+
+/// Record the bundled model, then withdraw image input. A fresh process
+/// must refuse the image before dispatch, while a server starting with that
+/// same refresh must still send it on the original session.
+async fn recorded_image(
+    fixture: &Fixture,
+    provider: &MockServer,
+    provider_key: &str,
+    model_id: &str,
+    command: impl Fn(&str) -> Command,
+) -> Value {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    let run = command("run")
+        .args(["--model", model_id, "--output-format", "json", "hello"])
+        .output()
+        .await
+        .unwrap();
+    succeeded(&run);
+    let session = serde_json::from_slice::<Value>(&run.stdout).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut feed: Value = serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
+    feed[provider_key]["models"][model_id]["modalities"]["input"] = json!(["text", "pdf"]);
+    refresh(command("models"), &MockServer::start().await, feed).await;
+    std::fs::write(
+        fixture.root.join("pixel.png"),
+        BASE64_STANDARD.decode(PNG).unwrap(),
+    )
+    .unwrap();
+    let fresh = command("run")
+        .args(["--model", model_id, "--attach", "pixel.png", "Describe it."])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        !fresh.status.success(),
+        "a fresh session sent the unsupported image"
+    );
+    assert_eq!(provider.received_requests().await.unwrap().len(), 1);
+    resume_and_send(
+        fixture,
+        command("serve"),
+        &session,
+        json!([
+            {"kind":"text","text":"Describe it."},
+            {"kind":"image","media_type":"image/png","data":PNG},
+        ]),
+    )
+    .await;
+    let requests = provider.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    requests[1].body_json().unwrap()
 }
 
 /// Replaces the cached catalog with `feed`, served from `models`.

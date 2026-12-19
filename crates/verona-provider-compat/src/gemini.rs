@@ -9,7 +9,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
-use std::pin::pin;
+use std::{pin::pin, sync::Arc};
 
 use futures::{
     StreamExt, TryStreamExt,
@@ -19,6 +19,7 @@ use reqwest::header::HeaderValue;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
+use verona_catalog::model::{Catalog, CatalogError, MediaInputs, Model};
 use verona_content::block::ToolCallBlock;
 use verona_provider::{
     adapter::{
@@ -32,7 +33,7 @@ use verona_provider::{
     sse::decoded_stream,
 };
 use verona_types::{
-    GOOGLE_ADAPTER, HttpEndpoint, InvalidEndpoint, ModelId,
+    GOOGLE_ADAPTER, HttpEndpoint, InvalidEndpoint, ModelId, ProviderId,
     endpoint::{IntoEndpoint, TlsOrLoopback},
 };
 
@@ -69,6 +70,9 @@ pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1
 /// Client configuration failed before any provider request.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
+    /// The built-in model catalog could not be read.
+    #[error("invalid bundled model catalog")]
+    Catalog(#[from] CatalogError),
     /// A credential-free HTTPS root or local HTTP fixture root is required.
     #[error("invalid Gemini API base URL")]
     Endpoint(#[from] InvalidEndpoint),
@@ -79,17 +83,27 @@ pub enum ClientError {
 
 /// A Gemini streaming client. Static API keys are supplied per invocation.
 /// Clones share the HTTP pool. Redirects and transport-level retries are off.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GeminiClient {
     http: HttpClient,
     root: HttpEndpoint<TlsOrLoopback>,
+    catalog: Arc<Catalog>,
+}
+
+impl std::fmt::Debug for GeminiClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeminiClient")
+            .field("root", &self.root)
+            .field("catalog_models", &self.catalog.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl GeminiClient {
     /// Connect to the public Gemini API when a prepared request is dispatched.
     ///
     /// # Errors
-    /// Returns an error if the HTTP configuration cannot be initialized.
+    /// Returns an error if the HTTP configuration or bundled catalog cannot be initialized.
     pub fn new() -> Result<Self, ClientError> {
         Self::with_config(HttpConfig::default())
     }
@@ -97,12 +111,29 @@ impl GeminiClient {
     /// Use the supplied connection timeouts and proxy settings.
     ///
     /// # Errors
-    /// Returns an error if the HTTP configuration cannot be initialized.
+    /// Returns an error if the HTTP configuration or bundled catalog cannot be initialized.
     pub fn with_config(config: HttpConfig) -> Result<Self, ClientError> {
         Ok(Self {
             http: HttpClient::single_request(config).map_err(ClientError::Http)?,
             root: DEFAULT_BASE_URL.parse()?,
+            catalog: Arc::new(verona_catalog::snapshot::bundled()?),
         })
+    }
+
+    /// Use the session's catalog for native Google media support. Cloning
+    /// the client and replacing this catalog keeps the same connection pool.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: Arc<Catalog>) -> Self {
+        self.catalog = catalog;
+        self
+    }
+
+    // Unknown models keep the original native profile, as do transports
+    // that explicitly use capabilities_for and lower_request.
+    fn media_inputs(&self, model: &ModelId) -> Option<MediaInputs> {
+        self.catalog
+            .get(ProviderId::GOOGLE, model)
+            .map(Model::media_inputs)
     }
 
     /// Supply a versioned native API root, for example a local fixture server.
@@ -123,7 +154,13 @@ impl GeminiClient {
         request: &LoweredRequest,
         credentials: &Credentials,
     ) -> Result<reqwest::Request, ProviderError> {
-        if request.adapter != self.info()
+        // Version 1 bodies are already frozen. Send them verbatim, even if
+        // the current catalog would reject the corresponding input.
+        if request.adapter.id != *GOOGLE_ADAPTER
+            || !matches!(
+                request.adapter.version.as_str(),
+                ORIGINAL_VERSION | ADAPTER_VERSION
+            )
             || !request.headers.is_empty()
             || !valid_model(request.model.as_str())
         {
@@ -169,10 +206,17 @@ fn valid_model(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-/// Protocol revision shared with transports using the same Gemini wire format.
-pub const ADAPTER_VERSION: &str = "gemini-generate-content-v1";
+const ORIGINAL_VERSION: &str = "gemini-generate-content-v1";
 
-/// Capabilities of the native `GenerateContent` adapter for this model.
+/// Native Google lowering with catalog media checks and titled tool files.
+pub const ADAPTER_VERSION: &str = "gemini-generate-content-v2";
+
+/// Revision of [`lower_request`] embedded by Vertex. This profile keeps the
+/// original inline media rules independently of the native Google catalog.
+pub const LOWER_REQUEST_VERSION: &str = ORIGINAL_VERSION;
+
+/// The `GenerateContent` profile for transports such as Vertex. Native
+/// Google additionally checks the session catalog for image and PDF input.
 #[must_use]
 pub fn capabilities_for(model: &ModelId) -> Capabilities {
     Capabilities {
@@ -194,7 +238,7 @@ pub fn lower_request(
     adapter: AdapterInfo,
     request: &CanonicalRequest,
 ) -> Result<LoweredRequest, LowerError> {
-    lower::lower(adapter, request)
+    lower::lower(adapter, request, None)
 }
 
 /// Decode a successful `GenerateContent` HTTP response over SSE.
@@ -238,7 +282,16 @@ impl ProviderAdapter for GeminiClient {
     }
 
     fn capabilities(&self, model: &ModelId) -> Capabilities {
-        capabilities_for(model)
+        let mut capabilities = capabilities_for(model);
+        if let Some(inputs) = self.media_inputs(model) {
+            capabilities.images = inputs.images;
+            capabilities.documents = inputs.pdfs;
+        }
+        capabilities
+    }
+
+    fn uses_inline_media_types(&self) -> bool {
+        true
     }
 
     fn dialect(&self, _model: &ModelId) -> WireDialect {
@@ -246,7 +299,7 @@ impl ProviderAdapter for GeminiClient {
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
-        lower_request(self.info(), request)
+        lower::lower(self.info(), request, self.media_inputs(&request.model))
     }
 
     fn stream(

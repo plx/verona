@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::{Value, json};
+use verona_catalog::model::MediaInputs;
 use verona_content::{
     block::{ContentBlock, MediaSource, ReasoningBlock, ToolResultBlock},
     item::Role,
@@ -13,7 +14,7 @@ use verona_provider::{
     error::LowerError,
     request::{CanonicalRequest, Provenance, RequestItem},
 };
-use verona_types::ToolCallId;
+use verona_types::{MediaType, ToolCallId};
 
 use super::{Evidence, unsupported};
 use crate::gemini::{GENERATED_ID, valid_function};
@@ -25,38 +26,66 @@ struct Row {
     parts: Vec<Value>,
 }
 
-fn media(source: &MediaSource) -> Result<Value, LowerError> {
-    match source {
-        MediaSource::Base64 { media_type, data } => {
-            Ok(json!({"inlineData":{"mimeType":media_type,"data":data}}))
+fn ordinary(
+    block: &ContentBlock,
+    media: Option<MediaInputs>,
+    in_reply: bool,
+) -> Result<Value, LowerError> {
+    let (source, title) = match block {
+        ContentBlock::Text(text) if text.citations.is_empty() => {
+            return Ok(json!({"text":text.text}));
         }
-        _ => Err(unsupported("non-inline Gemini media")),
-    }
-}
-
-fn ordinary(block: &ContentBlock) -> Result<Value, LowerError> {
-    match block {
-        ContentBlock::Text(text) if text.citations.is_empty() => Ok(json!({"text":text.text})),
-        ContentBlock::Image(image) => media(&image.source),
+        ContentBlock::Image(image) => (&image.source, None),
         ContentBlock::Document(doc)
-            if doc.title.is_none() && doc.context.is_none() && !doc.enable_citations =>
+            if doc.context.is_none()
+                && !doc.enable_citations
+                && (doc.title.is_none()
+                    || (media.is_some() && matches!(doc.source, MediaSource::Base64 { .. }))) =>
         {
-            match &doc.source {
-                MediaSource::Text { text, .. } => Ok(json!({"text":text})),
-                source => media(source),
+            if let MediaSource::Text { text, .. } = &doc.source {
+                return Ok(json!({"text":text}));
             }
+            (&doc.source, doc.title.as_deref())
         }
-        _ => Err(unsupported(
-            "unsupported Gemini content block or annotation",
-        )),
+        _ => {
+            return Err(unsupported(
+                "unsupported Gemini content block or annotation",
+            ));
+        }
+    };
+    let MediaSource::Base64 { media_type, data } = source else {
+        return Err(unsupported("non-inline Gemini media"));
+    };
+    let pdf = media_type.is(&MediaType::APPLICATION_PDF);
+    if let Some(inputs) = media {
+        if pdf && !inputs.pdfs {
+            return Err(unsupported("Gemini PDF input for this model"));
+        }
+        if !inputs.images && (matches!(block, ContentBlock::Image(_)) || media_type.is_image()) {
+            return Err(unsupported("Gemini image input for this model"));
+        }
     }
+    let mut part = json!({"inlineData":{"mimeType":media_type,"data":data}});
+    if let Some(title) = title {
+        // Retained tool files carry a name. Only a cataloged, supported
+        // image or PDF in a native function response can carry it here.
+        if !in_reply || !(pdf || media_type.is_image()) {
+            return Err(unsupported("Gemini document title"));
+        }
+        part["inlineData"]["displayName"] = json!(title);
+    }
+    Ok(part)
 }
 
-fn function_response(result: &ToolResultBlock, name: &str) -> Result<Value, LowerError> {
+fn function_response(
+    result: &ToolResultBlock,
+    name: &str,
+    media: Option<MediaInputs>,
+) -> Result<Value, LowerError> {
     let mut text = Vec::new();
     let mut files = Vec::new();
     for block in &result.content {
-        let part = ordinary(block)?;
+        let part = ordinary(block, media, true)?;
         if let Some(value) = part.get("text") {
             text.push(value.clone());
         } else {
@@ -81,6 +110,7 @@ fn function_response(result: &ToolResultBlock, name: &str) -> Result<Value, Lowe
 
 #[derive(Default)]
 struct History {
+    media: Option<MediaInputs>,
     rows: Vec<Row>,
     // Settlement order may differ from the signed assistant's call order.
     // Each call reserves one slot in the next user row, including when
@@ -109,7 +139,7 @@ impl History {
             _ if role != Role::Assistant && !self.pending.is_empty() => {
                 Err(unsupported("expected Gemini function results"))
             }
-            _ => ordinary(block),
+            _ => ordinary(block, self.media, false),
         }
     }
 
@@ -119,7 +149,7 @@ impl History {
             .pending
             .remove(&result.call_id)
             .ok_or_else(|| unsupported("unexpected Gemini function result"))?;
-        self.replies[index] = function_response(result, &name)?;
+        self.replies[index] = function_response(result, &name, self.media)?;
         let row = self.rows.len();
         if self.pending.is_empty() {
             self.rows.push(Row {
@@ -274,8 +304,12 @@ impl History {
 pub(super) fn contents(
     request: &CanonicalRequest,
     evidence: &mut Evidence,
+    media: Option<MediaInputs>,
 ) -> Result<Value, LowerError> {
-    let mut history = History::default();
+    let mut history = History {
+        media,
+        ..History::default()
+    };
     for item in &request.items {
         history.item(item, request.model.as_str(), evidence)?;
     }

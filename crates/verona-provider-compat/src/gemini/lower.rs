@@ -3,6 +3,7 @@
 mod content;
 
 use serde_json::{Value, json};
+use verona_catalog::model::MediaInputs;
 use verona_provider::{
     adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation},
     error::LowerError,
@@ -164,6 +165,7 @@ fn tools(
 pub(super) fn lower(
     adapter: AdapterInfo,
     request: &CanonicalRequest,
+    media: Option<MediaInputs>,
 ) -> Result<LoweredRequest, LowerError> {
     request.validate()?;
     if !super::valid_model(request.model.as_str()) {
@@ -192,7 +194,7 @@ pub(super) fn lower(
         body["systemInstruction"] = json!({"parts":system});
     }
     tools(request, &mut body, &mut evidence)?;
-    body["contents"] = content::contents(request, &mut evidence)?;
+    body["contents"] = content::contents(request, &mut evidence, media)?;
     let options = generation(request)?;
     if options != json!({}) {
         body["generationConfig"] = options;

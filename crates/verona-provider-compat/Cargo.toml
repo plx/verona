@@ -15,6 +15,7 @@ reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+verona-catalog = { workspace = true }
 verona-content = { workspace = true }
 verona-provider = { workspace = true }
 verona-provider-openai = { workspace = true }

@@ -677,7 +677,7 @@ fn content_part(
                 MediaSource::File { provider, file_id } if provider == &sources.provider => {
                     part["file_id"] = json!(file_id);
                 }
-                MediaSource::Base64 { media_type, data } if is_image(media_type) => {
+                MediaSource::Base64 { media_type, data } if media_type.is_image() => {
                     part["image_url"] = json!(format!("data:{media_type};base64,{data}"));
                 }
                 _ => return Err(invalid(at, Some(n), "unsupported image source")),
@@ -691,14 +691,6 @@ fn content_part(
             "tool outputs can contain only text, images and documents",
         )),
     }
-}
-
-/// Whether `media_type` is recognized and its type name is `image`, in any
-/// case. The data URL keeps the recorded text.
-fn is_image(media_type: &MediaType) -> bool {
-    media_type
-        .type_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("image"))
 }
 
 /// The file name an untitled inline document gets, from its media type

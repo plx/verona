@@ -160,6 +160,13 @@ pub trait ProviderAdapter: Send + Sync + fmt::Debug {
     /// What `model` supports through this adapter.
     fn capabilities(&self, model: &ModelId) -> Capabilities;
 
+    /// Whether inline files use their media type for image and PDF input
+    /// checks. By default a file remains a document even when it holds an
+    /// image. This keeps explicit file and image profiles independent.
+    fn uses_inline_media_types(&self) -> bool {
+        false
+    }
+
     /// The wire format this adapter speaks for `model`.
     ///
     /// Most adapters speak one dialect for every model. An adapter that
