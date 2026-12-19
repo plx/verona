@@ -29,6 +29,8 @@ to `verona-prompt`.
   `crates/verona-core/src/inputs.rs`), so the mention's JSON stays readable.
   A selection keeps `path`, `start` and `end` in one object, and its
   `LineRange` checks the range when it deserializes, as the parser does.
+  Only a complete file or response gets a `source_digest`. It covers the
+  original bytes even when only a selection or preview reaches the model.
 - An attachment reads a local path only through the caller's `Environment`,
   never `std::fs`. A URL is HTTP(S) without user info, every redirect passes
   `checked_url` (at most 10 hops), the request has a 30 s timeout, and the body

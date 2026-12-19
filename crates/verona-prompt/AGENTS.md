@@ -36,8 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Template digests are `TemplateDigest`, which wraps
   `verona_types::Blake3Digest`; convert with `as_digest` and `From`.
-  `Attachment.source_digest` is a hex `String` until #761. A selection
-  holds a `LineRange` (`verona-types`).
+  `Attachment.source_digest` is an optional `Blake3Digest` of the complete
+  source bytes. A selection holds a `LineRange` (`verona-types`).
 
 ## Tests
 

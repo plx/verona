@@ -29,7 +29,7 @@ use std::{path::PathBuf, str::FromStr, time::Duration};
 use verona_content::block::ContentBlock;
 use verona_exec::env::{EnvError, Environment, FileKind};
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
-use verona_types::{LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};
+use verona_types::{Blake3Digest, LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};
 
 mod content;
 
@@ -130,9 +130,10 @@ pub struct Attachment {
     pub mention: Mention,
     /// The resolved source.
     pub origin: Origin,
-    /// BLAKE3 of the original body when the complete file/response was read.
-    /// A directory records the listing as canonical content instead.
-    pub source_digest: Option<String>,
+    /// BLAKE3 of the complete source bytes, before decoding or selection.
+    /// The receipt stores bare lowercase hex, or null for a clipped source
+    /// or a directory listing.
+    pub source_digest: Option<Blake3Digest>,
     /// Some source content was omitted due to a limit.
     pub truncated: bool,
     /// The template used to identify the attachment.

@@ -9,7 +9,7 @@ use verona_exec::{env::Environment, local::LocalEnvironment};
 use verona_prompt::attachments::{
     Attachment, AttachmentError, AttachmentLimits, AttachmentResolver, Mention, Origin,
 };
-use verona_types::{LineNumber, LineRange};
+use verona_types::{Blake3Digest, LineNumber, LineRange};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, path},
@@ -37,6 +37,64 @@ fn text(attachment: &Attachment, n: usize) -> &str {
 }
 
 #[tokio::test]
+async fn attachment_source_digest_keeps_the_recorded_json() {
+    let fixture = Fixture::new();
+    let env = fixture.environment();
+    fs::write(fixture.path().join("note"), b"one\r\ntwo\r\n").unwrap();
+    let mention = "note".parse().unwrap();
+    // Receipts from before #1000. The temporary path also appears, quoted,
+    // in the label. Both versions of the path vary with the test directory.
+    let path = serde_json::to_string(&env.resolve(Path::new("note")).unwrap()).unwrap();
+    for (source_bytes, digest, truncated, notice, preview) in [
+        (
+            10,
+            r#""25fa7086862b8990e9f57511b0ae4b8b744b0c9b50abffcc12ea80ac21f10ba7""#,
+            false,
+            "",
+            r"one\ntwo\n",
+        ),
+        (
+            5,
+            "null",
+            true,
+            "Attachment truncated. Showing 4 UTF-8 text bytes within the attachment limits.\n",
+            r"one\n",
+        ),
+    ] {
+        let resolver = AttachmentResolver::new(
+            &env,
+            AttachmentLimits {
+                source_bytes,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let attachment = resolver.resolve(&mention).await.unwrap();
+        let label =
+            serde_json::to_string(&format!("User attachment from {path}.\n{notice}")).unwrap();
+        let recorded = format!(
+            concat!(
+                r#"{{"mention":{{"kind":"path","path":"note"}},"#,
+                r#""origin":{{"kind":"workspace","environment":"local","path":{path}}},"#,
+                r#""source_digest":{digest},"truncated":{truncated},"#,
+                r#""template":{{"id":"attachments/source.md","#,
+                r#""digest":"blake3:2d41b64cf87157690137b53937c052a835f2686580203ebf42290737d911ffc1"}},"#,
+                r#""dependencies":[],"blocks":[{{"type":"text","text":{label}}},"#,
+                r#"{{"type":"text","text":"{preview}"}}]}}"#,
+            ),
+            path = path,
+            digest = digest,
+            truncated = truncated,
+            label = label,
+            preview = preview,
+        );
+        let replay: Attachment = serde_json::from_str(&recorded).unwrap();
+        assert_eq!(attachment, replay);
+        assert_eq!(serde_json::to_string(&replay).unwrap(), recorded);
+    }
+}
+
+#[tokio::test]
 async fn files_selections_and_directories_keep_provenance_and_freeze_included_bytes() {
     let fixture = Fixture::new();
     let env = fixture.environment();
@@ -58,12 +116,8 @@ async fn files_selections_and_directories_keep_provenance_and_freeze_included_by
         }
     );
     assert_eq!(
-        file.source_digest.as_deref(),
-        Some(
-            blake3::hash(b"first\r\nsecond\r\nthird\r\n")
-                .to_hex()
-                .as_str()
-        )
+        file.source_digest,
+        Some(Blake3Digest::of(b"first\r\nsecond\r\nthird\r\n"))
     );
     assert!(text(&file, 0).contains("greeting.txt"));
     assert_eq!(text(&file, 1), "first\nsecond\nthird\n");
@@ -74,11 +128,13 @@ async fn files_selections_and_directories_keep_provenance_and_freeze_included_by
         .unwrap();
     assert!(text(&selected, 0).contains("#L2-L3"));
     assert_eq!(text(&selected, 1), "second\nthird\n");
+    assert_eq!(selected.source_digest, file.source_digest);
     assert!(matches!(
         resolver.resolve(&"greeting.txt#L9".parse().unwrap()).await,
         Err(AttachmentError::Range)
     ));
     let directory = resolver.resolve(&".".parse().unwrap()).await.unwrap();
+    assert_eq!(directory.source_digest, None);
     assert_eq!(text(&directory, 1), "\"greeting.txt\"\n\"other\"/\n");
     let encoded = serde_json::to_vec(&file).unwrap();
     fs::remove_file(fixture.path().join("greeting.txt")).unwrap();
@@ -86,6 +142,16 @@ async fn files_selections_and_directories_keep_provenance_and_freeze_included_by
         serde_json::from_slice::<Attachment>(&encoded).unwrap(),
         file
     );
+    let mut receipt = serde_json::to_value(&file).unwrap();
+    for bad in [
+        "0".repeat(63),
+        "A".repeat(64),
+        "z".repeat(64),
+        format!("blake3:{}", "0".repeat(64)),
+    ] {
+        receipt["source_digest"] = bad.into();
+        assert!(serde_json::from_value::<Attachment>(receipt.clone()).is_err());
+    }
     assert!(
         resolver
             .resolve(&"../outside".parse().unwrap())
