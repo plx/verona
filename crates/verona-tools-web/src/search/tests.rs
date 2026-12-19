@@ -197,7 +197,7 @@ async fn only_one_escaped_query_reaches_the_configured_service() {
 #[tokio::test]
 async fn an_invalid_query_names_the_character_limit() {
     let web = tool("https://search.example.org/search".to_owned());
-    for query in [" ".to_owned(), "x".repeat(MAX_QUERY + 1)] {
+    for query in [" ".to_owned(), "x".repeat(MAX_QUERY_CHARS + 1)] {
         let error = web
             .call(
                 &ToolContext::new(test_operation_id(1)),
@@ -232,7 +232,8 @@ async fn failed_redirected_or_oversized_responses_do_not_disclose_the_body_or_qu
         ),
         (
             "large",
-            ResponseTemplate::new(200).set_body_string(" ".repeat(MAX_BODY) + r#"{"results":[]}"#),
+            ResponseTemplate::new(200)
+                .set_body_string(" ".repeat(MAX_BODY_BYTES) + r#"{"results":[]}"#),
         ),
     ] {
         Mock::given(path(format!("/{name}")))

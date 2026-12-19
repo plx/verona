@@ -6,6 +6,7 @@
 use std::{collections::BTreeMap, fmt, marker::PhantomData};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use verona_types::ByteSize;
 
 use crate::{
     answer::DecisionAnswer,
@@ -68,6 +69,8 @@ fn named<S: Serializer>(questions: &[DecisionQuestion], serializer: S) -> Result
     }))
 }
 
+pub(super) const MAX_REQUEST_BYTES: ByteSize = ByteSize::from_mib(32);
+
 pub(super) fn request(
     model: &str,
     state: &DecisionState,
@@ -79,7 +82,7 @@ pub(super) fn request(
         questions,
     })
     .ok()?;
-    (body.len() <= 32 * 1024 * 1024).then_some(body)
+    (ByteSize::from_len(body.len()) <= MAX_REQUEST_BYTES).then_some(body)
 }
 
 // JSON objects with repeated names otherwise collapse into a plausible last value.

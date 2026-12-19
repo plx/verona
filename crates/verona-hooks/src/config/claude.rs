@@ -6,13 +6,14 @@ use std::{
     fs::File,
     io::{ErrorKind, Read},
     path::Path,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
+use verona_types::ByteSize;
 
 use super::Error;
 use crate::{
@@ -20,7 +21,7 @@ use crate::{
     command::{CommandEvent, CommandHook},
 };
 
-const MAX_FILE: usize = 1 << 20;
+const MAX_FILE_BYTES: ByteSize = ByteSize::from_mib(1);
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Deserialize)]
@@ -39,11 +40,13 @@ fn read(file: &Path) -> Result<Option<Settings>> {
     };
     let mut bytes = Vec::new();
     let size = file
-        .take(MAX_FILE as u64 + 1)
+        .take(MAX_FILE_BYTES.get() + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "cannot read settings")?;
-    if size > MAX_FILE {
-        return Err("settings exceed 1 MiB");
+    if ByteSize::from_len(size) > MAX_FILE_BYTES {
+        static TOO_LARGE: LazyLock<String> =
+            LazyLock::new(|| format!("settings exceed {MAX_FILE_BYTES}"));
+        return Err(&TOO_LARGE);
     }
     serde_json::from_slice(&bytes)
         .map(Some)

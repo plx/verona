@@ -218,7 +218,7 @@ The spec defines these. Their ids are in `verona_model::id`.
   origin (`ToolOrigin::qualify`, `crates/verona-tools/src/registry.rs`):
   `read` for a built-in tool, `{namespace}__{name}` for an extension and
   `mcp__{server}__{name}` for an MCP server. At most 128 bytes
-  (`MAX_NAME_LEN`). `validate_namespace` checks the namespace.
+  (`MAX_NAME_BYTES`). `validate_namespace` checks the namespace.
 - **Built-in tool name**: some are constants, under several naming styles:
   `READ_TOOL_NAME` (`crates/verona-tools-fs/src/read.rs`), `SHELL_TOOL_NAME`
   (`crates/verona-exec/src/shell_tool.rs`), `NAME`
@@ -348,8 +348,12 @@ The spec defines these. Their ids are in `verona_model::id`.
   as a file's length, may be written to one decimal through
   `ByteSize::approximate` (`1.5 KiB`); a limit never is. A buffer length
   comes from `ByteSize::to_usize`, which fails when the count does not fit.
-  The file tools' limits are `ByteSize` (`ReadLimits`, `GrepConfig`,
-  `FileLimits`). A limit kept as a `usize` buffer length, such as
+  `ByteSize` serializes as a bare integer. The file tools' limits
+  (`ReadLimits`, `GrepConfig`, `FileLimits`), `SpillLimits.max_bytes`,
+  the byte limits in `AttachmentLimits`, the instruction snapshot's cap
+  and the shell tool's output limit use this type (#774, #939).
+  `SpillLimits.max_tokens` and `TextSize.tokens` count `BaselineTokens`.
+  A limit kept as a `usize` buffer length, such as
   `MAX_BYTES` (`crates/verona-tools-patch/src/lib.rs`), is written through
   `ByteSize::from_len`. A message formats a limit from the value it
   enforces, never from a literal.
@@ -360,13 +364,9 @@ The spec defines these. Their ids are in `verona_model::id`.
   `MAX_TEXT_CHARS` (`crates/verona-tools-session/src/plan.rs`). A parameter
   does too: `Environment::read_prefix` takes `max_bytes` and
   `Environment::read_dir_prefix` takes `max_entries`
-  (`crates/verona-exec/src/env.rs`). Some names do not: `MAX_NAME_LEN`
-  (`crates/verona-tools/src/registry.rs`) counts bytes and `SUMMARY_LIMIT`
-  (`crates/verona-permissions/src/approval.rs`) counts characters. Byte
-  limits outside the file tools, such as `SpillLimits.max_bytes`
-  (`crates/verona-context/src/spill.rs`) and `AttachmentLimits`
-  (`crates/verona-prompt/src/attachments.rs`), are still `usize` or
-  `u64`.
+  (`crates/verona-exec/src/env.rs`). `MAX_NAME_BYTES`
+  (`crates/verona-tools/src/registry.rs`) counts bytes and `MAX_SUMMARY_CHARS`
+  (`crates/verona-permissions/src/approval.rs`) counts characters.
 
 ### Paths
 
@@ -977,7 +977,7 @@ by line, so every row keeps this format:
 | Cutoff that a probability or a confidence has to reach | `Threshold` | `crates/verona-decision/src/mode.rs` |  | a number from 0 to 1 |  |
 | Probability and confidence cutoffs of an offline approval policy | `Cutoffs` | `crates/verona-decision/src/eval/policy.rs` |  | a two-element array, `[probability, confidence]` |  |
 | Media type | `MediaType` | `crates/verona-types/src/media_type.rs` |  | `type/subtype` with optional parameters, kept as given; a recorded field also reads text that does not validate, which matches no type |  |
-| Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | by `Display` exactly, such as `32 KiB` or `1500 bytes`; no serde form |  |
+| Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | bare integer count of bytes, exact `Display` such as `32 KiB` or `1500 bytes` |  |
 | Configured duration in milliseconds, within bounds | `Millis` | `crates/verona-types/src/duration.rs` |  | a bare whole number of milliseconds, such as `4000` |  |
 | Configured duration in seconds, within bounds | `Secs` | `crates/verona-types/src/duration.rs` |  | a bare whole number of seconds, such as `5` |  |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |

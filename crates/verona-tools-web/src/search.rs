@@ -27,8 +27,8 @@ use verona_types::{Blake3Digest, ByteSize, ReasoningEffort};
 /// The shared name for native and harness web search.
 pub const WEB_SEARCH: &str = "web_search";
 const TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_QUERY: usize = 512;
-const MAX_BODY: usize = 1024 * 1024;
+const MAX_QUERY_CHARS: usize = 512;
+const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_RESULTS: usize = 8;
 
 /// Host settings. Neither interface is enabled by default.
@@ -265,12 +265,12 @@ impl WebSearch {
             None => ToolError::failed("Could not reach the search API."),
         })?;
         let body = response
-            .bytes_limited(MAX_BODY)
+            .bytes_limited(MAX_BODY_BYTES)
             .await
             .map_err(|error| match error {
                 BodyError::TooLarge { .. } => ToolError::failed(format!(
                     "Search response exceeds {}.",
-                    ByteSize::from_len(MAX_BODY)
+                    ByteSize::from_len(MAX_BODY_BYTES)
                 )),
                 BodyError::Read(_) => ToolError::failed("Search response was interrupted."),
             })?;
@@ -325,7 +325,7 @@ impl Tool for WebSearch {
     fn input_schema(&self) -> Value {
         json!({
             "type":"object",
-            "properties":{"query":{"type":"string","minLength":1,"maxLength":MAX_QUERY}},
+            "properties":{"query":{"type":"string","minLength":1,"maxLength":MAX_QUERY_CHARS}},
             "required":["query"],
             "additionalProperties":false
         })
@@ -342,10 +342,10 @@ impl Tool for WebSearch {
         ctx.check_cancelled()?;
         let query = args["query"].as_str().filter(|q| {
             args.as_object().is_some_and(|a| a.len() == 1)
-                && !q.trim().is_empty() && q.chars().count() <= MAX_QUERY
+                && !q.trim().is_empty() && q.chars().count() <= MAX_QUERY_CHARS
                 && !q.chars().any(char::is_control)
         }).ok_or_else(|| ToolError::invalid_arguments(format!(
-            "Expected only a nonempty query of up to {MAX_QUERY} characters without control characters.",
+            "Expected only a nonempty query of up to {MAX_QUERY_CHARS} characters without control characters.",
         )))?;
         tokio::select! {
             biased;

@@ -25,9 +25,9 @@ use verona_tools::{
 use verona_types::{ByteSize, MediaType};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_BODY: usize = 1024 * 1024;
-const MAX_MARKDOWN: usize = 64 * 1024;
-const MAX_PROMPT: usize = 2048;
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+const MAX_MARKDOWN_BYTES: usize = 64 * 1024;
+const MAX_PROMPT_CHARS: usize = 2048;
 const CHROME: &[&str] = &[
     "head", "script", "style", "noscript", "template", "svg", "iframe", "nav", "header", "footer",
     "aside", "form", "button", "dialog", "canvas", "video", "audio", "object", "embed",
@@ -124,7 +124,7 @@ impl WebFetch {
         if headers
             .get(header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .is_some_and(|n| n > MAX_BODY as u64)
+            .is_some_and(|n| n > MAX_BODY_BYTES as u64)
         {
             return Err(too_large());
         }
@@ -148,7 +148,7 @@ impl WebFetch {
             }
         };
         let body = response
-            .bytes_limited(MAX_BODY)
+            .bytes_limited(MAX_BODY_BYTES)
             .await
             .map_err(|error| match error {
                 BodyError::TooLarge { .. } => too_large(),
@@ -177,9 +177,9 @@ impl WebFetch {
         if markdown.trim().is_empty() {
             return Err(ToolError::failed("No readable text found on this page."));
         }
-        let truncated = markdown.len() > MAX_MARKDOWN;
+        let truncated = markdown.len() > MAX_MARKDOWN_BYTES;
         if truncated {
-            markdown.truncate(markdown.floor_char_boundary(MAX_MARKDOWN));
+            markdown.truncate(markdown.floor_char_boundary(MAX_MARKDOWN_BYTES));
             markdown.push_str("\n\n[Page truncated]");
         }
         Ok(ToolResult::text(format!(
@@ -203,7 +203,7 @@ impl Tool for WebFetch {
             "type":"object",
             "properties":{
                 "url":{"type":"string","maxLength":8192},
-                "prompt":{"type":"string","minLength":1,"maxLength":MAX_PROMPT}
+                "prompt":{"type":"string","minLength":1,"maxLength":MAX_PROMPT_CHARS}
             },
             "required":["url"],
             "additionalProperties":false
@@ -232,10 +232,10 @@ impl Tool for WebFetch {
         let question = if let Some(prompt) = args.get("prompt") {
             let prompt = prompt
                 .as_str()
-                .filter(|s| !s.trim().is_empty() && s.chars().count() <= MAX_PROMPT)
+                .filter(|s| !s.trim().is_empty() && s.chars().count() <= MAX_PROMPT_CHARS)
                 .ok_or_else(|| {
                     ToolError::invalid_arguments(format!(
-                        "Expected a nonempty prompt of up to {MAX_PROMPT} characters."
+                        "Expected a nonempty prompt of up to {MAX_PROMPT_CHARS} characters."
                     ))
                 })?;
             let input = ctx.environment_as::<SummaryInput>().map_err(|_| {
@@ -268,7 +268,7 @@ impl Tool for WebFetch {
 fn too_large() -> ToolError {
     ToolError::failed(format!(
         "Web response exceeds the {} download limit.",
-        ByteSize::from_len(MAX_BODY)
+        ByteSize::from_len(MAX_BODY_BYTES)
     ))
 }
 

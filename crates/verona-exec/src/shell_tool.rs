@@ -47,7 +47,7 @@ use verona_tools::context::{Progress, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::Millis;
+use verona_types::{ByteSize, Millis};
 
 use crate::env::{EnvError, Environment, Roots};
 use crate::output::{CaptureMode, CapturedOutput, CapturedStreams, OutputLimit};
@@ -65,7 +65,7 @@ pub const DEFAULT_MAX_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The default cap on captured output: 32 KiB of stdout and stderr together,
 /// half from the start and half from the end.
-pub const DEFAULT_OUTPUT_LIMIT: usize = 32 * 1024;
+pub const DEFAULT_OUTPUT_LIMIT: ByteSize = ByteSize::from_kib(32);
 
 /// How long a command that timed out or was cancelled gets to exit after
 /// `SIGTERM` before it is killed, so a program such as git can remove its
@@ -140,10 +140,11 @@ struct ShellArgs {
 ///
 /// use verona_exec::shell_tool::ShellTool;
 /// use verona_tools::tool::Tool;
+/// use verona_types::ByteSize;
 ///
 /// let tool = ShellTool::new()
 ///     .with_timeouts(Duration::from_secs(30), Duration::from_secs(300))
-///     .with_output_limit(16 * 1024);
+///     .with_output_limit(ByteSize::from_kib(16));
 /// assert_eq!(tool.name(), "shell");
 /// assert_eq!(tool.input_schema()["properties"]["timeout_ms"]["maximum"], 300_000);
 /// assert!(tool.meta().open_world && !tool.meta().read_only);
@@ -152,7 +153,7 @@ struct ShellArgs {
 pub struct ShellTool {
     default_timeout: Duration,
     max_timeout: Duration,
-    output_limit: usize,
+    output_limit: ByteSize,
     kill_grace: Duration,
     env: Vec<(OsString, OsString)>,
     description: String,
@@ -198,7 +199,7 @@ impl ShellTool {
     /// Sets the cap on captured output, in bytes of stdout and stderr
     /// together.
     #[must_use]
-    pub fn with_output_limit(mut self, max_bytes: usize) -> Self {
+    pub fn with_output_limit(mut self, max_bytes: ByteSize) -> Self {
         self.output_limit = max_bytes;
         self.described()
     }
@@ -224,7 +225,7 @@ impl ShellTool {
 
     /// The cap on captured output, in bytes.
     #[must_use]
-    pub fn output_limit(&self) -> usize {
+    pub fn output_limit(&self) -> ByteSize {
         self.output_limit
     }
 
@@ -248,7 +249,8 @@ impl ShellTool {
              - Give a short `description` of what the command does, for the user.",
             default = human_duration(self.default_timeout),
             max = human_duration(self.max_timeout),
-            limit = self.output_limit,
+            // Frozen descriptions spell this count in decimal bytes.
+            limit = self.output_limit.get(),
         );
         self
     }
@@ -433,7 +435,9 @@ impl Tool for ShellTool {
             .timeout(timeout)
             .kill_grace(self.kill_grace)
             .capture(CaptureMode::Combined)
-            .limit(OutputLimit::new(self.output_limit));
+            .limit(OutputLimit::new(
+                self.output_limit.to_usize().unwrap_or(usize::MAX),
+            ));
         if let Some(cwd) = args.cwd.filter(|cwd| !cwd.is_empty()) {
             spec = spec.cwd(cwd);
         }
@@ -951,7 +955,7 @@ mod tests {
     #[tokio::test]
     async fn output_over_the_cap_keeps_the_head_and_tail() {
         let ws = Workspace::new();
-        let tool = ShellTool::new().with_output_limit(64);
+        let tool = ShellTool::new().with_output_limit(ByteSize::new(64));
         let result = ws
             .run(
                 &tool,

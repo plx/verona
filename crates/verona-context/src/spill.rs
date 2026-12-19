@@ -32,8 +32,9 @@
 //! use verona_context::spill::{SpillLimits, SpillPolicy, Spiller};
 //! use verona_store::objects::MemoryObjectStore;
 //! use verona_tokens::heuristic::HeuristicEstimator;
+//! use verona_types::{BaselineTokens, ByteSize};
 //!
-//! let policy = SpillPolicy::new(SpillLimits::new(600, 1_000));
+//! let policy = SpillPolicy::new(SpillLimits::new(ByteSize::new(600), BaselineTokens::new(1_000)));
 //! let spiller = Spiller::new(
 //!     Arc::new(MemoryObjectStore::new()),
 //!     Arc::new(HeuristicEstimator::new()),
@@ -58,7 +59,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use verona_store::objects::{ObjectError, ObjectStore};
 use verona_tokens::estimator::{TokenEstimator, fit_to_budget};
 use verona_tools::result::{ToolContent, ToolResult};
-use verona_types::{BaselineTokens, LineNumber, MediaType, ZeroLineNumber};
+use verona_types::{BaselineTokens, ByteSize, LineNumber, MediaType, ZeroLineNumber};
 
 /// When a tool's text output is truncated, and how the kept part is split.
 ///
@@ -69,9 +70,9 @@ use verona_types::{BaselineTokens, LineNumber, MediaType, ZeroLineNumber};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SpillLimits {
     /// The most bytes of text the model sees.
-    pub max_bytes: u64,
+    pub max_bytes: ByteSize,
     /// The most estimated tokens of text the model sees.
-    pub max_tokens: u64,
+    pub max_tokens: BaselineTokens,
     /// The percentage of the kept budget that goes to the head.
     pub head_percent: u8,
 }
@@ -80,23 +81,23 @@ impl SpillLimits {
     /// The default limits: 32 KiB, 8,000 tokens, split evenly between the
     /// head and the tail.
     pub const DEFAULT: Self = Self {
-        max_bytes: 32 * 1024,
-        max_tokens: 8_000,
+        max_bytes: ByteSize::from_kib(32),
+        max_tokens: BaselineTokens::new(8_000),
         head_percent: 50,
     };
 
     /// Limits that never truncate, for tools whose output must reach the
     /// model whole.
     pub const UNLIMITED: Self = Self {
-        max_bytes: u64::MAX,
-        max_tokens: u64::MAX,
+        max_bytes: ByteSize::new(u64::MAX),
+        max_tokens: BaselineTokens::new(u64::MAX),
         head_percent: 50,
     };
 
     /// Limits of `max_bytes` and `max_tokens`, split evenly between the head
     /// and the tail.
     #[must_use]
-    pub const fn new(max_bytes: u64, max_tokens: u64) -> Self {
+    pub const fn new(max_bytes: ByteSize, max_tokens: BaselineTokens) -> Self {
         Self {
             max_bytes,
             max_tokens,
@@ -113,8 +114,8 @@ impl SpillLimits {
 
     /// Whether output of this size is over either limit.
     #[must_use]
-    pub const fn exceeded_by(&self, bytes: u64, tokens: u64) -> bool {
-        bytes > self.max_bytes || tokens > self.max_tokens
+    pub const fn exceeded_by(&self, bytes: u64, tokens: BaselineTokens) -> bool {
+        bytes > self.max_bytes.get() || tokens.get() > self.max_tokens.get()
     }
 }
 
@@ -128,9 +129,11 @@ impl Default for SpillLimits {
 ///
 /// ```
 /// use verona_context::spill::{SpillLimits, SpillPolicy};
+/// use verona_types::{BaselineTokens, ByteSize};
 ///
-/// let policy = SpillPolicy::default().with_override("read_file", SpillLimits::new(64 * 1024, 16_000));
-/// assert_eq!(policy.limits_for("read_file").max_tokens, 16_000);
+/// let limits = SpillLimits::new(ByteSize::from_kib(64), BaselineTokens::new(16_000));
+/// let policy = SpillPolicy::default().with_override("read_file", limits);
+/// assert_eq!(policy.limits_for("read_file").max_tokens, BaselineTokens::new(16_000));
 /// assert_eq!(policy.limits_for("shell"), SpillLimits::DEFAULT);
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,7 +176,7 @@ pub struct TextSize {
     /// Length in bytes.
     pub bytes: u64,
     /// Estimated tokens.
-    pub tokens: u64,
+    pub tokens: BaselineTokens,
     /// Lines, counting a final line without a newline. A piece that starts
     /// or ends partway through a line counts that line.
     pub lines: u64,
@@ -185,7 +188,7 @@ impl TextSize {
     pub fn measure(text: &str, estimator: &(impl TokenEstimator + ?Sized)) -> Self {
         Self {
             bytes: len_u64(text),
-            tokens: estimator.count_text(text).tokens.get(),
+            tokens: estimator.count_text(text).tokens,
             lines: line_count(text),
         }
     }
@@ -470,9 +473,9 @@ impl Spiller {
         let (start, wanted_end) = window_bounds(&full, window);
 
         let limits = self.policy.default;
-        let byte_cap = usize::try_from(limits.max_bytes).unwrap_or(usize::MAX);
+        let byte_cap = limits.max_bytes.to_usize().unwrap_or(usize::MAX);
         let mut end = full.floor_char_boundary(wanted_end.min(start.saturating_add(byte_cap)));
-        let budget = BaselineTokens::new(limits.max_tokens);
+        let budget = limits.max_tokens;
         end = fit_to_budget(&*self.estimator, &full[start..end], budget).len() + start;
         if end == start && start < wanted_end {
             end = full.ceil_char_boundary(start + 1);
@@ -512,22 +515,23 @@ impl Spiller {
         // number in it is at most the original's.
         let reserve = framed_marker(&handle, original, original.lines, original.lines, original);
         let reserve_size = TextSize::measure(&reserve, estimator);
-        let budget_bytes = limits.max_bytes.saturating_sub(reserve_size.bytes);
+        let budget_bytes = limits.max_bytes.get().saturating_sub(reserve_size.bytes);
         let budget_tokens = limits.max_tokens.saturating_sub(reserve_size.tokens);
         let head_percent = limits.head_percent.min(100);
         let head_bytes = percent_of(budget_bytes, head_percent);
-        let head_tokens = percent_of(budget_tokens, head_percent);
+        let head_tokens = BaselineTokens::new(percent_of(budget_tokens.get(), head_percent));
         let tail_bytes = budget_bytes - head_bytes;
-        let tail_tokens = budget_tokens - head_tokens;
+        let tail_tokens = budget_tokens.saturating_sub(head_tokens);
 
         // The head: a prefix within its byte and token budgets, ending on a
         // line break when one falls in its second half.
-        let head_cap = text.floor_char_boundary(to_usize(head_bytes).min(text.len()));
-        let mut head = fit_to_budget(
-            estimator,
-            &text[..head_cap],
-            BaselineTokens::new(head_tokens),
+        let head_cap = text.floor_char_boundary(
+            ByteSize::new(head_bytes)
+                .to_usize()
+                .unwrap_or(usize::MAX)
+                .min(text.len()),
         );
+        let mut head = fit_to_budget(estimator, &text[..head_cap], head_tokens);
         if !head.is_empty()
             && !head.ends_with('\n')
             && let Some(newline) = head.rfind('\n')
@@ -539,7 +543,10 @@ impl Spiller {
 
         // The tail: a suffix within its budgets, starting after a line break
         // when one falls in its first half, and never overlapping the head.
-        let tail_cap = text.ceil_char_boundary(text.len().saturating_sub(to_usize(tail_bytes)));
+        let tail_cap = text.ceil_char_boundary(
+            text.len()
+                .saturating_sub(ByteSize::new(tail_bytes).to_usize().unwrap_or(usize::MAX)),
+        );
         let mut tail_start = tail_cap.max(head_end);
         tail_start +=
             text.len() - tail_start - fit_suffix(estimator, &text[tail_start..], tail_tokens).len();
@@ -654,9 +661,9 @@ fn line_start(text: &str, line: LineNumber) -> usize {
 fn fit_suffix<'a>(
     estimator: &(impl TokenEstimator + ?Sized),
     text: &'a str,
-    budget: u64,
+    budget: BaselineTokens,
 ) -> &'a str {
-    let fits = |start: usize| estimator.count_text(&text[start..]).tokens.get() <= budget;
+    let fits = |start: usize| estimator.count_text(&text[start..]).tokens <= budget;
     if fits(0) {
         return text;
     }
@@ -719,6 +726,10 @@ mod tests {
 
     use super::*;
 
+    fn test_limits(bytes: u64, tokens: u64) -> SpillLimits {
+        SpillLimits::new(ByteSize::new(bytes), BaselineTokens::new(tokens))
+    }
+
     fn line(number: u64) -> LineNumber {
         LineNumber::new(number).expect("a test line number is at least 1")
     }
@@ -754,7 +765,10 @@ mod tests {
         assert_eq!(spiller.resolve(&record.handle).expect("resolves"), text);
         assert_eq!(record.original, TextSize::measure(text, &estimator));
         assert_eq!(record.output, TextSize::measure(&out.text, &estimator));
-        assert!(record.output.bytes <= record.limits.max_bytes, "{record:?}");
+        assert!(
+            record.output.bytes <= record.limits.max_bytes.get(),
+            "{record:?}"
+        );
         assert!(
             record.output.tokens <= record.limits.max_tokens,
             "{record:?}"
@@ -777,7 +791,6 @@ mod tests {
             estimator
                 .count_text(&format!("{}{}", &text[..head], &text[text.len() - tail..]))
                 .tokens
-                .get()
         );
         assert_eq!(
             record.last_elided_line - record.first_elided_line + 1,
@@ -810,8 +823,23 @@ mod tests {
     }
 
     #[test]
+    fn stored_truncation_and_visible_marker_keep_their_bytes() {
+        let (spiller, _) = spiller(SpillPolicy::new(test_limits(210, 100)));
+        let out = spill(&spiller, "shell", &numbered(40));
+        // Captured before the limit types changed in #939.
+        let stored = r#"{"tool":"shell","handle":"spill:87da16d7bbd433af18220941a9583b1b07f577e38c8908fb7bc321bf5de5f313","limits":{"max_bytes":210,"max_tokens":100,"head_percent":50},"original":{"bytes":400,"tokens":134,"lines":40},"kept":{"bytes":0,"tokens":0,"lines":0},"elided":{"bytes":400,"tokens":134,"lines":40},"output":{"bytes":218,"tokens":73,"lines":1},"head_bytes":0,"tail_bytes":0,"first_elided_line":1,"last_elided_line":40}"#;
+        let record: TruncationRecord = serde_json::from_str(stored).unwrap();
+        assert_eq!(serde_json::to_string(&record).unwrap(), stored);
+        assert_eq!(out.record, record);
+        assert_eq!(
+            out.text,
+            "[... 400 bytes elided (lines 1-40, about 134 tokens). The full output (400 bytes, 40 lines) is saved as spill:87da16d7bbd433af18220941a9583b1b07f577e38c8908fb7bc321bf5de5f313; read that handle to see the elided part.]\n"
+        );
+    }
+
+    #[test]
     fn output_exactly_at_the_limits_passes_through() {
-        let (spiller, _) = spiller(SpillPolicy::new(SpillLimits::new(30, 10)));
+        let (spiller, _) = spiller(SpillPolicy::new(test_limits(30, 10)));
         let text = "x".repeat(30);
         assert!(spiller.spill_text("t", &text).expect("spills").is_none());
         let text = "x".repeat(31);
@@ -820,7 +848,7 @@ mod tests {
 
     #[test]
     fn large_output_keeps_head_and_tail_and_resolves_to_the_full_text() {
-        let (spiller, store) = spiller(SpillPolicy::new(SpillLimits::new(1_000, 100_000)));
+        let (spiller, store) = spiller(SpillPolicy::new(test_limits(1_000, 100_000)));
         let text = numbered(500);
         let out = spill(&spiller, "shell", &text);
         assert_consistent(&spiller, &text, &out);
@@ -830,7 +858,7 @@ mod tests {
         assert_eq!(record.tool, "shell");
         assert_eq!(record.original.bytes, 5_000);
         assert_eq!(record.original.lines, 500);
-        assert_eq!(record.original.tokens, 1_667);
+        assert_eq!(record.original.tokens, BaselineTokens::new(1_667));
         // Cut on line breaks: the head and tail hold whole lines.
         assert_eq!(record.head_bytes % 10, 0);
         assert_eq!(record.tail_bytes % 10, 0);
@@ -847,19 +875,19 @@ mod tests {
 
     #[test]
     fn the_token_limit_alone_triggers_truncation() {
-        let (spiller, _) = spiller(SpillPolicy::new(SpillLimits::new(u64::MAX, 200)));
+        let (spiller, _) = spiller(SpillPolicy::new(test_limits(u64::MAX, 200)));
         let text = numbered(200);
         let out = spill(&spiller, "shell", &text);
         assert_consistent(&spiller, &text, &out);
-        assert!(out.record.output.tokens <= 200);
+        assert!(out.record.output.tokens <= BaselineTokens::new(200));
         assert!(out.record.output.bytes < 2_000);
     }
 
     #[test]
     fn per_tool_overrides_apply() {
-        let policy = SpillPolicy::new(SpillLimits::new(500, 10_000))
+        let policy = SpillPolicy::new(test_limits(500, 10_000))
             .with_override("read_file", SpillLimits::UNLIMITED)
-            .with_override("grep", SpillLimits::new(800, 10_000).with_head_percent(100));
+            .with_override("grep", test_limits(800, 10_000).with_head_percent(100));
         let (spiller, _) = spiller(policy);
         let text = numbered(100);
 
@@ -872,11 +900,11 @@ mod tests {
 
         let shell = spill(&spiller, "shell", &text);
         assert_consistent(&spiller, &text, &shell);
-        assert_eq!(shell.record.limits.max_bytes, 500);
+        assert_eq!(shell.record.limits.max_bytes, ByteSize::new(500));
 
         let grep = spill(&spiller, "grep", &text);
         assert_consistent(&spiller, &text, &grep);
-        assert_eq!(grep.record.limits.max_bytes, 800);
+        assert_eq!(grep.record.limits.max_bytes, ByteSize::new(800));
         assert_eq!(grep.record.tail_bytes, 0);
         assert!(grep.record.head_bytes > shell.record.head_bytes);
         assert!(
@@ -887,7 +915,7 @@ mod tests {
 
     #[test]
     fn head_percent_zero_keeps_only_the_tail() {
-        let limits = SpillLimits::new(600, 10_000).with_head_percent(0);
+        let limits = test_limits(600, 10_000).with_head_percent(0);
         let (spiller, _) = spiller(SpillPolicy::new(limits));
         let text = numbered(100);
         let out = spill(&spiller, "shell", &text);
@@ -900,7 +928,7 @@ mod tests {
 
     #[test]
     fn limits_too_small_for_the_marker_keep_only_the_marker() {
-        let (spiller, _) = spiller(SpillPolicy::new(SpillLimits::new(10, 10)));
+        let (spiller, _) = spiller(SpillPolicy::new(test_limits(10, 10)));
         let text = numbered(50);
         let out = spill(&spiller, "shell", &text);
         assert_eq!(out.record.head_bytes, 0);
@@ -924,7 +952,7 @@ mod tests {
                 for max_tokens in [150, 333, 10_000] {
                     for head_percent in [0, 30, 50, 100] {
                         let limits =
-                            SpillLimits::new(max_bytes, max_tokens).with_head_percent(head_percent);
+                            test_limits(max_bytes, max_tokens).with_head_percent(head_percent);
                         let (spiller, _) = spiller(SpillPolicy::new(limits));
                         let out = spill(&spiller, "t", text);
                         assert_consistent(&spiller, text, &out);
@@ -936,7 +964,7 @@ mod tests {
 
     #[test]
     fn spilling_the_same_output_twice_stores_one_object() {
-        let (spiller, store) = spiller(SpillPolicy::new(SpillLimits::new(300, 10_000)));
+        let (spiller, store) = spiller(SpillPolicy::new(test_limits(300, 10_000)));
         let text = numbered(100);
         let first = spill(&spiller, "a", &text);
         let second = spill(&spiller, "b", &text);
@@ -947,7 +975,7 @@ mod tests {
 
     #[test]
     fn results_keep_non_text_blocks_and_metadata() {
-        let (spiller, _) = spiller(SpillPolicy::new(SpillLimits::new(400, 10_000)));
+        let (spiller, _) = spiller(SpillPolicy::new(test_limits(400, 10_000)));
         let first = numbered(60);
         let second = numbered(5);
         let result = ToolResult::new(vec![
@@ -982,7 +1010,7 @@ mod tests {
 
     #[test]
     fn pages_read_lines_and_bytes() {
-        let (spiller, _) = spiller(SpillPolicy::new(SpillLimits::new(300, 10_000)));
+        let (spiller, _) = spiller(SpillPolicy::new(test_limits(300, 10_000)));
         let text = numbered(100);
         let handle = spill(&spiller, "shell", &text).record.handle;
 
@@ -1053,7 +1081,7 @@ mod tests {
 
     #[test]
     fn windows_and_pages_keep_their_json_and_zero_still_reads() {
-        let (spiller, _) = spiller(SpillPolicy::new(SpillLimits::new(300, 10_000)));
+        let (spiller, _) = spiller(SpillPolicy::new(test_limits(300, 10_000)));
         let text = numbered(100);
         let handle = spill(&spiller, "shell", &text).record.handle;
 
@@ -1141,7 +1169,7 @@ mod tests {
 
     #[test]
     fn pages_follow_the_token_limit_and_character_boundaries() {
-        let (spiller, _) = spiller(SpillPolicy::new(SpillLimits::new(1_000, 5)));
+        let (spiller, _) = spiller(SpillPolicy::new(test_limits(1_000, 5)));
         let text = "é".repeat(500);
         let handle = spill(&spiller, "shell", &text).record.handle;
 
@@ -1179,7 +1207,7 @@ mod tests {
 
     #[test]
     fn records_and_policies_serialize() {
-        let policy = SpillPolicy::default().with_override("grep", SpillLimits::new(1, 2));
+        let policy = SpillPolicy::default().with_override("grep", test_limits(1, 2));
         let json = serde_json::to_value(&policy).expect("serializes");
         assert_eq!(
             json,
@@ -1191,7 +1219,7 @@ mod tests {
         let back: SpillPolicy = serde_json::from_value(json).expect("deserializes");
         assert_eq!(back, policy);
 
-        let (spiller, _) = spiller(SpillPolicy::new(SpillLimits::new(300, 10_000)));
+        let (spiller, _) = spiller(SpillPolicy::new(test_limits(300, 10_000)));
         let record = spill(&spiller, "shell", &numbered(100)).record;
         let json = serde_json::to_value(&record).expect("serializes");
         let back: TruncationRecord = serde_json::from_value(json).expect("deserializes");

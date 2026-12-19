@@ -22,14 +22,14 @@ mod pdf;
 pub use pdf::{extract_pdf_text, pdf_page_count, pdf_text_matches};
 use verona_types::error::ErrorChain;
 
-const MAX_INPUT: usize = 32 * 1024 * 1024;
+const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
 static WORKERS: Semaphore = Semaphore::const_new(2);
 
-/// The error for a document over [`MAX_INPUT`].
+/// The error for a document over [`MAX_INPUT_BYTES`].
 fn too_large() -> ToolError {
     ToolError::failed(format!(
         "document exceeds the {} input limit",
-        ByteSize::from_len(MAX_INPUT)
+        ByteSize::from_len(MAX_INPUT_BYTES)
     ))
 }
 
@@ -66,15 +66,15 @@ pub(crate) async fn read_bytes(
     path: &Path,
     length: u64,
 ) -> Result<Vec<u8>, ToolError> {
-    if length > MAX_INPUT as u64 {
+    if length > MAX_INPUT_BYTES as u64 {
         return Err(too_large());
     }
-    let bytes = match env.read_prefix(path, MAX_INPUT + 1).await {
+    let bytes = match env.read_prefix(path, MAX_INPUT_BYTES + 1).await {
         Err(EnvError::Unsupported { .. }) => env.read(path).await,
         other => other,
     }
     .map_err(|e| ToolError::failed(ErrorChain::new(&e).to_string()))?;
-    if bytes.len() > MAX_INPUT {
+    if bytes.len() > MAX_INPUT_BYTES {
         return Err(too_large());
     }
     Ok(bytes)
@@ -105,7 +105,7 @@ impl Input {
     ) -> Result<ToolResult, ToolError> {
         // A budget larger than memory can hold leaves the text uncut.
         let max_text = max_text.to_usize().unwrap_or(usize::MAX);
-        if self.bytes.len() > MAX_INPUT {
+        if self.bytes.len() > MAX_INPUT_BYTES {
             return Err(too_large());
         }
         let token = ctx.cancellation().clone();

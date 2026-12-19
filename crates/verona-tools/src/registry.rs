@@ -37,7 +37,7 @@ use crate::tool::{Tool, ToolDefinition};
 /// The longest qualified name the registry accepts. It is the Anthropic
 /// Messages API limit; adapters for providers with a lower limit shorten
 /// names when they lower a request.
-pub const MAX_NAME_LEN: usize = 128;
+pub const MAX_NAME_BYTES: usize = 128;
 
 /// The separator between a namespace and a tool name.
 pub const NAMESPACE_SEPARATOR: &str = "__";
@@ -260,10 +260,10 @@ impl ToolRegistry {
             validate_namespace(namespace)?;
         }
         let name = origin.qualify(&local_name);
-        if name.len() > MAX_NAME_LEN {
+        if name.len() > MAX_NAME_BYTES {
             return Err(RegistryError::InvalidName {
                 name,
-                reason: format!("qualified names are at most {MAX_NAME_LEN} bytes"),
+                reason: format!("qualified names are at most {MAX_NAME_BYTES} bytes"),
             });
         }
         if let Some((existing, _)) = self.by_name.get(&name) {
@@ -653,7 +653,7 @@ mod tests {
 
     #[test]
     fn invalid_names_are_refused() {
-        let long = "x".repeat(MAX_NAME_LEN);
+        let long = "x".repeat(MAX_NAME_BYTES);
         let cases = [
             (ToolOrigin::Builtin, ""),
             (ToolOrigin::Builtin, "read file"),

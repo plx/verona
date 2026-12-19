@@ -152,7 +152,10 @@ async fn ten_concurrent_requests_in_one_attempt_return_only_the_compact_answer()
         vec![Arc::new(Record(tokio::sync::Barrier::new(10)))],
     );
     agent.scheduler.timeout = Duration::from_secs(10);
-    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(512, 1000));
+    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(
+        ByteSize::new(512),
+        BaselineTokens::new(1000),
+    ));
     let outcome = tokio::time::timeout(Duration::from_secs(20), agent.run())
         .await
         .unwrap()

@@ -21,6 +21,8 @@
 
 use core::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// Bytes in a KiB.
 const KIB: u64 = 1024;
 /// Bytes in a MiB.
@@ -28,7 +30,7 @@ const MIB: u64 = 1024 * KIB;
 
 /// A count of bytes.
 ///
-/// It holds a `u64`, so it can describe any file. It becomes a buffer
+/// It serializes as a bare `u64` count of bytes (#939). It becomes a buffer
 /// length only through [`to_usize`](Self::to_usize), which fails when the
 /// count does not fit, as it can on a 32-bit target.
 ///
@@ -49,7 +51,8 @@ const MIB: u64 = 1024 * KIB;
 /// assert_eq!(ByteSize::new(1536).approximate().to_string(), "1.5 KiB");
 /// assert!(ByteSize::from_len("text".len()) < CAP);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct ByteSize(u64);
 
 impl ByteSize {
@@ -159,6 +162,31 @@ impl fmt::Display for ApproximateByteSize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_sizes_keep_the_integer_json_and_toml_forms() {
+        #[derive(Serialize, Deserialize)]
+        struct Limit<T> {
+            bytes: T,
+        }
+
+        for bytes in [0, 1, 32 * 1024, u64::MAX] {
+            let size = ByteSize::new(bytes);
+            let json = serde_json::to_string(&bytes).unwrap();
+            assert_eq!(serde_json::to_string(&size).unwrap(), json);
+            assert_eq!(serde_json::from_str::<ByteSize>(&json).unwrap(), size);
+        }
+        // TOML integers are signed and a document needs a table.
+        for bytes in [0, 1, 32 * 1024, i64::MAX as u64] {
+            let size = ByteSize::new(bytes);
+            let toml = toml::to_string(&Limit { bytes }).unwrap();
+            assert_eq!(toml::to_string(&Limit { bytes: size }).unwrap(), toml);
+            assert_eq!(
+                toml::from_str::<Limit<ByteSize>>(&toml).unwrap().bytes,
+                size
+            );
+        }
+    }
 
     #[test]
     fn the_exact_form_uses_the_largest_unit_that_divides_the_count() {

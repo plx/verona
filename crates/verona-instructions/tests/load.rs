@@ -9,6 +9,7 @@ use verona_instructions::{
     InstructionFile, InstructionLoader, InstructionScope, InstructionSnapshot, SkippedFile,
     Truncation, digest_bytes,
 };
+use verona_types::ByteSize;
 
 /// A temporary directory removed on drop. Its path is resolved, so it
 /// matches the resolved paths the loader records (macOS `/var` is a link).
@@ -177,13 +178,13 @@ fn the_cap_cuts_the_closest_files_and_records_it() {
     assert_eq!(
         snapshot.truncation,
         Some(Truncation {
-            cap_bytes: 30,
+            cap_bytes: ByteSize::new(30),
             requested_bytes: 47,
             included_bytes: 30,
             omitted_bytes: 17,
         })
     );
-    assert_eq!(snapshot.cap_bytes, 30);
+    assert_eq!(snapshot.cap_bytes, ByteSize::new(30));
     assert!(snapshot.text.contains(&format!("{outer}\n\n")));
     assert!(snapshot.text.contains(&format!(
         "{}\n<!-- truncated: included 10 of 20 bytes -->\n",
@@ -201,7 +202,7 @@ fn the_default_cap_is_32_kib() {
 
     let snapshot = InstructionLoader::new(tmp.path()).load().expect("load");
 
-    assert_eq!(snapshot.cap_bytes, 32 * 1024);
+    assert_eq!(snapshot.cap_bytes, ByteSize::from_kib(32));
     assert_eq!(snapshot.files[0].included_bytes, 32 * 1024);
     assert_eq!(snapshot.truncation.map(|t| t.omitted_bytes), Some(8 * 1024));
 }
@@ -220,6 +221,22 @@ fn the_cap_cuts_on_a_character_boundary() {
     assert_eq!(snapshot.files[0].included_bytes, 4);
     assert!(snapshot.files[0].truncated);
     assert!(snapshot.text.contains("éé\n<!-- truncated"));
+}
+
+#[test]
+fn stored_truncation_and_snapshot_keep_their_bytes() {
+    let file = verona_instructions::Candidate {
+        path: PathBuf::from("AGENTS.md"),
+        scope: InstructionScope::Project,
+    };
+    let snapshot =
+        InstructionSnapshot::assemble(vec![(file, "ééé".as_bytes().to_vec())], vec![], 5);
+    // Captured before the limit types changed in #939.
+    let stored = r#"{"files":[{"path":"AGENTS.md","scope":"project","digest":"blake3:18f4885772e8bf39c511f9ecb6f9b7a183f7375b26a6161f9735f575a5b53d2c","size":6,"included_bytes":4,"truncated":true}],"skipped":[],"text":"<!-- source: AGENTS.md (project) -->\néé\n<!-- truncated: included 4 of 6 bytes -->\n","cap_bytes":5,"truncation":{"cap_bytes":5,"requested_bytes":6,"included_bytes":4,"omitted_bytes":2},"digest":"blake3:1840c91b7d360660dc4bdbd2bac1a7802e2551bb7b8d1e2b70675a309bda7cad"}"#;
+    let decoded: InstructionSnapshot = serde_json::from_str(stored).unwrap();
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), stored);
+    assert_eq!(decoded.compute_digest(), decoded.digest);
+    assert_eq!(snapshot, decoded);
 }
 
 #[test]
@@ -261,7 +278,7 @@ fn the_snapshot_digest_encoding_does_not_drift() {
             reason: "not a regular file".to_owned(),
         }],
         text: "<!-- source: /repo/AGENTS.md (project) -->\na\n".to_owned(),
-        cap_bytes: 32 * 1024,
+        cap_bytes: ByteSize::from_kib(32),
         truncation: None,
         // `compute_digest` reads every field but this one.
         digest: digest_bytes(b""),

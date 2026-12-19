@@ -117,7 +117,7 @@ use crate::rule::{
 
 /// The longest an [`ApprovalRequest::summary`] of generic arguments gets, in
 /// characters, before it is cut short. Commands and paths are never cut.
-pub const SUMMARY_LIMIT: usize = 200;
+pub const MAX_SUMMARY_CHARS: usize = 200;
 
 /// Identifies one approval request, usually the id of the tool call it is
 /// about.
@@ -628,7 +628,7 @@ fn settle(request: &ApprovalRequest, decision: ApprovalDecision) -> ApprovalOutc
 /// - A tool with path arguments: the paths as the call gives them, joined
 ///   with `, `.
 /// - Anything else: the arguments as compact JSON, cut to
-///   [`SUMMARY_LIMIT`] characters with a trailing `…`.
+///   [`MAX_SUMMARY_CHARS`] characters with a trailing `…`.
 ///
 /// Commands and paths are never cut, because they are what a person
 /// approves. Clients may shorten them for display.
@@ -651,7 +651,7 @@ pub fn summarize_args(tool: &ToolInfo, args: &Value) -> String {
         return paths.join(", ");
     }
     let json = args.to_string();
-    match json.char_indices().nth(SUMMARY_LIMIT) {
+    match json.char_indices().nth(MAX_SUMMARY_CHARS) {
         Some((cut, _)) => format!("{}…", &json[..cut]),
         None => json,
     }
@@ -1408,14 +1408,14 @@ mod tests {
             r#"{"labels":["ci","flaky"]}"#
         );
 
-        let long = "é".repeat(SUMMARY_LIMIT * 2);
+        let long = "é".repeat(MAX_SUMMARY_CHARS * 2);
         let summary = summarize_args(&tool, &json!({ "body": long }));
-        assert_eq!(summary.chars().count(), SUMMARY_LIMIT + 1);
+        assert_eq!(summary.chars().count(), MAX_SUMMARY_CHARS + 1);
         assert!(summary.starts_with(r#"{"body":"éé"#));
         assert!(summary.ends_with("é…"));
 
         // Commands are never cut.
-        let command = format!("echo {}; rm -rf ~", "a".repeat(SUMMARY_LIMIT * 2));
+        let command = format!("echo {}; rm -rf ~", "a".repeat(MAX_SUMMARY_CHARS * 2));
         assert_eq!(
             summarize_args(&bash(), &json!({ "command": command })),
             command

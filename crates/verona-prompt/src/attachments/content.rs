@@ -29,6 +29,7 @@ pub(super) fn directory(
     page: DirectoryPage,
     limits: AttachmentLimits,
 ) -> Result<Body, AttachmentError> {
+    let text_bytes = limits.text_bytes.to_usize().unwrap_or(usize::MAX);
     let mut lines = String::new();
     let count = page.entries.len();
     let mut shown = 0;
@@ -42,7 +43,7 @@ pub(super) fn directory(
             serde_json::Value::String(name.into()),
             list::kind_suffix(entry.kind)
         );
-        if line.len() > limits.text_bytes.saturating_sub(lines.len()) {
+        if line.len() > text_bytes.saturating_sub(lines.len()) {
             break;
         }
         lines.push_str(&line);
@@ -84,9 +85,10 @@ pub(super) fn body(
     mention: &Mention,
     limits: AttachmentLimits,
 ) -> Result<Body, AttachmentError> {
-    let clipped = bytes.len() > limits.source_bytes;
+    let source_bytes = limits.source_bytes.to_usize().unwrap_or(usize::MAX);
+    let clipped = bytes.len() > source_bytes;
     let digest = (!clipped).then(|| Blake3Digest::of(&bytes));
-    bytes.truncate(limits.source_bytes);
+    bytes.truncate(source_bytes);
     let magic = detect::BinaryInfo::identify(&bytes);
     let classification = if media_block(magic.category).is_some() {
         Classification::Binary(magic)
@@ -105,8 +107,7 @@ pub(super) fn body(
                 digest,
                 content: None,
                 truncation: Some(format!(
-                    "The media body exceeded {} bytes and was omitted.",
-                    limits.source_bytes
+                    "The media body exceeded {source_bytes} bytes and was omitted."
                 )),
             });
         }
@@ -151,7 +152,10 @@ pub(super) fn body(
     } else {
         normalized.into_owned()
     };
-    let cut = truncate(&mut preview, limits.text_bytes);
+    let cut = truncate(
+        &mut preview,
+        limits.text_bytes.to_usize().unwrap_or(usize::MAX),
+    );
     let truncation = (omitted || cut).then(|| {
         format!(
             "Showing {} UTF-8 text bytes within the attachment limits.",
@@ -169,6 +173,7 @@ pub(super) fn body(
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use verona_types::ByteSize;
 
     proptest! {
         #[test]
@@ -182,7 +187,7 @@ mod tests {
                 encoded.extend(if little {unit.to_le_bytes()} else {unit.to_be_bytes()});
             }
             let limit=take % encoded.len();
-            let limits=AttachmentLimits{source_bytes:limit,..Default::default()};
+            let limits=AttachmentLimits{source_bytes:ByteSize::from_len(limit),..Default::default()};
             let preview=body(encoded[..=limit].to_vec(), &Mention::Path{path:"note".into()}, limits).unwrap();
             let Some(ContentBlock::Text(text))=preview.content else {panic!("text preview")};
             let mut used=2;
@@ -200,7 +205,7 @@ mod tests {
         ) {
             let original: String = characters.into_iter().collect();
             let captured = &original.as_bytes()[..original.len().min(source_limit+1)];
-            let limits=AttachmentLimits{source_bytes:source_limit,text_bytes:text_limit,..Default::default()};
+            let limits=AttachmentLimits{source_bytes:ByteSize::from_len(source_limit),text_bytes:ByteSize::from_len(text_limit),..Default::default()};
             let preview=body(captured.to_vec(),&Mention::Path{path:"note".into()},limits).unwrap();
             let Some(ContentBlock::Text(text)) = preview.content else { panic!("text preview") };
             prop_assert!(original.starts_with(&text.text));
