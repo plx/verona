@@ -117,6 +117,13 @@ resolving DNS. [Local model profiles](roles.md#chat-completions-providers)
 require loopback even for HTTPS and connect to `127.0.0.1` for `localhost`.
 The Azure adapter accepts HTTP only on a loopback IP literal.
 
+An invalid `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` or `GEMINI_BASE_URL`
+makes that provider unavailable. Verona can still choose the next provider
+in the role's priority order. Run `verona models resolve main --explain`
+to see which variable failed. An invalid `chat_completions.<name>.base_url`
+is a host configuration error. `verona config validate` identifies the key.
+These diagnostics omit the supplied URL.
+
 ### Host-only sections
 
 Verona reads a host-only section from host settings only: the built-in defaults, the user file, your personal configuration for the project, `VERONA_*` variables and command-line overrides. The tracked project file and the checkout-local file cannot set these sections, even in a trusted checkout. If either file sets one, Verona ignores it there and warns once for each file and section, naming the file. `verona config validate` and `verona doctor` show the warning. Move the section to your user or personal configuration file.

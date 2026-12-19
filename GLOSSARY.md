@@ -116,6 +116,11 @@ also reject queries and fragments.
 | `LocalApiRoot` | Local discovery and local Chat Completions | Loopback only, including HTTPS. Both require a `/v1` root |
 | `Otlp` | `OtlpEndpoint` for trace export | Any host |
 
+`EnvSnapshot::base_url` (`crates/verona-config/src/env_snapshot.rs`) returns
+the provider's checked root or a `BaseUrlError` naming its variable.
+`HttpEndpoint<ApiRoot>::for_policy` checks a stricter policy such as
+`LocalApiRoot` on the already parsed URL.
+
 ### Model id and model family
 
 - **Model id**: the provider's own name for a model, as its API expects it,

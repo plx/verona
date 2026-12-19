@@ -1,18 +1,25 @@
 //! Host-only Chat Completions registrations and explicit model limits (#157).
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 use verona_catalog::model::{Catalog, Features, Modalities, Model, ModelKind, ModelStatus};
-use verona_config::{load::Config, schema::CHAT_COMPLETIONS};
+use verona_config::{
+    layer::Origin,
+    load::{Config, ConfigError},
+    schema::CHAT_COMPLETIONS,
+};
 use verona_provider_compat::chat::{
     ChatClient,
     local::{LocalServer, suggested_output_limit},
 };
-use verona_types::{BilledTokens, ModelId, ProviderId};
+use verona_types::{
+    BilledTokens, HttpEndpoint, ModelId, ProviderId,
+    endpoint::{ApiRoot, LocalApiRoot},
+};
 
 #[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -25,7 +32,7 @@ enum Auth {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Deployment {
-    base_url: String,
+    base_url: HttpEndpoint<ApiRoot>,
     profile: Option<LocalServer>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
@@ -56,7 +63,19 @@ impl Clients {
     pub(crate) fn load(host: &Config) -> Result<Self> {
         let entries = host
             .section::<BTreeMap<String, Deployment>>(&CHAT_COMPLETIONS)
-            .map_err(|_| anyhow!("invalid chat_completions host settings"))?
+            .map_err(|mut error| {
+                // A serde message and the recorded -c argument can contain
+                // a URL or a header. Keep only the key and its location.
+                if let ConfigError::Invalid { message, at, .. } = &mut error {
+                    *message = "invalid chat_completions host settings".into();
+                    if let Some(source) = at
+                        && let Origin::Flag { text } = &mut source.origin
+                    {
+                        text.clear();
+                    }
+                }
+                error
+            })?
             .unwrap_or_default();
         let mut clients = Self {
             entries: BTreeMap::new(),
@@ -69,8 +88,16 @@ impl Clients {
                 "reserved provider name in chat_completions"
             );
             let client = match d.profile {
-                Some(server) => server.client(&name, &d.base_url)?,
-                None => ChatClient::new(&name, &d.base_url)?,
+                Some(server) => {
+                    let root = d.base_url.for_policy::<LocalApiRoot>().with_context(|| {
+                        format!(
+                            "invalid {}",
+                            CHAT_COMPLETIONS.key([name.as_str(), "base_url"])
+                        )
+                    })?;
+                    server.client(&name, root)?
+                }
+                None => ChatClient::new(&name, d.base_url)?,
             }
             .with_headers(&d.headers)?;
             for (id, limits) in d.models {

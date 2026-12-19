@@ -22,7 +22,11 @@ use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use verona_commands::command::CommandName;
 use verona_config::layer::Override;
 use verona_telemetry::export::OtlpEndpoint;
-use verona_types::{InvalidEndpoint, ModelId, RoleId, error::ErrorChain};
+use verona_types::{
+    HttpEndpoint, InvalidEndpoint, ModelId, RoleId,
+    endpoint::{EndpointPolicy, Otlp},
+    error::ErrorChain,
+};
 
 /// Top-level arguments for the `verona` binary.
 #[derive(Debug, Parser)]
@@ -133,7 +137,7 @@ pub(crate) struct LoggingArgs {
     pub(crate) log_file: Option<PathBuf>,
 
     /// Export live session metadata to this full OTLP/HTTP traces endpoint.
-    #[arg(long, global = true, value_name = "URL", value_parser = OtlpEndpointParser)]
+    #[arg(long, global = true, value_name = "URL", value_parser = EndpointParser::<Otlp>::new("an HTTP(S) traces endpoint"))]
     pub(crate) otel_traces_endpoint: Option<OtlpEndpoint>,
 }
 
@@ -158,32 +162,39 @@ impl LoggingArgs {
     }
 }
 
-/// Parses `--otel-traces-endpoint` into an [`OtlpEndpoint`].
-///
 /// Clap's error for a failed value parser repeats the rejected value, and a
 /// URL can carry a password. This parser's error names the flag and the rule
 /// only, so the value never reaches standard error.
 #[derive(Debug, Clone, Copy)]
-struct OtlpEndpointParser;
+pub(crate) struct EndpointParser<P> {
+    expected: &'static str,
+    policy: std::marker::PhantomData<P>,
+}
 
-impl TypedValueParser for OtlpEndpointParser {
-    type Value = OtlpEndpoint;
+impl<P> EndpointParser<P> {
+    pub(crate) const fn new(expected: &'static str) -> Self {
+        Self {
+            expected,
+            policy: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<P: EndpointPolicy + Send + Sync + 'static> TypedValueParser for EndpointParser<P> {
+    type Value = HttpEndpoint<P>;
 
     fn parse_ref(
         &self,
         cmd: &clap::Command,
         arg: Option<&clap::Arg>,
         value: &OsStr,
-    ) -> Result<OtlpEndpoint, clap::Error> {
+    ) -> Result<Self::Value, clap::Error> {
         value
             .to_str()
             .ok_or(InvalidEndpoint::Encoding)
             .and_then(str::parse)
             .map_err(|rule| {
-                let rule = format!(
-                    "expected an HTTP(S) traces endpoint: {}",
-                    ErrorChain::new(&rule)
-                );
+                let rule = format!("expected {}: {}", self.expected, ErrorChain::new(&rule));
                 let message = match arg {
                     Some(arg) => format!("invalid value for '{arg}': {rule}"),
                     None => format!("invalid value: {rule}"),

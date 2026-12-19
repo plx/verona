@@ -96,7 +96,7 @@ pub fn is_loopback(url: &Url) -> bool {
 }
 
 /// Why an endpoint failed validation. No variant stores the supplied URL.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidEndpoint {
     /// An argument did not contain UTF-8 text.
     #[error("endpoint must be valid UTF-8")]
@@ -166,6 +166,10 @@ impl<P: EndpointPolicy> HttpEndpoint<P> {
         if !url.username().is_empty() || url.password().is_some() {
             return Err(InvalidEndpoint::Credentials);
         }
+        Self::check_policy(url)
+    }
+
+    fn check_policy(url: Url) -> Result<Self, InvalidEndpoint> {
         if !P::QUERY && url.query().is_some() {
             return Err(InvalidEndpoint::Query);
         }
@@ -208,6 +212,15 @@ impl<P: EndpointPolicy> HttpEndpoint<P> {
 }
 
 impl HttpEndpoint<ApiRoot> {
+    /// Check an already parsed provider root against a narrower policy,
+    /// such as [`LocalApiRoot`] when a host selects a local server profile.
+    ///
+    /// # Errors
+    /// Returns the first policy violation without quoting the URL.
+    pub fn for_policy<P: EndpointPolicy>(self) -> Result<HttpEndpoint<P>, InvalidEndpoint> {
+        HttpEndpoint::check_policy(self.url)
+    }
+
     /// Append path segments after any existing proxy prefix.
     ///
     /// # Errors
@@ -387,6 +400,24 @@ mod tests {
         assert_eq!(settings.endpoint, checked);
         assert!(toml::to_string(&settings).unwrap().contains(normalized));
         assert!(toml::from_str::<Settings>("endpoint = 'http://localhost'").is_err());
+    }
+
+    #[test]
+    fn changing_a_provider_root_policy_rechecks_its_host_and_path() {
+        let remote = HttpEndpoint::<ApiRoot>::new("http://example.org/v1").unwrap();
+        assert_eq!(
+            remote.for_policy::<TlsOrLoopback>(),
+            Err(InvalidEndpoint::HttpsRequiredOffLoopback)
+        );
+        let local = HttpEndpoint::<ApiRoot>::new("http://localhost/prefix").unwrap();
+        assert_eq!(
+            local.clone().for_policy::<LocalApiRoot>(),
+            Err(InvalidEndpoint::LocalPath)
+        );
+        assert_eq!(
+            local.for_policy::<TlsOrLoopback>().unwrap().as_str(),
+            "http://localhost/prefix"
+        );
     }
 
     #[test]

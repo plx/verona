@@ -6,7 +6,10 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, anyhow};
 use verona_catalog::model::Catalog;
-use verona_config::{env_snapshot::EnvSnapshot, load::Config};
+use verona_config::{
+    env_snapshot::{BaseUrlError, EnvSnapshot},
+    load::Config,
+};
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_provider::adapter::ProviderAdapter;
@@ -17,7 +20,11 @@ use verona_roles::{
     prefs::SessionOverride,
     resolve::{Availability, ModelCatalog, ProviderAvailability, Resolution, Resolver},
 };
-use verona_types::{ModelId, ProviderId, RoleId, error::ErrorChain};
+use verona_types::{
+    ModelId, ProviderId, RoleId,
+    endpoint::{ApiRoot, TlsOrLoopback},
+    error::ErrorChain,
+};
 
 /// A provider whose transport is built into this binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +118,7 @@ impl BuiltinProvider {
             Self::OpenAi => Arc::new(openai(env, catalog)?),
             Self::Google => {
                 let mut client = GeminiClient::new()?;
-                if let Some(base) = env.base_url(self.base_url_var())? {
+                if let Some(base) = env.base_url::<TlsOrLoopback>(self.base_url_var())? {
                     client = client.with_base_url(base)?;
                 }
                 Arc::new(client)
@@ -167,7 +174,7 @@ fn anthropic(env: &EnvSnapshot, catalog: Option<&Arc<Catalog>>) -> Result<Anthro
     if let Some(catalog) = catalog {
         client = client.with_catalog(Arc::clone(catalog));
     }
-    if let Some(base) = env.base_url(BuiltinProvider::Anthropic.base_url_var())? {
+    if let Some(base) = env.base_url::<ApiRoot>(BuiltinProvider::Anthropic.base_url_var())? {
         client = client.with_base_url(base)?;
     }
     Ok(client)
@@ -180,7 +187,7 @@ fn openai(env: &EnvSnapshot, catalog: Option<&Arc<Catalog>>) -> Result<OpenAiCli
     if let Some(catalog) = catalog {
         client = client.with_catalog(Arc::clone(catalog));
     }
-    if let Some(base) = env.base_url(BuiltinProvider::OpenAi.base_url_var())? {
+    if let Some(base) = env.base_url::<ApiRoot>(BuiltinProvider::OpenAi.base_url_var())? {
         client = client.with_base_url(base)?;
     }
     Ok(client)
@@ -215,9 +222,22 @@ impl HeadlessProviders {
             let id = ProviderId::new(provider);
             let transport: Arc<dyn ProviderAdapter> = if let Some(client) = chat.client(provider) {
                 client
-            } else if let Some(builtin) = BuiltinProvider::from_id(provider)
-                && let Ok((transport, rebuild)) = builtin.cataloged(&shared)
-            {
+            } else if let Some(builtin) = BuiltinProvider::from_id(provider) {
+                let (transport, rebuild) = match builtin.cataloged(&shared) {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        let context = format!("invalid {provider} transport settings");
+                        // Only the endpoint validator guarantees its whole
+                        // chain is safe in a role-resolution trace.
+                        let reason = if error.is::<BaseUrlError>() {
+                            format!("{:#}", error.context(context))
+                        } else {
+                            context
+                        };
+                        unavailable.insert(id, reason);
+                        continue;
+                    }
+                };
                 rebuilds.extend(rebuild.map(|rebuild| (provider, rebuild)));
                 transport
             } else {
@@ -351,6 +371,27 @@ mod tests {
             assert_eq!(BuiltinProvider::from_id(provider.id()), Some(provider));
         }
         assert_eq!(BuiltinProvider::from_id("chat"), None);
+    }
+
+    #[test]
+    fn only_gemini_requires_https_for_a_remote_provider_root() {
+        let vars = BuiltinProvider::ALL.map(BuiltinProvider::base_url_var);
+        let env =
+            EnvSnapshot::from_pairs(vars.map(|var| (var, "http://gateway.example/v1")), &vars);
+        for provider in [BuiltinProvider::Anthropic, BuiltinProvider::OpenAi] {
+            assert!(provider.adapter_in(&env, None).is_ok());
+        }
+        let Err(error) = BuiltinProvider::Google.adapter_in(&env, None) else {
+            panic!("Google accepted remote HTTP");
+        };
+        assert!(format!("{error:#}").contains("GEMINI_BASE_URL"));
+        assert!(matches!(
+            error.downcast_ref::<BaseUrlError>(),
+            Some(BaseUrlError::Invalid {
+                source: verona_types::InvalidEndpoint::HttpsRequiredOffLoopback,
+                ..
+            })
+        ));
     }
 
     #[test]

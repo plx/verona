@@ -22,6 +22,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Validate an argument when clap parses it, into a library type, so a bad
   value exits with code 2. Today `-c` keys are split by hand instead of
   parsed as `verona_config::layer::KeyPath` (#735).
+- Use `EndpointParser` in `crates/verona-cli/src/args.rs` for HTTP
+  endpoint flags so clap never prints a rejected URL.
 - Add no Tokio runtime builder, `block_in_place` or `Handle::block_on`: a
   process runs at most one runtime. Today six commands build their own, and
   `server_engine` calls `block_in_place` (#792).

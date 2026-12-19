@@ -202,6 +202,48 @@ fn project_credential_helpers_do_not_run_and_invalid_role_settings_are_json_erro
 }
 
 #[test]
+fn discovery_rejects_invalid_roots_during_argument_parsing_without_echo() {
+    let p = Project::new();
+    for root in [
+        "https://private@localhost/v1",
+        "http://localhost/v1?token=private",
+        "http://remote.invalid/private",
+        "http://127.0.0.1/private",
+        "--private",
+    ] {
+        let out = output(
+            &mut p.models(&["discover", "--server", "ollama", "--base-url", root]),
+            2,
+        );
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("--base-url"), "{stderr}");
+        assert!(!stderr.contains("private"), "{stderr}");
+        assert_eq!(out.stdout, b"");
+    }
+}
+
+#[test]
+fn invalid_chat_roots_name_the_host_key_and_keep_values_private() {
+    let p = Project::new();
+    for (profile, root) in [
+        ("", "https://user:private@example.org"),
+        ("", "http://localhost/v1?private"),
+        ("profile='ollama'", "https://remote.invalid/private"),
+        ("profile='llama-cpp'", "http://localhost/private"),
+    ] {
+        fs::write(
+            p.root.join("home/config/config.toml"),
+            format!("[chat_completions.lab]\nbase_url='{root}'\n{profile}\n"),
+        )
+        .unwrap();
+        let failure = json(&mut p.models(&["resolve", "main"]), 1);
+        let reason = failure["error"].as_str().unwrap();
+        assert!(reason.contains("chat_completions.lab.base_url"), "{reason}");
+        assert!(!reason.contains("private"), "{reason}");
+    }
+}
+
+#[test]
 fn both_available_transports_follow_priority_and_skip_an_invalid_endpoint() {
     let project = Project::new();
     let args = [
@@ -224,7 +266,7 @@ fn both_available_transports_follow_priority_and_skip_an_invalid_endpoint() {
             .models(&args)
             .env("OPENAI_API_KEY", "fixture-o")
             .env("ANTHROPIC_API_KEY", "fixture-a")
-            .env("OPENAI_BASE_URL", "file:///fixture"),
+            .env("OPENAI_BASE_URL", "https://user:private@example.org/v1"),
         0,
     );
     assert_eq!(fallback["provider"], "anthropic");
@@ -232,8 +274,9 @@ fn both_available_transports_follow_priority_and_skip_an_invalid_endpoint() {
         step["provider"] == "openai"
             && step["reason"]["detail"]
                 .as_str()
-                .is_some_and(|reason| reason.contains("transport settings"))
+                .is_some_and(|reason| reason.contains("OPENAI_BASE_URL"))
     }));
+    assert!(!fallback.to_string().contains("private"));
 }
 
 #[test]
