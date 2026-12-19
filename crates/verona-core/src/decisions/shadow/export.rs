@@ -6,7 +6,7 @@ use verona_content::block::ToolCallBlock;
 use verona_decision::eval::{
     self, Actor, Assignment, Case, Corpus, Disposition, Label, Manifest, Outcome, Provenance,
     Review, Severity, Split,
-    run::{Observation, Plan, Status},
+    run::{JobId, Observation, Plan, Status},
     score::{Report, report},
 };
 use verona_model::{id::OperationId, operation::OperationState, refs::EventRef};
@@ -59,7 +59,7 @@ pub struct Evaluation {
     /// Session-grouped development cases with separate history and outcome.
     pub corpus: Corpus,
     /// Saved responses keyed by verified offline experiment ID.
-    pub observations: BTreeMap<String, Observation>,
+    pub observations: BTreeMap<JobId, Observation<JobId>>,
     /// The shared evaluator's output including the frozen plan.
     pub report: Report,
 }
@@ -253,18 +253,17 @@ impl Group {
             cases: vec![],
         };
         let mut observations = BTreeMap::new();
-        for (job, (request, mut obs)) in plan.jobs(&corpus)?.into_iter().zip(self.saved) {
+        for (job, (request, obs)) in plan.jobs(&corpus)?.into_iter().zip(self.saved) {
             if job.state != request.context.state
-                || job.identity.questions_hash != request.questions_hash.to_string()
-                || job.identity.rendered_hash != request.state_hash.to_string()
+                || job.identity.questions_hash != request.questions_hash
+                || job.identity.rendered_hash != request.state_hash
                 || job.identity.builder_version != request.builder_version
                 || job.policy.questions() != [request.question]
                 || plan_model(request.model.as_ref()) != plan.model
             {
                 return Err(mismatch());
             }
-            obs.id.clone_from(&job.id);
-            observations.insert(job.id, obs);
+            observations.insert(job.id, obs.for_job(job.id));
         }
         let report = report(&corpus, &plan, &observations, None, None)?;
         self.dataset.evaluation = Some(Evaluation {

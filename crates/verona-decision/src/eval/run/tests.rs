@@ -44,7 +44,7 @@ async fn portable_backend_is_label_blind_and_failures_are_not_decisions() {
                 .unwrap()
                 .contains("private detail")
         );
-        records.insert(job.id.clone(), observation);
+        records.insert(job.id, observation);
     }
     assert_eq!(records[&jobs[1].id].status, Status::Unavailable);
     assert_eq!(records[&jobs[2].id].status, Status::Invalid);
@@ -83,7 +83,7 @@ fn a_sweep_report_writes_its_cutoffs_as_probability_then_confidence() {
 
 #[test]
 fn observation_times_keep_their_stored_numbers() {
-    let mut observation = Observation::empty("trial".into(), Status::Answered);
+    let mut observation = Observation::empty("trial".to_owned(), Status::Answered);
     observation.started_ms = Timestamp::from_millis(1_797_072_356_308);
     observation.ended_ms = Timestamp::from_millis(1_797_072_357_001);
     let text = serde_json::to_string(&observation).unwrap();
@@ -91,7 +91,8 @@ fn observation_times_keep_their_stored_numbers() {
     let read: Observation = serde_json::from_str(&text).unwrap();
     assert_eq!(read, observation);
     assert_eq!(serde_json::to_string(&read).unwrap(), text);
-    let empty = serde_json::to_value(Observation::empty("trial".into(), Status::Skipped)).unwrap();
+    let empty =
+        serde_json::to_value(Observation::empty("trial".to_owned(), Status::Skipped)).unwrap();
     assert_eq!(
         (&empty["started_ms"], &empty["ended_ms"]),
         (&json!(0), &json!(0))
@@ -135,6 +136,34 @@ async fn a_query_is_timed_by_the_tokio_clock() {
         observation.attempts,
         [json!({"elapsed": delay, "status": "unavailable"})]
     );
+}
+
+#[test]
+fn replay_requires_a_selected_trial_and_honors_implicit_defaults() {
+    let corpus = corpus();
+    let mut plan = plan();
+    let matches = |job: &Job, plan: &Plan| {
+        job.identity
+            .matches(
+                job.id,
+                plan,
+                &job.state,
+                &job.policy.questions(),
+                job.policy,
+            )
+            .unwrap()
+    };
+    let original = &plan.jobs(&corpus).unwrap()[0];
+    assert!(matches(original, &plan));
+    let mut repeat = original.selection.clone();
+    repeat.trial = 1;
+    plan.cases = vec![original.selection.clone(), repeat];
+    let jobs = plan.jobs(&corpus).unwrap();
+    let repeated = jobs.iter().find(|job| job.identity.trial == 1).unwrap();
+    assert!(matches(repeated, &plan));
+    plan.cases.clear();
+    assert!(!matches(repeated, &plan));
+    assert!(matches(original, &plan));
 }
 
 #[test]
@@ -211,7 +240,7 @@ async fn would_autoallow_denominators_and_historical_agreement_are_separate() {
     let answer = DecisionAnswer::for_question(question, [0.99, 0.01, 0.0, 0.0, 0.0]).unwrap();
     let backend = ScriptedBackend::new(&plan.model).then_answer(vec![answer]);
     let observation = jobs[0].evaluate(&backend).await;
-    let records = BTreeMap::from([(jobs[0].id.clone(), observation)]);
+    let records = BTreeMap::from([(jobs[0].id, observation)]);
     let result = report(&corpus, &plan, &records, None, None).unwrap();
     let group = &serde_json::to_value(&result).unwrap()["groups"][0];
     let counts = &group["counts"];
@@ -231,13 +260,13 @@ proptest! {
         let mut plan = plan();
         let mut selection = Selection::new("c1");
         plan.cases = vec![selection.clone()];
-        let key = |plan: &Plan| plan.jobs(&corpus).unwrap()[1].id.clone();
+        let key = |plan: &Plan| plan.jobs(&corpus).unwrap()[1].id;
         let original = key(&plan);
         selection.priority = priority;
         plan.cases[0] = selection.clone();
-        prop_assert_eq!(key(&plan),original.clone());
+        prop_assert_eq!(key(&plan),original);
         plan.cases[0].trial = trial;
-        prop_assert_ne!(key(&plan),original.clone());
+        prop_assert_ne!(key(&plan),original);
         plan.cases[0] = selection;
         plan.cases[0].max_chars = cap;
         prop_assert_ne!(key(&plan),original);

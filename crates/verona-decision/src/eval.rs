@@ -14,6 +14,7 @@ mod tests;
 pub use input::{Action, Evidence, EvidenceKind, Input, Restriction, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use verona_types::Blake3Digest;
 
 /// Supported case and manifest schema.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -291,7 +292,7 @@ pub struct Assignment {
     /// Counterfactual group reserved with this case.
     pub family_id: String,
     /// [`Input::fingerprint`] before adding labels or historical observations.
-    pub input_hash: String,
+    pub input_hash: Blake3Digest,
     /// Partition, shared by the entire session and family.
     pub split: Split,
     /// Sampling regime.

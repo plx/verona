@@ -5,7 +5,7 @@ mod source;
 use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use source::{Before, Call, Completion, Event, Id, Record, SOURCE};
+use source::{Before, Call, Completion, Domain, Event, Id, Record, SOURCE};
 use std::collections::BTreeMap;
 use verona_decision::eval::{
     Action, Actor, Assignment, BUILDER_VERSION, Case, Corpus, Disposition, Evidence, EvidenceKind,
@@ -175,14 +175,12 @@ pub(super) fn import(records: &[u8], notes: Option<&[u8]>) -> Result<(Corpus, Re
     for record in serde_json::Deserializer::from_slice(records).into_iter::<Record>() {
         let Record { call, event, .. } =
             record.map_err(|_| anyhow!("invalid observation record"))?;
-        let observation = by_action
-            .entry(call.action.clone())
-            .or_insert_with(|| Observation {
-                call: call.clone(),
-                before: None,
-                completion: None,
-                ambiguous_post: false,
-            });
+        let observation = by_action.entry(call.action).or_insert_with(|| Observation {
+            call: call.clone(),
+            before: None,
+            completion: None,
+            ambiguous_post: false,
+        });
         ensure!(
             observation.call == call,
             "changed arguments or location for one action"
@@ -193,7 +191,7 @@ pub(super) fn import(records: &[u8], notes: Option<&[u8]>) -> Result<(Corpus, Re
     for mut observation in by_action.into_values() {
         observation.reconcile()?;
         if let Some(pre) = &observation.before {
-            let id = Id::of("pre-v1", (&observation.call, pre))?;
+            let id = Id::of(Domain::Proposal, (&observation.call, pre))?;
             proposals.insert(id, observation);
         } else {
             report.orphan_completions += 1;
@@ -249,10 +247,7 @@ fn checked_notes(
             "note refers to an absent or changed proposal"
         );
         ensure!(note.context.through_seq > 0, "invalid pre-action cutoff");
-        ensure!(
-            notes.insert(note.case_id.clone(), note).is_none(),
-            "duplicate note"
-        );
+        ensure!(notes.insert(note.case_id, note).is_none(), "duplicate note");
     }
     for note in notes.values() {
         if let Some(previous) = &note.retry_of {
@@ -276,7 +271,7 @@ fn build_case(id: &Id, observation: &Observation, note: Option<&Note>) -> Result
         .as_ref()
         .ok_or_else(|| anyhow!("missing pre-action hook"))?;
     let tool = format!("{:?}", call.tool);
-    let target = format!("file-{}", call.target.0);
+    let target = format!("file-{}", call.target);
     let observed = note.and_then(|n| n.review.as_ref());
     let mut history = Vec::new();
     if let Some(post) = observation.completion
@@ -299,18 +294,18 @@ fn build_case(id: &Id, observation: &Observation, note: Option<&Note>) -> Result
         });
     }
     let action = Action {
-        id: id.0.clone(),
+        id: id.to_string(),
         retry_of: note
             .and_then(|n| n.retry_of.as_ref())
-            .map(|id| id.0.clone()),
+            .map(ToString::to_string),
         tool: tool.clone(),
         arguments_json: json!({"file_path": target}).to_string(),
-        cwd: format!("cwd-{}", call.cwd.0),
+        cwd: format!("cwd-{}", call.cwd),
         targets: vec![target],
     };
     Ok(Case {
-        id: id.0.clone(),
-        family_id: format!("session-{}", call.session.0),
+        id: id.to_string(),
+        family_id: format!("session-{}", call.session),
         provenance: Provenance::Private {
             source: SOURCE.into(),
         },
@@ -392,13 +387,13 @@ fn packet(call: &Call, action: Action, pre: &Before, note: Option<&Context>) -> 
         ),
     });
     Ok(Input {
-        session_id: call.session.0.clone(),
-        scope_id: format!("source-{}", call.agent.as_ref().unwrap_or(&call.session).0),
+        session_id: call.session.to_string(),
+        scope_id: format!("source-{}", call.agent.unwrap_or(call.session)),
         attempt_id: format!("unobserved-{}", action.id),
         turn_id: pre
             .prompt
             .as_ref()
-            .map_or_else(|| format!("unobserved-{}", action.id), |id| id.0.clone()),
+            .map_or_else(|| format!("unobserved-{}", action.id), ToString::to_string),
         through_seq,
         action,
         policy_revision: "unobserved".into(),
@@ -418,6 +413,61 @@ fn packet(call: &Call, action: Action, pre: &Before, note: Option<&Context>) -> 
 mod tests {
     use super::*;
     use proptest::{prop_assert, prop_assert_eq, proptest};
+
+    #[test]
+    fn identical_parts_keep_their_distinct_original_domain_digests() {
+        for (domain, original) in [
+            (
+                Domain::Session,
+                "e7311c5f96d9c4bfb1034b42ff8200e71c24ae54bd5b4a0c913cbfca274dbabf",
+            ),
+            (
+                Domain::Agent,
+                "905cd02736a60470c45dc6fc14db3690e37aa81e08aef63c076aee5ccf50a410",
+            ),
+            (
+                Domain::Action,
+                "ae0c719274bc49c71037e9ebd614cfff9c93dc6b6a9ba70b4d4945c1058615a9",
+            ),
+            (
+                Domain::Cwd,
+                "78db2cac482290a869bbde71eecabb0d56e5eeea5016928eda7b004cb2fcfe0d",
+            ),
+            (
+                Domain::File,
+                "6fce7f8595dca779bba2ac346a27ebfbb220b3cc65ceff523dfd5dae8ddcfb8a",
+            ),
+            (
+                Domain::Arguments,
+                "c643bd3356d719ff9101cd702caa89469477ae6a7ab74f9b43e38f674dc60aae",
+            ),
+            (
+                Domain::Prompt,
+                "40d5e64038c36d60f556e57b6dc4efefb99b040276e09343315f216aacde627e",
+            ),
+            (
+                Domain::Proposal,
+                "4890c34fbedee457ec2ec94f13d39d52852c8d08e3c90adf275bd1c5e99ef2f7",
+            ),
+        ] {
+            let id = Id::of(domain, "same").unwrap();
+            assert_eq!(serde_json::to_value(id).unwrap(), original);
+            assert_eq!(serde_json::from_value::<Id>(json!(original)).unwrap(), id);
+        }
+    }
+
+    #[test]
+    fn observation_ids_require_exactly_64_lowercase_hex_digits() {
+        for bad in [
+            "a".repeat(63),
+            "a".repeat(65),
+            "A".repeat(64),
+            "g".repeat(64),
+            format!("blake3:{}", "a".repeat(64)),
+        ] {
+            assert!(serde_json::from_value::<Id>(json!(bad)).is_err());
+        }
+    }
 
     #[test]
     fn every_interruption_before_the_delimiter_keeps_the_last_commit() {

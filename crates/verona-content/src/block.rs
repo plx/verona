@@ -34,7 +34,9 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use verona_types::{BindingNamespace, MediaType, ServerToolCallId, ToolCallId};
+use verona_types::{
+    BindingNamespace, MediaType, ProviderFileId, ReasoningItemId, ServerToolCallId, ToolCallId,
+};
 
 /// One unit of canonical content.
 ///
@@ -284,7 +286,7 @@ pub enum CitationTarget {
     /// A file in a provider's file store.
     File {
         /// The provider's file id.
-        file_id: String,
+        file_id: ProviderFileId,
     },
     /// A target Verona does not model. [`Citation::native`] holds the details.
     Other,
@@ -335,9 +337,13 @@ pub struct ReasoningBlock {
     /// Encrypted reasoning the provider can decrypt when it is sent back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encrypted: Option<String>,
-    /// The provider's id for this reasoning, when it has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_id: Option<String>,
+    /// The id of this reasoning item. Recorded blocks call it `provider_id`.
+    #[serde(
+        rename = "provider_id",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub item_id: Option<ReasoningItemId>,
     /// The provider's final replay item, including part order and native fields.
     /// Older recordings contain only the canonical fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -495,7 +501,7 @@ pub enum MediaSource {
         /// provider's registration key.
         provider: BindingNamespace,
         /// The provider's file id.
-        file_id: String,
+        file_id: ProviderFileId,
     },
 }
 
@@ -690,7 +696,7 @@ mod tests {
             ReasoningBlock {
                 summary: vec!["Part one.".into(), "Part two.".into()],
                 encrypted: Some("gAAAA".into()),
-                provider_id: Some("rs_1".into()),
+                item_id: Some("rs_1".into()),
                 binding: Some(ProviderBinding::provider("openai")),
                 ..ReasoningBlock::default()
             }
@@ -901,6 +907,21 @@ mod tests {
                 serde_json::from_str::<ContentBlock>(recorded).expect("deserialize"),
                 block
             );
+        }
+    }
+
+    #[test]
+    fn recorded_reasoning_and_file_ids_keep_their_bytes() {
+        for json in [
+            r#"{"type":"reasoning"}"#,
+            r#"{"type":"reasoning","provider_id":"rs_1"}"#,
+            r#"{"type":"reasoning","provider_id":""}"#,
+            r#"{"type":"reasoning","provider_id":" Ω:\n\"/7 "}"#,
+            r#"{"type":"image","source":{"kind":"file","provider":"openai","file_id":" Ω:\n\"/7 "}}"#,
+            r#"{"type":"text","text":"x","citations":[{"target":{"kind":"file","file_id":" Ω:\n\"/7 "}}]}"#,
+        ] {
+            let block: ContentBlock = serde_json::from_str(json).expect("a recorded block loads");
+            assert_eq!(serde_json::to_string(&block).expect("serialize"), json);
         }
     }
 

@@ -69,6 +69,24 @@ fn fixture_transcripts_match_canonical_events_and_responses() {
 }
 
 #[test]
+fn file_annotations_keep_the_opaque_file_id_and_native_fields() {
+    for kind in ["file_citation", "container_file_citation", "file_path"] {
+        let fixture = INTERLEAVED.replace(
+            r#""type":"url_citation","url":"https://example.org""#,
+            &format!(r#""type":"{kind}","file_id":" Ω:/7 ""#),
+        );
+        let decoded = golden(&fixture);
+        let citation = &decoded["response"]["blocks"][0]["citations"][0];
+        assert_eq!(
+            citation["target"],
+            json!({"kind":"file","file_id":" Ω:/7 "})
+        );
+        assert_eq!(citation["native"]["value"]["file_id"], " Ω:/7 ");
+        assert_eq!(citation["native"]["value"]["type"], kind);
+    }
+}
+
+#[test]
 fn only_client_tool_search_yields_an_executable_call() {
     for execution in ["client", "server"] {
         let item = json!({"type":"tool_search_call","execution":execution,"status":"completed",
@@ -125,7 +143,10 @@ fn completed_reasoning_and_tool_arguments_are_replayable_and_usage_is_not_double
     let ContentBlock::Reasoning(r) = &response.blocks[2] else {
         panic!("reasoning")
     };
-    assert_eq!(r.provider_id.as_deref(), Some("rs_fixture"));
+    assert_eq!(
+        r.item_id.as_ref().expect("reasoning id").as_str(),
+        "rs_fixture"
+    );
     assert_eq!(r.encrypted.as_deref(), Some("encrypted-fixture"));
     assert_eq!(r.summary, ["Checked the inputs.", "Ready."]);
     assert_eq!(

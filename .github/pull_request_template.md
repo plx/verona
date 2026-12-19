@@ -5,6 +5,11 @@ Write "Part of #N" instead if this PR lands an earlier slice of the issue.
 Then say what changed and why.
 For new or moved shared behavior, cite the owner and paired regression
 test or explain the intentional difference.
+
+For a sliced issue, run `just review-issue N`. Account for each open
+item with a landed PR and test, a linked deferral and its owner, or the
+reason it stays open. Recheck the combined tree after rebasing and the
+landed result on main before checking off the issue.
 -->
 
 ## Moves outside the issue's files

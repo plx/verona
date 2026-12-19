@@ -2156,14 +2156,16 @@ mod tests {
                         "EqS5",
                         ProviderBinding::model(ANTHROPIC_NAMESPACE.clone(), "claude-sonnet-5-5"),
                     ),
-                    ReasoningBlock {
-                        summary: vec!["Thought about it.".into()],
-                        encrypted: Some("gAAAA".into()),
-                        provider_id: Some("rs_1".into()),
-                        binding: Some(ProviderBinding::provider("openai")),
-                        ..ReasoningBlock::default()
-                    }
-                    .into(),
+                    // A foreign item recorded before the Rust field rename
+                    // must still be excluded when replaying this history.
+                    serde_json::from_value(json!({
+                        "type": "reasoning",
+                        "summary": ["Thought about it."],
+                        "encrypted": "gAAAA",
+                        "provider_id": "rs_1",
+                        "binding": {"provider": "openai"},
+                    }))
+                    .expect("recorded OpenAI reasoning"),
                     signed(
                         "Summarized thought.",
                         "EqA2",

@@ -551,7 +551,7 @@ mod tests {
             summary: vec![],
             signature: Some("sig".to_owned()),
             encrypted: None,
-            provider_id: None,
+            item_id: None,
             binding: Some(ProviderBinding::provider(ANTHROPIC_NAMESPACE.clone())),
         }
         .into()

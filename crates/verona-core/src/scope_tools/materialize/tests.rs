@@ -1164,7 +1164,7 @@ fn responses_lowering_keeps_original_ciphertext_and_strips_it_from_materialized_
     let item = Item::assistant(vec![
         ReasoningBlock {
             encrypted: Some("ciphertext".into()),
-            provider_id: Some("rs_1".into()),
+            item_id: Some("rs_1".into()),
             binding: Some(ProviderBinding::model("openai", "fixture")),
             ..Default::default()
         }

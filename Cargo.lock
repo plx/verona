@@ -7478,7 +7478,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
- "blake3",
  "clap",
  "futures",
  "insta",
@@ -7683,7 +7682,6 @@ name = "verona-decision"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "blake3",
  "futures",
  "minijinja",
  "proptest",

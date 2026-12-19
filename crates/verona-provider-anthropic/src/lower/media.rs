@@ -167,10 +167,10 @@ impl MediaInput {
                 })
             }
             MediaSource::File { provider, file_id }
-                if provider == &*ANTHROPIC_NAMESPACE && !file_id.trim().is_empty() =>
+                if provider == &*ANTHROPIC_NAMESPACE && !file_id.as_str().trim().is_empty() =>
             {
                 Ok(MediaSourceParam::File {
-                    file_id: file_id.clone(),
+                    file_id: file_id.as_str().to_owned(),
                 })
             }
             MediaSource::Url { url }
@@ -561,6 +561,27 @@ mod tests {
                 vec![text_document("text/markdown")]
             ))
             .as_slice(),
+            [MediaError::Invalid(_)]
+        ));
+    }
+
+    #[test]
+    fn opaque_file_ids_are_checked_for_blankness_and_sent_verbatim() {
+        let media = |id: &str| {
+            request(
+                "claude-opus-5-5",
+                vec![image(MediaSource::File {
+                    provider: ANTHROPIC_NAMESPACE.clone(),
+                    file_id: id.into(),
+                })],
+            )
+        };
+        let id = " Ω:/7 ";
+        let lowered = lower(&media(id)).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&lowered.body).unwrap();
+        assert_eq!(body["messages"][0]["content"][0]["source"]["file_id"], id);
+        assert!(matches!(
+            reasons(&media(" \t ")).as_slice(),
             [MediaError::Invalid(_)]
         ));
     }

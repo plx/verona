@@ -28,6 +28,12 @@ Shared terms and the Types table are in the
   and records the omission (`lower_opaque`,
   `crates/verona-provider-anthropic/src/lower.rs`). Like the binding, each
   field holds a `verona_types::BindingNamespace`.
+- **Reasoning item id** (`ReasoningBlock.item_id`, a `ReasoningItemId`)
+  identifies one item returned by a provider. The recorded key
+  `provider_id` predates this name.
+- **Provider file id** (`ProviderFileId`) identifies a file in a provider's
+  store. Both `MediaSource::File` and `CitationTarget::File` carry it in
+  `file_id` (`crates/verona-content/src/block.rs`).
 - **Native payload**: `NativePayload`
   (`crates/verona-content/src/block.rs`), provider JSON kept verbatim so the
   same provider gets it back unchanged, as in `Citation.native` and

@@ -16,7 +16,7 @@ use verona_provider::request::{
 };
 use verona_types::{
     BilledTokens, BindingNamespace, MediaType, OPENAI_ADAPTER, OPENAI_NAMESPACE, ProviderId,
-    ReasoningEffort,
+    ReasoningEffort, ReasoningItemId,
 };
 
 use crate::wire::{Body, sdk};
@@ -600,7 +600,7 @@ fn reasoning_item(
         if &payload.provider != provider
             || value["type"] != "reasoning"
             || value["encrypted_content"].as_str() != reasoning.encrypted.as_deref()
-            || value["id"].as_str() != reasoning.provider_id.as_deref()
+            || value["id"].as_str() != reasoning.item_id.as_ref().map(ReasoningItemId::as_str)
         {
             return Err(invalid(
                 at,
@@ -617,7 +617,7 @@ fn reasoning_item(
             .collect::<Vec<_>>();
         let mut wire =
             json!({"type":"reasoning","summary":summary,"encrypted_content":reasoning.encrypted});
-        if let Some(id) = &reasoning.provider_id {
+        if let Some(id) = &reasoning.item_id {
             wire["id"] = json!(id);
         }
         if !reasoning.text.is_empty() {

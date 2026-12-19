@@ -10,7 +10,6 @@ R1.id	crates/verona-catalog/src/model.rs	enum CatalogError::InvalidModel.provide
 R1.id	crates/verona-content/src/block.rs	impl ProviderBinding::fn model.model	1
 R1.id	crates/verona-content/src/block.rs	impl ProviderBinding::fn readable_by.model	1
 R1.id	crates/verona-content/src/block.rs	struct ProviderBinding.model	1
-R1.id	crates/verona-content/src/block.rs	struct ReasoningBlock.provider_id	1
 R1.id	crates/verona-core/src/decisions/shadow/export.rs	struct Dataset.model	1
 R1.id	crates/verona-decision/src/eval/input.rs	struct Input.session_id	1
 R1.id	crates/verona-decision/src/eval/run.rs	struct Identity.model	1
@@ -45,8 +44,6 @@ R1.id	crates/verona-provider-openai/src/wire.rs	struct Body.model	1
 R1.id	crates/verona-provider/src/event.rs	enum ProviderEvent::ResponseStart.model	1
 R1.id	crates/verona-provider/src/event.rs	struct DecodedResponse.model	1
 R1.id	crates/verona-store/src/catalog.rs	struct RawSession.session_id	1
-R1.id	crates/verona-testkit/decision-import/source.rs	struct Payload.session_id	1
-R1.id	crates/verona-testkit/decision-import/source.rs	struct Payload.tool_use_id	1
 R1.id	crates/verona-testkit/src/scripted.rs	impl Turn::fn model.model	1
 R1.id	crates/verona-testkit/src/scripted.rs	struct Turn.model	1
 R1.id	crates/verona-tokens/src/ctok.rs	impl ClaudeEstimator::fn for_model.model	1
@@ -58,9 +55,6 @@ R1.id	crates/verona-tools-patch/src/selection.rs	impl EditPolicy::fn select.mode
 R1.id	crates/verona-tools-web/src/search.rs	fn claude_search.model	1
 R1.id	crates/verona-tools-web/src/search.rs	fn responses_search.model	1
 R1.id	crates/verona-tools/src/tool.rs	impl ToolVariant::fn select.model	1
-R2.time	crates/verona-core/src/budgets.rs	struct Quota.elapsed_ms	1
-R2.time	crates/verona-mcp/src/catalog.rs	struct Hints.ttl_ms	1
-R2.time	crates/verona-mcp/src/catalog.rs	struct Snapshot.ttl_ms	1
 R2.time	crates/verona-model/src/id.rs	impl SequentialIdGen::fn starting_at.start_millis	1
 R2.time	crates/verona-model/src/id.rs	struct SequentialIdGen.start_millis	1
 R2.time	crates/verona-testkit/src/golden.rs	struct TestClock.tick_millis	1
@@ -90,8 +84,6 @@ R5.id	ApprovalId	verona-protocol	1
 R5.id	CommandId	verona-model	1
 R5.id	CommandId	verona-protocol	1
 R6.pub_field	crates/verona-core/src/prepare.rs	struct MaterializeError	1
-R6.pub_field	crates/verona-store/src/catalog.rs	struct UnknownLinkKind	1
-R6.pub_field	crates/verona-telemetry/src/init.rs	struct ContentSummary	1
 R7.env	VERONA_LOG	verona-config	1
 R7.env	VERONA_LOG	verona-telemetry	1
 R7.file	.claude	verona-commands	1

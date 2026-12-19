@@ -34,6 +34,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
+- Convert each page's lifetime to `Millis` on receipt. Keep its expiry
+  as a monotonic `Instant` and the snapshot's `ttlMs` as a JSON integer.
 - `mcp_description_id` is a `McpDescriptionId`. Server names are `String`
   until #767, and `env` keys until #769.
 
