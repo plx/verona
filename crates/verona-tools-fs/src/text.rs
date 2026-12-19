@@ -359,7 +359,6 @@ fn encode_legacy(
 
 /// Why text could not be encoded.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum EncodeError {
     /// The text contains a character the encoding has no bytes for.
     #[error("the text contains {character:?}, which {encoding} cannot represent")]
@@ -410,7 +409,6 @@ impl Decoded {
 
 /// Why a file could not be decoded as text.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum DecodeError {
     /// The content looks binary.
     #[error("the file is binary ({0})")]

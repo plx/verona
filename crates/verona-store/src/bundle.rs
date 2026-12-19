@@ -10,7 +10,7 @@ mod tests;
 use crate::{
     journal::{Journal, JournalError},
     layout::ProjectStore,
-    objects::{Digest, FsObjectStore, Object, ObjectError, ObjectStore},
+    objects::{FsObjectStore, Object, ObjectError, ObjectStore},
     projections::{ProjectionError, Projector},
     sessions::SessionError,
 };
@@ -25,7 +25,7 @@ use verona_model::{
     id::{EventId, ObjectRef, Seq, SessionId},
     state::SessionState,
 };
-use verona_types::MediaType;
+use verona_types::{Blake3Digest, MediaType};
 
 const VERSION: u32 = 1;
 
@@ -46,14 +46,16 @@ enum Record {
         data: String,
     },
     End {
-        content_digest: ObjectRef,
+        /// A hash of the records before it, not the address of an object,
+        /// written `blake3:<hex>`.
+        #[serde(with = "verona_types::digest::prefixed")]
+        content_digest: Blake3Digest,
         objects: u64,
     },
 }
 
 /// An export or import failed before the destination session was published.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum BundleError {
     /// The stream or private staging directory could not be read or written.
     #[error(transparent)]
@@ -155,10 +157,6 @@ fn write_record(out: &mut impl Write, record: &Record) -> Result<(), BundleError
     Ok(())
 }
 
-fn digest(r: ObjectRef) -> Digest {
-    Digest::from_bytes(*r.digest())
-}
-
 impl Edges {
     fn walk(
         &mut self,
@@ -177,7 +175,7 @@ impl Edges {
             if !traversed.insert((reference, kind)) {
                 continue;
             }
-            let object = objects.get(&digest(reference))?;
+            let object = objects.get(reference.as_digest())?;
             self.nested(kind, &object)?;
             if emitted.insert(reference) {
                 visit(reference, object)?;
@@ -276,7 +274,7 @@ impl ProjectStore {
             return Err(BundleError::Conflict(session));
         }
         for reference in events.objects {
-            let obj = staged.get(&digest(reference))?;
+            let obj = staged.get(reference.as_digest())?;
             let put = self.objects().put(&obj.meta.media_type, &obj.bytes)?;
             if put.meta.media_type != obj.meta.media_type {
                 return Err(BundleError::Invalid(format!(
@@ -339,7 +337,7 @@ fn read_bundle(
             } if !closed => {
                 if rows.is_empty()
                     || rows.last().map(|r| r.seq) != Some(head)
-                    || ObjectRef::from(hash.finalize()) != content_digest
+                    || Blake3Digest::from(hash.finalize()) != content_digest
                     || objects.len() as u64 != count
                 {
                     return Err(BundleError::Invalid(

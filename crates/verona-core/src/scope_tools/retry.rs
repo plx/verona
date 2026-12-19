@@ -12,7 +12,7 @@ use verona_model::id::{AttemptId, ProtocolGroupId};
 use verona_model::refs::{EventRef, SourceRef};
 use verona_model::retry::{EarlierClosure, Retry, RetryPlacement, retry};
 use verona_model::scope::ClosureDisposition;
-use verona_model::transition::{ContextTransition, LifecycleDecision, NewEntry};
+use verona_model::transition::{ContextTransition, LifecycleDecision, NewEntry, TransitionError};
 use verona_tools::result::ToolResult;
 
 /// Reconstruct the short opening handles from committed history, including
@@ -66,7 +66,10 @@ impl ScopeCall<'_> {
         let args = &self.call.arguments;
         let target = self.retry_target(s, top)?;
         let state = s.state();
-        let attempt = state.attempts.get(target).expect("known attempt");
+        let attempt = state
+            .attempts
+            .get(target)
+            .ok_or_else(|| DraftError::Refuse(format!("Unknown attempt {target}.")))?;
         let mode = args["placement"]
             .as_str()
             .unwrap_or(if state.context.is_closed(target) {
@@ -100,7 +103,10 @@ impl ScopeCall<'_> {
             _ => unreachable!("schema checks retry placement"),
         };
         let id = s.next_id();
-        let scope = state.scopes.get(attempt.scope_id).expect("known scope");
+        let scope = state
+            .scopes
+            .get(attempt.scope_id)
+            .ok_or(TransitionError::UnknownScope(attempt.scope_id))?;
         let brief: String = read_object(s, scope.shown_goal_ref())?;
         let result = ToolResult::text(format!(
             "Opened a{}. {brief}",

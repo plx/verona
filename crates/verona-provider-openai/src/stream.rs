@@ -15,7 +15,8 @@
 //!
 //! ```
 //! use futures::{executor::block_on, stream, StreamExt};
-//! use verona_provider::{adapter::CancelToken, event::{ProviderEvent, StopReason}};
+//! use tokio_util::sync::CancellationToken;
+//! use verona_provider::event::{ProviderEvent, StopReason};
 //! use verona_provider_openai::stream::StreamDecoder;
 //!
 //! let bytes = concat!(
@@ -23,7 +24,7 @@
 //!     "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"output\":[]}}\n\n"
 //! );
 //! let body = stream::iter([Ok(bytes.as_bytes())]);
-//! let events = block_on(StreamDecoder::new().into_stream(body, CancelToken::new()).collect::<Vec<_>>());
+//! let events = block_on(StreamDecoder::new().into_stream(body, CancellationToken::new()).collect::<Vec<_>>());
 //! assert_eq!(events.last(), Some(&Ok(ProviderEvent::Stop { reason: StopReason::EndTurn })));
 //! ```
 
@@ -34,16 +35,18 @@ use futures::Stream;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{
     Citation, CitationTarget, ContentBlock, NativePayload, OpaqueBlock, ProviderBinding,
     ReasoningBlock, ToolCallBlock, ToolCaller,
 };
 use verona_provider::{
-    adapter::{CancelToken, ProviderStream},
+    adapter::ProviderStream,
     error::{ErrorDetail, EventSequenceError, ProviderError},
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent, decoded_stream},
 };
+use verona_types::ServerToolCallId;
 
 const PROVIDER: &str = "openai";
 /// Error code used when a known Responses event violates the wire protocol.
@@ -157,6 +160,10 @@ impl StreamDecoder {
     /// Whether the response reached a terminal frame. Call [`Self::finish`]
     /// for its outcome after processing the frame’s last events.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn is_finished(&self) -> bool {
         self.phase == Phase::Ended || self.terminal_failure.is_some()
     }
@@ -167,6 +174,10 @@ impl StreamDecoder {
     ///
     /// Returns a provider failure or a protocol error if a known frame cannot
     /// be applied. A failed decoder cannot be reused for a later response.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
         let result = self.frame(frame);
         if result.is_err() {
@@ -180,6 +191,10 @@ impl StreamDecoder {
     /// # Errors
     ///
     /// Returns a network error if a terminal Responses frame never arrived.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn finish(&mut self) -> Result<(), ProviderError> {
         if let Some(cause) = self.terminal_failure.as_ref() {
             return Err(cause.clone());
@@ -194,15 +209,17 @@ impl StreamDecoder {
         )))
     }
 
+    // jscpd:ignore-start each decoder's entry point wraps the shared decoded_stream, #831
     /// Decode a cancellable byte stream, preserving all previously yielded
     /// data in a [`ProviderError::StreamInterrupted`] after a failure.
-    pub fn into_stream<S, B>(self, chunks: S, cancel: CancelToken) -> ProviderStream
+    pub fn into_stream<S, B>(self, chunks: S, cancel: CancellationToken) -> ProviderStream
     where
         S: Stream<Item = Result<B, ProviderError>> + Send + 'static,
         B: AsRef<[u8]> + Send + 'static,
     {
         decoded_stream(self, chunks, cancel)
     }
+    // jscpd:ignore-end
 
     fn detail(&self, message: impl Into<String>, code: Option<&str>) -> ErrorDetail {
         ErrorDetail {
@@ -522,8 +539,8 @@ impl StreamDecoder {
             );
         }
         let key = (i, None);
-        match kind {
-            "message" => {
+        match (kind, function) {
+            ("message", _) => {
                 if let Some(parts) = value["content"].as_array() {
                     for (p, part) in parts.iter().enumerate() {
                         self.part_snapshot(
@@ -536,13 +553,8 @@ impl StreamDecoder {
                     }
                 }
             }
-            _ if function.is_some() => {
-                self.start(
-                    key,
-                    BlockKind::Arguments,
-                    function.expect("constructed tool call block").into(),
-                    out,
-                )?;
+            (_, Some(function)) => {
+                self.start(key, BlockKind::Arguments, function.into(), out)?;
                 // A client search supplies a complete arguments object at
                 // completion, unlike a function's streamed JSON fragments.
                 if !client_search || done {
@@ -561,7 +573,7 @@ impl StreamDecoder {
                     self.tool_call = true;
                 }
             }
-            "reasoning" => {
+            ("reasoning", _) => {
                 self.start(
                     key,
                     BlockKind::Reasoning,
@@ -582,7 +594,10 @@ impl StreamDecoder {
             for (_, block) in self.blocks.range_mut((i, None)..=(i, Some(u32::MAX))) {
                 block.stop(out);
             }
-            self.items.get_mut(&i).expect("item exists").done = true;
+            self.items
+                .get_mut(&i)
+                .ok_or_else(|| format!("unknown output item {i}"))?
+                .done = true;
         }
         Ok(())
     }
@@ -920,7 +935,7 @@ fn function_block(value: &Value) -> WireResult<ToolCallBlock> {
     if let Some(ToolCallCaller::Program(program)) = wire.caller {
         block.caller = Some(ToolCaller {
             tool_type: "program".into(),
-            call_id: program.caller_id,
+            call_id: ServerToolCallId::new(program.caller_id),
         });
     }
     Ok(block)
@@ -936,8 +951,8 @@ fn opaque(value: &Value, provider: &str) -> ContentBlock {
 }
 
 impl SseDecoder for StreamDecoder {
-    fn decode(&mut self, event: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
-        self.decode(event)
+    fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
+        self.decode(frame)
     }
     fn finish(&mut self) -> Result<(), ProviderError> {
         self.finish()

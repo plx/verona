@@ -145,9 +145,9 @@ proptest::proptest! {
         let mut saved = vec![(writer.head(), writer.settings().unwrap())];
         for (i, action) in changes.into_iter().enumerate() {
             let control = match action {
-                0 => Control::Role { role: format!("review-{i}") },
+                0 => Control::Role { role: format!("review-{i}").into() },
                 1 => Control::ModelOverride {
-                    role: "main".into(), provider: "scripted".into(), model: format!("pin-{i}"),
+                    role: "main".into(), provider: "scripted".into(), model: format!("pin-{i}").into(),
                     effort: Some(Effort::High),
                 },
                 2 => Control::ClearModelOverride { role: "main".into() },

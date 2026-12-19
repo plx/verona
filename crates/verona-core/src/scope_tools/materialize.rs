@@ -14,13 +14,16 @@ use verona_content::item::{Item, Role};
 use verona_model::cut::{CutError, ProtocolRules, protocol_group};
 use verona_model::entry::{CapabilityAction, ContextEntry, EntryBody};
 use verona_model::id::{AttemptId, EntryId, InvocationId, ObjectRef, ProtocolGroupId};
+use verona_model::invocation::{InvocationInput, WireDialect as RecordedDialect};
 use verona_model::outcome::{Outcome, Rung};
 use verona_model::proposal::ProposalSurface;
 use verona_model::scope::ClosureDisposition;
 use verona_model::state::SessionState;
+use verona_provider::adapter::WireDialect;
 use verona_provider_anthropic::cuts as messages;
 use verona_provider_openai::cuts as responses;
 use verona_store::objects::ObjectStore;
+use verona_types::ToolCallId;
 
 use crate::prepare::{
     Materialize, MaterializeError, MaterializedItem, ResultLowering, ScopeResultRef, load_item,
@@ -44,6 +47,43 @@ impl std::fmt::Debug for StoreMaterializer<'_> {
     }
 }
 
+/// The dialect an invocation in the journal was lowered in (spec 13.1).
+///
+/// An input records the dialect its adapter declared when it was prepared.
+/// An input recorded before inputs carried it has none, and this falls back
+/// to the rule the harness used then: the built-in OpenAI adapter speaks
+/// Responses and every other adapter Messages. The adapter id never
+/// overrides a recorded dialect, because an id names an adapter instance,
+/// not its wire format.
+pub(crate) fn recorded_dialect(input: &InvocationInput) -> WireDialect {
+    match input.wire_dialect {
+        Some(recorded) => from_recorded(recorded),
+        None if input.adapter_id == verona_provider_openai::lower::PROVIDER => {
+            WireDialect::Responses
+        }
+        None => WireDialect::Messages,
+    }
+}
+
+/// The journal's form of `dialect`, recorded with every invocation input.
+pub(crate) const fn to_recorded(dialect: WireDialect) -> RecordedDialect {
+    match dialect {
+        WireDialect::Messages => RecordedDialect::Messages,
+        WireDialect::Responses => RecordedDialect::Responses,
+        WireDialect::ChatCompletions => RecordedDialect::ChatCompletions,
+        WireDialect::Gemini => RecordedDialect::Gemini,
+    }
+}
+
+const fn from_recorded(dialect: RecordedDialect) -> WireDialect {
+    match dialect {
+        RecordedDialect::Messages => WireDialect::Messages,
+        RecordedDialect::Responses => WireDialect::Responses,
+        RecordedDialect::ChatCompletions => WireDialect::ChatCompletions,
+        RecordedDialect::Gemini => WireDialect::Gemini,
+    }
+}
+
 impl<'a> StoreMaterializer<'a> {
     /// The materializer for ordinary content, which requires only the object store.
     #[must_use]
@@ -63,11 +103,19 @@ impl<'a> StoreMaterializer<'a> {
         self
     }
 
-    /// Select the native trace and cut rules of the adapter that will lower
-    /// this sequence. Provider configuration aliases can name any adapter.
+    /// Select the native trace and cut rules of the wire dialect that will
+    /// lower this sequence. Responses has rules of its own. Every other
+    /// dialect follows the Messages rules. Ask the adapter for its dialect
+    /// ([`ProviderAdapter::dialect`]): provider configuration aliases can
+    /// name any adapter, and an adapter's id does not name its format.
+    ///
+    /// [`ProviderAdapter::dialect`]: verona_provider::adapter::ProviderAdapter::dialect
     #[must_use]
-    pub fn with_adapter(mut self, adapter_id: &str) -> Self {
-        self.responses = adapter_id == verona_provider_openai::lower::PROVIDER;
+    pub const fn with_dialect(mut self, dialect: WireDialect) -> Self {
+        self.responses = match dialect {
+            WireDialect::Responses => true,
+            WireDialect::Messages | WireDialect::ChatCompletions | WireDialect::Gemini => false,
+        };
         self
     }
 
@@ -78,7 +126,7 @@ impl<'a> StoreMaterializer<'a> {
     ) -> Self {
         let materializer = Self::new(store).with_state(state);
         match invocation.and_then(|id| state.invocations.get(id)) {
-            Some(record) => materializer.with_adapter(&record.input.adapter_id),
+            Some(record) => materializer.with_dialect(recorded_dialect(&record.input)),
             None => materializer,
         }
     }
@@ -118,7 +166,7 @@ impl<'a> StoreMaterializer<'a> {
                 .map(|(id, _)| id)
         };
         if projection.rung == Rung::TRACE {
-            return self.trace(entry, outcome, projection, answer.as_deref(), disposition);
+            return self.trace(entry, outcome, projection, answer.as_ref(), disposition);
         }
         let item = match projection.content_ref {
             Some(reference) => load_item(self.store, &reference)?,
@@ -171,7 +219,7 @@ impl<'a> StoreMaterializer<'a> {
     pub(crate) fn opening_answer(
         self,
         mut id: AttemptId,
-    ) -> Result<Option<(String, ProtocolGroupId)>, MaterializeError> {
+    ) -> Result<Option<(ToolCallId, ProtocolGroupId)>, MaterializeError> {
         let state = self.state()?;
         loop {
             let attempt = state
@@ -279,10 +327,10 @@ impl Materialize for StoreMaterializer<'_> {
         &self,
         entry: &ContextEntry,
         action: CapabilityAction,
-        reference: &ObjectRef,
+        capability_ref: &ObjectRef,
     ) -> Result<Option<Item>, MaterializeError> {
         Ok(self
-            .capability_item(entry, action, reference)?
+            .capability_item(entry, action, capability_ref)?
             .map(|request| request.item))
     }
 
@@ -298,9 +346,9 @@ impl Materialize for StoreMaterializer<'_> {
     fn content(
         &self,
         _entry: &ContextEntry,
-        reference: &ObjectRef,
+        content_ref: &ObjectRef,
     ) -> Result<Item, MaterializeError> {
-        load_item(self.store, reference)
+        load_item(self.store, content_ref)
     }
 
     fn scope_result(
@@ -365,17 +413,17 @@ impl Materialize for ScopeCutRules<'_> {
         &self,
         entry: &ContextEntry,
         action: CapabilityAction,
-        reference: &ObjectRef,
+        capability_ref: &ObjectRef,
     ) -> Result<Option<Item>, MaterializeError> {
-        self.materializer.capability(entry, action, reference)
+        self.materializer.capability(entry, action, capability_ref)
     }
 
     fn content(
         &self,
         entry: &ContextEntry,
-        reference: &ObjectRef,
+        content_ref: &ObjectRef,
     ) -> Result<Item, MaterializeError> {
-        self.materializer.content(entry, reference)
+        self.materializer.content(entry, content_ref)
     }
 
     fn scope_result(
@@ -453,13 +501,13 @@ impl ScopeCutRules<'_> {
 }
 
 impl ProtocolRules for ScopeCutRules<'_> {
-    fn check_rebuild(&self, entries: &[&ContextEntry]) -> Result<(), CutError> {
-        let Some(first) = entries.first() else {
+    fn check_rebuild(&self, sequence: &[&ContextEntry]) -> Result<(), CutError> {
+        let Some(first) = sequence.first() else {
             return Ok(());
         };
-        self.check_sequence(entries)?;
+        self.check_sequence(sequence)?;
         {
-            let all = self.materialized(entries)?;
+            let all = self.materialized(sequence)?;
             let items: Vec<_> = all.items.iter().map(|it| &it.request.item).collect();
             let complete = if self.materializer.responses {
                 responses::trace_rounds_complete(&items)
@@ -475,7 +523,7 @@ impl ProtocolRules for ScopeCutRules<'_> {
         }
         // A selective rebuild must retain both sides of each live entering call,
         // positioned so that a later finish replaces only its own acknowledgment.
-        for (i, entry) in entries.iter().enumerate() {
+        for (i, entry) in sequence.iter().enumerate() {
             let EntryBody::ScopeOpen { attempt_id } = entry.body else {
                 continue;
             };
@@ -497,23 +545,23 @@ impl ProtocolRules for ScopeCutRules<'_> {
             else {
                 continue;
             };
-            let prefix = self.materialized(&entries[..i])?;
+            let prefix = self.materialized(&sequence[..i])?;
             let mut unanswered = std::collections::BTreeSet::new();
             for it in prefix.items.iter().filter(|it| it.group == Some(group)) {
                 let item = &it.request.item;
-                unanswered.extend(item.tool_calls().map(|call| call.id.as_str()));
+                unanswered.extend(item.tool_calls().map(|call| &call.id));
                 for answer in item.tool_results() {
-                    unanswered.remove(answer.call_id.as_str());
+                    unanswered.remove(&answer.call_id);
                 }
             }
-            if unanswered != std::collections::BTreeSet::from([call_id.as_str()]) {
+            if unanswered != std::collections::BTreeSet::from([&call_id]) {
                 return Err(invalid(
                     "the entering call and its sibling results must precede the rebuilt marker"
                         .into(),
                 ));
             }
             drop(prefix);
-            let ack = entries
+            let ack = sequence
                 .get(i + 1)
                 .filter(|e| protocol_group(e) == Some(group));
             let answered = if let Some(ack) = ack {
@@ -543,11 +591,11 @@ impl ProtocolRules for ScopeCutRules<'_> {
         Ok(())
     }
 
-    fn group_complete(&self, group: ProtocolGroupId, entries: &[&ContextEntry]) -> bool {
-        let Ok(sequence) = self.materialized(entries) else {
+    fn group_complete(&self, group: ProtocolGroupId, sequence: &[&ContextEntry]) -> bool {
+        let Ok(materialized) = self.materialized(sequence) else {
             return false;
         };
-        let items = sequence
+        let items = materialized
             .items
             .iter()
             .map(|item| (item.group, &item.request.item));

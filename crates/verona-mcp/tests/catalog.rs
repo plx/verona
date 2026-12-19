@@ -1,5 +1,7 @@
 //! Dynamic catalogue observations through a real MCP source and registry (#232).
 
+#![cfg(test)]
+
 use serde_json::json;
 use std::{
     path::{Path, PathBuf},
@@ -11,7 +13,7 @@ use verona_mcp::{
     catalog::{CacheScope, Snapshot, deferred_names},
 };
 use verona_tools::{
-    context::ToolContext,
+    context::{ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
     source::{SourceTrust, SourceUpdate, ToolSource},
 };
@@ -94,7 +96,11 @@ async fn notification_invalidates_fresh_pages_and_failed_refresh_preserves_the_s
         let original = registry.clone();
         let mut changed = source.subscribe().unwrap();
         registry
-            .try_call("mcp__notes__change", &ToolContext::new("change"), json!({}))
+            .try_call(
+                "mcp__notes__change",
+                &ToolContext::new(test_operation_id(1)),
+                json!({}),
+            )
             .await
             .unwrap();
         tokio::time::timeout(LIMIT, changed.changed())
@@ -142,7 +148,11 @@ async fn a_change_sent_before_a_result_is_pending_when_the_call_returns() {
             .unwrap();
         let pending = tokio::spawn(async move {
             registry
-                .try_call("mcp__notes__change", &ToolContext::new("change"), json!({}))
+                .try_call(
+                    "mcp__notes__change",
+                    &ToolContext::new(test_operation_id(2)),
+                    json!({}),
+                )
                 .await
                 .unwrap();
             registry.pending_snapshots().next().cloned()

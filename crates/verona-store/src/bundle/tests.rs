@@ -10,14 +10,19 @@ use verona_model::{
     id::{IdGen, SystemIdGen},
     session::{ProjectBasis, SessionProjectAssigned},
 };
+use verona_types::SpillHandle;
 
 fn store(dir: &tempfile::TempDir, name: &str) -> ProjectStore {
     ProjectStore::open(dir.path().join(name), Arc::new(ModelIndexer)).unwrap()
 }
 
 fn put(store: &ProjectStore, media_type: &MediaType, bytes: &[u8]) -> ObjectRef {
-    let meta = store.objects().put(media_type, bytes).unwrap().meta;
-    ObjectRef::from_digest(*meta.digest.as_bytes())
+    store
+        .objects()
+        .put(media_type, bytes)
+        .unwrap()
+        .meta
+        .object_ref()
 }
 
 fn create(store: &ProjectStore, config: ObjectRef, title: String) -> SessionId {
@@ -76,8 +81,8 @@ proptest! {
         prop_assert_eq!(target.read_events(&id, Seq::ZERO).unwrap(), events);
         prop_assert_eq!(export(&target, id), bytes);
         prop_assert!(target.read_events(&other, Seq::ZERO).unwrap().is_empty());
-        prop_assert!(!target.objects().exists(&digest(private)).unwrap());
-        prop_assert_eq!(target.objects().get(&digest(catalog_ref)).unwrap(), source.objects().get(&digest(catalog_ref)).unwrap());
+        prop_assert!(!target.objects().exists(private.as_digest()).unwrap());
+        prop_assert_eq!(target.objects().get(catalog_ref.as_digest()).unwrap(), source.objects().get(catalog_ref.as_digest()).unwrap());
     }
 }
 
@@ -100,7 +105,7 @@ fn rehash(records: &mut [Value]) {
             }
             Record::End { .. } => {
                 value["objects"] = json!(objects);
-                value["content_digest"] = json!(ObjectRef::from(hash.finalize()));
+                value["content_digest"] = json!(Blake3Digest::from(hash.finalize()).to_prefixed());
             }
         }
     }
@@ -132,8 +137,8 @@ fn damaged_or_excess_records_never_publish_a_session_or_unrelated_object() {
         }
         assert!(target.import_session(&bytes[..]).is_err());
         assert_eq!(target.read_events(&id, Seq::ZERO).unwrap(), []);
-        assert!(!target.objects().exists(&digest(config)).unwrap());
-        assert!(!target.objects().exists(&digest(other_ref)).unwrap());
+        assert!(!target.objects().exists(config.as_digest()).unwrap());
+        assert!(!target.objects().exists(other_ref.as_digest()).unwrap());
     };
     for i in 0..records.len() {
         rejects(&records[..i]);
@@ -230,7 +235,7 @@ fn nested_runtime_receipts_include_their_typed_dependencies() {
     let retry = json_ref(&json!({"outcome":{"type":"retry_scheduled","error_ref":error}}));
     let spill = json_ref(&json!({
         "content": [], "decision": {}, "structured":{"trace_ref":foreign},
-        "truncation": {"handle":format!("spill:{}", digest(blob))}
+        "truncation": {"handle":format!("spill:{}", blob.as_digest())}
     }));
     // The same bytes also appear in an ordinary opaque field. The graph
     // must still traverse the edges from the richer typed positions.
@@ -256,6 +261,64 @@ fn nested_runtime_receipts_include_their_typed_dependencies() {
 }
 
 #[test]
+fn only_the_spill_form_of_a_truncation_handle_is_an_edge() {
+    use super::edges::Kind;
+    let dir = tempfile::tempdir().unwrap();
+    let project = store(&dir, "spill");
+    let blob = put(&project, &MediaType::TEXT_UTF8, b"whole tool output");
+    let hex = blob.as_digest().to_hex();
+    let walk = |handle: Value| {
+        let result = put(
+            &project,
+            &MediaType::JSON,
+            &serde_json::to_vec(&json!({
+                "content": [], "decision": {}, "truncation": {"handle": handle}
+            }))
+            .unwrap(),
+        );
+        let mut edges = Edges::default();
+        edges.pending.insert((result, Kind::ToolResult));
+        edges.walk(project.objects().as_ref(), |_, _| Ok(()))
+    };
+    let objects = walk(json!(SpillHandle::from_digest(blob.into()))).unwrap();
+    assert!(objects.contains(&blob));
+    // `SpillHandle` parses the bare digest and trims whitespace, because the
+    // model writes handles back. A stored record holds only the form it
+    // writes.
+    for handle in [
+        json!(hex),
+        json!(format!("blake3:{hex}")),
+        json!(format!(" spill:{hex}")),
+        json!(format!("spill:{}", hex.to_uppercase())),
+        json!(format!("spill:{}", &hex[1..])),
+        json!(7),
+    ] {
+        assert!(
+            matches!(walk(handle.clone()), Err(BundleError::Invalid(_))),
+            "{handle} was followed"
+        );
+    }
+}
+
+#[test]
+fn the_trailer_writes_its_digest_with_the_blake3_prefix() {
+    let digest = Blake3Digest::of(b"");
+    let end = Record::End {
+        content_digest: digest,
+        objects: 2,
+    };
+    // The trailer main wrote for the same digest, when it was an `ObjectRef`.
+    let json = r#"{"record":"end","content_digest":"blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262","objects":2}"#;
+    assert_eq!(serde_json::to_string(&end).unwrap(), json);
+    assert!(matches!(
+        serde_json::from_str::<Record>(json).unwrap(),
+        Record::End { content_digest, objects: 2 } if content_digest == digest
+    ));
+    let bare = json.replace("blake3:", "");
+    assert!(serde_json::from_str::<Record>(&bare).is_err());
+}
+
+#[test]
 fn corrupt_existing_bytes_prevent_publication_even_with_matching_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let source = store(&dir, "from");
@@ -264,7 +327,7 @@ fn corrupt_existing_bytes_prevent_publication_even_with_matching_metadata() {
     let id = create(&source, reference, "source".into());
     let bundle = export(&source, id);
     put(&target, &MediaType::JSON, b"{}");
-    let path = target.objects().object_path(&digest(reference));
+    let path = target.objects().object_path(reference.as_digest());
     let mut stored = std::fs::read(&path).unwrap();
     *stored.last_mut().unwrap() ^= 1;
     std::fs::write(path, stored).unwrap();
@@ -321,7 +384,7 @@ fn revoking_commands_carry_their_templates_and_unknown_actors_block_export() {
         source.load_session(id).unwrap()
     );
     assert_eq!(
-        target.objects().get(&digest(template)).unwrap().bytes,
+        target.objects().get(template.as_digest()).unwrap().bytes,
         b"revoke permission"
     );
     append_pair(serde_json::from_value(json!({"type":"future_host"})).unwrap());

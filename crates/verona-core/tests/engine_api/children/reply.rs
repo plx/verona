@@ -19,8 +19,9 @@ const HANDOFF: &str = "Internal notes about the test results.";
 const NARRATION: &str = "I will check the file.";
 
 fn engine(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engine {
-    let store = ProjectStore::open(f.0.join("data"), Arc::new(ModelIndexer)).expect("open project");
-    std::fs::write(f.0.join("notes"), "sample").expect("write sample file");
+    let store =
+        ProjectStore::open(f.root.join("data"), Arc::new(ModelIndexer)).expect("open project");
+    std::fs::write(f.root.join("notes"), "sample").expect("write sample file");
     let mut tools = ToolRegistry::new();
     tools
         .register(ToolOrigin::Builtin, Arc::new(ReadTool::new(Arc::default())))
@@ -33,7 +34,7 @@ fn engine(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engin
         environment: Some(verona_tools::context::EnvironmentHandle::new::<
             Arc<dyn verona_exec::env::Environment>,
         >(Arc::new(
-            verona_exec::local::LocalEnvironment::new(&f.0).expect("open local workspace"),
+            verona_exec::local::LocalEnvironment::new(&f.root).expect("open local workspace"),
         ))),
         config,
     };
@@ -65,7 +66,7 @@ fn engine(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engin
         SessionProjectAssigned {
             project_id: "demo".into(),
             basis: ProjectBasis::Declared,
-            working_directory: Some(f.0.to_string_lossy().into_owned()),
+            working_directory: Some(f.root.to_string_lossy().into_owned()),
             source: None,
         },
         setup,
@@ -155,7 +156,7 @@ async fn exhausted(script: Script, count: usize, internal: &str) {
     let f = Fixture::new();
     let provider = ScriptedProvider::new(script.turn(Turn::new().text("combined")));
     let engine = engine(&f, &provider, limit(count));
-    let parent = engine.open(start()).expect("open parent");
+    let parent = engine.open(start()).await.expect("open parent");
     let task = SystemIdGen.next_id();
     let child = engine
         .spawn_child(&parent, task, "first task")
@@ -232,7 +233,7 @@ async fn a_rejected_handoff_cannot_promote_the_last_tool_turn_to_an_answer() {
             .turn(Turn::new().text(HANDOFF.repeat(2000))),
     );
     let engine = engine(&f, &provider, limit(2));
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let task = SystemIdGen.next_id();
     let child = engine
         .spawn_child(&parent, task, "check notes")
@@ -274,7 +275,7 @@ async fn a_real_continuation_returns_its_structured_reply() {
     );
     let config = limit(3).with_output_contract(OutputContract::new(json!({"type":"integer"})));
     let engine = engine(&f, &provider, config);
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let child = engine
         .spawn_child(&parent, SystemIdGen.next_id(), "count results")
         .await
@@ -298,7 +299,7 @@ async fn a_child_can_answer_in_a_role_named_compaction() {
         ),
     );
     let engine = engine(&f, &provider, limit(1));
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let role = ChildRole {
         role: "compaction".into(),
         ..Default::default()

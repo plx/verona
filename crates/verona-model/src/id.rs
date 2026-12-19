@@ -13,16 +13,17 @@
 //! close_scope(attempt); // error: expected `ScopeId`, found `AttemptId`
 //! ```
 //!
-//! The same code with the right type compiles:
+//! The same code compiles when the call gets a fresh id, which is inferred
+//! to be a `ScopeId`, so the example above fails only at the call:
 //!
 //! ```
-//! use verona_model::id::{IdGen, ScopeId, SequentialIdGen};
+//! use verona_model::id::{AttemptId, IdGen, ScopeId, SequentialIdGen};
 //!
 //! fn close_scope(_scope: ScopeId) {}
 //!
 //! let ids = SequentialIdGen::new();
-//! let scope: ScopeId = ids.next_id();
-//! close_scope(scope);
+//! let attempt: AttemptId = ids.next_id();
+//! close_scope(ids.next_id());
 //! ```
 //!
 //! # Generated ids
@@ -62,6 +63,8 @@
 //! | [`WorkspaceRefId`] | `wsr` |
 //! | [`ExportId`] | `exp` |
 //!
+//! [`GENERATED_ID_PREFIXES`] lists these prefixes.
+//!
 //! Ids come from an [`IdGen`]. [`SystemIdGen`] reads the clock;
 //! [`SequentialIdGen`] is deterministic, for tests and replay fixtures.
 //!
@@ -71,7 +74,8 @@
 //!   `pol_review.default@3`. Policies are code or prompt text outside the
 //!   data model, so their ids are chosen names, not generated values.
 //! - [`ObjectRef`] is the BLAKE3 digest of an immutable content object,
-//!   written `blake3:` followed by 64 lowercase hex digits.
+//!   written `blake3:` followed by 64 lowercase hex digits. It wraps the
+//!   shared [`Blake3Digest`].
 //! - [`Seq`] is the session sequence number assigned at local commit.
 
 use std::fmt;
@@ -80,6 +84,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
+use verona_types::Blake3Digest;
 
 /// Why a string did not parse as an id, policy id, or object reference.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -108,8 +113,30 @@ pub enum ParseIdError {
 ///
 /// Every generated id type in this module implements this trait. It lets
 /// generic code, such as [`IdGen::next_id`], build any id from a UUID.
+///
+/// Only this module implements it. The trait is sealed, so another crate
+/// cannot implement it and have [`IdGen::next_id`] make ids of a type that
+/// the data model does not define. The supertrait that seals it cannot be
+/// named outside this crate:
+///
+/// ```compile_fail,E0603
+/// use verona_model::id::sealed::Sealed; // error: module `sealed` is private
+/// ```
+///
+/// The same line naming `Id` itself compiles:
+///
+/// ```
+/// use verona_model::id::Id;
+/// ```
 pub trait Id:
-    Copy + Eq + Ord + std::hash::Hash + fmt::Debug + fmt::Display + FromStr<Err = ParseIdError>
+    sealed::Sealed
+    + Copy
+    + Eq
+    + Ord
+    + std::hash::Hash
+    + fmt::Debug
+    + fmt::Display
+    + FromStr<Err = ParseIdError>
 {
     /// The type prefix used in the text form, without the underscore.
     const PREFIX: &'static str;
@@ -120,6 +147,14 @@ pub trait Id:
 
     /// The UUID underneath.
     fn as_uuid(&self) -> Uuid;
+}
+
+/// Seals [`Id`].
+mod sealed {
+    /// A supertrait of [`Id`](super::Id) that only the ids of this module
+    /// implement, so that no other crate can implement `Id`.
+    #[expect(unnameable_types, reason = "sealed: only define_id! implements Id")]
+    pub trait Sealed {}
 }
 
 /// Returns true if `s` is exactly `len` lowercase hex digits.
@@ -146,9 +181,47 @@ fn parse_prefixed_uuid(s: &str, prefix_sep: &'static str) -> Result<Uuid, ParseI
     Uuid::try_parse(hex).map_err(|_| malformed("not a UUID"))
 }
 
-/// Defines a generated id newtype with its prefix, text form, and serde.
+/// Defines every generated id newtype, each with its prefix, text form,
+/// and serde.
+///
+/// It is called once, with every generated id. That call also emits
+/// [`GENERATED_ID_PREFIXES`], and under `cfg(test)` a function that
+/// round-trips each type, so the list and the tests cover every id this
+/// module defines. A second call would emit them twice and fail to compile.
+/// The `@one` rule defines one type and is not called directly.
 macro_rules! define_id {
-    ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
+    ($($(#[$meta:meta])* $name:ident, $prefix:literal;)+) => {
+        $(define_id!(@one $(#[$meta])* $name, $prefix);)+
+
+        /// The prefix of every generated id type, in the order the types are
+        /// defined.
+        ///
+        /// The text form of every generated id is one of these prefixes, an
+        /// underscore, and 32 lowercase hex digits. The list is generated
+        /// from the same definitions as the types, so it names every
+        /// generated id. [`PolicyId`] is not in it, because its text form is
+        /// a name and a version, not a UUID.
+        ///
+        /// ```
+        /// use verona_model::id::{GENERATED_ID_PREFIXES, NoteId, SessionId};
+        ///
+        /// assert!(GENERATED_ID_PREFIXES.contains(&SessionId::PREFIX));
+        /// assert!(GENERATED_ID_PREFIXES.contains(&NoteId::PREFIX));
+        /// ```
+        pub const GENERATED_ID_PREFIXES: &[&str] = &[$(<$name as Id>::PREFIX),+];
+
+        /// Round-trips an id of every generated type, made by `ids`, and
+        /// returns their text forms in the order the types are defined.
+        #[cfg(test)]
+        fn round_trip_every_id_type(ids: &impl IdGen) -> Vec<String> {
+            vec![$({
+                let id = ids.next_id::<$name>();
+                tests::round_trip(id);
+                id.to_string()
+            }),+]
+        }
+    };
+    (@one $(#[$meta:meta])* $name:ident, $prefix:literal) => {
         $(#[$meta])*
         ///
         #[doc = concat!("The text form is `", $prefix, "_` followed by 32 lowercase hex digits.")]
@@ -162,16 +235,26 @@ macro_rules! define_id {
             /// Wraps a UUID. The UUID is not checked; ids from an [`IdGen`]
             /// are version 7.
             #[must_use]
+            #[expect(
+                clippy::same_name_method,
+                reason = "a const fn twin of the Id method, which a trait method cannot be"
+            )]
             pub const fn from_uuid(uuid: Uuid) -> Self {
                 Self(uuid)
             }
 
             /// The UUID underneath.
             #[must_use]
+            #[expect(
+                clippy::same_name_method,
+                reason = "a const fn twin of the Id method, which a trait method cannot be"
+            )]
             pub const fn as_uuid(&self) -> Uuid {
                 self.0
             }
         }
+
+        impl sealed::Sealed for $name {}
 
         impl Id for $name {
             const PREFIX: &'static str = $prefix;
@@ -220,120 +303,79 @@ macro_rules! define_id {
     };
 }
 
-define_id!(
+define_id! {
     /// One ordinary agent loop and its durable history.
-    SessionId,
-    "ses"
-);
-define_id!(
+    SessionId, "ses";
+
     /// A recorded observation or committed harness action. Its order within
     /// a session comes from its [`Seq`], not from this id.
-    EventId,
-    "evt"
-);
-define_id!(
+    EventId, "evt";
+
     /// A period with a fixed preamble and one entry tree.
-    EpochId,
-    "epo"
-);
-define_id!(
+    EpochId, "epo";
+
     /// One occurrence of content or structure in a context.
-    EntryId,
-    "ent"
-);
-define_id!(
+    EntryId, "ent";
+
     /// One selected path through the entry tree.
-    RevisionId,
-    "rev"
-);
-define_id!(
+    RevisionId, "rev";
+
     /// A named, legal cut in a context.
-    CheckpointId,
-    "chk"
-);
-define_id!(
+    CheckpointId, "chk";
+
     /// One immutable goal, optionally with an outcome contract. Globally
     /// unique.
-    ScopeId,
-    "scp"
-);
-define_id!(
+    ScopeId, "scp";
+
     /// One execution of a scope under a particular parent attempt.
-    AttemptId,
-    "att"
-);
-define_id!(
+    AttemptId, "att";
+
     /// A requested lifecycle change and the decision on it.
-    ProposalId,
-    "prp"
-);
-define_id!(
+    ProposalId, "prp";
+
     /// A report from an attempt that something beyond its own goal needs to
     /// change.
-    SignalId,
-    "sig"
-);
-define_id!(
+    SignalId, "sig";
+
     /// A primary result, its projections, optional exports and notes, and
     /// source references.
-    OutcomeId,
-    "out"
-);
-define_id!(
+    OutcomeId, "out";
+
     /// One rendering of an outcome at a given level of detail.
-    ProjectionId,
-    "prj"
-);
-define_id!(
+    ProjectionId, "prj";
+
     /// One model inference using a frozen input.
-    InvocationId,
-    "inv"
-);
-define_id!(
+    InvocationId, "inv";
+
     /// A tool call, script, background job, or other execution.
-    OperationId,
-    "opn"
-);
-define_id!(
+    OperationId, "opn";
+
     /// A user, client, or cross-session communication.
-    MessageId,
-    "msg"
-);
-define_id!(
+    MessageId, "msg";
+
     /// A note recorded during work or at closure (spec 9.1, 9.5). Added by
     /// #353.
-    NoteId,
-    "nte"
-);
-define_id!(
+    NoteId, "nte";
+
     /// A permission grant, scoped to the session or to one attempt (spec
     /// 12.1). Added by #353.
-    GrantId,
-    "grt"
-);
-define_id!(
+    GrantId, "grt";
+
     /// A command a client submitted. The event envelope carries it so a
     /// command sent twice is applied once (spec 3.2). Added by #353.
-    CommandId,
-    "cmd"
-);
-define_id!(
+    CommandId, "cmd";
+
     /// A group of entries the provider protocol requires to stay together,
     /// such as a tool call and its result (spec 4.1, 4.4). Added by #353.
-    ProtocolGroupId,
-    "pgr"
-);
-define_id!(
+    ProtocolGroupId, "pgr";
+
     /// A recorded reference to workspace state (spec 8.7). Added by #353.
-    WorkspaceRefId,
-    "wsr"
-);
-define_id!(
+    WorkspaceRefId, "wsr";
+
     /// A durable artifact or defined runtime capability that an outcome
     /// exports (spec 9.5). Added by #353.
-    ExportId,
-    "exp"
-);
+    ExportId, "exp";
+}
 
 /// A source of fresh ids.
 ///
@@ -564,60 +606,73 @@ impl<'de> Deserialize<'de> for PolicyId {
 /// A reference to an immutable content object: the BLAKE3 digest of its
 /// bytes.
 ///
-/// The text form is `blake3:` followed by 64 lowercase hex digits. Naming the
-/// algorithm keeps stored references readable if another digest is ever
-/// added.
+/// The text form is `blake3:` followed by 64 lowercase hex digits, the
+/// prefixed form of the [`Blake3Digest`] it wraps. Naming the algorithm
+/// keeps stored references readable if another digest is ever added.
+/// [`as_digest`](Self::as_digest) and the `From` impls convert between the
+/// two, so code that reads the object store passes the digest on unchanged.
 ///
 /// ```
 /// use verona_model::id::ObjectRef;
+/// use verona_types::Blake3Digest;
 ///
 /// let r = ObjectRef::of(b"hello");
 /// assert!(r.to_string().starts_with("blake3:"));
 /// assert_eq!(r.to_string().parse::<ObjectRef>().unwrap(), r);
+/// assert_eq!(r.as_digest(), &Blake3Digest::of(b"hello"));
+/// assert_eq!(ObjectRef::from(Blake3Digest::of(b"hello")), r);
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ObjectRef([u8; 32]);
+pub struct ObjectRef(Blake3Digest);
 
 impl ObjectRef {
     /// The prefix of the text form, without the colon.
     pub const PREFIX: &'static str = "blake3";
 
-    const PREFIX_SEP: &'static str = "blake3:";
+    /// The prefix of the text form, with the colon.
+    const PREFIX_SEP: &'static str = Blake3Digest::PREFIX;
 
     /// The reference for an object with these bytes.
     #[must_use]
     pub fn of(bytes: &[u8]) -> Self {
-        Self(*blake3::hash(bytes).as_bytes())
+        Self(Blake3Digest::of(bytes))
     }
 
-    /// Wraps a digest computed elsewhere, such as by a streaming
+    /// Wraps digest bytes computed elsewhere, such as by a streaming
     /// [`blake3::Hasher`].
     #[must_use]
     pub const fn from_digest(digest: [u8; 32]) -> Self {
-        Self(digest)
+        Self(Blake3Digest::from_bytes(digest))
     }
 
-    /// The 32 digest bytes.
+    /// The digest, which is also the object's address in the store.
     #[must_use]
-    pub const fn digest(&self) -> &[u8; 32] {
+    pub const fn as_digest(&self) -> &Blake3Digest {
         &self.0
     }
 }
 
 impl From<blake3::Hash> for ObjectRef {
     fn from(hash: blake3::Hash) -> Self {
-        Self(*hash.as_bytes())
+        Self(hash.into())
+    }
+}
+
+impl From<Blake3Digest> for ObjectRef {
+    fn from(digest: Blake3Digest) -> Self {
+        Self(digest)
+    }
+}
+
+impl From<ObjectRef> for Blake3Digest {
+    fn from(reference: ObjectRef) -> Self {
+        reference.0
     }
 }
 
 impl fmt::Display for ObjectRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}{}",
-            Self::PREFIX_SEP,
-            blake3::Hash::from_bytes(self.0).to_hex()
-        )
+        write!(f, "{}{}", Self::PREFIX_SEP, self.0)
     }
 }
 
@@ -637,17 +692,15 @@ impl FromStr for ObjectRef {
                 found: s.to_owned(),
             });
         };
-        let malformed = |reason| ParseIdError::Malformed {
-            prefix: Self::PREFIX_SEP,
-            found: s.to_owned(),
-            reason,
-        };
-        if !is_lower_hex(hex, 64) {
-            return Err(malformed("expected 64 lowercase hex digits"));
-        }
-        blake3::Hash::from_hex(hex)
-            .map(Self::from)
-            .map_err(|_| malformed("not a digest"))
+        // The digest's error repeats only the text and the form expected,
+        // both of which `Malformed` carries.
+        Blake3Digest::from_hex(hex)
+            .map(Self)
+            .map_err(|_| ParseIdError::Malformed {
+                prefix: Self::PREFIX_SEP,
+                found: s.to_owned(),
+                reason: "expected 64 lowercase hex digits",
+            })
     }
 }
 
@@ -730,8 +783,9 @@ mod tests {
 
     use super::*;
 
-    /// Round-trips one generated id type through text and JSON.
-    fn round_trip<I>(id: I)
+    /// Round-trips one generated id type through text and JSON. The
+    /// `define_id!` call uses it in `round_trip_every_id_type`.
+    pub(super) fn round_trip<I>(id: I)
     where
         I: Id + Serialize + for<'de> Deserialize<'de>,
     {
@@ -745,57 +799,27 @@ mod tests {
         assert_eq!(serde_json::from_str::<I>(&json).unwrap(), id);
     }
 
-    macro_rules! for_each_id {
-        ($mac:ident) => {
-            $mac!(SessionId);
-            $mac!(EventId);
-            $mac!(EpochId);
-            $mac!(EntryId);
-            $mac!(RevisionId);
-            $mac!(CheckpointId);
-            $mac!(ScopeId);
-            $mac!(AttemptId);
-            $mac!(ProposalId);
-            $mac!(SignalId);
-            $mac!(OutcomeId);
-            $mac!(ProjectionId);
-            $mac!(InvocationId);
-            $mac!(OperationId);
-            $mac!(MessageId);
-            $mac!(NoteId);
-            $mac!(GrantId);
-            $mac!(CommandId);
-            $mac!(ProtocolGroupId);
-            $mac!(WorkspaceRefId);
-            $mac!(ExportId);
-        };
+    #[test]
+    fn every_id_type_round_trips() {
+        round_trip_every_id_type(&SequentialIdGen::new());
+        round_trip_every_id_type(&SystemIdGen);
     }
 
     #[test]
-    fn every_id_type_round_trips() {
-        let ids = SequentialIdGen::new();
-        macro_rules! check {
-            ($t:ty) => {
-                round_trip(ids.next_id::<$t>());
-                round_trip(SystemIdGen.next_id::<$t>());
-            };
+    fn prefix_list_has_one_entry_per_id_type() {
+        let texts = round_trip_every_id_type(&SequentialIdGen::new());
+        assert_eq!(texts.len(), GENERATED_ID_PREFIXES.len());
+        for (text, prefix) in texts.iter().zip(GENERATED_ID_PREFIXES) {
+            assert!(text.starts_with(&format!("{prefix}_")), "{text} {prefix}");
         }
-        for_each_id!(check);
     }
 
     #[test]
     fn prefixes_are_distinct() {
         let mut seen = HashSet::new();
-        macro_rules! check {
-            ($t:ty) => {
-                assert!(
-                    seen.insert(<$t>::PREFIX),
-                    "duplicate prefix {}",
-                    <$t>::PREFIX
-                );
-            };
+        for prefix in GENERATED_ID_PREFIXES {
+            assert!(seen.insert(*prefix), "duplicate prefix {prefix}");
         }
-        for_each_id!(check);
         assert!(seen.insert(PolicyId::PREFIX));
     }
 
@@ -922,7 +946,20 @@ mod tests {
             "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
         );
         assert_eq!(ObjectRef::from(blake3::hash(b"")), r);
-        assert_eq!(ObjectRef::from_digest(*r.digest()), r);
+        assert_eq!(ObjectRef::from_digest(*r.as_digest().as_bytes()), r);
+    }
+
+    #[test]
+    fn object_ref_converts_to_and_from_its_digest() {
+        let digest = Blake3Digest::of(b"");
+        let r = ObjectRef::from(digest);
+        assert_eq!(r, ObjectRef::of(b""));
+        assert_eq!(r.as_digest(), &digest);
+        assert_eq!(Blake3Digest::from(r), digest);
+        assert_eq!(r.to_string(), digest.to_prefixed());
+        assert_eq!(serde_json::to_value(r).unwrap(), digest.to_prefixed());
+        assert_eq!(r.to_string().parse::<ObjectRef>(), Ok(r));
+        assert_eq!(Blake3Digest::parse_prefixed(&r.to_string()), Ok(digest));
     }
 
     #[test]
@@ -938,6 +975,22 @@ mod tests {
         ] {
             assert!(bad.parse::<ObjectRef>().is_err(), "{bad} parsed");
         }
+        assert_eq!(
+            hex.parse::<ObjectRef>(),
+            Err(ParseIdError::WrongPrefix {
+                expected: "blake3:",
+                found: hex.to_owned(),
+            })
+        );
+        let short = format!("blake3:{}", &hex[1..]);
+        assert_eq!(
+            short.parse::<ObjectRef>(),
+            Err(ParseIdError::Malformed {
+                prefix: "blake3:",
+                found: short.clone(),
+                reason: "expected 64 lowercase hex digits",
+            })
+        );
     }
 
     #[test]

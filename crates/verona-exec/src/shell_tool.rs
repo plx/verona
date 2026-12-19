@@ -42,10 +42,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use verona_model::id::OperationId;
 use verona_tools::context::{Progress, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::Millis;
 
 use crate::env::{EnvError, Environment, Roots};
 use crate::output::{CaptureMode, CapturedOutput, CapturedStreams, OutputLimit};
@@ -89,7 +91,7 @@ pub trait ShellEgress: std::fmt::Debug + Send + Sync {
     /// Fail before launching the worker if the proxy cannot be installed.
     fn open(
         &self,
-        operation: &str,
+        operation: OperationId,
         worker: &mut crate::process::Shell,
     ) -> std::io::Result<ProxyService>;
 }
@@ -119,7 +121,7 @@ struct ShellArgs {
     #[serde(default)]
     cwd: Option<String>,
     #[serde(default)]
-    timeout_ms: Option<u64>,
+    timeout_ms: Option<Millis<1>>,
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]
@@ -263,9 +265,10 @@ impl ShellTool {
         if args.command.trim().is_empty() {
             return Err(ToolError::invalid_arguments("`command` must not be empty"));
         }
+        // The type refuses 0. The maximum is this tool's own setting.
         if let Some(timeout_ms) = args.timeout_ms {
             let max_ms = millis(self.max_timeout);
-            if timeout_ms == 0 || timeout_ms > max_ms {
+            if timeout_ms.get() > max_ms {
                 return Err(ToolError::invalid_arguments(format!(
                     "`timeout_ms` must be between 1 and {max_ms}"
                 )));
@@ -424,9 +427,7 @@ impl Tool for ShellTool {
                 (env, spec)
             };
 
-        let timeout = args
-            .timeout_ms
-            .map_or(self.default_timeout, Duration::from_millis);
+        let timeout = args.timeout_ms.map_or(self.default_timeout, Duration::from);
         spec = spec
             .timeout(timeout)
             .kill_grace(self.kill_grace)
@@ -436,7 +437,7 @@ impl Tool for ShellTool {
             spec = spec.cwd(cwd);
         }
         tracing::debug!(
-            operation = ctx.operation_id(),
+            operation = %ctx.operation_id(),
             description = args.description.as_deref().unwrap_or_default(),
             ?timeout,
             "running a shell command"
@@ -663,47 +664,25 @@ fn human_duration(duration: Duration) -> String {
 #[cfg(unix)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use verona_tools::context::{CancellationToken, EnvironmentHandle};
+    use tokio_util::sync::CancellationToken;
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
     use verona_tools::registry::{ToolOrigin, ToolRegistry};
     use verona_tools::validate::CompiledSchema;
 
     use super::*;
     use crate::local::LocalEnvironment;
 
-    /// A directory under the system temp directory, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "verona-shell-test-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn child(&self, name: &str) -> PathBuf {
-            let path = self.0.join(name);
-            std::fs::create_dir_all(&path).unwrap();
-            path
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    /// Creates the directory `name` in `tmp`.
+    fn child(tmp: &tempfile::TempDir, name: &str) -> PathBuf {
+        let path = tmp.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
     }
 
     /// A workspace directory and a context whose environment is rooted there.
     struct Workspace {
-        tmp: TempDir,
+        tmp: tempfile::TempDir,
         root: PathBuf,
         ctx: ToolContext,
     }
@@ -714,11 +693,11 @@ mod tests {
         }
 
         fn with_cancellation(token: CancellationToken) -> Self {
-            let tmp = TempDir::new();
-            let root = tmp.child("work");
+            let tmp = tempfile::tempdir().unwrap();
+            let root = child(&tmp, "work");
             let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&root).unwrap());
             let root = env.roots().primary().to_path_buf();
-            let ctx = ToolContext::new("op-1")
+            let ctx = ToolContext::new(test_operation_id(1))
                 .with_cancellation(token)
                 .with_environment(EnvironmentHandle::new(env));
             Self { tmp, root, ctx }
@@ -796,7 +775,11 @@ mod tests {
             (json!({"command": "  "}), "`command` must not be empty"),
             (
                 json!({"command": "ls", "timeout_ms": 0}),
-                "between 1 and 600000",
+                "invalid value: integer `0`, expected a whole number of milliseconds, at least 1",
+            ),
+            (
+                json!({"command": "ls", "timeout_ms": 1.5}),
+                "expected a whole number of milliseconds, at least 1",
             ),
             (
                 json!({"command": "ls", "timeout_ms": 600_001}),
@@ -819,7 +802,10 @@ mod tests {
     #[tokio::test]
     async fn a_call_without_an_environment_fails() {
         let error = ShellTool::new()
-            .call(&ToolContext::new("op-1"), json!({"command": "true"}))
+            .call(
+                &ToolContext::new(test_operation_id(1)),
+                json!({"command": "true"}),
+            )
             .await
             .unwrap_err();
         assert!(matches!(error, ToolError::Failed { .. }), "{error:?}");
@@ -1019,7 +1005,7 @@ mod tests {
     async fn a_working_directory_outside_the_workspace_is_refused() {
         let ws = Workspace::new();
         let tool = ShellTool::new();
-        let outside = ws.tmp.child("outside");
+        let outside = child(&ws.tmp, "outside");
         for cwd in [
             outside.to_string_lossy().into_owned(),
             "..".to_owned(),
@@ -1039,7 +1025,7 @@ mod tests {
             );
         }
         assert!(!outside.join("ran").exists());
-        assert!(!ws.tmp.0.join("ran").exists());
+        assert!(!ws.tmp.path().join("ran").exists());
 
         // A link inside the workspace that leads out of it is refused too.
         std::os::unix::fs::symlink(&outside, ws.root.join("link")).unwrap();

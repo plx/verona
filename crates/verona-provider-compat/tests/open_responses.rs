@@ -1,21 +1,27 @@
 //! Exercise the portable Responses profile through its provider interface (#221).
 
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the opt-in acceptance suites run bun from OPEN_RESPONSES_SOURCE, and a state test reruns this binary as its server"
+)]
+
 use futures::StreamExt;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::{
     block::{ContentBlock, ImageBlock, MediaSource, OpaqueBlock, ProviderBinding, ToolResultBlock},
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{CancelToken, Change, Credentials, LoweredRequest, ProviderAdapter, Secret},
+    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter, Secret, WireDialect},
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
-    request::{
-        CanonicalRequest, ReasoningControls, ReasoningEffort, RequestItem, ToolDefinition, ToolLoad,
-    },
+    request::{CanonicalRequest, ReasoningControls, RequestItem, ToolDefinition, ToolLoad},
 };
 use verona_provider_compat::responses::{Feature, OpenResponsesClient};
+use verona_types::ReasoningEffort;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_bytes, header, method, path},
@@ -48,7 +54,7 @@ async fn send(
     request: LoweredRequest,
     credentials: Credentials,
 ) -> Result<DecodedResponse, ProviderError> {
-    let mut stream = client.stream(request, credentials, CancelToken::new());
+    let mut stream = client.stream(request, credentials, CancellationToken::new());
     let mut response = ResponseAccumulator::new();
     while let Some(event) = stream.next().await {
         response
@@ -86,6 +92,9 @@ fn portable_history_preserves_roles_and_uses_only_the_deployments_options() {
         "Discover",
         json!({"type":"object"}),
     ));
+    let dialect = client.dialect(&request.model);
+    assert_eq!(dialect, WireDialect::Responses);
+    assert_eq!(dialect.extras_key(&client.info().id), "lab");
     let frozen = client.lower(&request).unwrap();
     assert_eq!(frozen.unaccounted_sources(&request).len(), 0);
     let wire = body(&frozen);
@@ -281,7 +290,7 @@ async fn nested_wire_errors_cancellation_and_misrouted_requests_do_not_retry() {
         .await
         .unwrap_err();
     assert_eq!(err.detail().unwrap().code.as_deref(), Some("invalid_type"));
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     cancel.cancel();
     assert!(matches!(
         client

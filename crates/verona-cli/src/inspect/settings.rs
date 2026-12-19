@@ -12,13 +12,14 @@ use verona_model::{
     refs::{EventRef, SourceRef},
 };
 use verona_protocol::command::PermissionMode;
+use verona_types::RoleId;
 
 #[derive(Serialize)]
 struct Settings {
     session_id: SessionId,
     as_of_seq: Seq,
-    role: String,
-    model_overrides: BTreeMap<String, ModelOverride>,
+    role: RoleId,
+    model_overrides: BTreeMap<RoleId, ModelOverride>,
     catalog_ref: Option<ObjectRef>,
     permission_mode: PermissionMode,
     approval_modes: ApprovalModes,
@@ -117,7 +118,7 @@ impl Settings {
             "Session {}  through event {}",
             self.session_id, self.as_of_seq
         )?;
-        writeln!(out, "Role  {}", self.role.escape_debug())?;
+        writeln!(out, "Role  {}", self.role.as_str().escape_debug())?;
         writeln!(out, "Tool permission mode  {}", name(self.permission_mode)?)?;
         let modes = self.approval_modes;
         writeln!(
@@ -136,9 +137,9 @@ impl Settings {
             write!(
                 out,
                 "  {}  {}/{}",
-                role.escape_debug(),
-                pin.provider.escape_debug(),
-                pin.model.escape_debug()
+                role.as_str().escape_debug(),
+                pin.provider.as_str().escape_debug(),
+                pin.model.as_str().escape_debug()
             )?;
             if let Some(effort) = pin.effort {
                 write!(out, "  effort {}", name(effort)?)?;

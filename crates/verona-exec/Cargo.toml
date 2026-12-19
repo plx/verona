@@ -10,14 +10,17 @@ publish.workspace = true
 
 [dependencies]
 verona-credentials = { workspace = true }
+verona-model = { workspace = true }
+verona-process = { workspace = true }
 verona-tools = { workspace = true }
 tokio = { workspace = true }
-process-wrap = { workspace = true }
+tokio-util = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+verona-types = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 blake3 = { workspace = true }
@@ -28,6 +31,7 @@ tempfile = { workspace = true }
 [dev-dependencies]
 proptest = { workspace = true }
 tempfile = { workspace = true }
+tokio-util = { workspace = true }
 
 [lints]
 workspace = true

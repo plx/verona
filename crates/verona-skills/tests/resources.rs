@@ -1,4 +1,7 @@
 //! Skill bundle resolution stays inside the selected package and host boundary.
+
+#![cfg(test)]
+
 use std::{fs, path::Path};
 use tempfile::tempdir;
 use verona_model::id::ObjectRef;
@@ -9,7 +12,7 @@ use verona_skills::{
 
 fn available(root: &Path) -> Available {
     Available {
-        name: "guide".into(),
+        name: "guide".parse().expect("valid skill name"),
         description: "Guide.".into(),
         path: root.join("guide/SKILL.md"),
         package_root: root.join("guide"),

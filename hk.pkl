@@ -15,12 +15,15 @@ local fmt: Step = new {
   fix = "cargo fmt --all"
 }
 
-// A clippy.toml path that no longer resolves is only a warning, even under
-// -D warnings, so the clippy check also fails on that message.
+// No workspace crate enables the optional cloud transports, so clippy lints
+// verona-provider-cloud a second time with every feature. A clippy.toml path
+// that no longer resolves is only a warning, even under -D warnings, so the
+// clippy check also fails on that message from either run.
 local clippy_check = """
   log="$(mktemp)"
   trap 'rm -f "$log"' EXIT
   cargo clippy --workspace --all-targets --quiet -- -D warnings 2>&1 | tee "$log"
+  cargo clippy -p verona-provider-cloud --all-features --all-targets --quiet -- -D warnings 2>&1 | tee -a "$log"
   if grep -qF 'does not refer to a' "$log"; then
     echo 'error: a clippy.toml path no longer resolves; fix or remove the entry' >&2
     exit 1
@@ -35,6 +38,7 @@ local clippy: Step = new {
   // Apply clippy's automatic fixes, then fail on anything it could not fix.
   fix = """
     cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged --quiet
+    cargo clippy -p verona-provider-cloud --all-features --all-targets --fix --allow-dirty --allow-staged --quiet
     \(clippy_check)
     """
 }

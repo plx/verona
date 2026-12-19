@@ -60,195 +60,6 @@
       "description": "Identifies one approval request. The answer names the same id.",
       "type": "string"
     },
-    "ApprovalReason": {
-      "description": "Why the harness asked for approval.",
-      "oneOf": [
-        {
-          "description": "An ask rule matched the call.",
-          "properties": {
-            "kind": {
-              "const": "rule",
-              "type": "string"
-            },
-            "layer": {
-              "$ref": "#/$defs/RuleLayer",
-              "description": "The configuration layer the rule came from."
-            },
-            "rule": {
-              "description": "The rule, in rule syntax.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "rule",
-            "layer"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "No rule matched, and the tool is not read-only.",
-          "properties": {
-            "kind": {
-              "const": "not_read_only",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "ApprovalRequest": {
-      "description": "The question a client puts to a person about one tool call.",
-      "properties": {
-        "approval": {
-          "$ref": "#/$defs/ApprovalId",
-          "description": "The request's id. The answer names it."
-        },
-        "explanation": {
-          "description": "The harness's explanation, such as\n``ask: no rule matched and `Bash` is not read-only``.",
-          "type": "string"
-        },
-        "operation": {
-          "$ref": "#/$defs/OperationId",
-          "description": "The operation the call runs as."
-        },
-        "reason": {
-          "$ref": "#/$defs/ApprovalReason",
-          "description": "Why the harness asked."
-        },
-        "suggested_rule": {
-          "description": "The allow rule that remembering the approval would add, in rule\nsyntax, such as `allow Bash(command \"cargo test\")`. When absent, no\nrule could cover exactly this call, so a client should offer only\nallowing once and denying.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "summary": {
-          "description": "What the call does, in brief: its command line, the paths it touches,\nor its arguments as compact JSON.",
-          "type": "string"
-        },
-        "tool": {
-          "description": "The tool's full name.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "approval",
-        "operation",
-        "tool",
-        "summary",
-        "reason",
-        "explanation"
-      ],
-      "type": "object"
-    },
-    "ApprovalResolution": {
-      "description": "The settled answer to an approval request.",
-      "properties": {
-        "answer": {
-          "$ref": "#/$defs/ApprovalAnswer",
-          "description": "The answer that applies. A fallback denial carries a message saying\nwhy no one answered."
-        },
-        "approval": {
-          "$ref": "#/$defs/ApprovalId",
-          "description": "The request's id."
-        },
-        "remembered": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RememberedRule"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The rule added because the person chose to remember, if any."
-        },
-        "source": {
-          "$ref": "#/$defs/ApprovalSource",
-          "description": "Who answered."
-        }
-      },
-      "required": [
-        "approval",
-        "answer",
-        "source"
-      ],
-      "type": "object"
-    },
-    "ApprovalSource": {
-      "description": "Who settled an approval request.",
-      "oneOf": [
-        {
-          "description": "A person answered through a client.",
-          "properties": {
-            "kind": {
-              "const": "person",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "No client can answer approvals, so the configured fallback applied.",
-          "properties": {
-            "kind": {
-              "const": "headless",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "No one answered in time, so the configured fallback applied.",
-          "properties": {
-            "after_ms": {
-              "description": "The timeout that passed, in milliseconds.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "kind": {
-              "const": "timed_out",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "after_ms"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "The client could not ask anyone, so the configured fallback applied.",
-          "properties": {
-            "kind": {
-              "const": "unavailable",
-              "type": "string"
-            },
-            "reason": {
-              "description": "The client's reason.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "reason"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "Approvals": {
       "description": "Replacement snapshot of a live writer's pending approvals.",
       "properties": {
@@ -720,7 +531,7 @@
       ]
     },
     "Durable": {
-      "description": "A recorded fact, as a client sees it. Tagged by `type`.",
+      "description": "A recorded fact, as a client sees it. Tagged by `type`.\n\nApprovals are not durable events. A client learns of pending approvals\nonly from the active writer's `session/approvals` feed, and answers them\nwith an `answer_approval` command. A replay shows no approval requests or\nanswers, only their effect on each call: a denied call finishes with\nstatus `denied`.",
       "oneOf": [
         {
           "description": "The session was created. Its starting configuration follows as\nseparate events, such as [`Durable::ControlChanged`] (spec 3.1).",
@@ -954,7 +765,7 @@
           "type": "object"
         },
         {
-          "description": "The harness took up a tool call: it will check permissions, perhaps\nask for approval, and run it.",
+          "description": "The harness took up a tool call, after its permission check and any\napproval. A denied call finishes without running.",
           "properties": {
             "arguments": {
               "description": "The arguments the model gave, as JSON matching the tool's input\nschema."
@@ -1015,34 +826,6 @@
             "operation",
             "status",
             "result"
-          ],
-          "type": "object"
-        },
-        {
-          "$ref": "#/$defs/ApprovalRequest",
-          "description": "A tool call needs a person's approval. Answer it with an\n`answer_approval` command.",
-          "properties": {
-            "type": {
-              "const": "approval_requested",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "$ref": "#/$defs/ApprovalResolution",
-          "description": "An approval request was settled.",
-          "properties": {
-            "type": {
-              "const": "approval_resolved",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
           ],
           "type": "object"
         },
@@ -1790,11 +1573,22 @@
           "type": "object"
         },
         {
-          "description": "A file or directory named by a literal path. It resolves in the session\nenvironment like a plain path mention in an `attachment` reference, but\nis never read as mention syntax, so `#L12`, a leading `@` and `://` are\npart of the name.",
+          "description": "A file or directory named by a literal path. It resolves in the session\nenvironment like a path or line selection in an `attachment` reference,\nbut the path is never read as mention syntax, so `#L12`, a leading `@`\nand `://` are part of the name.",
           "properties": {
             "kind": {
               "const": "attachment_path",
               "type": "string"
+            },
+            "lines": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LineRange"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The lines of a text file to attach, like a `#L2-L7` selection in\nan `attachment` reference. Absent, the whole file or directory\nis attached."
             },
             "path": {
               "description": "The path, for example `/work/notes#L12`. A relative path is\nresolved against the environment's primary root, normally the\nproject directory.",
@@ -1890,6 +1684,29 @@
           "type": "object"
         }
       ]
+    },
+    "LineRange": {
+      "additionalProperties": false,
+      "description": "An inclusive range of lines in a text file, counted from 1. `start` is at\nleast 1 and `end` is not before it, so `{\"start\":10,\"end\":20}` names lines\n10 through 20 and `{\"start\":7,\"end\":7}` names line 7 alone.",
+      "properties": {
+        "end": {
+          "description": "The last line, which is not before `start`.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "start": {
+          "description": "The first line, counted from 1.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
     },
     "MessageId": {
       "description": "A `MessageId`: `msg_` followed by 32 lowercase hex digits.",
@@ -2356,24 +2173,6 @@
           "type": "string"
         }
       ]
-    },
-    "RememberedRule": {
-      "description": "A rule added because a person chose to remember an approval.",
-      "properties": {
-        "rule": {
-          "description": "The allow rule, in rule syntax.",
-          "type": "string"
-        },
-        "scope": {
-          "$ref": "#/$defs/RememberScope",
-          "description": "Where the rule is kept."
-        }
-      },
-      "required": [
-        "scope",
-        "rule"
-      ],
-      "type": "object"
     },
     "Rendering": {
       "description": "A client-facing rendering of a tool result.",
@@ -2983,51 +2782,6 @@
         "string",
         "number",
         "null"
-      ]
-    },
-    "RuleLayer": {
-      "description": "The configuration layer a permission rule came from, spelled as in\nconfiguration.",
-      "oneOf": [
-        {
-          "const": "managed",
-          "description": "Policy set by an administrator.",
-          "type": "string"
-        },
-        {
-          "const": "flags",
-          "description": "Rules given on the command line for one run.",
-          "type": "string"
-        },
-        {
-          "const": "session",
-          "description": "Rules remembered from approvals in this session.",
-          "type": "string"
-        },
-        {
-          "const": "local",
-          "description": "The project's local, uncommitted configuration, for one checkout.",
-          "type": "string"
-        },
-        {
-          "const": "personal",
-          "description": "The person's own configuration for this project, kept outside it and\nshared by every worktree of it.",
-          "type": "string"
-        },
-        {
-          "const": "project",
-          "description": "The project's shared configuration.",
-          "type": "string"
-        },
-        {
-          "const": "user",
-          "description": "The user's own configuration.",
-          "type": "string"
-        },
-        {
-          "const": "builtin",
-          "description": "Rules Verona ships with.",
-          "type": "string"
-        }
       ]
     },
     "ScopeId": {

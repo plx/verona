@@ -55,6 +55,21 @@
 //! assert_eq!(serde_json::to_string(&recorded)?, json);
 //! # Ok::<(), serde_json::Error>(())
 //! ```
+//!
+//! # Rules
+//!
+//! - Keep `Eq` and `Hash` exact, as `Borrow<str>` requires. Compare
+//!   loosely only through [`MediaType::is`].
+//! - Never tighten [`MediaType::new`]: the object store validates stored
+//!   headers and bundle imports with it, so stored data must keep passing.
+//! - Only [`MediaType::deserialize_recorded`] builds an unrecognized media
+//!   type. Add no other way to build one, and use it only on fields that
+//!   hold recorded values.
+//! - A field read through [`MediaType::deserialize_recorded`] holds recorded
+//!   values, and its comment says so. New values for it are checked where
+//!   they enter, with [`MediaType::new`] or [`MediaType::validate`], and
+//!   every comparison goes through [`MediaType::is`], which matches an
+//!   unrecognized value with nothing.
 
 use std::borrow::{Borrow, Cow};
 use std::fmt;

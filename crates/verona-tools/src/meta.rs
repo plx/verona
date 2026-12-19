@@ -40,6 +40,8 @@ pub enum ConcurrencyClass {
     clippy::struct_excessive_bools,
     reason = "the hints are independent yes-or-no answers, as in MCP tool annotations"
 )]
+// Forces construction through `ToolMeta::conservative` or `ToolMeta::read_only`
+// outside this crate.
 #[non_exhaustive]
 pub struct ToolMeta {
     /// The tool does not modify its environment.

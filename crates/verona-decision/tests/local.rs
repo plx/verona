@@ -1,5 +1,7 @@
 //! Keyless HTTP fixtures for private decision model endpoints (#163).
 
+#![cfg(test)]
+
 use serde_json::{Value, json};
 use verona_decision::{
     backend::{DecisionBackend, DecisionError},

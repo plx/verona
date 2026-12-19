@@ -10,11 +10,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Gathering facts is the caller's: `assemble`
   (`crates/verona-prompt/src/system.rs`) reads no clock, environment, file
   or git.
-- HTTP clients follow `verona_provider::http::HttpClient`'s policy. Today
-  the attachment client (`crates/verona-prompt/src/attachments.rs`) builds
-  its own, with no connect timeout or user agent (#749).
-- A file change has one enum. Today `notices::FileChange` duplicates
-  `verona_tools_fs::watch::FileChange` (#777).
+- HTTP clients follow `verona_provider::http::HttpClient`'s policy. The
+  attachment client (`crates/verona-prompt/src/attachments.rs`) chooses only
+  its redirect check and per-request timeout.
+- A notice's file change is `verona_tools_fs::watch::FileChange`. Define
+  no other; `notices::FileChange` is a deprecated alias.
 - A directory attachment marks each entry with
   `verona_tools_fs::list::kind_suffix`, as the list tool does.
 
@@ -34,9 +34,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Template digests are `TemplateDigest`, which wraps the shared digest after
-  #760. `Attachment.source_digest` is a hex `String` until #761, and
-  selection lines are `usize` until #776.
+- Template digests are `TemplateDigest`, which wraps
+  `verona_types::Blake3Digest`; convert with `as_digest` and `From`.
+  `Attachment.source_digest` is a hex `String` until #761. A selection
+  holds a `LineRange` (`verona-types`).
 
 ## Tests
 

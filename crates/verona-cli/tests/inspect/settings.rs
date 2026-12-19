@@ -91,8 +91,8 @@ fn history_keeps_user_controls_and_only_displays_layer_references() {
     let head = writer.head();
     let session_id = writer.id();
     drop(writer);
-    fs::create_dir_all(f.0.join(".verona")).unwrap();
-    fs::write(f.0.join(".verona/config.toml"), "INVALID [CURRENT").unwrap();
+    fs::create_dir_all(f.root.join(".verona")).unwrap();
+    fs::write(f.root.join(".verona/config.toml"), "INVALID [CURRENT").unwrap();
 
     let past = f.json(&["settings", "--session", &id, "--through", &at.to_string()]);
     assert_eq!(past["session_id"], id);

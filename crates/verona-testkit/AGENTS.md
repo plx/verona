@@ -25,8 +25,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Checked-in cassettes keep loading. A PR that raises `CASSETTE_VERSION`
   converts `crates/verona-testkit/tests/provider_smoke/fixtures/` and
   `crates/verona-decision/tests/cassettes/`.
-- `VERONA_ID_PREFIXES` (`crates/verona-testkit/src/golden.rs`) lists every
-  `define_id!` prefix. Today it lists 15 of 21 (#743).
+- `golden::Redactor::default()` reads its id prefixes from
+  `verona_model::id::GENERATED_ID_PREFIXES`. Keep no copy of that list here.
 - End a `ScriptedProvider` test with `assert_finished`, and a
   `ReplayServer` or `CassetteSession` test with `finish()`. Nothing checks
   on drop.
@@ -36,8 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `TestClock` reads `u64` milliseconds and is not `verona-core`'s `Clock`;
-  the e2e scenarios wrap it by hand until #762.
+- `TestClock` is a `Clock` (`verona_types::time`) that also reads `u64`
+  milliseconds, matching `SequentialIdGen`'s start.
 - `cassette::Redactor` scrubs secrets; `golden::Redactor` replaces ids and
   timestamps.
 

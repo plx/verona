@@ -1,20 +1,22 @@
 //! Client-side admission for model requests sharing a provider credential (#153).
 //!
-//! The queue admits requests in FIFO order within a provider deployment and
-//! credential. Request and token allowances are reserved together. The wait
-//! includes time behind other callers. Dropping a queued future cancels it.
-//! A reservation is charged once admission succeeds, even on transport failure.
+//! The queue admits requests in FIFO order within a quota scope, URL origin
+//! and credential ([`RateLimitKey`]). Request and token allowances are
+//! reserved together. The wait includes time behind other callers. Dropping
+//! a queued future cancels it. A reservation is charged once admission
+//! succeeds, even on transport failure.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use governor::Quota;
 use http::{HeaderMap, StatusCode};
 use tokio::sync::{Mutex as Queue, watch};
 use tokio::time::Instant;
+use verona_types::time::Timestamp;
 
 use crate::adapter::{Credentials, LoweredRequest};
 use crate::http::parse_retry_after;
@@ -72,19 +74,26 @@ impl TokenBudget {
     }
 }
 
-/// A provider deployment and credential, held without retaining the secret.
+/// A quota scope at a URL origin and a credential, held without retaining
+/// the secret. Requests with equal keys share one queue and one set of
+/// learned limits.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RateLimitKey {
-    provider: String,
+    /// The quota scope, the domain the provider counts these requests
+    /// against: usually the adapter's id, or a narrower scope such as
+    /// `anthropic/count_tokens` or `vertex/{project}`. Not a provider's
+    /// registration key.
+    quota: String,
     origin: String,
     credential: Option<blake3::Hash>,
 }
 
 impl RateLimitKey {
-    /// Identifies a provider at its URL origin. All model endpoints of one
-    /// origin share the credential's quota, including keyless local sessions.
+    /// Identifies a quota scope at a URL origin. All model endpoints of one
+    /// scope and origin share the credential's quota, including keyless
+    /// local sessions.
     #[must_use]
-    pub fn new(provider: &str, url: &reqwest::Url, credentials: &Credentials) -> Self {
+    pub fn new(quota: &str, url: &reqwest::Url, credentials: &Credentials) -> Self {
         let credential = match credentials {
             Credentials::None => None,
             Credentials::ApiKey(secret) | Credentials::BearerToken(secret) => {
@@ -92,7 +101,7 @@ impl RateLimitKey {
             }
         };
         Self {
-            provider: provider.into(),
+            quota: quota.into(),
             origin: url.origin().ascii_serialization(),
             credential,
         }
@@ -102,7 +111,7 @@ impl RateLimitKey {
 impl fmt::Debug for RateLimitKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RateLimitKey")
-            .field("provider", &self.provider)
+            .field("quota", &self.quota)
             .field("origin", &self.origin)
             .finish_non_exhaustive()
     }
@@ -344,13 +353,12 @@ impl fmt::Debug for Reservation {
 impl Reservation {
     /// Applies provider headers before releasing this request from the
     /// outstanding set. A stale reply cannot replace a newer budget.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 takes the rate limiter's wall-clock time from an injected clock"
-    )]
-    pub fn observe(self, status: StatusCode, headers: &HeaderMap) {
+    ///
+    /// `wall` is the wall-clock time the response arrived, from the
+    /// client's [`Clock`](verona_types::time::Clock). A `retry-after` date
+    /// and an absolute reset time are measured from it.
+    pub fn observe(self, status: StatusCode, headers: &HeaderMap, wall: Timestamp) {
         let now = Instant::now();
-        let wall = SystemTime::now();
         let mut state = self
             .entry
             .state
@@ -479,6 +487,10 @@ impl Bucket {
         Ok(wait)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the caller reserves under the same lock right after wait admitted this cost, so it is at most the u32 burst size"
+    )]
     fn reserve(&mut self, cost: u64) -> u128 {
         if let Some(q) = self.quota {
             self.credit -=
@@ -516,9 +528,10 @@ impl Bucket {
                     u128::from(old.burst_size().get())
                         - self.credit.as_nanos() / old.replenish_interval().as_nanos()
                 });
-                let cells = u128::from(quota.burst_size().get()).saturating_sub(debt);
-                self.credit =
-                    quota.replenish_interval() * u32::try_from(cells).expect("bounded cells");
+                // A debt beyond u32::MAX already exceeds any burst size.
+                let debt = u32::try_from(debt).unwrap_or(u32::MAX);
+                let cells = quota.burst_size().get().saturating_sub(debt);
+                self.credit = quota.replenish_interval() * cells;
                 self.quota = Some(quota);
             }
         }

@@ -21,7 +21,6 @@ use verona_types::MediaType;
 /// each provider's tool-result content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-#[non_exhaustive]
 pub enum ToolContent {
     /// Plain text.
     Text {
@@ -102,7 +101,6 @@ impl FileDiff {
 /// A client-facing rendering of a result. The model never sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[non_exhaustive]
 pub enum ClientRendering {
     /// Plain text.
     Text {
@@ -138,6 +136,8 @@ pub enum ClientRendering {
 /// assert_eq!(result.joined_text(), "Edited src/lib.rs.");
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+// Forces construction through `ToolResult::new` and its shorthands outside
+// this crate.
 #[non_exhaustive]
 pub struct ToolResult {
     /// Model-facing content, in order.
@@ -236,7 +236,6 @@ impl From<ToolError> for ToolResult {
 /// through [`ToolError::into_result`] or `From<ToolError> for ToolResult`.
 /// The `Display` text is the same text the model sees.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum ToolError {
     /// The arguments did not fit the tool's input.
     #[error("Invalid arguments: {message}")]

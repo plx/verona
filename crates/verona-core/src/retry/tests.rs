@@ -7,6 +7,7 @@ use verona_config::load::Loader;
 use verona_content::item::{Item, Role};
 use verona_model::id::Seq;
 use verona_model::invocation::DispatchStatus;
+use verona_model::refs::Timestamp;
 use verona_protocol::command::Control;
 use verona_provider::adapter::Credentials;
 use verona_provider::error::ErrorDetail;
@@ -14,6 +15,7 @@ use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
+use verona_types::time::{Clock, ManualClock, SystemClock};
 
 use super::*;
 use crate::controls::read_object;
@@ -29,14 +31,10 @@ struct Harness {
 }
 
 fn harness(first: Vec<Turn>, next: Vec<Turn>) -> Harness {
-    harness_with_clock(first, next, Arc::new(crate::session::SystemClock))
+    harness_with_clock(first, next, Arc::new(SystemClock))
 }
 
-fn harness_with_clock(
-    first: Vec<Turn>,
-    next: Vec<Turn>,
-    clock: Arc<dyn crate::session::Clock>,
-) -> Harness {
+fn harness_with_clock(first: Vec<Turn>, next: Vec<Turn>, clock: Arc<dyn Clock>) -> Harness {
     let provider = |name, turns| {
         Arc::new(ScriptedProvider::new(
             Script::new()
@@ -107,10 +105,6 @@ fn attempts(session: &Session, invocation: InvocationId) -> Vec<TransportAttempt
 }
 
 #[tokio::test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test checks that the server's retry delay really elapsed"
-)]
 async fn overload_then_success_reuses_exact_bytes_and_journals_the_server_delay() {
     let delay = Duration::from_millis(12);
     let mut h = harness(
@@ -174,6 +168,23 @@ async fn overload_then_success_reuses_exact_bytes_and_journals_the_server_delay(
     for pair in invocation.windows(2) {
         assert!(pair[1].caused_by.contains(&live.event_ref(pair[0].id)));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transport_attempt_is_timed_by_the_tokio_clock() {
+    let delay = Duration::from_secs(5);
+    let mut h = harness(vec![Turn::new().delay(delay).text("done")], vec![]);
+    let outcome = h.agent.run().await.unwrap();
+    let [id] = outcome.invocations[..] else {
+        panic!("expected one invocation")
+    };
+    // The paused clock jumps to the end of the provider's delay, so the
+    // attempt takes no real time but records the time the clock moved.
+    let elapsed: Vec<_> = attempts(h.agent.session(), id)
+        .iter()
+        .map(|attempt| attempt.elapsed)
+        .collect();
+    assert_eq!(elapsed, [delay]);
 }
 
 #[tokio::test]
@@ -341,10 +352,14 @@ async fn reports_input_error_once_and_uses_previous_overhead_on_resume() {
     let first = attempts(&reopened, first_id);
     assert!(first[0].input_reconciliation.is_none());
     let sample = first[1].input_reconciliation.as_ref().unwrap();
-    assert_eq!(sample.reported, 200);
-    assert_eq!(sample.margin, 16);
+    assert_eq!(sample.reported.get(), 200);
+    assert_eq!(sample.margin.get(), 16);
     assert!(sample.outside_margin);
-    assert_eq!(sample.prediction.baseline, sample.prediction.estimated);
+    assert_eq!(
+        sample.prediction.baseline.as_uncalibrated_billed(),
+        sample.prediction.estimated,
+        "nothing calibrates the first request"
+    );
     let mut agent = AgentLoop::start_with_providers(reopened, setup, None, providers).unwrap();
     agent.submit(&Item::text(Role::User, "continue")).unwrap();
     let id = agent.run().await.unwrap().invocations[0];
@@ -352,12 +367,12 @@ async fn reports_input_error_once_and_uses_previous_overhead_on_resume() {
         .input_reconciliation
         .clone()
         .unwrap();
-    assert_eq!(next.prediction.provider, "one");
-    assert_eq!(next.prediction.model, "alpha");
-    assert_eq!(next.reported, 260);
+    assert_eq!(next.prediction.provider.as_str(), "one");
+    assert_eq!(next.prediction.model.as_str(), "alpha");
+    assert_eq!(next.reported.get(), 260);
     assert_eq!(
-        next.prediction.estimated,
-        next.prediction.baseline + 200 - sample.prediction.baseline
+        next.prediction.estimated.get(),
+        next.prediction.baseline.get() + 200 - sample.prediction.baseline.get()
     );
 }
 
@@ -400,14 +415,17 @@ async fn returning_to_a_model_uses_its_latest_known_observation() {
         );
     }
     let previous = samples[0].as_ref().unwrap();
-    assert_eq!(previous.reported, 310);
-    assert_eq!(samples[1].as_ref().unwrap().prediction.model, "other");
+    assert_eq!(previous.reported.get(), 310);
+    assert_eq!(
+        samples[1].as_ref().unwrap().prediction.model.as_str(),
+        "other"
+    );
     assert!(samples[2].is_none());
     let actual = &samples[3].as_ref().unwrap().prediction;
-    assert_eq!(actual.model, "alpha");
+    assert_eq!(actual.model.as_str(), "alpha");
     assert_eq!(
-        actual.estimated,
-        actual.baseline + previous.reported - previous.prediction.baseline
+        actual.estimated.get(),
+        actual.baseline.get() + previous.reported.get() - previous.prediction.baseline.get()
     );
 }
 
@@ -433,24 +451,12 @@ async fn partial_responses_record_known_input_and_preserve_missing_counts() {
             .unwrap();
         let history = attempts(h.agent.session(), record.invocation_id());
         assert_eq!(
-            history[0].input_reconciliation.as_ref().map(|r| r.reported),
+            history[0]
+                .input_reconciliation
+                .as_ref()
+                .map(|r| r.reported.get()),
             input
         );
-    }
-}
-
-#[derive(Debug, Default)]
-struct ManualClock(std::sync::atomic::AtomicI64);
-
-impl crate::session::Clock for ManualClock {
-    fn now(&self) -> verona_model::refs::Timestamp {
-        verona_model::refs::Timestamp::from_millis(self.0.load(std::sync::atomic::Ordering::SeqCst))
-    }
-}
-
-impl ManualClock {
-    fn set(&self, millis: i64) {
-        self.0.store(millis, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -458,7 +464,7 @@ impl ManualClock {
 async fn outage_skips_unhealthy_preference_across_resume_and_returns_at_deadline() {
     use verona_roles::resolve::Trace;
     let clock = Arc::new(ManualClock::default());
-    clock.set(1000);
+    clock.set(Timestamp::from_millis(1000));
     let mut h = harness_with_clock(
         vec![
             Turn::error(overload(Duration::from_secs(95))),
@@ -522,13 +528,13 @@ async fn outage_skips_unhealthy_preference_across_resume_and_returns_at_deadline
     providers.register("one", h.first.clone(), Credentials::None);
     providers.register("two", h.next.clone(), Credentials::None);
     let mut agent = AgentLoop::start_with_providers(session, setup, None, providers).unwrap();
-    clock.set(95999);
+    clock.set(Timestamp::from_millis(95999));
     agent.submit(&Item::text(Role::User, "during")).unwrap();
     assert_eq!(agent.run().await.unwrap().invocations.len(), 1);
     assert_eq!(h.first.requests().len(), 1);
     assert_eq!(h.next.requests().len(), 2);
 
-    clock.set(96000);
+    clock.set(Timestamp::from_millis(96000));
     agent
         .submit(&Item::text(Role::User, "at deadline"))
         .unwrap();

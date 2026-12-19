@@ -22,7 +22,7 @@ use verona_model::id::{ObjectRef, SessionId};
 use verona_store::{
     journal::SqliteJournal,
     layout::{OBJECTS_DIR, ProjectStore, SESSIONS_DIR, session_file},
-    objects::{Digest, FsObjectStore, ObjectStore},
+    objects::{FsObjectStore, ObjectStore},
     schema::StoreOptions,
 };
 use verona_telemetry::usage::UsageReport;
@@ -74,7 +74,7 @@ pub(crate) fn run(args: &UsageArgs, out: &mut impl Write) -> Result<()> {
         }
     } else {
         let identity = ProjectIdentity::resolve(args.cwd.as_deref().unwrap_or(Path::new(".")))?;
-        let project = layout.project_data(&identity);
+        let project = layout.project_data(&identity)?;
         add_project(
             &mut report,
             &catalog,
@@ -122,18 +122,18 @@ fn add_project(
         let (usage, version) =
             result.with_context(|| format!("reading session {id} in project {project}"))?;
         let prices = if let Some(version) = version {
-            if last_catalog
-                .as_ref()
-                .is_none_or(|(previous, _)| *previous != version)
-            {
-                let object = objects
-                    .get(&Digest::from_bytes(*version.digest()))
-                    .with_context(|| format!("reading catalog {version} for session {id}"))?;
-                let frozen = Catalog::thaw(&object.bytes)
-                    .with_context(|| format!("decoding catalog {version} for session {id}"))?;
-                last_catalog = Some((version, frozen));
-            }
-            &last_catalog.as_ref().expect("catalog just loaded").1
+            let cached = match last_catalog.take() {
+                Some(cached) if cached.0 == version => cached,
+                _ => {
+                    let object = objects
+                        .get(version.as_digest())
+                        .with_context(|| format!("reading catalog {version} for session {id}"))?;
+                    let frozen = Catalog::thaw(&object.bytes)
+                        .with_context(|| format!("decoding catalog {version} for session {id}"))?;
+                    (version, frozen)
+                }
+            };
+            &last_catalog.insert(cached).1
         } else {
             catalog
         };

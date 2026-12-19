@@ -14,6 +14,14 @@ use tempfile::TempDir;
 
 use super::memory::Memory;
 
+fn n(text: &str) -> CredentialName {
+    CredentialName::new(text).expect("valid credential name")
+}
+
+fn strings(names: Vec<CredentialName>) -> Vec<String> {
+    names.into_iter().map(String::from).collect()
+}
+
 fn store(temp: &TempDir, native: &Arc<Memory>, files: bool) -> CredentialStore {
     CredentialStore {
         directory: temp.path().join("credentials"),
@@ -33,28 +41,28 @@ fn native_list_reads_only_scoped_names_and_failed_keychain_never_downgrades() {
     let native = Arc::new(Memory::default());
     let a = store(&home, &native, false);
     let b = store(&other, &native, false);
-    assert_eq!(a.get("model").unwrap().map(|k| k.to_string()), None);
-    assert_eq!(a.list().unwrap(), Vec::<String>::new());
+    assert_eq!(a.get(&n("model")).unwrap().map(|k| k.to_string()), None);
+    assert_eq!(a.list().unwrap(), Vec::<CredentialName>::new());
     assert!(!a.directory.exists());
-    a.add("model", &ApiKey::new(" first-token ")).unwrap();
-    b.add("model", &ApiKey::new("second-token")).unwrap();
-    b.add("assistant", &ApiKey::new("third-token")).unwrap();
-    assert_eq!(a.list().unwrap(), ["model"]);
-    assert_eq!(b.list().unwrap(), ["assistant", "model"]);
+    a.add(&n("model"), &ApiKey::new(" first-token ")).unwrap();
+    b.add(&n("model"), &ApiKey::new("second-token")).unwrap();
+    b.add(&n("assistant"), &ApiKey::new("third-token")).unwrap();
+    assert_eq!(strings(a.list().unwrap()), ["model"]);
+    assert_eq!(strings(b.list().unwrap()), ["assistant", "model"]);
     assert_eq!(native.reads.load(Ordering::SeqCst), 0);
     assert_eq!(
-        a.get("model").unwrap().unwrap().expose_secret(),
+        a.get(&n("model")).unwrap().unwrap().expose_secret(),
         "first-token"
     );
-    assert!(a.remove("model").unwrap());
-    assert!(!a.remove("model").unwrap());
+    assert!(a.remove(&n("model")).unwrap());
+    assert!(!a.remove(&n("model")).unwrap());
     assert_eq!(
-        b.get("model").unwrap().unwrap().expose_secret(),
+        b.get(&n("model")).unwrap().unwrap().expose_secret(),
         "second-token"
     );
     native.locked.store(true, Ordering::SeqCst);
     let err = store(&other, &native, true)
-        .add("model", &ApiKey::new("private-token"))
+        .add(&n("model"), &ApiKey::new("private-token"))
         .unwrap_err();
     assert!(!format!("{err:?} {err}").contains("private-token"));
     assert_eq!(
@@ -79,12 +87,12 @@ fn a_headless_session_bus_may_have_a_service_no_service_or_a_locked_collection()
         store.platform = Platform::LinuxHeadless;
         assert_eq!(
             store
-                .add("custom", &ApiKey::new("synthetic"))
+                .add(&n("custom"), &ApiKey::new("synthetic"))
                 .map_err(|_| ()),
             expected
         );
         if expected.is_err() {
-            assert!(!store.directory.join(filename("custom")).exists());
+            assert!(!store.directory.join(filename(&n("custom"))).exists());
         }
     }
 }
@@ -97,11 +105,11 @@ fn file_backend_reopens_without_bus_state_and_requires_private_regular_files() {
     let changed = store(&temp, &native, false);
     assert_eq!(
         files
-            .add("provider", &ApiKey::new("synthetic-value"))
+            .add(&n("provider"), &ApiKey::new("synthetic-value"))
             .unwrap(),
         Backend::PrivateFile
     );
-    let file = files.directory.join(filename("provider"));
+    let file = files.directory.join(filename(&n("provider")));
     assert_eq!(
         fs::metadata(&files.directory).unwrap().permissions().mode() & 0o777,
         0o700
@@ -111,22 +119,26 @@ fn file_backend_reopens_without_bus_state_and_requires_private_regular_files() {
         0o600
     );
     assert_eq!(
-        changed.get("provider").unwrap().unwrap().expose_secret(),
+        changed
+            .get(&n("provider"))
+            .unwrap()
+            .unwrap()
+            .expose_secret(),
         "synthetic-value"
     );
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(files.get("provider").is_err());
+    assert!(files.get(&n("provider")).is_err());
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     fs::hard_link(&file, temp.path().join("extra")).unwrap();
-    assert!(files.get("provider").is_err());
+    assert!(files.get(&n("provider")).is_err());
     fs::remove_file(&file).unwrap();
     symlink(temp.path().join("extra"), &file).unwrap();
-    assert!(files.get("provider").is_err());
-    assert!(files.remove("provider").unwrap());
+    assert!(files.get(&n("provider")).is_err());
+    assert!(files.remove(&n("provider")).unwrap());
     assert!(temp.path().join("extra").exists());
     fs::set_permissions(&files.directory, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(files.get("other").is_err());
-    assert!(files.add("other", &ApiKey::new("replacement")).is_err());
+    assert!(files.get(&n("other")).is_err());
+    assert!(files.add(&n("other"), &ApiKey::new("replacement")).is_err());
     assert!(files.list().is_err());
 }
 
@@ -135,7 +147,7 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
     let temp = TempDir::new().unwrap();
     let native = Arc::new(Memory::default());
     let store = store(&temp, &native, false);
-    store.add("openai", &ApiKey::new("stored")).unwrap();
+    store.add(&n("openai"), &ApiKey::new("stored")).unwrap();
     let file = temp.path().join("key");
     fs::write(&file, "file").unwrap();
     let mut config = CredentialsConfig::default();
@@ -147,38 +159,40 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
             ..Default::default()
         },
     );
-    let by_file =
-        CredentialResolver::with_env(config.clone(), BTreeMap::new()).with_store(store.clone());
+    let by_file = CredentialResolver::with_env(config.clone(), BTreeMap::new(), None)
+        .with_store(store.clone());
     assert!(matches!(
-        by_file.resolve("openai").unwrap().source,
+        by_file.resolve(&"openai".into()).unwrap().source,
         KeySource::File(_)
     ));
     fs::write(file, "").unwrap();
     assert!(matches!(
-        by_file.resolve("openai").unwrap().source,
+        by_file.resolve(&"openai".into()).unwrap().source,
         KeySource::Helper(_)
     ));
     let by_env = CredentialResolver::with_env(
         config,
         BTreeMap::from([("OPENAI_API_KEY".into(), "env".into())]),
+        None,
     )
     .with_store(store.clone());
     assert!(matches!(
-        by_env.resolve("openai").unwrap().source,
+        by_env.resolve(&"openai".into()).unwrap().source,
         KeySource::Env(_)
     ));
     assert_eq!(
         by_env
             .with_override("openai", ApiKey::new("override"))
-            .resolve("openai")
+            .resolve(&"openai".into())
             .unwrap()
             .source,
         KeySource::Override
     );
     assert_eq!(native.reads.load(Ordering::SeqCst), 0);
-    let by_store = CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new())
-        .with_store(store);
-    let result = by_store.resolve("openai").unwrap();
+    let by_store =
+        CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
+            .with_store(store);
+    let result = by_store.resolve(&"openai".into()).unwrap();
     assert_eq!(result.source, KeySource::Stored);
     assert_eq!(result.key.expose_secret(), "stored");
 }
@@ -193,7 +207,10 @@ fn concurrent_first_writes_preserve_each_credential() {
             let store = &store;
             scope.spawn(move || {
                 store
-                    .add(&format!("key-{i}"), &ApiKey::new(format!("synthetic-{i}")))
+                    .add(
+                        &n(&format!("key-{i}")),
+                        &ApiKey::new(format!("synthetic-{i}")),
+                    )
                     .unwrap()
             });
         }
@@ -202,7 +219,7 @@ fn concurrent_first_writes_preserve_each_credential() {
     for i in 0..12 {
         assert_eq!(
             store
-                .get(&format!("key-{i}"))
+                .get(&n(&format!("key-{i}")))
                 .unwrap()
                 .unwrap()
                 .expose_secret(),
@@ -210,12 +227,19 @@ fn concurrent_first_writes_preserve_each_credential() {
         );
     }
     for name in ["", "../x", ".", "a/../b", "line\nbreak", "\x1b[31m"] {
-        assert!(store.add(name, &ApiKey::new("invalid-name")).is_err());
+        assert_eq!(
+            CredentialName::new(name),
+            Err(CredentialNameError),
+            "{name:?}"
+        );
     }
-    assert!(store.add("blank", &ApiKey::new("  ")).is_err());
+    assert!(store.add(&n("blank"), &ApiKey::new("  ")).is_err());
     assert!(
         store
-            .add("large", &ApiKey::new("x".repeat(MAX_CREDENTIAL_BYTES + 1)))
+            .add(
+                &n("large"),
+                &ApiKey::new("x".repeat(MAX_CREDENTIAL_BYTES + 1))
+            )
             .is_err()
     );
 }
@@ -230,11 +254,102 @@ proptest! {
         for (op,name,value) in actions {
             let reopened = store(&temp,&native,files);
             match op {
-                0 => { reopened.add(&name,&ApiKey::new(&value)).unwrap(); expected.insert(name,value); }
-                1 => prop_assert_eq!(reopened.remove(&name).unwrap(),expected.remove(&name).is_some()),
-                _ => prop_assert_eq!(reopened.get(&name).unwrap().map(|k| k.expose_secret().to_owned()),expected.get(&name).cloned()),
+                0 => { reopened.add(&n(&name),&ApiKey::new(&value)).unwrap(); expected.insert(name,value); }
+                1 => prop_assert_eq!(reopened.remove(&n(&name)).unwrap(),expected.remove(&name).is_some()),
+                _ => prop_assert_eq!(reopened.get(&n(&name)).unwrap().map(|k| k.expose_secret().to_owned()),expected.get(&name).cloned()),
             }
-            prop_assert_eq!(reopened.list().unwrap(),expected.keys().cloned().collect::<Vec<_>>());
+            prop_assert_eq!(strings(reopened.list().unwrap()),expected.keys().cloned().collect::<Vec<_>>());
         }
     }
+}
+
+#[test]
+fn a_credential_name_follows_the_store_rule_everywhere_it_is_built() {
+    let longest = format!("a{}", "-".repeat(MAX_NAME_BYTES - 1));
+    for valid in ["a", "openai", "Model.v2_x-y", "9lives", longest.as_str()] {
+        assert_eq!(n(valid).as_str(), valid);
+        let json = serde_json::to_string(valid).unwrap();
+        assert_eq!(serde_json::to_string(&n(valid)).unwrap(), json);
+        assert_eq!(
+            serde_json::from_str::<CredentialName>(&json).unwrap(),
+            n(valid)
+        );
+    }
+    let too_long = format!("{longest}a");
+    for invalid in [
+        "",
+        too_long.as_str(),
+        ".hidden",
+        "_private",
+        "-flag",
+        "openai/compat",
+        "two words",
+        "café",
+    ] {
+        assert_eq!(
+            CredentialName::new(invalid),
+            Err(CredentialNameError),
+            "{invalid:?}"
+        );
+        assert!(
+            serde_json::from_str::<CredentialName>(&serde_json::to_string(invalid).unwrap())
+                .is_err()
+        );
+    }
+    let hash = blake3::hash(b"issuer and resource");
+    let derived = CredentialName::from_hash(&hash);
+    assert_eq!(derived.as_str().len(), 64);
+    assert_eq!(CredentialName::new(derived.as_str()), Ok(derived));
+}
+
+#[test]
+fn a_stored_name_that_is_not_a_credential_name_is_a_name_error() {
+    let temp = TempDir::new().unwrap();
+    let native = Arc::new(Memory::default());
+    let files = store(&temp, &native, true);
+    files.add(&n("valid"), &ApiKey::new("synthetic")).unwrap();
+    let dir = Directory::open(&files.directory).unwrap().unwrap();
+    dir.write(&format!("key.{}", hex::encode("../x")), b"synthetic")
+        .unwrap();
+    drop(dir);
+    assert!(matches!(
+        files.list(),
+        Err(StoreError::Name(CredentialNameError))
+    ));
+    assert_eq!(
+        files.list().unwrap_err().to_string(),
+        CredentialNameError.to_string()
+    );
+}
+
+#[test]
+fn a_provider_id_that_is_not_a_credential_name_skips_the_store_and_oauth_steps() {
+    let temp = TempDir::new().unwrap();
+    let native = Arc::new(Memory::default());
+    let store = store(&temp, &native, false);
+    store.add(&n("openai"), &ApiKey::new("stored")).unwrap();
+    // A store that fails its privacy check stops the chain when it is
+    // consulted, so a resolution that ends in `NotFound` never opened it.
+    fs::set_permissions(&store.directory, fs::Permissions::from_mode(0o755)).unwrap();
+    let resolver =
+        CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
+            .with_store(store);
+    assert!(matches!(
+        resolver.resolve(&"openai".into()),
+        Err(crate::resolve::CredentialError::Store(StoreError::Files(_)))
+    ));
+    let error = resolver.resolve(&"openai/compat".into()).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            crate::resolve::CredentialError::NotFound { provider, checked }
+                if provider.as_str() == "openai/compat" && checked.is_empty()
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "no credentials for provider `openai/compat`; checked no sources (none configured)"
+    );
+    assert_eq!(native.reads.load(Ordering::SeqCst), 0);
 }

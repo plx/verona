@@ -26,6 +26,7 @@ url = { workspace = true }
 verona-commands = { workspace = true }
 verona-credentials = { workspace = true }
 verona-exec = { workspace = true }
+verona-provider = { workspace = true }
 verona-roles = { workspace = true }
 verona-tools = { workspace = true }
 verona-tools-session = { workspace = true }
@@ -34,9 +35,11 @@ verona-types = { workspace = true }
 [dev-dependencies]
 verona-credentials = { workspace = true, features = ["test-support"] }
 verona-config = { workspace = true }
+verona-model = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 wiremock = { workspace = true }
+tokio-util = { workspace = true }
 
 [lints]
 workspace = true

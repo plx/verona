@@ -45,6 +45,7 @@ fn invocation(s: &mut Session, last: usize) -> InvocationId {
         control_revision_ref: s.state().session.created_by.expect("session creation"),
         adapter_id: "scripted".into(),
         adapter_version: "1".into(),
+        wire_dialect: None,
         model_config_ref: s
             .put_json(&FrozenModelConfig {
                 config: ModelConfig::new("fixture"),
@@ -211,8 +212,8 @@ fn usage_survives_the_gap_between_observing_a_response_and_settling_it() {
     let before = reader.usage().unwrap();
     assert!(!before.invocations.contains_key(&unsent));
     assert_eq!(before.invocations[&sent].usage, counts);
-    assert_eq!(before.invocations[&sent].role, "main");
-    assert_eq!(before.invocations[&sent].model, "fixture");
+    assert_eq!(before.invocations[&sent].role.as_str(), "main");
+    assert_eq!(before.invocations[&sent].model.as_str(), "fixture");
     reconcile(&mut s).unwrap();
     assert_eq!(reader.usage().unwrap(), before);
 }

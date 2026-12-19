@@ -25,9 +25,19 @@ use verona_model::revision::{Trigger, TriggerKind};
 use verona_model::scope::{ClosureDisposition, Declaration, Scope, ScopeDraft};
 use verona_model::state::SessionState;
 use verona_model::transition::{
-    Append, ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, append, enter, finish,
+    Append, ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, TransitionError, append,
+    enter, finish,
 };
 use verona_tools::result::ToolResult;
+
+/// The trigger kind of the transition that opens a repair scope after a
+/// check fails. Spec 8.6's trigger kinds are an open set, and this one is
+/// recorded as [`TriggerKind::Other`].
+pub(crate) const CHECK_FAILED: &str = "check_failed";
+
+/// The trigger kind of the transition that finishes a repair scope after
+/// its check passes. Like [`CHECK_FAILED`], it is a [`TriggerKind::Other`].
+pub(crate) const CHECK_PASSED: &str = "check_passed";
 
 pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
     if call.name == "apply_patch"
@@ -73,6 +83,10 @@ pub(crate) fn policy_id() -> PolicyId {
     versioned("scope.after_edit_check")
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "every caller passes a literal name made of a-z, '.' and '_'"
+)]
 fn versioned(name: &str) -> PolicyId {
     PolicyId::new(name, 1).expect("valid built-in policy name")
 }
@@ -158,8 +172,15 @@ impl Check {
         }
         let settings = s.settings()?;
         for frame in stack.frames().iter().rev() {
+            #[expect(
+                clippy::expect_used,
+                reason = "the reducer puts only recorded attempts on the stack"
+            )]
             let attempt = state.attempts.get(frame.attempt_id).expect("stack attempt");
-            let scope = state.scopes.get(attempt.scope_id).expect("stack scope");
+            let scope = state
+                .scopes
+                .get(attempt.scope_id)
+                .ok_or(TransitionError::UnknownScope(attempt.scope_id))?;
             if let Some(frozen) = contract(s, scope)? {
                 // A checkout cannot retain authority through a repair scope
                 // after revocation. The host can independently permit exactly
@@ -386,7 +407,7 @@ impl Evidence<'_> {
                 marker_id: s.next_id(),
                 initial: vec![self.entry(&goal, Some(attempt))?],
                 decision: self.decision(ProposalKind::Enter, target, goal_ref),
-                trigger: Some(self.trigger("check_failed")),
+                trigger: Some(self.trigger(CHECK_FAILED)),
                 defined_by: self.at,
             },
         )?;
@@ -467,7 +488,7 @@ impl Evidence<'_> {
                 result_entry_id: s.next_id(),
                 operations: vec![],
                 decision: self.decision(ProposalKind::Finish, Some(attempt_id), structured),
-                trigger: Some(self.trigger("check_passed")),
+                trigger: Some(self.trigger(CHECK_PASSED)),
                 defined_by: self.at,
             },
             &rules,

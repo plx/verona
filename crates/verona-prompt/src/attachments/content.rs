@@ -56,6 +56,29 @@ pub(super) fn directory(
     })
 }
 
+// The block that carries a binary attachment of this category, or `None` when
+// the category cannot be attached. A new category must be placed here.
+fn media_block(category: BinaryCategory) -> Option<fn(MediaSource) -> ContentBlock> {
+    match category {
+        BinaryCategory::Image => Some(|source| ContentBlock::Image(ImageBlock { source })),
+        BinaryCategory::Pdf => Some(|source| {
+            ContentBlock::Document(DocumentBlock {
+                source,
+                title: None,
+                context: None,
+                enable_citations: false,
+            })
+        }),
+        BinaryCategory::Archive
+        | BinaryCategory::Audio
+        | BinaryCategory::Video
+        | BinaryCategory::Font
+        | BinaryCategory::Document
+        | BinaryCategory::Application
+        | BinaryCategory::Other => None,
+    }
+}
+
 pub(super) fn body(
     mut bytes: Vec<u8>,
     mention: &Mention,
@@ -65,18 +88,18 @@ pub(super) fn body(
     bytes.truncate(limits.source_bytes);
     let digest = (!clipped).then(|| blake3::hash(&bytes).to_hex().to_string());
     let magic = detect::BinaryInfo::identify(&bytes);
-    let classification = if matches!(magic.category, BinaryCategory::Image | BinaryCategory::Pdf) {
+    let classification = if media_block(magic.category).is_some() {
         Classification::Binary(magic)
     } else {
         detect::classify(&bytes)
     };
     if let Classification::Binary(info) = classification {
         let media_type = info.mime_type.unwrap_or(MediaType::OCTET_STREAM);
-        if !matches!(info.category, BinaryCategory::Image | BinaryCategory::Pdf)
-            || matches!(mention, Mention::Selection { .. })
-        {
+        let Some(block) =
+            media_block(info.category).filter(|_| !matches!(mention, Mention::Selection { .. }))
+        else {
             return Err(AttachmentError::Binary(media_type.into()));
-        }
+        };
         if clipped {
             return Ok(Body {
                 digest,
@@ -91,18 +114,9 @@ pub(super) fn body(
             media_type,
             data: BASE64_STANDARD.encode(&bytes),
         };
-        let content = match info.category {
-            BinaryCategory::Pdf => ContentBlock::Document(DocumentBlock {
-                source,
-                title: None,
-                context: None,
-                enable_citations: false,
-            }),
-            _ => ContentBlock::Image(ImageBlock { source }),
-        };
         return Ok(Body {
             digest,
-            content: Some(content),
+            content: Some(block(source)),
             truncation: None,
         });
     }
@@ -114,25 +128,23 @@ pub(super) fn body(
     .map_err(|error| AttachmentError::Binary(error.to_string()))?;
     let normalized = text::normalize_line_endings(&decoded);
     let mut omitted = clipped;
-    let mut preview = if let Mention::Selection { start, end, .. } = mention {
-        if *start == 0 || end < start {
-            return Err(AttachmentError::Range);
-        }
+    let mut preview = if let Mention::Selection { lines, .. } = mention {
+        let (start, end) = (lines.start().get(), lines.end().get());
         let mut selected = String::new();
         let mut last = 0;
-        for (index, line) in normalized.split_inclusive('\n').enumerate() {
-            last = index + 1;
-            if last >= *start {
+        for (number, line) in (1..).zip(normalized.split_inclusive('\n')) {
+            last = number;
+            if last >= start {
                 selected.push_str(line);
             }
-            if last == *end {
+            if last == end {
                 // A clipped final line may be incomplete. A newline proves a
                 // range ending here was gathered in full.
                 omitted = clipped && !line.ends_with('\n');
                 break;
             }
         }
-        if !clipped && *end > last {
+        if !clipped && end > last {
             return Err(AttachmentError::Range);
         }
         selected

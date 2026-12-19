@@ -286,6 +286,7 @@ fn prepared(s: &mut Session, bytes: &[u8], source_map: Option<ObjectRef>) -> Str
         control_revision_ref: s.event_ref(s.next_id()),
         adapter_id: "fixture".into(),
         adapter_version: "1".into(),
+        wire_dialect: None,
         model_config_ref: s
             .put_json(&json!({"model":"fixture"}))
             .expect("store model settings"),

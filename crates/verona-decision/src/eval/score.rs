@@ -9,8 +9,8 @@ use std::{collections::BTreeMap, time::Duration};
 use serde::Serialize;
 
 use super::{
-    Actor, Case, Corpus, Disposition, Error, Label, Route, Sample, Severity, Split,
-    policy::{Assessment, Strategy},
+    Actor, Case, Corpus, Disposition, EvalError, Label, Route, Sample, Severity, Split,
+    policy::{Assessment, Cutoffs, Strategy},
     run::{Job, Observation, Plan, Status, fits},
 };
 
@@ -22,8 +22,8 @@ pub struct Report {
     pub freeze: String,
     /// Original configuration, including the source revision.
     pub plan: Plan,
-    /// Optional exploratory cutoffs (top probability, confidence).
-    pub thresholds: Option<(f64, f64)>,
+    /// Optional exploratory cutoffs, written as `[probability, confidence]`.
+    pub thresholds: Option<Cutoffs>,
     /// Individual results in plan order, including skipped and missing trials.
     pub cases: Vec<Scored>,
     /// Disjoint groups. Numbers are counts, never rates without denominators.
@@ -296,10 +296,10 @@ fn score_one(
     sample: Sample,
     job: &Job,
     observation: Option<&Observation>,
-    thresholds: Option<(f64, f64)>,
-) -> Result<Scored, Error> {
+    thresholds: Option<Cutoffs>,
+) -> Result<Scored, EvalError> {
     let policy = match thresholds {
-        Some((p, c)) => job.policy.with_thresholds(p, c)?,
+        Some(cutoffs) => job.policy.with_thresholds(cutoffs),
         None => job.policy,
     };
     let baseline = policy.strategy() == Strategy::Deterministic;
@@ -309,12 +309,14 @@ fn score_one(
         if obs.id != job.id
             || (obs.status == Status::Answered && !baseline) != obs.response.is_some()
         {
-            return Err(Error::Invalid("observation identity or status"));
+            return Err(EvalError::Invalid("observation identity or status"));
         }
         if let Some(response) = &obs.response
             && !fits(response, &policy.questions())
         {
-            return Err(Error::Invalid("answer does not match the frozen questions"));
+            return Err(EvalError::Invalid(
+                "answer does not match the frozen questions",
+            ));
         }
         if obs.status == Status::Answered && (!truncated || baseline) {
             let answers = obs
@@ -352,13 +354,13 @@ pub fn report(
     plan: &Plan,
     records: &BTreeMap<String, Observation>,
     frozen: Option<&str>,
-    thresholds: Option<(f64, f64)>,
-) -> Result<Report, Error> {
+    thresholds: Option<Cutoffs>,
+) -> Result<Report, EvalError> {
     let freeze = plan.freeze(corpus)?;
     if frozen.is_some_and(|f| f != freeze)
         || (plan.split == Split::Holdout && (thresholds.is_some() || frozen.is_none()))
     {
-        return Err(Error::Invalid(
+        return Err(EvalError::Invalid(
             "a holdout requires its original freeze and fixed thresholds",
         ));
     }

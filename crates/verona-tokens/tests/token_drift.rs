@@ -1,6 +1,12 @@
 //! Compare single-message offline estimates to the actual count transport (#245).
 //! The live test requires explicit opt-in. Every other test uses local fixtures.
 
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the opt-in live test reads its switch, key and report files from the environment"
+)]
+
 use std::{env, fs::OpenOptions, io::Write, time::Duration};
 
 use proptest::prelude::*;
@@ -9,7 +15,6 @@ use tokio::time::timeout;
 use verona_provider::{
     adapter::{Credentials, Secret},
     http::{HttpClient, HttpConfig, ProxyConfig},
-    request::ModelId,
 };
 use verona_provider_anthropic::client::AnthropicClient;
 use verona_tokens::{
@@ -17,6 +22,7 @@ use verona_tokens::{
     endpoint::InputEstimate,
     estimator::{CountMessage, CountRequest, TokenEstimator},
 };
+use verona_types::{BilledTokens, ModelId};
 
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -114,7 +120,11 @@ impl Report {
         use std::fmt::Write as _;
         let row = match (estimate, count) {
             (Some(prediction), Some(measured)) if measured > 0 => {
-                let result = prediction.reconcile(measured, margin(measured));
+                // The count endpoint answers in the provider's own units.
+                let result = prediction.reconcile(
+                    BilledTokens::new(measured),
+                    BilledTokens::new(margin(measured)),
+                );
                 self.drift |= result.outside_margin;
                 let status = if result.outside_margin { "drift" } else { "ok" };
                 format!(
@@ -160,11 +170,11 @@ async fn measure(client: &AnthropicClient, credentials: &Credentials, ids: &[Str
             let tokens = offline.count_user_message(text).tokens;
             let estimate = InputEstimate {
                 provider: "anthropic".into(),
-                model: name.clone(),
+                model: model.clone(),
                 family: offline.family().clone(),
                 preamble_override: None,
                 baseline: tokens,
-                estimated: tokens,
+                estimated: tokens.as_uncalibrated_billed(),
             };
             let input = CountRequest {
                 model: name.clone(),
@@ -177,7 +187,7 @@ async fn measure(client: &AnthropicClient, credentials: &Credentials, ids: &[Str
             // Never include a provider error body or credentials in a report.
             let count = match timeout(Duration::from_secs(10), endpoint.count_request(&input)).await
             {
-                Ok(Ok(Some(value))) if value.is_exact() => Some(value.tokens),
+                Ok(Ok(Some(value))) if value.is_exact() => Some(value.tokens.get()),
                 _ => None,
             };
             report.record(name, sample, Some(&estimate), count);
@@ -245,7 +255,7 @@ async fn fixture(ids: &[String], response: impl Fn(u64, usize) -> ResponseTempla
                 .and(body_json(json!({
                     "model":name, "messages":[{"role":"user","content":text}]
                 })))
-                .respond_with(response(offline.count_user_message(text).tokens, i))
+                .respond_with(response(offline.count_user_message(text).tokens.get(), i))
                 .expect(1)
                 .mount(&server)
                 .await;

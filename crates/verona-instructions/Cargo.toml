@@ -9,14 +9,16 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+verona-types = { workspace = true }
 pulldown-cmark = { workspace = true }
 blake3 = { workspace = true }
-ignore = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

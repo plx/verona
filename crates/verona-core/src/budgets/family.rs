@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use verona_catalog::model::Catalog;
+use verona_config::schema::BUDGETS;
 use verona_model::{
     id::{AttemptId, ObjectRef, ScopeId, Seq, SessionId},
     refs::Timestamp,
     session::SessionChildOf,
 };
-use verona_store::objects::Digest;
 use verona_types::Usd;
 
 use super::{Limits, Meter, Metric, Quota, Spend};
@@ -57,12 +57,12 @@ impl Totals {
         self.iterations = self.iterations.saturating_add(other.iterations);
     }
 
-    pub(super) fn value(self, metric: Metric, age: u64) -> Option<u64> {
+    pub(super) fn value(self, metric: Metric, age: Duration) -> Option<u64> {
         match metric {
             Metric::Tokens => self.tokens,
             Metric::CostMicrousd => self.usd.map(|usd| usd.floor_micro_usd().get()),
             Metric::Iterations => Some(self.iterations),
-            Metric::ElapsedMs => Some(age),
+            Metric::ElapsedMs => Some(u64::try_from(age.as_millis()).unwrap_or(u64::MAX)),
         }
     }
 }
@@ -72,7 +72,8 @@ pub(super) struct Target {
     pub scope: Option<ScopeId>,
     pub quota: Quota,
     pub spend: Totals,
-    pub age: u64,
+    /// Wall-clock time since the scope started, by the session's clock.
+    pub age: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -139,7 +140,7 @@ impl Peer {
                 self.catalog = None;
                 self.catalog_ref = settings.catalog_ref;
             }
-            self.meter.limits = Limits::parse(settings.ambient.get("budgets"))?;
+            self.meter.limits = Limits::parse(settings.ambient.get(BUDGETS.name))?;
             self.meter.config_version = Some(version);
         }
         Ok(())
@@ -158,7 +159,7 @@ impl Peer {
                 let object = self
                     .session
                     .store()
-                    .get(&Digest::from_bytes(*reference.digest()))
+                    .get(reference.as_digest())
                     .map_err(SettingsError::from)?;
                 Catalog::thaw(&object.bytes).map_err(RoleError::from)?
             } else {
@@ -288,7 +289,7 @@ impl Family {
                     scope: *scope,
                     quota: *quota,
                     spend: Totals::default(),
-                    age: 0,
+                    age: Duration::ZERO,
                 });
             }
         }
@@ -326,9 +327,11 @@ impl Family {
         if !added.contains(&local) {
             return Err(LoopError::BudgetFamily("unlinked child session".into()));
         }
-        let now = session.env().clock.now().as_millis();
+        let now = session.env().clock.now();
         for id in order.into_iter().rev() {
-            let mut n = nodes.remove(&id).expect("node visited once");
+            let mut n = nodes.remove(&id).ok_or_else(|| {
+                LoopError::BudgetFamily("visited session missing from the session tree".into())
+            })?;
             // With the dispatch lease held, any unresolved dispatch predates
             // this owner. Until recovery records its outcome, billing is unknown.
             if self.permit.is_some() {
@@ -340,13 +343,13 @@ impl Family {
             }
             if let Some(scopes) = lineage.get(&id) {
                 for &(scope, quota) in scopes.iter().filter(|(_, q)| *q != Quota::default()) {
-                    let start = n.started.get(&scope).map_or(now, |at| at.as_millis());
+                    let start = n.started.get(&scope).copied().unwrap_or(now);
                     targets.push(Target {
                         owner: (id != local).then_some(id),
                         scope,
                         quota,
                         spend: n.totals.get(&scope).copied().unwrap_or_default(),
-                        age: u64::try_from(now.saturating_sub(start)).unwrap_or_default(),
+                        age: now.saturating_duration_since(start),
                     });
                 }
             }
@@ -354,9 +357,9 @@ impl Family {
                 && id != root
             {
                 let total = n.totals.get(&None).copied().unwrap_or_default();
-                let parent = nodes
-                    .get_mut(&p.parent_session_id)
-                    .expect("parent visited after descendants");
+                let parent = nodes.get_mut(&p.parent_session_id).ok_or_else(|| {
+                    LoopError::BudgetFamily("parent session missing from the session tree".into())
+                })?;
                 for scope in parent.scopes(p.parent_attempt_id) {
                     parent.totals.entry(scope).or_default().add(total);
                 }

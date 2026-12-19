@@ -19,14 +19,16 @@ use verona_model::{
     transition::ContextTransition,
 };
 use verona_protocol::{
-    command::{CommandId, InputPart},
+    command::{CommandId, Effort, InputPart},
     event::{
-        ClientEvent, Disposition, Durable, DurableEvent, ToolCallStatus, ToolContent, ToolOutput,
+        ClientEvent, Durable, DurableEvent, FileDiff, Rendering, ToolCallStatus, ToolContent,
+        ToolOutput,
     },
 };
 use verona_provider::event::DecodedResponse;
-use verona_store::objects::{Digest, ObjectStore};
-use verona_tools::result::{ToolContent as ResultContent, ToolResult};
+use verona_store::objects::ObjectStore;
+use verona_tools::result::{ClientRendering, ToolContent as ResultContent, ToolResult};
+use verona_types::{ProviderId, RoleId};
 
 use super::ApiError;
 use crate::{r#loop::FailureRecord, prepare::FrozenModelConfig, roles::RecordedResolution, stream};
@@ -35,7 +37,7 @@ pub(super) fn read_object<T: DeserializeOwned>(
     store: &dyn ObjectStore,
     reference: ObjectRef,
 ) -> Result<T, ApiError> {
-    let object = store.get(&Digest::from_bytes(*reference.digest()))?;
+    let object = store.get(reference.as_digest())?;
     Ok(serde_json::from_slice(&object.bytes)?)
 }
 
@@ -114,10 +116,13 @@ fn message_event(
     }
 }
 
-fn output(result: ToolResult) -> Result<ToolOutput, ApiError> {
-    let mut content = Vec::new();
-    for block in result.content {
-        content.push(match block {
+// Both matches are exhaustive over the tool layer's enums, so a variant added
+// there fails to compile here until the protocol mirror can carry it.
+fn output(result: ToolResult) -> ToolOutput {
+    let content = result
+        .content
+        .into_iter()
+        .map(|block| match block {
             ResultContent::Text { text } => ToolContent::Text { text },
             ResultContent::Image { media_type, data } => ToolContent::Image { media_type, data },
             ResultContent::Document {
@@ -129,18 +134,26 @@ fn output(result: ToolResult) -> Result<ToolOutput, ApiError> {
                 data,
                 title,
             },
-            _ => return Err(ApiError::Unsupported("tool output block")),
-        });
-    }
-    let rendering = result
-        .rendering
-        .map(|r| serde_json::from_value(serde_json::to_value(r)?))
-        .transpose()?;
-    Ok(ToolOutput {
+        })
+        .collect();
+    let rendering = result.rendering.map(|rendering| match rendering {
+        ClientRendering::Text { text } => Rendering::Text { text },
+        ClientRendering::Markdown { text } => Rendering::Markdown { text },
+        ClientRendering::Diff { files } => Rendering::Diff {
+            files: files
+                .into_iter()
+                .map(|file| FileDiff {
+                    path: file.path,
+                    unified: file.unified,
+                })
+                .collect(),
+        },
+    });
+    ToolOutput {
         content,
         structured: result.structured,
         rendering,
-    })
+    }
 }
 
 /// Inspect full journal facts that are needed to project events after a cursor.
@@ -153,7 +166,7 @@ pub(super) fn project(
     let command = client_id(&row);
     let at = row.event_ref();
     let seq = row.seq;
-    let time = row.recorded_at.as_millis();
+    let time = row.recorded_at;
     let attribution = row.attribution.clone().unwrap_or_default();
     let event = AnyEvent::from_raw(row)?;
     state.apply(&event)?;
@@ -212,7 +225,7 @@ pub(super) fn project(
             Durable::ToolCallStarted {
                 operation: op.id,
                 invocation,
-                call: call.id.into(),
+                call: call.id,
                 tool: call.name,
                 arguments: call.arguments,
             }
@@ -258,7 +271,7 @@ fn settled_tool(
     let (result, denied) = if let Some(reference) = settled.result_ref {
         let value: serde_json::Value = read_object(store, reference)?;
         let denied = value.get("denial").is_some_and(|v| !v.is_null());
-        (output(serde_json::from_value(value)?)?, denied)
+        (output(serde_json::from_value(value)?), denied)
     } else {
         (ToolOutput::default(), false)
     };
@@ -317,9 +330,9 @@ fn unknown_tool(
         return Ok(None);
     }
     let result = if let Some(reference) = unknown.reason_ref {
-        let object = store.get(&Digest::from_bytes(*reference.digest()))?;
+        let object = store.get(reference.as_digest())?;
         if let Ok(result) = serde_json::from_slice::<ToolResult>(&object.bytes) {
-            output(result)?
+            output(result)
         } else if object.meta.media_type == verona_types::MediaType::TEXT_UTF8 {
             ToolOutput::text(String::from_utf8(object.bytes)?)
         } else {
@@ -353,7 +366,7 @@ fn item_headline(outcome: &Outcome, projection: &Projection, t: &ContextTransiti
             (ActorRef::Harness, [SourceRef::Operation { .. }]) => t
                 .trigger
                 .as_ref()
-                .is_some_and(|trigger| trigger.kind.as_str() == "check_passed"),
+                .is_some_and(|trigger| trigger.kind.as_str() == crate::checks::CHECK_PASSED),
             _ => false,
         }
 }
@@ -379,7 +392,7 @@ fn scope_change(
         let Some(scope) = state.scopes.get(attempt.scope_id) else {
             return Ok(None);
         };
-        let object = store.get(&Digest::from_bytes(*scope.shown_goal_ref().digest()))?;
+        let object = store.get(scope.shown_goal_ref().as_digest())?;
         let goal = if object.meta.media_type == verona_types::MediaType::JSON {
             serde_json::from_slice(&object.bytes)?
         } else if super::model_scope_goal(state, scope)
@@ -400,8 +413,6 @@ fn scope_change(
         let Some(attempt) = state.attempts.get(closure.attempt_id) else {
             return Ok(None);
         };
-        let disposition: Disposition =
-            serde_json::from_value(serde_json::to_value(closure.disposition)?)?;
         let headline = closure
             .outcome_id
             .and_then(|id| state.context.outcome(id))
@@ -410,14 +421,14 @@ fn scope_change(
                 Some((p.content_ref?, item_headline(outcome, p, t)))
             })
             .map(|(reference, is_item)| {
-                let object = store.get(&Digest::from_bytes(*reference.digest()))?;
+                let object = store.get(reference.as_digest())?;
                 headline_text(String::from_utf8(object.bytes)?, is_item)
             })
             .transpose()?;
         Ok(Some(Durable::ScopeClosed {
             scope: attempt.scope_id,
             attempt: attempt.id,
-            disposition,
+            disposition: closure.disposition.into(),
             outcome: closure.outcome_id,
             headline,
         }))
@@ -429,13 +440,16 @@ fn scope_change(
 pub(super) fn frozen_identity(
     store: &dyn ObjectStore,
     input: &InvocationInput,
-) -> Result<(FrozenModelConfig, String, String), ApiError> {
+) -> Result<(FrozenModelConfig, RoleId, ProviderId), ApiError> {
     let frozen: FrozenModelConfig = read_object(store, input.model_config_ref)?;
     let (role, provider) = if let Some(reference) = frozen.role_resolution_ref {
         let resolution: RecordedResolution = read_object(store, reference)?;
-        (resolution.role.to_string(), resolution.provider.to_string())
+        (resolution.role, resolution.provider)
     } else {
-        ("main".to_owned(), input.adapter_id.clone())
+        (
+            RoleId::new("main"),
+            crate::roles::primary_provider(&input.adapter_id),
+        )
     };
     Ok((frozen, role, provider))
 }
@@ -450,14 +464,13 @@ fn invocation_started(
         .config
         .reasoning
         .and_then(|r| r.effort)
-        .map(|e| serde_json::from_value(serde_json::to_value(e)?))
-        .transpose()?;
+        .map(Effort::from);
     Ok(Durable::InvocationStarted {
         invocation: input.invocation_id,
         attempt,
         role,
         provider,
-        model: frozen.config.model.to_string(),
+        model: frozen.config.model,
         effort,
     })
 }
@@ -504,6 +517,14 @@ mod tests {
                 json!([{"kind":"attachment_path","path":"/w/notes#L12"}]),
                 vec![InputPart::AttachmentPath {
                     path: "/w/notes#L12".into(),
+                    lines: None,
+                }],
+            ),
+            (
+                json!([{"kind":"attachment_path","path":"/w/a.rs","lines":{"start":10,"end":20}}]),
+                vec![InputPart::AttachmentPath {
+                    path: "/w/a.rs".into(),
+                    lines: verona_protocol::command::LineRange::new(10, 20),
                 }],
             ),
         ] {
@@ -543,6 +564,52 @@ mod tests {
             "Already plain",
         ] {
             assert_eq!(headline_text(original.into(), true).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn tool_output_mirrors_every_content_and_rendering_variant() {
+        use crate::r#loop::{FIXTURE_SECRET, every_tool_output};
+        use base64::prelude::{BASE64_STANDARD, Engine as _};
+
+        let content = vec![
+            ToolContent::Text {
+                text: format!("text {FIXTURE_SECRET}"),
+            },
+            ToolContent::Image {
+                media_type: "image/png".into(),
+                data: BASE64_STANDARD.encode(format!("image {FIXTURE_SECRET}")),
+            },
+            ToolContent::Document {
+                media_type: "text/plain".into(),
+                data: BASE64_STANDARD.encode("plain document"),
+                title: format!("{FIXTURE_SECRET}.txt"),
+            },
+        ];
+        let renderings = [
+            Rendering::Text {
+                text: format!("text {FIXTURE_SECRET}"),
+            },
+            Rendering::Markdown {
+                text: format!("*{FIXTURE_SECRET}*"),
+            },
+            Rendering::Diff {
+                files: vec![FileDiff {
+                    path: format!("{FIXTURE_SECRET}.rs"),
+                    unified: format!("+{FIXTURE_SECRET}\n"),
+                }],
+            },
+        ];
+        let results = every_tool_output();
+        assert_eq!(results.len(), renderings.len());
+        for (result, rendering) in results.into_iter().zip(renderings) {
+            // The serde round trip this conversion replaced produced the same
+            // wire form.
+            let sent = serde_json::to_value(&result.rendering).unwrap();
+            let output = output(result);
+            assert_eq!(output.content, content);
+            assert_eq!(serde_json::to_value(&output.rendering).unwrap(), sent);
+            assert_eq!(output.rendering, Some(rendering));
         }
     }
 }

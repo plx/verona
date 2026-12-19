@@ -18,6 +18,7 @@ verona-permissions = { workspace = true }
 verona-prompt = { workspace = true }
 verona-roles = { workspace = true }
 verona-tools = { workspace = true }
+verona-types = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

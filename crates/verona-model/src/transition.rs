@@ -1954,22 +1954,18 @@ impl From<StackError> for TransitionError {
 #[cfg(test)]
 mod tests {
     use serde_json::Map;
-    use uuid::Uuid;
 
     use super::*;
     use crate::apply::{AnyEvent, ApplyError, Payload, SCHEMA_VERSION};
     use crate::control::ApprovalMode;
     use crate::epoch::{Epoch, EpochReason};
     use crate::event::{JournalEvent, SessionEvent};
-    use crate::id::{Id, PolicyId, ProtocolGroupId, Seq, SequentialIdGen};
+    use crate::fold::harness::id;
+    use crate::id::{PolicyId, ProtocolGroupId, Seq, SequentialIdGen};
     use crate::operation::OperationRecord;
     use crate::outcome::{Elided, Projection, Rung};
     use crate::refs::{ActorRef, Timestamp};
     use crate::scope::{Declaration, ScopeDraft};
-
-    fn id<T: Id>(n: u128) -> T {
-        T::from_uuid(Uuid::from_u128(n))
-    }
 
     fn ses() -> SessionId {
         id(1)
@@ -2057,7 +2053,7 @@ mod tests {
                 session_id: ses(),
                 seq: Seq::new(seq),
                 recorded_at: Timestamp::from_millis(
-                    1_765_400_000_000 + i64::try_from(seq).unwrap(),
+                    1_765_400_000_000_i64.saturating_add_unsigned(seq),
                 ),
                 occurred_at: None,
                 kind: data.kind(),

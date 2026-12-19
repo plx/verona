@@ -39,6 +39,10 @@ pub(super) struct Definition {
 }
 
 impl Definition {
+    #[expect(
+        clippy::expect_used,
+        reason = "each fixed definition has instructions and at least two options with unique labels, which the policy tests build"
+    )]
     pub(super) fn question(&self) -> DecisionQuestion {
         DecisionQuestion::choice(
             self.instructions,

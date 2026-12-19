@@ -1,5 +1,11 @@
 //! Parallel session workspaces with disposable Git repositories (#216).
 
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests build fixture repositories with the git command, which needs the parent's PATH"
+)]
+
 use std::{
     fs,
     path::{Path, PathBuf},

@@ -78,7 +78,10 @@ pub(super) async fn resolve(
     uri: &Uri,
     text: &str,
 ) -> Result<Range, ToolError> {
-    let name = args.symbol.as_deref().expect("validated name");
+    let name = args
+        .symbol
+        .as_deref()
+        .ok_or_else(|| ToolError::invalid_arguments("This operation needs a symbol."))?;
     if args.occurrence.is_none()
         && matches!(
             client.capabilities().document_symbol_provider,
@@ -120,7 +123,8 @@ fn find(
     inside: Option<Range>,
 ) -> Result<Range, ToolError> {
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    let width = u32::try_from(name.encode_utf16().count()).expect("bounded symbol");
+    let width = u32::try_from(name.encode_utf16().count())
+        .map_err(|_| ToolError::invalid_arguments("The symbol name is too long."))?;
     let mut found = None;
     let mut seen = 0;
     let mut previous = 0;
@@ -160,10 +164,9 @@ fn advance(position: &mut Position, text: &str) {
                 position.line += 1;
                 position.character = 0;
             }
-            _ => {
-                position.character +=
-                    u32::try_from(c.len_utf16()).expect("one or two UTF-16 units");
-            }
+            // A character outside the Basic Multilingual Plane takes two
+            // UTF-16 code units.
+            _ => position.character += if u32::from(c) > 0xFFFF { 2 } else { 1 },
         }
         cr = c == '\r';
     }

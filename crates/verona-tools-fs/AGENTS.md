@@ -11,9 +11,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `std::fs` on a path the model gave. Only `glob`, `list` and `grep` walk
   host files, after `Environment::has_host_files`.
 - `FileKind` and its `From<FileType>` impl are `verona-exec`'s, and
-  `list::kind_suffix` is the one listing mark for a kind. Today `FileChange`
-  (`crates/verona-tools-fs/src/watch.rs`) duplicates the one in
-  `verona-prompt` (#777).
+  `list::kind_suffix` is the one listing mark for a kind.
+- Owns `FileChange` (`crates/verona-tools-fs/src/watch.rs`), which
+  `verona-prompt` notices carry. Its snake_case names are model-visible
+  text: keep them byte-identical.
 
 ## Rules
 
@@ -26,9 +27,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A new or renamed tool joins each `verona-core` name list that REVIEW.md
   names, or silently loses that check (#765, #766).
 - Model-facing text is stable: the read tool's line prefix and
-  `strip_line_numbers` change together. Today grep shows byte caps in whole
-  KiB rounded down (#774), and the two `display_path` helpers disagree
-  (#771).
+  `strip_line_numbers` change together, every workspace path is shown with
+  `Roots::display`, and a tool description states a limit with
+  `ByteSize`'s exact `Display`.
 - A walk builds its walker with `IgnoreOptions::filtered_walk` and
   `ToolContext::read_filter`. Walks, searches, images and PDFs run in
   `spawn_blocking` and check cancellation. Today write and edit run
@@ -36,9 +37,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `LineEnding` here is the one line-ending type; the patch tool uses it.
-  `ContentDigest` (`crates/verona-tools-fs/src/state.rs`) duplicates
-  `verona-tokens`' until #760, and paths are `PathBuf` until #771.
+- Byte limits are `verona_types::ByteSize`. `LineEnding` here is the one
+  line-ending type; the patch tool uses it.
+  `FileSnapshot.digest` is a `verona_types::Blake3Digest`, and paths are
+  `PathBuf`.
+- read's `offset` is a `LineNumber` once `Request::new` checks it. grep's
+  `offset` counts results to skip and is not a line number.
 
 ## Tests
 

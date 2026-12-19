@@ -177,6 +177,10 @@ impl AgentLoop {
                 self.session.env().clock.now(),
             )?
             .primary;
+        #[expect(
+            clippy::expect_used,
+            reason = "the resolver chooses only among registered providers"
+        )]
         let provider = self
             .providers
             .get(&choice.provider)
@@ -187,25 +191,14 @@ impl AgentLoop {
         };
         let estimate = self.input_estimate(
             &prepared.request,
-            choice.provider.as_str(),
+            &choice.provider,
             &provider.adapter.info(),
             prepared.input.preamble_ref,
             true,
         )?;
-        let Some(model) = self
-            .providers
-            .catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
-        else {
-            return Ok(None);
-        };
-        let limits = fit_thresholds(
-            model,
-            &prepared.request.output,
-            crate::prepare::DEFAULT_SOFT_PERCENT,
-        )
-        .expect("valid percentage");
-        if estimate.estimated > limits.budget_tokens() || deadline.elapsed() {
+        if !self.summary_fits(&choice, &prepared.request, estimate.estimated.get())
+            || deadline.elapsed()
+        {
             return Ok(None);
         }
 
@@ -215,7 +208,14 @@ impl AgentLoop {
         dispatch.deadline = deadline;
         invocations.push(invocation);
         let (observed, output) = self
-            .send_summary(dispatch, &choice, &provider, prepared.lowered, &estimate)
+            .send_summary(
+                dispatch,
+                &choice,
+                &provider,
+                prepared.lowered,
+                &estimate,
+                op.context.cancellation(),
+            )
             .await?;
         let Some(output) = output else {
             return Ok(Some(Outcome {
@@ -245,6 +245,26 @@ impl AgentLoop {
         }))
     }
 
+    /// Whether `estimated` input tokens fit the summarizer model's budget. A
+    /// model the catalog does not list never fits.
+    fn summary_fits(
+        &self,
+        choice: &Resolution,
+        request: &CanonicalRequest,
+        estimated: u64,
+    ) -> bool {
+        let Some(model) = self.providers.catalog.get(&choice.provider, &choice.model) else {
+            return false;
+        };
+        #[expect(
+            clippy::expect_used,
+            reason = "fit_thresholds caps the soft percent at 100, so the soft threshold never exceeds the budget"
+        )]
+        let limits = fit_thresholds(model, &request.output, crate::prepare::DEFAULT_SOFT_PERCENT)
+            .expect("valid percentage");
+        estimated <= limits.budget_tokens()
+    }
+
     fn prepare_summary(
         &self,
         operation_id: OperationId,
@@ -253,17 +273,13 @@ impl AgentLoop {
         choice: &Resolution,
         provider: &RoleProvider,
     ) -> Result<Option<PreparedInvocation>, LoopError> {
-        let Some(model) = self
-            .providers
-            .catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
-        else {
+        let Some(model) = self.providers.catalog.get(&choice.provider, &choice.model) else {
             return Ok(None);
         };
         let mut config = model_config(
             &ModelConfig::new(choice.model.as_str()),
             choice,
-            &provider.adapter.info().id,
+            &*provider.adapter,
         )?;
         // No role parameter can add tools or override the isolated input.
         if model.kind != ModelKind::Llm
@@ -273,7 +289,7 @@ impl AgentLoop {
             return Ok(None);
         }
         config.tool_choice = ToolChoice::None;
-        let max = u32::try_from(model.output_limit.min(1024)).expect("bounded");
+        let max = u32::try_from(model.output_limit).map_or(1024, |limit| limit.min(1024));
         config.output.max_output_tokens =
             Some(config.output.max_output_tokens.unwrap_or(max).min(max));
         let session = &self.session;

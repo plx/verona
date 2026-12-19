@@ -4,6 +4,7 @@ mod arguments;
 mod assessments;
 mod handoff;
 mod progress;
+mod refusals;
 mod scripts;
 mod search;
 mod shadow_capture;
@@ -15,7 +16,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use tokio::sync::Notify;
 use verona_content::item::Role;
-use verona_context::spill::{SpillHandle, SpillLimits};
+use verona_context::spill::SpillLimits;
 use verona_exec::local::LocalEnvironment;
 use verona_model::id::Seq;
 use verona_model::operation::OperationState;
@@ -30,6 +31,7 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolError;
 use verona_tools::tool::Tool;
+use verona_types::{Blake3Digest, SpillHandle};
 
 use super::*;
 use crate::r#loop::{LoopConfig, LoopSetup, LoopStop};
@@ -168,8 +170,8 @@ fn two_turns(turn: Turn, last: &str) -> Script {
 
 fn recorded(agent: &AgentLoop, id: OperationId) -> Value {
     let record = agent.session().state().operations.get(id).unwrap();
-    let digest = Digest::from_bytes(*record.result_ref.unwrap().digest());
-    let object = agent.session().store().get(&digest).unwrap();
+    let reference = record.result_ref.unwrap();
+    let object = agent.session().store().get(reference.as_digest()).unwrap();
     serde_json::from_slice(&object.bytes).unwrap()
 }
 
@@ -211,7 +213,7 @@ async fn reads_overlap_and_results_commit_in_call_order_across_write_barriers() 
             recorded(&agent, id)["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .to_string()
+                .to_owned()
         })
         .collect::<Vec<_>>();
     assert_eq!(ordered, ["first", "second", "change", "after"]);
@@ -381,14 +383,12 @@ async fn timeouts_cancel_the_tool_and_large_text_has_a_retrievable_handle() {
 
 #[tokio::test]
 async fn a_directory_search_and_a_direct_read_observe_the_same_protections() {
-    use verona_model::id::{IdGen, SessionId, SystemIdGen};
     use verona_tools_fs::{grep::GrepTool, read::ReadTool, state::FileStateTracker};
-    let unique: SessionId = SystemIdGen.next_id();
-    let dir = std::env::temp_dir().join(format!("verona-schedule-{unique}"));
-    std::fs::create_dir(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     std::fs::write(dir.join("visible.txt"), "marker PUBLIC").unwrap();
     std::fs::write(dir.join("private.key"), "marker PRIVATE").unwrap();
-    let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&dir).unwrap());
+    let env: SharedEnvironment = Arc::new(LocalEnvironment::new(dir).unwrap());
     let turn = Turn::new()
         .tool_call(
             "a",
@@ -414,7 +414,7 @@ async fn a_directory_search_and_a_direct_read_observe_the_same_protections() {
     let direct = recorded(&agent, outcome.operations[1]);
     assert_eq!(direct["is_error"], true);
     assert!(direct["denial"].as_str().unwrap().contains("protected"));
-    std::fs::remove_dir_all(dir).unwrap();
+    tmp.close().unwrap();
 }
 
 #[derive(Debug)]
@@ -686,7 +686,7 @@ async fn spill_objects_and_journal_results_contain_only_redacted_output() {
     let trace = Arc::new(Timeline::default());
     let original = "0123456789".repeat(1000);
     let scrubbed = original.replace("3456", "[REDACTED]");
-    let handle = SpillHandle::from_digest(Digest::of(scrubbed.as_bytes()));
+    let handle = SpillHandle::from_digest(Blake3Digest::of(scrubbed.as_bytes()));
     let script = Script::new()
         .turn(Turn::new().tool_call("a", "probe", json!({"label":"large"})))
         .turn(
@@ -699,8 +699,12 @@ async fn spill_objects_and_journal_results_contain_only_redacted_output() {
     agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(400, 200));
     let outcome = agent.run().await.unwrap();
     let store = agent.session.store();
-    assert!(!store.exists(&Digest::of(original.as_bytes())).unwrap());
-    let bytes = store.get(&Digest::of(scrubbed.as_bytes())).unwrap();
+    assert!(
+        !store
+            .exists(&Blake3Digest::of(original.as_bytes()))
+            .unwrap()
+    );
+    let bytes = store.get(&Blake3Digest::of(scrubbed.as_bytes())).unwrap();
     assert_eq!(bytes.bytes.as_slice(), scrubbed.as_bytes());
     let stored = recorded(&agent, outcome.operations[0]);
     assert!(!stored.to_string().contains("0123456789"));
@@ -711,8 +715,8 @@ async fn spill_objects_and_journal_results_contain_only_redacted_output() {
 async fn the_model_can_page_its_spill_and_cannot_read_an_unissued_handle() {
     let trace = Arc::new(Timeline::default());
     let output = "0123456789".repeat(1000);
-    let handle = SpillHandle::from_digest(Digest::of(output.as_bytes()));
-    let other = SpillHandle::from_digest(Digest::of(b"unrelated stored object"));
+    let handle = SpillHandle::from_digest(Blake3Digest::of(output.as_bytes()));
+    let other = SpillHandle::from_digest(Blake3Digest::of(b"unrelated stored object"));
     let script = Script::new()
         .turn(
             Turn::new()
@@ -1028,12 +1032,10 @@ async fn interrupts_and_mode_changes_take_effect_while_waiting_for_approval() {
 #[tokio::test]
 async fn a_reaped_shell_keeps_the_output_captured_before_an_interrupt() {
     use verona_exec::shell_tool::ShellTool;
-    use verona_model::id::{IdGen, SessionId, SystemIdGen};
-    let unique: SessionId = SystemIdGen.next_id();
-    let dir = std::env::temp_dir().join(format!("verona-interrupt-{unique}"));
-    std::fs::create_dir(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     let environment: SharedEnvironment = Arc::new(
-        LocalEnvironment::new(&dir)
+        LocalEnvironment::new(dir)
             .unwrap()
             .with_shell(verona_exec::process::Shell::system()),
     );
@@ -1073,19 +1075,17 @@ async fn a_reaped_shell_keeps_the_output_captured_before_an_interrupt() {
     );
     assert_eq!(recorded(&agent, id)["structured"]["output"], "started\n");
     assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
-    std::fs::remove_dir_all(dir).unwrap();
+    tmp.close().unwrap();
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn shell_dispatch_requires_permission_for_every_command_before_any_member_runs() {
     use verona_exec::{process::Shell, shell_tool::ShellTool};
-    use verona_model::id::{IdGen, SessionId, SystemIdGen};
     use verona_permissions::rule::ArgPattern;
 
-    let id: SessionId = SystemIdGen.next_id();
-    let dir = std::env::temp_dir().join(format!("verona-shell-permission-{id}"));
-    std::fs::create_dir(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     for (shell, line, expected) in [
         (
             Shell::system(),
@@ -1102,7 +1102,7 @@ async fn shell_dispatch_requires_permission_for_every_command_before_any_member_
         ),
     ] {
         let environment: SharedEnvironment =
-            Arc::new(LocalEnvironment::new(&dir).unwrap().with_shell(shell));
+            Arc::new(LocalEnvironment::new(dir).unwrap().with_shell(shell));
         let mut agent = agent(
             two_turns(
                 Turn::new().tool_call("shell", "shell", json!({"command":line})),
@@ -1135,7 +1135,8 @@ async fn shell_dispatch_requires_permission_for_every_command_before_any_member_
             assert!(!dir.join("marker").exists());
         }
     }
-    std::fs::remove_dir(dir).unwrap();
+    // No command wrote anything, so the directory is still empty.
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }
 
 #[cfg(unix)]

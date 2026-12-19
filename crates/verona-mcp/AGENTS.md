@@ -12,8 +12,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `kill_on_drop`, which kills the server but not its children (#750).
 - HTTP clients come from `verona_provider::http::HttpClient`, with a
   connect timeout and no total timeout, since SSE responses stay open.
-  Today `http_client` (`crates/verona-mcp/src/connection.rs`) sets neither
-  a connect timeout nor a user agent (#749).
 
 ## Rules
 

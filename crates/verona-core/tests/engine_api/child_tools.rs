@@ -22,7 +22,7 @@ fn ask_for_task(tx: tokio::sync::oneshot::Sender<MessageId>) -> Matcher {
             .items
             .iter()
             .flat_map(|i| i.item.tool_results())
-            .find(|r| r.call_id == "spawn")
+            .find(|r| r.call_id.as_str() == "spawn")
         else {
             return false;
         };
@@ -99,7 +99,7 @@ async fn parent_spawns_named_agent_sends_guidance_and_uses_the_returned_result()
             ),
     );
     let engine = delegated_engine(&f, p.clone(), worker.clone(), child_profile());
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     parent.submit(message(&parent)).await.unwrap();
     let task = tokio::time::timeout(Duration::from_secs(15), rx)
         .await
@@ -137,7 +137,7 @@ async fn parent_spawns_named_agent_sends_guidance_and_uses_the_returned_result()
                 .any(|block| block.text.contains("observable facts"))
         );
     }
-    assert!(!f.0.join("effects").exists());
+    assert!(!f.root.join("effects").exists());
     let state = parent.reader().state().unwrap();
     let child = state.outbox.get(task).unwrap().sent.target_session_id;
     let returns = state
@@ -168,6 +168,7 @@ async fn check_after_restart(f: &Fixture, child: SessionId) {
             "resume",
             Command::ResumeSession { session: child },
         ))
+        .await
         .expect("resume detached child");
     resumed
         .submit(message(&resumed))
@@ -199,7 +200,7 @@ async fn check_after_restart(f: &Fixture, child: SessionId) {
 }
 
 #[tokio::test]
-async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
+async fn model_tools_reject_unknown_or_malformed_profiles_and_another_parents_task() {
     let f = Fixture::new();
     let task: MessageId = SystemIdGen.next_id();
     let provider = ScriptedProvider::new(
@@ -218,6 +219,17 @@ async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
             .turn(
                 Turn::new()
                     .expect(Matcher::contains_text("unknown child agent typo"))
+                    .tool_call(
+                        "malformed",
+                        "child_spawn",
+                        json!({"agent":"two words","task":"work"}),
+                    ),
+            )
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text(
+                        "Invalid arguments: use an agent name",
+                    ))
                     .text("No child was started."),
             ),
     );
@@ -230,7 +242,7 @@ async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
         .config(config)
         .with_child_tools([child_profile()])
         .build();
-    let first = engine.open(start()).unwrap();
+    let first = engine.open(start()).await.unwrap();
     let child = engine
         .spawn_child(&first, task, "private task")
         .await
@@ -244,6 +256,7 @@ async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
                 controls: vec![],
             },
         ))
+        .await
         .unwrap();
     other.submit(message(&other)).await.unwrap();
     other.wait_idle().await.unwrap();
@@ -288,7 +301,7 @@ async fn cancelling_child_wait_releases_only_the_waiter_and_join_can_be_retried(
             ),
     );
     let engine = delegated_engine(&f, model.clone(), worker.clone(), child_profile());
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let mut events = parent.reader().subscribe(Seq::ZERO).unwrap();
     parent.submit(message(&parent)).await.unwrap();
     let task = rx.await.unwrap();
@@ -421,7 +434,7 @@ fn patching_worker() -> ScriptedProvider {
                             .items
                             .iter()
                             .flat_map(|i| i.item.tool_results())
-                            .any(|r| r.call_id == "patch" && r.is_error)
+                            .any(|r| r.call_id.as_str() == "patch" && r.is_error)
                     }))
                     .expect(Matcher::contains_text("unknown tool apply_patch"))
                     .text("I could not edit the file."),
@@ -432,7 +445,6 @@ fn patching_worker() -> ScriptedProvider {
 #[tokio::test(start_paused = true)]
 async fn a_claude_agent_without_edit_cannot_patch_files() {
     let f = Fixture::new();
-    std::fs::create_dir_all(&f.0).expect("create workspace");
     let tools = file_tools();
     let profile = reviewer_without_edit(&tools);
     let allowed = profile.metadata.tools.clone().expect("frozen tool ceiling");
@@ -466,7 +478,7 @@ async fn a_claude_agent_without_edit_cannot_patch_files() {
         .roles(roles)
         .with_child_tools([profile])
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle.submit(message(&handle)).await.unwrap();
     let task = tokio::time::timeout(Duration::from_secs(15), rx)
         .await
@@ -499,5 +511,5 @@ async fn a_claude_agent_without_edit_cannot_patch_files() {
         .map(|t| t.spec.name().to_owned())
         .collect::<Vec<_>>();
     assert_eq!(offered, ["read", "write"]);
-    assert!(!f.0.join("notes.txt").exists());
+    assert!(!f.root.join("notes.txt").exists());
 }

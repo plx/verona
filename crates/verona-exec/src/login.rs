@@ -9,15 +9,15 @@ mod private;
 use std::{
     ffi::OsString,
     fmt::{self, Write as _},
-    num::NonZeroU16,
     os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 use verona_credentials::environment::SecretEnvironment;
+use verona_model::id::SessionId;
+use verona_types::Millis;
 
 use crate::{
     env::{Environment, never_cancel},
@@ -37,8 +37,9 @@ pub struct LoginSettings {
     pub mise: bool,
     /// Use direnv's existing directory authorization.
     pub direnv: bool,
-    /// Timeout for the entire login tree, in milliseconds. Defaults to 3000.
-    pub timeout_ms: NonZeroU16,
+    /// Timeout for the entire login tree, from 1 to 65,535 milliseconds.
+    /// Defaults to 3000.
+    pub timeout_ms: Millis<1, 65_535>,
 }
 
 impl Default for LoginSettings {
@@ -47,7 +48,7 @@ impl Default for LoginSettings {
             enabled: false,
             mise: false,
             direnv: false,
-            timeout_ms: NonZeroU16::new(3000).expect("nonzero default timeout"),
+            timeout_ms: const { Millis::new(3000).expect("3 seconds is in range") },
         }
     }
 }
@@ -142,7 +143,7 @@ impl Login {
         &self,
         local: &LocalEnvironment,
         secrets: &SecretEnvironment,
-        session: &str,
+        session: SessionId,
         previous: Option<LoginSnapshot>,
     ) -> Option<LoginBinding> {
         let (snapshot, variables) = match self {
@@ -224,6 +225,10 @@ const STARTUP: &[&str] = &[
     "XDG_DATA_HOME",
 ];
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "copies named parent variables into the login shell's cleared environment, which Verona does not interpret"
+)]
 async fn probe(
     local: &LocalEnvironment,
     secrets: &SecretEnvironment,
@@ -238,11 +243,10 @@ async fn probe(
     );
     for name in PATHS {
         if !secrets.names().any(|secret| secret == *name) {
-            writeln!(
+            let _ = writeln!(
                 inner,
                 r#"printf '%s\000' '{name}' "${{{name}+x}}" "${{{name}-}}""#
-            )
-            .expect("write shell probe");
+            );
         }
     }
     inner.push_str(r"printf 'end\000'");
@@ -259,8 +263,11 @@ async fn probe(
         ["-lc", &outer, "verona-login", &inner],
     )
     .env_clear()
-    .timeout(Duration::from_millis(settings.timeout_ms.get().into()))
+    .timeout(settings.timeout_ms.duration())
     .limit(OutputLimit::new(LIMIT));
+    // Copies these parent variables into the probe's cleared environment as
+    // they are. Verona does not interpret them, so they do not come from the
+    // host's environment snapshot.
     for &name in STARTUP.iter().chain(PATHS) {
         if !secrets.names().any(|secret| secret == name)
             && let Some(value) = std::env::var_os(name)

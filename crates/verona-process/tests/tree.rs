@@ -1,0 +1,101 @@
+//! Tokio children in a process tree of their own (#751).
+#![cfg(unix)]
+#![cfg(test)]
+
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::io::AsyncBufReadExt;
+use verona_process::{ChildWrapper, CommandWrap, Leader, main_process, terminate, wrap};
+
+/// Spawn `sh -c script` in a tree led as `leader`, with `MARKER` set to
+/// `marker`, once the script has printed `started`.
+async fn spawn(leader: Leader, script: &str, marker: &Path) -> Box<dyn ChildWrapper> {
+    let mut command = CommandWrap::with_new("/bin/sh", |command| {
+        command
+            .args(["-c", script])
+            .env("MARKER", marker)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+    });
+    wrap(&mut command, leader);
+    let mut child = command.spawn().expect("spawn");
+    let stdout = child.stdout().take().expect("stdout");
+    let mut lines = tokio::io::BufReader::new(stdout).lines();
+    let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+        .await
+        .expect("the script should start")
+        .expect("read stdout");
+    assert_eq!(line.as_deref(), Some("started"));
+    child
+}
+
+async fn assert_never_created(marker: &Path, after: Duration) {
+    tokio::time::sleep(after).await;
+    assert!(
+        !marker.exists(),
+        "a process outlived its tree and wrote {}",
+        marker.display()
+    );
+}
+
+const BACKGROUND_JOB: &str = r#"(sleep 1; touch "$MARKER") & echo started; sleep 30"#;
+
+#[tokio::test]
+async fn dropping_a_child_kills_its_tree_whichever_leader() {
+    for leader in [Leader::Session, Leader::Group] {
+        let dir = tempfile::tempdir().expect("scratch dir");
+        let marker = dir.path().join("survived");
+        drop(spawn(leader, BACKGROUND_JOB, &marker).await);
+        assert_never_created(&marker, Duration::from_millis(1500)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_main_process_is_the_program_that_was_started() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let mut child = spawn(Leader::Group, BACKGROUND_JOB, &dir.path().join("m")).await;
+    let id = child.id();
+    let main = main_process(child.as_mut());
+    assert_eq!(main.id(), id);
+    // The innermost layer is the one that returns itself.
+    let address = std::ptr::from_mut(main).cast::<()>();
+    assert!(std::ptr::eq(
+        address,
+        std::ptr::from_mut(main.inner_mut()).cast::<()>()
+    ));
+}
+
+#[tokio::test]
+async fn terminate_gives_the_tree_a_grace_period() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let marker = dir.path().join("cleaned");
+    let mut child = spawn(
+        Leader::Group,
+        r#"trap 'touch "$MARKER"; exit 0' TERM; echo started; while :; do sleep 0.05; done"#,
+        &marker,
+    )
+    .await;
+    // The group may already be empty when the final kill runs.
+    let _ = terminate(child.as_mut(), Duration::from_secs(5)).await;
+    let status = child.wait().await.expect("wait");
+    assert_eq!(status.code(), Some(0));
+    assert!(marker.exists(), "the trap should have run");
+}
+
+#[tokio::test]
+async fn terminate_without_grace_kills_at_once() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let marker = dir.path().join("survived");
+    let mut child = spawn(Leader::Session, BACKGROUND_JOB, &marker).await;
+    terminate(child.as_mut(), Duration::ZERO)
+        .await
+        .expect("kill the tree");
+    let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .expect("the tree should die")
+        .expect("wait");
+    assert!(!status.success());
+    assert_never_created(&marker, Duration::from_millis(1500)).await;
+}

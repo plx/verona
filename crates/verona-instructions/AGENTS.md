@@ -6,11 +6,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Owns finding, reading and capping `AGENTS.md` and `CLAUDE.md` files,
   their `@` imports, and other harnesses' file layouts (`HarnessHomes`).
-- Depends on nothing in the workspace and reads no process environment:
+- Depends on nothing in the workspace but `verona-types`, and reads no
+  process environment:
   the caller passes the home and harness directories
-  (`HarnessHomes::under`). Today `HarnessHomes::from_env` reads the home,
-  `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, and `Reader::visit` reads the home
-  for `~` (#752).
+  (`HarnessHomes::under`, `with_claude_dir` and `with_codex_dir`).
 
 ## Rules
 
@@ -24,15 +23,17 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - The cap counts content bytes and cuts the closest files first, on a UTF-8
   boundary. No import is read past the remaining budget.
 - A change to what the snapshot digest covers or how it is encoded
-  changes `SNAPSHOT_DIGEST_DOMAIN`.
+  changes `SNAPSHOT_DIGEST_DOMAIN`. The encoding writes each file's digest
+  in the `blake3:` form.
 - Docs describe production, which loads once at session start. Today the
   crate docs say `InstructionLoader::load_closest` loads files for paths
   touched later, but only tests call it (#797).
 
 ## Types
 
-- File and snapshot digests are `String`s with `DIGEST_PREFIX` until #760.
-  `external_imports` is `Vec<PathBuf>` until #770 adds `AbsolutePath`.
+- File and snapshot digests are `verona_types::Blake3Digest`, serialized
+  with `verona_types::digest::prefixed`. `external_imports` is
+  `Vec<PathBuf>` until #770 adds `AbsolutePath`.
 
 ## Tests
 

@@ -86,8 +86,8 @@
 //!
 //! ```
 //! use futures::{StreamExt, executor::block_on, stream};
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::block::ContentBlock;
-//! use verona_provider::adapter::CancelToken;
 //! use verona_provider::error::ProviderError;
 //! use verona_provider::event::{ResponseAccumulator, StopReason};
 //! use verona_provider_anthropic::stream::StreamDecoder;
@@ -108,7 +108,7 @@
 //!     "\n\n",
 //! );
 //! let chunks = stream::iter([Ok::<_, ProviderError>(body.as_bytes())]);
-//! let events = StreamDecoder::new().into_stream(chunks, CancelToken::new());
+//! let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
 //!
 //! let mut accumulator = ResponseAccumulator::new();
 //! for event in block_on(events.collect::<Vec<_>>()) {
@@ -129,15 +129,17 @@ use futures::stream::Stream;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{
     Citation, CitationRange, CitationTarget, ContentBlock, NativePayload, OpaqueBlock,
     ProviderBinding, RangeUnit, ReasoningBlock, ServerToolCallBlock, ServerToolResultBlock,
     TextBlock, ToolCallBlock, ToolCaller,
 };
-use verona_provider::adapter::{CancelToken, ProviderStream};
+use verona_provider::adapter::ProviderStream;
 use verona_provider::error::{ErrorDetail, EventSequenceError, ProviderError};
 use verona_provider::event::{Delta, ProviderEvent, RawEvent, StopReason, Usage};
 use verona_provider::sse::{SseDecoder, SseEvent, decoded_stream};
+use verona_types::ServerToolCallId;
 
 use crate::error::{AnthropicErrorType, classify, error_code};
 
@@ -277,6 +279,10 @@ impl StreamDecoder {
 
     /// Whether `message_stop` has been decoded, so the response is complete.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn is_finished(&self) -> bool {
         self.phase == Phase::Finished
     }
@@ -292,6 +298,10 @@ impl StreamDecoder {
     /// [Failures](self#failures) describes. For an event that breaks the
     /// Messages protocol, or any event after `message_stop` or an earlier
     /// error, [`ProviderError::Server`] with the code [`MALFORMED_STREAM`].
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn decode(&mut self, event: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
         let decoded = self.decode_event(event);
         if decoded.is_err() {
@@ -306,6 +316,10 @@ impl StreamDecoder {
     ///
     /// [`ProviderError::Network`] unless `message_stop` was decoded, because
     /// the response was cut short.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn finish(&mut self) -> Result<(), ProviderError> {
         let message = match self.phase {
             Phase::Finished => return Ok(()),
@@ -328,7 +342,7 @@ impl StreamDecoder {
     /// is yielded as [`ProviderError::StreamInterrupted`] carrying everything
     /// decoded so far, and a body that ends before `message_stop` counts as
     /// such a failure.
-    pub fn into_stream<S, B>(self, chunks: S, cancel: CancelToken) -> ProviderStream
+    pub fn into_stream<S, B>(self, chunks: S, cancel: CancellationToken) -> ProviderStream
     where
         S: Stream<Item = Result<B, ProviderError>> + Send + 'static,
         B: AsRef<[u8]> + Send + 'static,
@@ -656,9 +670,10 @@ impl StreamDecoder {
     }
 }
 
+// jscpd:ignore-start each adapter's decoder forwards SseDecoder to its own methods, #724
 impl SseDecoder for StreamDecoder {
-    fn decode(&mut self, event: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
-        self.decode(event)
+    fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
+        self.decode(frame)
     }
     fn finish(&mut self) -> Result<(), ProviderError> {
         self.finish()
@@ -666,10 +681,11 @@ impl SseDecoder for StreamDecoder {
     fn is_finished(&self) -> bool {
         self.is_finished()
     }
-    fn sequence_error(&self, err: EventSequenceError) -> ProviderError {
-        self.malformed(err)
+    fn sequence_error(&self, error: EventSequenceError) -> ProviderError {
+        self.malformed(error)
     }
 }
+// jscpd:ignore-end
 
 /// A stream event kept verbatim.
 fn raw(event: &SseEvent, data: Value) -> ProviderEvent {
@@ -802,7 +818,7 @@ fn caller(wire: Option<Value>) -> (Option<ToolCaller>, bool) {
         (_, Some(call_id)) => (
             Some(ToolCaller {
                 tool_type: wire.kind,
-                call_id,
+                call_id: ServerToolCallId::new(call_id),
             }),
             lossless,
         ),
@@ -897,7 +913,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                     && only_known(&call.extra, &["type"]),
                 block: ServerToolCallBlock {
                     provider: PROVIDER.to_owned(),
-                    id: call.id,
+                    id: ServerToolCallId::new(call.id),
                     name: call.name,
                     input: call.input,
                     caller,
@@ -913,7 +929,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                 lossless: known && only_known(&result.extra, &["type"]),
                 block: ServerToolResultBlock {
                     provider: PROVIDER.to_owned(),
-                    call_id: result.tool_use_id,
+                    call_id: ServerToolCallId::new(result.tool_use_id),
                     result_type: kind.to_owned(),
                     content: result.content,
                     caller,
@@ -1169,8 +1185,9 @@ mod tests {
     //! `<name>.sse`:
     //!
     //! - `<name>.json` is the golden decoding: the events, and the error the
-    //!   stream ended with, if any. Run the tests with `UPDATE_GOLDEN=1` set
-    //!   to rewrite the goldens, and review the diff.
+    //!   stream ended with, if any. Run the tests with
+    //!   `VERONA_UPDATE_STREAM_GOLDENS=1` set to rewrite the goldens, and
+    //!   review the diff.
     //! - `<name>.message.json`, when present, is the equivalent non-streaming
     //!   response.
     //!
@@ -1246,7 +1263,8 @@ mod tests {
             .chunks(chunk.max(1))
             .map(|chunk| Ok(chunk.to_vec()))
             .collect();
-        let events = StreamDecoder::new().into_stream(stream::iter(chunks), CancelToken::new());
+        let events =
+            StreamDecoder::new().into_stream(stream::iter(chunks), CancellationToken::new());
         outcome(block_on(events.collect()))
     }
 
@@ -1272,7 +1290,7 @@ mod tests {
 
     #[test]
     fn fixtures_decode_to_golden_events() {
-        let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+        let update = verona_testkit::env::flag("VERONA_UPDATE_STREAM_GOLDENS");
         for name in fixture_names() {
             let body = body(&name);
             let (events, error) = run(&body, body.len());
@@ -1286,10 +1304,14 @@ mod tests {
                 json.push('\n');
                 fs::write(&path, json).expect("write golden");
             }
-            let golden = fs::read_to_string(&path)
-                .unwrap_or_else(|_| panic!("{name} has no golden; run with UPDATE_GOLDEN=1"));
+            let golden = fs::read_to_string(&path).unwrap_or_else(|_| {
+                panic!("{name} has no golden; run with VERONA_UPDATE_STREAM_GOLDENS=1")
+            });
             let expected: Golden = serde_json::from_str(&golden).expect("golden JSON");
-            assert_eq!(actual, expected, "{name}");
+            assert_eq!(
+                actual, expected,
+                "{name}; run with VERONA_UPDATE_STREAM_GOLDENS=1 to rewrite the golden"
+            );
 
             // An interruption carries exactly what was yielded.
             if let Some(ProviderError::StreamInterrupted { decoded, .. }) = &error {
@@ -1821,7 +1843,7 @@ mod tests {
             let chunks = stream::iter([Ok::<_, ProviderError>(body.as_bytes().to_vec())]);
             let events = StreamDecoder::new()
                 .with_request_id(Some("req_header".into()))
-                .into_stream(chunks, CancelToken::new());
+                .into_stream(chunks, CancellationToken::new());
             outcome(block_on(events.collect())).1.expect("an error")
         };
         // The event's own id wins over the header's.
@@ -1856,7 +1878,7 @@ mod tests {
             Err(failure.clone()),
             Ok(b"event: ping\ndata: {\"type\":\"ping\"}\n\n".to_vec()),
         ]);
-        let events = StreamDecoder::new().into_stream(chunks, CancelToken::new());
+        let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
         let (events, error) = outcome(block_on(events.collect()));
         assert_eq!(events.len(), 3);
         let Some(ProviderError::StreamInterrupted { cause, decoded }) = error else {
@@ -1868,7 +1890,7 @@ mod tests {
 
         // A failure before any event comes alone.
         let chunks = stream::iter([Err::<Vec<u8>, _>(failure.clone())]);
-        let events = StreamDecoder::new().into_stream(chunks, CancelToken::new());
+        let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
         assert_eq!(outcome(block_on(events.collect())), (vec![], Some(failure)));
     }
 
@@ -1876,7 +1898,7 @@ mod tests {
     fn the_stream_stops_reading_after_message_stop() {
         let failure = ProviderError::Network(ErrorDetail::new("read past the end"));
         let chunks = stream::iter([Ok(body("text")), Err(failure)]);
-        let events = StreamDecoder::new().into_stream(chunks, CancelToken::new());
+        let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
         let (events, error) = outcome(block_on(events.collect()));
         assert!(error.is_none(), "{error:?}");
         assert!(matches!(events.last(), Some(ProviderEvent::Stop { .. })));
@@ -1885,7 +1907,7 @@ mod tests {
     #[test]
     fn cancelling_stops_the_stream() {
         // Cancelled before anything arrives: the error comes alone.
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         cancel.cancel();
         let chunks = stream::iter([Ok(body("text"))]);
         let events = StreamDecoder::new().into_stream(chunks, cancel);
@@ -1895,7 +1917,7 @@ mod tests {
         );
 
         // Cancelled while waiting for more: what arrived is kept.
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         let chunks = stream::iter([Ok(STARTED.as_bytes().to_vec())]).chain(stream::pending());
         let events = StreamDecoder::new().into_stream(chunks, cancel.clone());
         let canceller = std::thread::spawn(move || {

@@ -16,11 +16,7 @@ use verona_model::{
     id::{OperationId, SessionId},
     operation::OperationState,
 };
-use verona_store::{
-    catalog::ModelIndexer,
-    layout::ProjectStore,
-    objects::{Digest, ObjectStore},
-};
+use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::ObjectStore};
 
 type Wire = Client<BufReader<ChildStdout>, ChildStdin>;
 
@@ -47,7 +43,7 @@ async fn fixture(denied: bool) -> (Fixture, MockServer) {
     let f = Fixture::new();
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../verona-mcp/tests/fixtures/elicitation.py");
-    let dir = f.0.join(".verona");
+    let dir = f.root.join(".verona");
     std::fs::create_dir_all(&dir).expect("create project configuration directory");
     let deny = if denied {
         "[[permissions.rules]]\neffect='deny'\ntool={name='ask_user'}"
@@ -124,7 +120,7 @@ async fn pending(client: &mut Wire) -> Value {
 }
 
 fn calls(f: &Fixture) -> Vec<Value> {
-    std::fs::read_to_string(f.0.join("elicitation.jsonl"))
+    std::fs::read_to_string(f.root.join("elicitation.jsonl"))
         .expect("MCP wire trace")
         .lines()
         .map(|line| serde_json::from_str(line).expect("MCP request"))
@@ -137,8 +133,10 @@ fn operations(
     expected: OperationState,
     forms: &[(&Value, OperationState)],
 ) {
-    let layout = StorageLayout::under_home(f.0.join("home"));
-    let project = layout.project_data(&ProjectIdentity::resolve(&f.0).expect("fixture checkout"));
+    let layout = StorageLayout::under_home(f.root.join("home"));
+    let project = layout
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture checkout"))
+        .expect("project data");
     let store = ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open project");
     let session: SessionId = session
         .as_str()
@@ -165,7 +163,7 @@ fn operations(
         assert!(op.origin_invocation_id.is_none());
         let request = store
             .objects()
-            .get(&Digest::from_bytes(*op.request_ref.digest()))
+            .get(op.request_ref.as_digest())
             .expect("form record");
         assert_eq!(
             serde_json::from_slice::<Value>(&request.bytes).expect("recorded request payload"),

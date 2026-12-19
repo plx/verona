@@ -71,16 +71,23 @@ async fn plain_expansion_replays_once_and_invalid_invocations_leave_the_session_
         .configured_builder(provider.clone(), true)
         .with_commands(registry(&sources))
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let before = handle.reader().head().unwrap();
-    for (name, grants, message) in [
+    for (index, (name, grants, message)) in [
         ("missing", vec![], "unknown command capability"),
         ("plain", vec!["change"], "did not request"),
         ("unavailable", vec!["unavailable"], "is unavailable"),
-        ("unknown", vec![], "unknown local command"),
-    ] {
+        ("unknown", vec![], "unknown local command /unknown"),
+        ("/unknown", vec![], "unknown local command /unknown"),
+        // Only one leading slash is optional, so the second makes the name invalid.
+        ("//plain", vec![], r#"invalid command name "//plain""#),
+        ("two words", vec![], "invalid command name"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let err = handle
-            .submit(invoke(&handle, name, name, &grants))
+            .submit(invoke(&handle, &format!("rejected-{index}"), name, &grants))
             .await
             .unwrap_err();
         assert!(err.error.message.contains(message), "{err:?}");
@@ -94,7 +101,7 @@ async fn plain_expansion_replays_once_and_invalid_invocations_leave_the_session_
     assert_eq!(state.scopes.scopes().count(), 0);
     drop((handle, engine));
     let engine = fixture.builder(Script::new()).build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle.submit(cmd).await.unwrap();
     assert_eq!(handle.reader().state().unwrap(), state);
 }
@@ -133,7 +140,7 @@ async fn contracted_command_loads_its_manual_uses_an_expiring_grant_and_validate
             ),
     );
     let engine = scoped_engine(&fixture, &outer, &reviewer);
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let cmd = invoke(&handle, "review/1", "review", &["change"]);
     handle.submit(cmd.clone()).await.unwrap();
     approve_lifecycle(&handle, &["scope_finish", "scope_finish"]).await;
@@ -141,7 +148,7 @@ async fn contracted_command_loads_its_manual_uses_an_expiring_grant_and_validate
     reviewer.assert_finished();
     outer.assert_finished();
     assert_eq!(
-        std::fs::read_to_string(fixture.0.join("effects")).unwrap(),
+        std::fs::read_to_string(fixture.root.join("effects")).unwrap(),
         "approved command change\n"
     );
     let state = handle.reader().state().unwrap();
@@ -197,7 +204,7 @@ async fn contracted_command_loads_its_manual_uses_an_expiring_grant_and_validate
     );
     drop((engine, handle));
     let engine = fixture.builder(Script::new()).build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle.submit(cmd).await.unwrap();
     assert_eq!(handle.reader().state().unwrap(), state);
 }
@@ -310,7 +317,7 @@ async fn a_standing_finish_grant_cannot_close_a_nested_model_scope() {
         .permissions(scheduler)
         .interactive_approvals()
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle
         .submit(invoke(&handle, "task", "task", &["scope_finish"]))
         .await

@@ -427,16 +427,7 @@ pub struct GrantEnded {
 mod tests {
     use super::*;
     use crate::id::{EventId, IdGen, SequentialIdGen, SessionId};
-
-    fn round_trip<T>(value: &T) -> serde_json::Value
-    where
-        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
-    {
-        let json = serde_json::to_value(value).unwrap();
-        let back: T = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(&back, value);
-        json
-    }
+    use crate::testing::round_trip;
 
     struct Fixture {
         ids: SequentialIdGen,

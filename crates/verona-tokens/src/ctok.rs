@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use ctok_rs::Family;
+use verona_types::ModelIdParts;
 
 use crate::estimator::{
     EstimatorRegistry, Precision, TokenEstimate, TokenEstimator, TokenizerFamily,
@@ -35,40 +36,20 @@ impl ClaudeEstimator {
     }
 
     /// Resolves an Anthropic model ID in either name order, including its
-    /// dated or `latest` alias. A version number and model line are required.
-    /// Versions from 4.8 onward use ctok's reconstructed 4.8 family.
+    /// dated or `latest` alias and its platform forms, by the model line and
+    /// version that [`ModelIdParts`] reads. A version number and one of the
+    /// lines `opus`, `sonnet`, `haiku` or `fable` are required. Versions from
+    /// 4.8 onward use ctok's reconstructed 4.8 family.
     #[must_use]
     pub fn for_model(provider: &str, model: &str) -> Option<&'static Self> {
         if provider != "anthropic" {
             return None;
         }
-        let name = model.strip_prefix("claude-")?;
-        let name = match name.rsplit_once('-') {
-            Some((base, suffix))
-                if suffix == "latest"
-                    || (suffix.len() == 8 && suffix.bytes().all(|c| c.is_ascii_digit())) =>
-            {
-                base
-            }
-            _ => name,
-        };
-        let line = |s: &str| matches!(s, "opus" | "sonnet" | "haiku" | "fable");
-        let (first, rest) = name.split_once('-')?;
-        let version = if line(first) {
-            rest
-        } else {
-            let (version, last) = name.rsplit_once('-')?;
-            if !line(last) {
-                return None;
-            }
-            version
-        };
-        if !version.split(['-', '.']).all(|part| {
-            !part.is_empty() && part.len() <= 3 && part.bytes().all(|c| c.is_ascii_digit())
-        }) {
+        let claude = ModelIdParts::parse(model).claude()?;
+        if !matches!(claude.line()?, "opus" | "sonnet" | "haiku" | "fable") {
             return None;
         }
-        let parsed = Family::from_version(&version.replace('-', ".")).ok()?;
+        let parsed = Family::from_version(&claude.version()?.replace('-', ".")).ok()?;
         FAMILIES
             .iter()
             .find(|candidate| candidate.version == parsed)
@@ -83,6 +64,10 @@ impl ClaudeEstimator {
     ///
     /// Panics if the pinned ctok vocabulary embedded in this build cannot load.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "the vocabulary is compiled into the binary, and the tests load every family"
+    )]
     pub fn count_user_message(&self, text: &str) -> TokenEstimate {
         let counter = ctok_rs::counter(self.version).expect("pinned embedded ctok vocabulary");
         TokenEstimate::new(counter.count(text) as u64, Precision::Offline)
@@ -100,6 +85,10 @@ impl TokenEstimator for ClaudeEstimator {
         &self.family
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the vocabulary is compiled into the binary, and the tests load every family"
+    )]
     fn count_text(&self, text: &str) -> TokenEstimate {
         let tokens = if text.is_empty() {
             // Older generations' full empty message includes a boundary
@@ -117,6 +106,7 @@ impl TokenEstimator for ClaudeEstimator {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use verona_types::BaselineTokens;
 
     #[test]
     fn published_single_message_counts_become_unframed_fragment_estimates() {
@@ -132,7 +122,7 @@ mod tests {
             assert_eq!(counter.message_overhead(), frame);
             assert_eq!(counter.count(""), empty_message);
             assert_eq!(
-                estimator.count_user_message("").tokens,
+                estimator.count_user_message("").tokens.get(),
                 empty_message as u64
             );
             assert_eq!(
@@ -164,6 +154,12 @@ mod tests {
             ("claude-opus-4-10", "v4.8"),
             ("claude-sonnet-5", "v4.8"),
             ("claude-opus-5-5", "v4.8"),
+            // Platform forms of the same models read with the same grammar.
+            ("anthropic.claude-opus-4-7", "v4.7"),
+            ("us.anthropic.claude-sonnet-4-6", "v3"),
+            ("anthropic.claude-haiku-4-5-20251001-v1:0", "v3"),
+            ("claude-opus-4-5@20251101", "v3"),
+            ("anthropic/claude-opus-4.8", "v4.8"),
         ] {
             assert!(
                 registry
@@ -181,6 +177,8 @@ mod tests {
             ("anthropic", "claude-2-sonnet"),
             ("anthropic", "claude-haiku-4-x"),
             ("anthropic", "claude-example-5"),
+            ("anthropic", "claude-mythos-preview"),
+            ("anthropic", "claude-opus-4-2025"),
         ] {
             assert!(ClaudeEstimator::for_model(provider, model).is_none());
         }
@@ -190,12 +188,13 @@ mod tests {
         #[test]
         fn unicode_and_whitespace_fragments_fit_the_budget(text in "(?s).{0,70}", budget in 0_u64..32, family in 0_usize..3) {
             let estimator = &FAMILIES[family];
+            let budget = BaselineTokens::new(budget);
             let prefix = estimator.fit_to_budget(&text,budget);
             prop_assert!(text.starts_with(prefix));
             prop_assert!(estimator.count_text(prefix).tokens <= budget);
             if !text.is_empty() {
                 let counter = ctok_rs::counter(estimator.version).unwrap();
-                prop_assert_eq!(estimator.count_text(&text).tokens + counter.message_overhead() as u64, counter.count(&text) as u64);
+                prop_assert_eq!(estimator.count_text(&text).tokens.get() + counter.message_overhead() as u64, counter.count(&text) as u64);
             }
         }
     }

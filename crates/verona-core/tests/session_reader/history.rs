@@ -240,6 +240,10 @@ impl Journal for Advancing {
         self.0.journal.head(session)
     }
 
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a test double fails the test instead of returning an error to the code under test"
+    )]
     fn read(&self, session: &SessionId, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
         let env = self.0.clone();
         let id = *session;
@@ -305,7 +309,7 @@ proptest::proptest! {
             if message {
                 writer.receive_user_message(&Item::text(Role::User, format!("message {i}"))).unwrap();
             } else {
-                writer.set_control(Control::Role { role: format!("role-{i}") }).unwrap();
+                writer.set_control(Control::Role { role: format!("role-{i}").into() }).unwrap();
             }
             saved.push((writer.head(), writer.state().clone()));
         }

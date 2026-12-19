@@ -1,5 +1,6 @@
-//! Project engine, session command dispatch and the active writer (#116, #631, #693).
+//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793).
 
+mod blocking;
 mod child_tools;
 mod children;
 mod client_tools;
@@ -78,7 +79,8 @@ pub struct EngineBuilder {
     commands: Arc<verona_commands::registry::Registry>,
     hooks: verona_hooks::Registry,
     child_limits: ChildLimits,
-    child_profiles: Option<BTreeMap<String, verona_commands::agent::Agent>>,
+    child_profiles:
+        Option<BTreeMap<verona_commands::agent::AgentName, verona_commands::agent::Agent>>,
     store: Arc<ProjectStore>,
     project: SessionProjectAssigned,
     setup: LoopSetup,
@@ -178,7 +180,7 @@ impl EngineBuilder {
         self
     }
 
-    /// Sets permission rules, limits and the approval fallback.
+    /// Sets permission rules, limits and how long approvals may wait.
     #[must_use]
     pub fn permissions(mut self, config: SchedulerConfig) -> Self {
         self.permissions = config;
@@ -194,6 +196,8 @@ impl EngineBuilder {
     }
 
     /// Routes permission questions to the session handle's approval stream.
+    /// When the timeout of [`SchedulerConfig::approvals`] passes, the engine
+    /// withdraws the unanswered question and denies the call.
     #[must_use]
     pub const fn interactive_approvals(mut self) -> Self {
         self.interactive = true;
@@ -206,6 +210,7 @@ impl EngineBuilder {
         Engine {
             builder: Arc::new(self),
             sessions: Arc::default(),
+            opening: Arc::default(),
             stopping: Arc::default(),
         }
     }
@@ -216,7 +221,11 @@ impl EngineBuilder {
 #[derive(Debug, Clone)]
 pub struct Engine {
     builder: Arc<EngineBuilder>,
+    // Held only briefly, also by async callers.
     sessions: Arc<Mutex<BTreeMap<SessionId, Weak<Active>>>>,
+    // Runs opens one at a time. Their blocking part holds it on a blocking
+    // thread, so a caller waiting for it does not hold a runtime worker.
+    opening: Arc<tokio::sync::Mutex<()>>,
     stopping: Arc<AtomicBool>,
 }
 
@@ -225,14 +234,52 @@ impl Engine {
     /// A repeated start command returns its original session, even after the
     /// engine is restarted. Use `SessionHandle::submit` for other commands.
     ///
+    /// The open waits for other processes that are starting a session in
+    /// this project, searches the journals for a repeated start, and replays
+    /// and recovers the session. That work runs on a blocking thread, under
+    /// the caller's tracing subscriber and span, so a slow open does not hold
+    /// a runtime worker. Opens on one engine run one at a time. If the
+    /// caller stops waiting, the open still finishes, and a retried command
+    /// finds its session.
+    ///
     /// # Errors
     ///
     /// Returns a correlated rejection if the command is invalid, the session
     /// is sealed, missing or owned by another writer, or its journal or
     /// configuration cannot be used.
-    pub fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
-        self.open_inner(&command, None)
-            .map_err(|error| Rejection::new(command.id, command.command.session(), error))
+    #[expect(
+        clippy::same_name_method,
+        reason = "the in-process API; the WireEngine impl in engine/wire.rs forwards to it"
+    )]
+    pub async fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
+        self.open_with(command, None).await
+    }
+
+    async fn open_with(
+        &self,
+        command: ClientCommand,
+        client: Option<LoopSetup>,
+    ) -> Result<SessionHandle, Rejection> {
+        let (id, session) = (command.id.clone(), command.command.session());
+        self.offload(move |engine| engine.open_inner(&command, client))
+            .await
+            .map_err(|error| Rejection::new(id, session, error))
+    }
+
+    /// Runs the blocking part of an open on a blocking thread. It holds the
+    /// open gate until it ends, even if the caller stops waiting. The new
+    /// session's span sees a subscriber the caller scoped to the open.
+    async fn offload<T: Send + 'static>(
+        &self,
+        open: impl FnOnce(&Self) -> Result<T, ErrorInfo> + Send + 'static,
+    ) -> Result<T, ErrorInfo> {
+        let gate = Arc::clone(&self.opening).lock_owned().await;
+        let engine = self.clone();
+        blocking::run("the session open", move || {
+            let _gate = gate;
+            open(&engine)
+        })
+        .await?
     }
 
     /// Stops accepting work and interrupts all active turns, including children.
@@ -244,6 +291,9 @@ impl Engine {
     /// Returns an error if a writer cannot commit the interrupt or finish its turn.
     pub async fn suspend(&self) -> Result<(), ErrorInfo> {
         let handles: Vec<_> = {
+            // An open in progress finishes first. Its session is then among
+            // these handles, and later opens see the stop.
+            let _opening = self.opening.lock().await;
             let sessions = lock(&self.sessions);
             self.stopping.store(true, Ordering::Release);
             sessions
@@ -264,20 +314,28 @@ impl Engine {
         }
     }
 
+    fn active(&self, id: SessionId) -> Option<SessionHandle> {
+        lock(&self.sessions)
+            .get(&id)
+            .and_then(Weak::upgrade)
+            .map(|inner| SessionHandle { inner })
+    }
+
+    /// The blocking part of an open. The caller holds the open gate.
     fn open_inner(
         &self,
         command: &ClientCommand,
         client: Option<LoopSetup>,
     ) -> Result<SessionHandle, ErrorInfo> {
-        let mut sessions = lock(&self.sessions);
+        super::assert_blocking_allowed();
         self.ensure_running()?;
-        sessions.retain(|_, weak| weak.strong_count() != 0);
         let store = &self.builder.store;
-        let env = SessionEnv::new(store.clone(), store.objects().clone());
+        let env = SessionEnv::for_project(store);
         let id = match &command.command {
             Command::StartSession { .. } => {
                 // Protect lookup + creation across engines using this project.
                 // The catalog is a recoverable projection, so scan journal IDs.
+                // Waiting for another process's start is why opens block.
                 let file = std::fs::OpenOptions::new()
                     .read(true)
                     .write(true)
@@ -310,17 +368,16 @@ impl Engine {
                     id
                 } else {
                     let (agent, lease) = self.create(&env, command, None, client)?;
-                    return Ok(self.attach(&mut sessions, agent, lease));
+                    return Ok(self.attach(agent, lease));
                 }
             }
             Command::ResumeSession { session } => *session,
             _ => return Err(invalid("expected start_session or resume_session")),
         };
-        if let Some(inner) = sessions.get(&id).and_then(Weak::upgrade) {
+        if let Some(handle) = self.active(id) {
             if client.is_some() {
                 return Err(invalid("cannot replace client tools on an active session"));
             }
-            let handle = SessionHandle { inner };
             if matches!(command.command, Command::ResumeSession { .. }) {
                 handle.resume(&command.id)?;
             }
@@ -354,7 +411,7 @@ impl Engine {
         if resume {
             record_resume(agent.session_mut(), &command.id)?;
         }
-        Ok(self.attach(&mut sessions, agent, lease))
+        Ok(self.attach(agent, lease))
     }
 
     fn lease(&self, id: SessionId) -> Result<EngineLock, ErrorInfo> {
@@ -362,9 +419,16 @@ impl Engine {
             .store
             .try_session_writer(id)
             .map(EngineLock)
-            .map_err(|error| match error {
-                verona_store::sessions::SessionError::ActiveWriter(_) => invalid(error.to_string()),
-                other => storage(other),
+            .map_err(|error| {
+                use verona_store::sessions::SessionError;
+                match error {
+                    SessionError::ActiveWriter(_) => invalid(error.to_string()),
+                    SessionError::NotFound(_)
+                    | SessionError::Lease(_)
+                    | SessionError::Object(_)
+                    | SessionError::Journal(_)
+                    | SessionError::Projection(_) => storage(error),
+                }
             })
     }
 
@@ -489,14 +553,11 @@ impl Engine {
         Ok(agent)
     }
 
-    fn attach(
-        &self,
-        sessions: &mut BTreeMap<SessionId, Weak<Active>>,
-        agent: AgentLoop,
-        lease: EngineLock,
-    ) -> SessionHandle {
+    fn attach(&self, agent: AgentLoop, lease: EngineLock) -> SessionHandle {
         // On unwind, drop the agent before the lease parameter.
         let mut agent = agent;
+        // From here on, the writer commits only on blocking threads.
+        agent.session_mut().off_workers = true;
         agent.family.directory = Some(self.builder.store.dir().to_path_buf());
         let approvals = Arc::new(Approvals::default());
         let mut scheduler = self.builder.permissions.clone();
@@ -535,10 +596,12 @@ impl Engine {
             reader,
             approvals,
             phase: watch::channel(RunState::Idle(Ok(None))).0,
-            submissions: Mutex::default(),
+            submissions: Arc::default(),
             received: Mutex::default(),
             _lease: lease,
         });
+        let mut sessions = lock(&self.sessions);
+        sessions.retain(|_, weak| weak.strong_count() != 0);
         sessions.insert(inner.reader.id(), Arc::downgrade(&inner));
         SessionHandle { inner }
     }
@@ -637,7 +700,7 @@ struct Active {
     approvals: Arc<Approvals>,
     questions: Arc<crate::questions::Broker>,
     phase: watch::Sender<RunState>,
-    submissions: Mutex<BTreeMap<CommandId, Vec<oneshot::Sender<CommandResult>>>>,
+    submissions: Arc<Submissions>,
     received: Mutex<Receipts>,
     // Drop last so the writer stays exclusive through cleanup.
     _lease: EngineLock,
@@ -653,6 +716,10 @@ pub struct SessionHandle {
 impl SessionHandle {
     /// The durable session ID used in subsequent commands.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the in-process API; the WireSession impl in engine/wire.rs forwards to it"
+    )]
     pub fn id(&self) -> SessionId {
         self.inner.reader.id()
     }
@@ -675,6 +742,10 @@ impl SessionHandle {
     /// enables interactive questions for this session. Drops and reconnects
     /// observe the current outstanding list until the configured deadline.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the in-process API; the WireSession impl in engine/wire.rs turns this receiver into the wire stream"
+    )]
     pub fn questions(&self) -> watch::Receiver<Vec<verona_protocol::wire::PendingQuestion>> {
         self.inner.questions.subscribe()
     }
@@ -700,12 +771,15 @@ impl SessionHandle {
     }
 
     async fn suspend(&self) -> Result<(), ErrorInfo> {
-        let current = {
-            // Pair with dispatch_idle and run_pending_child before deciding that
-            // an idle writer has no work left to settle.
-            let _writer = lock(&self.inner.writer);
-            self.inner.phase.borrow().clone()
-        };
+        // Pair with dispatch_idle and run_pending_child before deciding that
+        // an idle writer has no work left to settle. They hold the writer
+        // while they commit, so wait for it on a blocking thread.
+        let current = self
+            .idle(|handle| {
+                let _writer = lock(&handle.inner.writer);
+                handle.inner.phase.borrow().clone()
+            })
+            .await?;
         if let RunState::Running(steering) = current {
             let receipt = steering.interrupt(None).await;
             // The writer publishes Idle after journaling the terminal outcome.
@@ -742,6 +816,10 @@ impl SessionHandle {
     /// The submitting client receives a correlated rejection for invalid,
     /// unsupported or uncommitted commands. Shutdown semantics are tracked
     /// in issue #399.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the in-process API; the WireSession impl in engine/wire.rs forwards to it"
+    )]
     pub async fn submit(&self, command: ClientCommand) -> Result<(), Rejection> {
         let id = command.id.clone();
         let session = command.command.session();
@@ -755,26 +833,16 @@ impl SessionHandle {
 
     async fn submit_once(&self, command: ClientCommand) -> CommandResult {
         let (reply, rx) = oneshot::channel();
-        {
-            let mut submissions = lock(&self.inner.submissions);
-            if let Some(waiters) = submissions.get_mut(&command.id) {
-                waiters.push(reply);
-            } else {
-                submissions.insert(command.id.clone(), vec![reply]);
-                // The driver owns the dispatch once submitted. A disconnected
-                // client can retry the ID and obtain the same receipt.
-                let handle = self.clone();
-                tokio::spawn(async move {
-                    let id = command.id.clone();
-                    let result = handle.apply(command).await;
-                    for waiter in lock(&handle.inner.submissions)
-                        .remove(&id)
-                        .unwrap_or_default()
-                    {
-                        let _ = waiter.send(result.clone());
-                    }
-                });
-            }
+        if self.inner.submissions.wait(&command.id, reply) {
+            // The driver owns the dispatch once submitted. A disconnected
+            // client can retry the ID and obtain the same receipt. The guard
+            // answers every waiter however the driver ends.
+            let guard = SubmitGuard::new(self.inner.submissions.clone(), command.id.clone());
+            let handle = self.clone();
+            tokio::spawn(async move {
+                let result = handle.apply(command).await;
+                guard.answer(&result);
+            });
         }
         rx.await.map_err(|_| invalid("command driver closed"))?
     }
@@ -812,12 +880,15 @@ impl SessionHandle {
                 grants,
                 ..
             } => {
-                let template = self.inner.commands.template(&name).ok_or_else(|| {
-                    invalid(format!(
-                        "unknown local command /{}",
-                        name.trim_start_matches('/')
-                    ))
-                })?;
+                // The protocol carries the name as the user typed it, so it
+                // is parsed here, at the engine's edge.
+                let name = verona_commands::command::CommandName::from_typed(&name)
+                    .map_err(|error| invalid(format!("invalid command name {name:?}: {error}")))?;
+                let template = self
+                    .inner
+                    .commands
+                    .template(name.as_str())
+                    .ok_or_else(|| invalid(format!("unknown local command /{name}")))?;
                 let call =
                     crate::commands::Prepared::new(template, &arguments, input.as_deref(), grants)
                         .map_err(invalid)?;
@@ -843,7 +914,7 @@ impl SessionHandle {
             Command::Shutdown { .. } => return Err(invalid("durable shutdown is not supported")),
             _ => return Err(invalid("unsupported session command")),
         };
-        self.dispatch(&command.id, &action).await
+        self.dispatch(&command.id, action).await
     }
 
     /// Resolves a new user prompt while the caller may still cancel attachment
@@ -868,8 +939,7 @@ impl SessionHandle {
                 .next_id::<verona_model::id::CommandId>()
                 .to_string(),
         );
-        self.dispatch(&id, &Action::Message(Arc::new(input)))
-            .await?;
+        self.dispatch(&id, Action::Message(Arc::new(input))).await?;
         Ok(true)
     }
 
@@ -888,17 +958,22 @@ impl SessionHandle {
         );
         let input = Incoming::notice(notice)
             .map_err(|e| ErrorInfo::new(ErrorKind::Internal, e.to_string()))?;
-        self.dispatch(&id, &Action::Message(Arc::new(input))).await
+        self.dispatch(&id, Action::Message(Arc::new(input))).await
     }
 
-    async fn dispatch(&self, command_id: &CommandId, action: &Action) -> CommandResult {
+    async fn dispatch(&self, command_id: &CommandId, action: Action) -> CommandResult {
+        let action = Arc::new(action);
         loop {
             let mut phase = self.inner.phase.subscribe();
-            let Some(steering) = self.dispatch_idle(command_id, action)? else {
+            let idle = {
+                let (id, action) = (command_id.clone(), Arc::clone(&action));
+                self.idle(move |handle| handle.dispatch_idle(&id, &action))
+            };
+            let Some(steering) = idle.await?? else {
                 return Ok(());
             };
             let id = Some(command_id.clone());
-            let result = match action {
+            let result = match &*action {
                 Action::Command(_) => {
                     phase
                         .changed()
@@ -913,7 +988,7 @@ impl SessionHandle {
                 Action::Interrupt => steering.interrupt(id).await.map(|_| ()),
             };
             match result {
-                Err(SteeringError::RunEnded) if !matches!(action, Action::Interrupt) => {
+                Err(SteeringError::RunEnded) if !matches!(*action, Action::Interrupt) => {
                     // Finishing the old run may race an accepted caller. Try
                     // the same untouched command against the next idle writer.
                     phase
@@ -928,28 +1003,54 @@ impl SessionHandle {
         }
     }
 
+    /// Runs `work` with this handle on a blocking thread. Use it for work on
+    /// the idle writer, which commits, and for waiting for the writer's lock,
+    /// which such work holds while it commits.
+    async fn idle<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> T + Send + 'static,
+    ) -> Result<T, ErrorInfo> {
+        let handle = self.clone();
+        blocking::run("the session writer", move || work(&handle)).await
+    }
+
+    /// Runs the writer's turn as one task, with each poll of the turn on the
+    /// blocking pool. Its commits, and the rest of its synchronous work,
+    /// then never hold a runtime worker.
     fn launch(&self, mut agent: AgentLoop) {
         self.inner
             .phase
             .send_replace(RunState::Running(agent.steering()));
-        let inner = self.inner.clone();
-        tokio::spawn(async move {
+        let turn = async move {
             let result = std::panic::AssertUnwindSafe(agent.run())
                 .catch_unwind()
                 .await;
-            let mut writer = lock(&inner.writer);
-            let outcome = match result {
+            match result {
                 Ok(result) => {
                     let result = result.map(Some).map_err(run_error);
                     let saved = children::finish_turn(agent.session_mut(), &result);
-                    *writer = Some(agent);
-                    saved.and(result)
+                    (Some(agent), saved.and(result))
                 }
-                Err(_) => Err(ErrorInfo::new(
-                    ErrorKind::Internal,
-                    "session writer panicked",
-                )),
-            };
+                Err(_) => (
+                    None,
+                    Err(ErrorInfo::new(
+                        ErrorKind::Internal,
+                        "session writer panicked",
+                    )),
+                ),
+            }
+        };
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            // An error means the runtime is shutting down and dropped the turn.
+            let (agent, outcome) = blocking::off_workers(turn)
+                .await
+                .unwrap_or_else(|error| (None, Err(error)));
+            // Until now the writer looked busy, so other callers waited for
+            // this change of phase. Return the writer and report it idle
+            // together.
+            let mut writer = lock(&inner.writer);
+            *writer = agent;
             inner.phase.send_replace(RunState::Idle(outcome));
         });
     }
@@ -988,6 +1089,10 @@ impl SessionHandle {
                         crate::commands::EnterError::Session(error) => storage(error),
                         error => invalid(error.to_string()),
                     })?;
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the let-else above returned unless the writer was present, and its lock is still held"
+                )]
                 self.launch(writer.take().expect("writer checked above"));
             }
             Action::Message(input) => {
@@ -1002,6 +1107,10 @@ impl SessionHandle {
                     .session_mut()
                     .with_command(id, |s| s.receive_input(input))
                     .map_err(storage)?;
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the let-else above returned unless the writer was present, and its lock is still held"
+                )]
                 self.launch(writer.take().expect("writer checked above"));
             }
             Action::Control(control) => {
@@ -1016,9 +1125,152 @@ impl SessionHandle {
     }
 }
 
+/// The callers waiting on each command a session is applying, by command
+/// ID. A retry of a command that is still being applied waits for the same
+/// answer instead of starting a second driver.
+#[derive(Debug, Default)]
+struct Submissions(Mutex<BTreeMap<CommandId, Vec<oneshot::Sender<CommandResult>>>>);
+
+impl Submissions {
+    /// Add `reply` to the callers waiting on `id`. Returns true if no driver
+    /// is applying `id` yet, in which case the caller must start one.
+    fn wait(&self, id: &CommandId, reply: oneshot::Sender<CommandResult>) -> bool {
+        let mut waiting = lock(&self.0);
+        if let Some(replies) = waiting.get_mut(id) {
+            replies.push(reply);
+            false
+        } else {
+            waiting.insert(id.clone(), vec![reply]);
+            true
+        }
+    }
+
+    /// Send `result` to every caller waiting on `id`. A later submission of
+    /// `id` starts a new driver.
+    fn answer(&self, id: &CommandId, result: &CommandResult) {
+        let replies = lock(&self.0).remove(id).unwrap_or_default();
+        for reply in replies {
+            let _ = reply.send(result.clone());
+        }
+    }
+}
+
+/// Answers the callers waiting on one command, however its driver ends. If
+/// the guard is dropped without [`answer`](Self::answer), because applying
+/// the command panicked or the driver task was dropped, it answers them with
+/// an internal error, as [`SessionHandle::launch`] does for a writer that
+/// panics. Otherwise the submitter and every retry would wait forever.
+#[derive(Debug)]
+struct SubmitGuard {
+    submissions: Arc<Submissions>,
+    // Taken once the waiters are answered.
+    id: Option<CommandId>,
+}
+
+impl SubmitGuard {
+    fn new(submissions: Arc<Submissions>, id: CommandId) -> Self {
+        Self {
+            submissions,
+            id: Some(id),
+        }
+    }
+
+    /// Send `result` to every caller waiting on the command and disarm the
+    /// guard.
+    fn answer(mut self, result: &CommandResult) {
+        if let Some(id) = self.id.take() {
+            self.submissions.answer(&id, result);
+        }
+    }
+}
+
+impl Drop for SubmitGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let error = ErrorInfo::new(
+                ErrorKind::Internal,
+                "command driver stopped before answering",
+            );
+            self.submissions.answer(&id, &Err(error));
+        }
+    }
+}
+
 enum Action {
     Command(Box<crate::commands::Prepared>),
     Message(Arc<Incoming>),
     Control(verona_protocol::command::Control),
     Interrupt,
+}
+
+#[cfg(test)]
+mod submit_guard_tests {
+    use super::*;
+
+    fn internal(result: Result<CommandResult, oneshot::error::TryRecvError>) {
+        let error = result
+            .expect("the waiter was answered")
+            .expect_err("the answer is an error");
+        assert_eq!(error.kind, ErrorKind::Internal);
+    }
+
+    #[test]
+    fn a_dropped_guard_answers_every_waiter_with_an_internal_error() {
+        let submissions = Arc::new(Submissions::default());
+        let id = CommandId::from("command/1");
+        let (first, mut first_rx) = oneshot::channel();
+        assert!(submissions.wait(&id, first));
+        let guard = SubmitGuard::new(submissions.clone(), id.clone());
+        let (retry, mut retry_rx) = oneshot::channel();
+        assert!(
+            !submissions.wait(&id, retry),
+            "a retry waits on the running driver"
+        );
+
+        drop(guard);
+
+        internal(first_rx.try_recv());
+        internal(retry_rx.try_recv());
+        let (next, _next_rx) = oneshot::channel();
+        assert!(
+            submissions.wait(&id, next),
+            "a later retry starts a new driver"
+        );
+    }
+
+    #[test]
+    fn an_answered_guard_sends_the_result_to_every_waiter() {
+        let submissions = Arc::new(Submissions::default());
+        let id = CommandId::from("command/1");
+        let (first, mut first_rx) = oneshot::channel();
+        assert!(submissions.wait(&id, first));
+        let guard = SubmitGuard::new(submissions.clone(), id.clone());
+        let (retry, mut retry_rx) = oneshot::channel();
+        assert!(!submissions.wait(&id, retry));
+
+        guard.answer(&Ok(()));
+
+        assert_eq!(first_rx.try_recv(), Ok(Ok(())));
+        assert_eq!(retry_rx.try_recv(), Ok(Ok(())));
+        let (next, _next_rx) = oneshot::channel();
+        assert!(submissions.wait(&id, next));
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_panics_answers_its_waiters() {
+        let submissions = Arc::new(Submissions::default());
+        let id = CommandId::from("command/1");
+        let (first, mut first_rx) = oneshot::channel();
+        assert!(submissions.wait(&id, first));
+        let guard = SubmitGuard::new(submissions, id);
+
+        let driver = tokio::spawn(async move {
+            let _guard = guard;
+            // Unwind without the panic hook, which would print to stderr.
+            std::panic::resume_unwind(Box::new("apply panicked"));
+        });
+
+        assert!(driver.await.expect_err("the driver panics").is_panic());
+        internal(first_rx.try_recv());
+    }
 }

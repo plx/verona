@@ -60,7 +60,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use verona_provider::adapter::Capabilities;
 use verona_provider::request::{
-    CacheBreakpoint, CacheTtl, CanonicalRequest, Preamble, RequestItem, SourceRef,
+    CacheBreakpoint, CacheTtl, CanonicalRequest, Preamble, RequestItem, RequestSourceRef,
 };
 
 /// How many breakpoints to place, and how long they should live.
@@ -151,7 +151,7 @@ pub struct CacheMark {
     /// Where it sits.
     pub position: MarkPosition,
     /// The source of the element that carries it.
-    pub source: SourceRef,
+    pub source: RequestSourceRef,
     /// Why it was placed.
     pub reason: MarkReason,
 }
@@ -165,7 +165,7 @@ pub struct CachedPrefix {
     /// How many items of the sequence it includes.
     pub items: usize,
     /// The source of the last element it includes, if any.
-    pub through: Option<SourceRef>,
+    pub through: Option<RequestSourceRef>,
 }
 
 impl CachedPrefix {
@@ -180,7 +180,7 @@ impl CachedPrefix {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ElementPrint {
     /// Where the element came from.
-    pub source: SourceRef,
+    pub source: RequestSourceRef,
     /// A stable hash of the element's content, ignoring any breakpoint.
     pub fingerprint: u64,
 }
@@ -208,7 +208,7 @@ impl CachePlan {
     /// The sources of the elements that carry a mark, in request order:
     /// the invocation input's `cache_marks` (spec 13.1).
     #[must_use]
-    pub fn cache_marks(&self) -> Vec<SourceRef> {
+    pub fn cache_marks(&self) -> Vec<RequestSourceRef> {
         self.marks.iter().map(|mark| mark.source.clone()).collect()
     }
 
@@ -273,7 +273,7 @@ impl CachePlan {
 pub struct Placement<'a> {
     request: &'a CanonicalRequest,
     previous: Option<&'a CachePlan>,
-    boundaries: &'a [SourceRef],
+    boundaries: &'a [RequestSourceRef],
     volatile_tail: usize,
 }
 
@@ -301,7 +301,7 @@ impl<'a> Placement<'a> {
     /// likely to fall right after, such as the resume points of open
     /// attempts. Sources not in the request are ignored.
     #[must_use]
-    pub fn with_boundaries(mut self, boundaries: &'a [SourceRef]) -> Self {
+    pub fn with_boundaries(mut self, boundaries: &'a [RequestSourceRef]) -> Self {
         self.boundaries = boundaries;
         self
     }
@@ -536,7 +536,7 @@ fn element_prints(request: &CanonicalRequest, has_preamble: bool) -> Vec<Element
             .last()
             .map(|block| block.source.clone())
             .or_else(|| preamble.tools.last().map(|tool| tool.source.clone()))
-            .unwrap_or_else(|| SourceRef::new(""));
+            .unwrap_or_else(|| RequestSourceRef::new(""));
         prints.push(ElementPrint {
             source,
             fingerprint: fingerprint(&preamble),
@@ -748,7 +748,7 @@ mod tests {
     #[test]
     fn after_a_fold_the_new_breakpoint_sits_at_or_before_the_cut() {
         // The model entered scope A with `call`; `ack` and the work follow.
-        let resume: Vec<SourceRef> = vec!["call".into()];
+        let resume: Vec<RequestSourceRef> = vec!["call".into()];
         let open = ["u1", "a1", "call", "ack", "w1", "w2", "w3", "w4"];
         let policy = CachePolicy::limited(4);
         let mut previous = Placement::new(&request(&open[..4]))
@@ -837,7 +837,7 @@ mod tests {
 
     #[test]
     fn boundaries_fill_spare_slots_earliest_first() {
-        let boundaries: Vec<SourceRef> = vec!["d".into(), "b".into(), "missing".into()];
+        let boundaries: Vec<RequestSourceRef> = vec!["d".into(), "b".into(), "missing".into()];
         let plan = Placement::new(&request(&["a", "b", "c", "d", "e"]))
             .with_boundaries(&boundaries)
             .place(&CachePolicy::limited(3));

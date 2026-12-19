@@ -9,12 +9,13 @@ use verona_model::entry::{ContextEntry, EntryBody};
 use verona_model::id::{EntryId, EpochId, ProtocolGroupId};
 use verona_model::refs::SourceRef;
 use verona_provider::request::{Provenance, RequestItem};
+use verona_types::ToolCallId;
 
 use super::{Materialize, MaterializeError, ResultLowering, ScopeResultRef, entry_source};
 
 /// A materialized request item, the journal sources it represents, and
 /// its protocol group for cut validation.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaterializedItem {
     /// Canonical content, exact provider source, and copy provenance.
     pub request: RequestItem,
@@ -103,7 +104,7 @@ pub(crate) fn materialize(
     Ok(segments.into_iter().map(|s| s.items).collect())
 }
 
-fn call_ids(items: &[MaterializedItem]) -> Vec<String> {
+fn call_ids(items: &[MaterializedItem]) -> Vec<ToolCallId> {
     items
         .iter()
         .flat_map(|item| item.request.item.tool_calls().map(|call| call.id.clone()))

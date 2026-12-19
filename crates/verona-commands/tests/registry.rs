@@ -1,5 +1,7 @@
 //! Registry precedence, MCP participation, argument handling and atomic refresh (#237).
 
+#![cfg(test)]
+
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -84,7 +86,7 @@ struct Server {
 }
 
 impl PromptClient for Server {
-    fn get<'a>(&'a self, name: &'a str, args: BTreeMap<String, String>) -> mcp::Response<'a> {
+    fn get<'a>(&'a self, name: &'a str, arguments: BTreeMap<String, String>) -> mcp::Response<'a> {
         Box::pin(async move {
             if name == "error" {
                 return Err("server unavailable".into());
@@ -92,7 +94,7 @@ impl PromptClient for Server {
             self.calls
                 .lock()
                 .expect("record prompt calls")
-                .push((name.into(), args));
+                .push((name.into(), arguments));
             Ok(vec![
                 Message {
                     role: Role::User,
@@ -123,7 +125,7 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
         )
         .unwrap();
     let name = "mcp__fixture__summarize";
-    let entry = registry.list().find(|e| e.name == name).unwrap();
+    let entry = registry.list().find(|e| e.name.as_str() == name).unwrap();
     assert_eq!(entry.argument_hint.as_deref(), Some("<subject> [tone]"));
     assert_eq!(
         entry.source,
@@ -171,7 +173,7 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
             )
             .is_err()
     );
-    assert!(registry.list().any(|e| e.name == name));
+    assert!(registry.list().any(|e| e.name.as_str() == name));
     assert!(
         registry
             .register_file(local(name, Origin::User, "collision"))
@@ -185,10 +187,14 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
             .register_mcp("fixture", vec![prompt("taken")], server.clone())
             .is_err()
     );
-    assert!(registry.list().any(|e| e.name == name));
+    assert!(registry.list().any(|e| e.name.as_str() == name));
     registry
         .register_mcp("fixture", vec![prompt("updated")], server)
         .unwrap();
     assert!(registry.invoke(name, &good, "an issue").await.is_err());
-    assert!(registry.list().any(|e| e.name == "mcp__fixture__updated"));
+    assert!(
+        registry
+            .list()
+            .any(|e| e.name.as_str() == "mcp__fixture__updated")
+    );
 }

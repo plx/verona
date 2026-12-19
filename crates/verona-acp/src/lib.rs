@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{Arc, Mutex, PoisonError, atomic::AtomicBool},
 };
 use verona_model::id::{IdGen, InvocationId, RevisionId, Seq, SessionId, SystemIdGen};
 use verona_protocol::{
@@ -81,11 +81,13 @@ pub trait SessionHost: WireEngine + 'static {
     }
 
     /// Reads the durable frontier and selected context revision together.
+    /// A host that replays the journal for this does so on a blocking thread,
+    /// because the connection's tasks share the runtime's workers.
     ///
     /// # Errors
     ///
     /// Returns a journal error when the session cannot be read.
-    fn position(&self, session: &Self::Session) -> std::result::Result<Position, ErrorInfo>;
+    async fn position(&self, session: &Self::Session) -> std::result::Result<Position, ErrorInfo>;
 
     /// Replays a finite snapshot of events strictly after the supplied cursor.
     ///
@@ -99,12 +101,13 @@ pub trait SessionHost: WireEngine + 'static {
 
     /// Reports whether an invocation produces internal text. Called at its
     /// recorded start, before any text is shown, for both live and loaded turns.
-    /// Hosts without internal invocations can use the default.
+    /// Hosts without internal invocations can use the default. A host that
+    /// replays the journal for this does so on a blocking thread.
     ///
     /// # Errors
     ///
     /// Returns a read error if the recorded input cannot be inspected.
-    fn internal_output(
+    async fn internal_output(
         &self,
         _session: &Self::Session,
         _through: Seq,
@@ -206,7 +209,7 @@ impl<H: SessionHost> Project<H> {
         let attached = action.session().and_then(|id| {
             self.sessions
                 .lock()
-                .expect("session handles")
+                .unwrap_or_else(PoisonError::into_inner)
                 .get(&id)
                 .cloned()
         });
@@ -233,12 +236,12 @@ impl<H: SessionHost> Project<H> {
         if load {
             let mut events = events::Events::default();
             self.replay(peer, &handle, &mut events, true).await?;
-            let position = self.host.position(&handle).map_err(engine_error)?;
+            let position = self.host.position(&handle).await.map_err(engine_error)?;
             send_revision(peer, id, position.revision).await?;
         }
         self.sessions
             .lock()
-            .expect("session handles")
+            .unwrap_or_else(PoisonError::into_inner)
             .entry(id)
             .or_insert_with(|| {
                 Arc::new(Attached {
@@ -258,7 +261,7 @@ impl<H: SessionHost> Project<H> {
         let id = session_id(id)?;
         self.sessions
             .lock()
-            .expect("session handles")
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&id)
             .cloned()
             .ok_or_else(|| Error::new(-32002, "session is not attached to this client"))
@@ -296,9 +299,12 @@ impl<H: SessionHost> Project<H> {
         history: bool,
     ) -> Result<()> {
         let updates = events
-            .map(event, &self.cwd, history, |seq, invocation, role| {
-                self.host.internal_output(session, seq, invocation, role)
+            .map(event, &self.cwd, history, async |seq, invocation, role| {
+                self.host
+                    .internal_output(session, seq, invocation, role)
+                    .await
             })
+            .await
             .map_err(engine_error)?;
         for update in updates {
             peer.update(session.id(), update).await?;

@@ -2,14 +2,13 @@
 
 use super::*;
 use crate::decisions::{APPROVAL_ASSESSMENT, Backend, Disposition, Registry, Subject};
+use tokio_util::sync::CancellationToken;
 use verona_decision::{
     answer::DecisionAnswer,
     backend::{DecisionError, ScriptedBackend},
     eval::run::Status,
-    mode::DecisionPointKey,
     question::DecisionQuestion,
 };
-use verona_provider::adapter::CancelToken;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Case {
@@ -41,7 +40,6 @@ async fn observe(session: &mut Session, case: Case, call: ToolCallBlock) {
         }),
         _ => backend.then_answer(vec![yes]),
     };
-    let key = DecisionPointKey::new(APPROVAL_ASSESSMENT).unwrap();
     let config = serde_json::from_value(json!({
         "policy_id":"pol_drawing.assessment@1",
         "policy":{"mode":"assist","threshold":0.95},
@@ -51,7 +49,7 @@ async fn observe(session: &mut Session, case: Case, call: ToolCallBlock) {
     }))
     .unwrap();
     let registry = Registry::new(
-        std::collections::BTreeMap::from([(key, config)]),
+        std::collections::BTreeMap::from([(APPROVAL_ASSESSMENT, config)]),
         [Backend::Portable(Arc::new(backend))],
     )
     .unwrap();
@@ -65,12 +63,12 @@ async fn observe(session: &mut Session, case: Case, call: ToolCallBlock) {
     let task = registry
         .prepare(
             session,
-            APPROVAL_ASSESSMENT,
+            &APPROVAL_ASSESSMENT,
             &action,
             DecisionQuestion::yes_no("Proceed with this call?").unwrap(),
         )
         .unwrap();
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     if case == Case::Timeout {
         tokio::time::advance(Duration::from_secs(1)).await;
     } else if case == Case::Cancelled {
