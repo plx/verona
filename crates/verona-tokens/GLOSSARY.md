@@ -50,8 +50,9 @@ table are in the [root glossary](../../GLOSSARY.md).
   `preamble_override` field holds a [`PreambleDigest`](../../GLOSSARY.md#digests)
   in the `blake3:` form. Ordinary requests omit it. A malformed field
   makes the observation ineligible for calibration.
-- **Fit to budget**: `fit_to_budget` (`crates/verona-tokens/src/estimator.rs`)
-  returns a prefix of a text, cut on a `char` boundary, whose count never
-  exceeds a token budget; it is the longest such prefix when counts grow with
-  length. This budget is a limit on one text, not the `TokenBudget` that
-  `verona-provider` reserves for admission.
+- **Fit to budget**: `fit_to_budget` and `fit_suffix`
+  (`crates/verona-tokens/src/estimator.rs`) return a prefix and a suffix,
+  respectively, cut on a `char` boundary within a `BaselineTokens` limit.
+  When extending the slice never reduces its count, the cut gives the
+  longest slice that fits. This limit applies to one text. The provider
+  reserves a separate `TokenBudget` for admission.

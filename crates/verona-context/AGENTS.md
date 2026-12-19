@@ -15,6 +15,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Never lose spilled output: store it whole before the model sees head and
   tail. The model reads it back with `verona_types::SpillHandle`.
+- Use `fit_to_budget` and `fit_suffix` from `verona_tokens::estimator`
+  for token limits. Keep byte limits, line breaks, marker accounting and
+  page progress in `Spiller` (`crates/verona-context/src/spill.rs`).
 - Enforce a model-visible limit in the unit its schema advertises.
 - `place` depends only on the request and the previous plan. Changing its
   element order or mark priorities re-bills every cached prefix: say so in

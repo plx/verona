@@ -23,8 +23,9 @@ token estimators, the count cache and calibration.
   `TransportAttempt`, and `TransportAttempt::reconciliation_from` drops
   what it cannot parse, so a rename silently loses calibration
   (`crates/verona-core/src/retry.rs`).
-- Every estimator counts the empty string as zero, which `fit_to_budget`
-  assumes. `HeuristicEstimator` over-counts and never counts a longer text
+- Every estimator counts the empty string as zero. `fit_to_budget` and
+  `fit_suffix` stay within budget even when extending a slice makes it
+  cheaper. `HeuristicEstimator` over-counts and never counts a longer text
   as fewer tokens. `Precision` stays ordered from least to most trusted,
   as its derived `Ord` promises.
 - `EstimatorRegistry::family_for` takes an `AdapterId` and a model.
