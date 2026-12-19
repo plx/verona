@@ -964,6 +964,7 @@ by line, so every row keeps this format:
 | BLAKE3 digest of a stored object, cached input, file state or complete attachment source | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits, optionally prefixed with `blake3:` by name |  |
 | Private login capture for a session and working directory | `LoginCaptureDigest` | `crates/verona-exec/src/login.rs` |  | 64 lowercase hex digits |  |
 | Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
+| Template registry id | `TemplateId` | `crates/verona-prompt/src/template.rs` |  | a relative slash path with no backslashes or empty, `.` or `..` segments, such as `system/base.md` |  |
 | Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Auxiliary preamble digest for token calibration | `PreambleDigest` | `crates/verona-tokens/src/endpoint.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Spill handle | `SpillHandle` | `crates/verona-types/src/digest.rs` |  | `spill:` followed by 64 lowercase hex digits |  |

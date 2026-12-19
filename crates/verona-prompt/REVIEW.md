@@ -8,6 +8,9 @@ to `verona-prompt`.
   (`new_environment`), so an undefined variable is an error. The result's
   `TemplateRef` (id and BLAKE3 of the exact source) is what the journal
   records, and its `blake3:<hex>` text form stays byte-identical.
+- Registry keys and recorded references both use `TemplateId`. Insertion
+  and deserialization reject the same invalid paths and preserve the exact
+  spelling of valid ones (`ids_are_relative_slash_paths` in `src/template.rs`).
 - A template edit changes what the model reads. The PR updates
   `tests/snapshots/` (`VERONA_UPDATE_SNAPSHOTS=1` rewrites the system
   prompt files; `harness_notices.txt` is edited by hand), and the reviewer

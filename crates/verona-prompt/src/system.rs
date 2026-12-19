@@ -483,22 +483,22 @@ mod tests {
         };
 
         let (id, deps) = template_of("gpt", SystemBlockKind::Instructions);
-        assert_eq!(id, "system/gpt/base.md");
+        assert_eq!(id.as_str(), "system/gpt/base.md");
         assert_eq!(
             deps,
             [registry.template_ref("system/base.md").expect("base")]
         );
         let (id, _) = template_of("gpt", SystemBlockKind::Environment);
-        assert_eq!(id, "system/environment.md");
+        assert_eq!(id.as_str(), "system/environment.md");
 
         let (id, deps) = template_of("claude", SystemBlockKind::Instructions);
-        assert_eq!(id, "system/base.md");
+        assert_eq!(id.as_str(), "system/base.md");
         assert_eq!(deps, Vec::<TemplateRef>::new());
         let (id, _) = template_of("claude", SystemBlockKind::Environment);
-        assert_eq!(id, "system/claude/environment.md");
+        assert_eq!(id.as_str(), "system/claude/environment.md");
 
         let (id, _) = template_of("unknown", SystemBlockKind::Instructions);
-        assert_eq!(id, "system/base.md");
+        assert_eq!(id.as_str(), "system/base.md");
     }
 
     #[test]
@@ -506,7 +506,9 @@ mod tests {
         let registry = registry();
         let prompt = assemble(&registry, &input("claude")).expect("assemble");
         for block in &prompt.blocks {
-            let registered = registry.get(&block.template.id).expect("registered");
+            let registered = registry
+                .get(block.template.id.as_str())
+                .expect("registered");
             assert_eq!(block.template, registered.template_ref());
         }
     }
@@ -524,7 +526,7 @@ mod tests {
         let prompt = assemble(&registry, &input("claude")).expect("assemble");
         let tools = prompt.block(SystemBlockKind::Tools).expect("tools");
         assert_eq!(tools.text, "Tools: read write\n");
-        assert_eq!(tools.template.id, "system/claude/tools.md");
+        assert_eq!(tools.template.id.as_str(), "system/claude/tools.md");
     }
 
     #[test]

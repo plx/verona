@@ -16,7 +16,7 @@
 //! let notice = Notice::FileChanged { path: "src/lib.rs".into(), change: FileChange::Modified };
 //! let history = [Item::text(Role::User, "Review src/lib.rs")];
 //! let ready = notice.at_tail(&registry, false, &history)?.expect("between invocations");
-//! assert_eq!(ready.template.id, "notices/file_changed.md");
+//! assert_eq!(ready.template.id.as_str(), "notices/file_changed.md");
 //! # Ok::<(), verona_prompt::template::TemplateError>(())
 //! ```
 

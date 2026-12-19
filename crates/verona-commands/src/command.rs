@@ -9,7 +9,7 @@ use std::sync::Arc;
 use thiserror::Error;
 use verona_prompt::{
     registry::TemplateRegistry,
-    template::{TemplateDigest, TemplateError, TemplateOrigin, TemplateRef},
+    template::{TemplateDigest, TemplateError, TemplateId, TemplateOrigin, TemplateRef},
 };
 use verona_tools::{schema::SchemaError, validate::CompiledSchema};
 use verona_types::RoleId;
@@ -162,6 +162,15 @@ pub(crate) fn definition_name<N: FromStr>(path: &Path) -> Result<N, CommandError
         .map_err(|_| CommandError::Name)
 }
 
+/// File-backed commands and agents record the complete definition, including
+/// front matter, even when the registry only renders the Markdown body.
+pub(crate) fn definition_ref(id: String, source: &str) -> Result<TemplateRef, CommandError> {
+    Ok(TemplateRef {
+        id: TemplateId::new(id)?,
+        digest: TemplateDigest::of(source),
+    })
+}
+
 pub(crate) fn frontmatter(source: &str) -> Result<(&str, &str), CommandError> {
     let text = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut lines = text.split_inclusive('\n');
@@ -208,13 +217,10 @@ impl Command {
         if let Some(schema) = &metadata.result_contract {
             CompiledSchema::compile(schema)?;
         }
-        let reference = TemplateRef {
-            id: format!("commands/{name}.md"),
-            digest: TemplateDigest::of(source),
-        };
+        let reference = definition_ref(format!("commands/{name}.md"), source)?;
         let mut templates = TemplateRegistry::new();
-        templates.insert(
-            &reference.id,
+        templates.insert_id(
+            reference.id.clone(),
             body,
             TemplateOrigin::Override {
                 path: path.to_owned(),
@@ -294,7 +300,7 @@ impl Command {
         let goal = match &self.body {
             Body::Native(templates) => {
                 templates
-                    .render(&self.reference.id, &Arguments { args })?
+                    .render(self.reference.id.as_str(), &Arguments { args })?
                     .text
             }
             Body::Claude(body) => body.render(args, input),

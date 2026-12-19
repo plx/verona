@@ -7,9 +7,10 @@ words.
 
 ## Terms
 
-- **Template id and template reference**: a template id is a relative
-  registry path such as `system/base.md` (`validate_id`,
-  `crates/verona-prompt/src/template.rs`). A `TemplateRef` pairs it with
+- **Template id and template reference** use a relative registry path
+  such as `system/base.md`. `TemplateId` checks it with `validate_id`
+  (`crates/verona-prompt/src/template.rs`) on construction and
+  deserialization. A `TemplateRef` pairs it with
   the `TemplateDigest` of the exact source text, so the journal records
   which text produced an entry and a replay can tell when it changed.
 - **Template registry and override**: `TemplateRegistry`
