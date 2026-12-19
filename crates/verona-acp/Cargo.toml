@@ -22,7 +22,6 @@ verona-mcp = { workspace = true }
 verona-protocol = { workspace = true }
 verona-types = { workspace = true }
 verona-tools = { workspace = true }
-verona-types = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
