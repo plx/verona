@@ -1378,6 +1378,9 @@ mod tests {
 
     use super::*;
 
+    /// More than any response these tests read.
+    const BODY_LIMIT: usize = 64 * 1024;
+
     const SSE: &str = "event: message_start\ndata: {\"type\":\"message_start\"}\n\n\
                        event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
@@ -1466,7 +1469,7 @@ mod tests {
         .await
         .expect("tape request succeeds");
         assert_eq!(response.request_id(), Some("req_123"));
-        assert_eq!(response.text().await.expect("body"), SSE);
+        assert_eq!(response.text_limited(BODY_LIMIT).await.expect("body"), SSE);
         let tape = recorder.finish();
 
         // The upstream saw exactly one request; replay must not reach it.
@@ -1525,7 +1528,7 @@ mod tests {
                 .map(HeaderValue::as_bytes),
             Some(&b"text/event-stream"[..])
         );
-        assert_eq!(response.text().await.expect("body"), SSE);
+        assert_eq!(response.text_limited(BODY_LIMIT).await.expect("body"), SSE);
         session.finish().expect("every interaction played");
     }
 
@@ -1676,7 +1679,10 @@ mod tests {
             let response = post(&client, format!("{}{path}", server.uri()), &[], "")
                 .await
                 .expect("in order");
-            assert_eq!(response.text().await.expect("body"), expected);
+            assert_eq!(
+                response.text_limited(BODY_LIMIT).await.expect("body"),
+                expected
+            );
         }
         assert_eq!(server.played(), 2);
         assert!(
@@ -1716,7 +1722,10 @@ mod tests {
             let response = post(&client, format!("{}{path}", server.uri()), &[], "different")
                 .await
                 .expect("matches loosely");
-            assert_eq!(response.text().await.expect("body"), expected);
+            assert_eq!(
+                response.text_limited(BODY_LIMIT).await.expect("body"),
+                expected
+            );
         }
         // Each interaction plays once.
         post(&client, format!("{}/second", server.uri()), &[], "")
@@ -1750,7 +1759,10 @@ mod tests {
         let response = post(&client, format!("{}/stream", server.uri()), &[], "")
             .await
             .expect("replays");
-        let body = response.bytes().await.expect("whole body");
+        let body = response
+            .bytes_limited(BODY_LIMIT)
+            .await
+            .expect("whole body");
         assert_eq!(&body[..], b"data: 1\n\ndata: 2\n\n\xff\xfe");
 
         let response = post(&client, format!("{}/broken", server.uri()), &[], "")
@@ -1917,7 +1929,12 @@ mod tests {
         let slow = tokio::spawn({
             let client = client.clone();
             let url = format!("{}/slow", recorder.uri());
-            async move { post(&client, url, &[], "").await?.text().await }
+            async move {
+                post(&client, url, &[], "")
+                    .await?
+                    .text_limited(BODY_LIMIT)
+                    .await
+            }
         });
         // Send the fast request only once the slow one has arrived.
         while recorder.cassette().interactions.is_empty() {
@@ -1926,7 +1943,7 @@ mod tests {
         let fast = post(&client, format!("{}/fast", recorder.uri()), &[], "")
             .await
             .expect("fast")
-            .text()
+            .text_limited(BODY_LIMIT)
             .await
             .expect("fast body");
         assert_eq!(fast, "fast");
