@@ -91,6 +91,20 @@ Run a template with `verona run --command review --command-arg main`. Repeat `--
 
 Pass `--command-grant TOOL` for each declared tool you approve in this attempt. For a command that requests `scope_finish`, `--command-grant scope_finish` gives standing approval for its own schema-validated finish. Nested scopes still require their own lifecycle approval. Host denials apply, and the grant expires when the attempt closes. With `--output-format json`, a completed command includes its validated `command_result`. A turn that ends before validation exits with status 1 and reports `incomplete`.
 
+## Limit file searches and directory listings
+
+The `glob` and `list` tools accept a positive integer `limit`. By default,
+`glob` returns up to 100 paths and `list` returns up to 200 entries. Both
+return at most 1,000. A listing goes two levels deep by default. Set
+`depth` to 1 to see only the immediate entries or request up to 10 levels.
+
+New sessions lower larger requests to the tool's ceiling. For example,
+asking for 2,000 paths can return up to 1,000. The tool descriptions give
+the effective defaults and ceilings if your host sets different ones.
+Earlier sessions keep the limits in their saved tool definitions and can
+reject larger requests. Open a new session to use the updated definitions
+and their script bindings.
+
 ## Find and rewrite code by structure
 
 Ask the agent to find a call such as `old(value)` throughout a Rust or

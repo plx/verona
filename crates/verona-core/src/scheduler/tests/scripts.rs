@@ -318,6 +318,98 @@ proptest::proptest! {
     }
 }
 
+fn walk_fixture(dir: &Path, script: Script) -> (Session, LoopSetup) {
+    use verona_tools_fs::{
+        glob::{GlobConfig, GlobTool},
+        list::{ListConfig, ListTool},
+    };
+    let env: SharedEnvironment = Arc::new(LocalEnvironment::new(dir).unwrap());
+    let tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(GlobTool::with_config(GlobConfig {
+            max_limit: 1,
+            ..GlobConfig::default()
+        })),
+        Arc::new(ListTool::with_config(ListConfig {
+            max_depth: 1,
+            max_limit: 1,
+            ..ListConfig::default()
+        })),
+    ];
+    let (session, setup) = loop_fixture(
+        script,
+        tools,
+        Some(EnvironmentHandle::new(env)),
+        RequestPreamble::assemble,
+    );
+    (session, setup.with_scripts(MemoryRuntime, LIMITS).unwrap())
+}
+
+#[tokio::test]
+async fn walk_limits_follow_the_saved_presentation() {
+    let tmp = tempfile::tempdir().unwrap();
+    for file in ["a.txt", "b.txt"] {
+        std::fs::write(tmp.path().join(file), "").unwrap();
+    }
+    let calls = || {
+        Turn::new()
+            .tool_call("a", "glob", json!({"pattern": "*.txt", "limit": 50}))
+            .tool_call("b", "list", json!({"depth": 2, "limit": 50}))
+    };
+    let (session, setup) = walk_fixture(tmp.path(), two_turns(calls(), "b"));
+    let mut agent = AgentLoop::start(session, setup).unwrap();
+    agent
+        .submit(&Item::text(Role::User, "List this directory."))
+        .unwrap();
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    assert_eq!(outcome.operations.len(), 2);
+    for (id, field) in outcome.operations.into_iter().zip(["paths", "entries"]) {
+        let result = recorded(&agent, id);
+        assert_eq!(result["structured"]["total"], 2, "{result}");
+        assert_eq!(result["structured"]["truncated"], true);
+        assert_eq!(result["structured"][field].as_array().unwrap().len(), 1);
+    }
+
+    // Captured from these two tools and their script bindings before #1016.
+    let old = include_bytes!("walk-preamble-v1.json").trim_ascii_end();
+    let (session, mut previous) =
+        walk_fixture(tmp.path(), Script::new().turn(Turn::new().text("ready")));
+    previous.preamble = serde_json::from_slice(old).unwrap();
+    assert_eq!(serde_json::to_vec(&previous.preamble).unwrap(), old);
+    let mut first = AgentLoop::start(session, previous).unwrap();
+    first.submit(&Item::text(Role::User, "Get ready.")).unwrap();
+    first.run().await.unwrap();
+    let session = Session::open(first.session.env().clone(), first.session.id()).unwrap();
+    let turn = calls().tool_call("c", "glob", json!({"pattern":"*.txt", "limit":1}));
+    let (_, current) = walk_fixture(tmp.path(), two_turns(turn, "c"));
+    let mut reopened = AgentLoop::start(session, current).unwrap();
+    // The changed definitions produce different stubs. The old session
+    // cannot use those handles but its ordinary calls still work.
+    for name in [RUN, BROWSE] {
+        assert!(agent.setup.tools.contains(name));
+        assert!(!reopened.setup.tools.contains(name));
+    }
+    reopened
+        .submit(&Item::text(Role::User, "List this directory."))
+        .unwrap();
+    let outcome = reopened.run().await.unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    let [a, b, c] = outcome.operations[..] else {
+        panic!("expected three tool calls")
+    };
+    for id in [a, b] {
+        let result = recorded(&reopened, id);
+        assert!(
+            result["denial"].as_str().unwrap().contains("maximum of 1"),
+            "{result}"
+        );
+    }
+    assert_eq!(
+        recorded(&reopened, c)["structured"]["paths"],
+        json!(["a.txt"])
+    );
+}
+
 #[tokio::test]
 async fn frozen_script_binding_preserves_the_source_and_rejects_schema_drift() {
     let configured_tools = |schema| {
