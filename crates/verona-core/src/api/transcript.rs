@@ -577,11 +577,11 @@ mod tests {
                 text: format!("text {FIXTURE_SECRET}"),
             },
             ToolContent::Image {
-                media_type: "image/png".into(),
+                media_type: verona_types::MediaType::IMAGE_PNG,
                 data: BASE64_STANDARD.encode(format!("image {FIXTURE_SECRET}")),
             },
             ToolContent::Document {
-                media_type: "text/plain".into(),
+                media_type: verona_types::MediaType::TEXT_PLAIN,
                 data: BASE64_STANDARD.encode("plain document"),
                 title: format!("{FIXTURE_SECRET}.txt"),
             },

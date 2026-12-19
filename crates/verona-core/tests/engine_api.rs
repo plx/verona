@@ -202,7 +202,7 @@ fn message(handle: &SessionHandle) -> ClientCommand {
 async fn an_image_whose_media_type_does_not_validate_is_an_invalid_command() {
     let fixture = Fixture::new();
     let engine = fixture.builder(Script::new()).build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     let head = handle.reader().head().unwrap();
     // The protocol reads any string so that recorded parts still load, so
     // only the engine can reject it.

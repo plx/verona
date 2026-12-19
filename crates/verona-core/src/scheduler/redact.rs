@@ -218,7 +218,7 @@ mod tests {
             // The image's decoded bytes hold the credential, so it is withheld.
             ToolContent::text(REDACTED),
             ToolContent::Document {
-                media_type: "text/plain".into(),
+                media_type: MediaType::TEXT_PLAIN,
                 data: BASE64_STANDARD.encode("plain document"),
                 title: "[REDACTED].txt".into(),
             },

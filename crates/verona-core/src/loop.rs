@@ -1560,11 +1560,11 @@ pub(crate) fn every_tool_output() -> Vec<ToolResult> {
     let content = vec![
         ToolContent::text(format!("text {FIXTURE_SECRET}")),
         ToolContent::image(
-            "image/png",
+            verona_types::MediaType::IMAGE_PNG,
             BASE64_STANDARD.encode(format!("image {FIXTURE_SECRET}")),
         ),
         ToolContent::Document {
-            media_type: "text/plain".into(),
+            media_type: verona_types::MediaType::TEXT_PLAIN,
             data: BASE64_STANDARD.encode("plain document"),
             title: format!("{FIXTURE_SECRET}.txt"),
         },
@@ -2893,13 +2893,13 @@ mod tests {
             ContentBlock::text(format!("text {FIXTURE_SECRET}")),
             ContentBlock::Image(ImageBlock {
                 source: MediaSource::Base64 {
-                    media_type: "image/png".into(),
+                    media_type: verona_types::MediaType::IMAGE_PNG,
                     data: BASE64_STANDARD.encode(format!("image {FIXTURE_SECRET}")),
                 },
             }),
             ContentBlock::Document(DocumentBlock {
                 source: MediaSource::Base64 {
-                    media_type: "text/plain".into(),
+                    media_type: verona_types::MediaType::TEXT_PLAIN,
                     data: BASE64_STANDARD.encode("plain document"),
                 },
                 title: Some(format!("{FIXTURE_SECRET}.txt")),
