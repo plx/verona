@@ -67,9 +67,6 @@ pub enum SettingsError {
     /// The configured cache lifetime cannot be sent by the Messages adapter.
     #[error("prompt_cache.anthropic_ttl must be 5m or 1h")]
     InvalidCacheTtl,
-    /// Invalid unattended question or interactive timeout setting.
-    #[error("invalid ask_user settings: {0}")]
-    InvalidQuestion(String),
     /// A configured after-edit check is not a nonempty shell command.
     #[error("checks.after_edit must be a nonempty command string")]
     InvalidCheck,
@@ -583,12 +580,12 @@ impl Session {
         let layers = config.layers();
         let host = config.host_settings()?;
         let mut contributions = trust::policy(config, &host)?;
-        // Spending limits remain host-controlled even in trusted checkouts.
+        // Diagnose the host's final values while their file locations are
+        // available. Only the contributing leaves enter the journal.
+        host.section::<crate::budgets::Limits>(&BUDGETS)?;
+        host.section::<crate::questions::Settings>(&ASK_USER)?;
         let budget = BUDGETS.path();
-        crate::budgets::Limits::parse(host.get(&budget))?;
         let questions = ASK_USER.path();
-        crate::questions::Settings::read(host.get(&questions).cloned())
-            .map_err(|e| SettingsError::InvalidQuestion(e.to_string()))?;
         anthropic_cache_ttl(config.values())?;
         let cache_ttl = PROMPT_CACHE.key(["anthropic_ttl"]);
         let (roles, providers) = (ROLES.path(), PROVIDERS.path());
@@ -892,6 +889,61 @@ mod tests {
             );
             session = Session::open(session.env().clone(), session.id()).unwrap();
         }
+    }
+
+    #[test]
+    fn host_settings_diagnose_the_original_key_before_writing_a_layer() {
+        let mut session = Session::create(env()).unwrap();
+        let original = session.head();
+        let user = |text| {
+            let layer = LayerData::from_toml(Layer::User, "user.toml", text).unwrap();
+            Config::from_layers(verona_config::schema::Schema::builtin(), vec![layer]).unwrap()
+        };
+        let cases = [
+            ("[ask_user]\ntimeout_ms = 0", "ask_user.timeout_ms"),
+            ("[ask_user]\ntimeout_ms = '30s'", "ask_user.timeout_ms"),
+            ("[ask_user]\ndefault_option = 5", "ask_user.default_option"),
+            (
+                "[budgets.session]\ntokens = 'lots'",
+                "budgets.session.tokens",
+            ),
+        ];
+        let errors = cases.map(|(text, key)| {
+            let err = session.apply_config(&user(text)).expect_err(key);
+            assert_eq!(session.head(), original);
+            (key, err)
+        });
+        for (key, err) in &errors {
+            let message = err.to_string();
+            assert!(
+                matches!(err, SettingsError::Config(ConfigError::Invalid { .. }))
+                    && message.starts_with("user.toml:2:1")
+                    && message.contains(&format!("key `{key}`")),
+                "{errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_settings_keep_default_values_out_of_the_recorded_layer() {
+        let mut session = Session::create(env()).unwrap();
+        let layer =
+            LayerData::from_toml(Layer::User, "user.toml", "[ask_user]\n[budgets]").unwrap();
+        let config =
+            Config::from_layers(verona_config::schema::Schema::builtin(), vec![layer]).unwrap();
+        assert_eq!(session.apply_config(&config).unwrap().len(), 1);
+        let layer = session.state().config.applied().next().unwrap();
+        assert_eq!(layer.config.layer, ConfigLayer::Global);
+        let object = session
+            .store()
+            .get(layer.config.values_ref.as_digest())
+            .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&object.bytes).unwrap(),
+            r#"{"verona_settings":"layer","reset":true,"toml":"[ask_user]\n\n[budgets]\n"}"#
+        );
+        let reopened = Session::open(session.env().clone(), session.id()).unwrap();
+        assert_eq!(reopened.state(), session.state());
     }
 
     #[test]
