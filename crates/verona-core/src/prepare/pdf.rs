@@ -1,4 +1,4 @@
-//! Fit retained tool media to the target model without changing its canonical receipt (#227).
+//! Fit retained tool media to the target model without changing its canonical receipt (#227, #1018).
 
 use verona_content::block::{ContentBlock, MediaSource};
 use verona_provider::{
@@ -85,6 +85,12 @@ fn replacement(
 ) -> Option<(String, &'static str)> {
     if !adaptable(block) {
         return None;
+    }
+    if matches!(block, ContentBlock::Image(_)) && !capabilities.images {
+        return Some((
+            "[Tool image omitted because this model does not support image input]".into(),
+            "Replaced tool image for a model without image input",
+        ));
     }
     let no_pdf = matches!(block, ContentBlock::Document(_)) && !capabilities.documents;
     if !no_pdf {
@@ -177,6 +183,45 @@ mod tests {
                 url: "https://example.invalid/figure.png".into(),
             },
         })
+    }
+
+    #[test]
+    fn image_support_is_checked_before_reserving_media_budget() {
+        let image = ContentBlock::Image(ImageBlock {
+            source: MediaSource::Base64 {
+                media_type: MediaType::IMAGE_PNG,
+                data: "iVBORw0KGgo=".into(),
+            },
+        });
+        let generous = MediaLimits {
+            images: 10,
+            pdf_pages: 10,
+            inline_bytes: 1024,
+        };
+        let tight = MediaLimits {
+            images: 0,
+            ..generous
+        };
+        for media_limits in [None, Some(generous), Some(tight)] {
+            let capabilities = Capabilities {
+                media_limits,
+                ..Capabilities::default()
+            };
+            let mut remaining = media_limits;
+            let (text, reason) = replacement(&image, &capabilities, &mut remaining).unwrap();
+            assert!(text.contains("does not support image input"));
+            assert!(reason.contains("without image input"));
+            assert_eq!(remaining, media_limits);
+        }
+
+        let capable = Capabilities {
+            images: true,
+            ..Capabilities::default()
+        };
+        assert_eq!(replacement(&image, &capable, &mut None), None);
+        let (text, reason) = replacement(&image, &capable, &mut Some(tight)).unwrap();
+        assert!(text.contains("media limit"));
+        assert!(reason.contains("media limits"));
     }
 
     proptest! {
