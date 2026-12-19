@@ -4,7 +4,7 @@
 #![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the opt-in live test reads its switch, key and report files from the environment"
+    reason = "the opt-in live test reads its key and report files from the environment"
 )]
 
 use std::{env, fs::OpenOptions, io::Write, time::Duration};
@@ -210,7 +210,7 @@ fn publish(file: &str, contents: &str) -> Result<(), &'static str> {
 #[tokio::test]
 #[ignore = "requires explicit token drift opt-in and an Anthropic count API key"]
 async fn scheduled_token_drift() -> Result<(), &'static str> {
-    if env::var("VERONA_TOKEN_DRIFT_LIVE").as_deref() != Ok("1") {
+    if !verona_testkit::env::flag("VERONA_TOKEN_DRIFT_LIVE") {
         return Err("set VERONA_TOKEN_DRIFT_LIVE=1 to authorize live reference counts");
     }
     let key = env::var("ANTHROPIC_API_KEY")

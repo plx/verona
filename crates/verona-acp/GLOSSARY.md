@@ -27,8 +27,7 @@ crate's words. The engine side is in the
   and the approval id's text for a permission request
   (`crates/verona-acp/src/prompt.rs`). The engine mints the approval id from
   the operation id, so both name one call. It is never the provider's
-  [tool call id](../../GLOSSARY.md#tool-call-ids). #779 types the ids at this
-  boundary.
+  [tool call id](../../GLOSSARY.md#tool-call-ids).
 - **Tool kind**: ACP's `kind` of a tool call. `tool_kind`
   (`crates/verona-acp/src/events.rs`) maps built-in tool names to `read`,
   `edit`, `search`, `execute` or `fetch`, and anything else to `other`; #766

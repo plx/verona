@@ -22,11 +22,16 @@ counts, cancellation, partial results, error classification and retry count.
 
 ## Connect the library
 
-Enable the feature in the calling crate. For a Verona workspace member,
-use the workspace dependency.
+Enable the feature in the calling crate, and add the other crates that the
+example below uses. For a Verona workspace member, use the workspace
+dependencies.
 
 ```toml
 [dependencies]
+futures = { workspace = true }
+tokio-util = { workspace = true }
+verona-content = { workspace = true }
+verona-provider = { workspace = true }
 verona-provider-cloud = { workspace = true, features = ["bedrock"] }
 ```
 

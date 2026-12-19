@@ -36,8 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `QuestionHost::ask` takes the operation id as `&str` until #779. `TARGET`
-  is the protocol's `PermissionMode`.
+- `QuestionHost::ask` takes an `OperationId`. `TARGET` is the protocol's
+  `PermissionMode`.
 
 ## Tests
 

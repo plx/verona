@@ -4,12 +4,9 @@ Apply the [root checklist](../../REVIEW.md) first. These items cover the
 Bedrock, Vertex and Azure transports.
 
 - Every module sits behind a feature (`bedrock`, `vertex`, `azure`) that no
-  workspace crate enables, so `just ci` compiles none of them. CI runs
-  their tests (on Linux) but not rustdoc, and not clippy until #721 adds
-  that step. The PR runs
-  `cargo test -p verona-provider-cloud --all-features` and
-  `cargo clippy -p verona-provider-cloud --all-features --all-targets`
-  with `-- -D warnings`.
+  workspace crate enables. `just ci` runs clippy and rustdoc on them with
+  every feature but not their tests, which CI runs on Linux. The PR runs
+  `cargo test -p verona-provider-cloud --all-features`.
 - SDK and gateway error text never reaches `ErrorDetail` or a log: AWS
   diagnostics can hold request headers, inputs and credentials, Azure
   token errors can hold process output, and a gateway body can quote the

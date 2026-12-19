@@ -583,13 +583,6 @@ pub fn registration_fingerprint(
     Some(hash.finalize().to_hex().to_string())
 }
 
-/// The old path of the token that tells a stream to stop.
-///
-/// Provider streams and tool calls share one token type,
-/// [`tokio_util::sync::CancellationToken`]. Name it there.
-#[deprecated(note = "name tokio_util::sync::CancellationToken directly, #831")]
-pub type CancelToken = CancellationToken;
-
 #[cfg(test)]
 mod tests {
     use super::*;

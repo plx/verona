@@ -36,10 +36,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- No workspace crate enables the features, so `just ci` compiles none of
-  the modules, and CI runs their tests but not clippy:
-  - `cargo test -p verona-provider-cloud --all-features`
-  - `cargo clippy -p verona-provider-cloud --all-features --all-targets -- -D warnings`
+- No workspace crate enables the features. `just ci` runs clippy and
+  rustdoc on the modules with every feature, but not their tests, which CI
+  runs on Linux. Run them with
+  `cargo test -p verona-provider-cloud --all-features`.
 - Fixture and live runs: [Bedrock](../../docs/testing/bedrock.md),
   [Vertex](../../docs/testing/vertex.md),
   [Azure](../../docs/testing/azure.md).

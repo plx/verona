@@ -4,7 +4,6 @@
 //! fetched at attachment time. Replaying the serialized [`Attachment`] reads
 //! neither its original path nor its URL. Inputs, bytes sent to the model,
 //! and any truncation are recorded separately.
-
 //!
 //! ```no_run
 //! use verona_exec::local::LocalEnvironment;

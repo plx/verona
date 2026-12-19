@@ -24,9 +24,11 @@ table are in the [root glossary](../../GLOSSARY.md).
   the heuristic.
 - **Heuristic**: `HeuristicEstimator`
   (`crates/verona-tokens/src/heuristic.rs`) counts one token per
-  `DEFAULT_BYTES_PER_TOKEN` (3) bytes of UTF-8, rounded up. A whole-request
-  count adds `MESSAGE_OVERHEAD_TOKENS` per message and
-  `REQUEST_OVERHEAD_TOKENS` once.
+  `DEFAULT_BYTES_PER_TOKEN` (3) bytes of UTF-8, rounded up. It does not
+  count whole requests. The engine's request costs (`RequestCosts`,
+  `crates/verona-core/src/prepare.rs`) add `MESSAGE_OVERHEAD_TOKENS` per
+  message and `REQUEST_OVERHEAD_TOKENS` once to the text counts of any
+  estimator.
 - **Count cache**: `CountCache` (`crates/verona-tokens/src/cache.rs`), a
   bounded least-recently-used map from a [content
   digest](../../GLOSSARY.md#digests) and tokenizer family to a

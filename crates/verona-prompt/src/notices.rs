@@ -6,7 +6,6 @@
 //! keeping earlier items and the epoch preamble byte-for-byte reusable.
 //! During a stream or an unfinished tool round the caller keeps the notice
 //! pending and checks again before preparing another invocation (spec 4.4, 4.6, 14).
-
 //!
 //! ```
 //! use verona_prompt::notices::{Notice, notice_registry};
@@ -71,11 +70,6 @@ pub const NOTICE_TEMPLATES: &[(&str, &str)] = &[
 pub fn notice_registry() -> Result<TemplateRegistry, TemplateError> {
     TemplateRegistry::from_embedded(NOTICE_TEMPLATES.iter().copied())
 }
-
-/// Moved to [`verona_tools_fs::watch::FileChange`], which the file watch
-/// reports and [`Notice::FileChanged`] carries.
-#[deprecated(note = "use verona_tools_fs::watch::FileChange (#777)")]
-pub type FileChange = verona_tools_fs::watch::FileChange;
 
 /// Facts supplied by the harness. Rendering reads no files, environment variables or clocks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

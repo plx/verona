@@ -82,7 +82,10 @@ before they ask for review.
   counts characters. ([GLOSSARY.md](GLOSSARY.md#bytes-characters-and-lines))
 - Code picks behavior from what a thing declares, such as adapter metadata,
   tool metadata or a catalog entry, not by comparing its id or name with a
-  string. ([GLOSSARY.md](GLOSSARY.md#provider))
+  string. One exception is allowed: `recorded_dialect`
+  (`crates/verona-core/src/scope_tools/materialize.rs`) falls back to the
+  adapter id for an invocation input recorded before #920, which has no
+  `wire_dialect`. ([GLOSSARY.md](GLOSSARY.md#provider))
 
 ## Errors
 
@@ -182,7 +185,8 @@ before they ask for review.
   a test that fails without the change.
 - A `compile_fail` doctest has a compiling twin that differs only in the
   failing line, as in `crates/verona-types/src/newtype.rs`. Stable rustdoc does
-  not check why an example fails. (#729)
+  not check why an example fails, and CI's pinned-nightly job checks only its
+  error code. (#729, #849)
 - A test that needs a directory uses `tempfile`, not a new hand-written
   `TempDir`. (#756)
 

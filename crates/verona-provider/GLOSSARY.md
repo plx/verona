@@ -24,8 +24,7 @@ are in the [root glossary](../../GLOSSARY.md).
   `preamble:tool:read`: `RequestSourceRef::preamble` writes it and
   `as_preamble` reads it. The engine gives an item its context entry's id
   (`entry_source` and `entry_of`, `crates/verona-core/src/prepare.rs`). The
-  OpenAI lowerer reads one source, `ToolLoad::SEARCH_SOURCE`. `SourceRef` is
-  a deprecated alias of the type.
+  OpenAI lowerer reads one source, `ToolLoad::SEARCH_SOURCE`.
 - **Transformation**: a `Transformation` holding a `Change`
   (`crates/verona-provider/src/adapter.rs`). Lowering records one for every
   truncation, omission, dropped cache breakpoint or conversion.

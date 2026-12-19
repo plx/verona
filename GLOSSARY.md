@@ -38,10 +38,11 @@ session model; this file points to it instead of repeating it.
   changes its text form, updates the row in the same PR. The PR that lands a
   planned change also updates the term and removes its issue from the
   Planned change cell.
-- #726 will enforce the table. It will fail when the table does not parse,
-  when a row's file is gone or no longer defines its type, and when a type
-  that has a row is defined with `pub` anywhere other than the row's file and
-  its allowed mirrors.
+- The conventions test enforces the table
+  (`crates/verona-core/tests/conventions/rules/glossary.rs`, #726). It fails
+  when the table does not parse, when a row's file is gone or no longer
+  defines its type, and when a type that has a row is defined with `pub`
+  anywhere other than the row's file and its allowed mirrors.
 
 ## Terms
 
@@ -236,11 +237,11 @@ The spec defines these. Their ids are in `verona_model::id`.
 
 ### Operation, approval and command ids
 
-- **Operation id**: `OperationId` (spec 2). At the tool, exec, sandbox, MCP
-  and ACP boundaries it travels as a string, such as
-  `ToolContext::operation_id() -> &str`
-  (`crates/verona-tools/src/context.rs`), and is parsed back where needed
-  (`crates/verona-core/src/questions.rs`). #779 types those boundaries.
+- **Operation id**: `OperationId` (spec 2). The tool, exec, sandbox and MCP
+  boundaries pass it typed, as `ToolContext::operation_id`
+  (`crates/verona-tools/src/context.rs`) and `QuestionHost::ask`
+  (`crates/verona-tools-session/src/ask_user.rs`) do. ACP sends its text as
+  the tool call id (`crates/verona-acp/src/events.rs`).
 - **Approval id**: `ApprovalId` names one approval request; the answer names
   the same id. The scheduler mints it from the operation id's text
   (`ApprovalRequest::new(id.to_string(), ..)` in
@@ -316,10 +317,9 @@ The spec defines these. Their ids are in `verona_model::id`.
   `Option<LineNumber>` and keeps writing 0 (`SpillPage` in
   `crates/verona-context/src/spill.rs`).
 - JSON Schema `maxLength` counts characters, so a limit that a tool's schema
-  advertises with `maxLength` is checked in characters. `archive_search` does
-  this (`crates/verona-context/src/archive.rs`). `tool_search` checks bytes
-  against a `maxLength` of the same number
-  (`crates/verona-context/src/tool_search.rs`), which #738 fixes.
+  advertises with `maxLength` is checked in characters. `archive_search`
+  (`crates/verona-context/src/archive.rs`) and `tool_search`
+  (`crates/verona-context/src/tool_search.rs`) do this.
 - **Byte size**: `ByteSize` (`crates/verona-types/src/byte_size.rs`), a
   count of bytes in a `u64`. Its `Display` is exact, in the largest unit
   that divides it: `32 KiB`, `1 MiB`, `1500 bytes`. A measured size, such
@@ -428,12 +428,6 @@ converts with `as_digest` and `From`, never by copying bytes.
   decision-evaluation hashes (`crates/verona-decision/src/eval/run.rs`) and the
   script stub fingerprint (`ToolStubs::fingerprint`,
   `crates/verona-script/src/stubs.rs`).
-- The paths from before #760's second slice still compile as deprecated
-  aliases: `verona_context::spill::{SpillHandle, ParseSpillHandleError}`,
-  `ContentDigest` in `verona_tokens::cache` and `verona_tools_fs::state`,
-  `verona_prompt::template::DigestParseError`, and the constant
-  `verona_instructions::snapshot::DIGEST_PREFIX`. Use the `verona_types`
-  names.
 
 ### Time
 
@@ -601,11 +595,13 @@ converts with `as_digest` and `From`, never by copying bytes.
   `crates/verona-model/src/control.rs`, spec 7); or a decision model's
   answer at a decision point (`crates/verona-decision/src/mode.rs`).
 - **Dialect**: the wire format an adapter speaks for a model (`WireDialect`,
-  `crates/verona-provider/src/adapter.rs`); the structured-output grammar (`Dialect`,
-  `crates/verona-provider/src/output_schema.rs`); the kind of local server
-  (`LocalServer`, `crates/verona-provider-compat/src/chat/local.rs`); or the
-  language of a structural search (`Dialect`,
-  `crates/verona-tools-fs/src/structural.rs`).
+  `crates/verona-provider/src/adapter.rs`), which an invocation input
+  records in the journal as `verona_model::invocation::WireDialect`
+  (`crates/verona-model/src/invocation.rs`); the structured-output grammar
+  (`Dialect`, `crates/verona-provider/src/output_schema.rs`); the kind of
+  local server (`LocalServer`,
+  `crates/verona-provider-compat/src/chat/local.rs`); or the language of a
+  structural search (`Dialect`, `crates/verona-tools-fs/src/structural.rs`).
 - **Environment**: an execution environment, where tools act (the
   `Environment` trait, `crates/verona-exec/src/env.rs`), or the process
   environment and its variables. A tool's `EnvironmentHandle`
@@ -934,7 +930,7 @@ by line, so every row keeps this format:
 | Decision point key | `DecisionPointKey` | `crates/verona-decision/src/mode.rs` |  | not empty, with no whitespace, such as `stop_check` |  |
 | Cutoff that a probability or a confidence has to reach | `Threshold` | `crates/verona-decision/src/mode.rs` |  | a number from 0 to 1 |  |
 | Probability and confidence cutoffs of an offline approval policy | `Cutoffs` | `crates/verona-decision/src/eval/policy.rs` |  | a two-element array, `[probability, confidence]` |  |
-| Media type | `MediaType` | `crates/verona-types/src/media_type.rs` |  | `type/subtype` with optional parameters, kept as given; a recorded field also reads text that does not validate, which matches no type | #772 |
+| Media type | `MediaType` | `crates/verona-types/src/media_type.rs` |  | `type/subtype` with optional parameters, kept as given; a recorded field also reads text that does not validate, which matches no type |  |
 | Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | by `Display` exactly, such as `32 KiB` or `1500 bytes`; no serde form |  |
 | Configured duration in milliseconds, within bounds | `Millis` | `crates/verona-types/src/duration.rs` |  | a bare whole number of milliseconds, such as `4000` |  |
 | Configured duration in seconds, within bounds | `Secs` | `crates/verona-types/src/duration.rs` |  | a bare whole number of seconds, such as `5` |  |

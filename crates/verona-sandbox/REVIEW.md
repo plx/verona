@@ -28,8 +28,8 @@ to `verona-sandbox`.
   never combine. Invalid settings or a failed probe are errors
   (`Settings::open`), never an unconfined shell. An answer is matched to its
   operation by `OperationId`, not by string equality. Today `bind_egress` and
-  `approved_retry` take the operation as `&str` and compare it with the
-  answer's id (#779).
+  `approved_retry` compare the answer's id with the operation id's text
+  (#780).
 - The workspace root and the retry directory are pinned by canonical path,
   device and inode, and the worker checks them again before and after it
   installs the policy. The worker path is absolute and outside the workspace.

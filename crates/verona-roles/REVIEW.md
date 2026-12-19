@@ -20,7 +20,6 @@ definitions, provider preferences and the resolver.
   `RolesConfigError::location` returns that location, and `Error::source`
   stays the underlying error.
 - Effort is `verona_types::ReasoningEffort`, and a role's kind is
-  `verona_catalog::model::ModelKind`: no copy here. `prefs::Effort` and
-  `role::RoleKind` stay deprecated aliases until they are removed.
+  `verona_catalog::model::ModelKind`: no copy here.
 - "Provider" here always means the registration key, `ProviderId`, never an
   adapter id. ([GLOSSARY.md](../../GLOSSARY.md#provider))

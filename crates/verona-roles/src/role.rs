@@ -15,11 +15,6 @@ use verona_catalog::model::ModelKind;
 
 use crate::prefs::Params;
 
-/// Moved to [`verona_catalog::model::ModelKind`], which says what kind of
-/// model a role needs.
-#[deprecated(note = "use verona_catalog::model::ModelKind (#777)")]
-pub type RoleKind = ModelKind;
-
 /// What a model must support to serve a role.
 ///
 /// Every field defaults to "not required", so an empty table asks for

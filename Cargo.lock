@@ -8223,6 +8223,7 @@ dependencies = [
  "verona-catalog",
  "verona-provider",
  "verona-provider-anthropic",
+ "verona-testkit",
  "verona-types",
  "wiremock",
 ]

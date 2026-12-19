@@ -32,6 +32,5 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   new binding only after a live `AllowOnce` answer. `likely_denial` reads
   the exit code and output as a hint, never as authority.
 - **Approval match**: `bind_egress` and `approved_retry` accept an answer only
-  when `ApprovalOutcome.id` equals the operation id's text, passed as `&str`.
-  The scheduler mints approval ids that way; #779 types both ids at this
-  boundary.
+  when `ApprovalOutcome.id` equals the `OperationId`'s text. The scheduler
+  mints approval ids that way; #780 writes that conversion once.
