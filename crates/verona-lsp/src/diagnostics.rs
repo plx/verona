@@ -8,6 +8,7 @@ use std::time::Duration;
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
+use verona_types::Millis;
 
 use crate::client::ClientError;
 use crate::manager::{Manager, ManagerError};
@@ -41,18 +42,20 @@ pub struct Settings {
     pub mode: Mode,
     /// Maximum entries displayed from one edit.
     pub limit: NonZeroUsize,
-    /// How long diagnostics must remain quiet after a publication.
-    pub quiet_ms: u64,
-    /// Upper bound in milliseconds for one synchronization and collection.
-    pub timeout_ms: NonZeroUsize,
+    /// How long diagnostics must remain quiet after a publication, in
+    /// milliseconds.
+    pub quiet_ms: Millis,
+    /// Upper bound in milliseconds for one synchronization and collection,
+    /// at least 1.
+    pub timeout_ms: Millis<1>,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
             mode: Mode::Off,
             limit: const { NonZeroUsize::new(10).expect("nonzero") },
-            quiet_ms: 100,
-            timeout_ms: const { NonZeroUsize::new(5000).expect("nonzero") },
+            quiet_ms: const { Millis::new(100).expect("in range") },
+            timeout_ms: const { Millis::new(5000).expect("in range") },
         }
     }
 }
@@ -228,7 +231,7 @@ impl EditDiagnostics {
             .client(path)
             .await
             .map_err(CollectionError::Client)?
-            .wait_for_diagnostics(&uri, Duration::from_millis(self.settings.quiet_ms))
+            .wait_for_diagnostics(&uri, self.settings.quiet_ms.duration())
             .await
             .map_err(CollectionError::Wait)?;
         Ok(Some(publication.diagnostics))
@@ -239,7 +242,7 @@ impl Settings {
     /// Maximum duration of one collection, including any wait for shared resources.
     #[must_use]
     pub fn deadline(&self) -> Duration {
-        Duration::from_millis(u64::try_from(self.timeout_ms.get()).unwrap_or(u64::MAX))
+        self.timeout_ms.duration()
     }
 }
 
@@ -357,6 +360,24 @@ mod tests {
             prop_assert_eq!(report.omitted, added.saturating_sub(cap));
             prop_assert!(report.messages.iter().all(|s| s.ends_with("new")));
         }
+    }
+
+    #[test]
+    fn settings_read_quiet_ms_from_zero_and_timeout_ms_from_one() {
+        let read = |value| serde_json::from_value::<Settings>(value);
+        let settings = read(serde_json::json!({"quiet_ms": 0, "timeout_ms": 1})).unwrap();
+        assert_eq!(settings.quiet_ms.duration(), Duration::ZERO);
+        assert_eq!(settings.deadline(), Duration::from_millis(1));
+        let settings = read(serde_json::json!({"timeout_ms": u64::MAX})).unwrap();
+        assert_eq!(settings.deadline(), Duration::from_millis(u64::MAX));
+        assert_eq!(Settings::default().deadline(), Duration::from_secs(5));
+        let error = read(serde_json::json!({"timeout_ms": 0})).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("expected a whole number of milliseconds, at least 1"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::Event;
-use proptest::prelude::*;
 use serde_json::json;
 use verona_model::id::{IdGen, SequentialIdGen};
 use wiremock::{
@@ -155,16 +154,37 @@ async fn an_applicable_json_object_must_arrive_in_full_and_in_time() {
     }
 }
 
-proptest! {
-    #[test]
-    fn reply_limit_sums_chunks_and_preserves_the_previous_body(
-        size in 0..=MAX_REPLY_BYTES, final_chunk in 0..=MAX_REPLY_BYTES
-    ) {
-        let mut bytes = vec![0; size];
-        let result = append_chunk(&mut bytes, &vec![1; final_chunk]);
-        let accepted = size + final_chunk <= MAX_REPLY_BYTES;
-        prop_assert_eq!(result.is_ok(), accepted);
-        prop_assert_eq!(bytes.len(), if accepted {size + final_chunk} else {size});
-        prop_assert!(bytes.len() <= MAX_REPLY_BYTES);
+#[tokio::test]
+async fn the_reply_limit_admits_exactly_its_byte_count() {
+    // A valid reply padded with trailing whitespace to the limit, then to
+    // one byte past it. verona-provider's bounded reader tests how chunks
+    // sum toward the limit.
+    let server = MockServer::start().await;
+    for (endpoint, len, accepted) in [
+        ("/at", MAX_REPLY_BYTES, true),
+        ("/over", MAX_REPLY_BYTES + 1, false),
+    ] {
+        let mut reply = br#"{"outcome":"continue"}"#.to_vec();
+        reply.resize(len, b' ');
+        Mock::given(method("POST"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(reply))
+            .mount(&server)
+            .await;
+        let hook = HttpHook::new(
+            &format!("{}{endpoint}", server.uri()),
+            TIMEOUT,
+            FailurePolicy::Block,
+        )
+        .unwrap();
+        let result = hook.run(&request()).await;
+        if accepted {
+            assert_eq!(result.unwrap(), Outcome::Continue {});
+        } else {
+            assert_eq!(
+                result.unwrap_err(),
+                "HTTP hook reply exceeded the byte limit"
+            );
+        }
     }
 }

@@ -201,12 +201,32 @@ use model_schema::{
     OutcomeIdSchema, ScopeIdSchema, SeqSchema, SessionIdSchema,
 };
 
-verona_types::string_id! {
-    /// The provider's id for one tool call, such as `toolu_01A…`. The model
-    /// uses it to match a result to its call.
-    #[cfg_attr(test, derive(ts_rs::TS))]
-    #[derive(JsonSchema)]
-    pub struct ToolCallId(String);
+/// The provider's id for a call to a tool the harness runs, the same type
+/// that content blocks carry.
+pub use verona_types::ToolCallId;
+
+/// The wire form of [`ToolCallId`]: a string, named `ToolCallId` in the JSON
+/// Schema and the TypeScript bindings.
+///
+/// `verona-types` takes no schema or TypeScript dependency, so a field of
+/// that type names this marker in `#[schemars(with = "...")]`, and in tests
+/// in `#[ts(as = "...")]`.
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ToolCallId", type = "string"))]
+#[derive(Debug)]
+pub(crate) struct ToolCallIdSchema;
+
+impl JsonSchema for ToolCallIdSchema {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("ToolCallId")
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "The provider's id for one tool call, such as `toolu_01A…`. The model\n\
+                uses it to match a result to its call.",
+        })
+    }
 }
 
 verona_types::string_id! {
@@ -516,6 +536,8 @@ pub enum Durable {
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The provider's id for the call.
+        #[cfg_attr(test, ts(as = "ToolCallIdSchema"))]
+        #[schemars(with = "ToolCallIdSchema")]
         call: ToolCallId,
         /// The tool's full name.
         tool: String,
@@ -831,6 +853,8 @@ pub enum OutputPart {
     /// A tool call. [`Durable::ToolCallStarted`] follows with its operation.
     ToolCall {
         /// The provider's id for the call.
+        #[cfg_attr(test, ts(as = "ToolCallIdSchema"))]
+        #[schemars(with = "ToolCallIdSchema")]
         call: ToolCallId,
         /// The tool's full name.
         tool: String,

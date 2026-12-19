@@ -88,10 +88,6 @@
 //! rules exist.
 
 #![cfg(test)]
-#![expect(
-    clippy::disallowed_methods,
-    reason = "VERONA_UPDATE_CONVENTIONS_BASELINE rewrites the checked-in baseline"
-)]
 
 mod baseline;
 mod load;
@@ -164,7 +160,7 @@ fn baseline() -> &'static Result<baseline::Counts, String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("cannot read {}: {e}", baseline::FILE)),
         };
-        if std::env::var_os(baseline::UPDATE_ENV).is_none() {
+        if !verona_testkit::env::flag(baseline::UPDATE_ENV) {
             return old.ok_or_else(|| {
                 format!(
                     "{} is missing; run with {}=1 to record the current findings",

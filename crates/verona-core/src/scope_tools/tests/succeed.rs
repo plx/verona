@@ -197,7 +197,7 @@ fn check_revision(
     assert_eq!(origin_attempt_id, Some(next.id));
     let item: Item = read_object(s, content_ref).unwrap();
     let reply = item.tool_results().next().unwrap();
-    assert_eq!(reply.call_id, "revise");
+    assert_eq!(reply.call_id.as_str(), "revise");
     assert_eq!(
         reply.content,
         [ContentBlock::text(format!(
@@ -239,7 +239,7 @@ fn check_results(provider: &ScriptedProvider) {
         visible
             .iter()
             .flat_map(|i| i.item.tool_results())
-            .filter(|result| result.call_id == "open")
+            .filter(|result| result.call_id.as_str() == "open")
             .count(),
         1
     );

@@ -9,57 +9,23 @@
 //! entry when full. It is safe to share between threads.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use verona_types::Blake3Digest;
+
 use crate::estimator::{TokenEstimate, TokenEstimator, TokenizerFamily};
 
-/// A BLAKE3 digest of some content, used as part of a cache key.
+/// The digest a [`CountCache`] keys counts by, at its name before #760
+/// folded it into [`Blake3Digest`].
 ///
-/// Callers that already hold a 32-byte content hash, such as an object
-/// store key, can wrap it with [`ContentDigest::from_bytes`] instead of
-/// hashing the text again.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ContentDigest([u8; 32]);
-
-impl ContentDigest {
-    /// Hashes `bytes` with BLAKE3.
-    #[must_use]
-    pub fn of_bytes(bytes: &[u8]) -> Self {
-        Self(*blake3::hash(bytes).as_bytes())
-    }
-
-    /// Hashes the UTF-8 bytes of `text` with BLAKE3.
-    #[must_use]
-    pub fn of_text(text: &str) -> Self {
-        Self::of_bytes(text.as_bytes())
-    }
-
-    /// Wraps an existing 32-byte digest.
-    #[must_use]
-    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// The digest's bytes.
-    #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl fmt::Display for ContentDigest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
-    }
-}
-
-impl fmt::Debug for ContentDigest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ContentDigest({self})")
-    }
-}
+/// The alias keeps the name, `from_bytes`, `as_bytes` and the bare-hex
+/// `Display`. It cannot keep `of_bytes` or `of_text`: hash with
+/// [`Blake3Digest::of`].
+#[deprecated(
+    note = "use `verona_types::Blake3Digest`, and `Blake3Digest::of` for `of_bytes` and `of_text` (#760)"
+)]
+pub type ContentDigest = Blake3Digest;
 
 /// Counters describing how a [`CountCache`] has been used.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -74,7 +40,7 @@ pub struct CacheStats {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Key {
-    digest: ContentDigest,
+    digest: Blake3Digest,
     family: TokenizerFamily,
 }
 
@@ -102,8 +68,12 @@ impl Inner {
 
 /// A bounded, least-recently-used cache of token counts.
 ///
-/// Entries are keyed by [`ContentDigest`] and [`TokenizerFamily`], so the
-/// same text counted by two tokenizers occupies two entries.
+/// Entries are keyed by the [`Blake3Digest`] of the text and by
+/// [`TokenizerFamily`], so the same text counted by two tokenizers occupies
+/// two entries. A caller that already holds the digest, such as the object
+/// store's address of the text, passes it to
+/// [`count_with_digest`](Self::count_with_digest) instead of hashing the text
+/// again.
 #[derive(Debug)]
 pub struct CountCache {
     capacity: NonZeroUsize,
@@ -154,7 +124,7 @@ impl CountCache {
     /// Looks up the count for `digest` under `family`, marking it as
     /// recently used.
     #[must_use]
-    pub fn get(&self, digest: ContentDigest, family: &TokenizerFamily) -> Option<TokenEstimate> {
+    pub fn get(&self, digest: Blake3Digest, family: &TokenizerFamily) -> Option<TokenEstimate> {
         let key = Key {
             digest,
             family: family.clone(),
@@ -175,7 +145,7 @@ impl CountCache {
 
     /// Stores the count for `digest` under `family`, evicting the least
     /// recently used count if the cache is full.
-    pub fn insert(&self, digest: ContentDigest, family: &TokenizerFamily, estimate: TokenEstimate) {
+    pub fn insert(&self, digest: Blake3Digest, family: &TokenizerFamily, estimate: TokenEstimate) {
         let key = Key {
             digest,
             family: family.clone(),
@@ -205,7 +175,7 @@ impl CountCache {
     where
         E: TokenEstimator + ?Sized,
     {
-        self.count_with_digest(estimator, ContentDigest::of_text(text), text)
+        self.count_with_digest(estimator, Blake3Digest::of(text.as_bytes()), text)
     }
 
     /// Like [`count_text`](Self::count_text), for a caller that already
@@ -216,7 +186,7 @@ impl CountCache {
     pub fn count_with_digest<E>(
         &self,
         estimator: &E,
-        digest: ContentDigest,
+        digest: Blake3Digest,
         text: &str,
     ) -> TokenEstimate
     where
@@ -326,7 +296,7 @@ mod tests {
     fn known_digest_skips_hashing_and_recounting() {
         let cache = cache(8);
         let est = Counting::new("a");
-        let digest = ContentDigest::from_bytes([7; 32]);
+        let digest = Blake3Digest::from_bytes([7; 32]);
         cache.count_with_digest(&est, digest, "text");
         cache.count_with_digest(&est, digest, "text");
         assert_eq!(est.calls(), 1);
@@ -342,9 +312,9 @@ mod tests {
         let family = TokenizerFamily::from_static("f");
         let estimate = TokenEstimate::new(1, Precision::Offline);
         let (a, b, c) = (
-            ContentDigest::of_text("a"),
-            ContentDigest::of_text("b"),
-            ContentDigest::of_text("c"),
+            Blake3Digest::of(b"a"),
+            Blake3Digest::of(b"b"),
+            Blake3Digest::of(b"c"),
         );
         cache.insert(a, &family, estimate);
         cache.insert(b, &family, estimate);
@@ -362,7 +332,7 @@ mod tests {
     fn reinserting_does_not_grow_or_evict() {
         let cache = cache(2);
         let family = TokenizerFamily::from_static("f");
-        let digest = ContentDigest::of_text("a");
+        let digest = Blake3Digest::of(b"a");
         cache.insert(digest, &family, TokenEstimate::new(1, Precision::Offline));
         cache.insert(digest, &family, TokenEstimate::new(2, Precision::Exact));
         assert_eq!(cache.len(), 1);
@@ -387,10 +357,17 @@ mod tests {
     }
 
     #[test]
-    fn digest_displays_as_hex() {
-        let digest = ContentDigest::from_bytes([0xab; 32]);
-        assert_eq!(digest.to_string(), "ab".repeat(32));
-        assert_eq!(digest.as_bytes(), &[0xab; 32]);
-        assert_ne!(ContentDigest::of_text("a"), ContentDigest::of_text("b"));
+    fn count_text_keys_the_count_by_the_texts_blake3_digest() {
+        let cache = cache(8);
+        let est = Counting::new("a");
+        cache.count_text(&est, "text");
+        // The object store's address of the same text finds the count.
+        let stored = Blake3Digest::of(b"text");
+        assert_eq!(
+            cache.get(stored, est.family()).map(|e| e.tokens.get()),
+            Some(2)
+        );
+        cache.count_with_digest(&est, stored, "text");
+        assert_eq!(est.calls(), 1);
     }
 }

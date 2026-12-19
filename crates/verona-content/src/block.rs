@@ -34,6 +34,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use verona_types::{ServerToolCallId, ToolCallId};
 
 /// One unit of canonical content.
 ///
@@ -350,7 +351,7 @@ pub struct ReasoningBlock {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCallBlock {
     /// The call id. Its [`ToolResultBlock`] refers to it.
-    pub id: String,
+    pub id: ToolCallId,
     /// The tool's name.
     pub name: String,
     /// The arguments.
@@ -373,7 +374,7 @@ pub struct ToolCallBlock {
 impl ToolCallBlock {
     /// A direct call to a tool outside any toolset.
     #[must_use]
-    pub fn new(id: impl Into<String>, name: impl Into<String>, arguments: Value) -> Self {
+    pub fn new(id: impl Into<ToolCallId>, name: impl Into<String>, arguments: Value) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
@@ -395,14 +396,14 @@ pub struct ToolCaller {
     /// `"code_execution_20260120"`.
     pub tool_type: String,
     /// The id of the calling tool's [`ServerToolCallBlock`].
-    pub call_id: String,
+    pub call_id: ServerToolCallId,
 }
 
 /// The harness's answer to a tool call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolResultBlock {
     /// The id of the [`ToolCallBlock`] this answers.
-    pub call_id: String,
+    pub call_id: ToolCallId,
     /// The result content, usually text and sometimes images or documents.
     pub content: Vec<ContentBlock>,
     /// Whether the tool failed. The content then describes the failure.
@@ -413,7 +414,7 @@ pub struct ToolResultBlock {
 impl ToolResultBlock {
     /// A successful result.
     #[must_use]
-    pub fn new(call_id: impl Into<String>, content: Vec<ContentBlock>) -> Self {
+    pub fn new(call_id: impl Into<ToolCallId>, content: Vec<ContentBlock>) -> Self {
         Self {
             call_id: call_id.into(),
             content,
@@ -423,7 +424,7 @@ impl ToolResultBlock {
 
     /// A failed result whose content explains the failure.
     #[must_use]
-    pub fn error(call_id: impl Into<String>, content: Vec<ContentBlock>) -> Self {
+    pub fn error(call_id: impl Into<ToolCallId>, content: Vec<ContentBlock>) -> Self {
         Self {
             call_id: call_id.into(),
             content,
@@ -496,7 +497,7 @@ pub struct ServerToolCallBlock {
     /// provider's registration key.
     pub provider: String,
     /// The provider's call id. The matching result refers to it.
-    pub id: String,
+    pub id: ServerToolCallId,
     /// The tool's name, such as `"web_search"`.
     pub name: String,
     /// The tool's input, verbatim.
@@ -514,7 +515,7 @@ pub struct ServerToolResultBlock {
     /// provider's registration key.
     pub provider: String,
     /// The id of the [`ServerToolCallBlock`] this answers.
-    pub call_id: String,
+    pub call_id: ServerToolCallId,
     /// The provider's type name for this result, such as
     /// `"web_search_tool_result"`.
     pub result_type: String,
@@ -851,6 +852,47 @@ mod tests {
                 "binding": {"provider": "anthropic"},
             })
         );
+    }
+
+    /// The call ids are typed, but blocks written before they were still
+    /// read, and new blocks are written byte for byte as before.
+    #[test]
+    fn typed_call_ids_keep_the_json_of_plain_strings() {
+        let caller = ToolCaller {
+            tool_type: "code_execution_20260120".into(),
+            call_id: ServerToolCallId::new("srvtoolu_0"),
+        };
+        let cases = [
+            (
+                ContentBlock::from(ToolCallBlock {
+                    caller: Some(caller.clone()),
+                    ..ToolCallBlock::new("toolu_1", "read", json!({"path": "a.rs"}))
+                }),
+                r#"{"type":"tool_call","id":"toolu_1","name":"read","arguments":{"path":"a.rs"},"caller":{"tool_type":"code_execution_20260120","call_id":"srvtoolu_0"}}"#,
+            ),
+            (
+                ToolResultBlock::new("toolu_1", vec![ContentBlock::text("fn main() {}")]).into(),
+                r#"{"type":"tool_result","call_id":"toolu_1","content":[{"type":"text","text":"fn main() {}"}],"is_error":false}"#,
+            ),
+            (
+                ServerToolCallBlock {
+                    provider: "anthropic".into(),
+                    id: ServerToolCallId::new("srvtoolu_1"),
+                    name: "web_search".into(),
+                    input: json!({"query": "rust"}),
+                    caller: Some(caller),
+                }
+                .into(),
+                r#"{"type":"server_tool_call","provider":"anthropic","id":"srvtoolu_1","name":"web_search","input":{"query":"rust"},"caller":{"tool_type":"code_execution_20260120","call_id":"srvtoolu_0"}}"#,
+            ),
+        ];
+        for (block, recorded) in cases {
+            assert_eq!(serde_json::to_string(&block).expect("serialize"), recorded);
+            assert_eq!(
+                serde_json::from_str::<ContentBlock>(recorded).expect("deserialize"),
+                block
+            );
+        }
     }
 
     #[test]

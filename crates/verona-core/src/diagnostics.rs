@@ -202,10 +202,11 @@ impl Tool for DiagnosticsTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{num::NonZeroUsize, time::Duration};
+    use std::time::Duration;
     use verona_lsp::diagnostics::Settings;
     use verona_model::id::{IdGen, SequentialIdGen};
     use verona_telemetry::{LogConfig, init::LogFormat};
+    use verona_types::Millis;
 
     #[derive(Clone, Default)]
     struct Lines(Arc<Mutex<Vec<u8>>>);
@@ -313,7 +314,7 @@ mod tests {
             .expect("valid registry")
             .with_diagnostics(Settings {
                 mode: Mode::OnRequest,
-                timeout_ms: NonZeroUsize::new(30).expect("nonzero"),
+                timeout_ms: Millis::new(30).expect("in range"),
                 ..Settings::default()
             });
         let cwd = std::env::current_dir().expect("workspace");

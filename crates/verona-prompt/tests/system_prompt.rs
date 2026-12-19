@@ -5,10 +5,6 @@
 //! run the tests with `VERONA_UPDATE_SNAPSHOTS=1` and review the diff.
 
 #![cfg(test)]
-#![expect(
-    clippy::disallowed_methods,
-    reason = "VERONA_UPDATE_SNAPSHOTS rewrites the snapshots"
-)]
 
 use std::fmt::Write as _;
 use std::fs;
@@ -81,7 +77,7 @@ fn check_snapshot(family: &str) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/snapshots")
         .join(format!("system_prompt_{family}.txt"));
-    if std::env::var_os("VERONA_UPDATE_SNAPSHOTS").is_some() {
+    if verona_testkit::env::flag("VERONA_UPDATE_SNAPSHOTS") {
         fs::write(&path, &actual).expect("write snapshot");
         return;
     }

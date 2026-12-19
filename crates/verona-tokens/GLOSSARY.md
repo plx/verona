@@ -28,8 +28,9 @@ table are in the [root glossary](../../GLOSSARY.md).
   count adds `MESSAGE_OVERHEAD_TOKENS` per message and
   `REQUEST_OVERHEAD_TOKENS` once.
 - **Count cache**: `CountCache` (`crates/verona-tokens/src/cache.rs`), a
-  bounded least-recently-used map from a `ContentDigest` and tokenizer family
-  to a `TokenEstimate`. It is not the prompt cache or the catalog cache.
+  bounded least-recently-used map from a [content
+  digest](../../GLOSSARY.md#digests) and tokenizer family to a
+  `TokenEstimate`. It is not the prompt cache or the catalog cache.
 - **Whole-request count**: `TokenEstimator::count_request` counts a text-only
   `CountRequest`; `TokenEstimator::count_lowered` counts the provider's full
   input, a `LoweredCountRequest` (`crates/verona-tokens/src/endpoint.rs`).

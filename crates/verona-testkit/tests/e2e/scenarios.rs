@@ -375,7 +375,7 @@ async fn closing_a_scope_replaces_its_acknowledgement_with_the_outcome() {
                             .items
                             .iter()
                             .flat_map(|item| item.item.tool_results())
-                            .all(|r| r.call_id != "read-evidence")
+                            .all(|r| r.call_id.as_str() != "read-evidence")
                     },
                 ))
                 .text("Inspection complete."),
