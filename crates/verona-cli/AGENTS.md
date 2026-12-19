@@ -12,9 +12,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   effective server declarations once with `Servers::inspect`
   (`crates/verona-mcp/src/config.rs`) and use `BuiltinProvider::base_url_var`
   (`crates/verona-cli/src/settings/providers.rs`) for provider variables.
-- Share `settings::mcp_servers` (`crates/verona-cli/src/settings.rs`) between
-  startup and `config validate`. Offline discovery needs only credential
-  variable names. Never resolve credentials or attach clients to validate.
+- Share `shell`, `web_search` and `mcp_servers` in
+  `crates/verona-cli/src/settings.rs` between startup and `config validate`.
+  Validation never probes a worker, runs a shell, resolves credentials
+  or connects to a server.
 - Reads the process environment only through the crates that own it:
   `verona-config`, `verona-credentials` and `verona-telemetry`. The home,
   the harness directories, the shell, `PATH` and the base URLs come from

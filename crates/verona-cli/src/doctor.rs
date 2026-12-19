@@ -16,7 +16,6 @@ use verona_config::{
     load::{Config, ConfigError, WarningKind},
     paths::StorageLayout,
     personal::ProjectIdentity,
-    schema::SANDBOX,
 };
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, CredentialsConfig};
@@ -229,15 +228,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
 
 // Inspect the host configuration only. The live OS probe belongs to startup.
 fn check_sandbox(report: &mut Report, host: &Config, cwd: &Path) {
-    let Ok(settings) = host.section::<verona_sandbox::Settings>(&SANDBOX) else {
-        report.failed(
-            "sandbox",
-            "Invalid sandbox settings.",
-            "Check the host [sandbox] section.",
-        );
-        return;
-    };
-    match settings.unwrap_or_default().configured(cwd) {
+    match settings::sandbox(host, cwd) {
         Ok(None) => report.add(
             "sandbox",
             Status::Warning,
@@ -252,8 +243,8 @@ fn check_sandbox(report: &mut Report, host: &Config, cwd: &Path) {
         ),
         Err(error) => report.failed(
             "sandbox",
-            error,
-            "Check the host sandbox.worker path and workspace.",
+            format!("{error:#}"),
+            "Check the host [sandbox] section and workspace.",
         ),
     }
 }

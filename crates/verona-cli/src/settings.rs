@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use verona_config::{
     env_snapshot::EnvSnapshot,
-    layer::Layer,
+    layer::{Layer, Origin},
     load::{Config, ConfigError, Loader},
     paths::StorageLayout,
     personal::ProjectIdentity,
-    schema::{INSTRUCTIONS, PERMISSIONS, WEB_SEARCH, default_permission_mode_key},
+    schema::{INSTRUCTIONS, PERMISSIONS, SANDBOX, WEB_SEARCH, default_permission_mode_key},
 };
 use verona_instructions::{find_git_root, layouts::HarnessHomes};
 use verona_permissions::approval::ApprovalConfig;
@@ -21,11 +21,71 @@ use verona_permissions::matcher::{Matcher, PathBases};
 use verona_permissions::rule::{Effect, Layer as RuleLayer, Rule, RuleSet};
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
 use verona_protocol::command::PermissionMode;
+use verona_sandbox::Sandbox;
+
+/// The host's shell choice before any worker or shell runs (#1013).
+pub(crate) enum ShellSettings {
+    Sandboxed(Sandbox),
+    #[cfg(unix)]
+    Local(verona_exec::login::LoginSettings),
+    #[cfg(not(unix))]
+    Local,
+}
+
+// A serde type error can quote a supplied value independently of the
+// command-line override. Retain the key and location in either case.
+fn host_setting_error(host: &Config, mut error: ConfigError) -> ConfigError {
+    if let ConfigError::Invalid { key, message, .. } = &mut error {
+        // With string input the endpoint validator reports only the failed
+        // policy rule. Preserve that explanation for a malformed URL.
+        let endpoint = *key == WEB_SEARCH.path().child("searxng_url")
+            && host.get(key).is_some_and(toml::Value::is_str);
+        if !endpoint {
+            *message = "invalid host setting, check the type and range".into();
+        }
+    }
+    error.without_override_value()
+}
+
+pub(crate) fn sandbox(host: &Config, cwd: &Path) -> Result<Option<Sandbox>> {
+    let settings = host
+        .section::<verona_sandbox::Settings>(&SANDBOX)
+        .map_err(|error| host_setting_error(host, error))?
+        .unwrap_or_default();
+    settings.configured(cwd).map_err(|error| {
+        let location = verona_sandbox::Settings::error_path(&error)
+            .and_then(|path| host.locate(&path.fold(SANDBOX.path(), |key, name| key.child(name))))
+            // A missing worker has no declaration. Point to its activation.
+            .or_else(|| host.locate(&SANDBOX.path().child("enabled")));
+        let context = match location {
+            Some(at) if matches!(at.origin, Origin::Flag { .. }) => {
+                "checking host [sandbox] from the command-line overrides".into()
+            }
+            Some(at) => format!("checking host [sandbox] from {at}"),
+            None => "checking host [sandbox]".into(),
+        };
+        anyhow::Error::new(error).context(context)
+    })
+}
+
+pub(crate) fn shell(host: &Config, cwd: &Path) -> Result<ShellSettings> {
+    match sandbox(host, cwd)? {
+        Some(launcher) => Ok(ShellSettings::Sandboxed(launcher)),
+        #[cfg(unix)]
+        None => Ok(ShellSettings::Local(
+            host.section(&verona_config::schema::LOGIN_ENVIRONMENT)
+                .map_err(|error| host_setting_error(host, error))?
+                .unwrap_or_default(),
+        )),
+        #[cfg(not(unix))]
+        None => Ok(ShellSettings::Local),
+    }
+}
 
 pub(crate) fn web_search(host: &Config) -> Result<verona_tools_web::search::Settings> {
     Ok(host
         .section(&WEB_SEARCH)
-        .map_err(ConfigError::without_override_value)?
+        .map_err(|error| host_setting_error(host, error))?
         .unwrap_or_default())
 }
 
@@ -322,9 +382,59 @@ mod env_tests {
 }
 
 #[cfg(test)]
+fn user_config(text: &str) -> Config {
+    use verona_config::{layer::LayerData, schema::Schema};
+
+    let layer = LayerData::from_toml(Layer::User, "config.toml", text).unwrap();
+    Config::from_layers(Schema::builtin(), vec![layer]).unwrap()
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[test]
+    fn startup_selects_the_local_login_settings_only_on_unix() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = user_config("[login_environment]\nenabled = true\ntimeout_ms = 41");
+        let local = shell(&host, dir.path()).unwrap();
+        #[cfg(unix)]
+        assert!(
+            matches!(local, ShellSettings::Local(login) if login.enabled && login.timeout_ms.get() == 41)
+        );
+        #[cfg(not(unix))]
+        assert!(matches!(local, ShellSettings::Local));
+
+        // The section has to decode even when the capture switch is off.
+        let invalid = user_config("[login_environment]\nenabled = false\ntimeout_ms = 0");
+        assert_eq!(shell(&invalid, dir.path()).is_err(), cfg!(unix));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn startup_selects_a_checked_sandbox_without_a_probe_or_login_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("checkout");
+        let worker = dir.path().join("worker");
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::write(&worker, b"not an executable").unwrap();
+        let host = user_config(&format!(
+            "sandbox.enabled = true\nsandbox.worker = {}\nlogin_environment.timeout_ms = 0",
+            serde_json::json!(worker)
+        ));
+        assert!(matches!(
+            shell(&host, &cwd),
+            Ok(ShellSettings::Sandboxed(_))
+        ));
+        let missing = user_config("sandbox.enabled = true");
+        assert!(sandbox(&missing, &cwd).is_err());
+        assert!(shell(&missing, &cwd).is_err());
+    }
+}
+
+#[cfg(test)]
 mod rule_tests {
     use super::*;
-    use verona_config::{layer::LayerData, schema::Schema};
 
     /// A remembered MCP grant as the code before #761 wrote it.
     const STORED: &str = r#"[permissions]
@@ -335,14 +445,8 @@ tool = { name = "mcp__notes__archive" }
 mcp_description_id = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b"
 "#;
 
-    /// A configuration whose user layer is `text`.
-    fn config(text: &str) -> Config {
-        let layer = LayerData::from_toml(Layer::User, "config.toml", text).unwrap();
-        Config::from_layers(Schema::builtin(), vec![layer]).unwrap()
-    }
-
     fn read(text: &str) -> Result<RuleSet> {
-        rules(&config(text))
+        rules(&user_config(text))
     }
 
     #[test]

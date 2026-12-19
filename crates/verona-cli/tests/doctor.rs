@@ -145,6 +145,17 @@ fn doctor_reports_the_missing_host_sandbox_worker() {
 }
 
 #[test]
+fn doctor_names_the_invalid_sandbox_key_and_location_without_its_value() {
+    let setup = Setup::new();
+    setup.user_file("# host\nsandbox.enabled = 'private-sentinel'\n");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    let message = check(&checks, "sandbox")["message"].as_str().unwrap();
+    assert!(message.contains("sandbox.enabled"), "{message}");
+    assert!(message.contains("config.toml:2:"), "{message}");
+    assert!(!message.contains("private-sentinel"));
+}
+
+#[test]
 fn host_only_sections_are_not_reported_as_unknown_keys() {
     let setup = Setup::new();
     setup.user_file(

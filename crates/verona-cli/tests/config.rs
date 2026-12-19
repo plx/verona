@@ -221,6 +221,36 @@ fn validation_rejects_an_enabled_host_sandbox_without_a_worker() {
     assert!(error.contains("config.toml:2:"), "{error}");
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn validation_locates_the_sandbox_path_even_when_an_override_enables_it() {
+    let p = Project::new();
+    let missing = p.root.join("missing");
+    for field in ["worker", "retry_write_root"] {
+        let worker = if field == "worker" {
+            &missing
+        } else {
+            &p.marker_program("worker")
+        };
+        p.write(
+            "home/config/config.toml",
+            &format!(
+                "sandbox.worker = {}\nsandbox.retry_write_root = {}\n",
+                json!(worker),
+                json!(missing),
+            ),
+        );
+        let failure = report(&mut p.run(&["validate", "-c", "sandbox.enabled=true"]), 1);
+        let message = failure["error"].as_str().unwrap();
+        let line = if field == "worker" { 1 } else { 2 };
+        assert!(message.contains(&format!("sandbox.{field}")), "{message}");
+        assert!(
+            message.contains(&format!("config.toml:{line}:")),
+            "{message}"
+        );
+    }
+}
+
 #[test]
 fn validation_checks_unsandboxed_login_timeouts_only_on_unix() {
     let p = Project::new();
@@ -242,11 +272,35 @@ fn validation_checks_unsandboxed_login_timeouts_only_on_unix() {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn validation_keeps_rejected_shell_values_out_of_diagnostics() {
+fn validation_locates_the_bad_network_entry_in_a_merged_sandbox() {
+    let p = Project::new();
+    let worker = p.marker_program("worker");
+    p.write(
+        "home/config/config.toml",
+        &format!(
+            "sandbox.enabled = true\nsandbox.worker = {}\nsandbox.network.'BAD.example' = 'deny'\n",
+            json!(worker)
+        ),
+    );
+    let failure = report(
+        &mut p.run(&["validate", "-c", r#"sandbox.network."ok.example"=deny"#]),
+        1,
+    );
+    let message = failure["error"].as_str().unwrap();
+    assert!(message.contains("sandbox.network"), "{message}");
+    assert!(message.contains("config.toml:3:"), "{message}");
+    assert!(!message.contains("BAD.example"), "{message}");
+    assert!(!p.root.join("worker.ran").exists());
+}
+
+#[test]
+fn validation_keeps_rejected_shell_and_search_values_out_of_diagnostics() {
     #[cfg(unix)]
     check_rejected_value("login_environment.timeout_ms", "private-sentinel");
     check_rejected_value("sandbox.enabled", "private-sentinel");
+    check_rejected_value("web_search.hosted", "private-sentinel");
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

@@ -112,6 +112,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
         View::Validate => {
             settings::providers::chat::Clients::load(&host)?;
             settings::web_search(&host)?;
+            settings::shell(&host, &cwd)?;
             settings::instruction_settings(&config, &host)?;
             let hooks = settings::hooks(&config, &host, &cwd)?;
             config.section::<verona_tools_patch::selection::EditPolicy>(&EDITING)?;
