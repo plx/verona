@@ -127,7 +127,11 @@ fn accepted(
 }
 
 fn scope(session: &Session, goal: &str, declared: Declaration, at: EventRef) -> Scope {
-    Scope::new(ScopeDraft {
+    Scope::new(scope_draft(session, goal, declared, at))
+}
+
+fn scope_draft(session: &Session, goal: &str, declared: Declaration, at: EventRef) -> ScopeDraft {
+    ScopeDraft {
         id: session.next_id(),
         goal_ref: session
             .put(&MediaType::TEXT_UTF8, goal.as_bytes())
@@ -140,7 +144,7 @@ fn scope(session: &Session, goal: &str, declared: Declaration, at: EventRef) -> 
         revises: None,
         template_ref: None,
         defined_by: at,
-    })
+    }
 }
 
 fn enter(session: &mut Session, goal: &str) -> AttemptId {

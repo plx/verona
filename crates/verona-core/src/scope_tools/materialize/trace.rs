@@ -12,6 +12,7 @@ use verona_model::id::{AttemptId, EntryId};
 use verona_model::outcome::{Outcome, Projection};
 use verona_model::refs::{EntryRef, SourceRef};
 use verona_model::scope::ClosureDisposition;
+use verona_model::transition::region::{CoveredRegion, RegionError};
 use verona_provider::request::{Provenance, RequestItem};
 
 use verona_types::ToolCallId;
@@ -210,60 +211,51 @@ impl StoreMaterializer<'_> {
             .context
             .tree_containing(refs[0].entry_id)
             .ok_or_else(|| MaterializeError("missing archive tree".into()))?;
-        let attempt = state.attempts.get(id);
-        let (after, through) = if let Some(range) = attempt.and_then(|a| a.covers.as_ref()) {
-            (Some(range.after.entry_id), Some(range.through.entry_id))
-        } else {
-            let head = if let Some(closure) = state.context.closure(id) {
-                let previous = state
-                    .context
-                    .revisions()
-                    .find(|r| r.defined_by == closure.defined_by)
-                    .and_then(|r| r.previous_head)
-                    .and_then(|r| state.context.revision(r))
-                    .ok_or_else(|| {
-                        MaterializeError(format!("missing covered revision for {id}"))
-                    })?;
-                previous.head
-            } else {
-                state
-                    .context
-                    .head()
-                    .and_then(verona_model::tree::Path::head_id)
+        let region = if state.context.is_closed(id) {
+            let entries = match state
+                .covered_region(id)
+                .map_err(|error| region_error(id, error))?
+            {
+                CoveredRegion::Fold(entries) | CoveredRegion::Scope(entries) => entries,
             };
-            let after = if attempt.is_some() {
-                // Succession replaces the active marker but retains the original
-                // resume point. Replay the stack on the path before the closure.
-                let path = tree
-                    .path_to(head)
-                    .ok_or_else(|| MaterializeError(format!("missing covered path for {id}")))?;
-                let stack = path
+            // The first reference must lead to the tree covering the
+            // original endpoint, even after a rebuild.
+            if entries.last().is_some_and(|end| !tree.contains(*end)) {
+                return Err(MaterializeError(format!("missing covered path for {id}")));
+            }
+            entries
+        } else {
+            // A candidate fold has no attempt yet. Its validator checks the
+            // precise bounds. An open attempt still owns its live suffix.
+            let head = state
+                .context
+                .head()
+                .and_then(verona_model::tree::Path::head_id);
+            let path = tree
+                .path_to(head)
+                .ok_or_else(|| MaterializeError(format!("missing covered path for {id}")))?;
+            let mut entries = path.entries().into_iter();
+            if state.attempts.get(id).is_some() {
+                let after = path
                     .stack()
-                    .map_err(|error| MaterializeError(error.to_string()))?;
-                stack
+                    .map_err(|error| MaterializeError(error.to_string()))?
                     .find(id)
                     .ok_or_else(|| MaterializeError(format!("missing covered attempt {id}")))?
-                    .resume_point
-            } else {
-                None
-            };
-            (after, head)
+                    .resume_point;
+                if let Some(marker) = after
+                    && !entries.any(|entry| entry.id() == marker)
+                {
+                    return Err(MaterializeError(format!("missing covered region for {id}")));
+                }
+            }
+            entries.map(ContextEntry::id).collect()
         };
-        let path = tree
-            .path_to(through)
-            .ok_or_else(|| MaterializeError(format!("missing covered path for {id}")))?;
-        let entries = path.entries();
-        let mut region = entries.into_iter();
-        if let Some(marker) = after
-            && !region.any(|entry| entry.id() == marker)
-        {
-            return Err(MaterializeError(format!("missing covered region for {id}")));
-        }
+        let mut region = region.into_iter();
         let ids: Vec<EntryId> = refs
             .iter()
             .map(|r| {
                 if state.session_id != Some(r.session_id)
-                    || !region.any(|entry| entry.id() == r.entry_id)
+                    || !region.any(|entry| entry == r.entry_id)
                 {
                     return Err(MaterializeError(format!(
                         "entry {} is outside the ordered trace region for {id}",
@@ -280,6 +272,25 @@ impl StoreMaterializer<'_> {
             })
             .collect()
     }
+}
+
+fn region_error(id: AttemptId, error: RegionError) -> MaterializeError {
+    MaterializeError(match error {
+        RegionError::MissingTree => "missing archive tree".into(),
+        RegionError::MissingClosure | RegionError::MissingRevision => {
+            format!("missing covered revision for {id}")
+        }
+        RegionError::MissingFoldEnd | RegionError::MissingPath => {
+            format!("missing covered path for {id}")
+        }
+        RegionError::MissingAttempt | RegionError::MissingMarker => {
+            format!("missing covered attempt {id}")
+        }
+        RegionError::MissingStart | RegionError::OutsidePath => {
+            format!("missing covered region for {id}")
+        }
+        RegionError::Stack(error) => error.to_string(),
+    })
 }
 
 fn cached_metadata(
