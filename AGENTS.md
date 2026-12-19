@@ -98,6 +98,9 @@ dependencies for `verona-types` and for the two pure crates.
 - Hold an id in its newtype, a duration in `Duration` and a wall-clock
   instant in `Timestamp`, converting a string or number where it enters.
   A tuple struct's field is never `pub`.
+- Keep each id in R1's `IDS` in the glossary's Types table, directly or
+  through its generating macro. Record the definition file in the table
+  and the public import in `crates/verona-core/tests/conventions/rules/r1.rs`.
 - Use `BaselineTokens` for estimator counts before calibration and
   `BilledTokens` for predictions in provider units, usage, quotas,
   request caps and catalog limits. Use the
