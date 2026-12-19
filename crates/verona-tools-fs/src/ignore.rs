@@ -57,13 +57,14 @@ use std::path::{Component, Path, PathBuf};
 use ::ignore::{IncrementalIgnore, WalkBuilder};
 use verona_exec::env::{Environment, Roots, normalize_lexically};
 use verona_tools::result::ToolError;
+use verona_types::layout::GIT_MARKER;
 
 /// The default name of the agent-specific ignore file.
 pub const DEFAULT_AGENT_IGNORE_FILE: &str = ".veronaignore";
 
 /// Version-control metadata directories, which the tools never look inside
 /// when [`IgnoreOptions::skip_vcs_dirs`] is set.
-pub const VCS_DIRS: &[&str] = &[".git", ".hg", ".jj", ".svn"];
+pub const VCS_DIRS: &[&str] = &[GIT_MARKER, ".hg", ".jj", ".svn"];
 
 /// Which ignore rules the file tools honor.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -909,6 +910,7 @@ mod tests {
         );
         assert_eq!(status(&mut matcher, ".git/HEAD"), IgnoreStatus::Ignored);
         assert_eq!(matcher.check(".git", true), IgnoreStatus::Ignored);
+        assert_eq!(matcher.check(".GIT", true), IgnoreStatus::Included);
 
         let options = IgnoreOptions {
             skip_hidden: false,

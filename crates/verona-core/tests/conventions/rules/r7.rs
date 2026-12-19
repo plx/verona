@@ -241,4 +241,42 @@ mod tests {
             assert_eq!(found[0].path, path);
         }
     }
+
+    #[test]
+    fn independent_file_spellings_do_not_excuse_a_third_use() {
+        let marker = (
+            "verona-types",
+            "crates/verona-types/src/layout.rs",
+            r#"pub const GIT_MARKER: &str = ".git";"#,
+        );
+        let remote = (
+            "verona-config",
+            "crates/verona-config/src/paths.rs",
+            r#"fn remote(path: &str) { path.strip_suffix(".git"); }"#,
+        );
+        let native = (
+            "verona-config",
+            "crates/verona-config/src/load.rs",
+            r#"const PROJECT_FILE: &str = "config.toml";
+               const USER_FILE: &str = "config.toml";
+               const PERSONAL_FILE: &str = "config.toml";"#,
+        );
+        let codex = (
+            "verona-instructions",
+            "crates/verona-instructions/src/layouts.rs",
+            r#"fn probe() { codex.join("config.toml"); }"#,
+        );
+        for (name, first, second) in [(".git", marker, remote), ("config.toml", native, codex)] {
+            assert_none(&enforced_in(&[first, second]));
+            for krate in ["verona-other", "verona-config"] {
+                let path = format!("crates/{krate}/src/unrelated.rs");
+                let code = format!(r#"fn probe() {{ root.join("{name}"); }}"#);
+                let extra = (krate, path.as_str(), code.as_str());
+                let found = enforced_in(&[first, second, extra]);
+                assert_eq!(found.len(), 1, "{found:?}");
+                assert_eq!(found[0].identity(), ("R7.file", name, krate));
+                assert_eq!(found[0].path, path);
+            }
+        }
+    }
 }

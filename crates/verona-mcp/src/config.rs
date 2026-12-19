@@ -27,13 +27,11 @@ use verona_tools::{
     source::{SourceListing, SourceTrust, ToolSource},
     tool::ToolDefinition,
 };
-use verona_types::ByteSize;
+use verona_types::{ByteSize, layout::PROJECT_MCP_MANIFEST};
 
 use verona_types::{HttpEndpoint, InvalidEndpoint, endpoint::McpServerUrl};
 
 use crate::{Endpoint, Lifecycle, McpSource};
-
-const PROJECT_MANIFEST: &str = ".mcp.json";
 
 type Entries = BTreeMap<String, Result<Entry, ServerError>>;
 type Declarations = BTreeMap<String, Map<String, Value>>;
@@ -154,7 +152,7 @@ impl Servers {
             None
         };
         let project = if claude_project && config.workspace_trusted() {
-            let path = root.join(PROJECT_MANIFEST);
+            let path = root.join(PROJECT_MCP_MANIFEST);
             read_project_manifest(&path).with_context(|| reading(&path))?
         } else {
             None
@@ -219,7 +217,7 @@ impl Servers {
         };
         let mut project_entries = None;
         let project = if claude_project {
-            read_project_manifest(&root.join(PROJECT_MANIFEST)).map(|manifest| {
+            read_project_manifest(&root.join(PROJECT_MCP_MANIFEST)).map(|manifest| {
                 project_entries = manifest;
                 project_entries.as_ref().map(Declarations::len)
             })
@@ -835,6 +833,10 @@ mod tests {
         assert_eq!(cwd, dir.path());
         config.set_workspace_trusted(true);
         let err = discover(&config, true).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("reading MCP manifest {}", root.join(".mcp.json").display())
+        );
         assert!(!format!("{err:#}").contains("PRIVATE-SENTINEL"));
         let servers = discover(&config, false).unwrap();
         let Endpoint::Stdio { program, cwd, .. } = &servers.0["local"].endpoint else {

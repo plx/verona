@@ -84,16 +84,3 @@ R5.id	ApprovalId	verona-protocol	1
 R5.id	CommandId	verona-model	1
 R5.id	CommandId	verona-protocol	1
 R6.pub_field	crates/verona-core/src/prepare.rs	struct MaterializeError	1
-R7.env	VERONA_LOG	verona-config	1
-R7.env	VERONA_LOG	verona-telemetry	1
-R7.file	.claude	verona-commands	1
-R7.file	.claude	verona-instructions	1
-R7.file	.git	verona-checkpoint	5
-R7.file	.git	verona-config	3
-R7.file	.git	verona-instructions	1
-R7.file	.git	verona-tools-fs	1
-R7.file	.mcp.json	verona-cli	2
-R7.file	.mcp.json	verona-instructions	1
-R7.file	.mcp.json	verona-mcp	1
-R7.file	config.toml	verona-config	3
-R7.file	config.toml	verona-instructions	1

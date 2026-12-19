@@ -61,6 +61,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use etcetera::BaseStrategy;
+use verona_types::layout::GIT_MARKER;
 
 use crate::personal::ProjectIdentity;
 
@@ -472,7 +473,7 @@ impl ProjectSource {
     pub fn infer(identity: &ProjectIdentity) -> Result<Self, PathsError> {
         let path = identity.path();
         for dir in path.ancestors() {
-            let dot_git = dir.join(".git");
+            let dot_git = dir.join(GIT_MARKER);
             let Some(meta) = if_exists(fs::symlink_metadata(&dot_git), READ_GIT, &dot_git)? else {
                 continue;
             };
@@ -1171,6 +1172,10 @@ mod tests {
         assert_eq!(
             normalize_origin_url("ssh://[::1]:2222/srv/repo.git").as_deref(),
             Some("[::1]/srv/repo")
+        );
+        assert_eq!(
+            normalize_origin_url("git@Example.org:team/repo.GIT").as_deref(),
+            Some("example.org/team/repo.GIT")
         );
         for local in [
             "/srv/git/verona.git",

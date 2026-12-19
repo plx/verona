@@ -3,6 +3,7 @@
 use super::{Imported, Sources, agent, command};
 use crate::discover::{Cause, LocatedAgent, LocatedCommand, Origin, Problem, scan};
 use std::path::{Path, PathBuf};
+use verona_types::layout::CLAUDE_DIR;
 
 /// Imported files and path-specific diagnostics. Ordering is project first,
 /// then personal, with paths sorted within each directory.
@@ -91,7 +92,7 @@ fn collect<T>(
         problems: Vec::new(),
         warnings: Vec::new(),
     };
-    let directory = project.join(".claude").join(subdir);
+    let directory = project.join(CLAUDE_DIR).join(subdir);
     for (origin, boundary, base) in std::iter::once((Origin::Project, project, directory))
         .chain(personal.map(|dir| (Origin::User, dir, dir.join(subdir))))
     {

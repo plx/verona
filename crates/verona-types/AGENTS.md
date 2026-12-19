@@ -7,6 +7,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns shared vocabulary that the data-model spec does not name, and the
   `string_id!` and `validated_string!` macros
   (`crates/verona-types/src/newtype.rs`).
+- Keep shared path components in `crates/verona-types/src/layout.rs`
+  and the log filter name in `crates/verona-types/src/logging.rs`.
+  Leave discovery and environment reads to the callers.
 - Each module's doc comment says what the module owns and, under
   `# Rules`, any rules of its own. Read it before you change the module.
   Describe a new type and its rules there, not in the crate docs, this

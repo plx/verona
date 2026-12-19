@@ -17,6 +17,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use verona_types::layout::GIT_MARKER;
 
 /// Default maximum size for a single untracked file, in bytes (10 MB).
 pub const DEFAULT_UNTRACKED_LIMIT: u64 = 10_000_000;
@@ -58,7 +59,7 @@ impl CheckpointPath {
         ensure!(
             !path.as_os_str().is_empty()
                 && path.components().all(|c| {
-                    matches!(c, Component::Normal(name) if !name.eq_ignore_ascii_case(".git"))
+                    matches!(c, Component::Normal(name) if !name.eq_ignore_ascii_case(GIT_MARKER))
                 }),
             "invalid checkpoint path {}",
             path.display()

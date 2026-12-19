@@ -12,7 +12,7 @@ use verona_mcp::config::{
     Inspection, MAX_MANIFEST_BYTES, ManifestError, ServerError, ServerSource, Servers,
 };
 use verona_skills::discover;
-use verona_types::ByteSize;
+use verona_types::{ByteSize, layout::PROJECT_MCP_MANIFEST};
 
 static DISCOVERY_TOO_LARGE: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -42,7 +42,11 @@ pub(super) fn check(
     )?;
     super::check_servers(report, &inspection);
     if claude {
-        super::check_manifest(report, &plan.root.join(".mcp.json"), &inspection.project);
+        super::check_manifest(
+            report,
+            &plan.root.join(PROJECT_MCP_MANIFEST),
+            &inspection.project,
+        );
     }
     let mut paths = loader.harness_layouts()?;
     // A checkout can enable instructions while the host still forbids execution.

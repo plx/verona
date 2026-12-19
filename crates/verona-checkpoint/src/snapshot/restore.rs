@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use verona_types::layout::GIT_MARKER;
 
 use super::{CheckpointPath, GitCheckpoints, Snapshot, metadata, select::Selection, tree};
 
@@ -86,7 +87,7 @@ impl GitCheckpoints {
                 break;
             }
             ensure!(
-                metadata(&full.join(".git"))?.is_none(),
+                metadata(&full.join(GIT_MARKER))?.is_none(),
                 "nested checkout at {}",
                 prefix.display()
             );
@@ -108,7 +109,7 @@ impl GitCheckpoints {
             let child = child?;
             let path = dir.join(child.file_name());
             ensure!(
-                !child.file_name().eq_ignore_ascii_case(".git"),
+                !child.file_name().eq_ignore_ascii_case(GIT_MARKER),
                 "nested checkout at {}",
                 dir.display()
             );

@@ -86,6 +86,9 @@ dependencies for `verona-types` and for the two pure crates.
 - A PR that adds, moves, renames or retires a type in the glossary's Types
   table updates its row in the same PR.
 - Never copy a definition from another crate. Move it down instead.
+- Use `verona_types::layout` for shared path components. Keep the Git
+  remote suffix separate from the checkout marker. Codex and each
+  Verona settings layer own their configuration filenames independently.
 - Ids that the data-model spec names come from `verona_model::id`. Other
   shared vocabulary comes from `verona-types`, whose crate documentation
   describes the two kinds of string newtype: tagging names and validated
