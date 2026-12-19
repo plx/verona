@@ -54,6 +54,7 @@ use verona_tools::{
     source::{SourceListing, ToolSource},
     tool::ToolDefinition,
 };
+use verona_types::MediaType;
 
 /// A host-approved MCP endpoint. Program arguments pass directly to the child.
 #[derive(Clone)]
@@ -360,7 +361,10 @@ fn tool_result(result: rmcp::model::CallToolResult) -> Result<ToolResult, ToolEr
             .into_iter()
             .map(|block| match block {
                 ContentBlock::Text(text) => Ok(ToolContent::text(text.text)),
-                ContentBlock::Image(image) => Ok(ToolContent::image(image.mime_type, image.data)),
+                ContentBlock::Image(image) => Ok(match MediaType::new(image.mime_type.as_str()) {
+                    Ok(media_type) => ToolContent::image(media_type, image.data),
+                    Err(_) => omitted_image(&image.mime_type),
+                }),
                 other => serde_json::to_string(&other)
                     .map(ToolContent::text)
                     .map_err(failed),
@@ -370,6 +374,15 @@ fn tool_result(result: rmcp::model::CallToolResult) -> Result<ToolResult, ToolEr
     .with_error(result.is_error.unwrap_or(false));
     output.structured = result.structured_content;
     Ok(output)
+}
+
+/// Stands in for an image whose `mimeType` does not validate, so the rest of
+/// the result survives and no recorded image carries a type that matches
+/// nothing. It names the media type and leaves out the data.
+fn omitted_image(mime_type: &str) -> ToolContent {
+    ToolContent::text(format!(
+        "[Image omitted: {mime_type:?} is not a valid media type.]"
+    ))
 }
 
 #[cfg(test)]
@@ -390,7 +403,7 @@ mod tests {
             for (image, data) in segments {
                 if image {
                     wire.push(ContentBlock::image(data.clone(), "image/png"));
-                    expected.push(ToolContent::image("image/png", data));
+                    expected.push(ToolContent::image(MediaType::IMAGE_PNG, data));
                 } else {
                     wire.push(ContentBlock::text(data.clone()));
                     expected.push(ToolContent::text(data));
@@ -405,5 +418,37 @@ mod tests {
             prop_assert_eq!(lower.structured, structured);
             prop_assert_eq!(lower.is_error, is_error);
         }
+    }
+
+    #[test]
+    fn an_image_keeps_a_valid_media_type_as_the_server_wrote_it() {
+        let result =
+            CallToolResult::success(vec![ContentBlock::image("iVBORw0KGgo=", "image/PNG")]);
+        let lowered = tool_result(result).unwrap();
+        let [ToolContent::Image { media_type, data }] = lowered.content.as_slice() else {
+            panic!("expected one image: {:?}", lowered.content);
+        };
+        assert_eq!(media_type.as_str(), "image/PNG");
+        assert!(media_type.is(&MediaType::IMAGE_PNG));
+        assert_eq!(data, "iVBORw0KGgo=");
+    }
+
+    #[test]
+    fn an_image_with_an_invalid_media_type_becomes_a_notice() {
+        let result = CallToolResult::success(vec![
+            ContentBlock::text("before"),
+            ContentBlock::image("iVBORw0KGgo=", "png"),
+            ContentBlock::text("after"),
+        ]);
+        let lowered = tool_result(result).unwrap();
+        assert_eq!(
+            lowered.content,
+            [
+                ToolContent::text("before"),
+                ToolContent::text(r#"[Image omitted: "png" is not a valid media type.]"#),
+                ToolContent::text("after"),
+            ]
+        );
+        assert!(!lowered.is_error);
     }
 }

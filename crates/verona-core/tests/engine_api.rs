@@ -199,6 +199,29 @@ fn message(handle: &SessionHandle) -> ClientCommand {
 }
 
 #[tokio::test]
+async fn an_image_whose_media_type_does_not_validate_is_an_invalid_command() {
+    let fixture = Fixture::new();
+    let engine = fixture.builder(Script::new()).build();
+    let handle = engine.open(start()).await.unwrap();
+    let head = handle.reader().head().unwrap();
+    // The protocol reads any string so that recorded parts still load, so
+    // only the engine can reject it.
+    let command: ClientCommand = serde_json::from_value(json!({
+        "id": "image/1",
+        "command": {
+            "type": "send_message",
+            "session": handle.id(),
+            "content": [{"kind": "image", "media_type": "png", "data": "iVBORw0KGgo="}],
+        },
+    }))
+    .unwrap();
+    let rejected = handle.submit(command).await.unwrap_err();
+    assert_eq!(rejected.error.kind, ErrorKind::InvalidCommand);
+    assert_eq!(rejected.error.message, r#"invalid media type "png""#);
+    assert_eq!(handle.reader().head().unwrap(), head);
+}
+
+#[tokio::test]
 async fn suspending_prevents_new_work_and_leaves_idle_sessions_resumable() {
     let fixture = Fixture::new();
     let engine = fixture.builder(Script::new()).build();

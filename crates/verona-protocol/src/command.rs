@@ -44,7 +44,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use verona_model::id::{OperationId, SessionId};
-use verona_types::{ModelId, ProviderId, RoleId};
+use verona_types::{MediaType, ModelId, ProviderId, RoleId};
 
 use crate::event::ApprovalId;
 use crate::event::model_schema::{OperationIdSchema, SessionIdSchema};
@@ -270,7 +270,15 @@ pub enum InputPart {
     /// An image.
     Image {
         /// The IANA media type, such as `image/png`.
-        media_type: String,
+        // Read leniently, because submitted parts are recorded and read back,
+        // and parts recorded before this field had a type may hold text that
+        // does not validate. The engine rejects a new part whose media type
+        // does not validate. A plain comment, so the schema and bindings keep
+        // their description.
+        #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+        #[schemars(with = "String")]
+        #[cfg_attr(test, ts(as = "String"))]
+        media_type: MediaType,
         /// The image bytes, base64-encoded.
         data: String,
     },
@@ -600,7 +608,7 @@ mod tests {
                     content: vec![
                         InputPart::text("What is in this screenshot?"),
                         InputPart::Image {
-                            media_type: "image/png".into(),
+                            media_type: MediaType::IMAGE_PNG,
                             data: "iVBORw0KGgo=".into(),
                         },
                         InputPart::Attachment {
@@ -909,6 +917,22 @@ mod tests {
                     PermissionMode::from(shared.limited_by(ceiling))
                 );
             }
+        }
+    }
+
+    /// The engine rejects an image part whose media type does not validate,
+    /// but a recorded part must still read back with its bytes.
+    #[test]
+    fn an_image_part_keeps_any_media_type_text() {
+        for text in ["image/PNG", "png"] {
+            let json = format!(r#"{{"kind":"image","media_type":"{text}","data":"iVBORw0KGgo="}}"#);
+            let part: InputPart = serde_json::from_str(&json).expect("the part reads");
+            assert_eq!(serde_json::to_string(&part).expect("serializes"), json);
+            let InputPart::Image { media_type, .. } = &part else {
+                panic!("expected an image part");
+            };
+            assert_eq!(media_type.as_str(), text);
+            assert_eq!(media_type.validate().is_ok(), text == "image/PNG");
         }
     }
 }

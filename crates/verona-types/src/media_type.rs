@@ -19,9 +19,41 @@
 //! let given = MediaType::new("Image/PNG; name=chart.png")?;
 //! assert!(given.is(&MediaType::IMAGE_PNG));
 //! assert_ne!(given, MediaType::IMAGE_PNG);
-//! assert_eq!(given.essence(), "Image/PNG");
+//! assert_eq!(given.essence(), Some("Image/PNG"));
 //! assert_eq!(given.as_str(), "Image/PNG; name=chart.png");
 //! # Ok::<(), verona_types::InvalidMediaType>(())
+//! ```
+//!
+//! # Recorded values
+//!
+//! Content blocks, tool results and client input held their media type as a
+//! `String` before this type existed, and an MCP server or a client could
+//! send any string. Those records must still load and keep their exact
+//! bytes, because they are journaled and feed object digests. So the fields
+//! that hold recorded values read through
+//! [`MediaType::deserialize_recorded`], which keeps text that does not
+//! validate as an *unrecognized* media type. An unrecognized value writes
+//! its text back unchanged, has no essence, and [`MediaType::is`] matches it
+//! with nothing, not even itself. Nothing else builds one: [`MediaType::new`],
+//! the constants, `FromStr`, `TryFrom` and the `Deserialize` impl all reject
+//! text that does not validate.
+//!
+//! ```
+//! use verona_types::MediaType;
+//!
+//! #[derive(serde::Deserialize, serde::Serialize)]
+//! struct Recorded {
+//!     #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+//!     media_type: MediaType,
+//! }
+//!
+//! let json = r#"{"media_type":"png"}"#;
+//! let recorded: Recorded = serde_json::from_str(json)?;
+//! assert_eq!(recorded.media_type.as_str(), "png");
+//! assert_eq!(recorded.media_type.essence(), None);
+//! assert!(recorded.media_type.validate().is_err());
+//! assert_eq!(serde_json::to_string(&recorded)?, json);
+//! # Ok::<(), serde_json::Error>(())
 //! ```
 //!
 //! # Rules
@@ -30,9 +62,18 @@
 //!   loosely only through [`MediaType::is`].
 //! - Never tighten [`MediaType::new`]: the object store validates stored
 //!   headers and bundle imports with it, so stored data must keep passing.
+//! - Only [`MediaType::deserialize_recorded`] builds an unrecognized media
+//!   type. Add no other way to build one, and use it only on fields that
+//!   hold recorded values.
+//! - A field read through [`MediaType::deserialize_recorded`] holds recorded
+//!   values, and its comment says so. New values for it are checked where
+//!   they enter, with [`MediaType::new`] or [`MediaType::validate`], and
+//!   every comparison goes through [`MediaType::is`], which matches an
+//!   unrecognized value with nothing.
 
 use std::borrow::{Borrow, Cow};
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -50,33 +91,54 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// ignoring ASCII case.
 ///
 /// Every constructor, `FromStr`, `TryFrom` and deserialization included,
-/// runs the check in [`MediaType::new`]. Serialization writes the text as a
-/// bare string.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct MediaType(Cow<'static, str>);
+/// runs the check in [`MediaType::new`]. The one exception is
+/// [`MediaType::deserialize_recorded`], for fields that hold recorded
+/// values: it keeps text that fails the check as an unrecognized value,
+/// which has no essence and matches no type. Serialization writes the text
+/// as a bare string.
+#[derive(Clone)]
+pub struct MediaType(Repr);
+
+/// The text of a [`MediaType`], and whether it passed the check.
+///
+/// Which variant holds a text depends only on the text, so comparing and
+/// hashing the text alone agrees with comparing the variants.
+#[derive(Clone)]
+enum Repr {
+    /// Text that passed the check in [`MediaType::new`].
+    Valid(Cow<'static, str>),
+    /// Recorded text that failed it, kept by
+    /// [`MediaType::deserialize_recorded`].
+    Unrecognized(String),
+}
 
 impl MediaType {
     /// `application/octet-stream`, for bytes of no particular type.
-    pub const OCTET_STREAM: Self = Self(Cow::Borrowed("application/octet-stream"));
+    pub const OCTET_STREAM: Self = Self::constant("application/octet-stream");
     /// `application/json`.
-    pub const JSON: Self = Self(Cow::Borrowed("application/json"));
+    pub const JSON: Self = Self::constant("application/json");
     /// `text/plain; charset=utf-8`.
-    pub const TEXT_UTF8: Self = Self(Cow::Borrowed("text/plain; charset=utf-8"));
+    pub const TEXT_UTF8: Self = Self::constant("text/plain; charset=utf-8");
     /// `image/png`.
-    pub const IMAGE_PNG: Self = Self(Cow::Borrowed("image/png"));
+    pub const IMAGE_PNG: Self = Self::constant("image/png");
     /// `image/jpeg`.
-    pub const IMAGE_JPEG: Self = Self(Cow::Borrowed("image/jpeg"));
+    pub const IMAGE_JPEG: Self = Self::constant("image/jpeg");
     /// `image/gif`.
-    pub const IMAGE_GIF: Self = Self(Cow::Borrowed("image/gif"));
+    pub const IMAGE_GIF: Self = Self::constant("image/gif");
     /// `image/webp`.
-    pub const IMAGE_WEBP: Self = Self(Cow::Borrowed("image/webp"));
+    pub const IMAGE_WEBP: Self = Self::constant("image/webp");
     /// `application/pdf`.
-    pub const APPLICATION_PDF: Self = Self(Cow::Borrowed("application/pdf"));
+    pub const APPLICATION_PDF: Self = Self::constant("application/pdf");
     /// `text/plain`, with no parameters.
-    pub const TEXT_PLAIN: Self = Self(Cow::Borrowed("text/plain"));
+    pub const TEXT_PLAIN: Self = Self::constant("text/plain");
 
     /// The longest media type accepted, in bytes.
     pub const MAX_LEN: usize = 1024;
+
+    /// A constant, whose text a test checks against [`MediaType::new`].
+    const fn constant(text: &'static str) -> Self {
+        Self(Repr::Valid(Cow::Borrowed(text)))
+    }
 
     /// Validates and wraps a media type.
     ///
@@ -93,53 +155,104 @@ impl MediaType {
             .split_once('/')
             .is_some_and(|(ty, sub)| is_token(ty) && is_token(sub));
         if value.len() <= Self::MAX_LEN && valid_chars && valid_essence {
-            Ok(Self(Cow::Owned(value)))
+            Ok(Self(Repr::Valid(Cow::Owned(value))))
         } else {
             Err(InvalidMediaType { value })
         }
     }
 
+    /// Reads a media type from recorded content, for use as
+    /// `#[serde(deserialize_with = "MediaType::deserialize_recorded")]`.
+    ///
+    /// Text that passes the check in [`MediaType::new`] reads as it would
+    /// there. Text that fails it reads as an unrecognized value rather than
+    /// failing, so content recorded before the field had this type, or sent
+    /// by an MCP server or a client that could send any string, still loads
+    /// and serializes back to the same bytes. An unrecognized value has no
+    /// [essence](Self::essence), and [`MediaType::is`] matches it with
+    /// nothing. Use this only on fields that hold recorded values, and check
+    /// new values where they enter with [`MediaType::new`] or
+    /// [`MediaType::validate`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the deserializer's error if the value is not a string.
+    pub fn deserialize_recorded<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Ok(Self::new(text)
+            .unwrap_or_else(|InvalidMediaType { value }| Self(Repr::Unrecognized(value))))
+    }
+
     /// Returns the media type as a string, exactly as given.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        match &self.0 {
+            Repr::Valid(text) => text,
+            Repr::Unrecognized(text) => text,
+        }
+    }
+
+    /// Checks that the value passed the check in [`MediaType::new`]. Only
+    /// an unrecognized value, read by [`MediaType::deserialize_recorded`],
+    /// fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`InvalidMediaType`] that [`MediaType::new`] returns for
+    /// the same text.
+    pub fn validate(&self) -> Result<(), InvalidMediaType> {
+        match &self.0 {
+            Repr::Valid(_) => Ok(()),
+            Repr::Unrecognized(text) => Err(InvalidMediaType {
+                value: text.clone(),
+            }),
+        }
     }
 
     /// The type and subtype without parameters or the spaces around them,
     /// in the case they were given: `Image/PNG` for
-    /// ` Image/PNG ; name=chart.png`.
+    /// ` Image/PNG ; name=chart.png`. `None` for an unrecognized value.
     #[must_use]
-    pub fn essence(&self) -> &str {
-        essence_of(&self.0)
+    pub fn essence(&self) -> Option<&str> {
+        match &self.0 {
+            Repr::Valid(text) => Some(essence_of(text)),
+            Repr::Unrecognized(_) => None,
+        }
     }
 
     /// The type name, the part of the [essence](Self::essence) before `/`,
     /// in the case it was given: `Image` for `Image/PNG; name=chart.png`.
+    /// `None` for an unrecognized value.
     #[must_use]
-    pub fn type_name(&self) -> &str {
-        self.names().0
+    pub fn type_name(&self) -> Option<&str> {
+        self.names().map(|(type_name, _)| type_name)
     }
 
     /// The subtype name, the part of the [essence](Self::essence) after
     /// `/`, in the case it was given: `PNG` for `Image/PNG; name=chart.png`.
+    /// `None` for an unrecognized value.
     #[must_use]
-    pub fn subtype_name(&self) -> &str {
-        self.names().1
+    pub fn subtype_name(&self) -> Option<&str> {
+        self.names().map(|(_, subtype_name)| subtype_name)
     }
 
     /// Whether `self` and `other` name the same type: whether their
     /// [essences](Self::essence) are equal ignoring ASCII case. Parameters
     /// are not compared, so `Image/PNG; name=chart.png` is
-    /// [`MediaType::IMAGE_PNG`].
+    /// [`MediaType::IMAGE_PNG`]. An unrecognized value has no essence, so it
+    /// is no type, not even its own.
     #[must_use]
     pub fn is(&self, other: &MediaType) -> bool {
-        self.essence().eq_ignore_ascii_case(other.essence())
+        self.essence()
+            .zip(other.essence())
+            .is_some_and(|(ours, theirs)| ours.eq_ignore_ascii_case(theirs))
     }
 
-    fn names(&self) -> (&str, &str) {
-        let essence = self.essence();
+    fn names(&self) -> Option<(&str, &str)> {
         // `new` and the constants guarantee a `/` in the essence.
-        essence.split_once('/').unwrap_or((essence, ""))
+        self.essence()?.split_once('/')
     }
 }
 
@@ -154,9 +267,38 @@ fn is_token(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&b))
 }
 
+// `Eq` and `Hash` compare and hash the text alone, as `str` does, which keeps
+// `Borrow<str>` sound. The text decides the variant, so this agrees with
+// comparing the variants too.
+impl PartialEq for MediaType {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for MediaType {}
+
+impl Hash for MediaType {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl fmt::Debug for MediaType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Repr::Valid(text) => f.debug_tuple("MediaType").field(text).finish(),
+            Repr::Unrecognized(text) => f
+                .debug_struct("MediaType")
+                .field("unrecognized", text)
+                .finish(),
+        }
+    }
+}
+
 impl fmt::Display for MediaType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.as_str())
     }
 }
 
@@ -186,27 +328,28 @@ impl TryFrom<&str> for MediaType {
 
 impl From<MediaType> for String {
     fn from(value: MediaType) -> Self {
-        value.0.into_owned()
+        match value.0 {
+            Repr::Valid(text) => text.into_owned(),
+            Repr::Unrecognized(text) => text,
+        }
     }
 }
 
 impl AsRef<str> for MediaType {
     fn as_ref(&self) -> &str {
-        &self.0
+        self.as_str()
     }
 }
 
-// Sound because the derived `Eq` and `Hash` compare and hash the text
-// exactly as `str` does.
 impl Borrow<str> for MediaType {
     fn borrow(&self) -> &str {
-        &self.0
+        self.as_str()
     }
 }
 
 impl Serialize for MediaType {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -243,6 +386,18 @@ mod tests {
         (MediaType::TEXT_PLAIN, "text/plain"),
     ];
 
+    /// A field that holds a recorded media type.
+    #[derive(Debug, PartialEq, Deserialize, Serialize)]
+    struct Recorded {
+        #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+        media_type: MediaType,
+    }
+
+    fn recorded(text: &str) -> MediaType {
+        let json = serde_json::json!({ "media_type": text });
+        serde_json::from_value::<Recorded>(json).unwrap().media_type
+    }
+
     #[test]
     fn media_type_validation() {
         assert!(MediaType::new("text/plain").is_ok());
@@ -265,6 +420,7 @@ mod tests {
     fn every_constant_validates_and_keeps_its_text() {
         for (constant, text) in CONSTANTS {
             assert_eq!(constant.as_str(), text);
+            assert_eq!(constant.validate(), Ok(()));
             assert_eq!(MediaType::new(text), Ok(constant));
         }
     }
@@ -301,9 +457,9 @@ mod tests {
         for (text, essence, type_name, subtype_name) in cases {
             let media_type = MediaType::new(text).unwrap();
             assert_eq!(media_type.as_str(), text);
-            assert_eq!(media_type.essence(), essence);
-            assert_eq!(media_type.type_name(), type_name);
-            assert_eq!(media_type.subtype_name(), subtype_name);
+            assert_eq!(media_type.essence(), Some(essence));
+            assert_eq!(media_type.type_name(), Some(type_name));
+            assert_eq!(media_type.subtype_name(), Some(subtype_name));
         }
     }
 
@@ -345,10 +501,11 @@ mod tests {
         );
         assert_eq!(MediaType::new("image/png").unwrap(), MediaType::IMAGE_PNG);
 
-        let seen = HashMap::from([(upper, 1), (MediaType::IMAGE_PNG, 2)]);
-        assert_eq!(seen.len(), 2);
+        let seen = HashMap::from([(upper, 1), (MediaType::IMAGE_PNG, 2), (recorded("png"), 3)]);
+        assert_eq!(seen.len(), 3);
         assert_eq!(seen.get("image/PNG"), Some(&1));
         assert_eq!(seen.get("image/png"), Some(&2));
+        assert_eq!(seen.get("png"), Some(&3));
         assert_eq!(seen.get("Image/png"), None);
     }
 
@@ -368,5 +525,70 @@ mod tests {
             );
             assert_eq!(String::from(media_type), text);
         }
+    }
+
+    #[test]
+    fn a_recorded_valid_value_reads_as_new_would() {
+        for text in [
+            "image/PNG",
+            "Image/Png; x=y",
+            " application/pdf ; name=a.pdf",
+        ] {
+            let media_type = recorded(text);
+            assert_eq!(media_type, MediaType::new(text).unwrap());
+            assert_eq!(media_type.validate(), Ok(()));
+            assert!(media_type.essence().is_some());
+        }
+        assert!(recorded("image/PNG").is(&MediaType::IMAGE_PNG));
+    }
+
+    #[test]
+    fn a_recorded_invalid_value_keeps_its_text_and_has_no_essence() {
+        for text in ["png", "", "image/", "image/png\tx", "image/pñg"] {
+            let json = serde_json::to_string(&serde_json::json!({ "media_type": text })).unwrap();
+            let read: Recorded = serde_json::from_str(&json).unwrap();
+            let media_type = &read.media_type;
+
+            assert_eq!(serde_json::to_string(&read).unwrap(), json);
+            assert_eq!(media_type.as_str(), text);
+            assert_eq!(media_type.to_string(), text);
+            assert_eq!(String::from(media_type.clone()), text);
+            assert_eq!(media_type.essence(), None);
+            assert_eq!(media_type.type_name(), None);
+            assert_eq!(media_type.subtype_name(), None);
+            assert_eq!(media_type.validate(), MediaType::new(text).map(|_| ()));
+            assert!(MediaType::new(text).is_err());
+            assert!(
+                serde_json::from_str::<MediaType>(&serde_json::to_string(text).unwrap()).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn an_unrecognized_value_matches_nothing() {
+        let png = recorded("png");
+        assert_eq!(png, recorded("png"));
+        assert!(!png.is(&png));
+        assert!(!png.is(&recorded("png")));
+        for (constant, _) in CONSTANTS {
+            assert!(!png.is(&constant));
+            assert!(!constant.is(&png));
+        }
+        assert_ne!(png, MediaType::IMAGE_PNG);
+        assert_eq!(
+            png.validate().unwrap_err().to_string(),
+            r#"invalid media type "png""#
+        );
+        assert_eq!(format!("{png:?}"), r#"MediaType { unrecognized: "png" }"#);
+        assert_eq!(
+            format!("{:?}", MediaType::IMAGE_PNG),
+            r#"MediaType("image/png")"#
+        );
+    }
+
+    #[test]
+    fn the_recorded_path_still_requires_a_string() {
+        let json = serde_json::json!({ "media_type": 1 });
+        assert!(serde_json::from_value::<Recorded>(json).is_err());
     }
 }

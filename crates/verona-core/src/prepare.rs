@@ -2033,7 +2033,7 @@ mod tests {
         ));
         let document = ContentBlock::Document(DocumentBlock {
             source: MediaSource::Base64 {
-                media_type: "application/pdf".into(),
+                media_type: MediaType::APPLICATION_PDF,
                 data,
             },
             title: Some("fixture.pdf".into()),
@@ -2092,7 +2092,7 @@ mod tests {
         ]));
         let document = ContentBlock::Document(DocumentBlock {
             source: MediaSource::Base64 {
-                media_type: "Application/PDF; name=fixture.pdf".into(),
+                media_type: MediaType::new("Application/PDF; name=fixture.pdf").unwrap(),
                 data: BASE64_STANDARD.encode(include_bytes!(
                     "../../verona-tools-fs/tests/fixtures/three-pages.pdf"
                 )),
@@ -2126,7 +2126,7 @@ mod tests {
         // As an MCP server may type it.
         let image = ContentBlock::Image(ImageBlock {
             source: MediaSource::Base64 {
-                media_type: "image/PNG".into(),
+                media_type: MediaType::new("image/PNG").unwrap(),
                 data: PNG.into(),
             },
         });
@@ -2152,6 +2152,42 @@ mod tests {
         let sent = parts.iter().find(|part| part["type"] == "image").unwrap();
         assert_eq!(sent["source"]["media_type"], "image/png");
         assert_eq!(sent["source"]["data"], PNG);
+    }
+
+    #[test]
+    fn a_recorded_tool_image_whose_media_type_does_not_validate_still_prepares() {
+        let mut fixture = Fixture::new();
+        fixture.add(&Item::user(vec![ContentBlock::text("Show the chart.")]));
+        fixture.add(&Item::assistant(vec![
+            ToolCallBlock::new("chart", "enter", json!({})).into(),
+        ]));
+        // Recorded before MCP results were checked, as a server typed it.
+        let image = json!({"type": "image", "source": {"kind": "base64", "media_type": "png", "data": "iVBORw0KGgo="}});
+        let recorded: Item = serde_json::from_value(json!({
+            "role": "user",
+            "content": [{"type": "tool_result", "call_id": "chart", "content": [image.clone()]}],
+        }))
+        .expect("a recorded item loads");
+        fixture.add(&recorded);
+        fixture.add(&Item::text(Role::User, "Continue."));
+        let adapter = ScriptedProvider::new(Script::new().capabilities(Capabilities {
+            images: true,
+            ..Capabilities::default()
+        }));
+        let prepared = fixture
+            .prepare_with(&NoHooks, &adapter)
+            .expect("a recorded media type does not stop preparation");
+
+        let ContentBlock::ToolResult(sent) = &prepared.request.items[2].item.content[0] else {
+            panic!("expected the tool result")
+        };
+        let ContentBlock::ToolResult(kept) = &recorded.content[0] else {
+            panic!("expected the recorded tool result")
+        };
+        assert!(sent.content.contains(&kept.content[0]));
+        let body: Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
+        let encoded = body.to_string();
+        assert!(encoded.contains(&image.to_string()), "{encoded}");
     }
 
     #[tokio::test]
@@ -2574,7 +2610,7 @@ mod tests {
         assert_eq!(block_tokens(&image, &estimator), MEDIA_TOKENS);
         let document = ContentBlock::Document(DocumentBlock {
             source: MediaSource::Text {
-                media_type: "text/plain".into(),
+                media_type: MediaType::TEXT_PLAIN,
                 text: "abc".into(),
             },
             title: Some("t".into()),

@@ -20,7 +20,7 @@ use verona_tools::{
     result::{ClientRendering, ToolContent, ToolError, ToolResult},
     tool::Tool,
 };
-use verona_types::ByteSize;
+use verona_types::{ByteSize, MediaType};
 
 use crate::{
     ignore::IgnoreOptions,
@@ -126,9 +126,18 @@ pub(crate) async fn render(
     ctx.check_cancelled()?;
     let (width, height) = preview.displayed;
     let (source_width, source_height) = preview.original;
-    let result = ToolResult::new(vec![ToolContent::image(preview.mime, BASE64_STANDARD.encode(preview.payload))])
-        .with_structured(json!({"path":path,"media_type":preview.mime,"width":width,"height":height,"source_width":source_width,"source_height":source_height}))
-        .with_rendering(ClientRendering::Text {text:format!("{} ({source_width}×{source_height}, shown at {width}×{height})",path.display())});
+    let structured = json!({"path":path,"media_type":preview.media_type,"width":width,"height":height,"source_width":source_width,"source_height":source_height});
+    let result = ToolResult::new(vec![ToolContent::image(
+        preview.media_type,
+        BASE64_STANDARD.encode(preview.payload),
+    )])
+    .with_structured(structured)
+    .with_rendering(ClientRendering::Text {
+        text: format!(
+            "{} ({source_width}×{source_height}, shown at {width}×{height})",
+            path.display()
+        ),
+    });
     tracker.record_read(&path, snapshot, ReadRange::Full);
     Ok(result)
 }
@@ -136,7 +145,7 @@ pub(crate) async fn render(
 struct Preview {
     original: (u32, u32),
     displayed: (u32, u32),
-    mime: &'static str,
+    media_type: MediaType,
     payload: Vec<u8>,
 }
 
@@ -163,10 +172,10 @@ fn preview(bytes: &[u8], side: u32, max_bytes: usize) -> Result<Preview, ToolErr
     if original.0.max(original.1) > side {
         image = image.thumbnail(side, side);
     }
-    let (output, mime) = if format == ImageFormat::Jpeg {
-        (ImageFormat::Jpeg, "image/jpeg")
+    let (output, media_type) = if format == ImageFormat::Jpeg {
+        (ImageFormat::Jpeg, MediaType::IMAGE_JPEG)
     } else {
-        (ImageFormat::Png, "image/png")
+        (ImageFormat::Png, MediaType::IMAGE_PNG)
     };
     loop {
         let mut data = Cursor::new(Vec::new());
@@ -178,7 +187,7 @@ fn preview(bytes: &[u8], side: u32, max_bytes: usize) -> Result<Preview, ToolErr
             return Ok(Preview {
                 original,
                 displayed: image.dimensions(),
-                mime,
+                media_type,
                 payload,
             });
         }
@@ -209,7 +218,7 @@ pub(crate) fn notebook_preview(
     let image = preview(&data, MAX_SIDE, budget.min(MAX_PAYLOAD_BYTES))?;
     let size = image.payload.len();
     Ok((
-        ToolContent::image(image.mime, BASE64_STANDARD.encode(image.payload)),
+        ToolContent::image(image.media_type, BASE64_STANDARD.encode(image.payload)),
         size,
     ))
 }
@@ -299,7 +308,7 @@ mod tests {
             preview(&bitmap(3701, 79), MAX_SIDE, MAX_PAYLOAD_BYTES).expect("resize oversized BMP");
         assert_eq!(result.original, (3701, 79));
         assert_eq!(result.displayed.0, MAX_SIDE);
-        assert_eq!(result.mime, "image/png");
+        assert_eq!(result.media_type, MediaType::IMAGE_PNG);
         assert_eq!(
             image::load_from_memory(&result.payload)
                 .expect("native PNG")

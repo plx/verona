@@ -441,13 +441,16 @@ fn visible(blocks: &[ContentBlock], text: &mut Vec<String>) {
 fn extract(object: &Object, format: Format) -> Option<String> {
     let raw = std::str::from_utf8(&object.bytes).ok()?;
     let media_type = &object.meta.media_type;
-    if media_type.type_name().eq_ignore_ascii_case("text") {
+    if media_type
+        .type_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("text"))
+    {
         return Some(raw.to_owned());
     }
     // A `+json` structured syntax suffix (RFC 6839), as in `application/ld+json`.
     let json_suffix = media_type
         .subtype_name()
-        .rsplit_once('+')
+        .and_then(|name| name.rsplit_once('+'))
         .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("json"));
     if !media_type.is(&MediaType::JSON) && !json_suffix {
         return None;

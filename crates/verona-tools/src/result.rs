@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use verona_types::MediaType;
 
 /// One block of model-facing content in a tool result.
 ///
@@ -29,14 +30,21 @@ pub enum ToolContent {
     /// An image, base64-encoded.
     Image {
         /// The IANA media type, such as `image/png`.
-        media_type: String,
+        ///
+        /// Read leniently: results recorded before this field had a type
+        /// may hold text that does not validate, and must still load and
+        /// keep their bytes. Such a value matches no media type. See
+        /// [`MediaType::deserialize_recorded`].
+        #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+        media_type: MediaType,
         /// The image bytes, base64-encoded.
         data: String,
     },
     /// An inline document, base64-encoded.
     Document {
-        /// The document's media type.
-        media_type: String,
+        /// The document's media type, read leniently as an image's is.
+        #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+        media_type: MediaType,
         /// The bytes of the returned document.
         data: String,
         /// The display filename.
@@ -53,9 +61,9 @@ impl ToolContent {
 
     /// An image block from a media type and base64 data.
     #[must_use]
-    pub fn image(media_type: impl Into<String>, data: impl Into<String>) -> Self {
+    pub fn image(media_type: MediaType, data: impl Into<String>) -> Self {
         Self::Image {
-            media_type: media_type.into(),
+            media_type,
             data: data.into(),
         }
     }
@@ -341,7 +349,7 @@ mod tests {
 
         let full = ToolResult::new(vec![
             ToolContent::text("done"),
-            ToolContent::image("image/png", "iVBORw0KGgo="),
+            ToolContent::image(MediaType::IMAGE_PNG, "iVBORw0KGgo="),
         ])
         .with_structured(json!({"lines": 3}))
         .with_rendering(ClientRendering::Diff {
@@ -366,10 +374,28 @@ mod tests {
     }
 
     #[test]
+    fn recorded_media_types_keep_their_bytes() {
+        let json = r#"{"content":[{"type":"image","media_type":"png","data":""},{"type":"document","media_type":"Application/PDF","data":"","title":"a.pdf"}]}"#;
+        let result: ToolResult = serde_json::from_str(json).expect("a recorded result loads");
+        assert_eq!(serde_json::to_string(&result).expect("serializes"), json);
+        let [
+            ToolContent::Image { media_type, .. },
+            ToolContent::Document {
+                media_type: pdf, ..
+            },
+        ] = result.content.as_slice()
+        else {
+            panic!("expected an image and a document");
+        };
+        assert_eq!(media_type.essence(), None);
+        assert!(pdf.is(&MediaType::APPLICATION_PDF));
+    }
+
+    #[test]
     fn joined_text_skips_other_blocks() {
         let result = ToolResult::new(vec![
             ToolContent::text("one"),
-            ToolContent::image("image/png", ""),
+            ToolContent::image(MediaType::IMAGE_PNG, ""),
             ToolContent::text("two"),
         ]);
         assert_eq!(result.joined_text(), "one\ntwo");

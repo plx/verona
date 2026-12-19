@@ -62,10 +62,10 @@ impl Cost {
     }
 }
 
-/// Whether `media_type` validates and names a PDF, ignoring case and
-/// parameters.
-fn is_pdf(media_type: &str) -> bool {
-    MediaType::new(media_type).is_ok_and(|media_type| media_type.is(&MediaType::APPLICATION_PDF))
+/// Whether `media_type` names a PDF, ignoring case and parameters. An
+/// unrecognized media type names none.
+fn is_pdf(media_type: &MediaType) -> bool {
+    media_type.is(&MediaType::APPLICATION_PDF)
 }
 
 fn adaptable(block: &ContentBlock) -> bool {

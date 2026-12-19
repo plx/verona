@@ -261,7 +261,7 @@ mod tests {
             panic!("unexpected notebook output: {:?}", got.content)
         };
         assert!(before.contains("plot()"));
-        assert_eq!(media_type, "image/png");
+        assert_eq!(*media_type, verona_types::MediaType::IMAGE_PNG);
         assert!(after.contains("Cell 2 of 2 (raw)\nnext"));
     }
     #[test]

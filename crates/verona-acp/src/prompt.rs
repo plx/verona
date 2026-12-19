@@ -15,6 +15,7 @@ use verona_protocol::{
     event::{ApprovalId, ErrorKind},
     wire::{FeedItem, PendingApproval, Subscribe, WireSession},
 };
+use verona_types::MediaType;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -236,7 +237,7 @@ fn input(block: Input) -> Result<InputPart> {
     match block {
         Input::Text { text } => Ok(InputPart::text(text)),
         Input::Image { mime, data } => Ok(InputPart::Image {
-            media_type: mime,
+            media_type: MediaType::new(mime).map_err(|error| invalid(error.to_string()))?,
             data,
         }),
         Input::ResourceLink { uri } => {
@@ -654,6 +655,29 @@ mod tests {
         turn.pending(&[]);
         assert_eq!(turn.end().await["stopReason"], "end_turn");
         assert_eq!(turn.rest(), Vec::<Value>::new());
+    }
+
+    fn image(mime: &str) -> Input {
+        serde_json::from_value(json!({"type": "image", "data": "iVBORw0KGgo=", "mimeType": mime}))
+            .unwrap()
+    }
+
+    #[test]
+    fn an_image_keeps_a_valid_media_type_as_the_editor_wrote_it() {
+        let Ok(InputPart::Image { media_type, data }) = input(image("image/PNG")) else {
+            panic!("expected an image part");
+        };
+        assert_eq!(media_type.as_str(), "image/PNG");
+        assert_eq!(data, "iVBORw0KGgo=");
+    }
+
+    #[test]
+    fn an_image_whose_media_type_does_not_validate_is_invalid_params() {
+        let error = input(image("png")).unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            json!({"code": -32602, "message": "invalid media type \"png\""})
+        );
     }
 
     #[expect(

@@ -27,18 +27,11 @@ static IMAGE_TYPES: [(MediaType, ImageType); 4] = [
 ];
 
 /// The accepted image type that `media_type` names, ignoring case and
-/// parameters. A media type that does not validate names none.
-fn accepted_image(media_type: &str) -> Option<&'static (MediaType, ImageType)> {
-    let media_type = MediaType::new(media_type).ok()?;
+/// parameters. An unrecognized media type names none.
+fn accepted_image(media_type: &MediaType) -> Option<&'static (MediaType, ImageType)> {
     IMAGE_TYPES
         .iter()
         .find(|(accepted, _)| media_type.is(accepted))
-}
-
-/// Whether `media_type` validates and names `expected`, ignoring case and
-/// parameters.
-fn names(media_type: &str, expected: &MediaType) -> bool {
-    MediaType::new(media_type).is_ok_and(|media_type| media_type.is(expected))
 }
 
 pub(crate) struct Support {
@@ -136,7 +129,7 @@ impl MediaInput {
                         return Err(MediaError::Invalid("unsupported image MIME type"));
                     };
                     accepted.as_str().to_owned()
-                } else if names(media_type, &MediaType::APPLICATION_PDF) {
+                } else if media_type.is(&MediaType::APPLICATION_PDF) {
                     MediaType::APPLICATION_PDF.as_str().to_owned()
                 } else {
                     return Err(MediaError::Invalid(
@@ -164,7 +157,7 @@ impl MediaInput {
                 })
             }
             MediaSource::Text { media_type, text }
-                if !image && names(media_type, &MediaType::TEXT_PLAIN) =>
+                if !image && media_type.is(&MediaType::TEXT_PLAIN) =>
             {
                 self.add_inline(text.len())?;
                 Ok(MediaSourceParam::Text {
@@ -283,7 +276,11 @@ fn image_size(media_type: &str, data: &str, max_side: usize) -> Result<(), Media
         .map_err(|_| MediaError::Invalid("invalid image base64"))?;
     let kind =
         imagesize::image_type(&bytes).map_err(|_| MediaError::Invalid("invalid image header"))?;
-    if accepted_image(media_type).is_none_or(|&(_, header)| header != kind) {
+    let accepted = MediaType::new(media_type)
+        .ok()
+        .as_ref()
+        .and_then(accepted_image);
+    if accepted.is_none_or(|&(_, header)| header != kind) {
         return Err(MediaError::Invalid(
             "image MIME type differs from its header",
         ));
@@ -334,7 +331,7 @@ mod tests {
         doc.save_to(&mut bytes).expect("write test PDF");
         ContentBlock::Document(DocumentBlock {
             source: MediaSource::Base64 {
-                media_type: "application/pdf".into(),
+                media_type: MediaType::APPLICATION_PDF,
                 data: BASE64_STANDARD.encode(bytes),
             },
             title: None,
@@ -370,7 +367,7 @@ mod tests {
         gif.extend(height.to_le_bytes());
         gif.extend([0, 0, 0, 0x3b]);
         image(MediaSource::Base64 {
-            media_type: "image/gif".into(),
+            media_type: MediaType::IMAGE_GIF,
             data: BASE64_STANDARD.encode(gif),
         })
     }
@@ -416,7 +413,7 @@ mod tests {
             vec![
                 ContentBlock::text("Look"),
                 image(MediaSource::Base64 {
-                    media_type: "image/png".into(),
+                    media_type: MediaType::IMAGE_PNG,
                     data: "A".repeat(MAX_IMAGE_BYTES + 1),
                 }),
             ],
@@ -438,6 +435,12 @@ mod tests {
     /// A 1x1 PNG.
     const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmz8AAAAASUVORK5CYII=";
 
+    /// `text` read as a recorded media type, which keeps text that does not
+    /// validate.
+    fn recorded(text: &str) -> MediaType {
+        MediaType::deserialize_recorded(serde_json::Value::from(text)).unwrap()
+    }
+
     /// `block` with its inline source's media type replaced by `media_type`.
     fn typed(mut block: ContentBlock, media_type: &str) -> ContentBlock {
         let source = match &mut block {
@@ -447,7 +450,7 @@ mod tests {
         };
         match source {
             MediaSource::Base64 { media_type: t, .. } | MediaSource::Text { media_type: t, .. } => {
-                *t = media_type.into();
+                *t = recorded(media_type);
             }
             other => panic!("{other:?} has no media type"),
         }
@@ -456,7 +459,7 @@ mod tests {
 
     fn png(media_type: &str) -> ContentBlock {
         image(MediaSource::Base64 {
-            media_type: media_type.into(),
+            media_type: recorded(media_type),
             data: ONE_PIXEL_PNG.into(),
         })
     }
@@ -464,7 +467,7 @@ mod tests {
     fn text_document(media_type: &str) -> ContentBlock {
         ContentBlock::Document(DocumentBlock {
             source: MediaSource::Text {
-                media_type: media_type.into(),
+                media_type: recorded(media_type),
                 text: "Supplement".into(),
             },
             title: None,
@@ -565,19 +568,19 @@ mod tests {
     fn invalid_sources_models_and_assistant_media_are_rejected() {
         let sources = [
             MediaSource::Base64 {
-                media_type: "image/svg+xml".into(),
+                media_type: MediaType::new("image/svg+xml").unwrap(),
                 data: "eA==".into(),
             },
             MediaSource::Base64 {
-                media_type: "image/png".into(),
+                media_type: MediaType::IMAGE_PNG,
                 data: "?".into(),
             },
             MediaSource::Base64 {
-                media_type: "image/png".into(),
+                media_type: MediaType::IMAGE_PNG,
                 data: "eA==".into(),
             },
             MediaSource::Text {
-                media_type: "text/plain".into(),
+                media_type: MediaType::TEXT_PLAIN,
                 text: "x".into(),
             },
             MediaSource::File {

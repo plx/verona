@@ -7,6 +7,7 @@ use verona_tools_fs::{
     detect::{self, BinaryCategory, Classification},
     list, text,
 };
+use verona_types::MediaType;
 
 use super::{AttachmentError, AttachmentLimits, Mention};
 
@@ -93,11 +94,11 @@ pub(super) fn body(
         detect::classify(&bytes)
     };
     if let Classification::Binary(info) = classification {
-        let mime = info.mime_type.unwrap_or("application/octet-stream");
+        let media_type = info.mime_type.unwrap_or(MediaType::OCTET_STREAM);
         let Some(block) =
             media_block(info.category).filter(|_| !matches!(mention, Mention::Selection { .. }))
         else {
-            return Err(AttachmentError::Binary(mime.into()));
+            return Err(AttachmentError::Binary(media_type.into()));
         };
         if clipped {
             return Ok(Body {
@@ -110,7 +111,7 @@ pub(super) fn body(
             });
         }
         let source = MediaSource::Base64 {
-            media_type: mime.into(),
+            media_type,
             data: BASE64_STANDARD.encode(&bytes),
         };
         return Ok(Body {

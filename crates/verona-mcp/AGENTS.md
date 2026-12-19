@@ -29,8 +29,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   re-asks every remembered MCP approval, and fails
   `the_description_id_is_the_one_earlier_approvals_remember`. Stored
   `Snapshot` JSON stays readable.
-- Check a server value other crates rely on where it enters. Today
-  `tool_result` copies an image's `mime_type` unchecked (#772).
+- Check a server value other crates rely on where it enters, as
+  `tool_result` does an image's `mime_type`.
 
 ## Types
 
