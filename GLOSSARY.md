@@ -222,15 +222,19 @@ The spec defines these. Their ids are in `verona_model::id`.
 
 - **Tool call id**: the provider's id for a call to a tool the harness runs,
   `ToolCallBlock.id` (`crates/verona-content/src/block.rs`).
-  `ToolResultBlock.call_id` answers it. Content blocks hold it as a
-  `String`; the protocol has the type `ToolCallId`
-  (`crates/verona-protocol/src/event.rs`).
+  `ToolResultBlock.call_id` answers it. Type: `ToolCallId`
+  (`crates/verona-types/src/tool_call.rs`), which the protocol re-exports as
+  `verona_protocol::event::ToolCallId`. The harness mints a few for calls
+  no model made, each beside the code that makes the call, such as
+  `after_edit_check_call_id` (`crates/verona-core/src/scheduler.rs`).
 - **Server tool call id**: the provider's id for a call to a tool it runs,
   `ServerToolCallBlock.id`. `ServerToolResultBlock.call_id` answers it.
+  Type: `ServerToolCallId` (`crates/verona-types/src/tool_call.rs`).
 - **Tool caller**: `ToolCaller.call_id` names the server tool call whose
-  code made a harness tool call. It is a server tool call id, not a tool call
-  id.
-- #764 types both as `ToolCallId` and `ServerToolCallId`.
+  code made a harness tool call. It is a `ServerToolCallId`, not a
+  `ToolCallId`.
+- Provider wire structs keep both ids as `String`, as the provider's JSON
+  has them. An adapter converts where it lowers and decodes.
 
 ### Operation, approval and command ids
 
@@ -374,34 +378,48 @@ All are 32-byte BLAKE3 digests. The one digest type is `Blake3Digest`
 the one it writes: bare hex, 64 lowercase hex digits (`to_hex`,
 `from_hex`, and its `Display`, `FromStr` and serde), and prefixed, `blake3:`
 followed by the same digits (`to_prefixed`, `parse_prefixed`, and
-`#[serde(with = "verona_types::digest::prefixed")]`). #760 folds the other
-digest types into it and keeps stored forms byte-identical.
+`#[serde(with = "verona_types::digest::prefixed")]`). A type that wraps one
+converts with `as_digest` and `From`, never by copying bytes.
 
 - **Object reference**: `ObjectRef` (`verona_model::id`, spec 3.2), a
   `Blake3Digest` written in the prefixed form. `as_digest` returns the
   digest, and `From` converts both ways. `TemplateDigest`
-  (`crates/verona-prompt/src/template.rs`) uses the same form.
+  (`crates/verona-prompt/src/template.rs`), the digest of a template's
+  source, wraps one the same way and uses the same form.
 - **Store digest**: the `Blake3Digest` that addresses an object, written as
   the bare hex. It names the object's file: `FsObjectStore::object_path`
   uses the first two digits as a directory. `ObjectMeta::object_ref`
   (`crates/verona-store/src/objects.rs`) gives the journal's reference to a
-  stored object. `verona_store::objects::Digest` is a deprecated alias.
-- **Spill handle**: `SpillHandle` (`crates/verona-context/src/spill.rs`),
+  stored object.
+- **Spill handle**: `SpillHandle` (`crates/verona-types/src/digest.rs`),
   written `spill:` followed by the store digest's 64 hex digits; parsing also
-  accepts the bare digest. The model reads spilled output with it.
-  `crates/verona-store/src/bundle/edges.rs` strips the prefix by hand.
-- Two types named `ContentDigest` (`crates/verona-tokens/src/cache.rs`,
-  `crates/verona-tools-fs/src/state.rs`) display as bare hex and are not
-  serialized.
-- Some digests are a `String`. `InstructionSnapshot.digest`
-  (`crates/verona-instructions/src/snapshot.rs`) uses the `blake3:` form; #760
-  types it. These hold bare hex, and #761 types them: `mcp_description_id` on
-  `ToolDefinition` (`crates/verona-tools/src/tool.rs`) and `Rule`
-  (`crates/verona-permissions/src/rule.rs`), `Attachment.source_digest`
-  (`crates/verona-prompt/src/attachments.rs`), the `LoginSnapshot` digest
-  (`crates/verona-exec/src/login.rs`), the decision-evaluation hashes
-  (`crates/verona-decision/src/eval/run.rs`) and the script stub fingerprint
-  (`ToolStubs::fingerprint`, `crates/verona-script/src/stubs.rs`).
+  accepts the bare digest. The model reads spilled output with it. A session
+  bundle follows only the `spill:` form to the stored output
+  (`crates/verona-store/src/bundle/edges.rs`).
+- **Content digest**: the `Blake3Digest` of some text or file contents. It
+  keys `CountCache` (`crates/verona-tokens/src/cache.rs`) and records what a
+  file tool saw (`FileSnapshot.digest`, `crates/verona-tools-fs/src/state.rs`).
+  Neither is serialized.
+- Other digests are written in the prefixed form: an instruction file's and
+  an instruction snapshot's (`InstructionFile.digest` and
+  `InstructionSnapshot.digest`, `crates/verona-instructions/src/snapshot.rs`),
+  and a session bundle's trailer (`content_digest`,
+  `crates/verona-store/src/bundle.rs`), a hash of the bundle rather than the
+  address of an object.
+- Some digests are a `String`. These hold bare hex, and #761 types them:
+  `mcp_description_id` on `ToolDefinition` (`crates/verona-tools/src/tool.rs`)
+  and `Rule` (`crates/verona-permissions/src/rule.rs`),
+  `Attachment.source_digest` (`crates/verona-prompt/src/attachments.rs`), the
+  `LoginSnapshot` digest (`crates/verona-exec/src/login.rs`), the
+  decision-evaluation hashes (`crates/verona-decision/src/eval/run.rs`) and the
+  script stub fingerprint (`ToolStubs::fingerprint`,
+  `crates/verona-script/src/stubs.rs`).
+- The paths from before #760's second slice still compile as deprecated
+  aliases: `verona_context::spill::{SpillHandle, ParseSpillHandleError}`,
+  `ContentDigest` in `verona_tokens::cache` and `verona_tools_fs::state`,
+  `verona_prompt::template::DigestParseError`, and the constant
+  `verona_instructions::snapshot::DIGEST_PREFIX`. Use the `verona_types`
+  names.
 
 ### Time
 
@@ -432,12 +450,25 @@ digest types into it and keeps stored forms byte-identical.
   `retry-after` dates and rate-limit resets, `OAuthAccount` and the MCP
   `TokenStore` for token freshness, and `CatalogCache` for the cached
   catalog's age.
-- **Duration**: `std::time::Duration` in code. Configuration and tool
-  arguments hold milliseconds or seconds as numbers, such as `timeout_ms`
-  (`crates/verona-decision/src/jev.rs`) and `timeout_secs`
-  (`crates/verona-hooks/src/config.rs`). Not every name carries its unit:
-  the Claude hook setting `timeout` holds seconds as an `f64`
-  (`crates/verona-hooks/src/config/claude.rs`).
+- **Duration**: `std::time::Duration` in code.
+- **Configured duration**: a duration that configuration or a tool argument
+  writes as a whole number, with the unit in the key: `Millis<MIN, MAX>`
+  for a `_ms` key and `Secs<MIN, MAX>` for a `_secs` key
+  (`crates/verona-types/src/duration.rs`). The bounds are the range the
+  setting accepts, such as `Millis<1, 60_000>` for `[decision.jev]
+  timeout_ms` (`crates/verona-decision/src/jev.rs`) and `Secs<1>` for a
+  hook's `timeout_secs` (`crates/verona-hooks/src/config.rs`). Reading the
+  value checks them, so a consumer never checks the range again; it calls
+  `duration()`. Settings that share a range share a type, as `SubqTimeout`
+  (`crates/verona-decision/src/subq.rs`) serves `[decision.subq]` and
+  `verona decision-eval --timeout-ms`. A limit set per tool is checked by
+  the tool, as the shell tool checks its `timeout_ms` against its maximum
+  (`crates/verona-exec/src/shell_tool.rs`). Not every name carries its unit:
+  the Claude hook setting `timeout` holds fractional seconds as an `f64` in
+  Claude's own format (`crates/verona-hooks/src/config/claude.rs`). Some
+  durations stay plain integers: a server's hint such as the MCP
+  `Snapshot.ttl_ms` (`crates/verona-mcp/src/catalog.rs`), and budget
+  amounts such as `Quota.elapsed_ms` (`crates/verona-core/src/budgets.rs`).
 - Timestamps never decide order; `Seq` does (spec 2).
 - **Elapsed time**: a deadline or a measured span is monotonic, not a
   `Timestamp`. Code that runs on a tokio runtime, including its blocking
@@ -448,8 +479,6 @@ digest types into it and keeps stored forms byte-identical.
   `std::time::Instant`, which those follow: the OAuth browser callback
   (`crates/verona-credentials/src/oauth/browser.rs`) and the credential
   helper (`run_helper`, `crates/verona-credentials/src/resolve.rs`).
-- #774 reads durations at configuration and tool boundaries into bounded
-  `Duration` values.
 
 ### Money
 
@@ -857,8 +886,8 @@ by line, so every row keeps this format:
 | Line-ending style of a text file | `LineEnding` | `crates/verona-tools-fs/src/text.rs` |  |  |  |
 | Line number, counting from 1 | `LineNumber` | `crates/verona-types/src/line.rs` |  | a plain integer, at least 1 |  |
 | Inclusive range of line numbers | `LineRange` | `crates/verona-types/src/line.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form) | an object with `start` and `end`, such as `{"start":2,"end":7}`; an attachment selection writes `#L2-L7` |  |
-| Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-protocol/src/event.rs` |  | the provider's id, such as `toolu_01A…` | #764 |
-| Tool call id of a tool the provider runs | `String` | `crates/verona-content/src/block.rs` |  | the provider's id | #764 |
+| Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-types/src/tool_call.rs` |  | any string: the provider's id, such as `toolu_01A…` |  |
+| Tool call id of a tool the provider runs | `ServerToolCallId` | `crates/verona-types/src/tool_call.rs` |  | any string: the provider's id, such as `srvtoolu_01A…` |  |
 | Approval request id | `ApprovalId` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (duplicate, removed by #780) | any string; the engine uses the operation id's text | #780 |
 | The question put to a person about one tool call | `ApprovalRequest` | `crates/verona-permissions/src/approval.rs` |  |  |  |
 | Who settled an approval request | `ApprovalSource` | `crates/verona-permissions/src/approval.rs` |  | a JSON object tagged by `kind`, such as `headless` |  |
@@ -877,11 +906,10 @@ by line, so every row keeps this format:
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
 | Captured workspace state | `WorkspaceRef` | `crates/verona-model/src/workspace.rs` |  |  |  |
 | Path that the permission policy allowed | `CheckedPath` | `crates/verona-permissions/src/paths.rs` |  |  |  |
-| BLAKE3 digest, and the address of a stored object | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits; by name, `blake3:` followed by them | #760 |
+| BLAKE3 digest: the address of a stored object, and the content digest that keys cached counts and file state | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits; by name, `blake3:` followed by them |  |
 | Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
-| Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits | #760 |
-| Content digest for caches and file state | `ContentDigest` | `crates/verona-tokens/src/cache.rs` | `crates/verona-tools-fs/src/state.rs` (duplicate, removed by #760) | 64 lowercase hex digits, by `Display` only | #760 |
-| Spill handle | `SpillHandle` | `crates/verona-context/src/spill.rs` |  | `spill:` followed by 64 lowercase hex digits | #760 |
+| Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
+| Spill handle | `SpillHandle` | `crates/verona-types/src/digest.rs` |  | `spill:` followed by 64 lowercase hex digits |  |
 | Wall-clock instant | `Timestamp` | `crates/verona-types/src/time.rs` |  | a number: milliseconds since the Unix epoch, UTC |  |
 | Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
 | An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |
@@ -896,6 +924,8 @@ by line, so every row keeps this format:
 | Probability and confidence cutoffs of an offline approval policy | `Cutoffs` | `crates/verona-decision/src/eval/policy.rs` |  | a two-element array, `[probability, confidence]` |  |
 | Media type | `MediaType` | `crates/verona-types/src/media_type.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
 | Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | by `Display` exactly, such as `32 KiB` or `1500 bytes`; no serde form |  |
+| Configured duration in milliseconds, within bounds | `Millis` | `crates/verona-types/src/duration.rs` |  | a bare whole number of milliseconds, such as `4000` |  |
+| Configured duration in seconds, within bounds | `Secs` | `crates/verona-types/src/duration.rs` |  | a bare whole number of seconds, such as `5` |  |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |
 | Baseline token count, from an offline estimator before calibration | `BaselineTokens` | `crates/verona-types/src/tokens.rs` |  | a decimal number |  |
 | Billed token count, in the provider's units: usage, bills and limits | `BilledTokens` | `crates/verona-types/src/tokens.rs` |  | a decimal number |  |

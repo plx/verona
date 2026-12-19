@@ -25,7 +25,7 @@ use verona_model::{
     id::{EventId, ObjectRef, Seq, SessionId},
     state::SessionState,
 };
-use verona_types::MediaType;
+use verona_types::{Blake3Digest, MediaType};
 
 const VERSION: u32 = 1;
 
@@ -46,7 +46,10 @@ enum Record {
         data: String,
     },
     End {
-        content_digest: ObjectRef,
+        /// A hash of the records before it, not the address of an object,
+        /// written `blake3:<hex>`.
+        #[serde(with = "verona_types::digest::prefixed")]
+        content_digest: Blake3Digest,
         objects: u64,
     },
 }
@@ -334,7 +337,7 @@ fn read_bundle(
             } if !closed => {
                 if rows.is_empty()
                     || rows.last().map(|r| r.seq) != Some(head)
-                    || ObjectRef::from(hash.finalize()) != content_digest
+                    || Blake3Digest::from(hash.finalize()) != content_digest
                     || objects.len() as u64 != count
                 {
                     return Err(BundleError::Invalid(

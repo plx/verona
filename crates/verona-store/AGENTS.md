@@ -34,12 +34,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `SessionId`, `EventId` and `Timestamp` from `verona-model`, `Clock`
   from `verona-types`. Today `Journal` takes `session: &str` (#763).
-- Objects are addressed by `verona_types::Blake3Digest`; `Digest` is a
-  deprecated alias (#760). Read an `ObjectRef` with `as_digest`, and name
-  a stored object with `ObjectMeta::object_ref`. Use
-  `verona_types::MediaType`; `objects::MediaType` is a deprecated alias
-  that #772 deletes. `SessionRecord.status` and `ArchiveHit.kind` are
-  `String` until #782.
+- Objects are addressed by `verona_types::Blake3Digest`. Read an
+  `ObjectRef` with `as_digest`, and name a stored object with
+  `ObjectMeta::object_ref`. A bundle follows a `SpillHandle` only in its
+  `spill:` form. Use `verona_types::MediaType`; `objects::MediaType` is a
+  deprecated alias that #772 deletes. `SessionRecord.status` and
+  `ArchiveHit.kind` are `String` until #782.
 
 ## Tests
 

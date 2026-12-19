@@ -34,14 +34,6 @@ use verona_types::Blake3Digest;
 
 use crate::layout::staging_dir;
 
-/// The blake3 digest of an object's bytes, which is also its address.
-#[deprecated(note = "use `verona_types::Blake3Digest` (#760)")]
-pub type Digest = Blake3Digest;
-
-/// The error returned when a string is not a valid digest.
-#[deprecated(note = "use `verona_types::ParseDigestError` (#760)")]
-pub type ParseDigestError = verona_types::ParseDigestError;
-
 /// The media type of an object.
 #[deprecated(note = "use `verona_types::MediaType` (#772)")]
 pub type MediaType = verona_types::MediaType;

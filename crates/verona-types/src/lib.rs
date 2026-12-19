@@ -80,9 +80,10 @@ mod byte_size;
 pub use byte_size::{ApproximateByteSize, ByteSize};
 
 pub mod digest;
-pub use digest::{Blake3Digest, ParseDigestError};
+pub use digest::{Blake3Digest, ParseDigestError, ParseSpillHandleError, SpillHandle};
 
 mod duration;
+pub use duration::{DurationError, Millis, Secs};
 
 mod effort;
 pub use effort::ReasoningEffort;
@@ -122,3 +123,4 @@ mod tokens;
 pub use tokens::{BaselineTokens, BilledTokens};
 
 mod tool_call;
+pub use tool_call::{ServerToolCallId, ToolCallId};

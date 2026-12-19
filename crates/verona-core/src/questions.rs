@@ -8,7 +8,6 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
 };
 use tokio::sync::{oneshot, watch};
 use verona_config::schema::ASK_USER;
@@ -22,19 +21,20 @@ use verona_protocol::{
 use verona_telemetry::init::{Redact, SecretList};
 use verona_tools::result::ToolError;
 use verona_tools_session::ask_user::{Answer, AnswerCheck, AnswerSource, Question, QuestionHost};
+use verona_types::Millis;
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
     default_option: u8,
-    timeout_ms: u64,
+    timeout_ms: Millis<1, 86_400_000>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             default_option: 1,
-            timeout_ms: 30_000,
+            timeout_ms: const { Millis::new(30_000).expect("30 seconds is in range") },
         }
     }
 }
@@ -46,12 +46,8 @@ impl Settings {
             .transpose()
             .map_err(failed)?
             .unwrap_or_default();
-        if !(1..=4).contains(&settings.default_option)
-            || !(1..=86_400_000).contains(&settings.timeout_ms)
-        {
-            return Err(failed(
-                "ask_user.default_option must be 1 through 4 and timeout_ms must be 1 through 86400000",
-            ));
+        if !(1..=4).contains(&settings.default_option) {
+            return Err(failed("ask_user.default_option must be 1 through 4"));
         }
         Ok(settings)
     }
@@ -230,7 +226,7 @@ impl QuestionHost for Host {
                 allow_free_text: question.allow_free_text,
             };
             let (_registration, reply) = self.broker.register(operation, visible, None);
-            match tokio::time::timeout(Duration::from_millis(settings.timeout_ms), reply).await {
+            match tokio::time::timeout(settings.timeout_ms.duration(), reply).await {
                 Ok(Ok(value)) => {
                     submission = Some(value);
                     AnswerSource::Client
@@ -276,6 +272,36 @@ impl QuestionHost for Host {
 mod tests {
     use super::*;
     use verona_model::id::{IdGen, SequentialIdGen};
+
+    #[test]
+    fn settings_check_each_range_where_they_are_read() {
+        let read = |text: &str| Settings::read(Some(toml::from_str(text).unwrap()));
+        assert_eq!(read("").unwrap().timeout_ms.get(), 30_000);
+        for count in [1, 86_400_000] {
+            let settings = read(&format!("timeout_ms = {count}")).unwrap();
+            assert_eq!(settings.timeout_ms.get(), count);
+        }
+        for text in ["timeout_ms = 0", "timeout_ms = 86400001"] {
+            let Err(error) = read(text) else {
+                panic!("{text} was accepted")
+            };
+            let error = error.to_string();
+            assert!(
+                error.contains("expected a whole number of milliseconds from 1 to 86400000"),
+                "{error}"
+            );
+        }
+        for text in ["default_option = 0", "default_option = 5"] {
+            let Err(error) = read(text) else {
+                panic!("{text} was accepted")
+            };
+            let error = error.to_string();
+            assert!(
+                error.contains("ask_user.default_option must be 1 through 4"),
+                "{error}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn invalid_answers_remain_pending_and_withdrawal_is_scoped_to_one_session() {

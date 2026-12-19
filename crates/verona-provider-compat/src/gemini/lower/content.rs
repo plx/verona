@@ -13,6 +13,7 @@ use verona_provider::{
     error::LowerError,
     request::{CanonicalRequest, Provenance, RequestItem},
 };
+use verona_types::ToolCallId;
 
 use super::{Evidence, PROVIDER, unsupported};
 use crate::gemini::{GENERATED_ID, valid_function};
@@ -68,7 +69,7 @@ fn function_response(result: &ToolResultBlock, name: &str) -> Result<Value, Lowe
     };
     let key = if result.is_error { "error" } else { "output" };
     let mut response = json!({"name":name,"response":{(key):output}});
-    if !result.call_id.starts_with(GENERATED_ID) {
+    if !result.call_id.as_str().starts_with(GENERATED_ID) {
         response["id"] = json!(result.call_id);
     }
     if !files.is_empty() {
@@ -83,7 +84,7 @@ struct History {
     // Settlement order may differ from the signed assistant's call order.
     // Each call reserves one slot in the next user row, including when
     // Google omitted an ID and the adapter assigned one locally.
-    pending: BTreeMap<String, (usize, String)>,
+    pending: BTreeMap<ToolCallId, (usize, String)>,
     replies: Vec<Value>,
 }
 
@@ -92,7 +93,7 @@ impl History {
         match block {
             ContentBlock::ToolCall(call) => {
                 if !valid_function(&call.name)
-                    || call.id.trim().is_empty()
+                    || call.id.as_str().trim().is_empty()
                     || !call.arguments.is_object()
                     || call.caller.is_some()
                     || call.toolset.is_some()
