@@ -9,7 +9,7 @@ use verona_exec::{env::Environment, local::LocalEnvironment};
 use verona_prompt::attachments::{
     Attachment, AttachmentError, AttachmentLimits, AttachmentResolver, Mention, Origin,
 };
-use verona_types::{Blake3Digest, LineNumber, LineRange};
+use verona_types::{Blake3Digest, ByteSize, LineNumber, LineRange};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, path},
@@ -64,7 +64,7 @@ async fn attachment_source_digest_keeps_the_recorded_json() {
         let resolver = AttachmentResolver::new(
             &env,
             AttachmentLimits {
-                source_bytes,
+                source_bytes: ByteSize::new(source_bytes),
                 ..Default::default()
             },
         )
@@ -182,7 +182,7 @@ async fn inline_images_and_pdf_documents_remain_native_and_oversize_media_is_omi
     let limited = AttachmentResolver::new(
         &env,
         AttachmentLimits {
-            source_bytes: 12,
+            source_bytes: ByteSize::new(12),
             ..Default::default()
         },
     )
@@ -210,8 +210,8 @@ async fn bounded_text_and_directory_previews_report_what_the_user_actually_attac
     let limited = AttachmentResolver::new(
         &env,
         AttachmentLimits {
-            source_bytes: 3,
-            text_bytes: 10,
+            source_bytes: ByteSize::new(3),
+            text_bytes: ByteSize::new(10),
             directory_entries: 1,
         },
     )
@@ -249,7 +249,7 @@ async fn explicit_urls_are_fetched_once_with_original_and_effective_provenance()
     let resolver = AttachmentResolver::new(
         &env,
         AttachmentLimits {
-            source_bytes: 9,
+            source_bytes: ByteSize::new(9),
             ..Default::default()
         },
     )

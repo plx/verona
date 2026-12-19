@@ -87,7 +87,11 @@ async fn prompted_fetch_requires_a_fresh_host_handoff_and_withholds_the_page() {
     let ctx = ctx.with_environment(verona_tools::context::EnvironmentHandle::new(
         SummaryInput::default(),
     ));
-    for invalid in [json!(false), json!(" "), json!("x".repeat(MAX_PROMPT + 1))] {
+    for invalid in [
+        json!(false),
+        json!(" "),
+        json!("x".repeat(MAX_PROMPT_CHARS + 1)),
+    ] {
         let error = tool
             .call(&ctx, json!({"url":server.uri(),"prompt":invalid}))
             .await
@@ -179,7 +183,7 @@ async fn invalid_bodies_and_failed_responses_do_not_echo_page_bytes() {
     for (name, response, reason) in [
         (
             "large",
-            ResponseTemplate::new(200).set_body_raw(vec![b'a'; MAX_BODY + 1], "text/html"),
+            ResponseTemplate::new(200).set_body_raw(vec![b'a'; MAX_BODY_BYTES + 1], "text/html"),
             "1 MiB",
         ),
         (
@@ -238,7 +242,7 @@ async fn an_unannounced_body_cannot_cross_the_download_limit() {
         assert!(count > 0);
         let mut response =
             b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n".to_vec();
-        response.extend(std::iter::repeat_n(b'a', MAX_BODY + 1));
+        response.extend(std::iter::repeat_n(b'a', MAX_BODY_BYTES + 1));
         socket.write_all(&response).await.expect("send body");
     });
     let result = web(TIMEOUT)
@@ -255,7 +259,7 @@ async fn an_unannounced_body_cannot_cross_the_download_limit() {
 #[tokio::test]
 async fn unicode_truncation_preserves_the_last_complete_character() {
     let server = MockServer::start().await;
-    let content = format!("{}⭐", "a".repeat(MAX_MARKDOWN - 1));
+    let content = format!("{}⭐", "a".repeat(MAX_MARKDOWN_BYTES - 1));
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(content, "text/markdown"))
         .mount(&server)

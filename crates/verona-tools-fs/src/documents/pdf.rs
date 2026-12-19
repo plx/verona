@@ -7,28 +7,28 @@ use lopdf::{Document, LoadOptions, ObjectId};
 use verona_tools::result::{ToolContent, ToolError};
 use verona_types::{ByteSize, MediaType};
 
-use super::{MAX_INPUT, View, selected};
+use super::{MAX_INPUT_BYTES, View, selected};
 
 mod slice;
 
 const MAX_PAGES: usize = 4096;
 const PAGE_LIMIT: usize = 100;
-const MAX_DECODED_STREAM: usize = 16 * 1024 * 1024;
+const MAX_DECODED_STREAM_BYTES: usize = 16 * 1024 * 1024;
 /// The most bytes of text [`extract_pdf_text`] returns.
 const MAX_TEXT_BYTES: usize = 100 * 1024;
 
-/// The error for a PDF over [`MAX_INPUT`].
+/// The error for a PDF over [`MAX_INPUT_BYTES`].
 fn too_large() -> ToolError {
     ToolError::failed(format!(
         "PDF exceeds the {} input limit",
-        ByteSize::from_len(MAX_INPUT)
+        ByteSize::from_len(MAX_INPUT_BYTES)
     ))
 }
 
 fn load(bytes: &[u8]) -> Result<(Document, Vec<ObjectId>), ToolError> {
     let doc = Document::load_mem_with_options(
         bytes,
-        LoadOptions::with_max_decompressed_size(MAX_DECODED_STREAM),
+        LoadOptions::with_max_decompressed_size(MAX_DECODED_STREAM_BYTES),
     )
     .map_err(|e| ToolError::failed(format!("Cannot read PDF: {e}")))?;
     if doc.is_encrypted() {
@@ -117,7 +117,7 @@ pub fn pdf_page_count(data: &str) -> Result<usize, ToolError> {
 }
 
 fn inline_bytes(data: &str) -> Result<Vec<u8>, ToolError> {
-    if data.len() > MAX_INPUT.div_ceil(3) * 4 {
+    if data.len() > MAX_INPUT_BYTES.div_ceil(3) * 4 {
         return Err(too_large());
     }
     BASE64_STANDARD
@@ -159,7 +159,7 @@ pub fn pdf_text_matches(
     bytes: &[u8],
     mut matches: impl FnMut(&str) -> bool,
 ) -> Result<bool, ToolError> {
-    if bytes.len() > MAX_INPUT {
+    if bytes.len() > MAX_INPUT_BYTES {
         return Err(too_large());
     }
     let (doc, pages) = load(bytes)?;
@@ -170,7 +170,7 @@ pub fn pdf_text_matches(
         u32::try_from(pages.len()).map_err(|_| ToolError::failed("PDF contains too many pages"))?;
     for page in 1..=count {
         let part = doc
-            .extract_text_with_limit(&[page], MAX_DECODED_STREAM)
+            .extract_text_with_limit(&[page], MAX_DECODED_STREAM_BYTES)
             .map_err(|e| ToolError::failed(format!("Cannot extract PDF page {page}: {e}")))?;
         if matches(&part) {
             return Ok(true);
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn an_oversized_pdf_names_the_input_limit() {
-        let error = pdf_text_matches(&vec![0; MAX_INPUT + 1], |_| false).unwrap_err();
+        let error = pdf_text_matches(&vec![0; MAX_INPUT_BYTES + 1], |_| false).unwrap_err();
         assert!(
             error
                 .to_string()

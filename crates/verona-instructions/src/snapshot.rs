@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use verona_types::Blake3Digest;
+use verona_types::{Blake3Digest, ByteSize};
 
 use crate::discover::{Candidate, DiscoverError, InstructionScope, SearchPlan, SkippedFile};
 
@@ -70,7 +70,7 @@ pub struct InstructionFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Truncation {
     /// The cap that applied, in bytes.
-    pub cap_bytes: u64,
+    pub cap_bytes: ByteSize,
     /// Total decoded content bytes across all files before the cap.
     pub requested_bytes: u64,
     /// Content bytes placed in the text.
@@ -90,7 +90,7 @@ pub struct InstructionSnapshot {
     /// The concatenated text with provenance headers.
     pub text: String,
     /// The size cap that applied, in bytes.
-    pub cap_bytes: u64,
+    pub cap_bytes: ByteSize,
     /// Present when the cap cut anything.
     pub truncation: Option<Truncation>,
     /// Digest of the snapshot, serialized as `blake3:<hex>`. See the module
@@ -112,6 +112,7 @@ impl InstructionSnapshot {
     ) -> Self {
         let mut files = Vec::with_capacity(contents.len());
         let mut sections = Vec::new();
+        let cap_bytes = ByteSize::new(cap_bytes);
         let mut remaining = cap_bytes;
         let mut requested: u64 = 0;
         let mut included_total: u64 = 0;
@@ -120,11 +121,10 @@ impl InstructionSnapshot {
             let decoded = String::from_utf8_lossy(&bytes);
             let full_len = len_u64(decoded.len());
             requested = requested.saturating_add(full_len);
-            let take =
-                decoded.floor_char_boundary(usize::try_from(remaining).unwrap_or(usize::MAX));
+            let take = decoded.floor_char_boundary(remaining.to_usize().unwrap_or(usize::MAX));
             let included = &decoded[..take];
             let included_bytes = len_u64(included.len());
-            remaining -= included_bytes;
+            remaining = ByteSize::new(remaining.get() - included_bytes);
             included_total += included_bytes;
             let truncated = included_bytes < full_len;
 
@@ -407,14 +407,14 @@ pub fn digest_bytes(bytes: &[u8]) -> Blake3Digest {
 
 /// The snapshot digest of these fields. See the module docs.
 fn snapshot_digest(
-    cap_bytes: u64,
+    cap_bytes: ByteSize,
     files: &[InstructionFile],
     skipped: &[SkippedFile],
     text: &str,
 ) -> Blake3Digest {
     let mut hasher = blake3::Hasher::new();
     hasher.update(SNAPSHOT_DIGEST_DOMAIN);
-    put_u64(&mut hasher, cap_bytes);
+    put_u64(&mut hasher, cap_bytes.get());
     put_u64(&mut hasher, len_u64(files.len()));
     for file in files {
         put_path(&mut hasher, &file.path);

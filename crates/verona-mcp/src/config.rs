@@ -27,6 +27,7 @@ use verona_tools::{
     source::{SourceListing, SourceTrust, ToolSource},
     tool::ToolDefinition,
 };
+use verona_types::ByteSize;
 
 use crate::{Endpoint, Lifecycle, McpSource};
 
@@ -490,7 +491,9 @@ impl std::fmt::Display for ManifestError {
         f.write_str(match self {
             Self::Inaccessible(_) => "cannot inspect the file",
             Self::NotAFile => "not a regular file",
-            Self::TooLarge => "the file exceeds 1 MiB",
+            Self::TooLarge => {
+                return write!(f, "the file exceeds {}", ByteSize::new(MAX_MANIFEST_BYTES));
+            }
             Self::Read(_) => "cannot read the file",
             Self::NotUtf8 => "the file is not UTF-8",
             Self::InvalidJson => "invalid MCP JSON",

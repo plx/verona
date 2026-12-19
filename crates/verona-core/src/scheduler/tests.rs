@@ -31,7 +31,7 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolError;
 use verona_tools::tool::Tool;
-use verona_types::{Blake3Digest, SpillHandle};
+use verona_types::{BaselineTokens, Blake3Digest, ByteSize, SpillHandle};
 
 use super::*;
 use crate::r#loop::{LoopConfig, LoopSetup, LoopStop};
@@ -351,7 +351,10 @@ async fn timeouts_cancel_the_tool_and_large_text_has_a_retrievable_handle() {
         .tool_call("c", "probe", json!({"label":"json"}));
     let mut agent = agent(two_turns(turn, "c"), probes(&trace), None);
     agent.scheduler.timeout = Duration::from_millis(25);
-    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(300, 1000));
+    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(
+        ByteSize::new(300),
+        BaselineTokens::new(1000),
+    ));
     let outcome = agent.run().await.unwrap();
     let timed = recorded(&agent, outcome.operations[0]);
     assert!(
@@ -696,7 +699,10 @@ async fn spill_objects_and_journal_results_contain_only_redacted_output() {
         );
     let mut agent = agent(script, probes(&trace), None);
     agent.scheduler.secrets.add_credential("3456");
-    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(400, 200));
+    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(
+        ByteSize::new(400),
+        BaselineTokens::new(200),
+    ));
     let outcome = agent.run().await.unwrap();
     let store = agent.session.store();
     assert!(
@@ -753,7 +759,10 @@ async fn the_model_can_page_its_spill_and_cannot_read_an_unissued_handle() {
             b"unrelated stored object",
         )
         .unwrap();
-    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(300, 1000));
+    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(
+        ByteSize::new(300),
+        BaselineTokens::new(1000),
+    ));
     let outcome = agent.run().await.unwrap();
     assert_eq!(outcome.stop, LoopStop::EndTurn);
     assert_eq!(
@@ -812,8 +821,10 @@ impl SpillSession {
         let mut agent = AgentLoop::start(session, setup).unwrap();
         // Force a real spill even for short examples. Only the reader's
         // own page ceiling limits the follow-up calls.
-        agent.scheduler.spill = SpillPolicy::new(SpillLimits::UNLIMITED)
-            .with_override("probe", SpillLimits::new(1, 1000));
+        agent.scheduler.spill = SpillPolicy::new(SpillLimits::UNLIMITED).with_override(
+            "probe",
+            SpillLimits::new(ByteSize::new(1), BaselineTokens::new(1000)),
+        );
         agent
             .submit(&Item::text(Role::User, "Page the output."))
             .unwrap();

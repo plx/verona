@@ -11,7 +11,7 @@ use serde_json::Value;
 use thiserror::Error;
 use verona_provider::http::{BodyError, HttpClient, HttpConfig, ProxyConfig};
 use verona_types::{
-    HttpEndpoint, InvalidEndpoint,
+    ByteSize, HttpEndpoint, InvalidEndpoint,
     endpoint::{ApiRoot, IntoEndpoint, LocalApiRoot},
 };
 
@@ -75,7 +75,10 @@ pub enum DiscoveryError {
     #[error("local model discovery failed while requesting metadata")]
     Request,
     /// A response exceeded the one MiB metadata limit.
-    #[error("local model metadata exceeds 1 MiB")]
+    #[error(
+        "local model metadata exceeds {}",
+        ByteSize::from_len(MAX_METADATA_BYTES)
+    )]
     TooLarge,
     /// A list, identity, or context length was malformed.
     #[error("invalid or ambiguous local model metadata")]

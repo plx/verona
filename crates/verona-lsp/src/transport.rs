@@ -14,15 +14,15 @@ use tokio::time::timeout;
 
 use crate::client::ClientError;
 
-const MAX_HEADERS: usize = 8192;
-const MAX_BODY: usize = 64 * 1024 * 1024;
+const MAX_HEADERS_BYTES: usize = 8192;
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, message)
 }
 
 pub(super) async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Value> {
-    let mut remaining = MAX_HEADERS;
+    let mut remaining = MAX_HEADERS_BYTES;
     let mut length = None;
     loop {
         let mut line = String::new();
@@ -51,7 +51,7 @@ pub(super) async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> io::
                 .trim()
                 .parse::<usize>()
                 .map_err(|_| invalid("invalid Content-Length"))?;
-            if size > MAX_BODY || length.replace(size).is_some() {
+            if size > MAX_BODY_BYTES || length.replace(size).is_some() {
                 return Err(invalid("oversized or duplicate Content-Length"));
             }
         }

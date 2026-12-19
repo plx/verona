@@ -15,7 +15,7 @@ to `verona-tools`.
   provider prompt caches stay warm. A new or moved `ToolOrigin` variant changes
   that order for every session. ([registry docs](src/registry.rs))
 - Qualified names come only from `ToolOrigin::qualify` and `prefix`, and
-  `register` and `attach_source` run `validate_namespace`. `MAX_NAME_LEN`
+  `register` and `attach_source` run `validate_namespace`. `MAX_NAME_BYTES`
   counts bytes. Today `ToolOrigin::mcp` and `ToolOrigin::extension` accept any
   string, and about ten sites in other crates spell `mcp__` by hand (#767).
   ([GLOSSARY.md](../../GLOSSARY.md#tool-names))

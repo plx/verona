@@ -29,7 +29,9 @@ use std::{path::PathBuf, str::FromStr, time::Duration};
 use verona_content::block::ContentBlock;
 use verona_exec::env::{EnvError, Environment, FileKind};
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
-use verona_types::{Blake3Digest, LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};
+use verona_types::{
+    Blake3Digest, ByteSize, LineNumber, LineRange, ReversedLineRange, ZeroLineNumber,
+};
 
 mod content;
 
@@ -149,9 +151,9 @@ pub struct Attachment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttachmentLimits {
     /// Maximum source bytes to materialize. Defaults to 5 MiB.
-    pub source_bytes: usize,
+    pub source_bytes: ByteSize,
     /// Maximum bytes of model-facing text per attachment, excluding its label. Defaults to 100 KiB.
-    pub text_bytes: usize,
+    pub text_bytes: ByteSize,
     /// Maximum names in a directory listing. Defaults to 256.
     pub directory_entries: usize,
 }
@@ -159,8 +161,8 @@ pub struct AttachmentLimits {
 impl Default for AttachmentLimits {
     fn default() -> Self {
         Self {
-            source_bytes: 5 * 1024 * 1024,
-            text_bytes: 100 * 1024,
+            source_bytes: ByteSize::from_mib(5),
+            text_bytes: ByteSize::from_kib(100),
             directory_entries: 256,
         }
     }
@@ -205,8 +207,8 @@ pub enum AttachmentError {
 /// a JSON string, a kind marker and a newline. The shortest line, a
 /// one-character name with no marker, takes four bytes (`"a"` and `\n`), so
 /// a listing of `text_bytes` shows at most `text_bytes / 4` entries.
-const fn entries_within(text_bytes: usize) -> usize {
-    text_bytes / 4
+fn entries_within(text_bytes: ByteSize) -> usize {
+    text_bytes.to_usize().unwrap_or(usize::MAX) / 4
 }
 
 fn checked_url(raw: &str) -> Result<Url, AttachmentError> {
@@ -276,7 +278,12 @@ impl<'a> AttachmentResolver<'a> {
     ///
     /// Returns a typed error for unavailable sources, unsupported content, and invalid selections.
     pub async fn resolve(&self, mention: &Mention) -> Result<Attachment, AttachmentError> {
-        let limit = self.limits.source_bytes.saturating_add(1);
+        let limit = self
+            .limits
+            .source_bytes
+            .to_usize()
+            .unwrap_or(usize::MAX)
+            .saturating_add(1);
         let (origin, label, body) = match mention {
             Mention::Path { path } | Mention::Selection { path, .. } => {
                 let resolved = self.environment.resolve(path)?;
@@ -393,7 +400,7 @@ mod tests {
     #[test]
     fn a_byte_budget_holds_exactly_the_entries_it_allows() {
         let limits = AttachmentLimits {
-            text_bytes: 12,
+            text_bytes: ByteSize::new(12),
             ..AttachmentLimits::default()
         };
         assert_eq!(entries_within(limits.text_bytes), 3);

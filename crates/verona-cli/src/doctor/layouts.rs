@@ -2,7 +2,7 @@
 
 use super::{Report, Status};
 use crate::settings;
-use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
+use std::{collections::BTreeSet, fs::File, io::Read, path::Path, sync::LazyLock};
 use verona_config::{load::Config, paths::StorageLayout};
 use verona_instructions::{
     InstructionScope, InstructionSnapshot,
@@ -12,6 +12,14 @@ use verona_mcp::config::{
     Inspection, MAX_MANIFEST_BYTES, ManifestError, ServerError, ServerSource, Servers,
 };
 use verona_skills::discover;
+use verona_types::ByteSize;
+
+static DISCOVERY_TOO_LARGE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "MCP discovery file exceeds {}",
+        ByteSize::new(MAX_MANIFEST_BYTES)
+    )
+});
 
 pub(super) fn check(
     report: &mut Report,
@@ -163,7 +171,7 @@ fn mcp_names(item: &LayoutPath, inspection: &Inspection) -> Result<BTreeSet<Stri
         ) => {
             return Err("cannot read configuration as UTF-8");
         }
-        Err(ManifestError::TooLarge) => return Err("MCP discovery file exceeds 1 MiB"),
+        Err(ManifestError::TooLarge) => return Err(&DISCOVERY_TOO_LARGE),
         Err(ManifestError::InvalidJson) => return Err("invalid Claude configuration JSON"),
         Err(ManifestError::MissingServers | ManifestError::InvalidServers) => {
             return Err("mcpServers must be an object");
@@ -190,7 +198,7 @@ fn codex_mcp_names(path: &Path) -> Result<BTreeSet<String>, &'static str> {
         .and_then(|f| f.take(MAX_MANIFEST_BYTES + 1).read_to_string(&mut text))
         .map_err(|_| "cannot read configuration as UTF-8")?;
     if text.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err("MCP discovery file exceeds 1 MiB");
+        return Err(&DISCOVERY_TOO_LARGE);
     }
     let config = text
         .parse::<toml::Table>()

@@ -26,8 +26,8 @@ use verona_roles::{
     resolve::Resolver,
 };
 use verona_store::layout::{catalog_file, objects_dir, objects_staging_dir, sessions_dir};
-use verona_types::ProviderId;
 use verona_types::error::ErrorChain;
+use verona_types::{ByteSize, ProviderId};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -608,7 +608,7 @@ fn check_manifest(
     path: &Path,
     project: &Result<Option<usize>, verona_mcp::config::ManifestError>,
 ) {
-    use verona_mcp::config::ManifestError;
+    use verona_mcp::config::{MAX_MANIFEST_BYTES, ManifestError};
     match project {
         Ok(Some(0)) => report.add(
             "servers.project",
@@ -634,7 +634,10 @@ fn check_manifest(
                     "Check the MCP manifest permissions.",
                 ),
                 ManifestError::TooLarge => (
-                    "The MCP manifest exceeds 1 MiB.".to_owned(),
+                    format!(
+                        "The MCP manifest exceeds {}.",
+                        ByteSize::new(MAX_MANIFEST_BYTES)
+                    ),
                     "Reduce the size of the project MCP manifest.",
                 ),
                 ManifestError::NotUtf8

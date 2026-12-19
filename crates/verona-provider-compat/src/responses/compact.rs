@@ -14,6 +14,7 @@ use verona_provider::{
     request::CanonicalRequest,
 };
 use verona_provider_openai::error::map_http_error;
+use verona_types::ByteSize;
 
 use super::{
     Conversation,
@@ -203,10 +204,13 @@ async fn read(response: HttpResponse) -> Result<Compaction, ProviderError> {
         .bytes_limited(MAX_BYTES)
         .await
         .map_err(|error| match error {
-            BodyError::TooLarge { .. } => fail("compaction response exceeds 16 MiB"),
+            BodyError::TooLarge { .. } => fail(format!(
+                "compaction response exceeds {}",
+                ByteSize::from_len(MAX_BYTES)
+            )),
             BodyError::Read(error) => map_http_error(error),
         })?;
-    let invalid = || fail("invalid compaction response");
+    let invalid = || fail("invalid compaction response".into());
     let resource: Resource = serde_json::from_slice(&body).map_err(|_| invalid())?;
     if resource.object != "response.compaction"
         || resource.id.is_empty()

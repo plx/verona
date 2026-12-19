@@ -224,7 +224,7 @@ impl DecisionBackend for JevBackend {
         }
         let body = system_one::request(MODEL, state, questions).ok_or_else(|| {
             DecisionError::Unsupported {
-                message: "Jev request exceeds 32 MiB".into(),
+                message: format!("Jev request exceeds {}", system_one::MAX_REQUEST_BYTES),
             }
         })?;
         if Instant::now() >= deadline {
