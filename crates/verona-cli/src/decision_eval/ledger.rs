@@ -306,6 +306,67 @@ mod tests {
     use super::*;
     use verona_decision::eval::Corpus;
 
+    // Captured with the string-based writer at d6a3e3ed before #1002.
+    // Rebuild from the seed to pin identity field order and every checksum.
+    #[test]
+    fn evaluation_writer_keeps_frozen_ledger_bytes() -> Result<()> {
+        use verona_decision::{
+            eval::{policy::Strategy, run::Selection},
+            subq::SubqBackend,
+        };
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("log");
+        let corpus: Corpus = serde_json::from_str(include_str!(
+            "../../../verona-testkit/tests/decision-evaluation/seed-v1.json"
+        ))?;
+        let now = Timestamp::from_millis(500);
+        for (source, strategy, status) in [
+            (
+                include_str!("../../../verona-testkit/tests/decision-evaluation/smoke-plan.json"),
+                Strategy::Deterministic,
+                Status::Answered,
+            ),
+            (
+                include_str!("../../../verona-testkit/tests/decision-evaluation/snap-plan.json"),
+                Strategy::Direct,
+                Status::Cancelled,
+            ),
+        ] {
+            let mut plan: Plan = serde_json::from_str(source)?;
+            plan.cases = vec![Selection::new("c1")];
+            plan.policies.retain(|policy| policy.strategy() == strategy);
+            let freeze = plan.freeze(&corpus)?;
+            let job = &plan.jobs(&corpus)?[0];
+            let live = strategy == Strategy::Direct;
+            let limits = Limits {
+                live,
+                tokens: SNAP_WINDOW,
+                requests: 1,
+                concurrency: 1,
+                attempts: 1,
+                timeout_ms: verona_decision::subq::SubqTimeout::new(1000).unwrap(),
+                stop_unix: live.then(|| Timestamp::from_unix_secs(1)),
+            };
+            // Only encode the request. No backend, credentials or network.
+            let request_hash = live.then(|| {
+                let body = SubqBackend::request_body(&job.state, &job.policy.questions()).unwrap();
+                digest(&body)
+            });
+            let mut log = Ledger::open(&path, true)?;
+            log.start(&plan, &freeze, &limits, now)?;
+            log.reserve(job, &freeze, &limits, request_hash, now)?;
+            let mut record = job.empty(status);
+            record.started_ms = now;
+            record.ended_ms = now;
+            log.finish(record)?;
+        }
+        assert_eq!(
+            std::fs::read_to_string(path)?,
+            include_str!("../../../verona-testkit/tests/decision-evaluation/ledger-v1.jsonl")
+        );
+        Ok(())
+    }
+
     #[test]
     fn restart_preserves_failures_and_every_unmetered_attempt() -> Result<()> {
         let dir = tempfile::tempdir()?;
