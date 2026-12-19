@@ -70,6 +70,7 @@ impl WireSession for Example {
 struct Interactive {
     approvals: bool,
     questions: bool,
+    writer: Option<Example>,
 }
 
 #[async_trait]
@@ -84,11 +85,7 @@ impl WireEngine for Interactive {
     async fn open(&self, _: ClientCommand) -> Result<Self::Session, Rejection> {
         Ok(Example)
     }
-    fn subscribe(
-        &self,
-        request: Subscribe,
-        approvals: bool,
-    ) -> Result<Subscription<Example>, ErrorInfo> {
+    fn subscribe(&self, request: Subscribe, _: bool) -> Result<Subscription<Example>, ErrorInfo> {
         let session = request.session;
         let durable = DurableEvent::new(
             session,
@@ -114,14 +111,16 @@ impl WireEngine for Interactive {
             session,
             pending: vec![],
         }));
-        if !approvals {
+        // A writer provides one snapshot via WireSession::questions.
+        // Exercise the same gate on a custom feed without a writer.
+        if self.writer.is_none() {
             items.push(FeedItem::Questions(Questions {
                 session,
                 pending: vec![],
             }));
         }
         Ok(Subscription {
-            active: Some(Example),
+            active: self.writer.clone(),
             feed: stream::iter(items).map(Ok).boxed(),
         })
     }
@@ -173,6 +172,7 @@ async fn answer_methods_require_both_peers_and_keep_the_advertised_order() {
         let host = Interactive {
             approvals,
             questions,
+            writer: Some(Example),
         };
         for (ask_approval, ask_question) in support {
             // Offer names out of order, including a duplicate and an unknown name.
@@ -252,11 +252,18 @@ async fn answer_methods_require_both_peers_and_keep_the_advertised_order() {
 
 #[tokio::test]
 async fn subscriptions_emit_only_negotiated_frames_in_the_exported_schema() {
-    use tokio::io::AsyncBufReadExt;
     let schema = exported_schema();
+    for writer in [Some(Example), None] {
+        check_subscriptions(&schema, writer).await;
+    }
+}
+
+async fn check_subscriptions(schema: &jsonschema::Validator, writer: Option<Example>) {
+    use tokio::io::AsyncBufReadExt;
     let host = Interactive {
         approvals: true,
         questions: true,
+        writer,
     };
     for offered in [
         vec!["unknown"],
