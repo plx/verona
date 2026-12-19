@@ -82,22 +82,47 @@
 //! VERONA_UPDATE_CONVENTIONS_BASELINE=1 cargo test -p verona-core --test conventions
 //! ```
 //!
-//! The update only lowers or removes lines. It records every finding only
-//! when the file is missing, so new debt enters the baseline only by a hand
-//! edit that review sees.
+//! The update only lowers or removes lines and drops comments. It records
+//! every finding only when the file is missing.
+//!
+//! ## Checking a change against its base (#1033)
+//!
+//! Fetch the base, then run `just conventions-diff origin/main`. Pull
+//! requests and merge groups run the same comparison against their base
+//! commits. Each rule, subject and key has its own count. Paying off one
+//! key cannot cover another. Editing a rule grants no exception.
+//!
+//! For a real rename, replace the entire old key with a new key under
+//! the same rule at the same count. For a new rule, identify each key
+//! that already violated it on the base. Only a rule newly listed in
+//! `conventions.rules` and absent from the base baseline qualifies.
+//! A rule stays listed when its count reaches zero. Add one tab-separated
+//! comment per new key after the last shrink, using the applicable form
+//! below (`<tab>` stands for one tab).
+//!
+//! ```text
+//! # rename<tab>#123<tab>reason<tab>rule<tab>subject<tab>key<tab>old subject<tab>old key
+//! # introduce<tab>#123<tab>reason<tab>rule<tab>subject<tab>key
+//! ```
+//!
+//! Cite the tracking issue and give the reason in the comment. Show the
+//! original binding or the new rule's findings on the base in the PR.
+//! Comments already on the base cannot authorize another change. No
+//! annotation can increase the count for an existing key.
 //!
 //! # Adding a rule
 //!
 //! A rule is a module under `rules/`, called from [`rules::check`]. It reads
 //! the facts that [`scan::file`] gathers from each parsed file, and its
-//! tests run it on in-memory sources. Its code is `<family>.<rule>`, and
-//! its family is on [`FAMILIES`] with a test below that compares the
-//! family with the baseline. The baseline's format does not depend on which
-//! rules exist.
+//! tests run it on in-memory sources. Register its `<family>.<rule>` code
+//! in `conventions.rules` and its family in [`FAMILIES`] with a test that
+//! compares the family with the baseline. The baseline's format does not
+//! depend on which rules exist.
 
 #![cfg(test)]
 
 mod baseline;
+mod debt;
 mod load;
 mod rules;
 mod scan;
@@ -105,13 +130,10 @@ mod scan;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
+use crate::debt::{FAMILIES, family};
 use crate::load::Workspace;
 use crate::rules::glossary::{self, Row};
 use crate::rules::{Exception, Finding};
-
-/// The enforced rule families. Each has a test below, and every baseline
-/// line belongs to one. R0 has no baseline, so it is not here.
-const FAMILIES: &[&str] = &["R1", "R2", "R5", "R6", "R7", "R8", "glossary"];
 
 /// Exceptions that are meant to stay. Each key matches only its listed count.
 const ALLOWED: &[Exception] = &[
@@ -283,14 +305,21 @@ fn the_glossary_types_table_matches_the_code() {
 
 #[test]
 fn every_rule_belongs_to_an_enforced_family() {
+    let mut registered = BTreeSet::new();
+    for code in debt::RULES.lines() {
+        assert!(
+            FAMILIES.contains(&family(code)) && registered.insert(code),
+            "unknown family or duplicate rule in conventions.rules for {code}"
+        );
+    }
     let unchecked: BTreeSet<&str> = findings()
         .iter()
-        .filter(|f| !f.rule.starts_with('~') && !FAMILIES.contains(&f.family()))
+        .filter(|f| !f.rule.starts_with('~') && !registered.contains(f.rule))
         .map(|f| f.rule)
         .collect();
     assert!(
         unchecked.is_empty(),
-        "no test checks {unchecked:?}; add the family to FAMILIES with a test"
+        "register {unchecked:?} in conventions.rules and check its family with a test"
     );
 }
 

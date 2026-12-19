@@ -20,6 +20,9 @@ tracks the build, and each task issue names the crate and files it owns.
   needs a follow-up issue.
 - Run `just ci` before pushing. Warnings are errors, and `unsafe` is
   forbidden.
+- Check baseline edits with `just conventions-diff origin/main` after
+  fetching the base. The [conventions test](crates/verona-core/tests/conventions/main.rs)
+  explains how to record a rename or a new rule's existing findings.
 - A lint exception is `#[expect(lint, reason = "...")]` on the smallest
   enclosing item, never `#[allow]`.
 - A `compile_fail` doctest names its error code, as in `compile_fail,E0308`,

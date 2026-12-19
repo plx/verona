@@ -15,67 +15,19 @@
 //!   a hand edit that review sees. Only when the file is missing does it
 //!   record every finding.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+pub(crate) use crate::debt::{Counts, FILE, parse};
 use crate::rules::{Finding, family};
 
 /// Set to rewrite the baseline.
 pub(crate) const UPDATE_ENV: &str = "VERONA_UPDATE_CONVENTIONS_BASELINE";
-
-/// The baseline, from `verona-core`'s manifest directory.
-pub(crate) const FILE: &str = "tests/conventions/conventions.baseline";
-
-/// A line's rule, subject and key.
-pub(crate) type Key = (String, String, String);
-
-/// How many findings each key has.
-pub(crate) type Counts = BTreeMap<Key, usize>;
 
 const HEADER: &str = "\
 # Known convention debt, which may only shrink. The rules and how to update
 # this file are in the docs of crates/verona-core/tests/conventions/main.rs.
 # Columns, separated by tabs: rule, subject, key, count.
 ";
-
-/// Reads the baseline. Every line must name a rule of one of `families`.
-pub(crate) fn parse(text: &str, families: &[&str]) -> Result<Counts, Vec<String>> {
-    let mut counts = Counts::new();
-    let mut errors = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        if line.starts_with('#') || line.trim().is_empty() {
-            continue;
-        }
-        let at = format!("{FILE}:{}", index + 1);
-        let fields: Vec<&str> = line.split('\t').collect();
-        let [rule, subject, key, count] = fields[..] else {
-            errors.push(format!("{at}: a line has four fields separated by tabs"));
-            continue;
-        };
-        if !families.contains(&family(rule)) {
-            errors.push(format!(
-                "{at}: `{rule}` is not a rule of an enforced family ({})",
-                families.join(", ")
-            ));
-            continue;
-        }
-        let Some(count) = count.parse::<usize>().ok().filter(|&c| c > 0) else {
-            errors.push(format!(
-                "{at}: the count `{count}` is not a positive number"
-            ));
-            continue;
-        };
-        let key = (rule.to_owned(), subject.to_owned(), key.to_owned());
-        if counts.insert(key, count).is_some() {
-            errors.push(format!("{at}: the line repeats an earlier one"));
-        }
-    }
-    if errors.is_empty() {
-        Ok(counts)
-    } else {
-        Err(errors)
-    }
-}
 
 /// Writes the baseline, sorted, with its header.
 pub(crate) fn render(counts: &Counts) -> String {

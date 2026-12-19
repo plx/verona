@@ -171,6 +171,11 @@ before they ask for review.
 
 ## Matches and lints
 
+- `just conventions-diff origin/main` passes against the fetched base. For
+  every annotated key, check the tracking issue and verify the same binding
+  was renamed or the new rule also found it on the base. A reduction in
+  one key cannot pay for an increase in another.
+  ([Baseline changes](crates/verona-core/tests/conventions/main.rs))
 - A `match` on an enum defined in this workspace has no `_ =>` arm unless the
   enum must keep `#[non_exhaustive]` (a `verona-protocol` type) or the arm
   fails closed. Such an arm has a comment saying what a new variant does there,

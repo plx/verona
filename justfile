@@ -71,6 +71,11 @@ protocol-bindings:
 conventions-report:
     cargo test --locked -p verona-core --test conventions -- --ignored --exact report --nocapture
 
+# Check the working baseline against a fetched commit, by rule, subject and key.
+[positional-arguments]
+conventions-diff base="origin/main":
+    @bash .github/scripts/conventions-diff.sh "$1"
+
 # Compare Agent Skills fixture acceptance with the isolated upstream validator.
 skill-conformance:
     python3 crates/verona-skills/tests/reference/check.py
