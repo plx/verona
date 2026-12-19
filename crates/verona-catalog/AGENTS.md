@@ -24,8 +24,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `SNAPSHOT_DATE`.
 - `CatalogCache::refresh` publishes only a validated document, atomically
   under `refresh.lock`, and measures the cache's age by its `Clock`
-  (`CatalogCache::with_clock`). Today it does the file work inline in its
-  `async fn` (#793) and caps the body with its own loop (#749).
+  (`CatalogCache::with_clock`). Pass `MAX_BYTES` to
+  `HttpResponse::bytes_limited` (`crates/verona-catalog/src/refresh.rs`).
+  Today the file work runs inline in the `async fn` (#793).
 - A cost is `None` when a count or price is missing, never zero.
 
 ## Types

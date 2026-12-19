@@ -65,9 +65,8 @@ before they ask for review.
 - No type, helper, constant, macro or test fixture is copied from another
   crate. Search the workspace for the name and for the logic. Shared code
   moves down, to `verona-types` or the lowest crate its users depend on.
-  Copies drift: `check_manifest` in `crates/verona-cli/src/doctor.rs`
-  treats only `"disabled": true` as disabled, while `server` in
-  `crates/verona-mcp/src/config.rs` also honors `"enabled": false`.
+  For example, both startup and `doctor` rely on `verona-mcp` for MCP
+  manifest parsing and enablement (`crates/verona-mcp/src/config.rs`).
   ([AGENTS.md](AGENTS.md#types-and-shared-definitions))
 - An atomic move deletes the old path. A staged move names the old path,
   replacement, remaining callers and retirement issue. Check each
@@ -103,9 +102,9 @@ before they ask for review.
 
 - No `.ok()`, `.ok()?`, `map_err(|_| ..)`, `let _ =` or `Err(_) =>` turns a
   failure that a user or the model should hear about into absence, a default or
-  a different error. Only "not found" becomes absence. Today `git_state` in
-  `crates/verona-cli/src/run/setup.rs` tells the model "not in a git
-  repository" for any git failure. (#740, #791)
+  a different error. Only "not found" becomes absence. For example,
+  `git_state` in `crates/verona-cli/src/run/setup.rs` distinguishes
+  `GitFacts::NoRepository` from `GitFacts::Unavailable`.
 - A deliberate discard says why at the site, in a comment or an
   `#[expect(.., reason = "...")]`. Today most do not. (#791)
 - An error keeps its cause as `source()`. Its message describes only its own
@@ -122,16 +121,19 @@ before they ask for review.
 - Async code does no blocking file, SQLite, file-lock, fsync or process work on
   a runtime worker. It runs that work in `tokio::task::spawn_blocking`, as
   `persist_approval` in `crates/verona-core/src/scheduler.rs` does, or on a
-  dedicated thread. Today the session writer appends to SQLite inline
-  (`Session::commit_recorded` in `crates/verona-core/src/session.rs`). (#793)
+  dedicated thread. The engine keeps synchronous session commits on the
+  blocking pool. It polls each writer turn there with `off_workers` and
+  uses `run` for individual operations such as opening a session
+  (`crates/verona-core/src/api/engine/blocking.rs`). Check other callers
+  separately (#793).
 
 ## Secrets
 
 - A secret, such as an API key or an OAuth token, is held in `ApiKey` or
   `Secret`, never in a `String` or collection field of a type that derives
-  `Debug`. Today the testkit cassette `Redactor`
-  (`crates/verona-testkit/src/cassette.rs`) holds `Vec<String>` and derives
-  `Debug` (#742), and #755 merges the two types.
+  `Debug`. The manual `Debug` for the cassette `Redactor`
+  (`crates/verona-testkit/src/cassette.rs`) prints only the secret count
+  for that field. #755 tracks merging the two secret types.
   ([AGENTS.md](AGENTS.md#types-and-shared-definitions),
   [GLOSSARY.md](GLOSSARY.md#secrets))
 - Code exposes a secret only to send it, as in a request header or a
@@ -270,7 +272,7 @@ back here. A crate with no specific risks says so in one line.
   and dispatch authority, blocking store calls, baseline token accounts.
 - [`verona-tools`](crates/verona-tools/REVIEW.md): hints that grant access,
   registry order, qualified names, atomic source refresh, stored types and
-  fingerprints, protocol mirrors, unvalidated arguments.
+  fingerprints, protocol mirrors, schema checks and argument parsing.
 - [`verona-tools-fs`](crates/verona-tools-fs/REVIEW.md): read before write,
   I/O through the environment, walk filters and the agent ignore file, tools
   matched by name, byte-preserving edits, stable model-facing text, blocking

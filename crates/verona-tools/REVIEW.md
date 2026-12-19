@@ -40,6 +40,9 @@ to `verona-tools`.
   `verona-core`: `result_blocks` (`loop.rs`), `output` (`api/transcript.rs`)
   and `scheduler/redact.rs`. Their matches name every variant, so the compiler
   asks for a new variant but not for a new `FileDiff` field.
-- A tool parses its own arguments and does not assume that they passed its
-  input schema. `src/validate.rs` says arguments are checked before a tool
-  runs; today nothing on the call path calls `validate_or_repair` (#796).
+- A tool parses its own arguments. The scheduler's `check_arguments`
+  (`crates/verona-core/src/scheduler/arguments.rs`) checks calls against
+  the presented schema. `verdict` uses `CompiledSchema::validate_or_repair`.
+  A failed check refuses the call. If the schema cannot compile, the
+  scheduler records the skip and the tool still has to check its inputs.
+  Scope tools check their own proposals.

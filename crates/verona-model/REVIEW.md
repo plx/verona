@@ -47,6 +47,6 @@ to `verona-model`.
   ([spec 2](../../docs/spec/data-model.md#2-vocabulary-and-ordering))
 - A new event kind is also handled where `verona-store` reads events by
   kind; see [its review notes](../verona-store/REVIEW.md).
-- Tests reuse the helpers in `src/fold/harness.rs` instead of copying them;
-  this crate cannot use `verona-testkit`, which depends on it. Today nine test
-  modules copy `round_trip` (#756).
+- Tests reuse `src/fold/harness.rs` for session fixtures and
+  `testing::round_trip` (`src/testing.rs`) for JSON round trips.
+  This crate cannot use `verona-testkit`, which depends on it.

@@ -20,9 +20,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Register every section a crate reads in `BUILTIN_SECTIONS`
   (`crates/verona-config/src/schema.rs`) with its owner, and read it
   through its `SectionSpec`.
-- Only "not found" becomes absence. Today `ProjectSource::infer` reads an
-  unreadable `.git/config` as no origin, which moves the project's storage
-  (#740).
+- Only "not found" becomes absence. Propagate `ProjectSource::infer`
+  errors (`crates/verona-config/src/paths.rs`) so an unreadable
+  `.git/config` cannot silently move the project's storage.
 - Settings a repository must not control come from `Config::host_settings`,
   and settings that run a command or start a server from
   `Config::execution_settings`. Only the host calls `set_workspace_trusted`.
@@ -38,8 +38,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `KeyPath` for configuration keys. Today the CLI parses `-c` keys with
-  its own grammar (#735).
+- Use `KeyPath` for configuration keys. Parse `-c` once with
+  `Override::parse` (`crates/verona-config/src/layer.rs`) and pass
+  the result to `Loader::overrides`.
 - Project id and key are `String` until #784. #770 adds `ConfigRoot` and
   `AbsolutePath`.
 

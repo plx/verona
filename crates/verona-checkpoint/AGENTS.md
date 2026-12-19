@@ -25,9 +25,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Keep the cause of a capture failure. Today `Evidence::capture` calls
   `.ok()`, and one large untracked file with a non-UTF-8 name fails every
   capture (#737).
-- `git::inspect` tells "no repository" apart from a repository it cannot
-  read. Today both are errors, and the CLI tells the model it is not in a
-  git repository (#740).
+- Return `Ok(None)` from `git::inspect` (`crates/verona-checkpoint/src/git.rs`)
+  only when discovery finds no repository. Propagate inspection failures.
 - Public functions return a `thiserror` type. Today they return
   `anyhow::Result` (#790).
 - Stored `Snapshot` JSON and `verona-session.json` markers still decode.

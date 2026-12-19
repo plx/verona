@@ -11,8 +11,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   recognize. Today each adapter has its own table (#748).
 - Owns `HttpClient` and `BlockingHttpClient`
   (`crates/verona-provider/src/http.rs`), which build every `reqwest` client
-  but the sandbox proxy's. Today `HttpResponse::bytes` and `text` read
-  without a byte limit (#749).
+  but the sandbox proxy's. Use `HttpResponse::bytes_limited` or
+  `text_limited` with a byte cap for whole response bodies.
 
 ## Rules
 
