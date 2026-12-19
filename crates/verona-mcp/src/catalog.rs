@@ -9,7 +9,6 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
-    time::Duration,
 };
 use tokio::{
     sync::{Mutex, watch},
@@ -22,7 +21,7 @@ use verona_tools::{
     source::{MCP_INLINE_LIMIT, SourceListing},
     tool::ToolDefinition,
 };
-use verona_types::McpDescriptionId;
+use verona_types::{McpDescriptionId, Millis};
 
 use crate::{Endpoint, McpSource, failed, resources};
 
@@ -60,7 +59,7 @@ pub enum CacheScope {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     /// Lowest advertised TTL in milliseconds, zero for a missing hint.
-    pub ttl_ms: u64,
+    pub ttl_ms: Millis,
     /// Most restrictive scope across all pages.
     pub cache_scope: CacheScope,
     /// Every definition offered by `tools/list`, sorted before host filters.
@@ -163,19 +162,21 @@ impl McpSource {
 
 #[derive(Clone, Copy)]
 struct Hints {
-    ttl_ms: u64,
+    ttl_ms: Millis,
     expires: Instant,
     scope: CacheScope,
 }
 
 impl Hints {
     fn page(received: Instant, ttl: Option<u64>, scope: Option<Hint>) -> Self {
-        let ttl_ms = ttl.unwrap_or_default();
+        #[expect(
+            clippy::expect_used,
+            reason = "the default Millis bounds admit the full u64 range of an MCP page lifetime"
+        )]
+        let ttl_ms = Millis::new(ttl.unwrap_or_default()).expect("every u64 fits Millis");
         Self {
             ttl_ms,
-            expires: received
-                .checked_add(Duration::from_millis(ttl_ms))
-                .unwrap_or(received),
+            expires: received.checked_add(ttl_ms.duration()).unwrap_or(received),
             scope: if matches!(scope, Some(Hint::Public)) {
                 CacheScope::Public
             } else {
@@ -315,6 +316,56 @@ fn definition(tool: Tool) -> Result<ToolDefinition, ToolError> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use std::time::Duration;
+
+    #[test]
+    fn catalog_lifetime_keeps_recorded_integer_milliseconds() {
+        let json =
+            r#"{"ttlMs":18446744073709551615,"cacheScope":"private","offered":[],"enabled":[]}"#;
+        let snapshot: Snapshot = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_string(&snapshot).unwrap(), json);
+        let recorded = snapshot.listing(|_| true).unwrap().snapshot.unwrap();
+        assert_eq!(recorded["ttlMs"].as_u64(), Some(u64::MAX));
+        assert!(
+            serde_json::from_str::<Snapshot>(
+                &json.replace("18446744073709551615", "18446744073709551616")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn catalog_lifetime_and_first_expiry_can_come_from_different_pages() {
+        let start = Instant::now();
+        let later = start + Duration::from_millis(90);
+        let first = Hints::page(start, Some(100), Some(Hint::Public));
+        let second = Hints::page(later, Some(20), None);
+        let merged = first.intersect(second);
+        assert_eq!(merged.ttl_ms, Millis::new(20).unwrap());
+        assert_eq!(merged.expires, start + Duration::from_millis(100));
+        assert_eq!(merged.scope, CacheScope::Private);
+        for ttl in [None, Some(0)] {
+            let expired = first.intersect(Hints::page(later, ttl, Some(Hint::Public)));
+            assert_eq!(expired.ttl_ms, Millis::new(0).unwrap());
+            assert_eq!(expired.expires, later);
+            assert_eq!(expired.scope, CacheScope::Public);
+        }
+    }
+
+    #[test]
+    fn catalog_lifetime_expires_on_receipt_if_the_deadline_overflows() {
+        // Find the last representable whole-second step on this platform.
+        let mut received = Instant::now();
+        for shift in (0..u64::BITS).rev() {
+            if let Some(later) = received.checked_add(Duration::from_secs(1_u64 << shift)) {
+                received = later;
+            }
+        }
+        assert!(received.checked_add(Duration::from_secs(1)).is_none());
+        let page = Hints::page(received, Some(u64::MAX), Some(Hint::Public));
+        assert_eq!(page.ttl_ms, Millis::new(u64::MAX).unwrap());
+        assert_eq!(page.expires, received);
+    }
 
     #[test]
     fn nested_descriptions_are_bounded_and_part_of_the_approval_identity() {
@@ -375,17 +426,27 @@ mod tests {
 
         #[test]
         fn a_merged_list_never_outlives_or_widens_any_page(
-            pages in prop::collection::vec((0_u64..30000, prop::option::of(0_u64..60000), prop::option::of(any::<bool>())), 1..32)
+            pages in prop::collection::vec((
+                0_u64..30_000,
+                prop::option::of(prop_oneof![0_u64..60_000, any::<u64>(), Just(0), Just(u64::MAX)]),
+                prop::option::of(any::<bool>()),
+            ), 1..32)
         ) {
             let now = Instant::now();
-            let merged = pages.iter().map(|(offset,ttl,public)| {
+            let merged = pages.iter().map(|(offset, ttl, public)| {
                 Hints::page(now + Duration::from_millis(*offset), *ttl,
                     public.map(|is_public| if is_public { Hint::Public } else { Hint::Private }))
             }).reduce(Hints::intersect).unwrap();
-            let deadline = pages.iter().map(|(offset,ttl,_)| offset + ttl.unwrap_or(0)).min().unwrap();
-            prop_assert_eq!(merged.expires,now+Duration::from_millis(deadline));
-            prop_assert_eq!(merged.ttl_ms,pages.iter().map(|(_,ttl,_)|ttl.unwrap_or(0)).min().unwrap());
-            prop_assert_eq!(merged.scope==CacheScope::Public,pages.iter().all(|(_,_,scope)| *scope == Some(true)));
+            let deadline = pages.iter().map(|(offset, ttl, _)| {
+                let delay = Duration::from_millis(*offset);
+                let lifetime = Duration::from_millis(ttl.unwrap_or(0));
+                now.checked_add(delay + lifetime).unwrap_or(now + delay)
+            }).min().unwrap();
+            let shortest = pages.iter().map(|(_, ttl, _)| ttl.unwrap_or(0)).min().unwrap();
+            let public = pages.iter().all(|(_, _, scope)| *scope == Some(true));
+            prop_assert_eq!(merged.expires, deadline);
+            prop_assert_eq!(merged.ttl_ms, Millis::new(shortest).unwrap());
+            prop_assert_eq!(merged.scope == CacheScope::Public, public);
         }
     }
 }
