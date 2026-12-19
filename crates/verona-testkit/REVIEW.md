@@ -39,4 +39,6 @@ provider, and the sources other crates compile from here.
   `decision-import/` as verona-cli code. `decision-import/mod.rs` is part
   of the `verona` binary (`crates/verona-cli/src/decision_import.rs`), so
   it is reviewed as CLI code. This crate itself never depends on
-  verona-core. ([GLOSSARY.md](GLOSSARY.md))
+  verona-core. The config and role tests share `tests/layered-config/mod.rs`.
+  Keep their layer values and expectations in each suite.
+  ([GLOSSARY.md](GLOSSARY.md))

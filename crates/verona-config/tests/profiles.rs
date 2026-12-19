@@ -2,21 +2,17 @@
 
 #![cfg(test)]
 
+#[path = "../../verona-testkit/tests/layered-config/mod.rs"]
+mod fixture;
+
 use std::fs;
 
 use proptest::prelude::*;
-use tempfile::TempDir;
 use verona_config::layer::{KeyPath, Layer, Origin};
 use verona_config::load::{Config, Loader, local_file, project_file};
 use verona_config::watch::ConfigWatcher;
 
-/// A fresh directory under Cargo's per-target temporary directory, holding
-/// an empty `.verona` directory. It is removed when the `TempDir` drops.
-fn scratch() -> TempDir {
-    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("create scratch dir");
-    fs::create_dir(dir.path().join(".verona")).expect("create .verona");
-    dir
-}
+use fixture::{scratch, write};
 
 fn key(path: &str) -> KeyPath {
     KeyPath::parse(path).expect("valid fixture key")
@@ -24,15 +20,17 @@ fn key(path: &str) -> KeyPath {
 
 #[test]
 fn profiles_keep_source_lines_and_layer_precedence_including_host_only_remerges() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let base = tmp.path();
     let user = base.join("user.toml");
-    fs::write(&user,"[permissions]\nmode='base'\n[profiles.'fast.v1'.permissions]\nmode='user-fast'\nextra=true\n[profiles.other.permissions]\nmode='user-other'\n").unwrap();
-    fs::write(
-        project_file(base),
+    write(
+        &user,
+        "[permissions]\nmode='base'\n[profiles.'fast.v1'.permissions]\nmode='user-fast'\nextra=true\n[profiles.other.permissions]\nmode='user-other'\n",
+    );
+    write(
+        &project_file(base),
         "[permissions]\nmode='project'\n[profiles.'fast.v1'.permissions]\nmode='project-fast'\n",
-    )
-    .unwrap();
+    );
     let loader = Loader::new().project_root(base).user_file(&user);
     let selected = loader
         .clone()
@@ -103,14 +101,14 @@ fn profiles_keep_source_lines_and_layer_precedence_including_host_only_remerges(
             .to_string()
             .contains("unknown configuration profile")
     );
-    fs::write(&user, "[profiles]\nbroken=1\n").unwrap();
+    write(&user, "[profiles]\nbroken=1\n");
     let err = loader.load().unwrap_err().to_string();
     assert!(err.contains("profiles.broken") && err.contains("user.toml:2:"));
 }
 
 #[test]
 fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     let path = project_file(dir);
     let loader = Loader::new()
@@ -176,7 +174,7 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
 
 #[test]
 fn restoring_an_empty_table_reports_both_the_table_and_removed_child() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     let path = project_file(dir);
     fs::write(&path, "[sample]\nchild=1\n").unwrap();
@@ -194,7 +192,7 @@ fn restoring_an_empty_table_reports_both_the_table_and_removed_child() {
 
 #[test]
 fn filtered_remerges_preserve_intermediate_scalar_replacements_and_their_provenance() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     let user = dir.join("user.toml");
     let personal = dir.join("personal.toml");

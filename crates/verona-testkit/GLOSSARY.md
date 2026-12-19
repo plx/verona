@@ -55,4 +55,6 @@ words.
   `verona-core` and `verona-cli`, not of this crate, through `path` entries
   in their `Cargo.toml` files and `#[path]` attributes.
   `decision-import/mod.rs` is also compiled into the `verona` binary
-  (`crates/verona-cli/src/decision_import.rs`).
+  (`crates/verona-cli/src/decision_import.rs`). The integration tests in
+  `verona-config` and `verona-roles` compile `tests/layered-config/mod.rs`
+  for a temporary project with an empty config directory.
