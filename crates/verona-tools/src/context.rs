@@ -25,20 +25,6 @@ use crate::result::ToolError;
 mod progress;
 pub use progress::ToolTimeouts;
 
-/// The old path of a tool call's cancellation token.
-///
-/// Tool calls and provider streams share one token type,
-/// [`tokio_util::sync::CancellationToken`]. Name it there.
-#[deprecated(note = "name tokio_util::sync::CancellationToken directly, #831")]
-pub type CancellationToken = tokio_util::sync::CancellationToken;
-
-/// The old path of the future that waits for a token and owns it.
-///
-/// [`tokio_util::sync::CancellationToken::cancelled_owned`] returns this
-/// type. Its `cancelled` borrows the token instead.
-#[deprecated(note = "name tokio_util::sync::WaitForCancellationFutureOwned directly, #831")]
-pub type Cancelled = tokio_util::sync::WaitForCancellationFutureOwned;
-
 /// The session's read policy for individual entries discovered by a tool
 /// that walks a directory. A directory refused here is pruned from the walk.
 pub trait ReadPathFilter: fmt::Debug + Send + Sync {
