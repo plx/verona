@@ -15,7 +15,9 @@ use verona_config::{
     schema::{INSTRUCTIONS, PERMISSIONS, default_permission_mode_key},
 };
 use verona_instructions::{find_git_root, layouts::HarnessHomes};
+use verona_permissions::approval::ApprovalConfig;
 use verona_permissions::claude::{SettingsSource, import_rules};
+use verona_permissions::matcher::{Matcher, PathBases};
 use verona_permissions::rule::{Effect, Layer as RuleLayer, Rule, RuleSet};
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
 use verona_protocol::command::PermissionMode;
@@ -172,6 +174,23 @@ pub(crate) fn permission_mode(config: &Config) -> Result<PermissionMode> {
         Some(value) => Ok(value.clone().try_into()?),
         None => Ok(PermissionMode::default()),
     }
+}
+
+/// Check permissions offline for both doctor and config validate (#1011).
+/// Building the matcher compiles globs and runs each rule's examples.
+pub(crate) fn validate_permissions(
+    config: &Config,
+    host: &Config,
+    cwd: &Path,
+    home: Option<PathBuf>,
+) -> Result<()> {
+    permission_mode(config)?;
+    permission_mode(host)?;
+    ApprovalConfig::from_config(config)?;
+    let mut bases = PathBases::new(cwd);
+    bases.home = home;
+    Matcher::new(&rules(config)?, bases)?;
+    Ok(())
 }
 
 pub(crate) fn rules(config: &Config) -> Result<RuleSet> {

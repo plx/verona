@@ -194,7 +194,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
                 "Project-defined programs and permission grants are restricted. Use verona trust to review this checkout."
             };
             report.add("workspace.trust", Status::Ok, trust, None);
-            check_config(&mut report, &config, &host, &layout);
+            check_config(&mut report, &config, &host, &layout, &cwd);
             check_hooks(&mut report, &config, &host, &cwd);
             if layouts::check(&mut report, &cwd, &layout, &config, &host).is_err() {
                 report.failed(
@@ -329,12 +329,8 @@ fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) 
     }
 }
 
-fn check_permissions(report: &mut Report, config: &Config, host: &Config) {
-    if settings::rules(config).is_err()
-        || settings::permission_mode(config).is_err()
-        || settings::permission_mode(host).is_err()
-        || verona_permissions::approval::ApprovalConfig::from_config(config).is_err()
-    {
+fn check_permissions(report: &mut Report, config: &Config, host: &Config, cwd: &Path) {
+    if settings::validate_permissions(config, host, cwd, settings::permission_home()).is_err() {
         report.failed(
             "permissions",
             "The permission rules, default mode or approval timeout are invalid.",
@@ -343,7 +339,13 @@ fn check_permissions(report: &mut Report, config: &Config, host: &Config) {
     }
 }
 
-fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &StorageLayout) {
+fn check_config(
+    report: &mut Report,
+    config: &Config,
+    host: &Config,
+    layout: &StorageLayout,
+    cwd: &Path,
+) {
     report.add("config", Status::Ok, "Loaded layered configuration.", None);
     for warning in config.warnings() {
         match &warning.kind {
@@ -373,7 +375,7 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
             ),
         }
     }
-    check_permissions(report, config, host);
+    check_permissions(report, config, host, cwd);
     let roles = match load_roles(config) {
         Ok(roles) => Some(roles),
         Err(err) => {

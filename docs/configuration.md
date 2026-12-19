@@ -328,6 +328,14 @@ approval_timeout_ms = 300000
 
 The value is a whole number of milliseconds from 1 through 86400000, which is one day. When it passes, Verona denies the call and removes the question from the pending approvals that [protocol clients](protocol.md) see. The model learns that no one approved the call in time. An ACP editor may keep showing its dialog, but an answer after the timeout has no effect. A timeout never allows a call or remembers a rule, so project and checkout-local files can set it like any other restriction. A headless run has no one to ask, so it denies such calls at once. `verona config validate` and `verona doctor` report a value out of range.
 
+Both `verona config validate` and `verona doctor` compile the active
+permission rules and check their examples. They use the working directory
+selected with `-C` and the same home directory as a session. An untrusted
+checkout cannot add an allowance. For an invalid glob or a failed example,
+`config validate` identifies the rule. `doctor` reports a failed
+`permissions` check without printing rule values and continues its other
+checks. Neither command runs the example calls.
+
 ## Rules for untrusted observations
 
 Use `when_untrusted = true` on an `ask` or `deny` rule to require extra
