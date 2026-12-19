@@ -17,6 +17,18 @@ mechanical move of a definition to its canonical home. Leave "None" if
 there are none.
 -->
 
+## Migrations
+
+None
+
+<!--
+For an atomic move, confirm removal of the old path. For a staged move,
+list each old path, replacement, remaining callers and retirement issue.
+Remove the old definition with its last use. Identify any named public
+compatibility exception and the clients it protects. Update the glossary
+home and mirrors, keeping staged aliases out of the mirrors column.
+-->
+
 ## Checklist
 
 - [ ] `just ci` passes.

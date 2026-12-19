@@ -109,17 +109,20 @@ dependencies for `verona-types` and for the two pure crates.
   wildcard arms, which take in a new variant without a compile error. A
   struct may use it to force construction through a constructor, with a
   comment saying so.
-- Migrations use the deprecation ledger. The old path keeps working as an
-  item marked `#[deprecated(note = "... #N")]`: a `pub type` alias for a
-  type, such as `pub type Old = new_home::Type;`, a wrapper fn for a
-  function, or a `pub const` for a constant. Not a `pub use`: rustc 1.100.1
-  ignores `#[deprecated]` on a re-export, so uses through it neither warn
-  nor fulfil an `#[expect(deprecated)]`. A trait cannot be aliased, so a
-  moved trait has no deprecated path and its uses move in the same PR
-  (see #762). Move the other uses in the same PR too, and mark any use that
-  cannot move yet with `#[expect(deprecated, reason = "#N")]`. A deprecated
-  use is a hard error under `-D warnings`, and an `expect` fails once its
-  use is gone, so the ledger cleans up after itself.
+- For an atomic internal move, update all callers and delete the old path
+  in the same PR. Always move traits this way (#762).
+- For a staged move, record the old path, replacement, remaining callers
+  and retirement issue in the PR. Keep a `pub type` alias, a `pub const`
+  pointing to its replacement or a `pub fn` forwarding to it, marked
+  `#[deprecated(note = "use new_home::Item #N")]`. Never deprecate a
+  re-export. Mark each remaining use with
+  `#[expect(deprecated, reason = "#N")]` on the smallest enclosing item.
+  Write the full old path in the code or, for a short name, associate it
+  explicitly with `reason = "#N old_crate::module::Item"`. Delete the
+  old path when its last caller moves, including test callers.
+- Keep an unused public path only for a documented compatibility promise.
+  Name that path, its replacement and retirement issue in one `R5.retire`
+  exception in `ALLOWED` with count 1 and the reason it must remain.
 - A dependency rule that forces duplication or type erasure is raised on
   the issue and revised. Do not work around it.
 

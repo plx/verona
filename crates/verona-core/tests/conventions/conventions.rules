@@ -5,6 +5,8 @@ R2.tokens
 R5.const
 R5.id
 R5.macro
+R5.migration
+R5.retire
 R5.tempdir
 R6.pub_field
 R6.secret

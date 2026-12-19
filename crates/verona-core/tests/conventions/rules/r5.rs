@@ -388,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deprecated_alias_and_a_generic_type_name_are_not_enforced() {
+    fn a_staged_alias_and_a_generic_type_name_are_not_duplicate_definitions() {
         let catalog = (
             "verona-catalog",
             "crates/verona-catalog/src/model.rs",
@@ -399,6 +399,12 @@ mod tests {
             "crates/verona-provider/src/request.rs",
             "#[deprecated(note = \"#759\")]\npub type ModelId = verona_catalog::ModelId;\npub struct Settings;",
         );
-        assert_none(&enforced_in(&[catalog, provider]));
+        let caller = (
+            "verona-cli",
+            "crates/verona-cli/src/main.rs",
+            r##"#[expect(deprecated, reason = "#759")]
+               fn display(_: verona_provider::request::ModelId) {}"##,
+        );
+        assert_none(&enforced_in(&[catalog, provider, caller]));
     }
 }

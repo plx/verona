@@ -898,9 +898,12 @@ by line, so every row keeps this format:
 - A type that a macro generates counts as defined in the file that invokes
   the macro. A `string_id!` call spells out `pub struct Name(String);`, but
   `define_id!` takes each id's bare name, so a text search for
-  `struct SessionId` finds nothing. A `pub use` re-export is not a
-  definition and is not listed, and neither is a `#[deprecated]` alias at a
-  type's old path.
+  `struct SessionId` finds nothing.
+- When a type moves, update **Defined in** and remove obsolete mirrors.
+  Reserve **Allowed mirrors** for independent definitions. Omit re-exports
+  and staged aliases from that column. Keep the retirement issue in
+  **Planned change** while a staged alias remains and remove it when the
+  last use moves. Follow the [migration rules](AGENTS.md#types-and-shared-definitions).
 - Two rows share a type name only when they are different concepts, as the
   two `CommandId` rows are. Each of their files may define the type.
 
