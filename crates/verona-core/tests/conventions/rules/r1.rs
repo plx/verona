@@ -1,4 +1,4 @@
-//! R1 (#727): an id is held in its newtype, not in a string.
+//! R1 (#727, #1031) checks that an id is held in its newtype.
 //!
 //! In production code:
 //!
@@ -7,10 +7,15 @@
 //!   `String`, `&str`, `&String`, `Box<str>`, `Arc<str>`, `Rc<str>`,
 //!   `Cow<str>` or `impl Into<String>`, also inside `Option`.
 //!
-//! The newtype's home is the **Defined in** file of its row in the
-//! glossary's Types table, or of the macro row whose macro generates it, as
-//! `define_id!` generates `SessionId`. Without a row, the home is on
-//! [`HOMES`]. The hint names the type's path in its home.
+//! [`IDS`] lists exact names and public imports. For example, `role_id`
+//! and `event_id` are ids. A generic `role` and an SSE `last_event_id`
+//! have other meanings. [`crate::ALLOWED`] enumerates the foreign rmcp
+//! session parameters and the raw journal column copied into the catalog.
+//!
+//! The glossary's Types table gives the definition file for ownership and
+//! dependency checks. A macro row covers the ids generated in that file,
+//! such as `define_id!`'s `SessionId`. The file may be a private module.
+//! The compiler checks the public imports separately.
 //!
 //! A finding is marked blocked when its crate cannot depend on the home
 //! crate: the home crate depends on it, or a rule in [`may_depend`] forbids
@@ -37,29 +42,36 @@ const BLOCKED: &str = "(blocked: ";
 /// The crate for shared vocabulary, which every crate may depend on.
 const TYPES_CRATE: &str = "verona-types";
 
-/// How every hint ends: a name such as `provider` can mean another concept,
-/// such as a binding namespace, which the glossary names differently.
-const OTHER_CONCEPT: &str = "; if it means another concept, use the name GLOSSARY.md gives it";
+/// One spelling may stand for a different concept, such as a binding
+/// namespace called `provider`.
+const OTHER_CONCEPT: &str = ". For a different concept, use the name in GLOSSARY.md";
 
-/// Field and parameter names that hold an id, and the id's newtype.
-const IDS: &[(&str, &str)] = &[
-    ("provider", "ProviderId"),
-    ("provider_id", "ProviderId"),
-    ("model", "ModelId"),
-    ("model_id", "ModelId"),
-    ("session_id", "SessionId"),
-    ("call_id", "ToolCallId"),
-    ("tool_call_id", "ToolCallId"),
-    ("tool_use_id", "ToolCallId"),
-];
+struct Id {
+    import: &'static str,
+    names: &'static [&'static str],
+}
 
-/// Where each newtype on [`IDS`] is defined, for a newtype that has no row
-/// in the glossary's Types table.
-const HOMES: &[(&str, &str)] = &[
-    ("ProviderId", "crates/verona-catalog/src/model.rs"),
-    ("ModelId", "crates/verona-catalog/src/model.rs"),
-    ("SessionId", "crates/verona-model/src/id.rs"),
-    ("ToolCallId", "crates/verona-protocol/src/event.rs"),
+/// Compile the exact import used in the diagnostic.
+macro_rules! id {
+    ($path:path => $($name:literal),+) => {{
+        use $path as ImportedId;
+        const _: Option<ImportedId> = None;
+        Id {
+            import: stringify!($path),
+            names: &[$($name),+],
+        }
+    }};
+}
+
+const IDS: &[Id] = &[
+    id!(verona_types::ProviderId => "provider", "provider_id"),
+    id!(verona_types::ModelId => "model", "model_id"),
+    id!(verona_types::RoleId => "role_id"),
+    id!(verona_types::ToolCallId => "call_id", "tool_call_id", "tool_use_id"),
+    id!(verona_types::ServerToolCallId => "server_tool_call_id"),
+    id!(verona_model::id::SessionId => "session_id"),
+    id!(verona_model::id::OperationId => "operation_id"),
+    id!(verona_model::id::EventId => "event_id"),
 ];
 
 /// Which workspace crates a crate may depend on, for the crates that the
@@ -82,23 +94,83 @@ pub(crate) fn is_blocked(finding: &Finding) -> bool {
     finding.rule == RULE && finding.message.contains(BLOCKED)
 }
 
-/// Where a newtype is defined: its home file and its row, if it has one.
-struct Home<'a> {
-    file: &'a str,
-    row: Option<&'a Row>,
-}
-
-impl Home<'_> {
-    fn krate(&self) -> &str {
-        crate_of(self.file)
+impl Id {
+    fn newtype(&self) -> &'static str {
+        self.import.rsplit("::").next().expect("id name")
     }
 
-    /// The issues that the row plans, such as ` (#759)`, or nothing.
-    fn planned(&self) -> String {
-        match self.row {
-            Some(row) if !row.planned.is_empty() => format!(" ({})", row.planned.join(", ")),
-            _ => String::new(),
+    fn home<'a>(&self, facts: &Facts, rows: &'a [Row]) -> Result<&'a Row, String> {
+        let name = self.newtype();
+        let row = glossary::row_for(rows, facts, name).ok_or_else(|| {
+            format!("add a Types row for {name} or its generating macro to GLOSSARY.md")
+        })?;
+        let owner = crate_of(&row.home);
+        let (krate, _) = self.import.split_once("::").expect("qualified id path");
+        if krate.replace('_', "-") != owner {
+            return Err(format!(
+                "check the R1 import {} against {name}'s definition in {} (GLOSSARY.md:{})",
+                self.import, row.home, row.line
+            ));
         }
+        Ok(row)
+    }
+
+    fn hint(&self, facts: &Facts, rows: &[Row], krate: &str) -> (Option<String>, String) {
+        let row = match self.home(facts, rows) {
+            Ok(row) => row,
+            Err(problem) => return (None, problem),
+        };
+        let home = crate_of(&row.home);
+        let path = self.import;
+        let planned = if row.planned.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", row.planned.join(", "))
+        };
+        let (blocked, hint) = if krate == home {
+            let (_, local) = path.split_once("::").expect("qualified id path");
+            (
+                None,
+                format!("use crate::{local}, and convert where a string enters"),
+            )
+        } else if facts
+            .deps
+            .get(krate)
+            .is_some_and(|deps| deps.contains(home))
+        {
+            (
+                None,
+                format!("use {path}, and convert where a string enters"),
+            )
+        } else if let Some(reason) = cannot_depend(facts, krate, home) {
+            (
+                Some(reason),
+                format!(
+                    "{path} has to move down first, to a crate that {krate} can depend on{planned}"
+                ),
+            )
+        } else if home == TYPES_CRATE {
+            (
+                None,
+                format!("use {path}, adding {home} to the dependencies of {krate}"),
+            )
+        } else {
+            (
+                None,
+                format!(
+                    "use {path}, adding {home} to the dependencies of {krate}, or move the \
+                     type down to {TYPES_CRATE} first{planned}"
+                ),
+            )
+        };
+        let hint = if self.newtype() == "ProviderId" {
+            format!(
+                "For a registration key, {hint}. For an adapter, binding namespace or returned item, use its own name and type"
+            )
+        } else {
+            format!("{hint}{OTHER_CONCEPT}")
+        };
+        (blocked, hint)
     }
 }
 
@@ -107,48 +179,15 @@ pub(crate) fn check(facts: &Facts, table: Option<&[Row]>, out: &mut Vec<Finding>
         if binding.test || binding.binds == Binds::TupleField || !is_string(&binding.ty) {
             continue;
         }
-        let Some(&(_, newtype)) = IDS.iter().find(|(name, _)| *name == binding.name) else {
+        let Some(id) = IDS
+            .iter()
+            .find(|id| id.names.contains(&binding.name.as_str()))
+        else {
             continue;
         };
-        let home = home(facts, table, newtype);
-        let path = rust_path(home.file, newtype);
-        let krate = binding.krate.as_str();
-        let home_crate = home.krate();
-        let direct = krate == home_crate
-            || facts
-                .deps
-                .get(krate)
-                .is_some_and(|deps| deps.contains(home_crate));
-        let (blocked, hint) = if direct {
-            (
-                None,
-                format!("use {path}, and convert where a string enters"),
-            )
-        } else if let Some(reason) = cannot_depend(facts, krate, home_crate) {
-            (
-                Some(reason),
-                format!(
-                    "{path} has to move down first, to a crate that {krate} can depend on{}",
-                    home.planned()
-                ),
-            )
-        } else if home_crate == TYPES_CRATE {
-            (
-                None,
-                format!("use {path}, adding {home_crate} to the dependencies of {krate}"),
-            )
-        } else {
-            (
-                None,
-                format!(
-                    "use {path}, adding {home_crate} to the dependencies of {krate}, or move the \
-                     type down to {TYPES_CRATE} first{}",
-                    home.planned()
-                ),
-            )
-        };
+        let newtype = id.newtype();
+        let (blocked, hint) = id.hint(facts, table.unwrap_or_default(), &binding.krate);
         let blocked = blocked.map_or_else(String::new, |reason| format!(" {BLOCKED}{reason})"));
-        let hint = format!("{hint}{OTHER_CONCEPT}");
         out.push(Finding {
             rule: RULE,
             path: binding.path.clone(),
@@ -157,7 +196,7 @@ pub(crate) fn check(facts: &Facts, table: Option<&[Row]>, out: &mut Vec<Finding>
             subject: binding.path.clone(),
             key: binding.key(),
             message: format!(
-                "{} `{}: {}` in `{}` is named for a {newtype} but holds a string{blocked}",
+                "{} `{}: {}` in `{}` is named for {newtype} but holds a string{blocked}",
                 binding.what(),
                 binding.name,
                 binding.text,
@@ -169,44 +208,11 @@ pub(crate) fn check(facts: &Facts, table: Option<&[Row]>, out: &mut Vec<Finding>
     }
 }
 
-/// The newtype's home: from its row in the Types table, or from [`HOMES`].
-fn home<'a>(facts: &Facts, table: Option<&'a [Row]>, newtype: &str) -> Home<'a> {
-    if let Some(row) = table.and_then(|rows| glossary::row_for(rows, facts, newtype)) {
-        return Home {
-            file: &row.home,
-            row: Some(row),
-        };
-    }
-    let file = HOMES
-        .iter()
-        .find(|(name, _)| *name == newtype)
-        .map_or("", |(_, file)| file);
-    Home { file, row: None }
-}
-
 /// The crate whose directory holds a file.
 fn crate_of(file: &str) -> &str {
     file.strip_prefix("crates/")
         .and_then(|rest| rest.split('/').next())
         .unwrap_or("")
-}
-
-/// The path of a type defined in a file, such as
-/// `verona_catalog::model::ModelId` for `crates/verona-catalog/src/model.rs`.
-fn rust_path(file: &str, name: &str) -> String {
-    let rest = file.strip_prefix("crates/").unwrap_or(file);
-    let (krate, module) = rest.split_once("/src/").unwrap_or((rest, ""));
-    let module = module.strip_suffix(".rs").unwrap_or(module);
-    let mut parts: Vec<&str> = module.split('/').collect();
-    if matches!(parts.as_slice(), ["lib" | "main"]) || parts.last() == Some(&"mod") {
-        parts.pop();
-    }
-    let krate = krate.replace('-', "_");
-    std::iter::once(krate.as_str())
-        .chain(parts.into_iter().filter(|p| !p.is_empty()))
-        .chain(std::iter::once(name))
-        .collect::<Vec<_>>()
-        .join("::")
 }
 
 /// Whether `from` depends on `to`, directly or not.
@@ -251,231 +257,294 @@ fn may_depend(krate: &str, home: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{HOMES, IDS, is_blocked, rust_path};
-    use crate::rules::glossary::parse;
-    use crate::rules::{Finding, assert_none, enforced, enforced_in, run};
+    use super::{IDS, RULE, is_blocked};
+    use crate::rules::glossary::{Row, parse};
+    use crate::rules::{Finding, assert_none, enforced_in, run};
     use crate::scan::Facts;
 
-    /// The crates as they depend on each other today, in part.
-    fn facts(sources: &[(&str, &str, &str)]) -> Facts {
-        let mut facts = Facts::from_sources(sources);
-        let edges: [(&str, &[&str]); 4] = [
-            ("verona-catalog", &["verona-model", "verona-provider"]),
-            ("verona-provider", &["verona-content"]),
-            ("verona-roles", &["verona-catalog"]),
-            ("verona-model", &["verona-content"]),
-        ];
-        for (krate, deps) in edges {
-            let deps = deps.iter().map(|d| (*d).to_owned()).collect();
-            facts.deps.insert(krate.to_owned(), deps);
+    const MODEL: &str = "crates/verona-model/src/id.rs";
+    const IDS_SOURCE: &str = "
+        macro_rules! define_id {
+            ($name:ident) => { pub struct $name(u128); };
         }
-        facts
+        define_id!(SessionId);
+        define_id!(OperationId);
+        define_id!(EventId);
+    ";
+
+    fn rows() -> Vec<Row> {
+        parse(
+            "## Types
+| Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |
+| --- | --- | --- | --- | --- | --- |
+| Model | `ModelId` | `crates/verona-types/src/provider.rs` | | | |
+| Provider | `ProviderId` | `crates/verona-types/src/provider.rs` | | | |
+| Role | `RoleId` | `crates/verona-types/src/role.rs` | | | |
+| Call | `ToolCallId` | `crates/verona-types/src/tool_call.rs` | | | |
+| Server call | `ServerToolCallId` | `crates/verona-types/src/tool_call.rs` | | | |
+| Generated ids | `define_id!` | `crates/verona-model/src/id.rs` | | | #759 |
+",
+        )
+        .expect("glossary fixture")
     }
 
-    fn shown(findings: &[Finding]) -> Vec<(&str, &str, &str, bool)> {
-        findings
-            .iter()
-            .map(|f| (f.rule, f.subject.as_str(), f.key.as_str(), is_blocked(f)))
+    fn source_facts(source: (&str, &str, &str)) -> Facts {
+        Facts::from_sources(&[("verona-model", MODEL, IDS_SOURCE), source])
+    }
+
+    fn findings(facts: &Facts, rows: &[Row]) -> Vec<Finding> {
+        run(facts, Some(rows))
+            .into_iter()
+            .filter(|f| f.rule == RULE)
             .collect()
     }
 
     #[test]
-    fn an_id_held_as_a_string_is_reported() {
-        let code = "pub struct Request {\n    pub model: String,\n    pub session_id: Option<&'static str>,\n}\nimpl Request {\n    pub fn new(provider: impl Into<String>, call_id: std::borrow::Cow<'_, str>) {}\n}\n";
-        let found = enforced(&facts(&[(
-            "verona-roles",
-            "crates/verona-roles/src/a.rs",
-            code,
-        )]));
-        let file = "crates/verona-roles/src/a.rs";
-        assert_eq!(
-            shown(&found),
-            [
-                ("R1.id", file, "struct Request.model", false),
-                ("R1.id", file, "struct Request.session_id", false),
-                ("R1.id", file, "impl Request::fn new.provider", false),
-                ("R1.id", file, "impl Request::fn new.call_id", false),
-            ]
-        );
-        assert_eq!(
-            found[0].message,
-            "field `model: String` in `struct Request` is named for a ModelId but holds a string"
-        );
-        assert_eq!(
-            found[0].hint,
-            "use verona_catalog::model::ModelId, and convert where a string enters; if it means \
-             another concept, use the name GLOSSARY.md gives it"
-        );
-        assert!(
-            found[1].hint.starts_with(
-                "use verona_model::id::SessionId, adding verona-model to the dependencies of \
-                 verona-roles, or move the type down to verona-types first;"
-            ),
-            "{}",
-            found[1]
-        );
-    }
-
-    #[test]
-    fn an_id_in_its_newtype_or_under_another_name_is_not_reported() {
-        let code = "pub struct Request {\n    pub model: ModelId,\n    pub models: Vec<String>,\n    pub model_name: String,\n    pub provider: Option<ProviderId>,\n}\nfn f(model: &ModelId, session_id: SessionId, call_id: u64) {}\n#[cfg(test)]\nmod tests {\n    fn f(model: &str) {}\n}\n";
-        assert_none(&enforced_in(&[(
-            "verona-roles",
-            "crates/verona-roles/src/a.rs",
-            code,
-        )]));
-    }
-
-    #[test]
-    fn an_id_in_a_crate_that_cannot_depend_on_its_home_is_blocked() {
-        let provider = (
-            "verona-provider",
-            "crates/verona-provider/src/request.rs",
-            "pub struct Request {\n    pub model: String,\n}\n",
-        );
-        let content = (
-            "verona-content",
-            "crates/verona-content/src/block.rs",
-            "pub struct Block {\n    pub tool_use_id: String,\n}\n",
-        );
-        let found = enforced(&facts(&[provider, content]));
-        assert_eq!(
-            shown(&found),
-            [
-                (
-                    "R1.id",
-                    "crates/verona-content/src/block.rs",
-                    "struct Block.tool_use_id",
-                    true
-                ),
-                (
-                    "R1.id",
-                    "crates/verona-provider/src/request.rs",
-                    "struct Request.model",
-                    true
-                ),
-            ]
-        );
-        assert!(
-            found[0]
-                .message
-                .ends_with("(blocked: the dependency rules in AGENTS.md do not let verona-content depend on verona-protocol)"),
-            "{}",
-            found[0]
-        );
-        assert!(
-            found[1].message.ends_with(
-                "(blocked: verona-provider cannot depend on verona-catalog, which depends on verona-provider)"
-            ),
-            "{}",
-            found[1]
-        );
-        assert!(
-            found[1].hint.starts_with(
-                "verona_catalog::model::ModelId has to move down first, to a crate that \
-                 verona-provider can depend on;"
-            ),
-            "{}",
-            found[1]
-        );
-    }
-
-    #[test]
-    fn the_home_comes_from_the_glossary_row_and_the_key_does_not_change_when_it_moves() {
-        let header = "## Types\n\n| Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |\n| --- | --- | --- | --- | --- | --- |\n";
-        let provider = (
-            "verona-provider",
-            "crates/verona-provider/src/request.rs",
-            "pub struct Request {\n    pub model: String,\n}\n",
-        );
-        let in_catalog = format!(
-            "{header}| Model id | `ModelId` | `crates/verona-catalog/src/model.rs` |  |  | #759 |\n"
-        );
-        let in_types = format!(
-            "{header}| Model id | `ModelId` | `crates/verona-types/src/model.rs` |  |  |  |\n"
-        );
-        let facts = facts(&[provider]);
-        let mut found = Vec::new();
-        for table in [in_catalog, in_types] {
-            let rows = parse(&table).expect("table parses");
-            let finding = run(&facts, Some(&rows))
-                .into_iter()
-                .find(|f| f.rule == "R1.id")
-                .expect("an R1 finding");
-            found.push(finding);
-        }
-        assert!(is_blocked(&found[0]), "{}", found[0]);
-        assert!(
-            found[0].hint.contains("can depend on (#759);"),
-            "{}",
-            found[0]
-        );
-        assert!(!is_blocked(&found[1]), "{}", found[1]);
-        assert!(
-            found[1].hint.starts_with(
-                "use verona_types::model::ModelId, adding verona-types to the dependencies of \
-                 verona-provider;"
-            ),
-            "{}",
-            found[1]
-        );
-        assert_eq!(
-            (&found[0].rule, &found[0].subject, &found[0].key),
-            (&found[1].rule, &found[1].subject, &found[1].key)
-        );
-    }
-
-    #[test]
-    fn a_macro_row_gives_the_home_of_the_ids_it_generates() {
-        let table = "## Types\n\n| Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |\n| --- | --- | --- | --- | --- | --- |\n| Generated ids | `define_id!` | `crates/verona-model/src/ids.rs` |  |  |  |\n";
-        let rows = parse(table).expect("table parses");
-        let model = (
-            "verona-model",
-            "crates/verona-model/src/ids.rs",
-            "macro_rules! define_id {\n    ($name:ident) => { pub struct $name(u128); };\n}\ndefine_id!(SessionId);\n",
-        );
-        let store = (
-            "verona-store",
-            "crates/verona-store/src/journal.rs",
-            "pub fn append(session_id: &str) {}\n",
-        );
-        let found: Vec<Finding> = run(&facts(&[model, store]), Some(&rows))
-            .into_iter()
-            .filter(|f| f.rule == "R1.id")
+    fn every_mapped_id_has_a_production_glossary_home_even_without_findings() {
+        let rows = crate::glossary_rows().as_ref().expect("glossary parses");
+        let errors: Vec<_> = IDS
+            .iter()
+            .filter_map(|id| id.home(&crate::workspace().facts, rows).err())
             .collect();
-        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+
+    #[test]
+    fn the_public_import_can_differ_from_the_definition_module() {
+        let file = "crates/verona-roles/src/a.rs";
+        let mut facts = source_facts((
+            "verona-roles",
+            file,
+            "
+            pub struct Request {
+                pub model: Option<String>,
+                pub session_id: Option<&'static str>,
+            }
+            impl Request {
+                pub fn new(provider: impl Into<String>, call_id: std::borrow::Cow<'_, str>) {}
+            }",
+        ));
+        facts
+            .deps
+            .insert("verona-roles".into(), ["verona-types".into()].into());
+        let found = findings(&facts, &rows());
+        assert_eq!(
+            found.iter().map(Finding::identity).collect::<Vec<_>>(),
+            [
+                ("R1.id", file, "struct Request.model"),
+                ("R1.id", file, "struct Request.session_id"),
+                ("R1.id", file, "impl Request::fn new.provider"),
+                ("R1.id", file, "impl Request::fn new.call_id"),
+            ]
+        );
+        assert!(found.iter().all(|f| !is_blocked(f)));
         assert!(
-            found[0]
-                .hint
-                .starts_with("use verona_model::ids::SessionId"),
+            found[0].message.contains("model: Option<String>"),
             "{}",
             found[0]
+        );
+        assert!(
+            found[0].hint.starts_with("use verona_types::ModelId,"),
+            "{}",
+            found[0]
+        );
+        assert!(found[1].hint.starts_with(
+            "use verona_model::id::SessionId, adding verona-model to the dependencies of verona-roles"
+        ), "{}", found[1]);
+        assert!(
+            found[2]
+                .hint
+                .starts_with("For a registration key, use verona_types::ProviderId,"),
+            "{}",
+            found[2]
+        );
+        assert!(
+            found[3].hint.starts_with("use verona_types::ToolCallId,"),
+            "{}",
+            found[3]
         );
     }
 
     #[test]
-    fn every_id_newtype_has_a_home_without_the_glossary() {
-        for (name, newtype) in IDS {
+    fn only_exact_id_names_are_reported() {
+        let file = "crates/verona-roles/src/a.rs";
+        let facts = source_facts((
+            "verona-roles",
+            file,
+            "
+            struct Request {
+                role: String,
+                last_event_id: Option<String>,
+                role_id: Option<String>,
+                operation_id: String,
+                server_tool_call_id: String,
+            }
+            fn receive(event_id: &str) {}",
+        ));
+        let found = findings(&facts, &rows());
+        let expected = [
+            ("struct Request.role_id", "verona_types::RoleId"),
+            (
+                "struct Request.operation_id",
+                "verona_model::id::OperationId",
+            ),
+            (
+                "struct Request.server_tool_call_id",
+                "verona_types::ServerToolCallId",
+            ),
+            ("fn receive.event_id", "verona_model::id::EventId"),
+        ];
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for (finding, (key, import)) in found.iter().zip(expected) {
+            assert_eq!(finding.identity(), (RULE, file, key));
             assert!(
-                HOMES.iter().any(|(home, _)| home == newtype),
-                "`{name}` names {newtype}, which is not on HOMES"
+                finding.hint.starts_with(&format!("use {import},")),
+                "{finding}"
             );
         }
+        assert_none(&enforced_in(&[(
+            "verona-roles",
+            file,
+            "
+            struct Request {
+                role: String, last_event_id: Option<String>,
+                role_id: Option<RoleId>, operation_id: OperationId,
+                server_tool_call_id: ServerToolCallId,
+                model: ModelId, models: Vec<String>, model_name: String,
+                provider: Option<ProviderId>,
+            }
+            fn receive(event_id: &EventId, session_id: SessionId, call_id: u64) {}
+            #[cfg(test)]
+            mod tests { fn f(model: &str) {} }
+        ",
+        )]));
     }
 
     #[test]
-    fn a_home_file_gives_the_type_path() {
-        assert_eq!(
-            rust_path("crates/verona-catalog/src/model.rs", "ModelId"),
-            "verona_catalog::model::ModelId"
+    fn a_foreign_session_and_sse_cursor_do_not_excuse_an_event_id() {
+        let file = "crates/verona-mcp/src/authorization/transport.rs";
+        let facts = source_facts((
+            "verona-mcp",
+            file,
+            "
+            impl StreamableHttpClient for Client {
+                fn get_stream(&self, session_id: Option<Arc<str>>, last_event_id: Option<String>) {}
+            }
+            struct Request { event_id: String }",
+        ));
+        let found = findings(&facts, &rows());
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].allowed.is_some_and(|r| r.contains("rmcp")));
+        assert_eq!(found[1].identity(), (RULE, file, "struct Request.event_id"));
+        assert!(found[1].enforced());
+        assert!(found[1].hint.starts_with("use verona_model::id::EventId,"));
+    }
+
+    #[test]
+    fn only_the_stored_event_column_is_excused_in_the_catalog() {
+        let file = "crates/verona-store/src/catalog.rs";
+        let facts = source_facts((
+            "verona-store",
+            file,
+            "
+            fn apply_fact(event_id: &str) {}
+            struct Link { event_id: Option<String> }",
+        ));
+        let found = findings(&facts, &rows());
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].identity(), (RULE, file, "fn apply_fact.event_id"));
+        assert!(
+            found[0]
+                .allowed
+                .is_some_and(|r| r.contains("StoredEvent.id"))
         );
-        assert_eq!(
-            rust_path("crates/verona-types/src/lib.rs", "ModelId"),
-            "verona_types::ModelId"
+        assert_eq!(found[1].identity(), (RULE, file, "struct Link.event_id"));
+        assert!(found[1].enforced());
+        assert!(found[1].hint.starts_with("use verona_model::id::EventId,"));
+    }
+
+    #[test]
+    fn a_missing_or_moved_home_names_the_glossary_repair() {
+        let facts = source_facts((
+            "verona-roles",
+            "crates/verona-roles/src/a.rs",
+            "struct Request { model: String }",
+        ));
+        let missing = findings(&facts, &[]);
+        assert!(
+            missing[0].hint.contains("Types row for ModelId"),
+            "{}",
+            missing[0]
         );
-        assert_eq!(
-            rust_path("crates/verona-model/src/id/mod.rs", "SessionId"),
-            "verona_model::id::SessionId"
+        assert!(missing[0].hint.contains("GLOSSARY.md"));
+        let mut rows = rows();
+        rows[0].home = "crates/other/src/lib.rs".into();
+        let moved = findings(&facts, &rows);
+        assert_eq!(moved[0].identity(), missing[0].identity());
+        assert!(
+            moved[0]
+                .hint
+                .contains("check the R1 import verona_types::ModelId")
         );
+        assert!(moved[0].hint.contains("crates/other/src/lib.rs"));
+    }
+
+    #[test]
+    fn a_test_only_macro_call_cannot_supply_the_glossary_home() {
+        let facts = Facts::from_sources(&[
+            (
+                "verona-model",
+                MODEL,
+                &IDS_SOURCE.replace(
+                    "define_id!(SessionId)",
+                    "#[cfg(test)] define_id!(SessionId)",
+                ),
+            ),
+            (
+                "verona-store",
+                "crates/verona-store/src/journal.rs",
+                "fn append(session_id: &str) {}",
+            ),
+        ]);
+        let found = findings(&facts, &rows());
+        assert!(
+            found[0].hint.contains("Types row for SessionId"),
+            "{}",
+            found[0]
+        );
+    }
+
+    #[test]
+    fn dependency_rules_and_cycles_block_an_import_without_changing_the_key() {
+        let mut facts = source_facts((
+            "verona-content",
+            "crates/verona-content/src/block.rs",
+            "struct Block { event_id: String }",
+        ));
+        let rows = rows();
+        let unblocked = findings(&facts, &rows);
+        assert!(!is_blocked(&unblocked[0]));
+        facts
+            .deps
+            .insert("verona-model".into(), ["verona-content".into()].into());
+        let cycle = findings(&facts, &rows);
+        assert!(is_blocked(&cycle[0]));
+        assert_eq!(unblocked[0].identity(), cycle[0].identity());
+        assert!(cycle[0].message.ends_with(
+            "(blocked: verona-content cannot depend on verona-model, which depends on verona-content)"
+        ), "{}", cycle[0]);
+        assert!(cycle[0].hint.starts_with(
+            "verona_model::id::EventId has to move down first, to a crate that verona-content can depend on (#759)"
+        ), "{}", cycle[0]);
+        let restricted = source_facts((
+            "verona-types",
+            "crates/verona-types/src/lib.rs",
+            "fn f(session_id: &str) {}",
+        ));
+        let found = findings(&restricted, &rows);
+        assert!(is_blocked(&found[0]));
+        assert!(found[0].message.ends_with(
+            "(blocked: the dependency rules in AGENTS.md do not let verona-types depend on verona-model)"
+        ), "{}", found[0]);
     }
 }

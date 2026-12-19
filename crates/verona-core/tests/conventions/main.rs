@@ -15,10 +15,10 @@
 //! - R0 ([`load`]): every `.rs` file under `crates/` parses and is reached
 //!   from a crate root, and every separate project under `crates/` is on
 //!   [`load::OUTSIDE_WORKSPACE`]. R0 has no baseline.
-//! - R1 ([`rules::r1`], #727): a field or parameter named for an id, such as
-//!   `model` or `session_id`, holds the id's newtype, not a string. A
-//!   finding in a crate that cannot depend on the newtype's crate is marked
-//!   blocked: the type has to move down first.
+//! - R1 ([`rules::r1`], #727, #1031) checks that a field or parameter
+//!   named for an id, such as `model` or `session_id`, holds the newtype.
+//!   Each id has a public import and a glossary home. A finding is
+//!   marked blocked if the caller cannot depend on the home crate.
 //! - R2 ([`rules::r2`], #727, #1032): a field or parameter named `*_ms`,
 //!   `*_millis`, `*_secs` or `*_seconds` is not an integer. Estimates,
 //!   request caps and catalog limits keep their baseline or billed units.
@@ -147,6 +147,15 @@ const ALLOWED: &[Exception] = &[
     rmcp_session_id("impl Client::fn delete_session.session_id"),
     rmcp_session_id("impl Client::fn get_stream.session_id"),
     rmcp_session_id("impl Client::fn get_stream_with_max_sse_event_size.session_id"),
+    Exception {
+        identity: (
+            "R1.id",
+            "crates/verona-store/src/catalog.rs",
+            "fn apply_fact.event_id",
+        ),
+        count: 1,
+        reason: "apply_fact copies StoredEvent.id verbatim from the journal into the links table",
+    },
     Exception {
         identity: ("R7.env", "XDG_CONFIG_HOME", "verona-checkpoint"),
         count: 1,
