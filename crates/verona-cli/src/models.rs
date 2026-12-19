@@ -1,7 +1,11 @@
 //! Offline catalog, role selections and configuration provenance (#198).
 
 use crate::settings::providers::HeadlessProviders;
-use crate::{Exit, args::ConfigOverride, settings};
+use crate::{
+    Exit,
+    args::{ConfigOverride, EndpointParser},
+    settings,
+};
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use serde::Serialize;
@@ -19,7 +23,7 @@ use verona_roles::{
     prefs::{PreferenceSource, PrioritySource, Settings},
     resolve::{Resolution, ResolveError, Resolver, ResolverInput, Trace, TraceStep},
 };
-use verona_types::{ModelId, ProviderId, RoleId};
+use verona_types::{HttpEndpoint, ModelId, ProviderId, RoleId, endpoint::LocalApiRoot};
 
 /// Options for catalog and role inspection.
 #[derive(Debug, Args)]
@@ -48,8 +52,8 @@ enum View {
         #[arg(long)]
         server: verona_provider_compat::chat::local::LocalServer,
         /// Loopback API root, e.g. <http://127.0.0.1:11434/v1>.
-        #[arg(long)]
-        base_url: String,
+        #[arg(long, allow_hyphen_values = true, value_parser = EndpointParser::<LocalApiRoot>::new("a loopback API root ending in /v1"))]
+        base_url: HttpEndpoint<LocalApiRoot>,
     },
     /// Fetch and validate the latest model catalog, keeping the previous copy on failure.
     Refresh {
@@ -176,11 +180,11 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
 
 fn discover(
     server: verona_provider_compat::chat::local::LocalServer,
-    base_url: &str,
+    base_url: &HttpEndpoint<LocalApiRoot>,
     json_output: bool,
     out: &mut impl Write,
 ) -> Result<Exit> {
-    let models = crate::runtime::one_shot(server.discover(base_url))??;
+    let models = crate::runtime::one_shot(server.discover(base_url.clone()))??;
     if json_output {
         write_json(out, &json!({"profile":server,"models":models}))?;
     } else {

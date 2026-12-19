@@ -21,9 +21,10 @@
 //!   whichever directory the process happens to run in.
 //!
 //! The home directory is the one [`paths::home_dir`] resolves, which applies
-//! the same rules. The base URLs are not paths, so only the first rule
-//! applies to them, and the provider transports check the rest when they
-//! parse the URL.
+//! the same rules. Every nonempty base URL is parsed as an [`ApiRoot`].
+//! [`EnvSnapshot::base_url`] applies the adapter's policy to the parsed URL.
+//! A bad override affects only that provider. For a malformed API root the
+//! snapshot retains the validation error and discards the supplied text.
 //!
 //! Other variables have other owners: [`crate::paths`] reads `VERONA_HOME`,
 //! [`crate::load`] reads the `VERONA_*` configuration layer,
@@ -33,6 +34,10 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use verona_types::{
+    HttpEndpoint, InvalidEndpoint,
+    endpoint::{ApiRoot, EndpointPolicy},
+};
 
 use crate::paths;
 
@@ -61,6 +66,24 @@ pub struct NotUnicode {
     pub name: String,
 }
 
+/// An invalid provider override. Keep the variable's name and the rule,
+/// since the rejected value may contain credentials.
+#[derive(Debug, thiserror::Error)]
+pub enum BaseUrlError {
+    /// A provider variable was not valid Unicode.
+    #[error(transparent)]
+    Encoding(#[from] NotUnicode),
+    /// The URL violates the provider's endpoint policy.
+    #[error("invalid endpoint in {name}")]
+    Invalid {
+        /// The variable's name.
+        name: String,
+        /// The rule that failed.
+        #[source]
+        source: InvalidEndpoint,
+    },
+}
+
 /// The process environment Verona interprets. See the
 /// [module documentation](self) for the variables it holds and the rules
 /// applied to their values.
@@ -71,7 +94,7 @@ pub struct EnvSnapshot {
     codex_home: Option<PathBuf>,
     shell: Option<PathBuf>,
     search_path: Vec<PathBuf>,
-    base_urls: BTreeMap<String, OsString>,
+    base_urls: BTreeMap<String, Result<HttpEndpoint<ApiRoot>, InvalidEndpoint>>,
 }
 
 impl EnvSnapshot {
@@ -127,7 +150,14 @@ impl EnvSnapshot {
         });
         let base_urls = base_url_vars
             .iter()
-            .filter_map(|&name| Some((name.to_owned(), set(lookup(name))?)))
+            .filter_map(|&name| {
+                let value = set(lookup(name))?;
+                let parsed = value
+                    .to_str()
+                    .ok_or(InvalidEndpoint::Encoding)
+                    .and_then(str::parse);
+                Some((name.to_owned(), parsed))
+            })
             .collect();
         Self {
             home,
@@ -174,21 +204,30 @@ impl EnvSnapshot {
         &self.search_path
     }
 
-    /// The value of the base-URL variable `name`, or `None` if it is unset,
-    /// empty, or was not among the variables the snapshot read.
+    /// The provider root in `name`, checked against the adapter's policy.
+    /// Returns `None` for an unset, empty or unrequested variable.
     ///
     /// # Errors
     ///
-    /// Returns [`NotUnicode`] if the value is not valid Unicode.
-    pub fn base_url(&self, name: &str) -> Result<Option<&str>, NotUnicode> {
+    /// Returns [`BaseUrlError`] for invalid Unicode or an invalid API root.
+    pub fn base_url<P: EndpointPolicy>(
+        &self,
+        name: &str,
+    ) -> Result<Option<HttpEndpoint<P>>, BaseUrlError> {
         self.base_urls
             .get(name)
-            .map(|value| {
-                value.to_str().ok_or_else(|| NotUnicode {
-                    name: name.to_owned(),
-                })
-            })
+            .cloned()
+            .map(|root| root.and_then(HttpEndpoint::for_policy))
             .transpose()
+            .map_err(|source| match source {
+                InvalidEndpoint::Encoding => BaseUrlError::Encoding(NotUnicode {
+                    name: name.to_owned(),
+                }),
+                source => BaseUrlError::Invalid {
+                    name: name.to_owned(),
+                    source,
+                },
+            })
     }
 }
 
@@ -236,10 +275,39 @@ mod tests {
         assert_eq!(env.codex_home(), Some(codex.as_path()));
         assert_eq!(env.shell(), Some(shell.as_path()));
         assert_eq!(
-            env.base_url("EXAMPLE_BASE_URL"),
-            Ok(Some("https://gateway.example/v1"))
+            env.base_url::<ApiRoot>("EXAMPLE_BASE_URL")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "https://gateway.example/v1"
         );
-        assert_eq!(env.base_url("OTHER_BASE_URL"), Ok(None));
+        assert!(env.base_url::<ApiRoot>("OTHER_BASE_URL").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_rejected_override_does_not_keep_the_value_or_hide_other_providers() {
+        use verona_types::{endpoint::TlsOrLoopback, error::ErrorChain};
+        for invalid in ["https://user:private@host", "http://localhost?private"] {
+            let env = EnvSnapshot::from_pairs(
+                [
+                    ("EXAMPLE_BASE_URL", invalid),
+                    ("OTHER_BASE_URL", "http://gateway.example/v1"),
+                ],
+                URLS,
+            );
+            let error = env.base_url::<ApiRoot>("EXAMPLE_BASE_URL").unwrap_err();
+            let diagnostic = format!("{env:?} {error:?} {}", ErrorChain::new(&error));
+            assert!(!diagnostic.contains("private"), "{diagnostic}");
+            assert!(error.to_string().contains("EXAMPLE_BASE_URL"));
+            assert!(env.base_url::<ApiRoot>("OTHER_BASE_URL").unwrap().is_some());
+            assert!(matches!(
+                env.base_url::<TlsOrLoopback>("OTHER_BASE_URL"),
+                Err(BaseUrlError::Invalid {
+                    source: InvalidEndpoint::HttpsRequiredOffLoopback,
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]
@@ -257,7 +325,11 @@ mod tests {
             URLS,
         );
         assert_eq!(env, EnvSnapshot::default());
-        assert_eq!(env.base_url("EXAMPLE_BASE_URL"), Ok(None));
+        assert!(
+            env.base_url::<ApiRoot>("EXAMPLE_BASE_URL")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -301,10 +373,17 @@ mod tests {
             URLS,
         );
         assert_eq!(
-            env.base_url("EXAMPLE_BASE_URL"),
-            Ok(Some("https://a.example"))
+            env.base_url::<ApiRoot>("EXAMPLE_BASE_URL")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "https://a.example/"
         );
-        assert_eq!(env.base_url("UNNAMED_BASE_URL"), Ok(None));
+        assert!(
+            env.base_url::<ApiRoot>("UNNAMED_BASE_URL")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[cfg(unix)]
@@ -315,7 +394,9 @@ mod tests {
             [(OsStr::new("EXAMPLE_BASE_URL"), OsStr::from_bytes(b"\xff"))],
             URLS,
         );
-        let err = env.base_url("EXAMPLE_BASE_URL").expect_err("not Unicode");
+        let err = env
+            .base_url::<ApiRoot>("EXAMPLE_BASE_URL")
+            .expect_err("not Unicode");
         assert_eq!(err.to_string(), "EXAMPLE_BASE_URL must be UTF-8");
     }
 
@@ -354,10 +435,13 @@ mod tests {
                 [Path::new("/usr/bin"), Path::new("/bin")]
             );
             assert_eq!(
-                env.base_url("EXAMPLE_BASE_URL"),
-                Ok(Some("http://127.0.0.1:1"))
+                env.base_url::<ApiRoot>("EXAMPLE_BASE_URL")
+                    .unwrap()
+                    .unwrap()
+                    .as_str(),
+                "http://127.0.0.1:1/"
             );
-            assert_eq!(env.base_url("OTHER_BASE_URL"), Ok(None));
+            assert!(env.base_url::<ApiRoot>("OTHER_BASE_URL").unwrap().is_none());
             return;
         }
         let exe = std::env::current_exe().expect("current exe");

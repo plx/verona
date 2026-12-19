@@ -56,6 +56,42 @@ fn report(cmd: &mut Command, status: i32) -> Value {
 }
 
 #[test]
+fn rejected_chat_urls_keep_the_key_and_location_without_the_override_value() {
+    let project = Project::new();
+    let url = "https://fixture:private@example.invalid/v1";
+    let key = r#"chat_completions."local.dev".base_url"#;
+    project.write(
+        "home/config/config.toml",
+        &format!("# host\n{key}='{url}'\n"),
+    );
+    let setting = format!("{key}={url}");
+    for (args, location) in [
+        (&["validate"][..], "config.toml:2:"),
+        (&["validate", "-c", setting.as_str()][..], "command-line"),
+    ] {
+        for json in [false, true] {
+            let mut cmd = project.run(args);
+            if json {
+                cmd.arg("--json");
+            }
+            let out = cmd.output().unwrap();
+            assert_eq!(out.status.code(), Some(1));
+            let stdout = String::from_utf8(out.stdout).unwrap();
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            assert!(!stdout.contains("private") && !stderr.contains("private"));
+            let message = if json {
+                let failure = serde_json::from_str::<Value>(&stdout).unwrap();
+                failure["error"].as_str().unwrap().to_owned()
+            } else {
+                stderr
+            };
+            assert!(message.contains(key), "{message}");
+            assert!(message.contains(location), "{message}");
+        }
+    }
+}
+
+#[test]
 fn approval_assessments_validate_offline_without_an_execution_or_self_review_mode() {
     const HOST: &str = "home/config/config.toml";
     let project = Project::new();
