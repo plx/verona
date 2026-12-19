@@ -86,9 +86,16 @@ dependencies for `verona-types` and for the two pure crates.
   tool arguments.
 - Use a tagging newtype where a value crosses crates or where one primitive
   carries two meanings.
-- Hold an id in its newtype, a duration in `Duration`, a wall-clock
-  instant in `Timestamp` and a token count in a `u64`, converting a string
-  or number where it enters. A tuple struct's field is never `pub`.
+- Hold an id in its newtype, a duration in `Duration` and a wall-clock
+  instant in `Timestamp`, converting a string or number where it enters.
+  A tuple struct's field is never `pub`.
+- Use `BaselineTokens` for estimator counts before calibration and
+  `BilledTokens` for predictions in provider units, usage, request caps
+  and catalog limits. Use the [glossary's conversions](GLOSSARY.md#tokens)
+  for whole requests and differences. Keep raw wire integers at the
+  boundary. Convert on input and check narrowing on output.
+  #773 covers usage and quotas, #939 covers spill counts and #969 covers
+  role context limits and Gemini cap checks.
 - Convert a wire mirror of a type with one `From` impl, not field by field.
 - A secret never sits in a `String` field, or a collection of strings, of a
   type that derives `Debug`.
