@@ -459,20 +459,49 @@ async fn frozen_script_binding_preserves_the_source_and_rejects_schema_drift() {
 
 #[test]
 fn a_malformed_historical_script_source_cannot_retain_handles() {
-    let (mut agent, _) = configured(Script::new(), MemoryRuntime, vec![]);
-    let mut frozen = agent.setup.preamble.clone();
-    let run = frozen
+    use verona_provider::request::PreambleSource;
+
+    let (agent, provider) = configured(Script::new(), MemoryRuntime, vec![]);
+    let current = &agent.setup.preamble;
+    let run = current
         .base
         .tools
-        .iter_mut()
-        .find(|tool| tool.spec.name() == RUN)
+        .iter()
+        .position(|tool| tool.spec.name() == RUN)
         .unwrap();
-    let source = "preamble:verona:scripts:run_script:ab12";
-    run.source = source.into();
-    assert_eq!(run.source.as_str(), source);
-    agent.setup.restrict_scripts(&frozen);
-    assert!(!agent.setup.tools.contains(RUN));
-    assert!(!agent.setup.tools.contains(BROWSE));
+    let Some(PreambleSource::Script { tool, stubs }) = current.base.tools[run].source.as_preamble()
+    else {
+        panic!("expected the script tool's fingerprint");
+    };
+    let upper = stubs.to_ascii_uppercase();
+    assert_ne!(upper, stubs);
+    let short = &stubs[1..];
+    for (suffix, retained) in [
+        (stubs, true),
+        (&upper, false),
+        (short, false),
+        (&format!("g{short}"), false),
+    ] {
+        let mut frozen = current.clone();
+        let source = PreambleSource::Script {
+            tool,
+            stubs: suffix,
+        };
+        frozen.base.tools[run].source = source.into();
+        assert_eq!(frozen.base.tools[run].source.as_preamble(), Some(source));
+
+        // Also try identical malformed sources. A plain comparison would
+        // mistake them for an unchanged tool selection.
+        for preamble in [current, &frozen] {
+            let mut setup = agent.setup.clone();
+            setup.preamble.clone_from(preamble);
+            setup.restrict_scripts(&frozen);
+            for name in [RUN, BROWSE] {
+                assert_eq!(setup.tools.contains(name), retained, "{name} with {suffix}");
+            }
+        }
+    }
+    provider.assert_finished();
 }
 
 #[tokio::test]
