@@ -732,11 +732,10 @@ async fn after_edit_check_opens_a_repair_scope_and_inspects_its_passing_headline
         .find(|row| row["entry"]["kind"] == "scope_result")
         .unwrap()["entry"]["projection_id"];
     assert_eq!(selected, &projections[1]["id"]);
-    let rows = session_events(
-        &fixture,
-        value["session_id"].as_str().expect("context session"),
-    );
+    let session = value["session_id"].as_str().expect("context session");
+    let rows = session_events(&fixture, session);
     assert_check_journal(&rows, attempt);
+    serve::scope_inspection::check_repair_display(&fixture, session, attempt, check).await;
 }
 
 fn project_store(fixture: &Fixture) -> verona_store::layout::ProjectStore {

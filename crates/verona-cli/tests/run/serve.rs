@@ -16,7 +16,7 @@ mod plan_handoff;
 #[path = "sandbox/retry.rs"]
 mod sandbox;
 #[path = "scope_inspection.rs"]
-mod scope_inspection;
+pub(super) mod scope_inspection;
 #[cfg(unix)]
 #[path = "tool_progress.rs"]
 mod tool_progress;

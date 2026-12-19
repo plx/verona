@@ -692,6 +692,9 @@ converts with `as_digest` and `From`, never by copying bytes.
   (`InstructionScope`, `crates/verona-instructions/src/discover.rs`); or
   how long a grant lasts, the session or one attempt (`GrantScope`,
   `crates/verona-model/src/control.rs`).
+- **Scope text origins** identify the model tools and repair checks that
+  wrote scope text. The transcript and inspector use `ScopeTextOrigins`
+  (`crates/verona-core/src/api.rs`) to recognize their recorded encodings.
 - **Snapshot**: a record of what existed at one moment, under several
   types: a file checkpoint (`Snapshot`,
   `crates/verona-checkpoint/src/snapshot.rs`); the instruction files loaded
@@ -912,6 +915,7 @@ by line, so every row keeps this format:
 | Client-chosen command id | `CommandId` | `crates/verona-protocol/src/command.rs` |  | any string | #780 |
 | Generated ids that spec section 2 names, one per prefix in the `verona_model::id` module docs | `define_id!` | `crates/verona-model/src/id.rs` |  | the type's prefix and `_`, followed by 32 lowercase hex digits |  |
 | Session sequence number | `Seq` | `crates/verona-model/src/id.rs` |  | a decimal number; a session's first event is 1 |  |
+| Scope text origins in a replay | `ScopeTextOrigins` | `crates/verona-core/src/api.rs` |  | in memory only |  |
 | Project id, which names the data directory | `String` | `crates/verona-config/src/paths.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone | #784 |
 | Project key, which names the state directory | `String` | `crates/verona-config/src/paths.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone | #784 |
 | A project's data paths | `ProjectDataPaths` | `crates/verona-config/src/paths.rs` |  |  |  |

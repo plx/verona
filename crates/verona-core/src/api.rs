@@ -25,18 +25,24 @@
 //! check skips it. [`SessionReader`] replays called from async code do not
 //! follow the rule yet (#793).
 
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 use futures::{StreamExt, stream, stream::BoxStream};
 use tokio::sync::broadcast;
 use verona_model::{
-    apply::{AnyEvent, ApplyError},
+    apply::{AnyEvent, ApplyError, Payload},
     event::{DecodeError, RawEvent},
-    id::{ObjectRef, Seq, SessionId},
+    id::{ObjectRef, OperationId, OutcomeId, ScopeId, Seq, SessionId},
+    operation::OperationState,
+    outcome::{Outcome, Projection},
     proposal::{ProposalKind, ProposalSurface},
-    refs::ActorRef,
-    scope::Scope,
+    refs::{ActorRef, EventRef, SourceRef},
+    scope::{Declaration, Scope},
     state::SessionState,
+    transition::{ContextTransition, TransitionOperation},
 };
 use verona_protocol::event::ClientEvent;
 use verona_store::{
@@ -44,7 +50,10 @@ use verona_store::{
     objects::{Object, ObjectError, ObjectStore},
 };
 
-use crate::session::{Session, SessionEnv};
+use crate::{
+    checks,
+    session::{Session, SessionEnv},
+};
 
 mod invocation;
 mod preview;
@@ -75,6 +84,117 @@ pub fn model_scope_goal(state: &SessionState, scope: &Scope) -> bool {
                 )
                 && &proposal.proposed_by == scope.goal_authority()
         })
+}
+
+/// Writers of scope text identified during a single journal replay (#1024).
+/// A repair's opening and closing triggers live in the original transitions.
+/// Keep their identities across later retries and transcript boundaries.
+#[derive(Debug, Default)]
+pub struct ScopeTextOrigins {
+    checks: BTreeMap<EventRef, OperationId>,
+    repairs: BTreeSet<ScopeId>,
+    passed: BTreeMap<OutcomeId, OperationId>,
+}
+
+impl ScopeTextOrigins {
+    /// Observe each event just after applying it, including the history before
+    /// a requested cursor. No object reads are needed.
+    pub fn observe(&mut self, state: &SessionState, event: &AnyEvent) {
+        let AnyEvent::Known(event) = event else {
+            return;
+        };
+        let Some(attribution) = &event.attribution else {
+            return;
+        };
+        let Some(id) = attribution.operation_id else {
+            return;
+        };
+        if event.actor != ActorRef::Harness
+            || attribution.invocation_id.is_some()
+            || attribution.policy_id.as_ref() != Some(&checks::policy_id())
+        {
+            return;
+        }
+        match &event.data {
+            Payload::OperationCompleted(done) | Payload::OperationFailed(done)
+                if id == done.operation_id =>
+            {
+                self.checks.insert(event.event_ref(), id);
+            }
+            Payload::ContextTransitionCommitted(t)
+                if t.revision.defined_by == event.event_ref() =>
+            {
+                self.transition(state, t, id);
+            }
+            _ => {}
+        }
+    }
+
+    fn transition(&mut self, state: &SessionState, t: &ContextTransition, id: OperationId) {
+        let Some(trigger) = &t.trigger else { return };
+        let [settled] = trigger.evidence.as_slice() else {
+            return;
+        };
+        let Some(op) = state.operations.get(id) else {
+            return;
+        };
+        if self.checks.get(settled) != Some(&id)
+            || op.origin_invocation_id.is_some()
+            || op.session_id != t.revision.defined_by.session_id
+        {
+            return;
+        }
+        match (t.operation, trigger.kind.as_str(), op.state) {
+            (TransitionOperation::Enter, checks::CHECK_FAILED, OperationState::Failed)
+                if let [scope] = t.scopes.as_slice()
+                    && scope.declared() == Declaration::Upfront
+                    && scope.defined_by() == &t.revision.defined_by
+                    && checks::is_repair_scope(scope) =>
+            {
+                self.repairs.insert(scope.id());
+            }
+            (TransitionOperation::Finish, checks::CHECK_PASSED, OperationState::Completed)
+                if let [outcome] = t.outcomes.as_slice()
+                    && outcome.defined_by == t.revision.defined_by
+                    && outcome.source_refs
+                        == [SourceRef::Operation {
+                            operation_id: op.id,
+                        }]
+                    && let Some(attempt) = state.attempts.get(outcome.attempt_id)
+                    && self.repairs.contains(&attempt.scope_id)
+                    && op.origin_attempt_id == Some(attempt.id) =>
+            {
+                self.passed.insert(outcome.id, op.id);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the original writer stored this goal and brief as JSON strings.
+    #[must_use]
+    pub fn goal(&self, state: &SessionState, scope: &Scope) -> bool {
+        self.repairs.contains(&scope.id()) || model_scope_goal(state, scope)
+    }
+
+    /// Whether this projection was written as a canonical user item alongside
+    /// the outcome's JSON narrative. Later projections have their own encoding.
+    #[must_use]
+    pub fn projection(&self, outcome: &Outcome, projection: &Projection) -> bool {
+        projection.first_hand
+            && projection.defined_by == outcome.defined_by
+            && match (&projection.authored_by, outcome.source_refs.as_slice()) {
+                (
+                    ActorRef::Model {
+                        invocation_id: Some(author),
+                    },
+                    [SourceRef::Invocation { invocation_id }],
+                ) => author == invocation_id,
+                (ActorRef::Harness, [SourceRef::Operation { operation_id }]) => {
+                    self.passed.get(&outcome.id) == Some(operation_id)
+                }
+                _ => false,
+            }
+    }
 }
 
 /// A durable frontier or a preview belonging to that frontier. Both pass
@@ -303,14 +423,19 @@ impl SessionReader {
             return Ok(Vec::new());
         }
         let mut state = SessionState::default();
+        let mut origins = ScopeTextOrigins::default();
         let mut events = Vec::new();
         // A settlement can refer to an operation started before the cursor (#672).
         // Reduce the prefix without projecting those earlier objects.
         for row in self.events(Seq::ZERO, through)? {
             let visible = row.seq > after;
-            if let Some(event) =
-                transcript::project(self.objects.as_ref(), &mut state, row, visible)?
-            {
+            if let Some(event) = transcript::project(
+                self.objects.as_ref(),
+                &mut state,
+                &mut origins,
+                row,
+                visible,
+            )? {
                 events.push(event);
             }
         }
@@ -402,6 +527,7 @@ impl SessionReader {
             after,
             target,
             state: SessionState::default(),
+            origins: ScopeTextOrigins::default(),
             rows: VecDeque::new(),
         };
         Ok(stream::try_unfold(cursor, |mut cursor| async move {
@@ -422,6 +548,7 @@ struct Cursor {
     after: Seq,
     target: Seq,
     state: SessionState,
+    origins: ScopeTextOrigins,
     rows: VecDeque<RawEvent>,
 }
 
@@ -445,6 +572,7 @@ impl Cursor {
                 if let Some(event) = transcript::project(
                     self.reader.objects.as_ref(),
                     &mut self.state,
+                    &mut self.origins,
                     row,
                     visible,
                 )? {
