@@ -9,7 +9,9 @@
 //! `limit` select a range of lines. Output is capped three ways, by
 //! [`ReadLimits`]: a number of lines per call, a number of bytes per call,
 //! and a number of characters per line. Whenever anything is cut, a notice
-//! at the end of the output says what and how to read the rest.
+//! at the end of the output says what and how to read the rest. The notice
+//! about shortened lines and the structured `lines_cut` count cover only
+//! lines shown on this page.
 //!
 //! Each successful read is recorded in a shared
 //! [`FileStateTracker`], so that the tools
@@ -661,7 +663,8 @@ impl Page {
             line_text.clear();
             let number = start + index + 1;
             let _ = write!(line_text, "{number:>width$}\t");
-            if let Some(cut) = cut_line(line, limits.max_line_chars) {
+            let cut = cut_line(line, limits.max_line_chars);
+            if let Some(cut) = &cut {
                 line_text.push_str(cut.kept);
                 let _ = write!(
                     line_text,
@@ -669,7 +672,6 @@ impl Page {
                     cut.dropped,
                     plural(cut.dropped, "character", "characters")
                 );
-                page.lines_cut += 1;
             } else {
                 line_text.push_str(line);
             }
@@ -686,6 +688,7 @@ impl Page {
             }
             page.text.push_str(&line_text);
             page.count += 1;
+            page.lines_cut += usize::from(cut.is_some());
         }
         page
     }
@@ -761,13 +764,14 @@ impl Page {
 }
 
 /// A line cut for length.
-struct Cut<'a> {
-    kept: &'a str,
-    dropped: usize,
+pub(crate) struct Cut<'a> {
+    pub(crate) kept: &'a str,
+    pub(crate) dropped: usize,
 }
 
-/// Cuts `line` to `max_chars` characters, or returns `None` when it fits.
-fn cut_line(line: &str, max_chars: usize) -> Option<Cut<'_>> {
+/// Cuts a decoded line to `max_chars` Unicode scalar values, or returns
+/// `None` when it fits. Both read and grep pass lines without terminators.
+pub(crate) fn cut_line(line: &str, max_chars: usize) -> Option<Cut<'_>> {
     // A line of at most `max_chars` bytes has at most that many characters.
     if line.len() <= max_chars {
         return None;
@@ -971,6 +975,8 @@ mod tests {
         );
         let structured = result.structured.as_ref().expect("structured");
         assert_eq!(structured["total_lines"], 3);
+        assert_eq!(structured["lines_returned"], 3);
+        assert_eq!(structured["lines_cut"], 0);
         assert_eq!(structured["complete"], true);
         assert_eq!(structured["encoding"], "UTF-8");
         assert_eq!(
@@ -1035,6 +1041,70 @@ mod tests {
         let structured = result.structured.expect("structured");
         assert_eq!(structured["lines_returned"], 2);
         assert_eq!(structured["complete"], false);
+    }
+
+    #[tokio::test]
+    async fn byte_cap_counts_a_cut_only_on_the_page_that_shows_it() {
+        let fx = Fixture::with_limits(ReadLimits {
+            max_bytes: ByteSize::new(10),
+            max_line_chars: 3,
+            ..ReadLimits::default()
+        });
+        fx.write("f.txt", "a\nabcdef\n");
+        for (args, first, cut, expected) in [
+            (
+                json!({"path": "f.txt"}),
+                1,
+                0,
+                "1\ta\n[Showing lines 1-1 of 2; output stopped at the 10 bytes limit. Use \
+                 offset=2 to read more.]",
+            ),
+            // The next page makes progress even though its first line exceeds the byte cap.
+            (
+                json!({"path": "f.txt", "offset": 2}),
+                2,
+                1,
+                "2\tabc… [3 more characters]\n[Showing lines 2-2 of 2.]\n\
+                 [1 line was longer than 3 characters and was cut where marked. Search the file \
+                 to see the rest of it.]",
+            ),
+        ] {
+            let result = fx.read(args).await;
+            assert_eq!(result.joined_text(), expected);
+            let structured = result.structured.expect("structured");
+            assert_eq!(structured["first_line"], first);
+            assert_eq!(structured["lines_returned"], 1);
+            assert_eq!(structured["lines_cut"], cut);
+            assert_eq!(structured["complete"], false);
+            assert_eq!(
+                fx.record("f.txt").expect("read recorded").range,
+                ReadRange::Lines { first, count: 1 }
+            );
+        }
+    }
+
+    #[test]
+    fn byte_cap_counts_only_clipped_lines_that_fit() {
+        let lines = ["é🙂a", "b界é🙂"];
+        let first = "1\té🙂… [1 more character]";
+        let both = format!("{first}\n2\tb界… [2 more characters]");
+        let mut limits = ReadLimits {
+            max_bytes: ByteSize::from_len(both.len()),
+            max_line_chars: 2,
+            ..ReadLimits::default()
+        };
+        let exact = Page::render(&lines, 1, &limits);
+        assert_eq!(exact.text, both);
+        assert_eq!((exact.count, exact.lines_cut), (2, 2));
+        assert!(!exact.stopped_at_bytes);
+        assert!(!exact.is_complete(lines.len()));
+
+        limits.max_bytes = ByteSize::from_len(both.len() - 1);
+        let over = Page::render(&lines, 1, &limits);
+        assert_eq!(over.text, first);
+        assert!(over.stopped_at_bytes);
+        assert!(!over.is_complete(lines.len()));
+        assert_eq!((over.count, over.lines_cut), (1, 1));
     }
 
     #[tokio::test]
@@ -1239,6 +1309,10 @@ mod tests {
              to see the rest of it.]"
         );
         // Every line was returned, but not whole, so the read is partial.
+        let structured = result.structured.expect("structured");
+        assert_eq!(structured["lines_returned"], 2);
+        assert_eq!(structured["lines_cut"], 1);
+        assert_eq!(structured["complete"], false);
         assert_eq!(
             fx.record("long.txt").map(|record| record.range),
             Some(ReadRange::Lines { first: 1, count: 2 })
