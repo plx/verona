@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 use verona_lsp::{
     diagnostics::{Baseline, CollectionError, EditDiagnostics, Mode, Report},
@@ -82,7 +82,7 @@ impl DiagnosticFeedback {
         if self.on_request() {
             self.reports
                 .lock()
-                .expect("diagnostic reports lock")
+                .unwrap_or_else(PoisonError::into_inner)
                 .remove(&(session, path.to_owned()));
         }
     }
@@ -105,7 +105,7 @@ impl DiagnosticFeedback {
             None => None,
         };
         if self.on_request() {
-            let mut reports = self.reports.lock().expect("diagnostic reports lock");
+            let mut reports = self.reports.lock().unwrap_or_else(PoisonError::into_inner);
             let key = (session, path);
             if let Some(report) = report {
                 reports.insert(key, report);
@@ -182,7 +182,7 @@ impl Tool for DiagnosticsTool {
             .feedback
             .reports
             .lock()
-            .expect("diagnostic reports lock");
+            .unwrap_or_else(PoisonError::into_inner);
         let text = reports
             .get(&(access.session, access.path.clone()))
             .map_or_else(
@@ -202,7 +202,7 @@ impl Tool for DiagnosticsTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::PoisonError, time::Duration};
+    use std::time::Duration;
     use verona_lsp::diagnostics::Settings;
     use verona_model::id::{IdGen, SequentialIdGen};
     use verona_telemetry::{LogConfig, init::LogFormat};

@@ -1,5 +1,6 @@
 //! Execute the headless CLI against scripted Anthropic events (#118).
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the tests run the verona binary, git and kill as child processes, and the opt-in tests and regression reports read their switches from the environment"

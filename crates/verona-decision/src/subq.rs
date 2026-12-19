@@ -183,6 +183,10 @@ impl SubqUsage {
     ///
     /// Never: a `u32` count at the reference rate is far below `f64::MAX`.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "a u32 count at $0.04 per million tokens costs at most about $172, far below f64::MAX"
+    )]
     pub fn estimated_normal_usd(self) -> Usd {
         Self::REFERENCE_RATE
             .cost(u128::from(self.input_tokens))

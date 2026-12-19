@@ -1,6 +1,8 @@
 //! End-to-end tests for loading roles from layered configuration (#78):
 //! built-in defaults, a user file, and the project and local files on disk.
 
+#![cfg(test)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;

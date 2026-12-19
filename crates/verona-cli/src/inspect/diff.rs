@@ -87,7 +87,7 @@ pub(super) fn show(
             let (new_session, new) = lookup_invocation(project, sessions, after)?;
             let old_fields = serde_json::to_value(&old.input)?;
             let new_fields = serde_json::to_value(&new.input)?;
-            let fields = field_changes(&old_fields, &new_fields);
+            let fields = field_changes(&old_fields, &new_fields)?;
             let request = if old.input.request_ref == new.input.request_ref {
                 None
             } else {
@@ -291,14 +291,11 @@ struct FieldChange<'a> {
     after: Option<&'a Value>,
 }
 
-fn field_changes<'a>(before: &'a Value, after: &'a Value) -> Vec<FieldChange<'a>> {
-    let before = before
-        .as_object()
-        .expect("InvocationInput serializes as an object");
-    let after = after
-        .as_object()
-        .expect("InvocationInput serializes as an object");
-    before
+fn field_changes<'a>(before: &'a Value, after: &'a Value) -> Result<Vec<FieldChange<'a>>> {
+    let (Some(before), Some(after)) = (before.as_object(), after.as_object()) else {
+        anyhow::bail!("an invocation input did not serialize as a JSON object");
+    };
+    Ok(before
         .keys()
         .chain(after.keys())
         .collect::<BTreeSet<_>>()
@@ -312,7 +309,7 @@ fn field_changes<'a>(before: &'a Value, after: &'a Value) -> Vec<FieldChange<'a>
                 after,
             })
         })
-        .collect()
+        .collect())
 }
 
 // One lossless splice. Byte offsets are valid for binary requests and preserve

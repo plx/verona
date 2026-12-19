@@ -4,6 +4,8 @@
 //! headed by its kind, template id, and dependencies. To accept a change,
 //! run the tests with `VERONA_UPDATE_SNAPSHOTS=1` and review the diff.
 
+#![cfg(test)]
+
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;

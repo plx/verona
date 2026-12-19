@@ -302,7 +302,10 @@ fn probe_catalog(path: &Path) -> io::Result<()> {
         Err(err)
             if err.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() =>
         {
-            probe_storage(path.parent().expect("catalog path has a project parent"))
+            let parent = path.parent().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "catalog path has no parent")
+            })?;
+            probe_storage(parent)
         }
         Err(err) => Err(err),
     }

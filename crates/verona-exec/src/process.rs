@@ -572,7 +572,10 @@ async fn feed_stdin(mut pipe: ChildStdin, bytes: Vec<u8>) {
     }
 }
 
-#[cfg(all(test, unix))]
+// Two attributes, not cfg(all(test, unix)): clippy recognizes test code only
+// by a plain cfg(test).
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use std::future::pending;
     use std::path::Path;

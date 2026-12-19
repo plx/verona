@@ -154,10 +154,19 @@ impl AnthropicClient {
 
     /// A client for [`DEFAULT_BASE_URL`] over `http`, which may be shared
     /// with other adapters. It reads the bundled model catalog.
+    ///
+    /// # Panics
+    ///
+    /// Only if [`DEFAULT_BASE_URL`] stopped being a valid URL that can have a
+    /// path.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "DEFAULT_BASE_URL is a fixed https URL, so it parses and can have a path"
+    )]
     pub fn with_http(http: HttpClient) -> Self {
-        let base_url = Url::parse(DEFAULT_BASE_URL).unwrap_or_else(|_| unreachable!());
-        let messages_url = messages_url(&base_url).unwrap_or_else(|_| unreachable!());
+        let base_url = Url::parse(DEFAULT_BASE_URL).expect("DEFAULT_BASE_URL parses");
+        let messages_url = messages_url(&base_url).expect("DEFAULT_BASE_URL can have a path");
         Self {
             http,
             base_url,

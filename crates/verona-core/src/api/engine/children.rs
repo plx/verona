@@ -237,19 +237,20 @@ impl SessionHandle {
         {
             return;
         }
-        if writer.as_ref().is_some_and(|a| {
-            let state = a.session().state();
-            state
-                .inbox
-                .get(task)
-                .is_some_and(|m| m.presented_in.is_empty())
-                && !state
-                    .outbox
-                    .messages()
-                    .any(|m| m.sent.in_reply_to == Some(task))
-        }) && matches!(*self.inner.phase.borrow(), RunState::Idle(Ok(None)))
+        if matches!(*self.inner.phase.borrow(), RunState::Idle(Ok(None)))
+            && let Some(agent) = writer.take_if(|a| {
+                let state = a.session().state();
+                state
+                    .inbox
+                    .get(task)
+                    .is_some_and(|m| m.presented_in.is_empty())
+                    && !state
+                        .outbox
+                        .messages()
+                        .any(|m| m.sent.in_reply_to == Some(task))
+            })
         {
-            self.launch(writer.take().expect("writer checked above"));
+            self.launch(agent);
         }
     }
 }

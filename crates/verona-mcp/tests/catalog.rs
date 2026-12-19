@@ -1,5 +1,7 @@
 //! Dynamic catalogue observations through a real MCP source and registry (#232).
 
+#![cfg(test)]
+
 use serde_json::json;
 use std::{
     path::{Path, PathBuf},

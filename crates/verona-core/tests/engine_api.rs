@@ -1,5 +1,6 @@
 //! Complete scripted sessions driven by client commands alone (#116, #693).
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the crash test reruns this binary as a writer child"

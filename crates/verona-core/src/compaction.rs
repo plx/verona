@@ -81,6 +81,7 @@ impl AgentLoop {
         };
         #[expect(
             clippy::unwrap_in_result,
+            clippy::expect_used,
             reason = "fit_thresholds caps the soft percent at 100, so the soft threshold never exceeds the budget"
         )]
         let thresholds = fit_thresholds(
@@ -281,6 +282,10 @@ impl Pending {
         model.output_schema = None;
         model.tool_choice = ToolChoice::None;
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "the clamp keeps the value within 1..=2048"
+    )]
     pub(crate) fn output_limit(&self) -> u32 {
         let remaining = self
             .budget
@@ -300,6 +305,7 @@ impl Pending {
         request.tool_choice = ToolChoice::None;
         #[expect(
             clippy::unwrap_in_result,
+            clippy::expect_used,
             reason = "fit_thresholds caps the soft percent at 100, so the soft threshold never exceeds the budget"
         )]
         let limit = BilledTokens::new(

@@ -1,6 +1,7 @@
 //! Compare single-message offline estimates to the actual count transport (#245).
 //! The live test requires explicit opt-in. Every other test uses local fixtures.
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the opt-in live test reads its switch, key and report files from the environment"

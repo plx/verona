@@ -384,6 +384,10 @@ pub(crate) fn read_stored_object<T: DeserializeOwned>(
 /// selection, so their approval and signal decisions still use these IDs.
 /// Approval modes and grants are separate from these policy identities.
 pub(crate) fn session_policies(state: &SessionState) -> &PolicySet {
+    #[expect(
+        clippy::expect_used,
+        reason = "each literal policy name uses only a-z, '.', '-' and '_'"
+    )]
     static DEFAULTS: LazyLock<PolicySet> = LazyLock::new(|| {
         let v1 = |name| PolicyId::new(name, 1).expect("valid built-in policy name");
         PolicySet {

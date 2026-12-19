@@ -1,5 +1,6 @@
 //! Inspector CLI tests over an on-disk scripted session. Owned by #114.
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the tests run the verona binary as a child process"

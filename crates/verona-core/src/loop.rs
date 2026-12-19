@@ -1050,6 +1050,10 @@ impl AgentLoop {
             .revision
             .or(state.session.created_by)
             .ok_or(LoopError::NoControlRevision)?;
+        #[expect(
+            clippy::expect_used,
+            reason = "the resolver chooses only among registered providers"
+        )]
         let provider = self
             .providers
             .get(&choice.provider)

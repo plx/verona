@@ -1,5 +1,6 @@
 //! Exercise the Responses adapter through its public transport API (#196).
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the opt-in live test reads its key and model from the environment"

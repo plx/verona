@@ -228,6 +228,10 @@ impl AgentLoop {
         Ok(None)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "previous is checked in the match guard, and a provider becomes unavailable only after a failed dispatch sets previous"
+    )]
     async fn invoke_target(
         &mut self,
         invocations: &mut Vec<InvocationId>,
