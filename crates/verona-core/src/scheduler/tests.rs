@@ -763,6 +763,126 @@ async fn the_model_can_page_its_spill_and_cannot_read_an_unissued_handle() {
     assert_eq!(recorded(&agent, outcome.operations[2])["is_error"], true);
 }
 
+#[test]
+fn a_resumed_spill_reader_keeps_the_frozen_description() {
+    let (mut session, setup) = loop_fixture(
+        Script::new(),
+        probes(&Arc::default()),
+        None,
+        RequestPreamble::assemble,
+    );
+    let mut old = setup.clone();
+    install_spill_reader(&mut old, true).unwrap();
+    let reader = old
+        .preamble
+        .base
+        .tools
+        .iter_mut()
+        .find(|tool| tool.spec.name() == spill_reader::NAME)
+        .unwrap();
+    let ToolSpec::Function { description, .. } = &mut reader.spec else {
+        panic!("expected a function tool");
+    };
+    assert!(description.contains("UTF-8 character boundary") && description.contains("32 KiB"));
+    *description = "Read a bounded UTF-8 page from a spill: handle in a tool result. Supply a byte offset (zero for the beginning) and a positive length. Each page contains up to 32 KiB. To continue, advance the offset by the byte length of the returned text.".into();
+    session.start_epoch(&old.preamble).unwrap();
+    let cold = Session::open(session.env().clone(), session.id()).unwrap();
+    let resumed = AgentLoop::start(cold, setup).unwrap();
+    assert_eq!(resumed.setup.preamble, old.preamble);
+    assert!(resumed.setup.tools.contains(spill_reader::NAME));
+}
+
+struct SpillSession {
+    agent: AgentLoop,
+    provider: Arc<ScriptedProvider>,
+    handle: SpillHandle,
+}
+
+impl SpillSession {
+    async fn new(text: &str) -> Self {
+        let (session, mut setup) = loop_fixture(
+            Script::new(),
+            probes(&Arc::default()),
+            None,
+            RequestPreamble::assemble,
+        );
+        let provider = Arc::new(ScriptedProvider::new(Script::new()));
+        setup.adapter = provider.clone();
+        setup.config.max_iterations = std::num::NonZeroUsize::MIN;
+        let mut agent = AgentLoop::start(session, setup).unwrap();
+        // Force a real spill even for short examples. Only the reader's
+        // own page ceiling limits the follow-up calls.
+        agent.scheduler.spill = SpillPolicy::new(SpillLimits::UNLIMITED)
+            .with_override("probe", SpillLimits::new(1, 1000));
+        agent
+            .submit(&Item::text(Role::User, "Page the output."))
+            .unwrap();
+        provider.push(Turn::new().tool_call("save", "probe", json!({"label":text})));
+        let saved = agent.run().await.unwrap();
+        let handle = serde_json::from_value(
+            recorded(&agent, saved.operations[0])["truncation"]["handle"].clone(),
+        )
+        .unwrap();
+        Self {
+            agent,
+            provider,
+            handle,
+        }
+    }
+
+    async fn read(&mut self, offset: u64, length: u64) -> ToolResult {
+        self.provider.push(Turn::new().tool_call(
+            format!("page-{offset}"),
+            "read_spill",
+            json!({"handle":self.handle,"offset":offset,"length":length}),
+        ));
+        let run = self.agent.run().await.unwrap();
+        serde_json::from_value(recorded(&self.agent, run.operations[0])).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn read_spill_rejects_interior_bytes_and_reports_the_character_start() {
+    let mut session = SpillSession::new("éAB中🦀").await;
+    for (offset, start) in [(1, 0), (5, 4), (6, 4), (8, 7), (9, 7), (10, 7)] {
+        let result = session.read(offset, 1).await;
+        assert!(result.is_error, "{offset} returned {result:?}");
+        let message = result.joined_text();
+        assert!(message.starts_with("Invalid arguments:"), "{message}");
+        assert!(
+            message.contains("UTF-8") && message.contains(&format!("use offset {start}")),
+            "{message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn read_spill_continues_by_returned_bytes_even_at_the_page_ceiling() {
+    const CAP_BYTES: usize = 32 * 1024;
+    let straddling = format!("{}🦀end", "a".repeat(CAP_BYTES - 1));
+    for (output, length) in [("éAB", 1), ("é中🦀", 1), (straddling.as_str(), u64::MAX)] {
+        let mut session = SpillSession::new(output).await;
+        let mut joined = String::new();
+        while joined.len() < output.len() {
+            let page = session.read(joined.len() as u64, length).await;
+            assert!(!page.is_error, "{page:?}");
+            let text = page.joined_text();
+            assert!(
+                !text.is_empty() && text.len() <= CAP_BYTES,
+                "{} bytes",
+                text.len()
+            );
+            joined.push_str(&text);
+            assert!(output.starts_with(&joined));
+        }
+        assert_eq!(joined, output);
+        let end = output.len() as u64;
+        for offset in [end, end + 1, u64::MAX] {
+            assert_eq!(session.read(offset, 1).await, ToolResult::text(""));
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_recorded_plan_control_prevents_an_explicitly_allowed_write() {
     use verona_protocol::command::{Control, PermissionMode};
