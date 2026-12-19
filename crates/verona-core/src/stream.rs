@@ -147,9 +147,9 @@ pub(crate) fn started(
     Durable::InvocationStarted {
         invocation: prepared.input.invocation_id,
         attempt,
-        role: resolution.role.to_string(),
-        provider: resolution.provider.to_string(),
-        model: prepared.lowered.model.to_string(),
+        role: resolution.role.clone(),
+        provider: resolution.provider.clone(),
+        model: prepared.lowered.model.clone(),
         effort: effort.map(Effort::from),
     }
 }

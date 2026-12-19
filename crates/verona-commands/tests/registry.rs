@@ -1,5 +1,7 @@
 //! Registry precedence, MCP participation, argument handling and atomic refresh (#237).
 
+#![cfg(test)]
+
 use std::{
     collections::BTreeMap,
     path::Path,

@@ -1,6 +1,7 @@
 //! Compare single-message offline estimates to the actual count transport (#245).
 //! The live test requires explicit opt-in. Every other test uses local fixtures.
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the opt-in live test reads its switch, key and report files from the environment"
@@ -169,7 +170,7 @@ async fn measure(client: &AnthropicClient, credentials: &Credentials, ids: &[Str
             let tokens = offline.count_user_message(text).tokens;
             let estimate = InputEstimate {
                 provider: "anthropic".into(),
-                model: name.clone(),
+                model: model.clone(),
                 family: offline.family().clone(),
                 preamble_override: None,
                 baseline: tokens,

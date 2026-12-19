@@ -37,9 +37,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Objects are addressed by `verona_types::Blake3Digest`. Read an
   `ObjectRef` with `as_digest`, and name a stored object with
   `ObjectMeta::object_ref`. A bundle follows a `SpillHandle` only in its
-  `spill:` form. #772 moves `MediaType` to
-  `verona-types`. `SessionRecord.status` and `ArchiveHit.kind` are
-  `String` until #782.
+  `spill:` form. Use `verona_types::MediaType`; `objects::MediaType` is a
+  deprecated alias that #772 deletes. `SessionRecord.status` and
+  `ArchiveHit.kind` are `String` until #782.
 
 ## Tests
 

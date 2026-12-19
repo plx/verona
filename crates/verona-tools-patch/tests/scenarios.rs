@@ -1,5 +1,7 @@
 //! Upstream apply-patch filesystem cases and Verona authorization/tracking regressions (#175).
 
+#![cfg(test)]
+
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, path::Path};
 use tempfile::tempdir;

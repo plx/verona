@@ -9,7 +9,8 @@ use verona_model::{
     refs::EventRef,
     workspace::{Workspace, WorkspaceHistory, WorkspaceRef},
 };
-use verona_store::objects::{MediaType, ObjectStore};
+use verona_store::objects::ObjectStore;
+use verona_types::MediaType;
 
 use crate::snapshot::{CheckpointStore, Snapshot};
 

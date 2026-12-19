@@ -1,7 +1,7 @@
 //! Input predictions and their reconciliation against provider usage (#225).
 
 use serde::{Deserialize, Serialize};
-use verona_types::{BaselineTokens, BilledTokens};
+use verona_types::{BaselineTokens, BilledTokens, ModelId, ProviderId};
 
 /// An input prediction that can be made before the request is sent.
 ///
@@ -11,10 +11,10 @@ use verona_types::{BaselineTokens, BilledTokens};
 /// when they were `u64`, so journaled transport attempts still read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputEstimate {
-    /// Provider registration used for the dispatch.
-    pub provider: String,
+    /// The registration key of the provider the request was dispatched to.
+    pub provider: ProviderId,
     /// Requested model.
-    pub model: String,
+    pub model: ModelId,
     /// Versioned family used to compute the baseline.
     pub family: crate::estimator::TokenizerFamily,
     /// Digest of an auxiliary invocation's system blocks and tool declarations.
@@ -101,8 +101,8 @@ impl InputEstimate {
     pub fn calibrate(&mut self, previous: &Reconciliation) -> bool {
         let past = &previous.prediction;
         if self.preamble_override != past.preamble_override
-            || (self.provider.as_str(), self.model.as_str(), &self.family)
-                != (past.provider.as_str(), past.model.as_str(), &past.family)
+            || (&self.provider, &self.model, &self.family)
+                != (&past.provider, &past.model, &past.family)
         {
             return false;
         }

@@ -4,6 +4,7 @@
 //!
 //! The tests skip themselves when `git` cannot run.
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the tests build worktree fixtures with the git command"
@@ -62,10 +63,6 @@ fn git(dir: &Path, args: &[&str]) -> bool {
 
 /// A repository at `<dir>/repo` with one commit and a linked worktree at
 /// `<dir>/repo-feature`. `None` when git is not available.
-#[expect(
-    clippy::print_stderr,
-    reason = "the test output says why a test was skipped"
-)]
 fn repo_with_worktree(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     let main = dir.join("repo");
     fs::create_dir_all(&main).expect("mkdir");

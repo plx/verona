@@ -1,5 +1,6 @@
 //! Exercise the isolated official Monty worker through the runtime trait (#210).
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "VERONA_TEST_MONTY names the pinned worker, and the restore test reruns this binary as a child"

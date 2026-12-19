@@ -22,6 +22,7 @@ use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use verona_commands::command::CommandName;
 use verona_config::layer::Override;
 use verona_telemetry::export::OtlpEndpoint;
+use verona_types::{ModelId, RoleId};
 
 /// Top-level arguments for the `verona` binary.
 #[derive(Debug, Parser)]
@@ -254,11 +255,11 @@ pub(crate) struct RunArgs {
 
     /// Run as this role instead of the configured default.
     #[arg(long, value_name = "ROLE")]
-    pub(crate) role: Option<String>,
+    pub(crate) role: Option<RoleId>,
 
     /// Use this model, overriding the model the role resolves to.
     #[arg(short, long, value_name = "MODEL")]
-    pub(crate) model: Option<String>,
+    pub(crate) model: Option<ModelId>,
 
     /// How to write the run's output to standard output.
     #[arg(
@@ -524,8 +525,11 @@ mod tests {
             "summarize the diff",
         ]);
         assert_eq!(run.prompt.as_deref(), Some("summarize the diff"));
-        assert_eq!(run.role.as_deref(), Some("reviewer"));
-        assert_eq!(run.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(run.role.as_ref().map(RoleId::as_str), Some("reviewer"));
+        assert_eq!(
+            run.model.as_ref().map(ModelId::as_str),
+            Some("claude-opus-5-5")
+        );
         assert_eq!(run.output_format, OutputFormat::StreamJson);
         assert_eq!(run.cwd, Some(PathBuf::from("/tmp/work")));
         assert_eq!(run.permission_mode, Some(PermissionMode::AcceptEdits));

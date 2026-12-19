@@ -1,4 +1,7 @@
 //! Skill bundle resolution stays inside the selected package and host boundary.
+
+#![cfg(test)]
+
 use std::{fs, path::Path};
 use tempfile::tempdir;
 use verona_model::id::ObjectRef;

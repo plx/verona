@@ -78,7 +78,10 @@ pub(super) async fn resolve(
     uri: &Uri,
     text: &str,
 ) -> Result<Range, ToolError> {
-    let name = args.symbol.as_deref().expect("validated name");
+    let name = args
+        .symbol
+        .as_deref()
+        .ok_or_else(|| ToolError::invalid_arguments("This operation needs a symbol."))?;
     if args.occurrence.is_none()
         && matches!(
             client.capabilities().document_symbol_provider,
@@ -161,10 +164,9 @@ fn advance(position: &mut Position, text: &str) {
                 position.line += 1;
                 position.character = 0;
             }
-            _ => {
-                position.character +=
-                    u32::try_from(c.len_utf16()).expect("one or two UTF-16 units");
-            }
+            // A character outside the Basic Multilingual Plane takes two
+            // UTF-16 code units.
+            _ => position.character += if u32::from(c) > 0xFFFF { 2 } else { 1 },
         }
         cr = c == '\r';
     }

@@ -1,5 +1,6 @@
 //! Tokio children in a process tree of their own (#751).
 #![cfg(unix)]
+#![cfg(test)]
 
 use std::path::Path;
 use std::process::Stdio;

@@ -9,8 +9,7 @@ use verona_model::refs::{EntryRef, SourceRef};
 use verona_model::scope::ClosureDisposition;
 use verona_provider::request::{Provenance, RequestItem};
 
-use verona_store::objects::MediaType;
-use verona_types::ToolCallId;
+use verona_types::{MediaType, ToolCallId};
 
 use super::StoreMaterializer;
 use crate::prepare::{MaterializeError, MaterializedItem, ResultLowering, load_item, sequence};
@@ -275,10 +274,12 @@ impl StoreMaterializer<'_> {
                 Ok(r.entry_id)
             })
             .collect::<Result<_, _>>()?;
-        Ok(ids
-            .into_iter()
-            .map(|id| tree.get(id).expect("entry was on the archived path"))
-            .collect())
+        ids.into_iter()
+            .map(|id| {
+                tree.get(id)
+                    .ok_or_else(|| MaterializeError(format!("entry {id} is not in the entry tree")))
+            })
+            .collect()
     }
 }
 

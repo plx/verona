@@ -243,11 +243,10 @@ async fn probe(
     );
     for name in PATHS {
         if !secrets.names().any(|secret| secret == *name) {
-            writeln!(
+            let _ = writeln!(
                 inner,
                 r#"printf '%s\000' '{name}' "${{{name}+x}}" "${{{name}-}}""#
-            )
-            .expect("write shell probe");
+            );
         }
     }
     inner.push_str(r"printf 'end\000'");

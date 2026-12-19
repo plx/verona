@@ -1,5 +1,7 @@
 //! Replay synthetic Bedrock Messages exchanges via the official Rust SDK (#222).
 
+#![cfg(test)]
+
 use aws_sdk_bedrockruntime::{
     Config,
     config::{Credentials as AwsCredentials, Region},

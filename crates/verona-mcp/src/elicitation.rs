@@ -107,8 +107,9 @@ async fn interactive(
         )
         .await
         .map_err(crate::connection::request_failed)?;
-    let mut pending = Pending(Some(call));
-    let result = (&mut pending.0.as_mut().expect("in-flight request").rx).await;
+    let mut pending = Pending(None);
+    let call = pending.0.insert(call);
+    let result = (&mut call.rx).await;
     pending.0 = None;
     let result = result
         .map_err(|_| ToolError::failed("MCP tool connection closed"))?
@@ -195,13 +196,12 @@ impl Form {
         let properties = schema["properties"].as_object().ok_or_else(invalid)?;
         let mut choices = Vec::new();
         let mut single = None;
-        let instruction = match properties.len() {
-            0 => {
+        let instruction = match (properties.len(), properties.iter().next()) {
+            (0, _) => {
                 choices.push(json!({}));
                 "Send an empty form to confirm."
             }
-            1 => {
-                let (key, field) = properties.iter().next().expect("one property");
+            (1, Some((key, field))) => {
                 let string = field["type"] == "string";
                 single = Some((key.clone(), string));
                 if field["type"] == "boolean" {

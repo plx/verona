@@ -1,5 +1,6 @@
 //! Exercise the portable Responses profile through its provider interface (#221).
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the opt-in acceptance suites run bun from OPEN_RESPONSES_SOURCE, and a state test reruns this binary as its server"

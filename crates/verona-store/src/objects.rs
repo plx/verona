@@ -21,110 +21,26 @@
 //! the first `put` of a payload decides it: a later `put` of the same bytes
 //! under another media type returns the stored metadata unchanged.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use tempfile::TempPath;
 use verona_model::id::ObjectRef;
 use verona_types::Blake3Digest;
 
 use crate::layout::staging_dir;
 
-/// The media type of an object, such as `text/plain; charset=utf-8`.
-///
-/// A valid media type has a non-empty type and subtype separated by `/`,
-/// optionally followed by parameters, and contains only printable ASCII and
-/// spaces, and is at most [`MediaType::MAX_LEN`] bytes long. The value is
-/// kept as given; it is not normalized.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct MediaType(Cow<'static, str>);
+/// The media type of an object.
+#[deprecated(note = "use `verona_types::MediaType` (#772)")]
+pub type MediaType = verona_types::MediaType;
 
-impl MediaType {
-    /// `application/octet-stream`, for bytes of no particular type.
-    pub const OCTET_STREAM: Self = Self(Cow::Borrowed("application/octet-stream"));
-    /// `application/json`.
-    pub const JSON: Self = Self(Cow::Borrowed("application/json"));
-    /// `text/plain; charset=utf-8`.
-    pub const TEXT_UTF8: Self = Self(Cow::Borrowed("text/plain; charset=utf-8"));
-
-    /// The longest media type accepted, in bytes.
-    pub const MAX_LEN: usize = 1024;
-
-    /// Validates and wraps a media type.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`InvalidMediaType`] if `value` is not of the form
-    /// `type/subtype` with optional parameters, or contains characters other
-    /// than printable ASCII and spaces, or is longer than
-    /// [`MediaType::MAX_LEN`] bytes.
-    pub fn new(value: impl Into<String>) -> Result<Self, InvalidMediaType> {
-        let value = value.into();
-        let essence = value.split(';').next().unwrap_or_default().trim();
-        let valid_chars = value.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
-        let valid_essence = essence
-            .split_once('/')
-            .is_some_and(|(ty, sub)| is_token(ty) && is_token(sub));
-        if value.len() <= Self::MAX_LEN && valid_chars && valid_essence {
-            Ok(Self(Cow::Owned(value)))
-        } else {
-            Err(InvalidMediaType { value })
-        }
-    }
-
-    /// Returns the media type as a string.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-fn is_token(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&b))
-}
-
-impl fmt::Display for MediaType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl FromStr for MediaType {
-    type Err = InvalidMediaType;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::new(s)
-    }
-}
-
-impl Serialize for MediaType {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for MediaType {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Self::new(s).map_err(serde::de::Error::custom)
-    }
-}
-
-/// The error returned when a string is not a valid [`MediaType`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid media type {value:?}")]
-pub struct InvalidMediaType {
-    value: String,
-}
+/// The error returned when a string is not a valid media type.
+#[deprecated(note = "use `verona_types::InvalidMediaType` (#772)")]
+pub type InvalidMediaType = verona_types::InvalidMediaType;
 
 /// What the store knows about an object besides its bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -132,7 +48,7 @@ pub struct ObjectMeta {
     /// The blake3 digest of the bytes, and the object's address.
     pub digest: Blake3Digest,
     /// The media type given when the bytes were first stored.
-    pub media_type: MediaType,
+    pub media_type: verona_types::MediaType,
     /// The size of the bytes.
     pub size: u64,
 }
@@ -222,7 +138,11 @@ pub trait ObjectStore: Send + Sync {
     /// Returns [`ObjectError::Io`] if the backend fails to write, or
     /// [`ObjectError::Corrupt`] if the existing record for these bytes cannot
     /// be read.
-    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError>;
+    fn put(
+        &self,
+        media_type: &verona_types::MediaType,
+        bytes: &[u8],
+    ) -> Result<PutOutcome, ObjectError>;
 
     /// Reads an object and checks its bytes against `digest`.
     ///
@@ -252,7 +172,11 @@ pub trait ObjectStore: Send + Sync {
 }
 
 impl<S: ObjectStore + ?Sized> ObjectStore for Arc<S> {
-    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+    fn put(
+        &self,
+        media_type: &verona_types::MediaType,
+        bytes: &[u8],
+    ) -> Result<PutOutcome, ObjectError> {
         (**self).put(media_type, bytes)
     }
 
@@ -329,7 +253,11 @@ impl MemoryObjectStore {
 }
 
 impl ObjectStore for MemoryObjectStore {
-    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+    fn put(
+        &self,
+        media_type: &verona_types::MediaType,
+        bytes: &[u8],
+    ) -> Result<PutOutcome, ObjectError> {
         let digest = Blake3Digest::of(bytes);
         let mut objects = self.lock();
         if let Some((meta, _)) = objects.get(&digest) {
@@ -488,7 +416,7 @@ impl FsObjectStore {
             // Header lines are bounded by the media type limit; cap the read
             // so a damaged file cannot make us buffer the whole payload
             // looking for a newline.
-            let limit = u64::try_from(MediaType::MAX_LEN + 1).unwrap_or(u64::MAX);
+            let limit = u64::try_from(verona_types::MediaType::MAX_LEN + 1).unwrap_or(u64::MAX);
             let n = reader.by_ref().take(limit).read_until(b'\n', &mut line)?;
             header_len += u64::try_from(n).unwrap_or(u64::MAX);
             if line.pop() != Some(b'\n') {
@@ -499,8 +427,8 @@ impl FsObjectStore {
         if read_line(&mut reader)? != FILE_MAGIC {
             return Err(malformed("unknown header"));
         }
-        let media_type =
-            MediaType::new(read_line(&mut reader)?).map_err(|_| malformed("invalid media type"))?;
+        let media_type = verona_types::MediaType::new(read_line(&mut reader)?)
+            .map_err(|_| malformed("invalid media type"))?;
         let meta = ObjectMeta {
             digest: *digest,
             media_type,
@@ -557,7 +485,11 @@ fn sync_dir(_dir: &Path) -> io::Result<()> {
 }
 
 impl ObjectStore for FsObjectStore {
-    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+    fn put(
+        &self,
+        media_type: &verona_types::MediaType,
+        bytes: &[u8],
+    ) -> Result<PutOutcome, ObjectError> {
         let digest = Blake3Digest::of(bytes);
         let outcome = match self.meta(&digest) {
             Ok(meta) => PutOutcome {
@@ -609,6 +541,7 @@ impl ObjectStore for FsObjectStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use verona_types::MediaType;
 
     /// Deterministic pseudo-random bytes (xorshift), so large-blob tests do
     /// not compress or repeat trivially.
@@ -664,24 +597,6 @@ mod tests {
         assert_eq!(serde_json::from_str::<ObjectMeta>(&json).unwrap(), meta);
         assert_eq!(meta.object_ref(), ObjectRef::of(b"hello"));
         assert_eq!(meta.object_ref().as_digest(), &meta.digest);
-    }
-
-    #[test]
-    fn media_type_validation() {
-        assert!(MediaType::new("text/plain").is_ok());
-        assert!(MediaType::new("application/vnd.verona+json; v=1").is_ok());
-        assert!(MediaType::new("text").is_err());
-        assert!(MediaType::new("text/").is_err());
-        assert!(MediaType::new("/plain").is_err());
-        assert!(MediaType::new("text/plain\nx").is_err());
-        assert!(MediaType::new("").is_err());
-        let longest = format!("text/plain; x={}", "a".repeat(MediaType::MAX_LEN - 14));
-        assert_eq!(longest.len(), MediaType::MAX_LEN);
-        assert!(MediaType::new(longest).is_ok());
-        let too_long = format!("text/plain; x={}", "a".repeat(MediaType::MAX_LEN));
-        assert!(MediaType::new(too_long).is_err());
-        assert_eq!(MediaType::JSON.as_str(), "application/json");
-        assert!(MediaType::new(MediaType::TEXT_UTF8.as_str()).is_ok());
     }
 
     #[test]

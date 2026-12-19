@@ -87,6 +87,8 @@
 //! family with the baseline. The baseline's format does not depend on which
 //! rules exist.
 
+#![cfg(test)]
+
 mod baseline;
 mod load;
 mod rules;

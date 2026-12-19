@@ -1,6 +1,8 @@
 //! The edit and patch tools write an inserted line in the same line ending
 //! (#746).
 
+#![cfg(test)]
+
 use std::{
     collections::BTreeMap,
     fs,

@@ -1,5 +1,7 @@
 //! Local-server tests for bounded body reads (#749).
 
+#![cfg(test)]
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;

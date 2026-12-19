@@ -103,7 +103,7 @@ async fn missing_decision_providers_use_the_configured_language_role_and_freeze_
     let request = first_request(&session);
     assert_eq!(model.requests().len(), 0);
     assert_eq!(request.config.role.as_ref().unwrap().as_str(), "judge");
-    assert_eq!(request.model, "reader-v1");
+    assert_eq!(request.model, Some("reader-v1".into()));
     let Some(RoleResolution::Selected {
         served_by,
         provider,
@@ -213,6 +213,27 @@ async fn priority_and_exact_model_availability_choose_the_registered_backend() {
     );
 }
 
+#[tokio::test]
+async fn a_request_without_a_model_round_trips_to_the_same_json() {
+    // No registered backend serves the role, so the request names no model.
+    let wrong = Arc::new(ScriptedBackend::new("subq/other"));
+    let registry = Registry::from_config(&host(SETTINGS), [Backend::Portable(wrong)]).unwrap();
+    let mut session = fixture();
+    consult(&mut session, &registry, question()).await;
+    let request = first_request(&session);
+    assert!(matches!(
+        request.resolution,
+        Some(RoleResolution::Unavailable { .. })
+    ));
+    assert_eq!(request.model, None);
+    let text = serde_json::to_string(&request).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(value.get("model").is_none());
+    let back: Request = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, request);
+    assert_eq!(serde_json::to_string(&back).unwrap(), text);
+}
+
 #[test]
 fn ordinary_provider_defaults_cannot_masquerade_as_decision_models() {
     // A language transport can serve the fallback through its default preference.
@@ -291,7 +312,7 @@ fn native_snap_registration_resolves_without_sending_a_request() {
         .unwrap();
     assert!(matches!(work.call, Call::Decision(Backend::Snap(_))));
     let request = first_request(&session);
-    assert_eq!(request.model, MODEL);
+    assert_eq!(request.model, Some(MODEL.into()));
     assert!(
         matches!(request.resolution,Some(RoleResolution::Selected{backend,..}) if backend == format!("subq/{MODEL}"))
     );

@@ -25,13 +25,18 @@ impl ScopeCall<'_> {
         let raiser = top.ok_or_else(|| {
             DraftError::Refuse("There is no open attempt to raise a signal from.".into())
         })?;
-        let finding = args["finding"].as_str().expect("validated finding");
+        let finding = args["finding"]
+            .as_str()
+            .ok_or_else(|| DraftError::Refuse("Supply the finding as a string.".into()))?;
         let signal_id = s.next_id();
         let signal_event = s.event_ref(s.next_id());
         let requested_receiver = receiver(s, raiser, args["requested_receiver"].as_str())?;
         let signal = Signal {
             id: signal_id,
-            kind: args["kind"].as_str().expect("validated kind").into(),
+            kind: args["kind"]
+                .as_str()
+                .ok_or_else(|| DraftError::Refuse("Supply the signal kind as a string.".into()))?
+                .into(),
             raised_by: raiser,
             payload_ref: s.put_json(&finding)?,
             requested_receiver,
@@ -70,6 +75,10 @@ impl ScopeCall<'_> {
         };
         let state = s.preview(&events)?;
         let stack = state.context.stack()?;
+        #[expect(
+            clippy::expect_used,
+            reason = "the receiver is a proper ancestor of the raising attempt, so a frame follows it on the stack"
+        )]
         let child = stack
             .frames()
             .windows(2)
