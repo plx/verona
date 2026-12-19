@@ -357,7 +357,7 @@ minijinja = { version = "3.1.0", features = ["serde"] }
 
 # Tool framework (#21).
 schemars = "1.2.3"
-jsonschema = { version = "0.65.0", default-features = false }
+jsonschema = { version = "0.66.1", default-features = false }
 
 # File and search tools (#20, #22, #34).
 ignore = "0.4.35"
