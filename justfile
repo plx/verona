@@ -22,10 +22,9 @@ check *args:
 test *args:
     cargo test --workspace {{ args }}
 
-# Run clippy with warnings treated as errors, on the workspace and on the
-# optional cloud transports, which no workspace crate enables. A clippy.toml
-# path that no longer resolves is only a warning, even under -D warnings, so
-# fail on it too.
+# Deny warnings in the workspace, optional cloud transports and CI's
+# grammar and script feature subsets. Check clippy.toml paths on the
+# workspace and cloud runs even though unresolved paths only warn.
 clippy *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -39,10 +38,13 @@ clippy *args:
         echo 'error: a clippy.toml path no longer resolves; fix or remove the entry' >&2
         exit 1
     fi
+    # Subsets can omit reqwest::blocking, so keep them out of the path check.
+    bash .github/scripts/clippy-feature-subsets.sh
 
-# Apply clippy's automatic fixes.
+# Apply clippy's automatic fixes to the workspace and all cloud transports.
 clippy-fix:
     cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged
+    cargo clippy -p verona-provider-cloud --all-features --all-targets --fix --allow-dirty --allow-staged
 
 # Format all Rust code.
 fmt:

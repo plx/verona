@@ -39,10 +39,10 @@ Common commands (run `just` for the full list):
 | ------------------- | ------------------------------------------------------ |
 | `just build`        | Build every crate                                      |
 | `just test`         | Run the test suite                                     |
-| `just clippy`       | Run clippy with warnings as errors                     |
+| `just clippy`       | Deny warnings in the workspace, all cloud transports and CI's grammar and script feature subsets |
 | `just fmt`          | Format all Rust code                                   |
 | `just ci`           | Run what CI runs: fmt check, clippy, tests, docs       |
-| `just ready`        | Format, apply clippy fixes, then run `just ci`         |
+| `just ready`        | Format, apply workspace and cloud clippy fixes, then run `just ci` |
 | `just audit`        | Check dependency licenses, RustSec advisories and bans |
 | `just conventions-report` | Print every finding of the conventions test |
 | `just lint`         | Run every hk check against all files                   |
