@@ -241,6 +241,17 @@ pub enum SessionError {
     /// A successful plan operation has invalid recorded arguments.
     #[error("invalid recorded session plan")]
     Plan(#[source] verona_tools::result::ToolError),
+    /// A settlement needed to recover the plan could not be decoded.
+    #[error("could not recover the plan from operation {operation} (object {object})")]
+    PlanRecord {
+        /// The operation being replayed.
+        operation: verona_model::id::OperationId,
+        /// The unreadable result.
+        object: ObjectRef,
+        /// The decoding error.
+        #[source]
+        source: serde_json::Error,
+    },
     /// The object store failed.
     #[error("the object store failed")]
     Store(#[from] ObjectError),

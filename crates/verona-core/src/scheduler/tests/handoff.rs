@@ -7,6 +7,7 @@ use verona_permissions::approval::{
 use verona_protocol::command::{Control, PermissionMode};
 use verona_tools_fs::{state::FileStateTracker, write::WriteTool};
 use verona_tools_session::plan::{self, PlanTool, handoff::SubmitPlan};
+use verona_types::MediaType;
 
 fn save() -> Turn {
     Turn::new().tool_call(
@@ -77,6 +78,177 @@ fn answer(agent: &mut AgentLoop, accept: bool) -> Arc<Review> {
     agent.scheduler.approvals =
         ApprovalFlow::interactive(ApprovalConfig::default(), review.clone());
     review
+}
+
+#[tokio::test]
+async fn approval_sees_the_same_reopened_plan_when_text_was_stored_first() {
+    let script = || {
+        Script::new()
+            .turn(save())
+            .turn(Turn::new().text("saved"))
+            .turn(submit())
+            .turn(Turn::new().text("done"))
+    };
+    let mut captured: Option<Vec<u8>> = None;
+    for first in [MediaType::JSON, MediaType::TEXT_PLAIN] {
+        let (mut agent, _dir) = planning(script());
+        // This also scrubs a status in the model-facing structured output.
+        agent.scheduler.secrets.add_credential("pending");
+        if let Some(bytes) = &captured {
+            agent.session().put(&first, bytes).unwrap();
+        }
+        let saved = agent.run().await.unwrap();
+        let session = agent.session();
+        let op = session.state().operations.get(saved.operations[0]).unwrap();
+        let result = session
+            .store()
+            .get(op.result_ref.unwrap().as_digest())
+            .unwrap();
+        assert_eq!(result.meta.media_type, first);
+        if let Some(bytes) = &captured {
+            assert_eq!(&result.bytes, bytes);
+        } else {
+            captured = Some(result.bytes);
+        }
+        assert_eq!(
+            recorded(&agent, op.id)["structured"]["items"][2]["status"],
+            "[REDACTED]"
+        );
+        let mut cold = Session::open(session.env().clone(), session.id()).unwrap();
+        let restored = cold.plan().unwrap();
+        assert_eq!(restored.items.len(), 3);
+        assert_eq!(
+            restored.items[2].text,
+            "Check [REDACTED] and write the result"
+        );
+        assert_eq!(restored.items[2].status, plan::Status::Pending);
+        assert_eq!(agent.session_mut().plan().unwrap(), restored);
+
+        let reopened = Session::open(cold.env().clone(), cold.id()).unwrap();
+        let mut resumed = AgentLoop::start(reopened, agent.setup).unwrap();
+        let review = answer(&mut resumed, true);
+        resumed
+            .submit(&Item::text(Role::User, "Present the plan."))
+            .unwrap();
+        resumed.run().await.unwrap();
+        let requests = review.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].summary.contains(&restored.items[2].text));
+        assert!(!requests[0].summary.contains("synthetic-secret"));
+    }
+}
+
+// Vary one piece of the evidence from a real saved plan at a time.
+fn complete(
+    session: &mut Session,
+    invocation: Option<InvocationId>,
+    request: verona_model::id::ObjectRef,
+    result: &Value,
+) -> OperationId {
+    let id = session.next_id();
+    let record = OperationRecord::requested(id, session.id(), None, invocation, request);
+    let settled = OperationSettled {
+        operation_id: id,
+        result_ref: Some(session.put_json(result).unwrap()),
+    };
+    session
+        .commit(vec![
+            EventDraft::new(
+                session.next_id(),
+                ActorRef::Harness,
+                Payload::OperationRequested(record),
+            ),
+            EventDraft::new(
+                session.next_id(),
+                ActorRef::Harness,
+                Payload::OperationCompleted(settled),
+            ),
+        ])
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn plan_reads_denials_legacy_results_and_lookalikes_cannot_replace_a_saved_plan() {
+    let (mut agent, _dir) = planning(two_turns(save(), "save"));
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::ask(ToolSelector::name(plan::NAME)));
+    answer(&mut agent, true);
+    let run = agent.run().await.unwrap();
+    let mut result = recorded(&agent, run.operations[0]);
+    assert_eq!(result["decision"]["effect"], "ask");
+    let session = agent.session_mut();
+    let op = session.state().operations.get(run.operations[0]).unwrap();
+    let request_ref = op.request_ref;
+    let invocation = op.origin_invocation_id;
+    let saved = session.plan().unwrap();
+    assert_eq!(saved.items.len(), 3);
+    result["plan_update"] = json!({"items":[]});
+
+    let request: Value = crate::controls::read_object(session, request_ref).unwrap();
+    complete(session, None, request_ref, &result);
+    let plain = session
+        .put(&MediaType::TEXT_PLAIN, b"unrelated request")
+        .unwrap();
+    complete(session, invocation, plain, &result);
+    let mut read = request.clone();
+    read["arguments"] = json!({});
+    let read = session.put_json(&read).unwrap();
+    complete(session, invocation, read, &result);
+    let mut other = request.clone();
+    other["name"] = json!("other");
+    let other = session.put_json(&other).unwrap();
+    complete(session, invocation, other, &result);
+    let mut denied = request.clone();
+    denied["authorization"]["denial"] = json!("refused");
+    let denied = session.put_json(&denied).unwrap();
+    complete(session, invocation, denied, &result);
+    let mut mismatched = result.clone();
+    mismatched["decision"]["tool"] = json!("other");
+    complete(session, invocation, request_ref, &mismatched);
+    complete(
+        session,
+        invocation,
+        request_ref,
+        &json!({"plan_update":{"items":[]}}),
+    );
+    for (key, value) in [("denial", json!("refused")), ("is_error", json!(true))] {
+        let mut failed = result.clone();
+        failed[key] = value;
+        complete(session, invocation, request_ref, &failed);
+    }
+    result.as_object_mut().unwrap().remove("plan_update");
+    complete(session, invocation, request_ref, &result);
+    assert_eq!(session.plan().unwrap(), saved);
+    let mut cold = Session::open(session.env().clone(), session.id()).unwrap();
+    assert_eq!(cold.plan().unwrap(), saved);
+}
+
+#[tokio::test]
+async fn a_malformed_plan_update_fails_again_until_superseded() {
+    let (mut agent, _dir) = planning(two_turns(save(), "save"));
+    let run = agent.run().await.unwrap();
+    let mut result = recorded(&agent, run.operations[0]);
+    let session = agent.session_mut();
+    let op = session.state().operations.get(run.operations[0]).unwrap();
+    let request_ref = op.request_ref;
+    let invocation = op.origin_invocation_id;
+    assert_eq!(session.plan().unwrap().items.len(), 3);
+    result["plan_update"]["items"][0]["status"] = json!("bogus");
+    let id = complete(session, invocation, request_ref, &result);
+    let mut cold = Session::open(session.env().clone(), session.id()).unwrap();
+    for reader in [session, &mut cold] {
+        for _ in 0..2 {
+            let error = reader.plan().unwrap_err();
+            assert!(matches!(error, SessionError::PlanRecord { operation, .. } if operation == id));
+            assert!(std::error::Error::source(&error).is_some());
+        }
+    }
+    result["plan_update"] = json!({"items":[]});
+    complete(&mut cold, invocation, request_ref, &result);
+    assert_eq!(cold.plan().unwrap(), plan::Plan::default());
 }
 
 #[tokio::test]
