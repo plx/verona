@@ -7,11 +7,13 @@
 //!   in time ([`is_instant`]) is a `Timestamp`, and any other is a
 //!   `std::time::Duration`. A number in a wire or configuration format
 //!   converts where it enters (GLOSSARY.md, "Time").
-//! - `R2.tokens`: an integer named `tokens` or `*_tokens` is a `u64` or a
-//!   `NonZeroU64`. A token count may also be a token type from the
-//!   glossary's Types table: a row whose type's name ends in `Tokens`.
-//!   Names such as `tokens: Vec<Token>` that do not hold an integer are not
-//!   counts, so they are left alone.
+//! - `R2.token_unit` (#1032): the estimate, request and catalog fields in
+//!   [`TOKEN_FIELDS`] hold `BaselineTokens` before calibration or `BilledTokens`
+//!   in provider units. Each field keeps its declared optionality. A test
+//!   requires every target to exist in production code.
+//! - `R2.tokens`: for other integers named `tokens` or `*_tokens`, check only
+//!   width (`u64` or `NonZeroU64`). The name alone cannot distinguish a wire
+//!   count from an estimate. Token collections are left alone.
 //!
 //! The subject is the file, and the key is the field's or parameter's
 //! item-scoped name, such as `struct Settings.timeout_ms`.
@@ -73,8 +75,71 @@ const INTEGERS: &[&str] = &[
     "NonZeroIsize",
 ];
 
-/// The integer types that hold a token count.
+/// The widths accepted by the general rule for integer token counts.
 const TOKEN_INTEGERS: &[&str] = &["u64", "NonZeroU64"];
+
+const ESTIMATOR: &str = "crates/verona-tokens/src/estimator.rs";
+const ENDPOINT: &str = "crates/verona-tokens/src/endpoint.rs";
+const REQUEST: &str = "crates/verona-provider/src/request.rs";
+const MODEL: &str = "crates/verona-catalog/src/model.rs";
+
+#[derive(Clone, Copy)]
+enum TokenType {
+    Baseline,
+    Billed,
+    OptionalBilled,
+}
+
+/// Exact production bindings. Extend only after a migration has landed.
+const TOKEN_FIELDS: &[(&str, &str, TokenType)] = {
+    use TokenType::{Baseline, Billed, OptionalBilled};
+    &[
+        (ESTIMATOR, "struct TokenEstimate.tokens", Baseline),
+        (ENDPOINT, "struct InputEstimate.baseline", Baseline),
+        (ENDPOINT, "struct InputEstimate.estimated", Billed),
+        (
+            REQUEST,
+            "struct OutputLimits.max_output_tokens",
+            OptionalBilled,
+        ),
+        (
+            REQUEST,
+            "struct ReasoningControls.budget_tokens",
+            OptionalBilled,
+        ),
+        (MODEL, "struct Model.context_window", Billed),
+        (MODEL, "struct Model.input_limit", OptionalBilled),
+        (MODEL, "struct Model.output_limit", Billed),
+    ]
+};
+
+fn matches_field(binding: &Binding, path: &str, key: &str) -> bool {
+    !binding.test && binding.binds == Binds::Field && binding.path == path && binding.key() == key
+}
+
+fn token_unit(binding: &Binding, expected: TokenType) -> Option<Finding> {
+    let (name, optional) = match expected {
+        TokenType::Baseline => ("BaselineTokens", false),
+        TokenType::Billed => ("BilledTokens", false),
+        TokenType::OptionalBilled => ("BilledTokens", true),
+    };
+    let inner = binding.ty.unwrap_option();
+    let is_optional = inner != &binding.ty;
+    if inner.is(name) && is_optional == optional {
+        return None;
+    }
+    let required = if optional {
+        format!("Option<verona_types::{name}>")
+    } else {
+        format!("verona_types::{name}")
+    };
+    Some(finding(
+        "R2.token_unit",
+        binding,
+        "has the wrong token type",
+        format!("use {required} (GLOSSARY.md, Tokens), converting raw counts at the boundary"),
+    ))
+}
 
 pub(crate) fn check(facts: &Facts, table: Option<&[Row]>, out: &mut Vec<Finding>) {
     let token_types: Vec<&str> = table
@@ -87,6 +152,13 @@ pub(crate) fn check(facts: &Facts, table: Option<&[Row]>, out: &mut Vec<Finding>
         .collect();
     for binding in &facts.bindings {
         if binding.test || binding.binds == Binds::TupleField {
+            continue;
+        }
+        if let Some(&(_, _, unit)) = TOKEN_FIELDS
+            .iter()
+            .find(|(path, key, _)| matches_field(binding, path, key))
+        {
+            out.extend(token_unit(binding, unit));
             continue;
         }
         let ty = binding.ty.unwrap_option();
@@ -143,15 +215,15 @@ fn tokens(binding: &Binding, token_types: &[&str]) -> Finding {
     let types = if token_types.is_empty() {
         String::new()
     } else {
-        format!(" or {}", token_types.join(" or "))
+        format!("use {} for normalized counts. ", token_types.join(" or "))
     };
     finding(
         "R2.tokens",
         binding,
         "counts tokens but is not a u64",
         format!(
-            "hold a u64{types} (GLOSSARY.md, Tokens), and convert a narrower wire field where \
-             it enters"
+            "{types}Use u64 or NonZeroU64 for raw counts unless a wire field or wide sum \
+             requires another width (GLOSSARY.md, Tokens)"
         ),
     )
 }
@@ -178,13 +250,162 @@ fn finding(rule: &'static str, binding: &Binding, problem: &str, hint: String) -
 
 #[cfg(test)]
 mod tests {
-    use super::is_instant;
+    use super::{ENDPOINT, ESTIMATOR, MODEL, REQUEST, TOKEN_FIELDS, is_instant, matches_field};
     use crate::rules::glossary::parse;
     use crate::rules::{Finding, assert_none, enforced_in, run};
     use crate::scan::Facts;
 
     fn shown(findings: &[Finding]) -> Vec<(&str, &str)> {
         findings.iter().map(|f| (f.rule, f.key.as_str())).collect()
+    }
+
+    fn missing_token_fields(facts: &Facts) -> Vec<String> {
+        TOKEN_FIELDS
+            .iter()
+            .filter(|(path, key, _)| !facts.bindings.iter().any(|b| matches_field(b, path, key)))
+            .map(|(path, key, _)| {
+                format!(
+                    "R2.token_unit {path}: {key} is missing. Review TOKEN_FIELDS in rules/r2.rs"
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_token_field_still_exists_in_production() {
+        let missing = missing_token_fields(&crate::workspace().facts);
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn a_raw_token_estimate_is_rejected() {
+        for raw in ["u64", "u32", "NonZeroU64"] {
+            let code = format!("pub struct TokenEstimate {{ pub tokens: {raw} }}");
+            let found = enforced_in(&[("verona-tokens", ESTIMATOR, &code)]);
+            assert_eq!(
+                shown(&found),
+                [("R2.token_unit", "struct TokenEstimate.tokens")]
+            );
+            assert_eq!(found[0].path, ESTIMATOR);
+            assert!(found[0].message.contains(&format!("tokens: {raw}")));
+            assert!(found[0].hint.contains("verona_types::BaselineTokens"));
+        }
+    }
+
+    #[test]
+    fn token_units_and_optionality_are_checked_together() {
+        let mut sources = [
+            (
+                "verona-tokens",
+                ESTIMATOR,
+                "struct TokenEstimate { tokens: verona_types::BaselineTokens }",
+            ),
+            (
+                "verona-tokens",
+                ENDPOINT,
+                "struct InputEstimate { baseline: BaselineTokens, estimated: BilledTokens }",
+            ),
+            (
+                "verona-provider",
+                REQUEST,
+                "struct OutputLimits { max_output_tokens: Option<BilledTokens> }
+                struct ReasoningControls { budget_tokens: Option<verona_types::BilledTokens> }",
+            ),
+            (
+                "verona-catalog",
+                MODEL,
+                "struct Model { context_window: BilledTokens, input_limit: Option<BilledTokens>, output_limit: BilledTokens }",
+            ),
+        ];
+        let facts = Facts::from_sources(&sources);
+        assert_none(&run(&facts, None));
+        assert_eq!(missing_token_fields(&facts), Vec::<String>::new());
+
+        sources[1].2 = "struct InputEstimate { baseline: BilledTokens, estimated: BaselineTokens }";
+        sources[2].2 = "struct OutputLimits { max_output_tokens: Option<u64> }
+            struct ReasoningControls { budget_tokens: Option<BaselineTokens> }";
+        sources[3].2 = "struct Model { context_window: Option<BilledTokens>, input_limit: BilledTokens, output_limit: NonZeroU64 }";
+        let found = enforced_in(&sources);
+        let billed = "verona_types::BilledTokens";
+        let optional = "Option<verona_types::BilledTokens>";
+        let expected = [
+            (
+                "struct InputEstimate.baseline",
+                "verona_types::BaselineTokens",
+            ),
+            ("struct InputEstimate.estimated", billed),
+            ("struct OutputLimits.max_output_tokens", optional),
+            ("struct ReasoningControls.budget_tokens", optional),
+            ("struct Model.context_window", billed),
+            ("struct Model.input_limit", optional),
+            ("struct Model.output_limit", billed),
+        ];
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for (key, ty) in expected {
+            let finding = found.iter().find(|f| f.key == key).expect(key);
+            assert_eq!(finding.rule, "R2.token_unit");
+            assert!(finding.hint.starts_with(&format!("use {ty} ")), "{finding}");
+        }
+    }
+
+    #[test]
+    fn a_renamed_field_cannot_be_replaced_by_a_test_or_a_namesake() {
+        let facts = Facts::from_sources(&[
+            (
+                "verona-tokens",
+                ESTIMATOR,
+                "#[cfg(not(test))] struct TokenEstimate { count: BaselineTokens }
+                #[cfg(test)] struct TokenEstimate { tokens: u64 }
+                mod raw { struct TokenEstimate { tokens: Vec<Token> } }",
+            ),
+            (
+                "verona-other",
+                "crates/verona-other/src/lib.rs",
+                "struct TokenEstimate { tokens: u64 }",
+            ),
+        ]);
+        assert_none(&run(&facts, None));
+        let missing = missing_token_fields(&facts).join("\n");
+        assert!(
+            missing.contains(&format!(
+                "{ESTIMATOR}: struct TokenEstimate.tokens is missing"
+            )),
+            "{missing}"
+        );
+        assert!(missing.contains("Review TOKEN_FIELDS"), "{missing}");
+    }
+
+    #[test]
+    fn wire_counts_and_wide_sums_keep_only_the_existing_width_check() {
+        let found = enforced_in(&[
+            (
+                "verona-provider-openai",
+                "crates/verona-provider-openai/src/wire.rs",
+                "struct Body { max_output_tokens: Option<u32> }",
+            ),
+            (
+                "verona-catalog",
+                "crates/verona-catalog/src/usage.rs",
+                "struct UsageTotals { input_tokens: u128 }",
+            ),
+            (
+                "verona-model",
+                "crates/verona-model/src/pressure.rs",
+                "struct Measurement { estimated_tokens: u64, budget_tokens: u64 }",
+            ),
+            (
+                "verona-provider",
+                "crates/verona-provider/src/wire.rs",
+                "struct OutputLimits { max_output_tokens: Option<u64> }",
+            ),
+        ]);
+        assert_eq!(
+            shown(&found),
+            [
+                ("R2.tokens", "struct UsageTotals.input_tokens"),
+                ("R2.tokens", "struct Body.max_output_tokens"),
+            ]
+        );
     }
 
     #[test]
@@ -255,7 +476,9 @@ mod tests {
         let found = run(&facts, Some(&rows));
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
-            found[0].hint.starts_with("hold a u64 or BilledTokens"),
+            found[0]
+                .hint
+                .starts_with("use BilledTokens for normalized counts"),
             "{}",
             found[0]
         );

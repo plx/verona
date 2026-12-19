@@ -19,9 +19,10 @@
 //!   `model` or `session_id`, holds the id's newtype, not a string. A
 //!   finding in a crate that cannot depend on the newtype's crate is marked
 //!   blocked: the type has to move down first.
-//! - R2 ([`rules::r2`], #727): a field or parameter named `*_ms`,
-//!   `*_millis`, `*_secs` or `*_seconds` is not an integer, and an integer
-//!   named `tokens` or `*_tokens` is a `u64`.
+//! - R2 ([`rules::r2`], #727, #1032): a field or parameter named `*_ms`,
+//!   `*_millis`, `*_secs` or `*_seconds` is not an integer. Estimates,
+//!   request caps and catalog limits keep their baseline or billed units.
+//!   Other integers named `tokens` or `*_tokens` use `u64` or `NonZeroU64`.
 //! - R5 ([`rules::r5`]): no id type, `macro_rules!` macro, or string
 //!   constant with the same value is defined in two crates, and only
 //!   `verona-testkit` defines a `TempDir`, in test code too.

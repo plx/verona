@@ -80,6 +80,16 @@ before they ask for review.
 - A size or limit names its unit, and code enforces it in the unit it
   advertises: bytes, characters, lines or tokens. A schema's `maxLength`
   counts characters. ([GLOSSARY.md](GLOSSARY.md#bytes-characters-and-lines))
+- Offline estimates use `BaselineTokens`. Predictions, usage and limits in
+  provider units use `BilledTokens`. A whole request converts with
+  `InputEstimate::at_baseline`, or `as_uncalibrated_billed` without an
+  observation. Marginal conversions apply only to differences. Wire fields
+  keep their integer widths and convert at the boundary, rejecting overflow.
+  Preserve the model spec's numeric records and the `u128` sums in
+  `UsageTotals`. Today usage and quotas (#773), spill counts (#939) and
+  role context limits (#969) still use integers. #969 also covers narrowing
+  Gemini caps.
+  ([GLOSSARY.md](GLOSSARY.md#tokens))
 - Code picks behavior from what a thing declares, such as adapter metadata,
   tool metadata or a catalog entry, not by comparing its id or name with a
   string. ([GLOSSARY.md](GLOSSARY.md#provider))
