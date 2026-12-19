@@ -71,7 +71,7 @@ use verona_model::state::{SessionState, SessionStatus};
 
 use crate::journal::{
     Appended, Journal, JournalError, NegativeSeq, NewEvent, Seq, SqlText, StoredEvent,
-    UnstorableSeq, seq_bound, seq_from_sql, seq_to_sql,
+    UnstorableSeq, encode_batch, map_event_rows, seq_from_sql, seq_to_sql,
 };
 use crate::schema::StoreOptions;
 
@@ -353,24 +353,7 @@ impl Projector {
         expected_head: Seq,
         events: &[RawEvent],
     ) -> Result<Appended, ProjectionError> {
-        let mut seq = expected_head;
-        let mut rows = Vec::with_capacity(events.len());
-        for event in events {
-            seq = seq
-                .next()
-                .ok_or(JournalError::OutOfRange("sequence number"))?;
-            if event.session_id != *session || event.seq != seq {
-                return Err(JournalError::Misstamped {
-                    session: *session,
-                    id: event.id,
-                    expected: format!("{session} #{seq}"),
-                    stamped: format!("{} #{}", event.session_id, event.seq),
-                }
-                .into());
-            }
-            let row = event.to_stored().map_err(JournalError::Encode)?;
-            rows.push(NewEvent::from_stored(&row));
-        }
+        let rows = encode_batch(session, expected_head, events)?;
         self.append(journal, session, expected_head, &rows)
     }
 
@@ -656,39 +639,14 @@ pub(crate) fn read_events(
     after: Seq,
     through: Option<Seq>,
 ) -> Result<Vec<AnyEvent>, ProjectionError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT seq, event_id, kind, schema_version, recorded_at, payload
-         FROM events
-         WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3
-         ORDER BY seq",
-    )?;
-    let bounds = (SqlText(session), seq_to_sql(after)?, seq_bound(through));
-    let rows = stmt.query_map(bounds, |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, i64>(3)?,
-            row.get::<_, i64>(4)?,
-            row.get::<_, Vec<u8>>(5)?,
-        ))
-    })?;
-    let mut events = Vec::new();
-    for row in rows {
-        let (seq, id, kind, schema_version, recorded_at, payload) = row?;
-        let stored = StoredEvent {
-            session: *session,
-            seq: seq_from_sql(seq, "stored sequence number")?,
-            id,
-            kind,
-            schema_version: u32::try_from(schema_version)
-                .map_err(|_| ProjectionError::OutOfRange("stored schema version"))?,
-            recorded_at: Timestamp::from_millis(recorded_at),
-            payload,
-        };
-        events.push(decode(&stored)?);
-    }
-    Ok(events)
+    map_event_rows(
+        conn,
+        session,
+        after,
+        through,
+        ProjectionError::OutOfRange,
+        |row| decode(&row),
+    )
 }
 
 /// Decodes a stored event through the model's payload enum. Unknown kinds
@@ -2205,20 +2163,158 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_head_appends_nothing() {
-        let journal = SqliteJournal::open_in_memory().expect("journal");
+    fn both_append_paths_check_the_whole_batch_before_the_head() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
         let projector = Projector::new();
-        let (b, ..) = busy_session();
+        let b = Builder::new();
+        let reject = |head, events: &[RawEvent]| {
+            let plain = journal
+                .append_events(&b.session, head, events)
+                .expect_err("journal");
+            let projected = projector
+                .append_events(&journal, &b.session, head, events)
+                .expect_err("projector");
+            let ProjectionError::Journal(inner) = projected else {
+                panic!("wrong error: {projected:?}");
+            };
+            [plain, inner]
+        };
+        let mut bad = b.events.clone();
+        bad[1].seq = Seq::new(3);
+        let check_stamp = |events: &[RawEvent]| {
+            let row = &events[1];
+            for err in reject(Seq::ZERO, events) {
+                assert!(matches!(
+                    err, JournalError::Misstamped { session, id, expected, stamped }
+                    if session == b.session && id == row.id
+                        && expected == format!("{} #2", b.session)
+                        && stamped == format!("{} #{}", row.session_id, row.seq)
+                ));
+            }
+        };
+        check_stamp(&bad);
+        bad[1].seq = Seq::new(2);
+        bad[1].session_id = b.ids.next_id();
+        check_stamp(&bad);
+        for err in reject(Seq::new(u64::MAX), &bad) {
+            assert!(matches!(err, JournalError::OutOfRange("sequence number")));
+        }
+        assert_eq!(journal.head(&b.session).expect("head"), Seq::ZERO);
+        assert!(projector.cached_state(&b.session).is_none());
+
         projector
             .append_events(&journal, &b.session, Seq::ZERO, &b.events)
             .expect("append");
-        let err = projector
-            .append_events(&journal, &b.session, Seq::ZERO, &b.events[..1])
-            .expect_err("stale");
+        check_stamp(&bad);
+        for err in reject(Seq::ZERO, &b.events) {
+            assert!(matches!(
+                err, JournalError::HeadMismatch { session, expected: Seq::ZERO, actual }
+                if session == b.session && actual == b.head()
+            ));
+        }
+        assert_eq!(
+            journal.read_events(&b.session, Seq::ZERO).expect("read"),
+            b.events
+        );
+        let conn = Connection::open(db(&dir)).expect("conn");
+        assert_matches_state(&conn, &b.session, &b.state);
+        assert_eq!(projector.cached_state(&b.session), Some(b.state));
+    }
+
+    #[test]
+    fn both_read_paths_bound_the_query_and_keep_their_own_decode_errors() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
+        let conn = Connection::open(db(&dir)).expect("conn");
+        let projector = Projector::new();
+        let mut b = Builder::new();
+        let after = b.head();
+        b.future_event();
+        let through = b.head();
+        journal
+            .append_events(&b.session, Seq::ZERO, &b.events)
+            .expect("append");
+        projector
+            .append_events(&journal, &b.session, through, &[])
+            .expect("catch up");
+        assert_matches_state(&conn, &b.session, &b.state);
+        let before = dump(&conn);
+        let max = Seq::new(u64::MAX);
         assert!(matches!(
-            err,
-            ProjectionError::Journal(JournalError::HeadMismatch { .. })
+            journal.read(&b.session, max),
+            Err(JournalError::OutOfRange("sequence number"))
         ));
+        assert!(matches!(
+            read_events(&conn, &b.session, max, None),
+            Err(ProjectionError::OutOfRange("sequence number"))
+        ));
+
+        // The first bad row has an unreadable envelope. The next one has
+        // a schema version that fits SQLite but cannot fit a stored event.
+        let future = b.events.last().expect("future");
+        let mut row = NewEvent::from_stored(&future.to_stored().expect("encode"));
+        row.id = b.ids.next_id();
+        row.payload = b"broken".to_vec();
+        let corrupt = journal
+            .append(&b.session, through, &[row])
+            .expect("raw append")
+            .head;
+        assert_eq!(
+            journal.read(&b.session, through).expect("raw read")[0].payload,
+            b"broken"
+        );
+        let tail = corrupt.next().expect("fits");
+        conn.execute(
+            "INSERT INTO events
+                 (session_id, seq, event_id, kind, schema_version, recorded_at, payload)
+             VALUES (?1, ?2, ?3, 'future.thing', ?4, 0, x'')",
+            (
+                SqlText(&b.session),
+                seq_to_sql(tail).expect("fits"),
+                SqlText(b.ids.next_id::<EventId>()),
+                i64::from(u32::MAX) + 1,
+            ),
+        )
+        .expect("insert oversized schema version");
+
+        let plain = |lo, hi| journal.read_events_through(&b.session, lo, hi);
+        let projected = |lo, hi| read_events(&conn, &b.session, lo, Some(hi));
+        assert_eq!(
+            plain(after, through).expect("prefix"),
+            std::slice::from_ref(future)
+        );
+        assert_eq!(
+            projected(after, through).expect("prefix"),
+            [JournalEvent::Raw(future.clone())]
+        );
+        assert!(matches!(plain(through, corrupt),
+            Err(JournalError::CorruptRow { session, seq, .. }) if session == b.session && seq == corrupt));
+        assert!(matches!(projected(through, corrupt),
+            Err(ProjectionError::Event { session, seq, .. }) if session == b.session && seq == corrupt));
+        assert!(matches!(
+            projected(corrupt, max),
+            Err(ProjectionError::OutOfRange("stored schema version"))
+        ));
+
+        // With both faults in range the journal reads all columns before
+        // decoding envelopes. The projector decodes each row as it goes.
+        assert!(matches!(
+            plain(through, max),
+            Err(JournalError::OutOfRange("stored schema version"))
+        ));
+        assert!(matches!(projected(through, max),
+            Err(ProjectionError::Event { seq, .. }) if seq == corrupt));
+        let mut next = future.clone();
+        next.seq = tail.next().expect("fits");
+        next.id = b.ids.next_id();
+        assert!(matches!(
+            projector.append_events(&journal, &b.session, tail, &[next]),
+            Err(ProjectionError::Event { seq, .. }) if seq == corrupt
+        ));
+        assert_eq!(journal.head(&b.session).expect("head"), tail);
+        assert_eq!(dump(&conn), before);
+        assert_eq!(projector.cached_state(&b.session), Some(b.state));
     }
 
     #[test]

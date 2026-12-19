@@ -320,23 +320,7 @@ pub trait Journal: Send + Sync {
         expected_head: Seq,
         events: &[RawEvent],
     ) -> Result<Appended, JournalError> {
-        let mut seq = expected_head;
-        let mut rows = Vec::with_capacity(events.len());
-        for event in events {
-            seq = seq
-                .next()
-                .ok_or(JournalError::OutOfRange("sequence number"))?;
-            if event.session_id != *session || event.seq != seq {
-                return Err(JournalError::Misstamped {
-                    session: *session,
-                    id: event.id,
-                    expected: format!("{session} #{seq}"),
-                    stamped: format!("{} #{}", event.session_id, event.seq),
-                });
-            }
-            let row = event.to_stored().map_err(JournalError::Encode)?;
-            rows.push(NewEvent::from_stored(&row));
-        }
+        let rows = encode_batch(session, expected_head, events)?;
         self.append(session, expected_head, &rows)
     }
 
@@ -368,6 +352,33 @@ pub trait Journal: Send + Sync {
         let rows = self.read(session, after)?;
         decode_rows(rows.into_iter().take_while(|row| row.seq <= through))
     }
+}
+
+/// Check and encode every envelope before either append path opens its
+/// transaction. The stamps must match the positions the journal will assign.
+pub(crate) fn encode_batch(
+    session: &SessionId,
+    expected_head: Seq,
+    events: &[RawEvent],
+) -> Result<Vec<NewEvent>, JournalError> {
+    let mut seq = expected_head;
+    let mut rows = Vec::with_capacity(events.len());
+    for event in events {
+        seq = seq
+            .next()
+            .ok_or(JournalError::OutOfRange("sequence number"))?;
+        if event.session_id != *session || event.seq != seq {
+            return Err(JournalError::Misstamped {
+                session: *session,
+                id: event.id,
+                expected: format!("{session} #{seq}"),
+                stamped: format!("{} #{}", event.session_id, event.seq),
+            });
+        }
+        let row = event.to_stored().map_err(JournalError::Encode)?;
+        rows.push(NewEvent::from_stored(&row));
+    }
+    Ok(rows)
 }
 
 fn decode_rows(rows: impl IntoIterator<Item = StoredEvent>) -> Result<Vec<RawEvent>, JournalError> {
@@ -462,39 +473,57 @@ impl SqliteJournal {
         after: Seq,
         through: Option<Seq>,
     ) -> Result<Vec<StoredEvent>, JournalError> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare_cached(
-            "SELECT seq, event_id, kind, schema_version, recorded_at, payload
-             FROM events
-             WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3
-             ORDER BY seq",
-        )?;
-        let bounds = (SqlText(session), seq_to_sql(after)?, seq_bound(through));
-        let rows = stmt.query_map(bounds, |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, Vec<u8>>(5)?,
-            ))
-        })?;
-        rows.map(|row| {
-            let (seq, id, kind, schema_version, recorded_at, payload) = row?;
-            Ok(StoredEvent {
-                session: *session,
-                seq: seq_from_sql(seq, STORED_SEQ)?,
-                id,
-                kind,
-                schema_version: u32::try_from(schema_version)
-                    .map_err(|_| JournalError::OutOfRange("stored schema version"))?,
-                recorded_at: Timestamp::from_millis(recorded_at),
-                payload,
-            })
-        })
-        .collect()
+        map_event_rows(
+            &self.conn(),
+            session,
+            after,
+            through,
+            JournalError::OutOfRange,
+            Ok,
+        )
     }
+}
+
+/// Map the rows in `(after, through]` on the caller's connection. The
+/// projector decodes one row at a time inside its transaction while the
+/// journal keeps payloads opaque.
+pub(crate) fn map_event_rows<T, E>(
+    conn: &Connection,
+    session: &SessionId,
+    after: Seq,
+    through: Option<Seq>,
+    out_of_range: fn(&'static str) -> E,
+    map: impl Fn(StoredEvent) -> Result<T, E>,
+) -> Result<Vec<T>, E>
+where
+    E: From<rusqlite::Error> + From<UnstorableSeq> + From<NegativeSeq>,
+{
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, event_id, kind, schema_version, recorded_at, payload
+         FROM events
+         WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3
+         ORDER BY seq",
+    )?;
+    let bounds = (SqlText(session), seq_to_sql(after)?, seq_bound(through));
+    let rows = stmt.query_and_then(bounds, |row| {
+        let seq = row.get(0)?;
+        let id = row.get(1)?;
+        let kind = row.get(2)?;
+        let schema_version: i64 = row.get(3)?;
+        let recorded_at = row.get(4)?;
+        let payload = row.get(5)?;
+        map(StoredEvent {
+            session: *session,
+            seq: seq_from_sql(seq, STORED_SEQ)?,
+            id,
+            kind,
+            schema_version: u32::try_from(schema_version)
+                .map_err(|_| out_of_range("stored schema version"))?,
+            recorded_at: Timestamp::from_millis(recorded_at),
+            payload,
+        })
+    })?;
+    rows.collect()
 }
 
 impl Journal for SqliteJournal {
