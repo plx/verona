@@ -44,6 +44,26 @@ impl Project {
         fs::write(self.root.join(file), text).expect("write fixture");
     }
 
+    fn trust(&self) {
+        verona_permissions::trust::WorkspaceTrust::new(
+            &verona_config::paths::StorageLayout::under_home(self.root.join("home")),
+            &self.root.join("work"),
+        )
+        .unwrap()
+        .decide(true)
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    fn marker_program(&self, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = self.root.join(name);
+        self.write(name, "#!/bin/sh\n: > \"$0.ran\"\nexit 1\n");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
     fn validate_mcp(&self, expected_error: Option<&str>) {
         for json in [true, false] {
             let mut cmd = self.run(&["validate"]);
@@ -104,11 +124,6 @@ fn validate_mcp_obeys_trust_import_order_overrides_and_compatibility_switches() 
     let manifest = "work/.mcp.json";
     let host = "home/config/config.toml";
     let local = "work/.verona/config.toml";
-    let trust = verona_permissions::trust::WorkspaceTrust::new(
-        &verona_config::paths::StorageLayout::under_home(project.root.join("home")),
-        &project.root.join("work"),
-    )
-    .unwrap();
     project.validate_mcp(None);
     project.write(manifest, "private-sentinel");
     project.write(
@@ -116,7 +131,7 @@ fn validate_mcp_obeys_trust_import_order_overrides_and_compatibility_switches() 
         "[mcp.servers.checkout]\ncommand='private-sentinel'\nenabled='no'",
     );
     project.validate_mcp(None);
-    trust.decide(true).unwrap();
+    project.trust();
     project.validate_mcp(Some(".mcp.json"));
     project.write(manifest, r#"{"mcpServers":{}}"#);
     project.validate_mcp(Some("checkout"));
@@ -154,18 +169,17 @@ fn rejected_urls_keep_the_key_and_location_without_the_override_value() {
         "web_search.searxng_url",
         "decision.local.endpoint",
     ] {
-        check_rejected_url(key);
+        check_rejected_value(key, "https://fixture:private-sentinel@example.invalid/v1");
     }
 }
 
-fn check_rejected_url(key: &str) {
+fn check_rejected_value(key: &str, value: &str) {
     let project = Project::new();
-    let url = "https://fixture:private@example.invalid/v1";
     project.write(
         "home/config/config.toml",
-        &format!("# host\n{key}='{url}'\n"),
+        &format!("# host\n{key}='{value}'\n"),
     );
-    let setting = format!("{key}={url}");
+    let setting = format!("{key}={value}");
     for (args, location) in [
         (&["validate"][..], "config.toml:2:"),
         (&["validate", "-c", setting.as_str()][..], "command-line"),
@@ -176,10 +190,10 @@ fn check_rejected_url(key: &str) {
                 cmd.arg("--json");
             }
             let out = cmd.output().unwrap();
-            assert_eq!(out.status.code(), Some(1));
+            assert_eq!(out.status.code(), Some(1), "expected rejection of {key}");
             let stdout = String::from_utf8(out.stdout).unwrap();
             let stderr = String::from_utf8(out.stderr).unwrap();
-            assert!(!stdout.contains("private") && !stderr.contains("private"));
+            assert!(!stdout.contains("private-sentinel") && !stderr.contains("private-sentinel"));
             let message = if json {
                 let failure = serde_json::from_str::<Value>(&stdout).unwrap();
                 failure["error"].as_str().unwrap().to_owned()
@@ -190,6 +204,113 @@ fn check_rejected_url(key: &str) {
             assert!(message.contains(location), "{message}");
         }
     }
+}
+
+#[test]
+fn validation_rejects_an_enabled_host_sandbox_without_a_worker() {
+    let p = Project::new();
+    p.write(
+        "home/config/config.toml",
+        "# host\nsandbox.enabled = true\n",
+    );
+    p.write("work/.verona/config.toml", "sandbox.enabled = false\n");
+    let failure = report(&mut p.run(&["validate"]), 1);
+    assert_eq!(failure["valid"], false);
+    let error = failure["error"].as_str().unwrap();
+    assert!(error.contains("sandbox.worker"), "{error}");
+    assert!(error.contains("config.toml:2:"), "{error}");
+}
+
+#[test]
+fn validation_checks_unsandboxed_login_timeouts_only_on_unix() {
+    let p = Project::new();
+    for enabled in [true, false] {
+        // On Unix startup parses this section before deciding whether to capture.
+        p.write(
+            "home/config/config.toml",
+            &format!("login_environment.enabled = {enabled}\nlogin_environment.timeout_ms = 0\n"),
+        );
+        if cfg!(unix) {
+            let failure = report(&mut p.run(&["validate"]), 1);
+            assert_eq!(failure["valid"], false);
+            let error = failure["error"].as_str().unwrap();
+            assert!(error.contains("login_environment.timeout_ms"), "{error}");
+            assert!(error.contains("config.toml:2:"), "{error}");
+        } else {
+            assert_eq!(report(&mut p.run(&["validate"]), 0)["valid"], true);
+        }
+    }
+}
+
+#[test]
+fn validation_keeps_rejected_shell_values_out_of_diagnostics() {
+    #[cfg(unix)]
+    check_rejected_value("login_environment.timeout_ms", "private-sentinel");
+    check_rejected_value("sandbox.enabled", "private-sentinel");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn validation_skips_login_settings_and_worker_probes_inside_the_sandbox() {
+    let p = Project::new();
+    let worker = p.marker_program("worker");
+    p.write(
+        "home/config/config.toml",
+        &format!(
+            "sandbox.enabled = true\nsandbox.worker = {}\nlogin_environment.timeout_ms = 0\n",
+            toml::Value::String(worker.display().to_string())
+        ),
+    );
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["valid"], true);
+    assert!(!p.root.join("worker.ran").exists());
+}
+
+#[tokio::test]
+async fn validation_keeps_search_providers_and_host_programs_offline() {
+    let p = Project::new();
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["valid"], true);
+    p.trust();
+    p.write(
+        "work/.verona/config.toml",
+        "sandbox.enabled = true\nlogin_environment.timeout_ms = 0\nweb_search.searxng_url = 'file:///private-sentinel'\n",
+    );
+    let server = wiremock::MockServer::start().await;
+    let url = server.uri();
+    let host = format!("login_environment.enabled = true\nmcp.servers.notes.url = '{url}/mcp'\n");
+    #[cfg(unix)]
+    let host = format!(
+        "{host}credentials.openai.helper = [{}]\n",
+        toml::Value::String(p.marker_program("helper").display().to_string())
+    );
+    #[cfg(unix)]
+    let shell = p.marker_program("bash");
+    for search in [
+        "hosted = false",
+        "hosted = true",
+        &format!("searxng_url = '{url}/search'"),
+    ] {
+        p.write(
+            "home/config/config.toml",
+            &format!("{host}web_search.{search}\n"),
+        );
+        let mut cmd = p.run(&["validate"]);
+        cmd.env("ANTHROPIC_API_KEY", "private-sentinel")
+            .env("ANTHROPIC_BASE_URL", &url)
+            .env("OPENAI_BASE_URL", &url)
+            .env("GEMINI_BASE_URL", &url);
+        #[cfg(unix)]
+        cmd.env("SHELL", &shell);
+        let valid = report(&mut cmd, 0);
+        assert_eq!(valid["valid"], true);
+        let warnings = valid["warnings"].to_string();
+        for section in ["sandbox", "login_environment", "web_search"] {
+            assert!(warnings.contains(&format!("host-only section [{section}] is ignored")));
+        }
+        assert!(!valid.to_string().contains("private-sentinel"));
+    }
+    assert!(!p.root.join("helper.ran").exists());
+    assert!(!p.root.join("bash.ran").exists());
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[test]

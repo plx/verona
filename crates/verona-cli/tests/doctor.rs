@@ -130,6 +130,21 @@ fn healthy_install_resolves_every_role_offline_and_keeps_secrets_out_of_both_for
 }
 
 #[test]
+fn doctor_reports_the_missing_host_sandbox_worker() {
+    let setup = Setup::new();
+    setup.user_file("sandbox.enabled = true\n");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    let sandbox = check(&checks, "sandbox");
+    assert_eq!(sandbox["status"], "failed");
+    assert!(
+        sandbox["message"]
+            .as_str()
+            .unwrap()
+            .contains("sandbox.worker")
+    );
+}
+
+#[test]
 fn host_only_sections_are_not_reported_as_unknown_keys() {
     let setup = Setup::new();
     setup.user_file(
