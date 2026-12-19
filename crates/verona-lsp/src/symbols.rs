@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use lsp_types::Uri;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::{io::AsyncReadExt, sync::Mutex};
+use tokio::sync::Mutex;
 use verona_permissions::paths::CheckedPath;
 use verona_tools::{
     context::{ReadPathFilter, ToolContext},
@@ -29,11 +29,11 @@ use verona_tools::{
 use crate::{
     manager::{Manager, ManagerError},
     registry::Registry,
+    source::{self, Source},
 };
 
 /// Built-in name used by the permission scheduler.
 pub const NAME: &str = "lsp";
-const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const RESULT_BYTES: usize = 128 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
 
@@ -206,28 +206,17 @@ impl SymbolTool {
         if !approved.starts_with(&self.root) {
             return Err(denied());
         }
-        let invalid = || ToolError::failed("Expected a UTF-8 source file of at most 2 MiB.");
         if !manager.handles(approved) {
             return Err(ToolError::failed(
                 "No managed language server handles this file.",
             ));
         }
-        let meta = tokio::fs::metadata(approved).await.map_err(|_| invalid())?;
-        if !meta.is_file() || meta.len() > MAX_BYTES {
-            return Err(invalid());
-        }
-        let file = tokio::fs::File::open(approved)
-            .await
-            .map_err(|_| invalid())?;
-        let mut text = String::new();
-        let bytes = file
-            .take(MAX_BYTES + 1)
-            .read_to_string(&mut text)
-            .await
-            .map_err(|_| invalid())?;
-        if bytes as u64 > MAX_BYTES {
-            return Err(invalid());
-        }
+        let Ok(Source::Text(text)) = source::read(approved).await else {
+            return Err(ToolError::failed(format!(
+                "Expected a UTF-8 source file of at most {}.",
+                source::LIMIT
+            )));
+        };
         if named.canonicalize().ok().as_deref() != Some(approved)
             || approved.canonicalize().ok().as_deref() != Some(approved)
         {

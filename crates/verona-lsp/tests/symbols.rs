@@ -223,18 +223,38 @@ async fn invalid_inputs_and_changed_targets_are_rejected_before_startup() {
     ] {
         assert!(f.tools.try_call(NAME, &f.ctx, args).await.is_err());
     }
-    fs::write(f.root.join("names #1.sym"), vec![0; 2 * 1024 * 1024 + 1]).unwrap();
-    assert!(
-        f.tools
+    assert!(!f.root.join("server-started").exists());
+}
+
+#[tokio::test]
+async fn the_symbol_tool_refuses_unsupported_sources_and_accepts_an_exact_fit() {
+    let f = Fixture::new("--record");
+    let file = f.root.join("names #1.sym");
+    let limit = 2 * 1024 * 1024;
+    for contents in [Some(vec![0; limit + 1]), Some(vec![0xff]), None] {
+        if let Some(bytes) = contents {
+            fs::write(&file, bytes).unwrap();
+        } else {
+            fs::remove_file(&file).unwrap();
+        }
+        let error = f
+            .tools
             .try_call(
                 NAME,
                 &f.ctx,
-                json!({"operation":"document_symbols","path":"names #1.sym"})
+                json!({"operation":"document_symbols","path":"names #1.sym"}),
             )
             .await
-            .is_err()
-    );
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Expected a UTF-8 source file of at most 2 MiB."
+        );
+    }
     assert!(!f.root.join("server-started").exists());
+    fs::write(file, SOURCE.to_owned() + &" ".repeat(limit - SOURCE.len())).unwrap();
+    let outline = f.query(json!({"operation":"document_symbols"})).await;
+    assert_eq!(outline["items"][1]["name"], "greet");
 }
 
 #[tokio::test]

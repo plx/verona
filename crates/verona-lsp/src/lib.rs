@@ -7,6 +7,7 @@ pub mod client;
 pub mod diagnostics;
 pub mod manager;
 pub mod registry;
+mod source;
 pub mod symbols;
 mod transport;
 
