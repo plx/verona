@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_content::block::{Citation, ContentBlock, NativePayload};
-use verona_types::{BilledTokens, BlockIndex, SummaryPartIndex};
+use verona_types::{BilledTokens, BindingNamespace, BlockIndex, SummaryPartIndex};
 
 use crate::error::EventSequenceError;
 
@@ -330,7 +330,7 @@ pub struct RawEvent {
     /// The binding namespace of the decoder that kept it: `anthropic` for
     /// the Messages decoder, under Bedrock and Vertex too, and the adapter id
     /// for the Responses decoder. Not a registration key.
-    pub provider: String,
+    pub provider: BindingNamespace,
     /// The provider's name for the event, such as an SSE `event:` field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_type: Option<String>,
@@ -1223,6 +1223,13 @@ mod tests {
             let value = serde_json::to_value(&event).expect("serialize");
             assert_eq!(value["event"], event.kind());
         }
+    }
+
+    #[test]
+    fn recorded_raw_event_keeps_its_bytes() {
+        let old = r#"{"provider":"azure.r.d","event_type":"extension","data":{"raw":1}}"#;
+        let event: RawEvent = serde_json::from_str(old).unwrap();
+        assert_eq!(serde_json::to_string(&event).unwrap(), old);
     }
 
     #[test]

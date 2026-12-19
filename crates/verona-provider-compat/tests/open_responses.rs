@@ -94,7 +94,7 @@ fn portable_history_preserves_roles_and_uses_only_the_deployments_options() {
     ));
     let dialect = client.dialect(&request.model);
     assert_eq!(dialect, WireDialect::Responses);
-    assert_eq!(dialect.extras_key(&client.info().id), "lab");
+    assert_eq!(dialect.extras_key(&client.info().id).as_str(), "lab");
     let frozen = client.lower(&request).unwrap();
     assert_eq!(frozen.unaccounted_sources(&request).len(), 0);
     let wire = body(&frozen);
@@ -251,12 +251,15 @@ async fn tool_round_and_original_only_native_replay_use_the_registered_namespace
     .unwrap();
     assert_eq!(response.stop, Some(StopReason::ToolUse));
     assert_eq!(response.usage.total_input_tokens(), BilledTokens::new(4));
-    assert_eq!(response.passthrough[0].provider, "lab");
+    assert_eq!(response.passthrough[0].provider.as_str(), "lab");
     let ContentBlock::Reasoning(reasoning) = &response.blocks[0] else {
         panic!("missing reasoning")
     };
-    assert_eq!(reasoning.native.as_ref().unwrap().provider, "lab");
-    assert_eq!(response.blocks[1].binding().unwrap().provider, "lab");
+    assert_eq!(reasoning.native.as_ref().unwrap().provider.as_str(), "lab");
+    assert_eq!(
+        response.blocks[1].binding().unwrap().provider.as_str(),
+        "lab"
+    );
     let answer = Item::assistant(response.blocks);
     assert_eq!(
         answer.tool_calls().next().unwrap().arguments,
@@ -371,7 +374,7 @@ async fn phase_tagged_history_preserves_native_boundaries_without_duplicating_vi
     );
     assert_eq!(answer.passthrough.len(), 1);
     let terminal = &answer.passthrough[0];
-    assert_eq!(terminal.provider, "lab");
+    assert_eq!(terminal.provider.as_str(), "lab");
     let parts = terminal.data["response"]["output"]
         .as_array()
         .unwrap()
@@ -379,7 +382,7 @@ async fn phase_tagged_history_preserves_native_boundaries_without_duplicating_vi
         .map(|item| {
             OpaqueBlock {
                 provider: terminal.provider.clone(),
-                binding: Some(ProviderBinding::provider(&terminal.provider)),
+                binding: Some(ProviderBinding::provider(terminal.provider.clone())),
                 raw: item.clone(),
             }
             .into()

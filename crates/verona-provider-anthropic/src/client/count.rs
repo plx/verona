@@ -17,7 +17,7 @@ use verona_types::ModelId;
 
 use super::AnthropicClient;
 use crate::error::map_http_error;
-use crate::lower::PROVIDER;
+use verona_types::ANTHROPIC_ADAPTER;
 
 /// The most bytes of a count response read before it is refused.
 const MAX_COUNT_RESPONSE_BYTES: usize = 64 * 1024;
@@ -47,7 +47,7 @@ impl AnthropicClient {
         AnthropicEstimator {
             client: self,
             credentials,
-            offline: EstimatorRegistry::default().estimator_for(PROVIDER, model.as_str()),
+            offline: EstimatorRegistry::default().estimator_for(&ANTHROPIC_ADAPTER, model.as_str()),
         }
     }
 }
@@ -102,7 +102,7 @@ impl TokenEstimator for AnthropicEstimator<'_> {
             .client
             .build_post(
                 url,
-                PROVIDER,
+                &ANTHROPIC_ADAPTER,
                 &[("anthropic-version".into(), crate::wire::API_VERSION.into())],
                 serde_json::to_vec(&body).map_err(backend_error)?.into(),
                 self.credentials,

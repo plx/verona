@@ -198,6 +198,13 @@ async fn exchange(model: &str, operation: &str, call: &str, answer: &str) {
     if model == CLAUDE {
         assert_eq!(value["messages"][2]["content"][0]["tool_use_id"], "read-01");
     } else {
+        let binding = reply
+            .blocks
+            .iter()
+            .find_map(ContentBlock::binding)
+            .expect("signed Gemini thought");
+        assert_eq!(binding.provider, *verona_types::GOOGLE_NAMESPACE);
+        assert_eq!(second.adapter.id.as_str(), "vertex");
         assert_eq!(
             value["contents"][1]["parts"][0]["thoughtSignature"],
             "c2lnbmF0dXJlLTE="
@@ -895,7 +902,7 @@ async fn the_dialect_and_extras_key_follow_the_publisher() {
     ] {
         let found = client.dialect(&ModelId::new(model));
         assert_eq!(found, dialect, "{model}");
-        assert_eq!(found.extras_key(&id), key, "{model}");
+        assert_eq!(found.extras_key(&id).as_str(), key, "{model}");
     }
 
     // The Anthropic lowerer sends unrecognized extras as top-level fields.
@@ -903,7 +910,7 @@ async fn the_dialect_and_extras_key_follow_the_publisher() {
     let mut request = question(CLAUDE);
     request
         .extras
-        .entry(key.to_owned())
+        .entry(key)
         .or_default()
         .insert("temperature".into(), json!(0.25));
     let (_, body) = prepare(&client, &request);
@@ -913,7 +920,7 @@ async fn the_dialect_and_extras_key_follow_the_publisher() {
     let mut request = question(CLAUDE);
     request
         .extras
-        .entry(id.clone())
+        .entry("vertex".into())
         .or_default()
         .insert("temperature".into(), json!(0.25));
     assert!(matches!(

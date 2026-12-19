@@ -158,7 +158,7 @@ async fn requests_carry_auth_version_beta_and_the_lowered_body() {
         Item::text(Role::User, "Hello."),
     ));
     request.extras.insert(
-        "anthropic".to_owned(),
+        verona_types::ANTHROPIC_NAMESPACE.clone(),
         json!({"betas": ["fast-mode-2026-02-01"]})
             .as_object()
             .cloned()
@@ -447,7 +447,7 @@ async fn a_request_lowered_elsewhere_is_refused_before_sending() {
     let client = client_for(&server);
 
     let mut foreign = hello(&client);
-    foreign.adapter.id = "openai".to_owned();
+    foreign.adapter.id = verona_types::OPENAI_ADAPTER.clone();
     let error = only_error(collect(&client, foreign, api_key()).await);
     assert_eq!(variant(&error), "invalid_request");
 

@@ -1071,7 +1071,7 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert_eq!(&*seen[0], &catalog(1));
         let transport = resumed.providers.get(&"fixture".into()).unwrap();
-        assert_eq!(transport.adapter.info().id, "rebuilt");
+        assert_eq!(transport.adapter.info().id.as_str(), "rebuilt");
     }
 
     #[tokio::test]

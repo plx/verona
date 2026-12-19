@@ -30,8 +30,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A tool call and its result hold a `ToolCallId`; a server tool call, its
   result and a `ToolCaller` hold a `ServerToolCallId` (both from
   `verona-types`). Never convert one into the other.
-- Still `String`: the `provider` fields, which hold a binding namespace
-  and never a registration key (#785).
+- Use `verona_types::BindingNamespace` for every `provider` field.
 - `MediaSource`'s `media_type` is a `verona_types::MediaType` read with
   `MediaType::deserialize_recorded`. Compare it with `MediaType::is`.
 

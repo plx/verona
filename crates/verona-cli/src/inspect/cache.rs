@@ -42,7 +42,7 @@ pub(super) fn show(
         };
         match event.data {
             Payload::InvocationPrepared(input)
-                if input.adapter_id == verona_provider_anthropic::lower::PROVIDER =>
+                if input.adapter_id == *verona_types::ANTHROPIC_ADAPTER =>
             {
                 requests.insert(input.invocation_id, (input, event.recorded_at));
             }

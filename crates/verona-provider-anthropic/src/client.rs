@@ -100,12 +100,12 @@ use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
 use verona_provider::request::CanonicalRequest;
 use verona_types::{
-    HttpEndpoint, InvalidEndpoint, ModelId, ProviderId,
+    ANTHROPIC_ADAPTER, AdapterId, HttpEndpoint, InvalidEndpoint, ModelId, ProviderId,
     endpoint::{ApiRoot, IntoEndpoint},
 };
 
 use crate::error::map_http_error;
-use crate::lower::{self, MAX_CACHE_BREAKPOINTS, PROVIDER};
+use crate::lower::{self, MAX_CACHE_BREAKPOINTS};
 use crate::stream::StreamDecoder;
 
 /// The Claude API's base URL.
@@ -252,14 +252,15 @@ impl AnthropicClient {
     fn build_post(
         &self,
         url: Url,
-        adapter: &str,
+        adapter: &AdapterId,
         request_headers: &[(String, String)],
         body: bytes::Bytes,
         credentials: &Credentials,
     ) -> Result<reqwest::Request, ProviderError> {
-        if adapter != PROVIDER {
+        if adapter != &*ANTHROPIC_ADAPTER {
             return Err(invalid_request(format!(
-                "the request was lowered by the {adapter} adapter, not {PROVIDER}"
+                "the request was lowered by the {adapter} adapter, not {}",
+                *ANTHROPIC_ADAPTER
             )));
         }
         let mut headers = HeaderMap::new();
@@ -412,8 +413,7 @@ impl ProviderAdapter for AnthropicClient {
 pub fn resolve_credentials<E: EnvSource>(
     resolver: &CredentialResolver<E>,
 ) -> Result<Credentials, CredentialError> {
-    // The registration key, not `PROVIDER`, which names the binding namespace.
-    let key = resolver.resolve(&ProviderId::new("anthropic"))?;
+    let key = resolver.resolve(&ProviderId::new(ProviderId::ANTHROPIC))?;
     if matches!(key.source, verona_credentials::resolve::KeySource::OAuth(_)) {
         Ok(Credentials::BearerToken(Secret::new(
             key.key.expose_secret(),
@@ -525,7 +525,10 @@ mod tests {
         assert_eq!(client.info(), lower::adapter_info());
         let dialect = client.dialect(&"claude-opus-5-5".into());
         assert_eq!(dialect, WireDialect::Messages);
-        assert_eq!(dialect.extras_key(&client.info().id), PROVIDER);
+        assert_eq!(
+            dialect.extras_key(&client.info().id),
+            *verona_types::ANTHROPIC_NAMESPACE
+        );
     }
 
     #[test]
@@ -537,12 +540,16 @@ mod tests {
         const NEW: &str = "claude-fixture-9";
         // A 1x1 PNG.
         const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
-        assert!(lower::bundled_catalog().get(PROVIDER, NEW).is_none());
+        assert!(
+            lower::bundled_catalog()
+                .get(ProviderId::ANTHROPIC, NEW)
+                .is_none()
+        );
         // A copy of claude-haiku-4-5, renamed, as a refresh might list it.
         let catalog = {
             let bundled = lower::bundled_catalog();
             let mut model = bundled
-                .get(PROVIDER, "claude-haiku-4-5")
+                .get(ProviderId::ANTHROPIC, "claude-haiku-4-5")
                 .expect("bundled model")
                 .clone();
             model.id = ModelId::new(NEW);
@@ -604,7 +611,7 @@ mod tests {
             .models()
             .cloned()
             .map(|mut m| {
-                if m.provider.as_str() == PROVIDER && m.id.as_str() == model.as_str() {
+                if m.provider.as_str() == ProviderId::ANTHROPIC && m.id.as_str() == model.as_str() {
                     m.context_window = BilledTokens::new(1_000_000);
                 }
                 m

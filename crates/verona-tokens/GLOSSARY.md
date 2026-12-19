@@ -16,10 +16,10 @@ table are in the [root glossary](../../GLOSSARY.md).
   tokenizer) or `Exact` (the provider's own count). It is ordered from least
   to most trusted. A `TokenEstimate` pairs it with the count.
 - **Estimator registry**: `EstimatorRegistry`
-  (`crates/verona-tokens/src/estimator.rs`) maps a provider and model to a
+  (`crates/verona-tokens/src/estimator.rs`) maps an adapter id and model to a
   tokenizer family, and the family to an estimator, else falls back to the
-  heuristic. The default registry knows only the provider strings `anthropic`
-  and `openai`. `verona-core` passes the adapter id (`input_estimate` in
+  heuristic. The default registry knows only `ANTHROPIC_ADAPTER` and
+  `OPENAI_ADAPTER`. `verona-core` passes the adapter id (`input_estimate` in
   `crates/verona-core/src/retry.rs`), so `bedrock`, `vertex` and Azure ids get
   the heuristic.
 - **Heuristic**: `HeuristicEstimator`

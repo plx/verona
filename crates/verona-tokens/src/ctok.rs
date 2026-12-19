@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use ctok_rs::Family;
-use verona_types::ModelIdParts;
+use verona_types::{ANTHROPIC_ADAPTER, AdapterId, ModelIdParts};
 
 use crate::estimator::{
     EstimatorRegistry, Precision, TokenEstimate, TokenEstimator, TokenizerFamily,
@@ -41,8 +41,8 @@ impl ClaudeEstimator {
     /// lines `opus`, `sonnet`, `haiku` or `fable` are required. Versions from
     /// 4.8 onward use ctok's reconstructed 4.8 family.
     #[must_use]
-    pub fn for_model(provider: &str, model: &str) -> Option<&'static Self> {
-        if provider != "anthropic" {
+    pub fn for_model(adapter: &AdapterId, model: &str) -> Option<&'static Self> {
+        if adapter != &*ANTHROPIC_ADAPTER {
             return None;
         }
         let claude = ModelIdParts::parse(model).claude()?;
@@ -116,7 +116,7 @@ mod tests {
             ("claude-opus-4-7", "v4.7", 15, 11, 12),
             ("claude-fable-5", "v4.8", 10, 6, 6),
         ] {
-            let estimator = ClaudeEstimator::for_model("anthropic", model).unwrap();
+            let estimator = ClaudeEstimator::for_model(&ANTHROPIC_ADAPTER, model).unwrap();
             assert!(estimator.family().as_str().ends_with(family));
             let counter = ctok_rs::counter(estimator.version).unwrap();
             assert_eq!(counter.message_overhead(), frame);
@@ -163,7 +163,7 @@ mod tests {
         ] {
             assert!(
                 registry
-                    .estimator_for("anthropic", model)
+                    .estimator_for(&ANTHROPIC_ADAPTER, model)
                     .family()
                     .as_str()
                     .ends_with(family),
@@ -180,7 +180,7 @@ mod tests {
             ("anthropic", "claude-mythos-preview"),
             ("anthropic", "claude-opus-4-2025"),
         ] {
-            assert!(ClaudeEstimator::for_model(provider, model).is_none());
+            assert!(ClaudeEstimator::for_model(&provider.into(), model).is_none());
         }
     }
 

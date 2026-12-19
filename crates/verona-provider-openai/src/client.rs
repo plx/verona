@@ -241,13 +241,14 @@ impl ResponsesTransport {
         let budget = verona_provider::ratelimit::TokenBudget::for_request(request);
         let prepared = self.build_request(request, &credentials);
         let http = self.http.clone();
-        let provider = self.adapter.id.clone();
+        let adapter = self.adapter.id.clone();
         let open = async move {
             if cancel.is_cancelled() {
                 return Err(ProviderError::Cancelled);
             }
             let response = {
-                let send = pin!(http.execute_model(prepared?, &provider, credentials, budget));
+                let send =
+                    pin!(http.execute_model(prepared?, adapter.as_str(), credentials, budget));
                 let cancelled = pin!(cancel.cancelled());
                 match future::select(cancelled, send).await {
                     Either::Left(_) => return Err(ProviderError::Cancelled),
@@ -255,7 +256,7 @@ impl ResponsesTransport {
                 }
             };
             let decoder = StreamDecoder::new()
-                .with_provider(&provider)
+                .with_provider(&adapter)
                 .with_request_id(response.request_id().map(str::to_owned));
             let chunks = response.into_byte_stream().map_err(map_http_error);
             Ok(decoder.into_stream(chunks, cancel))

@@ -1856,7 +1856,7 @@ mod tests {
                 observed_through_seq: self.head(),
                 included_source_refs: Vec::new(),
                 control_revision_ref: control,
-                adapter_id: String::from("test"),
+                adapter_id: "test".into(),
                 adapter_version: String::from("1"),
                 wire_dialect: None,
                 model_config_ref: obj("model"),

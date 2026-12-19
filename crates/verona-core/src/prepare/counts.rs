@@ -80,7 +80,8 @@ mod tests {
     #[test]
     fn heuristic_is_direct_and_the_least_recent_tokenization_is_evicted() {
         let counter = RequestCounter(CountCache::new(NonZeroUsize::MIN));
-        let estimator = EstimatorRegistry::default().estimator_for("openai", "gpt-4o");
+        let estimator =
+            EstimatorRegistry::default().estimator_for(&verona_types::OPENAI_ADAPTER, "gpt-4o");
         let mut request = CanonicalRequest::new("gpt-4o");
         request
             .preamble
@@ -110,7 +111,7 @@ mod tests {
             request.preamble.system.push(SystemBlock::new("system", "お誕生日おめでとう"));
             for (text, modern, source) in edits {
                 request.model = if modern { "gpt-4o" } else { "gpt-4" }.into();
-                let estimator = registry.estimator_for("openai", request.model.as_str());
+                let estimator = registry.estimator_for(&verona_types::OPENAI_ADAPTER, request.model.as_str());
                 if let Some(entry) = entries.get(source) {
                     request.items.push(RequestItem::new(entry.clone(), Item::text(Role::User, text)));
                 } else {

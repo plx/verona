@@ -46,9 +46,11 @@ use verona_provider::{
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent, decoded_stream},
 };
-use verona_types::{BilledTokens, BlockIndex, ServerToolCallId, SummaryPartIndex};
+use verona_types::{
+    AdapterId, BilledTokens, BindingNamespace, BlockIndex, OPENAI_ADAPTER, ServerToolCallId,
+    SummaryPartIndex,
+};
 
-const PROVIDER: &str = "openai";
 /// Error code used when a known Responses event violates the wire protocol.
 pub const MALFORMED_STREAM: &str = "malformed_stream";
 
@@ -64,7 +66,7 @@ enum Phase {
 /// Decode the SSE frames of a single Responses request in arrival order.
 #[derive(Debug, Default)]
 pub struct StreamDecoder {
-    provider: Option<String>,
+    adapter: Option<AdapterId>,
     request_id: Option<String>,
     response_id: Option<String>,
     terminal_failure: Option<ProviderError>,
@@ -107,7 +109,7 @@ enum Field {
 
 #[derive(Debug)]
 struct Block {
-    provider: String,
+    provider: BindingNamespace,
     index: BlockIndex,
     kind: BlockKind,
     fields: BTreeMap<Field, String>,
@@ -143,13 +145,17 @@ impl StreamDecoder {
     /// Bind opaque items, reasoning, citations and raw events to this
     /// endpoint's provider instead of the built-in OpenAI namespace (#221).
     #[must_use]
-    pub fn with_provider(mut self, provider: &str) -> Self {
-        self.provider = Some(provider.to_owned());
+    pub fn with_provider(mut self, adapter: &AdapterId) -> Self {
+        self.adapter = Some(adapter.clone());
         self
     }
 
-    fn provider(&self) -> &str {
-        self.provider.as_deref().unwrap_or(PROVIDER)
+    fn adapter(&self) -> &AdapterId {
+        self.adapter.as_ref().unwrap_or(&OPENAI_ADAPTER)
+    }
+
+    fn provider(&self) -> BindingNamespace {
+        BindingNamespace::for_adapter(self.adapter())
     }
 
     /// Attach the HTTP request identifier to transport and protocol errors.
@@ -303,7 +309,7 @@ impl StreamDecoder {
             };
             // Text blocks have no phase field. Preserve a phased terminal
             // frame for hosts that replay these original messages verbatim.
-            let phased = self.provider() != PROVIDER
+            let phased = self.adapter() != &*OPENAI_ADAPTER
                 && matches!(kind, "response.completed" | "response.incomplete")
                 && data["response"]["output"].as_array().is_some_and(|items| {
                     items
@@ -318,7 +324,7 @@ impl StreamDecoder {
                 events.insert(
                     before_stop,
                     ProviderEvent::Passthrough(RawEvent {
-                        provider: self.provider().into(),
+                        provider: self.provider(),
                         event_type: Some(kind.to_owned()),
                         data,
                     }),
@@ -326,7 +332,7 @@ impl StreamDecoder {
             }
         } else {
             events.push(ProviderEvent::Passthrough(RawEvent {
-                provider: self.provider().into(),
+                provider: self.provider(),
                 event_type: Some(kind.to_owned()),
                 data,
             }));
@@ -480,7 +486,7 @@ impl StreamDecoder {
             self.blocks.insert(
                 wire_index,
                 Block {
-                    provider: self.provider().to_owned(),
+                    provider: self.provider(),
                     index,
                     kind,
                     fields: BTreeMap::new(),
@@ -509,7 +515,7 @@ impl StreamDecoder {
     ) -> WireResult<()> {
         let kind = string(value, "type")?;
         let id = value["id"].as_str();
-        let client_search = self.provider() == PROVIDER
+        let client_search = self.adapter() == &*OPENAI_ADAPTER
             && kind == "tool_search_call"
             && value["execution"] == "client";
         let function = if client_search {
@@ -950,9 +956,9 @@ fn function_block(value: &Value) -> WireResult<ToolCallBlock> {
     Ok(block)
 }
 
-fn opaque(value: &Value, provider: &str) -> ContentBlock {
+fn opaque(value: &Value, provider: BindingNamespace) -> ContentBlock {
     OpaqueBlock {
-        provider: provider.into(),
+        provider: provider.clone(),
         raw: value.clone(),
         binding: Some(ProviderBinding::provider(provider)),
     }

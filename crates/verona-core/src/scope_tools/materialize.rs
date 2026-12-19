@@ -58,9 +58,7 @@ impl std::fmt::Debug for StoreMaterializer<'_> {
 pub(crate) fn recorded_dialect(input: &InvocationInput) -> WireDialect {
     match input.wire_dialect {
         Some(recorded) => from_recorded(recorded),
-        None if input.adapter_id == verona_provider_openai::lower::PROVIDER => {
-            WireDialect::Responses
-        }
+        None if input.adapter_id == *verona_types::OPENAI_ADAPTER => WireDialect::Responses,
         None => WireDialect::Messages,
     }
 }

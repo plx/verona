@@ -124,7 +124,7 @@ async fn replays_a_signed_messages_exchange_with_exact_prepared_bytes() {
     let input = request(PROFILE);
     let prepared = adapter.lower(&input).unwrap();
     assert_eq!(prepared, adapter.lower(&input).unwrap());
-    assert_eq!(prepared.adapter.id, "bedrock");
+    assert_eq!(prepared.adapter.id.as_str(), "bedrock");
     assert_eq!(prepared.headers, Vec::<(String, String)>::new());
     assert_eq!(prepared.model.as_str(), exchange["deployment"]);
     let expected: Value = serde_json::from_slice(&prepared.body).unwrap();
@@ -177,13 +177,13 @@ async fn speaks_messages_and_reads_request_settings_from_the_messages_extras() {
     assert_eq!(dialect, WireDialect::Messages);
     let id = adapter.info().id;
     let key = dialect.extras_key(&id);
-    assert_eq!(key, "anthropic");
+    assert_eq!(key, *verona_types::ANTHROPIC_NAMESPACE);
 
     // The Anthropic lowerer sends unrecognized extras as top-level fields.
     let mut input = request(PROFILE);
     input
         .extras
-        .entry(key.to_owned())
+        .entry(key)
         .or_default()
         .insert("temperature".into(), json!(0.25));
     let body: Value = serde_json::from_slice(&adapter.lower(&input).unwrap().body).unwrap();

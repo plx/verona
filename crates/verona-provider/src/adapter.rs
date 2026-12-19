@@ -132,7 +132,7 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
-use verona_types::ModelId;
+use verona_types::{ANTHROPIC_NAMESPACE, AdapterId, BindingNamespace, ModelId};
 
 use crate::error::{LowerError, ProviderError};
 use crate::event::ProviderEvent;
@@ -212,7 +212,7 @@ pub struct AdapterInfo {
     /// [`ProviderAdapter::dialect`]. It is not always the registration key
     /// the adapter is registered under, as for the Bedrock, Vertex, Azure
     /// and compatible transports.
-    pub id: String,
+    pub id: AdapterId,
     /// The adapter's version. A different version may lower the same request
     /// differently.
     pub version: String,
@@ -221,7 +221,7 @@ pub struct AdapterInfo {
 impl AdapterInfo {
     /// Adapter information.
     #[must_use]
-    pub fn new(id: impl Into<String>, version: impl Into<String>) -> Self {
+    pub fn new(id: impl Into<AdapterId>, version: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             version: version.into(),
@@ -260,15 +260,18 @@ impl WireDialect {
     /// ```
     /// use verona_provider::adapter::WireDialect;
     ///
-    /// assert_eq!(WireDialect::Messages.extras_key("bedrock"), "anthropic");
-    /// assert_eq!(WireDialect::Responses.extras_key("azure.r.d"), "azure.r.d");
-    /// assert_eq!(WireDialect::ChatCompletions.extras_key("lab"), "lab");
+    /// assert_eq!(WireDialect::Messages.extras_key(&"bedrock".into()).as_str(), "anthropic");
+    /// assert_eq!(WireDialect::Responses.extras_key(&"azure.r.d".into()).as_str(), "azure.r.d");
+    /// assert_eq!(WireDialect::ChatCompletions.extras_key(&"lab".into()).as_str(), "lab");
+    /// assert_eq!(WireDialect::Gemini.extras_key(&"vertex".into()).as_str(), "vertex");
     /// ```
     #[must_use]
-    pub const fn extras_key(self, adapter_id: &str) -> &str {
+    pub fn extras_key(self, adapter_id: &AdapterId) -> BindingNamespace {
         match self {
-            Self::Messages => "anthropic",
-            Self::Responses | Self::ChatCompletions | Self::Gemini => adapter_id,
+            Self::Messages => ANTHROPIC_NAMESPACE.clone(),
+            Self::Responses | Self::ChatCompletions | Self::Gemini => {
+                BindingNamespace::for_adapter(adapter_id)
+            }
         }
     }
 }
@@ -573,9 +576,14 @@ pub fn registration_fingerprint(
     let key = blake3::derive_key("Verona provider health registration v1", secret.as_bytes());
     let mut hash = blake3::Hasher::new_keyed(&key);
     let info = adapter.info();
-    for field in [session, kind, info.id.as_bytes(), info.version.as_bytes()]
-        .into_iter()
-        .chain(scope)
+    for field in [
+        session,
+        kind,
+        info.id.as_str().as_bytes(),
+        info.version.as_bytes(),
+    ]
+    .into_iter()
+    .chain(scope)
     {
         hash.update(&(field.len() as u64).to_le_bytes());
         hash.update(field);
@@ -590,6 +598,14 @@ mod tests {
     use verona_content::item::{Item, Role};
 
     use crate::request::RequestItem;
+
+    #[test]
+    fn recorded_adapter_keeps_its_bytes() {
+        let old = r#"{"id":"azure.r.d","version":"1"}"#;
+        let adapter: AdapterInfo = serde_json::from_str(old).unwrap();
+        assert_eq!(adapter, AdapterInfo::new("azure.r.d", "1"));
+        assert_eq!(serde_json::to_string(&adapter).unwrap(), old);
+    }
 
     #[test]
     fn transformations_round_trip_flat() {

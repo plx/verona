@@ -94,7 +94,9 @@ use verona_tools::{
     tool::ToolVariant,
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
-use verona_types::{BaselineTokens, McpDescriptionId, MediaType, ModelId, ProviderId, ToolCallId};
+use verona_types::{
+    BaselineTokens, BindingNamespace, McpDescriptionId, MediaType, ModelId, ProviderId, ToolCallId,
+};
 
 mod counts;
 mod pdf;
@@ -439,9 +441,9 @@ pub struct ModelConfig {
     /// The final response schema requested from a capable provider (#259).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
-    /// Provider-specific request fields, keyed by provider name.
+    /// Provider-specific fields keyed by the namespace the adapter reads.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub extras: BTreeMap<String, Map<String, Value>>,
+    pub extras: BTreeMap<BindingNamespace, Map<String, Value>>,
 }
 
 impl ModelConfig {

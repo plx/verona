@@ -33,7 +33,7 @@ fn native_output_limit_overrides_the_shared_reservation() {
         ("{}", 1024),
     ] {
         let request = LoweredRequest::new(
-            AdapterInfo::new(PROVIDER, "test"),
+            AdapterInfo::new(GOOGLE_ADAPTER.clone(), "test"),
             ModelId::new("gemini-4-carbon"),
             body,
             SourceMap::new(),
@@ -48,7 +48,7 @@ fn native_output_limit_overrides_the_shared_reservation() {
 
 fn decoder() -> stream::Decoder {
     let frozen = LoweredRequest::new(
-        AdapterInfo::new(PROVIDER, "test"),
+        AdapterInfo::new(GOOGLE_ADAPTER.clone(), "test"),
         ModelId::new("gemini-4-carbon"),
         b"{}".as_slice(),
         SourceMap::new(),
@@ -282,8 +282,8 @@ fn gemini_speaks_its_own_dialect_and_accepts_no_request_extras() {
         .push(RequestItem::new("q", Item::text(Role::User, "Hi.")));
     let dialect = adapter.dialect(&request.model);
     assert_eq!(dialect, WireDialect::Gemini);
-    let key = dialect.extras_key(&adapter.info().id).to_owned();
-    assert_eq!(key, PROVIDER);
+    let key = dialect.extras_key(&adapter.info().id);
+    assert_eq!(key, *verona_types::GOOGLE_NAMESPACE);
     request
         .extras
         .entry(key)

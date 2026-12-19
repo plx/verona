@@ -187,7 +187,10 @@ fn reasoning() -> ReasoningBlock {
         ],
         encrypted: Some("AA+/fixture==".into()),
         provider_id: Some("rs_fixture".into()),
-        binding: Some(ProviderBinding::model(PROVIDER, "fixture-model")),
+        binding: Some(ProviderBinding::model(
+            OPENAI_NAMESPACE.clone(),
+            "fixture-model",
+        )),
         ..Default::default()
     }
 }
@@ -323,7 +326,7 @@ fn provider_native_items_and_multimodal_tool_failures_preserve_payloads() {
     r.items.push(RequestItem::new(
         "call",
         Item::assistant(vec![
-            ContentBlock::Opaque(OpaqueBlock::new(PROVIDER, raw.clone())),
+            ContentBlock::Opaque(OpaqueBlock::new(OPENAI_NAMESPACE.clone(), raw.clone())),
             call("a", "image"),
         ]),
     ));
@@ -333,7 +336,7 @@ fn provider_native_items_and_multimodal_tool_failures_preserve_payloads() {
             "a",
             vec![ContentBlock::Image(ImageBlock {
                 source: MediaSource::File {
-                    provider: PROVIDER.into(),
+                    provider: OPENAI_NAMESPACE.clone(),
                     file_id: "file-x".into(),
                 },
             })],
@@ -436,18 +439,18 @@ fn validation_rejects_orphan_results_control_conflicts_and_unrepresentable_conte
     let mut r = plain();
     for key in ["input", "store", "previous_response_id", "authorization"] {
         r.extras.insert(
-            PROVIDER.into(),
+            OPENAI_NAMESPACE.clone(),
             Map::from_iter([(key.into(), json!("overridden"))]),
         );
         assert!(matches!(lower(&r), Err(Rejection::Setting(..))));
     }
     r.extras.insert(
-        PROVIDER.into(),
+        OPENAI_NAMESPACE.clone(),
         Map::from_iter([("temperature".into(), json!("wrong"))]),
     );
     assert!(matches!(lower(&r), Err(Rejection::Setting(..))));
     r.extras.insert(
-        PROVIDER.into(),
+        OPENAI_NAMESPACE.clone(),
         Map::from_iter([("metadata".into(), json!({"fixture":"yes"}))]),
     );
     let (_, body) = checked(&r);
@@ -496,7 +499,7 @@ fn forced_hosted_tool_selects_the_native_type() {
     r.preamble.tools.push(ToolDefinition {
         source: "search-tool".into(),
         spec: ToolSpec::Native {
-            provider: PROVIDER.into(),
+            provider: OPENAI_NAMESPACE.clone(),
             name: "search-docs".into(),
             definition: json!({"type":"file_search","vector_store_ids":["vs_fixture"]}),
         },
@@ -513,10 +516,13 @@ fn forced_hosted_tool_selects_the_native_type() {
 fn copies_preserve_unbound_native_items_and_omit_only_bound_data() {
     let mut r = base();
     let raw = json!({"type":"new_output","data":[42]});
-    let mut bound = OpaqueBlock::new(PROVIDER, json!({"type":"bound_output"}));
-    bound.binding = Some(ProviderBinding::model(PROVIDER, "fixture-model"));
+    let mut bound = OpaqueBlock::new(OPENAI_NAMESPACE.clone(), json!({"type":"bound_output"}));
+    bound.binding = Some(ProviderBinding::model(
+        OPENAI_NAMESPACE.clone(),
+        "fixture-model",
+    ));
     let unbound = OpaqueBlock {
-        provider: PROVIDER.into(),
+        provider: OPENAI_NAMESPACE.clone(),
         raw: raw.clone(),
         binding: None,
     };
@@ -573,7 +579,7 @@ fn nonreasoning_catalog_models_omit_replay_and_reject_active_controls() {
     let mut req = CanonicalRequest::new("gpt-4.1");
     let block = ReasoningBlock {
         encrypted: Some("opaque".into()),
-        binding: Some(ProviderBinding::provider(PROVIDER)),
+        binding: Some(ProviderBinding::provider(OPENAI_NAMESPACE.clone())),
         ..Default::default()
     };
     req.items.push(RequestItem::new(
@@ -617,15 +623,15 @@ fn authoritative_native_item_must_belong_to_the_bound_reasoning() {
             json!({"type":"reasoning","encrypted_content":"cipher","id":"rs"}),
         ),
         (
-            PROVIDER,
+            OPENAI_NAMESPACE.as_str(),
             json!({"type":"message","encrypted_content":"cipher","id":"rs"}),
         ),
         (
-            PROVIDER,
+            OPENAI_NAMESPACE.as_str(),
             json!({"type":"reasoning","encrypted_content":"changed","id":"rs"}),
         ),
         (
-            PROVIDER,
+            OPENAI_NAMESPACE.as_str(),
             json!({"type":"reasoning","encrypted_content":"cipher","id":"other"}),
         ),
     ] {
@@ -636,7 +642,7 @@ fn authoritative_native_item_must_belong_to_the_bound_reasoning() {
                 provider: provider.into(),
                 value: raw,
             }),
-            binding: Some(ProviderBinding::provider(PROVIDER)),
+            binding: Some(ProviderBinding::provider(OPENAI_NAMESPACE.clone())),
             ..Default::default()
         };
         req.items = vec![RequestItem::new("a", Item::assistant(vec![block.into()]))];
@@ -654,8 +660,8 @@ proptest! {
         let reasoning = ReasoningBlock {
             provider_id: Some("rs".into()),
             encrypted: Some(ciphertext),
-            binding: Some(ProviderBinding::provider(PROVIDER)),
-            native: Some(verona_content::block::NativePayload {provider: PROVIDER.into(), value: raw.clone()}),
+            binding: Some(ProviderBinding::provider(OPENAI_NAMESPACE.clone())),
+            native: Some(verona_content::block::NativePayload {provider: OPENAI_NAMESPACE.clone(), value: raw.clone()}),
             ..Default::default()
         };
         let bytes = serde_json::to_vec(&Item::assistant(vec![reasoning.into()])).unwrap();

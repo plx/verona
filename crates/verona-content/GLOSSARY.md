@@ -26,8 +26,8 @@ Shared terms and the Types table are in the
   (`crates/verona-content/src/block.rs`): the provider whose JSON format, or
   file store, the value is in. A lowerer omits a block from another provider
   and records the omission (`lower_opaque`,
-  `crates/verona-provider-anthropic/src/lower.rs`). It is a `String` today;
-  #785 gives these `provider` fields a type.
+  `crates/verona-provider-anthropic/src/lower.rs`). Like the binding, each
+  field holds a `verona_types::BindingNamespace`.
 - **Native payload**: `NativePayload`
   (`crates/verona-content/src/block.rs`), provider JSON kept verbatim so the
   same provider gets it back unchanged, as in `Citation.native` and

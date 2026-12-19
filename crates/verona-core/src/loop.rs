@@ -1073,7 +1073,7 @@ impl AgentLoop {
                 &mut model,
                 &self.providers.catalog,
                 choice,
-                dialect.extras_key(&adapter_id),
+                &dialect.extras_key(&adapter_id),
             );
         } else if self.providers.supports_structured_output(choice) {
             model.output_schema = self.output_schema.as_ref().map(|s| s.schema().clone());
