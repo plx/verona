@@ -17,6 +17,7 @@ pub(crate) mod r8;
 use std::collections::BTreeSet;
 use std::fmt;
 
+pub(crate) use crate::debt::family;
 use crate::scan::{Facts, Ty};
 
 /// Rule, subject and key, shared by the baseline and the exceptions.
@@ -79,11 +80,6 @@ impl fmt::Display for Finding {
             self.rule, self.path, self.line, self.message, self.hint
         )
     }
-}
-
-/// A rule code's family: the part before the first dot.
-pub(crate) fn family(rule: &str) -> &str {
-    rule.split_once('.').map_or(rule, |(family, _)| family)
 }
 
 #[derive(Debug)]
