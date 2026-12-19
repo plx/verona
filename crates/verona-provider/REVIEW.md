@@ -35,9 +35,12 @@ every adapter builds on.
   proxy setting, and no constructor skips them. A whole-body read has a byte
   limit. Today `HttpResponse::bytes` and `text` read without a limit, and each
   whole-body reader writes its own capped loop over `into_byte_stream` (#749).
-- `TokenBudget::charges` and the per-dimension arrays in `src/ratelimit.rs`
-  follow `Dimension::ALL` (`src/ratelimit/headers.rs`). Today they match it by
-  position (#788).
+- The per-dimension values in `src/ratelimit.rs`, such as
+  `TokenBudget::charges` and the buckets, are a `PerDimension`, read and
+  written by `Dimension` (`src/ratelimit/headers.rs`), never by position. A
+  new dimension is a new `Dimension` variant, and `Dimension::ALL` lists the
+  variants in declaration order, as a compile-time check in
+  `src/ratelimit.rs` requires.
 - A WebSocket failure keeps its cause, as `HttpError` does. Today `network` in
   `src/ws.rs` takes a `&'static str`, so connect, upgrade and write failures
   lose it (#791).

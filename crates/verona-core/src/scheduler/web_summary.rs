@@ -386,7 +386,7 @@ mod tests {
                 blocks: vec![ContentBlock::text(before), ContentBlock::text(after)],
                 ..DecodedResponse::default()
             };
-            response.incomplete.push(1);
+            response.incomplete.push(verona_types::BlockIndex::new(1));
             proptest::prop_assert!(answer(&response).is_none());
             response.incomplete.clear();
             response.blocks.insert(1, ToolCallBlock::new("x", "write", json!({})).into());

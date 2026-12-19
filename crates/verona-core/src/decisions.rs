@@ -76,7 +76,7 @@ pub enum ConsultationError {
     #[error("decision belongs to another session")]
     WrongSession,
     /// The immutable record could not be serialized or decoded.
-    #[error("decision data: {0}")]
+    #[error("decision data")]
     Data(#[from] serde_json::Error),
     /// Frozen approval data failed the shared evaluator's checks.
     #[error(transparent)]

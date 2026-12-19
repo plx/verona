@@ -35,6 +35,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   and `Secret` (a plain `String` until #755). Adapter ids stay `String`
   until #785. The `quota` of `HttpClient::execute_model` is a quota scope,
   not a registration key.
+- Number stream blocks with `BlockIndex` and summary parts with
+  `SummaryPartIndex` (`verona-types`). A provider's own index is a wire
+  index: an integer named `wire_index`, never a `BlockIndex`.
 - Build and read a `preamble:` source only with `RequestSourceRef::preamble`
   and `as_preamble` (`crates/verona-provider/src/request.rs`). An adapter
   reads no source but `ToolLoad::SEARCH_SOURCE`.

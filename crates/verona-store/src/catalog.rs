@@ -385,7 +385,7 @@ pub enum CatalogError {
     Journal(#[from] JournalError),
 
     /// The indexer could not read an event.
-    #[error("session {session}, event {seq}: the catalog indexer failed: {source}")]
+    #[error("session {session}, event {seq}: the catalog indexer failed")]
     Index {
         /// The session.
         session: SessionId,
@@ -422,11 +422,11 @@ pub enum CatalogError {
     Schema(#[from] SchemaError),
 
     /// A catalog migration failed.
-    #[error("catalog schema migration failed: {0}")]
+    #[error("catalog schema migration failed")]
     Migration(#[from] rusqlite_migration::Error),
 
     /// SQLite reported an error.
-    #[error("SQLite error in the catalog: {0}")]
+    #[error("SQLite error in the catalog")]
     Sqlite(#[from] rusqlite::Error),
 }
 

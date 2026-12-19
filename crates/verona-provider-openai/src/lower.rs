@@ -17,6 +17,7 @@ use verona_provider::request::{
 use verona_types::{BilledTokens, MediaType, ReasoningEffort};
 
 use crate::wire::{Body, sdk};
+use verona_types::error::ErrorChain;
 
 mod search;
 
@@ -131,7 +132,7 @@ pub(crate) fn bundled_catalog() -> Result<Arc<Catalog>, String> {
     static BUNDLED: LazyLock<Result<Arc<Catalog>, String>> = LazyLock::new(|| {
         verona_catalog::snapshot::bundled()
             .map(Arc::new)
-            .map_err(|error| error.to_string())
+            .map_err(|error| ErrorChain::new(&error).to_string())
     });
     BUNDLED.clone()
 }

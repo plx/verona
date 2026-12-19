@@ -128,7 +128,7 @@ impl Discovery {
 #[derive(Debug, Error)]
 pub enum DiscoverError {
     /// The working directory, root, or a path could not be resolved.
-    #[error("cannot resolve {path}: {source}")]
+    #[error("cannot resolve {path}")]
     Resolve {
         /// The path that could not be resolved.
         path: PathBuf,

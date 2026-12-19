@@ -116,7 +116,7 @@ pub enum RefreshError {
     #[error(transparent)]
     Invalid(#[from] CatalogError),
     /// A cache directory, lock or file could not be accessed.
-    #[error("catalog cache I/O: {0}")]
+    #[error("catalog cache I/O")]
     Io(#[from] io::Error),
 }
 
@@ -288,6 +288,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use serde_json::{Value, json};
+    use verona_types::error::ErrorChain;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
     fn feed(input: u32) -> Value {
@@ -469,11 +470,11 @@ mod tests {
         let mut stored: Value = serde_json::from_slice(&bytes).unwrap();
         stored["models"][0]["pricing"]["output"] = json!(-2);
         let error = Catalog::thaw(&serde_json::to_vec(&stored).unwrap()).unwrap_err();
+        // `CatalogError::Json`'s message leaves out serde's, so read the chain.
+        let chain = ErrorChain::new(&error).to_string();
         assert!(
-            error
-                .to_string()
-                .contains("US dollars per million tokens, not -2"),
-            "{error}"
+            chain.contains("US dollars per million tokens, not -2"),
+            "{chain}"
         );
     }
 

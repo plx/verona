@@ -132,7 +132,7 @@ pub enum PathsError {
     #[error("{HOME_ENV} must be an absolute path, got {0:?}")]
     RelativeHome(PathBuf),
     /// A filesystem operation on `path` failed.
-    #[error("{action} {path:?}: {source}")]
+    #[error("{action} {path:?}")]
     Io {
         /// What was being done, such as "create directory".
         action: &'static str,

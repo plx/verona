@@ -188,7 +188,7 @@ pub enum AttachmentError {
     #[error(transparent)]
     Client(#[from] HttpError),
     /// The HTTP fetch failed.
-    #[error("fetching attachment: {0}")]
+    #[error("fetching attachment")]
     Http(#[from] reqwest::Error),
     /// The file cannot be represented as text or supported media.
     #[error("unsupported binary attachment: {0}")]

@@ -83,10 +83,10 @@ impl AgentLoop {
             return None;
         }
         let definition = live.definition();
-        let id = definition.mcp_description_id.as_deref()?;
+        let id = definition.mcp_description_id?;
         Some(McpDescription {
             changed: self.setup.preamble.mcp_description_id(name) != Some(id),
-            id: id.to_owned(),
+            id,
             text: definition.description.clone(),
         })
     }
@@ -129,9 +129,7 @@ impl AgentLoop {
                 // gate. All other definition drift invalidates the load.
                 let mut expected = tool.clone();
                 expected.description.clone_from(&current.description);
-                expected
-                    .mcp_description_id
-                    .clone_from(&current.mcp_description_id);
+                expected.mcp_description_id = current.mcp_description_id;
                 current == &expected
             } else {
                 current == tool

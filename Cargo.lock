@@ -7433,6 +7433,7 @@ dependencies = [
  "verona-model",
  "verona-protocol",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7563,6 +7564,7 @@ dependencies = [
  "toml",
  "toml_edit 0.25.21+spec-1.1.0",
  "verona-testkit",
+ "verona-types",
 ]
 
 [[package]]
@@ -7790,7 +7792,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "blake3",
  "futures",
  "http",
  "jsonschema",
@@ -7813,6 +7814,7 @@ dependencies = [
  "verona-roles",
  "verona-tools",
  "verona-tools-session",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8241,6 +8243,7 @@ dependencies = [
  "tokio-util",
  "verona-catalog",
  "verona-model",
+ "verona-types",
 ]
 
 [[package]]

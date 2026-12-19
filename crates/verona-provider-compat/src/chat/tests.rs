@@ -15,7 +15,7 @@ use verona_provider::{
     http::HttpStatusError,
     request::{RequestItem, SystemBlock, ToolChoice, ToolDefinition},
 };
-use verona_types::BilledTokens;
+use verona_types::{BilledTokens, BlockIndex};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
@@ -461,7 +461,7 @@ async fn cancellation_after_a_delta_keeps_the_exact_partial_output() {
     };
     assert!(matches!(*cause, ProviderError::Cancelled));
     assert_eq!(decoded.blocks, [ContentBlock::text("partial")]);
-    assert_eq!(decoded.incomplete, [0]);
+    assert_eq!(decoded.incomplete, [BlockIndex::FIRST]);
     assert!(events.next().await.is_none());
 }
 

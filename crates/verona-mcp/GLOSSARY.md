@@ -39,8 +39,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   hints.
 - **Description cap and id**: a model-facing tool description starts with an
   untrusted-content notice and is cut to `MAX_DESCRIPTION_BYTES` (4096 bytes).
-  `ToolDefinition.mcp_description_id` is the BLAKE3 hex of the original
-  description and schemas, held as a `String`; #761 types it. The permission
+  `ToolDefinition.mcp_description_id` is the `McpDescriptionId` of the
+  original description and schemas, written as bare BLAKE3 hex. The permission
   matcher asks again when it changes.
 - **Deferred tools**: `deferred_names` returns each server's tools past its
   first 64, which stay out of the preamble; see inline limit in the

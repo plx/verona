@@ -22,6 +22,7 @@ use verona_model::transition::{
 use verona_provider_anthropic::client::AnthropicClient;
 use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;
+use verona_types::error::ErrorChain;
 
 fn session() -> Session {
     let env = SessionEnv::new(
@@ -918,7 +919,8 @@ fn a_later_call_id_collision_preserves_the_prefix_of_retained_thinking() {
         assert!(later.request.items.starts_with(&before.request.items));
         let adapter = AnthropicClient::new().unwrap();
         let refused = prepare(input, materializer, &NoHooks, &adapter, s.store()).unwrap_err();
-        assert!(refused.to_string().contains("reused"), "{refused}");
+        let refused = ErrorChain::new(&refused).to_string();
+        assert!(refused.contains("reused"), "{refused}");
     });
 }
 

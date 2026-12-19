@@ -23,7 +23,7 @@ use verona_protocol::{
     command::InputPart,
     event::{ErrorInfo, ErrorKind},
 };
-use verona_types::{LineNumber, LineRange};
+use verona_types::{LineNumber, LineRange, error::ErrorChain};
 
 /// Resolve the content from a recorded user receipt, even after a carry.
 /// Notices and peer messages can also be rendered in the user role (#665, #666).
@@ -124,7 +124,7 @@ impl Incoming {
                     let env = environment()?;
                     let mention = reference
                         .parse()
-                        .map_err(|e: AttachmentError| invalid(e.to_string()))?;
+                        .map_err(|e: AttachmentError| invalid(ErrorChain::new(&e).to_string()))?;
                     (env, mention)
                 }
                 // A literal path is never read as mention syntax. Its lines
@@ -151,13 +151,13 @@ impl Incoming {
                 Some(r) => r,
                 empty => empty.insert(
                     AttachmentResolver::new(env.as_ref(), AttachmentLimits::default())
-                        .map_err(|e| invalid(e.to_string()))?,
+                        .map_err(|e| invalid(ErrorChain::new(&e).to_string()))?,
                 ),
             };
             let attachment = resolver
                 .resolve(&mention)
                 .await
-                .map_err(|e| invalid(e.to_string()))?;
+                .map_err(|e| invalid(ErrorChain::new(&e).to_string()))?;
             blocks.extend(attachment.blocks.iter().cloned());
             attachments.push(attachment);
         }

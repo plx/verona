@@ -17,7 +17,7 @@ use std::fmt;
 use std::time::Duration;
 
 use verona_content::item::Role;
-use verona_types::ToolCallId;
+use verona_types::{BlockIndex, SummaryPartIndex, ToolCallId};
 
 use crate::event::DecodedResponse;
 use crate::request::RequestSourceRef;
@@ -325,29 +325,30 @@ pub enum EventSequenceError {
     /// A block started out of order. Indices count from zero in start order.
     #[error("block {found} started where block {expected} was due")]
     UnexpectedIndex {
-        /// The index due next.
+        /// The index due next, which is the number of blocks started so far.
+        /// A count, so it can exceed the last [`BlockIndex`].
         expected: usize,
         /// The index the event carried.
-        found: usize,
+        found: BlockIndex,
     },
     /// An event names a block that never started.
     #[error("block {index} was never started")]
     UnknownBlock {
         /// The index the event carried.
-        index: usize,
+        index: BlockIndex,
     },
     /// An event names a block that already stopped.
     #[error("block {index} has already stopped")]
     BlockStopped {
         /// The index the event carried.
-        index: usize,
+        index: BlockIndex,
     },
     /// A delta does not fit the block it targets, such as text for a tool
     /// call.
     #[error("a {delta} delta cannot apply to {block} block {index}")]
     DeltaMismatch {
         /// The block's index.
-        index: usize,
+        index: BlockIndex,
         /// The delta's kind.
         delta: &'static str,
         /// The block's kind.
@@ -357,11 +358,11 @@ pub enum EventSequenceError {
     #[error("summary part {found} of block {index} started where part {expected} was due")]
     SummaryPartOutOfOrder {
         /// The block's index.
-        index: usize,
-        /// The part due next.
+        index: BlockIndex,
+        /// The part due next, which is the number of parts started so far.
         expected: usize,
         /// The part the delta carried.
-        found: usize,
+        found: SummaryPartIndex,
     },
     /// The response stopped before it started.
     #[error("the response stopped before it started")]
@@ -370,7 +371,7 @@ pub enum EventSequenceError {
     #[error("the response stopped while blocks {open:?} were still open")]
     StopWithOpenBlocks {
         /// The indices of the open blocks, in order.
-        open: Vec<usize>,
+        open: Vec<BlockIndex>,
     },
     /// An event arrived after the response stopped.
     #[error("a {event} event arrived after the response stopped")]

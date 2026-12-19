@@ -21,7 +21,7 @@ use verona_protocol::{
 use verona_telemetry::init::{Redact, SecretList};
 use verona_tools::result::ToolError;
 use verona_tools_session::ask_user::{Answer, AnswerCheck, AnswerSource, Question, QuestionHost};
-use verona_types::Millis;
+use verona_types::{Millis, error::ErrorChain};
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -47,14 +47,16 @@ impl Settings {
             .map_err(failed)?
             .unwrap_or_default();
         if !(1..=4).contains(&settings.default_option) {
-            return Err(failed("ask_user.default_option must be 1 through 4"));
+            return Err(ToolError::failed(
+                "ask_user.default_option must be 1 through 4",
+            ));
         }
         Ok(settings)
     }
 }
 
-fn failed(error: impl std::fmt::Display) -> ToolError {
-    ToolError::failed(error.to_string())
+fn failed(error: impl std::error::Error) -> ToolError {
+    ToolError::failed(ErrorChain::new(&error).to_string())
 }
 fn invalid(error: impl std::fmt::Display) -> ErrorInfo {
     ErrorInfo::new(ErrorKind::InvalidCommand, error.to_string())
@@ -260,12 +262,9 @@ impl QuestionHost for Host {
         }
         let saved = self.writer.send_input(Arc::new(input), command).await;
         if let Some(receipt) = receipt {
-            let _ = receipt.send(
-                saved
-                    .as_ref()
-                    .map(|_| ())
-                    .map_err(|error| ErrorInfo::new(ErrorKind::Storage, error.to_string())),
-            );
+            let _ = receipt.send(saved.as_ref().map(|_| ()).map_err(|error| {
+                ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(error).to_string())
+            }));
         }
         saved.map_err(failed)?;
         Ok((answer, source))

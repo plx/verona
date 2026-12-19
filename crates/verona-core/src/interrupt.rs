@@ -407,12 +407,10 @@ impl AgentLoop {
 
 fn finished_output(partial: &verona_provider::event::DecodedResponse) -> Item {
     use verona_content::block::ContentBlock;
-    let blocks: Vec<_> = partial
-        .blocks
-        .iter()
-        .enumerate()
-        .filter(|(i, block)| {
-            !partial.incomplete.contains(i)
+    let blocks: Vec<_> = verona_types::BlockIndex::all()
+        .zip(&partial.blocks)
+        .filter(|(index, block)| {
+            !partial.incomplete.contains(index)
                 && matches!(
                     block,
                     ContentBlock::ToolCall(_) | ContentBlock::Reasoning(_) | ContentBlock::Text(_)

@@ -16,7 +16,7 @@ use verona_model::{
 };
 use verona_provider::request::{PreambleSource, RequestItem, SystemBlock, ToolLoad};
 use verona_store::objects::{ObjectError, ObjectStore};
-use verona_types::MediaType;
+use verona_types::{MediaType, error::ErrorChain};
 
 const INDEX_SOURCE: PreambleSource<'static> = PreambleSource::Block("capability-index");
 
@@ -213,7 +213,7 @@ pub(crate) fn materialize(
 ) -> Result<RequestItem, MaterializeError> {
     let object = store
         .get(reference.as_digest())
-        .map_err(|e| MaterializeError(e.to_string()))?;
+        .map_err(|e| MaterializeError(ErrorChain::new(&e).to_string()))?;
     decode_document(&object.bytes, entry, action)
 }
 

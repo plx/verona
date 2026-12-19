@@ -24,8 +24,7 @@ settings, and what it runs and serves.
   (`src/main.rs`) as `anyhow::Error` with their chain, and `dispatch` prints
   them once with `{error:#}`. Nothing on the way flattens a cause into text
   with `anyhow!("{e}")`, `.to_string()` or `format!`, and a `.context(..)`
-  message names only its own step. Today `dispatch` flattens the doctor's error
-  with `anyhow!("{e}")`, which drops its causes (#739).
+  message names only its own step.
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes

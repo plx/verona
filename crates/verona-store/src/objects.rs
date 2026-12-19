@@ -118,7 +118,7 @@ pub enum ObjectError {
         corruption: Corruption,
     },
     /// The backend failed to read or write.
-    #[error("object store I/O failed: {0}")]
+    #[error("object store I/O failed")]
     Io(#[from] io::Error),
 }
 
