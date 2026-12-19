@@ -18,9 +18,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   `openai`, for some models, get hosted search, so a `bedrock` or `vertex`
   request uses SearXNG or drops the tool.
 - **Search settings**: `Settings` in `search.rs`, the `[web_search]` section
-  (`hosted`, `searxng_url`). The URL must use HTTPS or a loopback IP literal,
-  with no credentials, query or fragment. #768 replaces this check with a
-  shared endpoint policy.
+  (`hosted`, `searxng_url`). `HttpEndpoint<SearchEndpoint>` requires HTTPS
+  off [loopback](../../docs/configuration.md#provider-endpoints) and rejects
+  credentials, queries, fragments and malformed web hosts.
 - **Prompted fetch**: a `web_fetch` call with a `prompt`
   (`crates/verona-tools-web/src/fetch.rs`). The page goes into the call's
   `SummaryInput`, never into the tool result; the host asks the summarizer

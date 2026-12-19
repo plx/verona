@@ -8,7 +8,6 @@ use std::{
 };
 use verona_catalog::model::{Catalog, Features, Modalities, Model, ModelKind, ModelStatus};
 use verona_config::{
-    layer::Origin,
     load::{Config, ConfigError},
     schema::CHAT_COMPLETIONS,
 };
@@ -66,15 +65,10 @@ impl Clients {
             .map_err(|mut error| {
                 // A serde message and the recorded -c argument can contain
                 // a URL or a header. Keep only the key and its location.
-                if let ConfigError::Invalid { message, at, .. } = &mut error {
+                if let ConfigError::Invalid { message, .. } = &mut error {
                     *message = "invalid chat_completions host settings".into();
-                    if let Some(source) = at
-                        && let Origin::Flag { text } = &mut source.origin
-                    {
-                        text.clear();
-                    }
                 }
-                error
+                error.without_override_value()
             })?
             .unwrap_or_default();
         let mut clients = Self {

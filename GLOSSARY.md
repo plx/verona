@@ -115,6 +115,7 @@ also reject queries and fragments.
 | `TlsOrLoopback` | Gemini, Azure `ResourceOrigin` | Loopback only. Azure further requires an IP literal for HTTP and an Azure resource host for HTTPS |
 | `LocalApiRoot` | Local discovery and local Chat Completions | Loopback only, including HTTPS. Both require a `/v1` root |
 | `Otlp` | `OtlpEndpoint` for trace export | Any host |
+| `SearchEndpoint` | SearXNG in `verona-tools-web`, with the web tools' text and host checks | Loopback only |
 
 `EnvSnapshot::base_url` (`crates/verona-config/src/env_snapshot.rs`) returns
 the provider's checked root or a `BaseUrlError` naming its variable.

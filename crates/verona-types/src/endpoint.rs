@@ -32,6 +32,16 @@ pub trait EndpointPolicy: Clone {
     /// Whether a fragment is permitted.
     const FRAGMENT: bool = false;
 
+    /// Check spelling restrictions before URL parsing can discard input,
+    /// such as control characters. A policy applied to an already parsed
+    /// root receives its normalized spelling.
+    ///
+    /// # Errors
+    /// Returns the rule the endpoint violates.
+    fn check_text(_input: &str) -> Result<(), InvalidEndpoint> {
+        Ok(())
+    }
+
     /// Check restrictions specific to this service.
     ///
     /// # Errors
@@ -131,6 +141,12 @@ pub enum InvalidEndpoint {
     /// Local servers use the versioned API root.
     #[error("expected a local API root ending in /v1")]
     LocalPath,
+    /// A search endpoint must obey the web tools' URL limits.
+    #[error("expected a web URL within the length limit and without control characters")]
+    WebText,
+    /// A web destination must have a concrete host.
+    #[error("expected a web host without wildcards or empty labels")]
+    WebHost,
 }
 
 /// An HTTP(S) endpoint validated for the service named by `P`.
@@ -150,6 +166,7 @@ impl<P: EndpointPolicy> HttpEndpoint<P> {
     /// # Errors
     /// Returns the first failed endpoint rule without quoting the input.
     pub fn new(input: &str) -> Result<Self, InvalidEndpoint> {
+        P::check_text(input)?;
         let url = Url::parse(input)?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(InvalidEndpoint::Scheme);
@@ -218,6 +235,7 @@ impl HttpEndpoint<ApiRoot> {
     /// # Errors
     /// Returns the first policy violation without quoting the URL.
     pub fn for_policy<P: EndpointPolicy>(self) -> Result<HttpEndpoint<P>, InvalidEndpoint> {
+        P::check_text(self.url.as_str())?;
         HttpEndpoint::check_policy(self.url)
     }
 

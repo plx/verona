@@ -10,8 +10,8 @@ use async_trait::async_trait;
 use http::{Method, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use url::{Host, Url};
-use verona_permissions::domain::destination;
+use url::Url;
+use verona_permissions::domain::{destination, valid_host, valid_url_text};
 use verona_provider::{
     http::{BodyError, HttpClient, HttpConfig},
     request::{CanonicalRequest, ToolSpec},
@@ -23,8 +23,9 @@ use verona_tools::{
     tool::Tool,
 };
 use verona_types::{
-    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, Blake3Digest, ByteSize, OPENAI_ADAPTER,
-    OPENAI_NAMESPACE, ReasoningEffort,
+    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, Blake3Digest, ByteSize, HttpEndpoint,
+    InvalidEndpoint, OPENAI_ADAPTER, OPENAI_NAMESPACE, ReasoningEffort,
+    endpoint::{EndpointPolicy, PlainHttp, TlsOrLoopback},
 };
 
 /// The shared name for native and harness web search.
@@ -34,23 +35,35 @@ const MAX_QUERY_CHARS: usize = 512;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_RESULTS: usize = 8;
 
+/// A `SearXNG` endpoint also obeys the web tools' text and host rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SearchEndpoint;
+
+impl EndpointPolicy for SearchEndpoint {
+    const HTTP: PlainHttp = TlsOrLoopback::HTTP;
+
+    fn check_text(input: &str) -> Result<(), InvalidEndpoint> {
+        valid_url_text(input)
+            .then_some(())
+            .ok_or(InvalidEndpoint::WebText)
+    }
+
+    fn check(url: &Url) -> Result<(), InvalidEndpoint> {
+        url.host_str()
+            .is_some_and(valid_host)
+            .then_some(())
+            .ok_or(InvalidEndpoint::WebHost)
+    }
+}
+
 /// Host settings. Neither interface is enabled by default.
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     /// Permit a supported provider to perform searches during inference.
     pub hosted: bool,
     /// A `SearXNG` search endpoint with JSON output enabled.
-    pub searxng_url: Option<String>,
-}
-
-impl std::fmt::Debug for Settings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Settings")
-            .field("hosted", &self.hosted)
-            .field("fallback", &self.searxng_url.is_some())
-            .finish()
-    }
+    pub searxng_url: Option<HttpEndpoint<SearchEndpoint>>,
 }
 
 /// BLAKE3 of the parsed fallback URL's `Url::as_str` bytes. Epochs have
@@ -60,7 +73,7 @@ impl std::fmt::Debug for Settings {
 struct SearchEndpointDigest(Blake3Digest);
 
 impl SearchEndpointDigest {
-    fn of(url: &Url) -> Self {
+    fn of(url: &HttpEndpoint<SearchEndpoint>) -> Self {
         Self(Blake3Digest::of(url.as_str().as_bytes()))
     }
 }
@@ -190,42 +203,24 @@ fn responses_search(model: &str, effort: Option<ReasoningEffort>) -> bool {
 
 /// The local search implementation. A hosted-only registration is a
 /// placeholder and never sends a local request.
+#[derive(Debug)]
 pub struct WebSearch {
     registration: Registration,
-    fallback: Option<(Url, HttpClient)>,
-}
-
-impl std::fmt::Debug for WebSearch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WebSearch")
-            .field("registration", &self.registration)
-            .finish_non_exhaustive()
-    }
+    fallback: Option<(HttpEndpoint<SearchEndpoint>, HttpClient)>,
 }
 
 impl WebSearch {
-    /// Validate the host's settings and return a tool only when enabled.
+    /// Return a tool only when the host enabled it.
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid endpoints or transport configuration.
+    /// Returns an error for invalid transport configuration.
     pub fn configured(settings: Settings) -> Result<Option<Self>, ToolError> {
         Self::build(settings, HttpConfig::default())
     }
 
     fn build(settings: Settings, mut config: HttpConfig) -> Result<Option<Self>, ToolError> {
-        let fallback = if let Some(raw) = settings.searxng_url {
-            let url = destination(&json!({"url":raw})).filter(|url| {
-                let loopback = match url.host() {
-                    Some(Host::Ipv4(ip)) => ip.is_loopback(),
-                    Some(Host::Ipv6(ip)) => ip.is_loopback(),
-                    _ => false,
-                };
-                (url.scheme() == "https" || loopback)
-                    && url.query().is_none() && !raw.contains('#')
-            }).ok_or_else(|| ToolError::invalid_arguments(
-                "web_search.searxng_url needs HTTPS or a loopback IP and no credentials, query or fragment.",
-            ))?;
+        let fallback = if let Some(url) = settings.searxng_url {
             config.max_error_body_bytes = 0;
             let client = HttpClient::single_request(config)
                 .map_err(|_| ToolError::failed("Could not configure web search transport."))?;
@@ -258,7 +253,7 @@ impl WebSearch {
             .fallback
             .as_ref()
             .ok_or_else(|| ToolError::permission_denied("No local search API configured."))?;
-        let mut url = base.clone();
+        let mut url = base.as_url().clone();
         url.query_pairs_mut()
             .append_pair("q", query)
             .append_pair("format", "json");

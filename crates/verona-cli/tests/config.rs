@@ -148,10 +148,18 @@ fn report(cmd: &mut Command, status: i32) -> Value {
 }
 
 #[test]
-fn rejected_chat_urls_keep_the_key_and_location_without_the_override_value() {
+fn rejected_urls_keep_the_key_and_location_without_the_override_value() {
+    for key in [
+        r#"chat_completions."local.dev".base_url"#,
+        "web_search.searxng_url",
+    ] {
+        check_rejected_url(key);
+    }
+}
+
+fn check_rejected_url(key: &str) {
     let project = Project::new();
     let url = "https://fixture:private@example.invalid/v1";
-    let key = r#"chat_completions."local.dev".base_url"#;
     project.write(
         "home/config/config.toml",
         &format!("# host\n{key}='{url}'\n"),

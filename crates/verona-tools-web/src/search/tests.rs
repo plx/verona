@@ -12,7 +12,7 @@ fn tool(endpoint: String) -> WebSearch {
     WebSearch::build(
         Settings {
             hosted: true,
-            searxng_url: Some(endpoint),
+            searxng_url: Some(endpoint.try_into().unwrap()),
         },
         HttpConfig {
             proxy: ProxyConfig::Disabled,
@@ -148,20 +148,36 @@ async fn only_the_host_selects_a_destination() {
             .await
             .is_err()
     );
+}
+
+#[test]
+fn search_roots_are_checked_when_the_host_settings_are_read() {
+    let settings =
+        |url: &str| serde_json::from_value::<Settings>(json!({"hosted":true,"searxng_url":url}));
+    for accepted in [
+        "http://LOCALHOST/search",
+        "http://127.0.0.2/search",
+        "http://[::1]:8080/search",
+        "https://example.org/search",
+    ] {
+        assert!(
+            WebSearch::configured(settings(accepted).unwrap())
+                .unwrap()
+                .is_some()
+        );
+    }
     for invalid in [
         "file:///search",
         "http://example.com/search",
         "https://user:secret@example.com/search",
         "https://example.org/?key=secret",
         "https://example.org/#fragment",
+        "https://*.example.org/search",
+        "https://example..org/search",
+        "https://example.org/\tsearch",
+        &format!("https://example.org/{}", "a".repeat(8192)),
     ] {
-        let result = WebSearch::configured(Settings {
-            hosted: true,
-            searxng_url: Some(invalid.into()),
-        });
-        let Err(err) = result else {
-            panic!("invalid search API")
-        };
+        let err = settings(invalid).unwrap_err();
         assert!(!err.to_string().contains("secret"));
     }
 }

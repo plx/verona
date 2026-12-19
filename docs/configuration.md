@@ -461,8 +461,10 @@ When hosted search is off or unavailable for the selected model or policy,
 Verona can offer the ordinary `web_search` tool. It sends one GET request
 with `q` and `format=json` to the configured [SearXNG API](https://docs.searxng.org/dev/search_api.html).
 Enable JSON output on that service. Use an HTTPS endpoint without
-credentials, a query or a fragment. For a local service, HTTP on a
-loopback IP also works. Redirects are refused. Queries are limited to
+credentials, a query or a fragment. HTTP also works on
+[loopback](#provider-endpoints), including `localhost`. Verona checks
+`web_search.searxng_url` when it reads the host settings and names the
+key in validation errors. Redirects are refused. Queries are limited to
 512 characters, downloads to 1 MiB and requests to 15 seconds. The tool
 returns up to eight untrusted titles, URLs and snippets. In default mode
 it requires approval or a matching allow rule. Plan mode denies the call.
