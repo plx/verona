@@ -27,9 +27,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Mode and decision**: `PermissionMode`
   (`crates/verona-types/src/permission.rs`) is the baseline for a call no
   rule settles. `Matcher::decide` returns a `Decision`: an effect, its
-  `Reason`, and the mode applied and requested.
-  The order of steps is in the module docs of
-  `crates/verona-permissions/src/matcher.rs`.
+  `Reason`, and the mode applied and requested. The order of steps is in
+  the module docs of `crates/verona-permissions/src/matcher.rs`.
 - **Tool info**: `ToolInfo`, the permission view of a tool: `read_only`,
   `edits_files`, `path_args`, `command_arg` and `opaque_shell`. `tool_info`
   (`crates/verona-core/src/scheduler.rs`) fills it by matching tool names;

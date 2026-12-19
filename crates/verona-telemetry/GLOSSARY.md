@@ -31,8 +31,8 @@ words.
 - **Span outcome**: `Outcome` (`crates/verona-telemetry/src/span.rs`): `ok`,
   `error` or `cancelled`. It is not `verona_model::outcome::Outcome`, an
   attempt's outcome (spec 9). The OTLP export also ends spans as `transferred`
-  or `detached`, as bare strings (`crates/verona-telemetry/src/export.rs`);
-  #782 closes the set.
+  or `detached`, the two values `ExportOutcome`
+  (`crates/verona-telemetry/src/export.rs`) adds to these three.
 - **Operation kind**: `OperationKind`: `tool`, `script`, `job` or `other`.
   The export records `tool` only for a registered tool name, and otherwise
   `other` with the name `unknown`.

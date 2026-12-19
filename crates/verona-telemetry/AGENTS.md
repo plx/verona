@@ -28,8 +28,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   and never fails a commit.
 - Change a span name or field in three places together: the table in
   `crates/verona-telemetry/src/span.rs`, `span::names` or `span::fields`,
-  and `docs/user-guide.md`. Today the export also ends spans as
-  `"transferred"` or `"detached"`, strings outside `Outcome` (#782).
+  and `docs/user-guide.md`. The export also ends spans as `transferred` or
+  `detached`, the two values its `ExportOutcome`
+  (`crates/verona-telemetry/src/export.rs`) adds to `Outcome`'s.
 - `Exporter::otlp` refuses an endpoint with credentials, a query or a
   fragment, and its errors never include the URL. Today the check is
   written by hand (#768).

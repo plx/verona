@@ -39,9 +39,9 @@
 //! ```
 //!
 //! Stable rustdoc does not check which error a `compile_fail` example hits.
-//! CI's pinned-nightly job checks the error code each one names (#849), but
-//! not the line that hits it. The two examples differ only in their last
-//! line, so the second fails there and nowhere else.
+//! CI's pinned-nightly job checks the error code it names (#849), but not
+//! the line that hits it. The two examples differ only in their last line,
+//! so the second fails there and nowhere else.
 //!
 //! # Rules
 //!

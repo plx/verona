@@ -14,8 +14,7 @@ to `verona-context`.
   serialize as 0, and a window's `start` of 0 still reads as line 1.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))
 - A limit the model sees is enforced in the unit its schema advertises.
-  `archive_search` counts characters, as its `maxLength` does. Today
-  `tool_search` advertises 256 characters and checks 256 bytes (#738).
+  `archive_search` and `tool_search` count characters, as `maxLength` does.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))
 - `place` (`src/cache.rs`) depends only on the request and the previous
   plan. A change to the element order or the mark priorities in its module

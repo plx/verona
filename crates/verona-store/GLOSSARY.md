@@ -31,8 +31,8 @@ Shared terms and the Types table are in the
 - **Project store**: `ProjectStore` (`crates/verona-store/src/layout.rs`)
   keeps one project data directory: `sessions/<session_id>.db` per session,
   `objects/` and `catalog.db`. It implements `Journal` by routing each session
-  to its own file. `crates/verona-config/src/paths.rs` defines the same names
-  again; #753 keeps one definition.
+  to its own file. `verona-config` names only the directory
+  (`ProjectDataPaths`), and `layout.rs` names everything in it.
 - **Writer lease**: `ProjectStore::try_session_writer` locks
   `sessions/<session_id>.writer-lock`, and `SessionReservation`
   (`crates/verona-store/src/sessions.rs`) holds it until dropped. A second
@@ -42,7 +42,7 @@ Shared terms and the Types table are in the
   links such as `continued_from` and `cites`
   (`crates/verona-store/src/catalog.rs`). Each `SessionRecord` keeps the last
   `Seq` indexed, so the catalog can lag the journals and catch up.
-  `SessionRecord.status` is a `String`; #782 types it.
+  `SessionRecord.status` is `verona-model`'s `SessionStatus`.
 - **Projection tables**: the per-session `projection_*` tables that
   `Projector` updates inside each append's transaction by running the
   model's reducer (`crates/verona-store/src/projections.rs`). If the reducer
@@ -54,7 +54,7 @@ Shared terms and the Types table are in the
   `crates/verona-store/src/sessions.rs`). Archive search is a separate
   full-text index of messages, content, notes, outcomes and exports
   (`ArchiveQuery`, `ArchiveHit`, `crates/verona-store/src/search.rs`).
-  `ArchiveHit.kind` is a `String`; #782 types it.
+  `ArchiveHit.kind` is an `ArchiveRecordKind`.
 - **Bundle**: a portable export of one session, one JSON record per line: a
   header, the journal events, one record per reachable object, then a
   trailer (`ProjectStore::export_session`,

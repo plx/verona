@@ -30,6 +30,6 @@ to `verona-tools-session`.
   wins over a pending answer. `QuestionHost::ask` returns after the answer is
   recorded, and an `AnswerCheck` error carries no private form values. Two to
   four options match the `[ask_user]` `default_option` range of 1 to 4
-  (`docs/configuration.md`). Today the operation is passed as `&str` (#779).
+  (`docs/configuration.md`).
 - Text limits are counted in characters, as the schemas' `maxLength` counts.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))

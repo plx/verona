@@ -32,9 +32,9 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   a missing object leaves out a label and never fails a commit.
 - Span names and fields change in three places together: the table in
   `src/span.rs`, the constants in `span::names` and `span::fields`, and
-  [the user guide](../../docs/user-guide.md#read-local-session-traces). Today
-  the export also ends spans as `transferred` or `detached`, bare strings
-  outside `Outcome` (`src/export.rs`) (#782).
+  [the user guide](../../docs/user-guide.md#read-local-session-traces). The
+  export also ends spans as `transferred` or `detached`, the two values
+  `ExportOutcome` (`src/export.rs`) adds to `Outcome`'s.
 - `Exporter::otlp` refuses an endpoint with credentials, a query or a fragment,
   and its errors never include the URL. Today the check is written by hand
   (#768), and the CLI flag reaches it only when an engine is built (#736).

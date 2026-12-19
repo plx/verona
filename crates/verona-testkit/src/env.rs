@@ -2,10 +2,10 @@
 //!
 //! A test that can rewrite its checked-in files instead of comparing with
 //! them, a harness that can record instead of replay, a test that can keep
-//! its scratch project, or a test that calls a live service only when told
-//! to asks [`flag`] whether its switch is on. Every switch therefore reads
-//! its value the same way: unset, empty, `0`, `false`, `no` and `off` mean
-//! off, and any other value means on.
+//! its scratch project, or a test that may call a live service asks
+//! [`flag`] whether its switch is on. Every switch therefore reads its
+//! value the same way: unset, empty, `0`, `false`, `no` and `off` mean off,
+//! and any other value means on.
 //!
 //! | Variable | When on |
 //! | --- | --- |

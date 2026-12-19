@@ -22,8 +22,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   failed probe are errors (`Settings::open`), never an unconfined shell.
 - `Ask` egress and a write retry need a live `AllowOnce` answer for this
   operation that is neither remembered nor a fallback. Today
-  `bind_egress` and `approved_retry` take the operation as `&str` and
-  compare it with the answer's id as text (#779, then #780).
+  `bind_egress` and `approved_retry` compare the answer's id with the
+  operation id's text (#780).
 - Plan mode gets the read profile and no egress, bypass never widens the
   writable root, and a proxy and a retry grant never combine.
 - Change the worker arguments (`--verona-nono-v2-*`) in `Sandbox::bind`,
@@ -41,7 +41,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- The operation id is `&str` until #779, and its match with
+- The operation id is `verona_model`'s `OperationId`, and its match with
   `ApprovalOutcome.id` compares text until #780. A domain is an exact
   lowercase `String` that `valid_domain` checks; check every new domain
   input the same way.

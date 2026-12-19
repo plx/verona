@@ -41,7 +41,7 @@ to `verona-permissions`.
   so async code calls it on a blocking thread, as `persist_approval` does. It
   edits TOML in place, keeps comments, replaces the file atomically, and
   refuses a symlink for shared-project scope. It writes the file the loader
-  reads. Today it builds the user file path itself (#753).
+  reads, at the paths `StorageLayout` gives.
 - Claude rule import (`src/claude.rs`) rejects a whole list that holds any
   unsupported entry. Each Claude tool covers every Verona tool that does the
   same thing. Today a bare `Edit` covers only `edit`, while `Edit(path)` covers

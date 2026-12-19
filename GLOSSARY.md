@@ -38,10 +38,11 @@ session model; this file points to it instead of repeating it.
   changes its text form, updates the row in the same PR. The PR that lands a
   planned change also updates the term and removes its issue from the
   Planned change cell.
-- #726 will enforce the table. It will fail when the table does not parse,
-  when a row's file is gone or no longer defines its type, and when a type
-  that has a row is defined with `pub` anywhere other than the row's file and
-  its allowed mirrors.
+- The conventions test enforces the table
+  (`crates/verona-core/tests/conventions/rules/glossary.rs`, #726). It fails
+  when the table does not parse, when a row's file is gone or no longer
+  defines its type, and when a type that has a row is defined with `pub`
+  anywhere other than the row's file and its allowed mirrors.
 
 ## Terms
 
@@ -236,11 +237,11 @@ The spec defines these. Their ids are in `verona_model::id`.
 
 ### Operation, approval and command ids
 
-- **Operation id**: `OperationId` (spec 2). At the tool, exec, sandbox, MCP
-  and ACP boundaries it travels as a string, such as
-  `ToolContext::operation_id() -> &str`
-  (`crates/verona-tools/src/context.rs`), and is parsed back where needed
-  (`crates/verona-core/src/questions.rs`). #779 types those boundaries.
+- **Operation id**: `OperationId` (spec 2). The tool, exec, sandbox and MCP
+  boundaries pass it typed, as `ToolContext::operation_id`
+  (`crates/verona-tools/src/context.rs`) and `QuestionHost::ask`
+  (`crates/verona-tools-session/src/ask_user.rs`) do. ACP sends its text as
+  the tool call id (`crates/verona-acp/src/events.rs`).
 - **Approval id**: `ApprovalId` names one approval request; the answer names
   the same id. The scheduler mints it from the operation id's text
   (`ApprovalRequest::new(id.to_string(), ..)` in
@@ -316,10 +317,9 @@ The spec defines these. Their ids are in `verona_model::id`.
   `Option<LineNumber>` and keeps writing 0 (`SpillPage` in
   `crates/verona-context/src/spill.rs`).
 - JSON Schema `maxLength` counts characters, so a limit that a tool's schema
-  advertises with `maxLength` is checked in characters. `archive_search` does
-  this (`crates/verona-context/src/archive.rs`). `tool_search` checks bytes
-  against a `maxLength` of the same number
-  (`crates/verona-context/src/tool_search.rs`), which #738 fixes.
+  advertises with `maxLength` is checked in characters. `archive_search`
+  (`crates/verona-context/src/archive.rs`) and `tool_search`
+  (`crates/verona-context/src/tool_search.rs`) do this.
 - **Byte size**: `ByteSize` (`crates/verona-types/src/byte_size.rs`), a
   count of bytes in a `u64`. Its `Display` is exact, in the largest unit
   that divides it: `32 KiB`, `1 MiB`, `1500 bytes`. A measured size, such

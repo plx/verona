@@ -39,8 +39,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Paths are `PathBuf`, the operation and session ids are `&str`
-  (`ShellEgress::open`, `Environment::session_login`) until #779, the
+- Paths are `PathBuf`, the operation and session ids are `OperationId`
+  and `SessionId` (`ShellEgress::open`, `Environment::session_login`), the
   `LoginSnapshot` digest is a hex `String` until #761, and variable names
   are strings until #769.
 
