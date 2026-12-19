@@ -19,6 +19,12 @@ Supported environments and native Windows gaps are listed in the [platform matri
 
 ## Development
 
+Before adding shared behavior, follow the
+[owner search](.agents/skills/verona-coherence/SKILL.md). Run
+`just owners ModelId` from the checkout to find definitions, callers,
+crate notes and tests. Append `all` for the full list. This uses Git
+and Python 3 locally.
+
 Rust comes from rustup. `rust-toolchain.toml` pins the exact compiler version,
 with `rustfmt` and `clippy`, so local builds, the git hooks and CI all agree.
 Dependabot opens PRs to bump it.
