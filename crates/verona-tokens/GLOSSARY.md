@@ -46,7 +46,10 @@ table are in the [root glossary](../../GLOSSARY.md).
   the provider reported and returns a `Reconciliation`, whose `margin` is an
   inclusive tolerance in tokens. `InputEstimate::calibrate` applies a previous
   reconciliation's overhead once, and only when provider, model, tokenizer
-  family and preamble override match.
+  family and preamble override match. For an auxiliary request the flattened
+  `preamble_override` field holds a [`PreambleDigest`](../../GLOSSARY.md#digests)
+  in the `blake3:` form. Ordinary requests omit it. A malformed field
+  makes the observation ineligible for calibration.
 - **Fit to budget**: `fit_to_budget` (`crates/verona-tokens/src/estimator.rs`)
   returns a prefix of a text, cut on a `char` boundary, whose count never
   exceeds a token budget; it is the longest such prefix when counts grow with

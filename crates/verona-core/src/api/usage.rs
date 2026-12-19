@@ -14,7 +14,7 @@ use verona_types::ModelId;
 use super::transcript::{frozen_identity, read_object};
 use super::{ApiError, SessionReader};
 use crate::r#loop::FailureRecord;
-use crate::retry::{TransportAttempt, TransportOutcome};
+use crate::retry::TransportOutcome;
 
 impl SessionReader {
     /// Collects observed token usage for invocation, session, role and run
@@ -98,6 +98,13 @@ fn recorded_response(
     store: &dyn ObjectStore,
     record: &InvocationRecord,
 ) -> Result<Option<DecodedResponse>, ApiError> {
+    // Invalid optional calibration evidence does not invalidate an observed
+    // response or its billable usage.
+    #[derive(serde::Deserialize)]
+    struct Observed {
+        outcome: TransportOutcome,
+    }
+
     if let Some(reference) = record.output_ref {
         return read_object(store, reference).map(Some);
     }
@@ -110,7 +117,7 @@ fn recorded_response(
     let Some(last) = record.transport_attempts.last() else {
         return Ok(None);
     };
-    let observed: TransportAttempt = read_object(store, *last)?;
+    let observed: Observed = read_object(store, *last)?;
     match observed.outcome {
         TransportOutcome::Succeeded { output_ref } => read_object(store, output_ref).map(Some),
         TransportOutcome::GaveUp { error_ref, .. }

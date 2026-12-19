@@ -104,6 +104,150 @@ fn attempts(session: &Session, invocation: InvocationId) -> Vec<TransportAttempt
         .collect()
 }
 
+// Written by the pre-#1003 serializer, including the flattened prediction.
+const ORDINARY: &[u8] = br#"{"number":1,"max_attempts":2,"elapsed":{"secs":0,"nanos":13000000},"input_reconciliation":{"provider":"one","model":"alpha","family":"heuristic","baseline":16,"estimated":16,"reported":100,"absolute_error":84,"margin":16,"outside_margin":true},"outcome":{"type":"succeeded","output_ref":"blake3:211ae55feb69ca7643337c821df25bce92b52d32d59c1dceadbfbe484b957ecb"}}"#;
+const AUXILIARY: &[u8] = br#"{"number":1,"max_attempts":2,"elapsed":{"secs":0,"nanos":13000000},"input_reconciliation":{"provider":"one","model":"alpha","family":"heuristic","preamble_override":"blake3:b4cd7db558b3aa614548482baad94fe6db833d355d706550cf2e2829736ae0fb","baseline":16,"estimated":16,"reported":100,"absolute_error":84,"margin":16,"outside_margin":true},"outcome":{"type":"succeeded","output_ref":"blake3:211ae55feb69ca7643337c821df25bce92b52d32d59c1dceadbfbe484b957ecb"}}"#;
+
+#[test]
+fn attempts_keep_their_omitted_and_prefixed_preamble_digests() {
+    let h = harness(vec![], vec![]);
+    let mut request = CanonicalRequest::new("alpha");
+    request
+        .preamble
+        .system
+        .push(verona_provider::request::SystemBlock::new(
+            "summary",
+            "Summarize the session.",
+        ));
+    for (auxiliary, original) in [(false, ORDINARY), (true, AUXILIARY)] {
+        let prediction = h
+            .agent
+            .input_estimate(
+                &request,
+                &"one".into(),
+                &AdapterInfo::new("adapter-one", "test"),
+                h.agent.session().epoch().unwrap().preamble_ref,
+                auxiliary,
+            )
+            .unwrap();
+        let attempt = TransportAttempt {
+            number: 1,
+            max_attempts: 2,
+            elapsed: Duration::from_millis(13),
+            input_reconciliation: Some(
+                prediction.reconcile(BilledTokens::new(100), BilledTokens::new(16)),
+            ),
+            provider_health: None,
+            outcome: TransportOutcome::Succeeded {
+                output_ref: ObjectRef::of(b"done"),
+            },
+        };
+        assert_eq!(serde_json::to_vec(&attempt).unwrap(), original);
+        assert_eq!(
+            serde_json::from_slice::<TransportAttempt>(original).unwrap(),
+            attempt
+        );
+        assert_eq!(
+            TransportAttempt::reconciliation_from(original),
+            attempt.input_reconciliation
+        );
+    }
+}
+
+#[test]
+fn malformed_preamble_evidence_is_ineligible_for_calibration() {
+    use serde_json::{Value, json};
+    let mut attempt: Value = serde_json::from_slice(AUXILIARY).unwrap();
+    let prefixed = attempt["input_reconciliation"]["preamble_override"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for bad in [
+        json!(prefixed.strip_prefix("blake3:").unwrap()),
+        json!(prefixed.to_uppercase()),
+        json!("blake3:short"),
+        json!("alternate-system-and-tools"),
+        Value::Null,
+        json!(42),
+    ] {
+        attempt["input_reconciliation"]["preamble_override"] = bad;
+        let bytes = serde_json::to_vec(&attempt).unwrap();
+        assert_eq!(TransportAttempt::reconciliation_from(&bytes), None);
+    }
+}
+
+#[test]
+fn an_invalid_override_cannot_train_the_main_request_after_reopen() {
+    use verona_provider::event::Usage;
+
+    let mut h = harness(vec![], vec![]);
+    let agent = &mut h.agent;
+    let settings = agent.session().settings().unwrap();
+    let choice = agent
+        .providers
+        .candidates_at(&settings, &settings.role, agent.session().env().clock.now())
+        .unwrap()
+        .primary;
+    let turn = agent.prepare(&choice, &settings, None).unwrap();
+    let dispatch = agent
+        .record_prepared(&turn.prepared, &choice, None, None, false)
+        .unwrap();
+
+    // Only omission means the epoch's preamble. A malformed field must
+    // never turn an auxiliary observation into a main-request sample.
+    let mut attempt: serde_json::Value = serde_json::from_slice(AUXILIARY).unwrap();
+    attempt["input_reconciliation"]["preamble_override"] = serde_json::Value::Null;
+    let response = DecodedResponse {
+        usage: Usage {
+            input_tokens: Some(100),
+            output_tokens: Some(3),
+            ..Usage::default()
+        },
+        ..DecodedResponse::default()
+    };
+    attempt["outcome"]["output_ref"] =
+        serde_json::json!(agent.session().put_json(&response).unwrap());
+    let reference = agent.session().put_json(&attempt).unwrap();
+    agent
+        .progress(
+            dispatch,
+            dispatch.intent,
+            InvocationProgress::DispatchAttempted {
+                attempt_ref: Some(reference),
+            },
+        )
+        .unwrap();
+
+    let session = agent.session();
+    let mut reopened = Session::open(session.env().clone(), session.id()).unwrap();
+    // The dispatch was observed before the terminal fact could be recorded.
+    let reader = reopened.reader();
+    let usage = reader.usage().unwrap();
+    assert_eq!(
+        usage.invocations[&dispatch.invocation].usage,
+        response.usage
+    );
+    crate::recovery::reconcile(&mut reopened).unwrap();
+    assert_eq!(reader.usage().unwrap(), usage);
+    let resumed = AgentLoop::start_with_providers(
+        reopened,
+        agent.setup.clone(),
+        None,
+        agent.providers.clone(),
+    )
+    .unwrap();
+    let estimate = resumed
+        .input_estimate(
+            &turn.prepared.request,
+            &choice.provider,
+            &turn.provider.adapter.info(),
+            turn.prepared.input.preamble_ref,
+            false,
+        )
+        .unwrap();
+    assert_eq!(estimate, turn.estimate);
+}
+
 #[tokio::test]
 async fn overload_then_success_reuses_exact_bytes_and_journals_the_server_delay() {
     let delay = Duration::from_millis(12);

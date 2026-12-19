@@ -372,7 +372,8 @@ impl AgentLoop {
             model: request.model.clone(),
             family: estimator.family().clone(),
             preamble_override: if auxiliary {
-                Some(self.session.put_json(&request.preamble)?.to_string())
+                let reference = self.session.put_json(&request.preamble)?;
+                Some((*reference.as_digest()).into())
             } else {
                 None
             },
