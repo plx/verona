@@ -61,20 +61,15 @@ fn ordinary(
         if pdf && !inputs.pdfs {
             return Err(unsupported("Gemini PDF input for this model"));
         }
-        if !inputs.images
-            && (matches!(block, ContentBlock::Image(_))
-                || media_type
-                    .type_name()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("image")))
-        {
+        if !inputs.images && (matches!(block, ContentBlock::Image(_)) || media_type.is_image()) {
             return Err(unsupported("Gemini image input for this model"));
         }
     }
     let mut part = json!({"inlineData":{"mimeType":media_type,"data":data}});
     if let Some(title) = title {
-        // Tool PDF receipts carry a filename. Only the native response
-        // blob for a cataloged PDF model receives it as a display name.
-        if !in_reply || !pdf {
+        // Retained tool files carry a name. Only a cataloged, supported
+        // image or PDF in a native function response can carry it here.
+        if !in_reply || !(pdf || media_type.is_image()) {
             return Err(unsupported("Gemini document title"));
         }
         part["inlineData"]["displayName"] = json!(title);

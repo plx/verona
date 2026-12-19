@@ -230,6 +230,13 @@ impl MediaType {
         self.names().map(|(type_name, _)| type_name)
     }
 
+    /// Whether this is a recognized image type, ignoring case and parameters.
+    #[must_use]
+    pub fn is_image(&self) -> bool {
+        self.type_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("image"))
+    }
+
     /// The subtype name, the part of the [essence](Self::essence) after
     /// `/`, in the case it was given: `PNG` for `Image/PNG; name=chart.png`.
     /// `None` for an unrecognized value.
@@ -540,6 +547,8 @@ mod tests {
             assert!(media_type.essence().is_some());
         }
         assert!(recorded("image/PNG").is(&MediaType::IMAGE_PNG));
+        assert!(recorded("Image/PNG; name=chart.png").is_image());
+        assert!(!recorded("application/pdf; name=image.png").is_image());
     }
 
     #[test]
@@ -555,6 +564,7 @@ mod tests {
             assert_eq!(String::from(media_type.clone()), text);
             assert_eq!(media_type.essence(), None);
             assert_eq!(media_type.type_name(), None);
+            assert!(!media_type.is_image());
             assert_eq!(media_type.subtype_name(), None);
             assert_eq!(media_type.validate(), MediaType::new(text).map(|_| ()));
             assert!(MediaType::new(text).is_err());

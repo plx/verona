@@ -1,4 +1,4 @@
-//! Fit retained tool media to the target model without changing its canonical receipt (#227, #1018).
+//! Fit retained tool media without changing the receipt (#227, #1018, #1047).
 
 use verona_content::block::{ContentBlock, MediaSource};
 use verona_provider::{
@@ -16,10 +16,10 @@ struct Cost {
 }
 
 impl Cost {
-    fn of(block: &ContentBlock) -> Self {
-        let (source, images) = match block {
-            ContentBlock::Image(image) => (&image.source, 1),
-            ContentBlock::Document(document) => (&document.source, 0),
+    fn of(block: &ContentBlock, media: Option<Media<'_>>) -> Self {
+        let source = match block {
+            ContentBlock::Image(image) => &image.source,
+            ContentBlock::Document(document) => &document.source,
             ContentBlock::Opaque(block) if block.raw["type"] == "image" => {
                 return Self {
                     images: 1,
@@ -28,22 +28,18 @@ impl Cost {
             }
             _ => return Self::default(),
         };
-        let (bytes, pages) = match source {
-            MediaSource::Base64 { media_type, data } => {
-                let pages = if images == 0 && is_pdf(media_type) {
-                    // The adapter handles invalid source attachments. Unreadable
-                    // tool PDFs cannot displace a valid native page window.
-                    pdf_page_count(data).unwrap_or(usize::MAX)
-                } else {
-                    0
-                };
-                (data.len(), pages)
-            }
-            MediaSource::Text { text, .. } => (text.len(), 0),
-            MediaSource::Url { .. } | MediaSource::File { .. } => (0, 0),
+        let bytes = match source {
+            MediaSource::Base64 { data, .. } => data.len(),
+            MediaSource::Text { text, .. } => text.len(),
+            MediaSource::Url { .. } | MediaSource::File { .. } => 0,
+        };
+        let pages = match media {
+            // Unreadable tool PDFs cannot displace a valid native page window.
+            Some(Media::Pdf(data)) => pdf_page_count(data).unwrap_or(usize::MAX),
+            _ => 0,
         };
         Self {
-            images,
+            images: usize::from(matches!(media, Some(Media::Image))),
             pages,
             bytes,
         }
@@ -62,50 +58,58 @@ impl Cost {
     }
 }
 
-/// Whether `media_type` names a PDF, ignoring case and parameters. An
-/// unrecognized media type names none.
-fn is_pdf(media_type: &MediaType) -> bool {
-    media_type.is(&MediaType::APPLICATION_PDF)
+#[derive(Clone, Copy)]
+enum Media<'a> {
+    Image,
+    Pdf(&'a str),
 }
 
-fn adaptable(block: &ContentBlock) -> bool {
-    match block {
-        ContentBlock::Image(_) => true,
-        ContentBlock::Document(d) => {
-            matches!(&d.source, MediaSource::Base64 { media_type, .. } if is_pdf(media_type))
+// A tool can return a named image as a document. Some adapters check its
+// MIME type and others explicitly accept it as a file regardless of type.
+fn adaptable(block: &ContentBlock, by_type: bool) -> Option<Media<'_>> {
+    let source = match block {
+        ContentBlock::Image(image) if by_type => &image.source,
+        ContentBlock::Image(_) => return Some(Media::Image),
+        ContentBlock::Document(document) => &document.source,
+        _ => return None,
+    };
+    if let MediaSource::Base64 { media_type, data } = source {
+        if media_type.is(&MediaType::APPLICATION_PDF) {
+            return Some(Media::Pdf(data));
         }
-        _ => false,
+        if by_type && media_type.is_image() {
+            return Some(Media::Image);
+        }
     }
+    matches!(block, ContentBlock::Image(_)).then_some(Media::Image)
 }
 
 fn replacement(
     block: &ContentBlock,
     capabilities: &Capabilities,
+    by_type: bool,
     remaining: &mut Option<MediaLimits>,
 ) -> Option<(String, &'static str)> {
-    if !adaptable(block) {
-        return None;
-    }
-    if matches!(block, ContentBlock::Image(_)) && !capabilities.images {
+    let media = adaptable(block, by_type)?;
+    if !capabilities.images
+        && (matches!(media, Media::Image) || matches!(block, ContentBlock::Image(_)))
+    {
         return Some((
             "[Tool image omitted because this model does not support image input]".into(),
             "Replaced tool image for a model without image input",
         ));
     }
-    let no_pdf = matches!(block, ContentBlock::Document(_)) && !capabilities.documents;
+    let no_pdf = matches!(media, Media::Pdf(_)) && !capabilities.documents;
     if !no_pdf {
         let limit = remaining.as_mut()?;
-        let cost = Cost::of(block);
+        let cost = Cost::of(block, Some(media));
         if cost.fits(limit) {
             cost.reserve(limit);
             return None;
         }
     }
-    match block {
-        ContentBlock::Document(document) => {
-            let MediaSource::Base64 { data, .. } = &document.source else {
-                return None;
-            };
+    match media {
+        Media::Pdf(data) => {
             let text = extract_pdf_text(data)
                 .unwrap_or_else(|e| format!("[PDF text extraction unavailable: {e}]"));
             let reason = if no_pdf {
@@ -115,28 +119,32 @@ fn replacement(
             };
             Some((text, reason))
         }
-        ContentBlock::Image(_) => Some((
+        Media::Image => Some((
             "[Earlier tool image omitted to fit the request's media limit]".into(),
             "Replaced tool image to fit request-wide media limits",
         )),
-        _ => None,
     }
 }
 
 pub(super) fn fit_tool_media(
     request: &mut CanonicalRequest,
     capabilities: &Capabilities,
+    by_type: bool,
 ) -> Vec<Transformation> {
     let mut remaining = capabilities.media_limits;
     if let Some(limit) = &mut remaining {
         // Preserve user attachments and all media the tool renderer cannot adapt.
         for block in request.items.iter().flat_map(|item| &item.item.content) {
             if let ContentBlock::ToolResult(result) = block {
-                for part in result.content.iter().filter(|p| !adaptable(p)) {
-                    Cost::of(part).reserve(limit);
+                for part in result
+                    .content
+                    .iter()
+                    .filter(|p| adaptable(p, by_type).is_none())
+                {
+                    Cost::of(part, None).reserve(limit);
                 }
             } else {
-                Cost::of(block).reserve(limit);
+                Cost::of(block, adaptable(block, by_type)).reserve(limit);
             }
         }
     }
@@ -147,7 +155,9 @@ pub(super) fn fit_tool_media(
                 continue;
             };
             for (part, output) in result.content.iter_mut().enumerate() {
-                if let Some((text, reason)) = replacement(output, capabilities, &mut remaining) {
+                if let Some((text, reason)) =
+                    replacement(output, capabilities, by_type, &mut remaining)
+                {
                     *output = ContentBlock::text(text);
                     changes.push((
                         (item_index, block, part),
@@ -172,7 +182,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use verona_content::{
-        block::{ImageBlock, ToolResultBlock},
+        block::{DocumentBlock, ImageBlock, ToolResultBlock},
         item::Item,
     };
     use verona_provider::request::RequestItem;
@@ -208,7 +218,7 @@ mod tests {
                 ..Capabilities::default()
             };
             let mut remaining = media_limits;
-            let (text, reason) = replacement(&image, &capabilities, &mut remaining).unwrap();
+            let (text, reason) = replacement(&image, &capabilities, false, &mut remaining).unwrap();
             assert!(text.contains("does not support image input"));
             assert!(reason.contains("without image input"));
             assert_eq!(remaining, media_limits);
@@ -218,10 +228,71 @@ mod tests {
             images: true,
             ..Capabilities::default()
         };
-        assert_eq!(replacement(&image, &capable, &mut None), None);
-        let (text, reason) = replacement(&image, &capable, &mut Some(tight)).unwrap();
+        assert_eq!(replacement(&image, &capable, false, &mut None), None);
+        let (text, reason) = replacement(&image, &capable, false, &mut Some(tight)).unwrap();
         assert!(text.contains("media limit"));
         assert!(reason.contains("media limits"));
+    }
+
+    #[test]
+    fn only_adapters_that_check_inline_types_count_an_image_file_as_an_image() {
+        let file = ContentBlock::Document(DocumentBlock {
+            source: MediaSource::Base64 {
+                media_type: MediaType::new("Image/PNG; name=chart.png").unwrap(),
+                data: "iVBORw0KGgo=".into(),
+            },
+            title: Some("chart.png".into()),
+            context: None,
+            enable_citations: false,
+        });
+        let limits = MediaLimits {
+            images: 1,
+            pdf_pages: 4,
+            inline_bytes: 128,
+        };
+        let mut remaining = Some(limits);
+        let mut caps = Capabilities {
+            documents: true,
+            ..Capabilities::default()
+        };
+        assert_eq!(replacement(&file, &caps, false, &mut remaining), None);
+        let (_, reason) = replacement(&file, &caps, true, &mut remaining).unwrap();
+        assert!(reason.contains("without image input"));
+        assert_eq!(remaining, Some(limits));
+
+        caps.images = true;
+        assert_eq!(replacement(&file, &caps, true, &mut remaining), None);
+        assert_eq!(
+            remaining,
+            Some(MediaLimits {
+                images: 0,
+                inline_bytes: 116,
+                ..limits
+            })
+        );
+        let (_, reason) = replacement(&file, &caps, true, &mut remaining).unwrap();
+        assert!(reason.contains("media limits"));
+    }
+
+    #[test]
+    fn an_inline_pdf_in_an_image_block_checks_document_support_too() {
+        use base64::prelude::{BASE64_STANDARD, Engine as _};
+        let pdf = ContentBlock::Image(ImageBlock {
+            source: MediaSource::Base64 {
+                media_type: MediaType::APPLICATION_PDF,
+                data: BASE64_STANDARD.encode(include_bytes!(
+                    "../../../verona-tools-fs/tests/fixtures/three-pages.pdf"
+                )),
+            },
+        });
+        let caps = Capabilities {
+            images: true,
+            ..Capabilities::default()
+        };
+        assert_eq!(replacement(&pdf, &caps, false, &mut None), None);
+        let (text, reason) = replacement(&pdf, &caps, true, &mut None).unwrap();
+        assert!(!text.is_empty() && !text.contains("extraction unavailable"));
+        assert!(reason.contains("without document input"));
     }
 
     proptest! {
@@ -240,7 +311,7 @@ mod tests {
                 media_limits:Some(MediaLimits{images:limit,pdf_pages:100,inline_bytes:usize::MAX}),
                 ..Capabilities::default()
             };
-            let changes=fit_tool_media(&mut request,&caps);
+            let changes=fit_tool_media(&mut request,&caps,false);
             let mut remaining=limit.saturating_sub(pinned);
             let mut omitted=0;
             for (item,&count) in request.items.iter().zip(&counts).rev() {

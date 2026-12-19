@@ -8,17 +8,17 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   exit codes (`Exit`), settings loading and the commands.
 - The only crate that may use `anyhow` or print to stdout or stderr. Today
   `verona-checkpoint` and `verona-mcp` also use `anyhow` (#790).
-- `doctor` calls the parsers and provider facts the commands use. Read
-  effective server declarations once with `Servers::inspect`
-  (`crates/verona-mcp/src/config.rs`) and use `BuiltinProvider::base_url_var`
-  (`crates/verona-cli/src/settings/providers.rs`) for provider variables.
+- Share parsers with `doctor`. Inspect effective servers once with
+  `Servers::inspect` (`crates/verona-mcp/src/config.rs`).
 - Share `settings::mcp_servers` (`crates/verona-cli/src/settings.rs`) between
   startup and `config validate`. Offline discovery needs only credential
   variable names. Never resolve credentials or attach clients to validate.
-- Reads the process environment only through the crates that own it:
-  `verona-config`, `verona-credentials` and `verona-telemetry`. The home,
-  the harness directories, the shell, `PATH` and the base URLs come from
-  `settings::env_snapshot`, and the log filter from `env_directives`.
+- Use `BuiltinProvider::base_url_var` for provider variables and
+  `BuiltinProvider::cataloged` to restore the catalog and reuse the pool
+  (`crates/verona-cli/src/settings/providers.rs`).
+- Read the environment only via `verona-config`, `verona-credentials` and
+  `verona-telemetry`. Use `settings::env_snapshot` for home, harness paths,
+  shell, `PATH` and base URLs and `env_directives` for the log filter.
 
 ## Rules
 
@@ -37,19 +37,13 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Read credentials, provider endpoints, `chat_completions` registrations
   and `instructions.external_imports` from `Config::host_settings`, and
   anything that starts a process from `Config::execution_settings`.
-- Build native transports through `BuiltinProvider::cataloged` in
-  `crates/verona-cli/src/settings/providers.rs` so a resumed session can
-  restore its catalog and reuse the connection pool.
-- Add every credential value the CLI resolves to the one `SecretList`
-  (`provider_logging`, `crates/verona-cli/src/run/setup.rs`) with
-  `add_credential`.
+- Call `add_credential` for every resolved value on `provider_logging`'s
+  single `SecretList` (`crates/verona-cli/src/run/setup.rs`).
 
 ## Types
 
-- `--permission-mode` parses into `PermissionMode`
-  (`crates/verona-cli/src/args.rs`), a mirror of
-  `verona_types::PermissionMode` kept for clap's per-value help. Convert it
-  with its `From` impl.
+- Convert `--permission-mode`'s `PermissionMode` mirror (for clap help in
+  `crates/verona-cli/src/args.rs`) to `verona_types::PermissionMode` via `From`.
 
 ## Tests
 

@@ -1224,7 +1224,8 @@ impl RequestView<'_> {
         }
         let request = &mut built.request;
         let capabilities = adapter.capabilities(&request.model);
-        let mut conversions = pdf::fit_tool_media(request, &capabilities);
+        let mut conversions =
+            pdf::fit_tool_media(request, &capabilities, adapter.uses_inline_media_types());
         if self.preamble.label_tool_results {
             report_notices(request, &mut conversions);
         }
@@ -2156,6 +2157,60 @@ mod tests {
                 data: PNG.into(),
             },
         })
+    }
+
+    fn tool_image_file(provider: ProviderId) -> (Fixture, EntryId, std::sync::Arc<Catalog>) {
+        use verona_catalog::model::Modality;
+        use verona_content::block::ToolResultBlock;
+        use verona_tools::result::{ToolContent, ToolResult};
+
+        let mut fixture = Fixture::new();
+        fixture.add(&Item::text(Role::User, "Read the chart."));
+        fixture.add(&enter_call());
+        let tool = ToolResult::new(vec![ToolContent::Document {
+            media_type: MediaType::IMAGE_PNG,
+            data: PNG.into(),
+            title: "chart.png".into(),
+        }]);
+        let result = ToolResultBlock::new("call_enter", crate::r#loop::result_blocks(&tool));
+        let receipt = fixture.add(&Item::user(vec![result.into()]));
+
+        let mut text = catalog_model(1_000, 200);
+        text.provider = provider;
+        text.id = ModelId::new("text");
+        let mut vision = text.clone();
+        vision.id = ModelId::new("vision");
+        vision.modalities.input.push(Modality::Image);
+        (
+            fixture,
+            receipt,
+            Catalog::new(None, [text, vision]).unwrap().into(),
+        )
+    }
+
+    #[test]
+    fn gemini_prepares_a_tool_image_file_for_the_selected_model() {
+        let (fixture, _, catalog) = tool_image_file(ProviderId::new(ProviderId::GOOGLE));
+        let client = verona_provider_compat::gemini::GeminiClient::new()
+            .unwrap()
+            .with_catalog(catalog);
+        for model in ["text", "vision"] {
+            let prepared = fixture.prepare_for(model, &NoHooks, &client).unwrap();
+            let body: Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
+            let reply = &body["contents"][2]["parts"][0]["functionResponse"];
+            if model == "text" {
+                assert!(reply["parts"].is_null());
+                assert!(
+                    reply["response"]["output"]
+                        .to_string()
+                        .contains("does not support image input")
+                );
+            } else {
+                let image = &reply["parts"][0]["inlineData"];
+                assert_eq!(image["displayName"], "chart.png");
+                assert_eq!(image["data"], PNG);
+            }
+        }
     }
 
     #[test]

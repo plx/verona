@@ -278,6 +278,10 @@ impl ProviderAdapter for GeminiClient {
         capabilities
     }
 
+    fn uses_inline_media_types(&self) -> bool {
+        true
+    }
+
     fn dialect(&self, _model: &ModelId) -> WireDialect {
         WireDialect::Gemini
     }
