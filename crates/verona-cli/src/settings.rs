@@ -1,4 +1,4 @@
-//! Shared project and host configuration for run and doctor (#293).
+//! Shared project and host configuration for run, doctor and config (#293).
 
 pub(crate) mod providers;
 
@@ -103,6 +103,28 @@ pub(crate) fn claude_execution(config: &Config, host: &Config) -> Result<bool> {
             .map(|s| s.unwrap_or_default().sources.claude)
     };
     Ok(enabled(host)? && enabled(config.execution_settings()?.as_ref())?)
+}
+
+/// Resolve active MCP declarations for startup and offline validation (#1014).
+/// Discovery neither starts a server nor opens a connection.
+pub(crate) fn mcp_servers(
+    config: &Config,
+    host: &Config,
+    layout: &StorageLayout,
+    cwd: &Path,
+    secrets: &verona_credentials::environment::SecretEnvironment,
+) -> Result<verona_mcp::config::Servers> {
+    let claude = claude_execution(config, host)?;
+    let homes = harness_homes();
+    let state = homes.claude_state.as_deref().filter(|_| claude);
+    verona_mcp::config::Servers::discover(
+        config,
+        &config_root(cwd),
+        layout.config_dir(),
+        claude,
+        state,
+        secrets,
+    )
 }
 
 pub(crate) fn hooks(config: &Config, host: &Config, cwd: &Path) -> Result<verona_hooks::Registry> {
