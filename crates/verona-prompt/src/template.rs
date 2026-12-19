@@ -151,7 +151,7 @@ pub enum TemplateError {
     #[error("unknown template {0:?}")]
     Unknown(String),
     /// The template's text does not parse.
-    #[error("template {id:?} does not parse: {source:#}")]
+    #[error("template {id:?} does not parse")]
     Syntax {
         /// The template's id.
         id: String,
@@ -159,7 +159,7 @@ pub enum TemplateError {
         source: minijinja::Error,
     },
     /// Rendering failed, for example on an undefined variable.
-    #[error("rendering template {id:?} failed: {source:#}")]
+    #[error("rendering template {id:?} failed")]
     Render {
         /// The id of the template being rendered.
         id: String,
@@ -167,7 +167,7 @@ pub enum TemplateError {
         source: minijinja::Error,
     },
     /// An override directory or file could not be read.
-    #[error("reading template override {path}: {source}")]
+    #[error("reading template override {path}")]
     Io {
         /// The path that could not be read.
         path: PathBuf,

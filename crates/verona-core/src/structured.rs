@@ -26,6 +26,7 @@ use crate::{
     r#loop::{AgentLoop, LoopError},
     session::EventDraft,
 };
+use verona_types::error::ErrorChain;
 
 /// A final response must be a single JSON value satisfying the original schema.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,7 +71,7 @@ impl OutputContract {
 #[derive(Debug, thiserror::Error)]
 pub enum OutputError {
     /// The requested JSON Schema could not be compiled.
-    #[error("invalid output schema: {0}")]
+    #[error("invalid output schema")]
     Schema(#[from] SchemaError),
     /// The response was malformed or failed a schema constraint.
     #[error("final response does not satisfy the output contract: {0}")]
@@ -114,7 +115,10 @@ impl AgentLoop {
         let session = &mut self.session;
         let content = Item::text(
             Role::User,
-            format!("{error}\nReturn a corrected final JSON value matching the output schema."),
+            format!(
+                "{}\nReturn a corrected final JSON value matching the output schema.",
+                ErrorChain::new(error)
+            ),
         );
         let id = session.next_id();
         let transition = append(

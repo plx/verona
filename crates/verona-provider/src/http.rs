@@ -167,13 +167,13 @@ pub enum HttpError {
     #[error(transparent)]
     Admission(#[from] RateLimitError),
     /// The client could not be built from its configuration.
-    #[error("invalid HTTP client configuration: {0}")]
+    #[error("invalid HTTP client configuration")]
     Config(#[source] reqwest::Error),
     /// The request could not be built, for example because of a bad URL.
-    #[error("invalid HTTP request: {0}")]
+    #[error("invalid HTTP request")]
     Request(#[source] reqwest::Error),
     /// The connection could not be established.
-    #[error("could not connect: {0}")]
+    #[error("could not connect")]
     Connect(#[source] reqwest::Error),
     /// No response headers arrived within the first-byte timeout.
     #[error("no response within {after:?}")]
@@ -194,7 +194,7 @@ pub enum HttpError {
     Status(Box<HttpStatusError>),
     /// The connection failed after it was established, or the body could
     /// not be read.
-    #[error("HTTP transport error: {source}")]
+    #[error("HTTP transport error")]
     Transport {
         /// The underlying error.
         #[source]

@@ -15,6 +15,7 @@ use std::{
 };
 use thiserror::Error;
 use verona_config::paths::StorageLayout;
+use verona_types::error::ErrorChain;
 
 /// Provenance of the command shown in a client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -384,7 +385,7 @@ pub fn discover_local(
     let mut registry = Registry::new();
     for file in files {
         if let Err(problem) = registry.register_file(file) {
-            issues.push(problem.to_string());
+            issues.push(ErrorChain::new(&problem).to_string());
         }
     }
     (registry, issues)

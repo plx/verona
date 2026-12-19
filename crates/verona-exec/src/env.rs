@@ -438,7 +438,7 @@ pub enum EnvError {
         operation: &'static str,
     },
     /// An I/O failure that no specific variant describes.
-    #[error("{operation} `{}` failed: {source}", path.display())]
+    #[error("{operation} `{}` failed", path.display())]
     Io {
         /// What was being done, such as `read`.
         operation: &'static str,
@@ -449,7 +449,7 @@ pub enum EnvError {
         source: std::io::Error,
     },
     /// A backend-specific failure, such as a lost connection to a container.
-    #[error("environment backend failed: {0}")]
+    #[error("environment backend failed")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// A command could not be started or waited on.
     #[error(transparent)]

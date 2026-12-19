@@ -27,8 +27,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   process runs at most one runtime. Today six commands build their own, and
   `server_engine` calls `block_in_place` (#792).
 - Errors reach `dispatch` as `anyhow::Error` and print once with
-  `{error:#}`; never flatten a cause into text. Today `dispatch` flattens
-  the doctor's error with `anyhow!("{e}")` (#739).
+  `{error:#}`; never flatten a cause into text.
 - `verona serve` on stdio, and with `--acp`, owns stdout for protocol
   frames. Write diagnostics to stderr or `--log-file`.
 - Read credentials, provider endpoints, `chat_completions` registrations

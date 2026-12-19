@@ -17,7 +17,7 @@ use verona_roles::{
     prefs::SessionOverride,
     resolve::{Availability, ModelCatalog, ProviderAvailability, Resolution, Resolver},
 };
-use verona_types::{ModelId, ProviderId, RoleId};
+use verona_types::{ModelId, ProviderId, RoleId, error::ErrorChain};
 
 /// A provider whose transport is built into this binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,7 +231,7 @@ impl HeadlessProviders {
             let key = match resolver.resolve(&id) {
                 Ok(key) => key,
                 Err(error) => {
-                    unavailable.insert(id, error.to_string());
+                    unavailable.insert(id, ErrorChain::new(&error).to_string());
                     continue;
                 }
             };

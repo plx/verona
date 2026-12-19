@@ -92,7 +92,7 @@ pub enum StoreError {
     #[error("a credential must be nonblank and at most 64 KiB")]
     Value,
     /// Host storage is unavailable or fails its ownership or mode checks.
-    #[error("cannot access private credential storage: {0}")]
+    #[error("cannot access private credential storage")]
     Files(#[from] io::Error),
     /// The OS keychain rejected the operation. Its error may include user data.
     #[error("the OS keychain is unavailable, locked, or denied the operation")]

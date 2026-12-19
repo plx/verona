@@ -71,6 +71,7 @@ use crate::scope_tools::{self, ScopeCall};
 use crate::session::{EventDraft, SessionError};
 use arguments::{ArgumentCheck, Presented, RecordedRepair};
 use refusal::Refusal;
+use verona_types::error::ErrorChain;
 
 /// How a loop schedules calls. The default uses normal permission rules and
 /// a headless approver that denies requests requiring a person.
@@ -139,10 +140,10 @@ impl Default for SchedulerConfig {
 #[derive(Debug, thiserror::Error)]
 pub enum ScheduleError {
     /// An external file change notice could not be rendered.
-    #[error("could not render file change notice: {0}")]
+    #[error("could not render file change notice")]
     FileNotice(#[source] verona_prompt::template::TemplateError),
     /// The diagnostics notice template could not be rendered.
-    #[error("could not render diagnostic notice: {0}")]
+    #[error("could not render diagnostic notice")]
     DiagnosticNotice(#[source] verona_prompt::template::TemplateError),
     /// A permission rule could not be compiled.
     #[error(transparent)]
@@ -1590,7 +1591,7 @@ impl AgentLoop {
         tokio::task::spawn_blocking(move || files.persist(&rule))
             .await
             .map_err(|error| format!("approval writer failed: {error}"))?
-            .map_err(|error| error.to_string())
+            .map_err(|error| ErrorChain::new(&error).to_string())
     }
 
     /// Record the session grant only after its requested persistence succeeds.

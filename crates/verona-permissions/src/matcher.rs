@@ -208,7 +208,7 @@ pub enum MatcherError {
         index: usize,
     },
     /// A tool-name or path glob does not parse.
-    #[error("rule {index} of the {layer} rules has an invalid glob `{glob}`: {source}")]
+    #[error("rule {index} of the {layer} rules has an invalid glob `{glob}`")]
     InvalidGlob {
         /// The rule's layer.
         layer: Layer,

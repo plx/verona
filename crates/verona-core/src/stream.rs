@@ -17,6 +17,7 @@ use verona_provider::event::{self, DecodedResponse, Delta, ProviderEvent};
 
 use crate::r#loop::InvocationFailure;
 use crate::prepare::PreparedInvocation;
+use verona_types::error::ErrorChain;
 
 /// The live channel for one loop. A slow subscriber can recover the complete
 /// or partial output from the invocation record after a lag notification.
@@ -65,7 +66,10 @@ impl InvocationEvents {
         self.preview(
             session,
             Ephemeral::Error {
-                error: ErrorInfo::new(ErrorKind::RoleResolution, error.to_string()),
+                error: ErrorInfo::new(
+                    ErrorKind::RoleResolution,
+                    ErrorChain::new(error).to_string(),
+                ),
             },
         );
     }

@@ -53,11 +53,11 @@ impl Default for StoreOptions {
 #[derive(Debug, thiserror::Error)]
 pub enum SchemaError {
     /// SQLite rejected a statement or could not open the database.
-    #[error("SQLite error while preparing the store database: {0}")]
+    #[error("SQLite error while preparing the store database")]
     Sqlite(#[from] rusqlite::Error),
 
     /// A migration failed, or the database's schema version is unknown.
-    #[error("store schema migration failed: {0}")]
+    #[error("store schema migration failed")]
     Migration(#[from] rusqlite_migration::Error),
 
     /// SQLite did not switch a file-backed database to WAL journaling.

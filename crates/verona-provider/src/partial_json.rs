@@ -49,7 +49,7 @@ pub enum PartialJsonError {
     #[error("no JSON text was received")]
     Empty,
     /// The text is not valid JSON, or it stops before the document ends.
-    #[error("invalid JSON: {0}")]
+    #[error("invalid JSON")]
     Invalid(#[from] serde_json::Error),
 }
 

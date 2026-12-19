@@ -95,7 +95,7 @@ pub enum AgentError {
     #[error(transparent)]
     Format(#[from] command::CommandError),
     /// Malformed or unknown YAML metadata.
-    #[error("invalid agent frontmatter: {0}")]
+    #[error("invalid agent frontmatter")]
     Yaml(#[source] Box<serde_saphyr::Error>),
     /// A required field was blank.
     #[error("agent {0} must contain non-whitespace text")]

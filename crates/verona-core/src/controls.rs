@@ -57,7 +57,7 @@ pub enum SettingsError {
     #[error(transparent)]
     DecodeLayer(#[from] toml::de::Error),
     /// A referenced snapshot is malformed.
-    #[error("could not decode configuration object {object}: {source}")]
+    #[error("could not decode configuration object {object}")]
     Decode {
         /// The object that could not be read.
         object: ObjectRef,

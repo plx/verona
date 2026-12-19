@@ -112,7 +112,7 @@ pub fn catalog_file(project: &Path) -> PathBuf {
 #[derive(Debug, thiserror::Error)]
 pub enum LayoutError {
     /// A filesystem operation failed.
-    #[error("{action} {path:?}: {source}")]
+    #[error("{action} {path:?}")]
     Io {
         /// What was being done, such as "create directory".
         action: &'static str,

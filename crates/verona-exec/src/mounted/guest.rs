@@ -11,6 +11,7 @@ use crate::{
     output::{CaptureMode, CapturedOutput, CapturedStreams},
     process::{self, CommandSpec, Outcome, ProcessExit, ProcessOutput},
 };
+use verona_types::error::ErrorChain;
 
 pub(super) async fn run(commands: Commands, cancel: CancelSignal<'_>) -> EnvResult<ProcessOutput> {
     // The caller can abandon the future at any await. The owner keeps running
@@ -59,7 +60,7 @@ async fn lifecycle(
     if !remove(&commands).await {
         let failure = match &result {
             Ok(_) => "guest removal failed".to_owned(),
-            Err(err) => format!("{err}, guest removal unconfirmed"),
+            Err(err) => format!("{}, guest removal unconfirmed", ErrorChain::new(err)),
         };
         return Err(backend(format!("{failure} ({})", commands.name)));
     }

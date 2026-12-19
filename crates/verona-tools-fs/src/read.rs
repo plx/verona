@@ -43,7 +43,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::{ByteSize, LineNumber, ZeroLineNumber};
+use verona_types::{ByteSize, LineNumber, ZeroLineNumber, error::ErrorChain};
 
 use crate::detect::{BinaryCategory, FileLimits};
 use crate::ignore::{AgentAccess, IgnoreOptions};
@@ -884,7 +884,10 @@ fn env_error_result(env: &dyn Environment, shown: &str, error: &EnvError) -> Too
         | EnvError::Unsupported { .. }
         | EnvError::Io { .. }
         | EnvError::Backend(_)
-        | EnvError::Process(_) => ToolResult::error(format!("{shown} cannot be read: {error}.")),
+        | EnvError::Process(_) => ToolResult::error(format!(
+            "{shown} cannot be read: {}.",
+            ErrorChain::new(error)
+        )),
     }
 }
 
