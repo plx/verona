@@ -16,8 +16,9 @@ provider, and the sources other crates compile from here.
   chunk by chunk, so a secret split across response chunks stays. A
   provider header that carries a credential joins the default list.
 - A secret the test tooling holds, such as a value given to `Redactor::secret`,
-  never shows in `Debug` output, a panic message or a snapshot. Today
-  `Redactor` derives `Debug` over `secrets: Vec<String>` (#742).
+  never shows in `Debug` output, a panic message or a snapshot. Check
+  that the manual `Debug` for `Redactor` (`src/cassette.rs`) shows only
+  the number of secrets in the `secrets` field.
   ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - Checked-in cassettes keep loading: those in `tests/provider_smoke/` and
   `crates/verona-decision/tests/cassettes/`. `Cassette::from_json` refuses

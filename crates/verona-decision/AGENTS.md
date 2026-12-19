@@ -8,9 +8,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   (rules, local, SubQ, Jev, scripted) and the offline approval `eval`
   data. Decision points and when to consult are `verona-core`'s
   (`crates/verona-core/src/decisions.rs`).
-- HTTP goes through `verona_provider::http::HttpClient`, and bounded body
-  reads through its shared reader. Today each backend writes its own capped
-  read loop (#749).
+- Send HTTP requests with `verona_provider::http::HttpClient` and cap
+  each backend's reply with `HttpResponse::bytes_limited`
+  (`crates/verona-provider/src/http.rs`).
 
 ## Rules
 

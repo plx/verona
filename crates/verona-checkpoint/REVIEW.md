@@ -24,9 +24,9 @@ to `verona-checkpoint`.
   `.ok()`, and one oversized untracked file with a non-UTF-8 name fails every
   capture (#737). Skipped names stay exact, because `restore_files` protects
   them. ([spec](../../docs/spec/data-model.md))
-- `git::inspect` tells "no repository" apart from a repository it cannot read.
-  Today both fail alike, and the CLI tells the model "not in a git repository"
-  (#740).
+- `git::inspect` (`src/git.rs`) returns `Ok(None)` only if discovery finds
+  no repository. A bare repository, a failed status walk or an unreadable
+  HEAD returns an error that the caller can report.
 - Stored descriptors still decode: the `Snapshot` JSON in the object store
   (`tree`, `skipped` and `exclusions`) and the worktree marker
   `verona-session.json`. `Evidence::snapshot` checks a descriptor against

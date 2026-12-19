@@ -24,9 +24,12 @@ to `verona-config`.
   `session.project_assigned`. The values pinned in `project_key_is_stable`
   stay, or the PR says how existing directories move.
   ([GLOSSARY.md](../../GLOSSARY.md#session-project-and-workspace))
-- An I/O error other than "not found" while deriving project identity is
-  reported, never read as absence. Today `ProjectSource::infer` reads an
-  unreadable `.git/config` as no origin, which changes the project id (#740).
+- `ProjectSource::infer` (`src/paths.rs`) reports I/O errors other than
+  "not found". An unreadable `.git/config` must preserve the error so the
+  caller cannot select another project id by accident.
+- `Override::parse` (`src/layer.rs`) keeps the parsed `KeyPath` even when
+  a quoted key contains `=`. `Loader::overrides` accepts those parsed
+  values in order. A later override of the same key wins.
 - The root passed to `Loader::project_root` or `ProjectIdentity::resolve` is
   the config root, not the working directory; PR #487 fixed a lookup that used
   the working directory. #770 adds `ConfigRoot` so the compiler checks it.

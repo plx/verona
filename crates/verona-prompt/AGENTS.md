@@ -25,8 +25,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   byte-identical: the journal records it.
 - Keep `SystemBlockKind` order, most stable first, so the cached prefix
   survives.
-- State only true facts. Today the CLI passes `EnvironmentFacts::git: None`
-  for any git failure, which renders as "not in a git repository" (#740).
+- Render all three `GitFacts` cases in `crates/verona-prompt/src/system.rs`.
+  Say "not in a git repository" only for `NoRepository`.
 - A notice starts with `AUTHORITY_LABEL` and never lands between a tool
   call and its result (`Notice::at_tail`).
 - Read a local attachment only through the caller's `Environment`, and on

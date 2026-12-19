@@ -16,9 +16,10 @@ to `verona-prompt`.
   file or git, and the caller passes `EnvironmentFacts`. Blocks stay in
   `SystemBlockKind` order, most stable first, so the cached prefix
   survives.
-- A fact the prompt states is true. `EnvironmentFacts::git: None` renders as
-  "not in a git repository". Today the CLI passes `None` for any git failure
-  (#740).
+- Each environment template distinguishes the three `GitFacts` cases
+  (`src/system.rs`). Only `NoRepository` renders as "not in a git
+  repository". `Unavailable` means inspection failed. A detached HEAD
+  still belongs to a repository.
 - A notice starts with `AUTHORITY_LABEL` and is a harness-authored user
   item. `Notice::at_tail` returns `None` while an invocation is in flight
   or a tool call awaits its result, so a notice never lands between a call

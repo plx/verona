@@ -9,7 +9,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   (`Registration::select`, `crates/verona-tools-web/src/search.rs`).
 - Calls, never copies: `verona_permissions::domain::destination` parses
   every URL, and `verona_provider::http::HttpClient::single_request` sends
-  it. Today the capped body loops are hand-written (#749).
+  it. Both tools pass `MAX_BODY` to `HttpResponse::bytes_limited`
+  (`crates/verona-provider/src/http.rs`).
 
 ## Rules
 

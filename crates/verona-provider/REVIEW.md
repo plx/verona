@@ -33,8 +33,9 @@ every adapter builds on.
 - `HttpClient` and `BlockingHttpClient` build every `reqwest` client except
   the sandbox proxy's, with rustls, a connect timeout, `USER_AGENT` and the
   proxy setting, and no constructor skips them. A whole-body read has a byte
-  limit. Today `HttpResponse::bytes` and `text` read without a limit, and each
-  whole-body reader writes its own capped loop over `into_byte_stream` (#749).
+  limit. `HttpResponse::bytes_limited` and `text_limited` (`src/http.rs`)
+  check the declared length and count incoming bytes before decoding.
+  Check both paths, including a response with no declared length.
 - The per-dimension values in `src/ratelimit.rs`, such as
   `TokenBudget::charges` and the buckets, are a `PerDimension`, read and
   written by `Dimension` (`src/ratelimit/headers.rs`), never by position. A
