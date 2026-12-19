@@ -1044,10 +1044,38 @@ async fn reopening_a_plan_does_not_recover_a_previously_redacted_label() {
 
 #[tokio::test]
 async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal() {
+    let json_first = Box::pin(plan_round_trip(&[])).await;
+    assert_eq!(Box::pin(plan_round_trip(&json_first)).await, json_first);
+}
+
+async fn plan_round_trip(seed: &[Vec<u8>]) -> [Vec<u8>; 3] {
     use verona_tools_session::plan::{NAME, Status};
+    use verona_types::MediaType;
     let items = |status| json!({"items":[{"text":"independent plan item","status":status}]});
     let (mut agent, provider) =
         one_turn(Script::new().turn(Turn::new().tool_call("create", NAME, items("pending"))));
+    for bytes in seed {
+        agent.session().put(&MediaType::TEXT_PLAIN, bytes).unwrap();
+    }
+    let capture = |session: &Session, id| {
+        let op = session.state().operations.get(id).unwrap();
+        let bytes = session
+            .store()
+            .get(op.result_ref.unwrap().as_digest())
+            .unwrap()
+            .bytes;
+        let put = session.store().put(&MediaType::TEXT_PLAIN, &bytes).unwrap();
+        assert!(!put.created);
+        assert_eq!(
+            put.meta.media_type,
+            if seed.is_empty() {
+                MediaType::JSON
+            } else {
+                MediaType::TEXT_PLAIN
+            }
+        );
+        bytes
+    };
     agent
         .session_mut()
         .apply_config(
@@ -1058,6 +1086,11 @@ async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal(
         )
         .unwrap();
     let first = agent.run().await.unwrap();
+    let created = capture(agent.session(), first.operations[0]);
+    assert_eq!(
+        agent.session_mut().plan().unwrap().items[0].status,
+        Status::Pending
+    );
     let result = recorded(&agent, first.operations[0]);
     assert_eq!(result["structured"], items("pending"));
     assert!(
@@ -1074,6 +1107,7 @@ async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal(
     );
     let second = agent.run().await.unwrap();
     assert_eq!(second.operations.len(), 2);
+    let completed = capture(agent.session(), second.operations[0]);
     assert_eq!(
         recorded(&agent, second.operations[1])["structured"],
         items("completed")
@@ -1082,10 +1116,44 @@ async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal(
     provider.push(Turn::new().tool_call("invalid", NAME, items("typo")));
     let failed = agent.run().await.unwrap();
     assert_eq!(recorded(&agent, failed.operations[0])["is_error"], true);
+    assert_eq!(
+        agent.session_mut().plan().unwrap().items[0].status,
+        Status::Completed
+    );
 
+    rewind_and_read_plan(&mut agent, &provider, items("completed")).await;
+    let mut reopened = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
+    assert_eq!(reopened.plan().unwrap().items[0].status, Status::Completed);
+    provider.push(Turn::new().tool_call("clear", NAME, json!({"items":[]})));
+    let clear = agent.run().await.unwrap();
+    let cleared = capture(agent.session(), clear.operations[0]);
+    reopened.catch_up().unwrap();
+    assert_eq!(reopened.plan().unwrap().items, []);
+    assert_eq!(
+        agent.session_mut().plan().unwrap(),
+        reopened.plan().unwrap()
+    );
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::deny(ToolSelector::name(NAME)));
+    provider.push(Turn::new().tool_call("denied", NAME, items("pending")));
+    let denied = agent.run().await.unwrap();
+    assert!(
+        recorded(&agent, denied.operations[0])
+            .get("denial")
+            .is_some()
+    );
+    let mut cold = Session::open(reopened.env().clone(), reopened.id()).unwrap();
+    assert_eq!(cold.plan().unwrap().items, []);
+    [created, completed, cleared]
+}
+
+async fn rewind_and_read_plan(agent: &mut AgentLoop, provider: &ScriptedProvider, expected: Value) {
+    use verona_tools_session::plan::NAME;
     provider.push(Turn::new().tool_call("offers", "scope_rewind", json!({})));
     let offers = agent.run().await.unwrap();
-    let result = recorded(&agent, offers.operations[0]);
+    let result = recorded(agent, offers.operations[0]);
     let cut = result["structured"]["scope_cut_offers"]
         .as_array()
         .unwrap()
@@ -1099,7 +1167,7 @@ async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal(
         json!({"cut":cut,"lessons":"Continue from the task list."}),
     ));
     let rewound = agent.run().await.unwrap();
-    assert_ne!(recorded(&agent, rewound.operations[0])["is_error"], true);
+    assert_ne!(recorded(agent, rewound.operations[0])["is_error"], true);
     provider.push(Turn::new().tool_call("show", NAME, json!({})));
     let read = agent.run().await.unwrap();
     let requests = provider.canonical_requests();
@@ -1108,21 +1176,14 @@ async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal(
             .unwrap()
             .contains("independent plan item")
     );
-    let shown = recorded(&agent, read.operations[0]);
-    assert_eq!(shown["structured"], items("completed"));
+    let shown = recorded(agent, read.operations[0]);
+    assert_eq!(shown["structured"], expected);
     assert!(
         shown["rendering"]["text"]
             .as_str()
             .unwrap()
             .contains("[x] independent plan item")
     );
-
-    let mut reopened = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
-    assert_eq!(reopened.plan().unwrap().items[0].status, Status::Completed);
-    provider.push(Turn::new().tool_call("clear", NAME, json!({"items":[]})));
-    agent.run().await.unwrap();
-    reopened.catch_up().unwrap();
-    assert_eq!(reopened.plan().unwrap().items, []);
 }
 
 // Exercise #243 with the invocation provenance produced by the real note tool.

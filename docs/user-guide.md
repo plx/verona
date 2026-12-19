@@ -1046,7 +1046,7 @@ The report groups invocations by project, session, role, provider and responding
 
 The `update_plan` tool records an ordered task list for the session. The client receives each task's text and status along with a plain-text checklist. A call with an `items` array replaces the list, including completed tasks that should remain visible. An empty array clears it. A call with `{}` returns the latest committed list.
 
-The list survives a context rewind and reopening the session. A failed or denied update leaves the previous list available.
+The list survives a context rewind and reopening the session. Verona restores the latest successful edit from the redacted task list saved with its result. This works even if another operation first stored the same bytes as plain text. Reads, failed or denied edits, and older results without a saved list leave the previous list available. If the latest saved list is corrupt, Verona reports the error when you read it or submit it for approval.
 
 ### Approve a plan before edits
 
