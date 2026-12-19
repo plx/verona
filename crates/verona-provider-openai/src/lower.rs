@@ -24,10 +24,6 @@ use verona_types::error::ErrorChain;
 
 mod search;
 
-/// Original spelling shared by the built-in adapter and its namespace.
-#[deprecated(note = "use verona_types::OPENAI_ADAPTER or OPENAI_NAMESPACE (#785)")]
-pub const PROVIDER: &str = ProviderId::OPENAI;
-
 /// Stable identity recorded with frozen Responses bodies.
 #[must_use]
 pub fn adapter_info() -> AdapterInfo {

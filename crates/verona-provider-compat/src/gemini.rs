@@ -36,10 +36,6 @@ use verona_types::{
     endpoint::{IntoEndpoint, TlsOrLoopback},
 };
 
-/// Original spelling shared by the built-in adapter and its namespace.
-#[deprecated(note = "use verona_types::GOOGLE_ADAPTER or GOOGLE_NAMESPACE (#785)")]
-pub const PROVIDER: &str = verona_types::ProviderId::GOOGLE;
-
 // Earlier models may omit a call ID. Keep the deterministic pairing key
 // local to Verona and omit it on both sides of the replayed exchange.
 const GENERATED_ID: &str = "verona-gemini:";

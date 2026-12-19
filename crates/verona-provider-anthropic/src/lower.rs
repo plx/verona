@@ -103,10 +103,6 @@ use crate::wire::{
 
 pub use media::MediaError;
 
-/// Original spelling shared by the built-in adapter and its namespace.
-#[deprecated(note = "use verona_types::ANTHROPIC_ADAPTER or ANTHROPIC_NAMESPACE (#785)")]
-pub const PROVIDER: &str = verona_types::ProviderId::ANTHROPIC;
-
 /// The lowering version recorded in [`AdapterInfo`]. It changes whenever the
 /// same canonical request would lower to a different body.
 pub const ADAPTER_VERSION: &str = "3";

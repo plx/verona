@@ -23,8 +23,8 @@ use verona_tools::{
     tool::Tool,
 };
 use verona_types::{
-    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, Blake3Digest, ByteSize, OPENAI_ADAPTER, OPENAI_NAMESPACE,
-    ReasoningEffort,
+    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, Blake3Digest, ByteSize, OPENAI_ADAPTER,
+    OPENAI_NAMESPACE, ReasoningEffort,
 };
 
 /// The shared name for native and harness web search.
