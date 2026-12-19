@@ -243,9 +243,10 @@ macro_rules! string_id {
 /// ```
 ///
 /// Stable rustdoc does not check which error a `compile_fail` example hits.
-/// The first example is the same code with only the last visible line
-/// changed, so it shows that the other two fail on that line and nowhere
-/// else.
+/// CI's pinned-nightly job checks the error code each one names (#849), but
+/// not the line that hits it. The first example is the same code with only
+/// the last visible line changed, so it shows that the other two fail on
+/// that line and nowhere else.
 #[macro_export]
 macro_rules! validated_string {
     (

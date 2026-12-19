@@ -595,11 +595,13 @@ converts with `as_digest` and `From`, never by copying bytes.
   `crates/verona-model/src/control.rs`, spec 7); or a decision model's
   answer at a decision point (`crates/verona-decision/src/mode.rs`).
 - **Dialect**: the wire format an adapter speaks for a model (`WireDialect`,
-  `crates/verona-provider/src/adapter.rs`); the structured-output grammar (`Dialect`,
-  `crates/verona-provider/src/output_schema.rs`); the kind of local server
-  (`LocalServer`, `crates/verona-provider-compat/src/chat/local.rs`); or the
-  language of a structural search (`Dialect`,
-  `crates/verona-tools-fs/src/structural.rs`).
+  `crates/verona-provider/src/adapter.rs`), which an invocation input
+  records in the journal as `verona_model::invocation::WireDialect`
+  (`crates/verona-model/src/invocation.rs`); the structured-output grammar
+  (`Dialect`, `crates/verona-provider/src/output_schema.rs`); the kind of
+  local server (`LocalServer`,
+  `crates/verona-provider-compat/src/chat/local.rs`); or the language of a
+  structural search (`Dialect`, `crates/verona-tools-fs/src/structural.rs`).
 - **Environment**: an execution environment, where tools act (the
   `Environment` trait, `crates/verona-exec/src/env.rs`), or the process
   environment and its variables. A tool's `EnvironmentHandle`
@@ -928,7 +930,7 @@ by line, so every row keeps this format:
 | Decision point key | `DecisionPointKey` | `crates/verona-decision/src/mode.rs` |  | not empty, with no whitespace, such as `stop_check` |  |
 | Cutoff that a probability or a confidence has to reach | `Threshold` | `crates/verona-decision/src/mode.rs` |  | a number from 0 to 1 |  |
 | Probability and confidence cutoffs of an offline approval policy | `Cutoffs` | `crates/verona-decision/src/eval/policy.rs` |  | a two-element array, `[probability, confidence]` |  |
-| Media type | `MediaType` | `crates/verona-types/src/media_type.rs` |  | `type/subtype` with optional parameters, kept as given; a recorded field also reads text that does not validate, which matches no type | #772 |
+| Media type | `MediaType` | `crates/verona-types/src/media_type.rs` |  | `type/subtype` with optional parameters, kept as given; a recorded field also reads text that does not validate, which matches no type |  |
 | Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | by `Display` exactly, such as `32 KiB` or `1500 bytes`; no serde form |  |
 | Configured duration in milliseconds, within bounds | `Millis` | `crates/verona-types/src/duration.rs` |  | a bare whole number of milliseconds, such as `4000` |  |
 | Configured duration in seconds, within bounds | `Secs` | `crates/verona-types/src/duration.rs` |  | a bare whole number of seconds, such as `5` |  |

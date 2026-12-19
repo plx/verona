@@ -41,11 +41,13 @@ Shared terms, including the two command ids, and the Types table are in the
   describe, such as a server tool call.
 - **Wire mirror**: a protocol type that repeats a domain type for clients.
   Of the workspace crates, this one depends only on `verona-model`,
-  `verona-content` and `verona-types`. A mirror of a `verona-types` type
-  converts with `From` impls here, one each way: `Effort` with
-  `ReasoningEffort` and `PermissionMode` with `PermissionMode`
-  (`crates/verona-protocol/src/command.rs`). `verona-core` converts each
-  other mirror:
+  `verona-content` and `verona-types`. Three mirrors convert with `From`
+  impls here. `Effort` with `ReasoningEffort` and `PermissionMode` with
+  `PermissionMode` have one each way
+  (`crates/verona-protocol/src/command.rs`). `Disposition` converts from
+  the model's `ClosureDisposition`, through an impl beside it
+  (`crates/verona-protocol/src/event.rs`) that names every variant, so a
+  new one fails to compile. `verona-core` converts each other mirror:
   - `ApprovalAnswer` and `RememberScope` to permissions' types
     (`crates/verona-core/src/api/approvals.rs`).
   - `StopReason`, `Usage` and `ErrorKind` from the provider's `StopReason`,
@@ -54,9 +56,6 @@ Shared terms, including the two command ids, and the Types table are in the
   - `ToolContent` and `Rendering` from the tools types
     (`crates/verona-core/src/api/transcript.rs`), through matches that name
     every variant.
-  - `Disposition` from the model's `ClosureDisposition`, through a `From`
-    impl beside it (`crates/verona-protocol/src/event.rs`) that names every
-    variant, so a new one fails to compile.
 - **Approval shapes**: only `PendingApproval`
   (`crates/verona-protocol/src/wire.rs`) is built in production, from
   permissions' `ApprovalRequest` (`crates/verona-core/src/api/engine/wire.rs`).

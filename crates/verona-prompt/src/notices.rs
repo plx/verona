@@ -6,7 +6,6 @@
 //! keeping earlier items and the epoch preamble byte-for-byte reusable.
 //! During a stream or an unfinished tool round the caller keeps the notice
 //! pending and checks again before preparing another invocation (spec 4.4, 4.6, 14).
-
 //!
 //! ```
 //! use verona_prompt::notices::{Notice, notice_registry};

@@ -11,8 +11,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   and `verona-exec` depends on it, so it cannot call `verona-exec`. Run
   child processes with `verona_process::run`, as `run_helper`
   (`crates/verona-credentials/src/resolve.rs`) does.
-- The home directory is `verona-config`'s. Today `expand_home` reads `HOME`
-  itself (#752).
+- The home directory is `verona-config`'s: `CredentialResolver::new` takes
+  `verona_config::paths::home_dir`, and `expand_home` uses the home the
+  resolver is given, never `HOME`.
 - One secret scrubber. Today `Redactor` and `redact`
   (`crates/verona-credentials/src/secret.rs`) have no caller, and
   production scrubs with `verona-telemetry`'s `SecretList` (#755).

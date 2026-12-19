@@ -69,7 +69,8 @@ disallowed-methods = [
     { path = "std::env::vars_os", reason = "resolve the values in verona-config or verona-credentials and pass them in" },
     { path = "std::env::home_dir", reason = "resolve the home directory in verona-config and pass it in" },
 
-    # Child processes. verona-exec kills the whole process tree and enforces
+    # Child processes. verona-exec, and verona_process::run for a one-shot
+    # helper in a crate below it, kill the whole process tree and enforce
     # timeouts, which a bare Command does not.
     { path = "std::process::Command::new", reason = "spawn shell and tool processes through verona-exec; build a one-shot helper's command for verona_process::run under an #[expect] with a reason" },
     { path = "tokio::process::Command::new", reason = "spawn child processes through verona-exec, which kills the process tree and enforces timeouts" },

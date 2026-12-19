@@ -35,9 +35,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - `ToolDefinition` here is not `verona_provider::request::ToolDefinition`.
-  Tool names are `&str` and qualified names `String` until #765 and #767,
-  and the operation id is `&str` until #779. `mcp_description_id` is a
-  `McpDescriptionId`.
+  Tool names are `&str` and qualified names `String` until #765 and #767.
+  The operation id is `verona_model`'s `OperationId`, and
+  `mcp_description_id` is a `McpDescriptionId`.
 
 ## Tests
 

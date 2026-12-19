@@ -10,9 +10,7 @@ to `verona-types`.
 - A type here is shared vocabulary that the data-model spec does not name. The
   ids of spec section 2 stay in `verona_model::id`. A spec-named type whose
   definition moves here stays reachable at its `verona_model` path, as
-  `Timestamp` is (a plain re-export from `verona_model::refs`). #760
-  does not move `ObjectRef`: it stays in `verona_model` and wraps a new digest
-  type from this crate.
+  `Timestamp` is (a plain re-export from `verona_model::refs`).
   ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))
 - A change to a module keeps the rules that its doc comment states under
   `# Rules`, such as a serialized form that must not change. A new type is
