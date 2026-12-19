@@ -17,14 +17,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_content::item::Item;
-use verona_core::api::model_scope_goal;
+use verona_core::api::ScopeTextOrigins;
 use verona_core::prepare::{FrozenModelConfig, RequestCosts};
 use verona_model::{
     entry::{ContextEntry, EntryBody},
     id::{AttemptId, InvocationId, ObjectRef, ProjectionId, RevisionId, SessionId},
     invocation::InvocationRecord,
-    outcome::{Outcome, Projection},
-    refs::{ActorRef, SourceRef},
+    outcome::Outcome,
     scope::ScopeAttempt,
     state::SessionState,
 };
@@ -162,8 +161,8 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
             show_invocation(out, args.json, session, &record, &objects)
         }
         View::Context { revision } => {
-            let state = state_at(project, *first, revision)?;
-            show_context(out, args.json, *first, &state, &objects)
+            let (state, origins) = scope_history(project, *first, revision)?;
+            show_context(out, args.json, *first, &state, &origins, &objects)
         }
         View::Diff(target) => diff::show(out, args.json, target, project, &sessions, &objects),
         View::Cache => cache::show(out, args.json, project, *first, &objects),
@@ -175,8 +174,8 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
         }
         View::Transitions => transitions::show(out, args.json, project, *first),
         View::Scopes => {
-            let state = state_at(project, *first, None)?;
-            show_scopes(out, args.json, *first, &state, &objects)
+            let (state, origins) = scope_history(project, *first, None)?;
+            show_scopes(out, args.json, *first, &state, &origins, &objects)
         }
     }
 }
@@ -251,6 +250,18 @@ pub(super) fn state_at(
     replay_through(project, id, revision, |_, _| {})
 }
 
+fn scope_history(
+    project: &Path,
+    id: SessionId,
+    revision: Option<RevisionId>,
+) -> Result<(SessionState, ScopeTextOrigins)> {
+    let mut origins = ScopeTextOrigins::default();
+    let state = replay_through(project, id, revision, |state, event| {
+        origins.observe(state, event);
+    })?;
+    Ok((state, origins))
+}
+
 fn replay_through(
     project: &Path,
     id: SessionId,
@@ -280,8 +291,8 @@ fn object(root: &Path, reference: ObjectRef) -> Result<Object> {
         .with_context(|| format!("reading object {reference}"))
 }
 
-// Scope tools store JSON strings for goals and narratives and a canonical
-// user Item for a projection. Older and harness-authored text can be plain.
+// Scope tools and repair checks store JSON strings for goals and narratives
+// and a canonical user Item for a projection. Other writers can use plain text.
 // Preserve the stored form for both JSON inspection and accounting (#632).
 struct ScopeText {
     raw: String,
@@ -298,11 +309,11 @@ impl ScopeText {
         })
     }
 
-    fn render(self, json_output: bool, model_written: impl FnOnce() -> bool) -> String {
+    fn render(self, json_output: bool, json_writer: impl FnOnce() -> bool) -> String {
         if json_output {
             return self.raw;
         }
-        let text = if self.media_type == MediaType::JSON || model_written() {
+        let text = if self.media_type == MediaType::JSON || json_writer() {
             decoded_scope_text(&self.raw).unwrap_or(self.raw)
         } else {
             self.raw
@@ -318,16 +329,6 @@ impl ScopeText {
         }
         line
     }
-}
-
-// The model scope tools write the narrative and first-hand projections
-// together. Later projections can have their own producer and encoding.
-fn model_projection(outcome: &Outcome, projection: &Projection) -> bool {
-    projection.first_hand
-        && projection.defined_by == outcome.defined_by
-        && matches!((&projection.authored_by, outcome.source_refs.as_slice()),
-            (ActorRef::Model { invocation_id: Some(author) },
-             [SourceRef::Invocation { invocation_id }]) if author == invocation_id)
 }
 
 fn decoded_scope_text(raw: &str) -> Option<String> {
@@ -460,6 +461,7 @@ struct ContextRow<'a> {
 fn context_row<'a>(
     entry: &'a ContextEntry,
     state: &SessionState,
+    origins: &ScopeTextOrigins,
     objects: &Path,
     estimator: &dyn TokenEstimator,
     json_output: bool,
@@ -493,7 +495,7 @@ fn context_row<'a>(
                     (
                         estimator.count_text(&text.raw).tokens.get(),
                         Some(Value::String(text.render(json_output, || {
-                            model_projection(outcome, projection)
+                            origins.projection(outcome, projection)
                         }))),
                     )
                 }
@@ -530,6 +532,7 @@ fn show_context(
     json_output: bool,
     session: SessionId,
     state: &SessionState,
+    origins: &ScopeTextOrigins,
     objects: &Path,
 ) -> Result<()> {
     let registry = EstimatorRegistry::default();
@@ -549,7 +552,7 @@ fn show_context(
         .head()
         .into_iter()
         .flat_map(|p| p.entries())
-        .map(|e| context_row(e, state, objects, estimator.as_ref(), json_output))
+        .map(|e| context_row(e, state, origins, objects, estimator.as_ref(), json_output))
         .collect::<Result<Vec<_>>>()?;
     let total = entries
         .iter()
@@ -602,6 +605,7 @@ fn show_context(
 fn outcome_text(
     objects: &Path,
     outcome: Option<&Outcome>,
+    origins: &ScopeTextOrigins,
     json_output: bool,
 ) -> Result<(Option<String>, BTreeMap<ProjectionId, String>)> {
     let Some(outcome) = outcome else {
@@ -616,14 +620,14 @@ fn outcome_text(
                 outcome
                     .projections
                     .iter()
-                    .any(|p| model_projection(outcome, p))
+                    .any(|p| origins.projection(outcome, p))
             })
         });
     let mut renderings = BTreeMap::new();
     for projection in &outcome.projections {
         if let Some(reference) = projection.content_ref {
             let content = ScopeText::read(objects, reference)?
-                .render(json_output, || model_projection(outcome, projection));
+                .render(json_output, || origins.projection(outcome, projection));
             renderings.insert(projection.id, content);
         }
     }
@@ -635,6 +639,7 @@ fn show_scopes(
     json_output: bool,
     session: SessionId,
     state: &SessionState,
+    origins: &ScopeTextOrigins,
     objects: &Path,
 ) -> Result<()> {
     let mut children = BTreeMap::<Option<AttemptId>, Vec<&ScopeAttempt>>::new();
@@ -658,7 +663,7 @@ fn show_scopes(
             .get(attempt.scope_id)
             .context("missing scope for attempt")?;
         let goal = ScopeText::read(objects, scope.shown_goal_ref())?
-            .render(json_output, || model_scope_goal(state, scope));
+            .render(json_output, || origins.goal(state, scope));
         let closure = state.context.closure(attempt.id);
         let outcome = closure
             .and_then(|c| c.outcome_id)
@@ -669,7 +674,7 @@ fn show_scopes(
                     .with_context(|| format!("missing outcome {id}"))
             })
             .transpose()?;
-        let (narrative, renderings) = outcome_text(objects, outcome, json_output)?;
+        let (narrative, renderings) = outcome_text(objects, outcome, origins, json_output)?;
         if json_output {
             rows.push(json!({
                 "depth": depth,
