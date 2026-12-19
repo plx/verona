@@ -17,10 +17,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   front matter split; #757 keeps one.
 - **Root and boundary**: a `Root` (`crates/verona-skills/src/discover.rs`)
   is a directory whose children may be skills, plus the boundary that every
-  resolved file must stay inside. `standard_roots` lists `.verona`,
-  `.agents`, `.claude` and `.codex` `skills` directories from the working
-  directory up to the project root, then `<config>/skills`, then the same
-  three under the home directory. Earlier roots win.
+  resolved file must stay inside. The first valid manifest for each name
+  wins in the [root order](README.md#discovery-order) the CLI supplies.
 - **Package root**: the physical directory of one skill. `load_skill`
   returns it for running bundled scripts, and `skill://NAME/path` names a
   bundled file (`resource_uri`, `parse_resource_uri` and `resolve_resource`,

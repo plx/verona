@@ -6,6 +6,9 @@ use verona_instructions::{
 };
 use verona_skills::discover::{self, Discovery, Root};
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) fn discover(
     layout: &StorageLayout,
     plan: &SearchPlan,

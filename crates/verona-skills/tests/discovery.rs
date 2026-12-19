@@ -9,9 +9,8 @@ use std::{
 
 use proptest::prelude::*;
 use tempfile::tempdir;
-use verona_config::paths::StorageLayout;
 use verona_skills::{
-    discover::{Cause, Root, discover, standard_roots},
+    discover::{Cause, Root, discover},
     skill::Skill,
 };
 use verona_types::error::ErrorChain;
@@ -114,47 +113,23 @@ proptest! {
 }
 
 #[test]
-fn discovers_project_ancestors_and_user_layouts_and_reports_invalid_neighbors() {
+fn explicit_root_reports_invalid_neighbors_and_keeps_valid_skills() {
     let temp = tempdir().expect("directory");
-    let project = temp.path().join("repo");
-    let cwd = project.join("crates/tool");
-    let home = temp.path().join("home");
-    fs::create_dir_all(&cwd).expect("cwd");
-    let layout = StorageLayout::under_home(temp.path().join("verona-home"));
-    let locations = [
-        cwd.join(".agents/skills"),
-        project.join(".verona/skills"),
-        project.join(".claude/skills"),
-        layout.config_dir().join("skills"),
-        home.join(".codex/skills"),
-    ];
-    for root in &locations {
-        install(root, "sample", &file("sample", "Valid", ""));
-    }
-    let bad = install(&locations[0], "bad", &file("Wrong", "invalid", ""));
-    fs::create_dir_all(locations[0].join("misc")).expect("ordinary directory");
-    fs::write(locations[0].join("README.md"), "Overview").expect("ordinary file");
-    let roots = standard_roots(&layout, &project, &cwd, Some(&home)).expect("roots");
-    let result = discover(&roots);
-    assert_eq!(result.skills.len(), 5);
+    let directory = temp.path().join("skills");
+    let valid = install(&directory, "sample", &file("sample", "Valid", ""));
+    let bad = install(&directory, "bad", &file("Wrong", "invalid", ""));
+    fs::create_dir_all(directory.join("misc")).expect("ordinary directory");
+    fs::write(directory.join("README.md"), "Overview").expect("ordinary file");
+
+    let result = discover(&[Root {
+        directory,
+        boundary: temp.path().to_owned(),
+    }]);
+    assert_eq!(result.skills.len(), 1);
+    assert_eq!(result.skills[0].path, valid);
     assert_eq!(result.problems.len(), 1);
-    assert_eq!(
-        result.problems[0]
-            .path
-            .canonicalize()
-            .expect("invalid path"),
-        bad.canonicalize().expect("fixture")
-    );
-    let sources: Vec<_> = result
-        .skills
-        .iter()
-        .map(|s| s.root.directory.canonicalize().expect("directory"))
-        .collect();
-    assert_eq!(
-        sources,
-        locations.map(|p| p.canonicalize().expect("source"))
-    );
-    assert!(standard_roots(&layout, &project, &home, None).is_err());
+    assert_eq!(result.problems[0].path, bad);
+    assert!(matches!(result.problems[0].cause, Cause::Format(_)));
 }
 
 #[cfg(unix)]
