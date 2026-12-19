@@ -22,8 +22,8 @@ words.
   of `DEFAULT_REDACTED_HEADERS` and `DEFAULT_REDACTED_QUERY_PARAMS` become
   `[REDACTED]`; those values of at least 8 bytes, and every explicit
   `Redactor::secret`, are also scrubbed from the rest of the exchange by the
-  private `Scrubber`. It derives `Debug` over the plaintext secrets (#742);
-  #755 merges the scrubbers.
+  private `Scrubber`. Both types implement `Debug` by hand and show only
+  the count for the `secrets` field. #755 tracks merging the scrubbers.
 - **Golden redactor and placeholder**: `golden::Redactor`
   (`crates/verona-testkit/src/golden.rs`) has nothing to do with secrets. It
   replaces generated ids with numbered placeholders such as `[scp_1]`, and RFC

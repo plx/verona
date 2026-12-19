@@ -17,9 +17,10 @@ conversions to the client protocol.
   `Receipts` (`src/api/engine.rs`) finds earlier commands only through that
   field. `Engine::open` finds an earlier start by reading each session's
   creation event under `session-start.lock`. A retried id returns the first
-  receipt, also after a restart. Today a panic in the driver that
-  `SessionHandle::submit_once` spawns leaves the submitter and every retry
-  waiting forever (#794).
+  receipt, also after a restart. If the driver spawned by
+  `SessionHandle::submit_once` panics or is dropped before answering,
+  [`SubmitGuard::drop`](src/api/engine.rs) sends an internal error to
+  every waiter.
   ([spec 3.2](../../docs/spec/data-model.md#32-event-envelope),
   [spec 8.1](../../docs/spec/data-model.md#81-a-small-internal-primitive))
 - Nothing is sent before it is frozen and journaled. `prepare` stores the

@@ -56,9 +56,10 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   maximum run time, not counting time spent waiting for approval.
 - **Validation and repair**: `CompiledSchema::validate_or_repair`
   (`crates/verona-tools/src/validate.rs`) checks arguments against the input
-  schema and fixes common model mistakes. Its module doc says arguments are
-  checked before a tool runs; only tests call it. #796 wires it in or corrects
-  the doc.
+  schema and fixes common model mistakes. The scheduler
+  (`crates/verona-core/src/scheduler/arguments.rs`) calls it for presented
+  schemas it can compile and records a skip when compilation fails. Scope
+  tools check their own proposals.
 - **Inline limit**: `MCP_INLINE_LIMIT` (`crates/verona-tools/src/source.rs`),
   the 64 tools per MCP server declared inline. `verona-mcp` and
   `verona-core` defer the rest (`DeferredTools`,

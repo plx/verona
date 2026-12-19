@@ -32,10 +32,9 @@ Shared terms, including the config root, and the Types table are in the
   settings only, so a checkout cannot set them.
 - **Built-in provider**: one of `SUPPORTED`
   (`crates/verona-cli/src/settings/providers.rs`): `anthropic`, `openai` and
-  `google`. `adapter` reads its base URL from `ANTHROPIC_BASE_URL`,
-  `OPENAI_BASE_URL` or `GEMINI_BASE_URL`, but `verona doctor` builds the
-  variable name from the provider name and names `GOOGLE_BASE_URL`
-  (`crates/verona-cli/src/doctor.rs`). #733 adds one table for both.
+  `google`. Startup and `verona doctor` (`crates/verona-cli/src/doctor.rs`)
+  use `BuiltinProvider::base_url_var` to look up `ANTHROPIC_BASE_URL`,
+  `OPENAI_BASE_URL` or `GEMINI_BASE_URL` respectively.
 - **Chat Completions registration**: a `[chat_completions.<name>]` table in
   the host settings (`crates/verona-cli/src/settings/providers/chat.rs`)
   adds a provider `<name>` with a base URL, an optional `LocalServer`
