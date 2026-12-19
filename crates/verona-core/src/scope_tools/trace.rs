@@ -81,23 +81,18 @@ impl ScopeCall<'_> {
                 render_fallback(&item.request.item, &mut text);
             }
         }
-        let stated_facts = notes(
-            s,
-            &self.call.arguments["stated_notes"],
-            &operations,
-            &mut text,
-        )?;
+        let facts = notes(s, &self.call.arguments["stated_notes"], &operations)?;
         let elided = Elided {
             entries: (range.len() - selected_entries.len()) as u64,
             failed_operations: omitted_failures.len() as u64,
         };
-        text.push(elision_text(elided));
+        text.push(footer(facts.iter().map(|(_, line)| line.as_str()), elided));
         Ok(Projection {
             id: s.next_id(),
             rung: Rung::TRACE,
             content_ref: Some(s.put_json(&Item::text(Role::User, text.join("\n")))?),
             selected_entries,
-            stated_facts,
+            stated_facts: facts.into_iter().map(|(reference, _)| reference).collect(),
             elided,
             authored_by: actor.clone(),
             first_hand: true,
@@ -106,11 +101,16 @@ impl ScopeCall<'_> {
     }
 }
 
-pub(super) fn elision_text(elided: Elided) -> String {
-    format!(
+pub(super) fn footer<'a>(facts: impl IntoIterator<Item = &'a str>, elided: Elided) -> String {
+    let mut lines: Vec<_> = facts
+        .into_iter()
+        .map(|text| format!("Stated fact: {text}"))
+        .collect();
+    lines.push(format!(
         "Trace omitted {} entries and {} failed operations.",
         elided.entries, elided.failed_operations
-    )
+    ));
+    lines.join("\n")
 }
 
 fn selected_groups(
@@ -199,8 +199,7 @@ fn notes(
     s: &Session,
     requested: &Value,
     operations: &BTreeSet<OperationId>,
-    text: &mut Vec<String>,
-) -> Result<Vec<NoteRef>, DraftError> {
+) -> Result<Vec<(NoteRef, String)>, DraftError> {
     let mut wanted = BTreeSet::new();
     for value in requested
         .as_array()
@@ -239,12 +238,18 @@ fn notes(
             && let Payload::NoteRecorded(note) = event.data
             && wanted.remove(&note.id)
         {
-            let line: String = read_object(s, note.text_ref)?;
-            text.push(format!("Stated fact: {line}"));
-            facts.push(NoteRef {
+            let line =
+                super::records::note_text(s.store(), s.state(), &note).map_err(|source| {
+                    DraftError::Engine(Box::new(crate::r#loop::LoopError::TraceNote {
+                        note: note.id,
+                        source,
+                    }))
+                })?;
+            let reference = NoteRef {
                 session_id: s.id(),
                 note_id: note.id,
-            });
+            };
+            facts.push((reference, line));
         }
     }
     if let Some(missing) = wanted.first() {

@@ -508,11 +508,20 @@ impl Outbox {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OperationProjection {
     records: BTreeMap<OperationId, OperationRecord>,
+    pub(crate) note_operations: BTreeMap<NoteId, OperationId>,
     pub(crate) transfers: BTreeMap<OperationId, OperationTransfer>,
     pub(crate) adoptions: BTreeSet<EventRef>,
 }
 
 impl OperationProjection {
+    /// The completed operation that produced a model note, when its defining
+    /// event, actor and attribution agree. Replay rebuilds this association
+    /// from the event envelope (spec 3.2) without changing the note.
+    #[must_use]
+    pub fn for_note(&self, id: NoteId) -> Option<&OperationRecord> {
+        self.get(*self.note_operations.get(&id)?)
+    }
+
     /// The latest outgoing transfer of this operation, including the snapshot
     /// needed by its recipient. Replaying the donor reconstructs this receipt.
     #[must_use]

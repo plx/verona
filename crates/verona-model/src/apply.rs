@@ -417,14 +417,7 @@ pub fn apply_event(state: &mut SessionState, event: &Event) -> Result<(), ApplyE
             payload,
         });
     }
-    apply_payload(
-        state,
-        &event.data,
-        event.event_ref(),
-        event.seq,
-        &event.caused_by,
-        &event.actor,
-    )?;
+    apply_payload(state, event)?;
     advance(state, event);
     Ok(())
 }
@@ -528,15 +521,10 @@ fn record_snapshot(
 }
 
 /// Applies a payload. Every check comes before the first change.
-fn apply_payload(
-    state: &mut SessionState,
-    payload: &Payload,
-    at: EventRef,
-    seq: Seq,
-    causes: &[EventRef],
-    actor: &crate::refs::ActorRef,
-) -> Result<(), ApplyError> {
-    match payload {
+fn apply_payload(state: &mut SessionState, event: &Event) -> Result<(), ApplyError> {
+    let at = event.event_ref();
+    let (seq, causes, actor) = (event.seq, &event.caused_by, &event.actor);
+    match &event.data {
         Payload::SessionCreated(SessionCreated {}) => create_session(state, at)?,
         Payload::SessionProjectAssigned(assigned) => assign_project(state, assigned, at),
         Payload::SessionRenamed(renamed) => state.session.title = Some(renamed.title.clone()),
@@ -631,7 +619,7 @@ fn apply_payload(
         // that a journal holding them is typed.
         Payload::SignalRaised(signal) => crate::unwind::record_signal(state, signal)?,
         Payload::SignalResolved(r) => crate::unwind::record_resolution(state, r)?,
-        Payload::NoteRecorded(note) => record_note(state, note)?,
+        Payload::NoteRecorded(note) => record_note(state, note, event)?,
         Payload::RuleCandidateRecorded(rule) => crate::learned::record(state, rule, at)?,
         Payload::RulePromoted(promotion) => crate::learned::promote(state, promotion, at, actor)?,
         Payload::ExportRecorded(_) => {}
@@ -652,11 +640,25 @@ fn receive_message(
     Ok(())
 }
 
-fn record_note(state: &mut SessionState, note: &Note) -> Result<(), ApplyError> {
+fn record_note(state: &mut SessionState, note: &Note, event: &Event) -> Result<(), ApplyError> {
     if state.notes.contains_key(&note.id) {
         return Err(ApplyError::DuplicateNote(note.id));
     }
     state.notes.insert(note.id, note.clone());
+    if note.defined_by == event.event_ref()
+        && let crate::refs::ActorRef::Model {
+            invocation_id: Some(invocation),
+        } = event.actor
+        && let Some(attribution) = &event.attribution
+        && attribution.invocation_id == Some(invocation)
+        && let Some(id) = attribution.operation_id
+        && let Some(op) = state.operations.get(id)
+        && op.session_id == event.session_id
+        && op.origin_invocation_id == Some(invocation)
+        && op.state == OperationState::Completed
+    {
+        state.operations.note_operations.insert(note.id, id);
+    }
     Ok(())
 }
 
@@ -1609,6 +1611,43 @@ mod tests {
             state.apply(&typed(next, Payload::InvocationPrepared(input(1, &[])))),
             Err(ApplyError::DuplicateInvocation(id(0x9001)))
         );
+    }
+
+    #[test]
+    fn a_refused_duplicate_cannot_reattribute_an_existing_note() {
+        let mut journal = Journal::default();
+        let invocation_id = Some(id(1));
+        journal.push(Payload::OperationRequested(OperationRecord::requested(
+            op_id(1),
+            ses(),
+            None,
+            invocation_id,
+            obj("request"),
+        )));
+        journal.push(Payload::OperationCompleted(settled(1, "done")));
+        let mut note = Note {
+            id: id(2),
+            text_ref: obj("text"),
+            source_refs: vec![],
+            metadata: None,
+            defined_by: defined_by(),
+        };
+        journal.push(Payload::NoteRecorded(note.clone()));
+        let mut state = journal.replay();
+        let mut duplicate = envelope(journal.next_seq(), EventKind::NoteRecorded, ());
+        duplicate.actor = ActorRef::Model { invocation_id };
+        duplicate.attribution = Some(crate::event::Attribution {
+            invocation_id,
+            operation_id: Some(op_id(1)),
+            ..Default::default()
+        });
+        note.defined_by = duplicate.event_ref();
+        let event = duplicate.map_data(|()| Payload::NoteRecorded(note.clone()));
+        assert_eq!(
+            apply_event(&mut state, &event),
+            Err(ApplyError::DuplicateNote(note.id))
+        );
+        assert_eq!(state, journal.replay());
     }
 
     #[test]
