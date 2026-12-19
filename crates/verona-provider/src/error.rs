@@ -17,7 +17,7 @@ use std::fmt;
 use std::time::Duration;
 
 use verona_content::item::Role;
-use verona_types::{BlockIndex, SummaryPartIndex};
+use verona_types::{BlockIndex, SummaryPartIndex, ToolCallId};
 
 use crate::event::DecodedResponse;
 use crate::request::RequestSourceRef;
@@ -74,7 +74,7 @@ pub enum ProtocolError {
     #[error("tool call id {call_id} is used again in {at}")]
     DuplicateToolCall {
         /// The repeated id.
-        call_id: String,
+        call_id: ToolCallId,
         /// The item with the later call.
         at: RequestSourceRef,
     },
@@ -82,7 +82,7 @@ pub enum ProtocolError {
     #[error("tool call {call_id} in {at} has no result")]
     ToolCallWithoutResult {
         /// The call's id.
-        call_id: String,
+        call_id: ToolCallId,
         /// The item with the call.
         at: RequestSourceRef,
     },
@@ -90,7 +90,7 @@ pub enum ProtocolError {
     #[error("tool result in {at} answers {call_id}, which no earlier item calls")]
     OrphanToolResult {
         /// The id the result names.
-        call_id: String,
+        call_id: ToolCallId,
         /// The item with the result.
         at: RequestSourceRef,
     },
@@ -98,7 +98,7 @@ pub enum ProtocolError {
     #[error("tool call {call_id} is answered again in {at}")]
     DuplicateToolResult {
         /// The call's id.
-        call_id: String,
+        call_id: ToolCallId,
         /// The item with the extra result.
         at: RequestSourceRef,
     },

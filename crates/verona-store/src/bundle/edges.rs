@@ -16,6 +16,7 @@ use verona_model::{
     refs::{ActorRef, SourceRef},
     transition::{ContextTransition, LifecycleDecision},
 };
+use verona_types::{Blake3Digest, SpillHandle};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Kind {
@@ -324,13 +325,16 @@ impl Edges {
                     && value.get("decision").is_some()
                     && let Some(handle) = value.pointer("/truncation/handle")
                 {
+                    // Only the form `SpillHandle` writes names an object
+                    // here, not the bare digest its lenient parser also reads.
                     let hex = handle
                         .as_str()
-                        .and_then(|s| s.strip_prefix("spill:"))
+                        .and_then(|s| s.strip_prefix(SpillHandle::PREFIX))
                         .ok_or_else(|| BundleError::Invalid("invalid spill handle".into()))?;
-                    self.plain([format!("blake3:{hex}")
-                        .parse()
-                        .map_err(|_| BundleError::Invalid("invalid spill digest".into()))?]);
+                    let digest = Blake3Digest::from_hex(hex).map_err(|error| {
+                        BundleError::Invalid(format!("invalid spill handle: {error}"))
+                    })?;
+                    self.plain([ObjectRef::from(digest)]);
                 }
                 return Ok(());
             }

@@ -505,7 +505,7 @@ fn lower_item(
                     .map_or_else(|| call.arguments.to_string(), str::to_owned);
                 serde_json::to_value(sdk::Item::FunctionCall(sdk::FunctionToolCall {
                     arguments,
-                    call_id: call.id.clone(),
+                    call_id: call.id.to_string(),
                     name: call.name.clone(),
                     namespace: call.toolset.clone(),
                     ..Default::default()

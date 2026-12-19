@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use verona_content::block::ContentBlock;
 use verona_content::item::{Item, Role};
+use verona_types::ToolCallId;
 
 use crate::error::ProtocolError;
 
@@ -341,8 +342,8 @@ impl CanonicalRequest {
             answered: bool,
         }
 
-        let mut calls: HashMap<&str, CallState<'_>> = HashMap::new();
-        let mut call_order: Vec<&str> = Vec::new();
+        let mut calls: HashMap<&ToolCallId, CallState<'_>> = HashMap::new();
+        let mut call_order: Vec<&ToolCallId> = Vec::new();
 
         for (item_index, item) in self.items.iter().enumerate() {
             let source = &item.source;
@@ -368,7 +369,7 @@ impl CanonicalRequest {
                 }
                 match block {
                     ContentBlock::ToolCall(call) => {
-                        if calls.contains_key(call.id.as_str()) {
+                        if calls.contains_key(&call.id) {
                             errors.push(ProtocolError::DuplicateToolCall {
                                 call_id: call.id.clone(),
                                 at: source.clone(),
@@ -387,7 +388,7 @@ impl CanonicalRequest {
                     }
                     ContentBlock::ToolResult(result) => {
                         let call_id = result.call_id.clone();
-                        match calls.get_mut(result.call_id.as_str()) {
+                        match calls.get_mut(&result.call_id) {
                             // A result must come in a later item than its call.
                             None => errors.push(ProtocolError::OrphanToolResult {
                                 call_id,
@@ -418,7 +419,7 @@ impl CanonicalRequest {
                 && !call.answered
             {
                 errors.push(ProtocolError::ToolCallWithoutResult {
-                    call_id: call_id.to_owned(),
+                    call_id: call_id.clone(),
                     at: call.source.clone(),
                 });
             }
@@ -536,7 +537,7 @@ impl ToolSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolLoad {
     /// The client search that selected this definition.
-    pub call_id: String,
+    pub call_id: ToolCallId,
     /// Qualified registry name.
     pub name: String,
     /// Model-facing description.

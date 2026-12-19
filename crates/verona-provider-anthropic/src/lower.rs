@@ -90,7 +90,7 @@ use verona_provider::request::{
     CacheBreakpoint, CacheTtl, CanonicalRequest, Provenance, ReasoningControls, ReasoningSummary,
     RequestItem, RequestSourceRef, ToolChoice, ToolSpec,
 };
-use verona_types::ReasoningEffort;
+use verona_types::{ReasoningEffort, ToolCallId};
 
 use crate::wire::{
     API_VERSION, CacheControl, Caller, ContentBlockParam, CustomToolParam, Effort, MessageParam,
@@ -197,16 +197,16 @@ pub enum Violation {
     #[error("tool result for {call_id} in {at} follows other content in its message")]
     ToolResultNotFirst {
         /// The call the result answers.
-        call_id: String,
+        call_id: ToolCallId,
         /// The item with the result.
         at: RequestSourceRef,
     },
     /// A tool call id has characters the API rejects. It accepts ASCII
     /// letters, digits, `_` and `-`.
-    #[error("tool call id {call_id:?} in {at} has characters the API rejects")]
+    #[error("tool call id {:?} in {at} has characters the API rejects", .call_id.as_str())]
     InvalidToolCallId {
         /// The id.
-        call_id: String,
+        call_id: ToolCallId,
         /// The item with the call.
         at: RequestSourceRef,
     },
@@ -494,7 +494,7 @@ struct Lowering<'a> {
     media: media::MediaInput,
     /// The toolset of every toolset member call in the request, by call id,
     /// for its result to echo.
-    toolsets: HashMap<&'a str, &'a str>,
+    toolsets: HashMap<&'a ToolCallId, &'a str>,
 }
 
 impl<'a> Lowering<'a> {
@@ -514,10 +514,9 @@ impl<'a> Lowering<'a> {
                 .iter()
                 .flat_map(|item| &item.item.content)
                 .filter_map(|block| match block {
-                    ContentBlock::ToolCall(call) => call
-                        .toolset
-                        .as_deref()
-                        .map(|toolset| (call.id.as_str(), toolset)),
+                    ContentBlock::ToolCall(call) => {
+                        call.toolset.as_deref().map(|toolset| (&call.id, toolset))
+                    }
                     _ => None,
                 })
                 .collect(),
@@ -1098,7 +1097,7 @@ impl<'a> Lowering<'a> {
         position: usize,
         call: &ToolCallBlock,
     ) -> ContentBlockParam {
-        if !is_valid_tool_call_id(&call.id) {
+        if !is_valid_tool_call_id(call.id.as_str()) {
             self.violations.push(Violation::InvalidToolCallId {
                 call_id: call.id.clone(),
                 at: source.clone(),
@@ -1117,7 +1116,7 @@ impl<'a> Lowering<'a> {
             Value::Object(Map::new())
         };
         ContentBlockParam::ToolUse(ToolUseParam {
-            id: call.id.clone(),
+            id: call.id.to_string(),
             name: call.name.clone(),
             input,
             caller: call.caller.as_ref().map(wire_caller),
@@ -1166,12 +1165,12 @@ impl<'a> Lowering<'a> {
             }
         }
         ContentBlockParam::ToolResult(ToolResultParam {
-            tool_use_id: result.call_id.clone(),
+            tool_use_id: result.call_id.to_string(),
             content,
             is_error: result.is_error,
             toolset_name: self
                 .toolsets
-                .get(result.call_id.as_str())
+                .get(&result.call_id)
                 .map(|toolset| (*toolset).to_owned()),
             cache_control: None,
         })
@@ -1195,7 +1194,7 @@ impl<'a> Lowering<'a> {
             return None;
         }
         Some(ContentBlockParam::ServerToolUse(ServerToolUseParam {
-            id: call.id.clone(),
+            id: call.id.to_string(),
             name: call.name.clone(),
             input: call.input.clone(),
             caller: call.caller.as_ref().map(wire_caller),
@@ -1222,12 +1221,15 @@ impl<'a> Lowering<'a> {
         }
         let mut raw = Map::new();
         raw.insert("type".into(), Value::String(result.result_type.clone()));
-        raw.insert("tool_use_id".into(), Value::String(result.call_id.clone()));
+        raw.insert(
+            "tool_use_id".into(),
+            Value::String(result.call_id.to_string()),
+        );
         raw.insert("content".into(), result.content.clone());
         if let Some(caller) = &result.caller {
             let mut wire = Map::new();
             wire.insert("type".into(), Value::String(caller.tool_type.clone()));
-            wire.insert("tool_id".into(), Value::String(caller.call_id.clone()));
+            wire.insert("tool_id".into(), Value::String(caller.call_id.to_string()));
             raw.insert("caller".into(), Value::Object(wire));
         }
         Some(ContentBlockParam::Raw(Value::Object(raw)))
@@ -1272,7 +1274,7 @@ impl<'a> Lowering<'a> {
                     for (call_id, origin) in tool_uses(draft) {
                         if !answered.contains(call_id) {
                             self.protocol.push(ProtocolError::ToolCallWithoutResult {
-                                call_id: call_id.to_owned(),
+                                call_id: ToolCallId::from(call_id),
                                 at: source(origin),
                             });
                         }
@@ -1290,8 +1292,8 @@ impl<'a> Lowering<'a> {
                             after_other_content = true;
                             continue;
                         };
-                        let call_id = result.tool_use_id.clone();
-                        if !called.contains(call_id.as_str()) {
+                        let call_id = ToolCallId::from(result.tool_use_id.as_str());
+                        if !called.contains(result.tool_use_id.as_str()) {
                             self.protocol.push(ProtocolError::OrphanToolResult {
                                 call_id,
                                 at: source(*origin),
@@ -2353,6 +2355,10 @@ mod tests {
                     at: "e2".into(),
                 },
             ]
+        );
+        assert_eq!(
+            violations(&request)[1].to_string(),
+            r#"tool call id "call.1" in e2 has characters the API rejects"#
         );
         assert!(is_valid_tool_name(&"x".repeat(128)));
         assert!(!is_valid_tool_name(&"x".repeat(129)));

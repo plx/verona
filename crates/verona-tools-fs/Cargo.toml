@@ -25,7 +25,6 @@ encoding_rs = { workspace = true }
 chardetng = { workspace = true }
 infer = { workspace = true }
 similar = { workspace = true }
-blake3 = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }

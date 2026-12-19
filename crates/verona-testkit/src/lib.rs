@@ -4,6 +4,7 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod cassette;
+pub mod env;
 pub mod golden;
 pub mod scripted;
 pub mod simulation;

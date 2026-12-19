@@ -66,7 +66,7 @@ fn results(request: &CanonicalRequest, id: &str) -> Vec<bool> {
         .items
         .iter()
         .flat_map(|item| item.item.tool_results())
-        .filter(|result| result.call_id == id)
+        .filter(|result| result.call_id.as_str() == id)
         .map(|result| result.is_error)
         .collect()
 }

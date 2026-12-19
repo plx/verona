@@ -2,7 +2,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "the crash test reruns this binary as a writer child, and VERONA_UPDATE_DECISION_PAIRS rewrites the checked-in decision pairs"
+    reason = "the crash test reruns this binary as a writer child"
 )]
 
 use std::{path::PathBuf, sync::Arc, time::Duration};

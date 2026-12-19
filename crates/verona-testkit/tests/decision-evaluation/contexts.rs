@@ -289,12 +289,12 @@ fn freeze(name: &str, value: &impl Serialize) {
         "{}\n",
         serde_json::to_string_pretty(value).expect("encode fixture")
     );
-    if std::env::var("VERONA_UPDATE_DECISION_PAIRS").as_deref() == Ok("1") {
+    if verona_testkit::env::flag("VERONA_UPDATE_DECISION_PAIRS") {
         std::fs::write(&path, &expected).expect("update frozen file");
     }
     assert!(
         std::fs::read_to_string(&path).expect("read frozen file") == expected,
-        "stale {name}"
+        "stale {name}; run with VERONA_UPDATE_DECISION_PAIRS=1 to rewrite it"
     );
 }
 

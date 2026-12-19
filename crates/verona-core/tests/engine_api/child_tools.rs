@@ -22,7 +22,7 @@ fn ask_for_task(tx: tokio::sync::oneshot::Sender<MessageId>) -> Matcher {
             .items
             .iter()
             .flat_map(|i| i.item.tool_results())
-            .find(|r| r.call_id == "spawn")
+            .find(|r| r.call_id.as_str() == "spawn")
         else {
             return false;
         };
@@ -434,7 +434,7 @@ fn patching_worker() -> ScriptedProvider {
                             .items
                             .iter()
                             .flat_map(|i| i.item.tool_results())
-                            .any(|r| r.call_id == "patch" && r.is_error)
+                            .any(|r| r.call_id.as_str() == "patch" && r.is_error)
                     }))
                     .expect(Matcher::contains_text("unknown tool apply_patch"))
                     .text("I could not edit the file."),

@@ -3,8 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use tempfile::TempDir;
 use verona_config::layer::{Layer, Location, Origin};
 use verona_config::load::{ConfigError, Loader, local_file, project_file};
 use verona_config::schema::{PROVIDERS, ROLES};
@@ -14,15 +15,11 @@ use verona_roles::prefs::ParamValue;
 use verona_roles::resolve::{ModelInfo, Resolver};
 use verona_types::{ModelId, ProviderId, ReasoningEffort, RoleId};
 
-/// A fresh directory under Cargo's per-target temporary directory.
-fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("verona-roles-config")
-        .join(name);
-    if dir.exists() {
-        fs::remove_dir_all(&dir).expect("clear scratch dir");
-    }
-    fs::create_dir_all(dir.join(".verona")).expect("create scratch dir");
+/// A fresh directory under Cargo's per-target temporary directory, holding
+/// an empty `.verona` directory. It is removed when the `TempDir` drops.
+fn scratch() -> TempDir {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("create scratch dir");
+    fs::create_dir(dir.path().join(".verona")).expect("create .verona");
     dir
 }
 
@@ -90,8 +87,9 @@ fn load(dir: &Path) -> Result<RolesConfig, RolesConfigError> {
 
 #[test]
 fn built_in_roles_load_without_any_files() {
-    let dir = scratch("builtin-only");
-    let roles = load(&dir).expect("loads");
+    let tmp = scratch();
+    let dir = tmp.path();
+    let roles = load(dir).expect("loads");
     let input = &roles.input;
     assert_eq!(
         input.roles.keys().cloned().collect::<Vec<_>>(),
@@ -107,7 +105,8 @@ fn built_in_roles_load_without_any_files() {
 
 #[test]
 fn project_overrides_user_overrides_built_in() {
-    let dir = scratch("layering");
+    let tmp = scratch();
+    let dir = tmp.path();
     write(
         &dir.join("user.toml"),
         r#"
@@ -129,7 +128,7 @@ model = "user-utility"
 "#,
     );
     write(
-        &project_file(&dir),
+        &project_file(dir),
         r#"
 [roles.utility]
 fallback = "main"
@@ -149,14 +148,14 @@ effort = "xhigh"
 "#,
     );
     write(
-        &local_file(&dir),
+        &local_file(dir),
         r#"
 [providers.anthropic.roles.main]
 model = "local-a"
 "#,
     );
 
-    let roles = load(&dir).expect("loads");
+    let roles = load(dir).expect("loads");
     assert!(roles.warnings.is_empty(), "{:?}", roles.warnings);
     let input = &roles.input;
 
@@ -212,9 +211,10 @@ model = "local-a"
 
 #[test]
 fn merged_input_drives_the_resolver() {
-    let dir = scratch("resolve");
+    let tmp = scratch();
+    let dir = tmp.path();
     write(
-        &project_file(&dir),
+        &project_file(dir),
         r#"
 [roles.reviewer]
 description = "Reviews a diff."
@@ -227,7 +227,7 @@ roles = { reviewer = ["openai", "anthropic"] }
 model = "review-o"
 "#,
     );
-    let roles = load(&dir).expect("loads");
+    let roles = load(dir).expect("loads");
 
     let available: BTreeSet<ProviderId> = [provider("anthropic")].into();
     let tools = ModelInfo {
@@ -255,16 +255,17 @@ model = "review-o"
 
 #[test]
 fn unknown_fallback_names_the_file_line_and_key() {
-    let dir = scratch("unknown-fallback");
+    let tmp = scratch();
+    let dir = tmp.path();
     write(
-        &project_file(&dir),
+        &project_file(dir),
         r#"
 [roles.reviewer]
 description = "Reviews a diff."
 fallback = "primary"
 "#,
     );
-    let err = load(&dir).expect_err("unknown fallback");
+    let err = load(dir).expect_err("unknown fallback");
     let RolesConfigError::UnknownFallback {
         role: from,
         fallback,
@@ -281,7 +282,7 @@ fallback = "primary"
     assert_eq!(
         at.origin,
         Origin::File {
-            path: project_file(&dir),
+            path: project_file(dir),
             location: Some(Location { line: 4, column: 1 }),
         }
     );
@@ -294,14 +295,15 @@ fallback = "primary"
 
 #[test]
 fn fallback_cycle_across_layers_names_the_closing_key() {
-    let dir = scratch("cycle");
+    let tmp = scratch();
+    let dir = tmp.path();
     // The built-in chain is summarizer -> utility -> main; the user closes
     // it into a loop.
     write(
         &dir.join("user.toml"),
         "[roles.main]\nfallback = \"summarizer\"\n",
     );
-    let err = load(&dir).expect_err("cycle");
+    let err = load(dir).expect_err("cycle");
     let RolesConfigError::FallbackCycle { cycle, at } = &err else {
         panic!("expected a cycle, got {err}");
     };
@@ -317,7 +319,8 @@ fn fallback_cycle_across_layers_names_the_closing_key() {
 
 #[test]
 fn schema_errors_name_the_file_and_key() {
-    let dir = scratch("schema-error");
+    let tmp = scratch();
+    let dir = tmp.path();
     write(
         &dir.join("user.toml"),
         r#"
@@ -326,7 +329,7 @@ model = "large-a"
 effort = "extreme"
 "#,
     );
-    let err = load(&dir).expect_err("bad effort");
+    let err = load(dir).expect_err("bad effort");
     assert!(matches!(
         err,
         RolesConfigError::Config(ConfigError::Invalid { .. })
@@ -342,19 +345,21 @@ effort = "extreme"
 
 #[test]
 fn unknown_role_field_is_an_error() {
-    let dir = scratch("role-typo");
-    write(&local_file(&dir), "[roles.main]\nbackup = \"utility\"\n");
-    let err = load(&dir).expect_err("unknown field");
+    let tmp = scratch();
+    let dir = tmp.path();
+    write(&local_file(dir), "[roles.main]\nbackup = \"utility\"\n");
+    let err = load(dir).expect_err("unknown field");
     assert_eq!(err.key(), Some(ROLES.key(["main", "backup"])));
     assert_eq!(err.location().map(|at| at.layer), Some(Layer::Local));
 }
 
 #[test]
 fn shipped_defaults_load_cleanly() {
-    let dir = scratch("shipped-defaults");
+    let tmp = scratch();
+    let dir = tmp.path();
     let config = Loader::new()
         .defaults(builtin_table().expect("built-in data parses"))
-        .project_root(&dir)
+        .project_root(dir)
         .load()
         .expect("config loads");
     let roles = load_roles(&config).expect("built-in roles load");
