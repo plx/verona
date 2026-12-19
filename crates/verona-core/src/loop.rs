@@ -283,6 +283,15 @@ pub enum LoopError {
     /// Usage history or a referenced price/response could not be read.
     #[error("could not read budget history")]
     BudgetHistory(#[from] crate::api::ApiError),
+    /// A note selected as a stated fact could not be read.
+    #[error("could not read trace note {note}")]
+    TraceNote {
+        /// The selected note.
+        note: verona_model::id::NoteId,
+        /// The object read or decoding failure.
+        #[source]
+        source: crate::api::ApiError,
+    },
     /// A cumulative budget stopped further dispatch.
     #[error("{0}")]
     BudgetReached(crate::budgets::BudgetStop),

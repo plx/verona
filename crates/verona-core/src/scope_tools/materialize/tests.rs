@@ -700,19 +700,21 @@ fn fold_transition(
     fold(s.state(), command, &rules, &SequentialIdGen::new())
 }
 
-#[test]
-fn retroactive_trace_freezes_native_sources_facts_and_elision_on_replay() {
+const LITERAL: &str = r#""Use the staging host.""#;
+
+fn legacy_note(s: &mut Session) -> verona_model::refs::NoteRef {
     use verona_model::outcome::Note;
     use verona_model::refs::NoteRef;
-    let mut s = session();
-    let before = s.state().context.head().unwrap().head_id().unwrap();
-    let unused = content(&s, &Item::text(Role::User, "discarded detour"), None);
-    append_items(&mut s, vec![unused]);
-    let chosen = round(&mut s, "read-a");
     let event = s.next_id();
+    // The same bytes previously stored as JSON are a literal here, quotes included.
+    let existing = s.put_json(&"Use the staging host.").unwrap();
+    let text_ref = s
+        .put(&verona_types::MediaType::TEXT_PLAIN, LITERAL.as_bytes())
+        .unwrap();
+    assert_eq!(existing, text_ref);
     let note = Note {
         id: s.next_id(),
-        text_ref: s.put_json(&"Use the staging host.").unwrap(),
+        text_ref,
         source_refs: vec![],
         metadata: None,
         defined_by: s.event_ref(event),
@@ -723,12 +725,23 @@ fn retroactive_trace_freezes_native_sources_facts_and_elision_on_replay() {
         Payload::NoteRecorded(note.clone()),
     )])
     .unwrap();
-    let event = s.next_id();
-    let mut projection = trace(&s, event, &chosen, 1, true);
-    projection.stated_facts.push(NoteRef {
+    NoteRef {
         session_id: s.id(),
         note_id: note.id,
-    });
+    }
+}
+
+#[test]
+fn retroactive_trace_freezes_native_sources_facts_and_elision_on_replay() {
+    let mut s = session();
+    let before = s.state().context.head().unwrap().head_id().unwrap();
+    let unused = content(&s, &Item::text(Role::User, "discarded detour"), None);
+    append_items(&mut s, vec![unused]);
+    let chosen = round(&mut s, "read-a");
+    let reference = legacy_note(&mut s);
+    let event = s.next_id();
+    let mut projection = trace(&s, event, &chosen, 1, true);
+    projection.stated_facts.push(reference);
     fold_trace(&mut s, before, event, projection).unwrap();
     let reopened = Session::open(s.env().clone(), s.id()).unwrap();
     let call = frozen(&reopened);
@@ -743,7 +756,11 @@ fn retroactive_trace_freezes_native_sources_facts_and_elision_on_replay() {
         call.observations(&reopened),
         verona_permissions::provenance::Observations::Present
     );
-    assert!(text.contains("Use the staging host.") && text.contains("Elided 1 entries"));
+    assert!(text.contains("Elided 1 entries"));
+    assert_eq!(
+        call.request.items.last().unwrap().item,
+        Item::text(Role::User, LITERAL)
+    );
     assert!(
         !text.contains("discarded detour")
             && !text.contains("cached account")
@@ -765,10 +782,56 @@ fn retroactive_trace_freezes_native_sources_facts_and_elision_on_replay() {
             }
         }));
     }
+    let note = &s.state().notes[&reference.note_id];
+    assert!(
+        call.input
+            .included_source_refs
+            .contains(&SourceRef::Object {
+                object: note.text_ref
+            })
+    );
     assert!(call.input.included_source_refs.contains(&SourceRef::Event {
         event: note.defined_by
     }));
     assert_eq!(frozen(&s).lowered, call.lowered);
+}
+
+#[test]
+fn incomplete_round_only_reuses_a_complete_footer_at_a_line_boundary() {
+    let fact = format!("Stated fact: {LITERAL}");
+    let omitted = "Trace omitted 1 entries and 0 failed operations.";
+    for (cached, complete) in [
+        (format!("{fact}\n{omitted}"), true),
+        (format!("account\n{fact}\n{omitted}"), true),
+        (format!("account {fact}\n{omitted}"), false),
+        (format!("account\n{fact}"), false),
+        (format!("account\n{omitted}"), false),
+        (
+            format!("{fact}\nTrace omitted 2 entries and 0 failed operations."),
+            false,
+        ),
+    ] {
+        let mut s = session();
+        let before = s.state().context.head().unwrap().head_id().unwrap();
+        let chosen = round(&mut s, "read-a");
+        let reference = legacy_note(&mut s);
+        let event = s.next_id();
+        let mut projection = trace(&s, event, &chosen[..1], 1, false);
+        projection.stated_facts.push(reference);
+        projection.content_ref = Some(s.put_json(&Item::text(Role::User, &cached)).unwrap());
+        fold_trace(&mut s, before, event, projection).unwrap();
+        let reopened = Session::open(s.env().clone(), s.id()).unwrap();
+        let call = frozen(&reopened);
+        let last = &call.request.items.last().unwrap().item;
+        assert_eq!(
+            *last,
+            Item::text(Role::User, if complete { &cached } else { LITERAL })
+        );
+        assert_eq!(
+            request(&s).to_string().contains("Elided 1 entries"),
+            !complete
+        );
+    }
 }
 
 #[test]

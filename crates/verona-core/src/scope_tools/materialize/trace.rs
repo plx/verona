@@ -1,4 +1,9 @@
 //! Select archived native items and visible trace facts. Owned by #403.
+//!
+//! Replay resolves each note through its defining operation (spec 3.2, 12.2).
+//! The cached fallback already includes the facts only when its last text
+//! block ends with the complete ordered footer at a line boundary. Keep
+//! that block intact and attach the same sources as the native facts.
 
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
@@ -9,8 +14,8 @@ use verona_model::refs::{EntryRef, SourceRef};
 use verona_model::scope::ClosureDisposition;
 use verona_provider::request::{Provenance, RequestItem};
 
+use verona_types::ToolCallId;
 use verona_types::error::ErrorChain;
-use verona_types::{MediaType, ToolCallId};
 
 use super::StoreMaterializer;
 use crate::prepare::{MaterializeError, MaterializedItem, ResultLowering, load_item, sequence};
@@ -164,17 +169,10 @@ impl StoreMaterializer<'_> {
                 .ok_or_else(|| {
                     MaterializeError(format!("missing trace note {}", reference.note_id))
                 })?;
-            let object = self
-                .store
-                .get(note.text_ref.as_digest())
-                .map_err(|e| MaterializeError(ErrorChain::new(&e).to_string()))?;
-            let text = if object.meta.media_type == MediaType::JSON {
-                serde_json::from_slice::<String>(&object.bytes)
-                    .map_err(|e| MaterializeError(format!("trace note {}: {e}", note.id)))?
-            } else {
-                String::from_utf8(object.bytes)
-                    .map_err(|e| MaterializeError(format!("trace note {}: {e}", note.id)))?
-            };
+            let text =
+                crate::scope_tools::records::note_text(self.store, state, note).map_err(|e| {
+                    MaterializeError(format!("trace note {}: {}", note.id, ErrorChain::new(&e)))
+                })?;
             let mut sources = vec![
                 SourceRef::Event {
                     event: note.defined_by,
@@ -292,15 +290,14 @@ fn cached_metadata(
     let Some(ContentBlock::Text(last)) = item.content.last() else {
         return false;
     };
-    let mut lines: Vec<_> = facts
-        .iter()
-        .filter_map(|fact| match &fact.request.item.content[..] {
-            [ContentBlock::Text(text)] => Some(format!("Stated fact: {}", text.text)),
-            _ => None,
-        })
-        .collect();
-    lines.push(crate::scope_tools::trace::elision_text(elided));
-    let footer = lines.join("\n");
+    let mut lines = Vec::with_capacity(facts.len());
+    for fact in facts {
+        let [ContentBlock::Text(text)] = fact.request.item.content.as_slice() else {
+            return false;
+        };
+        lines.push(text.text.as_str());
+    }
+    let footer = crate::scope_tools::trace::footer(lines, elided);
     last.text
         .strip_suffix(&footer)
         .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('\n'))

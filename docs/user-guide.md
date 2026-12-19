@@ -301,7 +301,18 @@ through the budget. Without catalog limits it reads `unmeasured`. The status
 updates when those facts change. A transport retry uses the same frozen
 request. A finish proposal records the evidence the model saw.
 
-When a scope result selects a trace, subsequent requests show its archived calls and observations in their original order. The trace also shows any stated facts and how many entries and failed operations were elided. The source map links native items to their original entries. Copied provider-bound reasoning is omitted. A trace that would split a tool round or repeat an earlier call ID uses its cached rendering when one exists. A later call leaves earlier trace placements intact.
+When a scope result selects a trace, subsequent requests show its archived
+calls and observations in their original order. The source map links native
+items to their original entries. Copied provider-bound reasoning is omitted.
+A trace that would split a tool round or repeat an earlier call ID uses its
+cached rendering when one exists. A later call leaves earlier trace
+placements intact.
+
+The trace shows each selected `scope_note` once, in the order the notes were
+recorded, preserving quotes and line breaks. It also reports how many entries
+and failed operations were elided. Reopening a session preserves those facts
+and counts even when the trace uses its cached rendering. Older notes whose
+writer cannot be identified keep their literal text.
 
 Use the other scope tools when the next step changes the direction of the work.
 
