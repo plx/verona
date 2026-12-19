@@ -23,10 +23,11 @@ VERONA_KEEP_EXAMPLE=1 cargo test --locked -p verona-cli --test run \
   commands::first_session::inspect_a_finished_command -- --exact --no-capture
 ```
 
-Look for the printed **Example directory**. Only `VERONA_KEEP_EXAMPLE=1`
-keeps it after the test. The example's `update` command asks for two grants,
-`edit` and `scope_finish`. They expire when the attempt ends. Its result is
-`true` when the edit succeeds. The companion test
+Look for the printed **Example directory**. The directory is kept after the
+test only when `VERONA_KEEP_EXAMPLE` is on, as in `VERONA_KEEP_EXAMPLE=1`.
+The example's `update` command asks for two grants, `edit` and
+`scope_finish`. They expire when the attempt ends. Its result is `true` when
+the edit succeeds. The companion test
 `commands::first_session::no_edit_without_the_command_grant` withholds
 `edit` and verifies that the file stays unchanged.
 

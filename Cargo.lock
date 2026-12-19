@@ -7561,6 +7561,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "toml_edit 0.25.21+spec-1.1.0",
+ "verona-testkit",
 ]
 
 [[package]]
@@ -7877,6 +7878,7 @@ dependencies = [
  "verona-exec",
  "verona-model",
  "verona-provider",
+ "verona-testkit",
  "verona-tools-fs",
  "verona-types",
  "wiremock",
@@ -7902,6 +7904,7 @@ dependencies = [
  "tokio-util",
  "ts-rs",
  "verona-model",
+ "verona-testkit",
  "verona-types",
 ]
 
@@ -7958,6 +7961,7 @@ dependencies = [
  "verona-credentials",
  "verona-model",
  "verona-provider",
+ "verona-testkit",
  "verona-tokens",
  "verona-types",
  "wiremock",
