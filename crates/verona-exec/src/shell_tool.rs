@@ -52,6 +52,7 @@ use verona_types::Millis;
 use crate::env::{EnvError, Environment, Roots};
 use crate::output::{CaptureMode, CapturedOutput, CapturedStreams, OutputLimit};
 use crate::process::{CommandSpec, Outcome, ProcessExit, ProcessOutput};
+use verona_types::error::ErrorChain;
 
 /// The name the model calls the tool by.
 pub const SHELL_TOOL_NAME: &str = "shell";
@@ -494,7 +495,10 @@ fn lower_env_error(error: EnvError, roots: &Roots) -> ToolError {
             "the working directory `{}` is not a directory",
             path.display()
         )),
-        other => ToolError::failed(format!("The command could not run: {other}")),
+        other => ToolError::failed(format!(
+            "The command could not run: {}",
+            ErrorChain::new(&other)
+        )),
     }
 }
 

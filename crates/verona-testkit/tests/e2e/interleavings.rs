@@ -16,6 +16,7 @@ use verona_tools::{
     meta::ToolMeta,
     result::{ToolError, ToolResult},
 };
+use verona_types::error::ErrorChain;
 
 struct Probe(watch::Sender<bool>);
 
@@ -207,7 +208,10 @@ fn replay_engine_seed() {
 fn first_bad_prefix_reports_the_seed_and_tick_of_an_out_of_order_start() {
     let first = scenario(17, true).expect_err("planted journal ordering bug");
     let second = scenario(17, true).expect_err("replay planted bug");
-    assert_eq!(first.to_string(), second.to_string());
+    assert_eq!(
+        ErrorChain::new(&first).to_string(),
+        ErrorChain::new(&second).to_string()
+    );
     assert_eq!(first.seed, 17);
     assert!(first.tick > 0);
     assert!(

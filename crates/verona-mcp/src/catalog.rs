@@ -22,6 +22,7 @@ use verona_tools::{
     source::{MCP_INLINE_LIMIT, SourceListing},
     tool::ToolDefinition,
 };
+use verona_types::McpDescriptionId;
 
 use crate::{Endpoint, McpSource, failed, resources};
 
@@ -295,7 +296,7 @@ fn definition(tool: Tool) -> Result<ToolDefinition, ToolError> {
         &definition.output_schema,
     ))
     .map_err(failed)?;
-    definition.mcp_description_id = Some(blake3::hash(&descriptor).to_string());
+    definition.mcp_description_id = Some(McpDescriptionId::of(&descriptor));
     if let Some(hints) = tool.annotations {
         let behavior = if hints.read_only_hint.unwrap_or(false) {
             ToolMeta::read_only()
@@ -332,6 +333,26 @@ mod tests {
         let second = tool("a URL").unwrap();
         assert_ne!(first.mcp_description_id, second.mcp_description_id);
         assert!(tool(&"x".repeat(MAX_DESCRIPTION_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn the_description_id_is_the_one_earlier_approvals_remember() {
+        // The id the code before #761 computed for this tool. A change here
+        // makes every remembered MCP approval ask again.
+        let tool = definition(
+            serde_json::from_value(serde_json::json!({
+                "name":"archive", "description":"Archive a note.",
+                "inputSchema":{"type":"object","properties":{"note":{
+                    "type":"string","description":"The note's path."
+                }}}
+            }))
+            .expect("fixture tool"),
+        )
+        .unwrap();
+        assert_eq!(
+            tool.mcp_description_id.map(|id| id.to_string()).as_deref(),
+            Some("128ac4a2dae433b9030b77373a1014df94de09d216b2951061621fe99119bdc5")
+        );
     }
 
     proptest! {

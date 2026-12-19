@@ -25,8 +25,13 @@
 //! - Every crate has an `AGENTS.md` under 3 KiB, a `REVIEW.md`, and a
 //!   `CLAUDE.md` that holds only `@AGENTS.md`.
 //! - A lint exception is an `expect` attribute, never `allow`. Clippy's
-//!   `allow_attributes` enforces this for compiled outer attributes, and a
-//!   test here covers the rest: inner attributes and `cfg_attr`.
+//!   `allow_attributes` checks only outer attributes in code it compiles,
+//!   and CI runs clippy only on Unix, so it never sees an item under
+//!   `cfg(windows)` or `cfg(not(unix))`. A test here scans the source for
+//!   every form: inner attributes, `cfg_attr`, and outer attributes. It
+//!   accepts an outer `allow` only beside
+//!   `#[expect(clippy::allow_attributes)]` on the same item, for a file
+//!   compiled into several crates.
 
 #![cfg(test)]
 #![expect(
@@ -461,10 +466,38 @@ fn tokens(code: &[char]) -> Vec<(usize, String)> {
     out
 }
 
-/// Lint suppressions that `clippy::allow_attributes` does not report: an
-/// inner `allow` attribute, and an `allow` inside `cfg_attr`, whose
-/// condition may be false on the platform clippy runs on. Each finding is a
-/// 1-based line and what was found there.
+/// The index of the token that closes the bracket opened at `open`, or the
+/// number of tokens if it is never closed.
+fn group_end(tokens: &[(usize, String)], open: usize) -> usize {
+    let mut depth = 0;
+    for (i, (_, token)) in tokens.iter().enumerate().skip(open) {
+        match token.as_str() {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+/// Lint suppressions written as `allow`, which clippy does not always
+/// report. Each finding is a 1-based line and what was found there.
+///
+/// `clippy::allow_attributes` does not check an inner `allow` attribute, or
+/// an `allow` inside `cfg_attr`, whose condition may be false on the
+/// platform clippy runs on. It checks an outer `allow` attribute only in
+/// code that clippy compiles, and CI runs clippy only on Unix, so it never
+/// sees one on an item under `cfg(windows)` or `cfg(not(unix))`. The scan
+/// reports all three forms. It accepts an outer `allow` when the same
+/// attribute list, before or after it, holds
+/// `#[expect(clippy::allow_attributes, ..)]`. That is how a file compiled
+/// into several crates keeps an `allow` for a lint that fires in only some
+/// of them.
 fn unreported_allows(src: &str) -> Vec<(usize, &'static str)> {
     let tokens = tokens(&code_only(src));
     let text = |i: usize| tokens.get(i).map(|(_, t)| t.as_str());
@@ -478,28 +511,49 @@ fn unreported_allows(src: &str) -> Vec<(usize, &'static str)> {
             found.push((*line, "inner allow attribute"));
         }
         if token == "cfg_attr" && text(i + 1) == Some("(") {
-            let mut depth = 0;
-            for (j, (line, token)) in tokens.iter().enumerate().skip(i + 1) {
-                match token.as_str() {
-                    "(" => depth += 1,
-                    ")" => depth -= 1,
-                    "allow" if text(j + 1) == Some("(") => {
-                        found.push((*line, "allow inside cfg_attr"));
-                    }
-                    _ => {}
-                }
-                if depth == 0 {
-                    break;
+            for pair in tokens[i + 2..group_end(&tokens, i + 1)].windows(2) {
+                if pair[0].1 == "allow" && pair[1].1 == "(" {
+                    found.push((pair[0].0, "allow inside cfg_attr"));
                 }
             }
         }
     }
+
+    // A run of outer attributes, `#[..]` after `#[..]`, is the attribute
+    // list of one item. Comments between them, doc comments included, are
+    // already blank.
+    let exception = ["clippy", ":", ":", "allow_attributes"];
+    let mut i = 0;
+    while i < tokens.len() {
+        let mut list = Vec::new();
+        while text(i) == Some("#") && text(i + 1) == Some("[") {
+            let end = group_end(&tokens, i + 1);
+            list.push(i..end);
+            i = end + 1;
+        }
+        let excepted = list.iter().any(|attr| {
+            text(attr.start + 2) == Some("expect")
+                && tokens[attr.clone()]
+                    .windows(exception.len())
+                    .any(|path| path.iter().map(|(_, t)| t.as_str()).eq(exception))
+        });
+        for attr in &list {
+            if text(attr.start + 2) == Some("allow") && !excepted {
+                found.push((tokens[attr.start].0, "outer allow attribute"));
+            }
+        }
+        if list.is_empty() {
+            i += 1;
+        }
+    }
+    found.sort_by_key(|&(line, _)| line);
     found
 }
 
 #[test]
 fn lint_exceptions_are_expectations() {
-    // The scan finds both forms and skips comments and literals.
+    // The scan finds all three forms, skips comments and literals, and
+    // accepts an outer allow beside a shared-fixture expect on its item.
     let sample = r##"
         //! A crate.
         #![allow(dead_code)]
@@ -517,6 +571,17 @@ fn lint_exceptions_are_expectations() {
         #[expect(clippy::allow_attributes, reason = "shared fixture")]
         #[allow(dead_code)]
         #![cfg_attr(windows, allow(unused))]
+        /// Clippy never compiles this.
+        #[cfg(windows)]
+        # [ allow (clippy::unnecessary_wraps)]
+        fn sync_dir() -> Result<(), ()> { Ok(()) }
+        #[allow(dead_code)]
+        // The exception may come after the allow.
+        #[expect(clippy::allow_attributes, reason = "shared fixture")]
+        mod harness;
+        #[expect(dead_code, reason = "names another lint")]
+        #[allow(unused)]
+        mod other;
     "##;
     assert_eq!(
         unreported_allows(sample),
@@ -525,6 +590,8 @@ fn lint_exceptions_are_expectations() {
             (5, "inner allow attribute"),
             (7, "allow inside cfg_attr"),
             (17, "allow inside cfg_attr"),
+            (20, "outer allow attribute"),
+            (27, "outer allow attribute"),
         ]
     );
 
@@ -542,7 +609,11 @@ fn lint_exceptions_are_expectations() {
     }
     assert!(
         found.is_empty(),
-        "write #[expect(lint, reason = \"...\")] on the smallest enclosing item instead:\n{}",
+        "write #[expect(lint, reason = \"...\")] on the smallest enclosing item instead. \
+         This test checks outer #[allow] attributes too, because CI runs clippy only on \
+         Unix and clippy's allow_attributes never sees an item under cfg(windows) or \
+         cfg(not(unix)). A file compiled into several crates may keep an #[allow] with \
+         #[expect(clippy::allow_attributes, reason = \"...\")] on the same item:\n{}",
         found.join("\n")
     );
 }

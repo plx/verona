@@ -16,6 +16,7 @@ use verona_model::{
     state::SessionState,
 };
 use verona_provider::event::StopReason as ProviderStop;
+use verona_types::error::ErrorChain;
 
 impl Host {
     fn client_mcp_environment(
@@ -59,7 +60,7 @@ impl SessionHost for Host {
         const DEADLINE: Duration = Duration::from_secs(30);
         let secrets = self
             .client_mcp_environment(cwd, servers)
-            .map_err(|e| ErrorInfo::new(ErrorKind::InvalidCommand, e.to_string()))?;
+            .map_err(|e| ErrorInfo::new(ErrorKind::InvalidCommand, format!("{e:#}")))?;
         let engine = self.engine().await?;
         if servers.names().any(|name| engine.has_mcp_server(name)) {
             return Err(ErrorInfo::new(
@@ -158,7 +159,8 @@ async fn read_state(
 ) -> Result<SessionState, ErrorInfo> {
     let reader = session.reader();
     match tokio::task::spawn_blocking(move || read(&reader)).await {
-        Ok(state) => state.map_err(|err| ErrorInfo::new(ErrorKind::Storage, err.to_string())),
+        Ok(state) => state
+            .map_err(|err| ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&err).to_string())),
         Err(error) => match error.try_into_panic() {
             Ok(panic) => std::panic::resume_unwind(panic),
             Err(error) => Err(ErrorInfo::new(ErrorKind::Internal, error.to_string())),

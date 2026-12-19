@@ -9,6 +9,7 @@ use verona_model::refs::{EntryRef, SourceRef};
 use verona_model::scope::ClosureDisposition;
 use verona_provider::request::{Provenance, RequestItem};
 
+use verona_types::error::ErrorChain;
 use verona_types::{MediaType, ToolCallId};
 
 use super::StoreMaterializer;
@@ -166,7 +167,7 @@ impl StoreMaterializer<'_> {
             let object = self
                 .store
                 .get(note.text_ref.as_digest())
-                .map_err(|e| MaterializeError(e.to_string()))?;
+                .map_err(|e| MaterializeError(ErrorChain::new(&e).to_string()))?;
             let text = if object.meta.media_type == MediaType::JSON {
                 serde_json::from_slice::<String>(&object.bytes)
                     .map_err(|e| MaterializeError(format!("trace note {}: {e}", note.id)))?

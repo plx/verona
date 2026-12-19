@@ -60,6 +60,7 @@ use std::str::FromStr;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
+use verona_types::error::ErrorChain;
 
 use crate::id::{
     AttemptId, CommandId, EventId, InvocationId, ObjectRef, OperationId, PolicyId, Seq, SessionId,
@@ -675,13 +676,15 @@ impl<P: EventPayload> Serialize for JournalEvent<P> {
 impl<'de, P: EventPayload> Deserialize<'de> for JournalEvent<P> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = RawEvent::deserialize(deserializer)?;
-        Self::from_raw(raw).map_err(serde::de::Error::custom)
+        // `custom` keeps only `Display`, and `DecodeError`'s message leaves
+        // out its source, so write the whole chain into the message.
+        Self::from_raw(raw).map_err(|error| serde::de::Error::custom(ErrorChain::new(&error)))
     }
 }
 
 /// A known event whose payload is not valid for its kind and schema version.
 #[derive(Debug, thiserror::Error)]
-#[error("invalid `{kind}` payload at schema version {schema_version}: {source}")]
+#[error("invalid `{kind}` payload at schema version {schema_version}")]
 pub struct DecodeError {
     /// The event's kind.
     pub kind: EventKind,
@@ -836,7 +839,7 @@ pub struct StoredEvent {
 #[derive(Debug, thiserror::Error)]
 pub enum StoredFormError {
     /// The stored bytes are not an event.
-    #[error("corrupt row: the stored event does not read: {0}")]
+    #[error("corrupt row: the stored event does not read")]
     Malformed(#[source] serde_json::Error),
     /// A column disagrees with the stored event, so the row is corrupt.
     #[error(
@@ -1144,6 +1147,29 @@ mod tests {
         let err = JournalEvent::<TestPayload>::from_raw(raw).unwrap_err();
         assert_eq!(err.kind, EventKind::SessionCreated);
         assert_eq!(err.schema_version, 1);
+    }
+
+    /// `serde::de::Error::custom` keeps only a message, so the payload's own
+    /// error must be in it: a missing field or a wrong type is named once,
+    /// after the layer that names the event.
+    #[test]
+    fn a_deserialized_invalid_payload_names_what_is_wrong() {
+        for (data, detail) in [
+            (json!({}), "missing field `title`"),
+            (
+                json!({ "title": 5 }),
+                "invalid type: integer `5`, expected a string",
+            ),
+        ] {
+            let value = event("session.renamed", 2, data);
+            let err = serde_json::from_value::<JournalEvent<TestPayload>>(value).unwrap_err();
+            let message = err.to_string();
+            assert!(
+                message.starts_with("invalid `session.renamed` payload at schema version 2: "),
+                "{message}"
+            );
+            assert_eq!(message.matches(detail).count(), 1, "{message}");
+        }
     }
 
     #[test]

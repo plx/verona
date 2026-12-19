@@ -64,13 +64,14 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
 use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
-use verona_types::{PermissionMode, ToolCallId};
+use verona_types::{McpDescriptionId, PermissionMode, ToolCallId};
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
 use crate::session::{EventDraft, SessionError};
 use arguments::{ArgumentCheck, Presented, RecordedRepair};
 use refusal::Refusal;
+use verona_types::error::ErrorChain;
 
 /// How a loop schedules calls. The default uses normal permission rules and
 /// a headless approver that denies requests requiring a person.
@@ -139,10 +140,10 @@ impl Default for SchedulerConfig {
 #[derive(Debug, thiserror::Error)]
 pub enum ScheduleError {
     /// An external file change notice could not be rendered.
-    #[error("could not render file change notice: {0}")]
+    #[error("could not render file change notice")]
     FileNotice(#[source] verona_prompt::template::TemplateError),
     /// The diagnostics notice template could not be rendered.
-    #[error("could not render diagnostic notice: {0}")]
+    #[error("could not render diagnostic notice")]
     DiagnosticNotice(#[source] verona_prompt::template::TemplateError),
     /// A permission rule could not be compiled.
     #[error(transparent)]
@@ -267,7 +268,7 @@ pub(crate) struct ToolGrant {
 #[derive(Serialize)]
 struct Authorization<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    mcp_description_id: Option<&'a str>,
+    mcp_description_id: Option<McpDescriptionId>,
     decision: &'a Decision,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval: Option<&'a ApprovalOutcome>,
@@ -1114,7 +1115,7 @@ impl AgentLoop {
             cause,
             &attribution,
             Authorization {
-                mcp_description_id: info.mcp_description.as_ref().map(|d| d.id.as_str()),
+                mcp_description_id: info.mcp_description.as_ref().map(|d| d.id),
                 decision: &decision,
                 approval: approval.as_ref(),
                 denial: denied.as_ref().map(Refusal::reason),
@@ -1590,7 +1591,7 @@ impl AgentLoop {
         tokio::task::spawn_blocking(move || files.persist(&rule))
             .await
             .map_err(|error| format!("approval writer failed: {error}"))?
-            .map_err(|error| error.to_string())
+            .map_err(|error| ErrorChain::new(&error).to_string())
     }
 
     /// Record the session grant only after its requested persistence succeeds.

@@ -23,7 +23,7 @@ use verona_model::{
 use verona_permissions::rule::{Layer, Rule, RuleSet, ToolSelector};
 use verona_prompt::template::TemplateRef;
 use verona_tools::registry::ToolRegistry;
-use verona_types::RoleId;
+use verona_types::{RoleId, error::ErrorChain};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename = "verona_command_template")]
@@ -115,7 +115,7 @@ impl Prepared {
             Some(input) => definition.render_with_input(arguments, input),
             None => definition.render(arguments),
         }
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| ErrorChain::new(&e).to_string())?;
         let grants = grants.into_iter().collect::<BTreeSet<_>>();
         if let Some(unrequested) = grants
             .iter()

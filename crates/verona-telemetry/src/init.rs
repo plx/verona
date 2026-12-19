@@ -308,7 +308,7 @@ impl Default for LogConfig {
 #[derive(Debug, thiserror::Error)]
 pub enum InitError {
     /// The filter directives did not parse.
-    #[error("invalid log filter {directives:?} from {source_kind:?}: {source}")]
+    #[error("invalid log filter {directives:?} from {source_kind:?}")]
     InvalidFilter {
         /// The directives that failed.
         directives: String,
@@ -318,7 +318,7 @@ pub enum InitError {
         source: tracing_subscriber::filter::ParseError,
     },
     /// The log file could not be opened.
-    #[error("cannot open log file {path}: {source}")]
+    #[error("cannot open log file {path}")]
     OpenFile {
         /// The file.
         path: PathBuf,
@@ -326,7 +326,7 @@ pub enum InitError {
         source: io::Error,
     },
     /// A global subscriber was already installed.
-    #[error("a global tracing subscriber is already installed: {0}")]
+    #[error("a global tracing subscriber is already installed")]
     AlreadyInitialized(#[from] tracing_subscriber::util::TryInitError),
 }
 

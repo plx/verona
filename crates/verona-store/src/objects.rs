@@ -115,7 +115,7 @@ pub enum ObjectError {
         corruption: Corruption,
     },
     /// The backend failed to read or write.
-    #[error("object store I/O failed: {0}")]
+    #[error("object store I/O failed")]
     Io(#[from] io::Error),
     /// [`ObjectStore::put`] was given an unrecognized media type, which the
     /// store could not read back. Nothing was stored.

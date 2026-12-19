@@ -699,7 +699,7 @@ impl Mode {
 #[derive(Debug, thiserror::Error)]
 pub enum CassetteError {
     /// The cassette file could not be read or written.
-    #[error("could not read or write cassette {}: {source}", .path.display())]
+    #[error("could not read or write cassette {}", .path.display())]
     Io {
         /// The cassette file.
         path: PathBuf,
@@ -717,7 +717,7 @@ pub enum CassetteError {
         path: PathBuf,
     },
     /// The cassette is not valid JSON or has the wrong shape.
-    #[error("invalid cassette: {0}")]
+    #[error("invalid cassette")]
     Format(#[from] serde_json::Error),
     /// The cassette has a version this module cannot read.
     #[error("unsupported cassette version {found}; expected {CASSETTE_VERSION}")]
@@ -729,10 +729,10 @@ pub enum CassetteError {
     #[error("refusing to record a cassette in CI; unset {RECORD_ENV} or run outside CI")]
     RecordingInCi,
     /// The local server could not start.
-    #[error("could not start the cassette server: {0}")]
+    #[error("could not start the cassette server")]
     Server(#[source] io::Error),
     /// The client that forwards recorded requests could not be built.
-    #[error("could not build the recording client: {0}")]
+    #[error("could not build the recording client")]
     Client(#[source] HttpError),
     /// Replay saw requests the cassette did not match, or, in strict mode,
     /// left recorded interactions unplayed.

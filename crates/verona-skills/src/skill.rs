@@ -171,7 +171,7 @@ pub enum Error {
     #[error("expected a {0} YAML frontmatter delimiter on its own line")]
     Delimiter(&'static str),
     /// YAML syntax, field name, or field type is invalid.
-    #[error("invalid skill frontmatter: {0}")]
+    #[error("invalid skill frontmatter")]
     Yaml(#[source] Box<serde_saphyr::Error>),
     /// A field fails a format constraint.
     #[error("invalid skill {field}: {reason}")]

@@ -26,15 +26,16 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Server text is untrusted: keep the `NOTICE` prefix and
   `MAX_DESCRIPTION_BYTES` cut (`crates/verona-mcp/src/catalog.rs`).
 - Changing the input or encoding of `mcp_description_id` (`definition`)
-  re-asks every remembered MCP approval. Stored `Snapshot` JSON stays
-  readable.
+  re-asks every remembered MCP approval, and fails
+  `the_description_id_is_the_one_earlier_approvals_remember`. Stored
+  `Snapshot` JSON stays readable.
 - Check a server value other crates rely on where it enters, as
   `tool_result` does an image's `mime_type`.
 
 ## Types
 
-- Server names are `String` until #767, `env` keys until #769, and
-  `mcp_description_id` until #761.
+- `mcp_description_id` is a `McpDescriptionId`. Server names are `String`
+  until #767, and `env` keys until #769.
 
 ## Tests
 

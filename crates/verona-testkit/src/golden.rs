@@ -435,9 +435,10 @@ pub fn lowered_request_json(request: &LoweredRequest) -> Value {
 /// ```
 /// use verona_provider::event::{Delta, ProviderEvent};
 /// use verona_testkit::golden::coalesce_deltas;
+/// use verona_types::BlockIndex;
 ///
 /// let text = |text: &str| ProviderEvent::BlockDelta {
-///     index: 0,
+///     index: BlockIndex::FIRST,
 ///     delta: Delta::Text { text: text.into() },
 /// };
 /// assert_eq!(coalesce_deltas([text("Good "), text("day")]), [text("Good day")]);
@@ -645,40 +646,43 @@ mod tests {
     use verona_provider::adapter::{AdapterInfo, Change, SourceMap, Transformation};
     use verona_provider::event::{ResponseAccumulator, StopReason, Usage};
     use verona_provider::request::RequestSourceRef;
+    use verona_types::{BlockIndex, SummaryPartIndex};
 
-    fn text(index: usize, text: &str) -> ProviderEvent {
+    fn text(index: u32, text: &str) -> ProviderEvent {
         ProviderEvent::BlockDelta {
-            index,
+            index: BlockIndex::new(index),
             delta: Delta::Text { text: text.into() },
         }
     }
 
-    fn args(index: usize, json: &str) -> ProviderEvent {
+    fn args(index: u32, json: &str) -> ProviderEvent {
         ProviderEvent::BlockDelta {
-            index,
+            index: BlockIndex::new(index),
             delta: Delta::ToolArguments { json: json.into() },
         }
     }
 
-    fn summary(part: usize, text: &str) -> ProviderEvent {
+    fn summary(part: u32, text: &str) -> ProviderEvent {
         ProviderEvent::BlockDelta {
-            index: 0,
+            index: BlockIndex::FIRST,
             delta: Delta::ReasoningSummary {
-                part,
+                part: SummaryPartIndex::new(part),
                 text: text.into(),
             },
         }
     }
 
-    fn start(index: usize, block: impl Into<ContentBlock>) -> ProviderEvent {
+    fn start(index: u32, block: impl Into<ContentBlock>) -> ProviderEvent {
         ProviderEvent::BlockStart {
-            index,
+            index: BlockIndex::new(index),
             block: block.into(),
         }
     }
 
-    fn stop(index: usize) -> ProviderEvent {
-        ProviderEvent::BlockStop { index }
+    fn stop(index: u32) -> ProviderEvent {
+        ProviderEvent::BlockStop {
+            index: BlockIndex::new(index),
+        }
     }
 
     /// A tool-using response, split into chunks of at most `chunk` bytes.
@@ -698,7 +702,7 @@ mod tests {
         ];
         events.extend(split("Check the file first.").into_iter().map(|piece| {
             ProviderEvent::BlockDelta {
-                index: 0,
+                index: BlockIndex::FIRST,
                 delta: Delta::Reasoning { text: piece },
             }
         }));
@@ -753,7 +757,7 @@ mod tests {
     #[test]
     fn only_adjacent_deltas_of_one_field_join() {
         let citation = ProviderEvent::BlockDelta {
-            index: 0,
+            index: BlockIndex::FIRST,
             delta: Delta::Citation {
                 citation: verona_content::block::Citation {
                     target: verona_content::block::CitationTarget::Url {

@@ -94,13 +94,16 @@ use verona_tools::{
     tool::ToolVariant,
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
-use verona_types::{BaselineTokens, BilledTokens, MediaType, ModelId, ProviderId, ToolCallId};
+use verona_types::{
+    BaselineTokens, BilledTokens, McpDescriptionId, MediaType, ModelId, ProviderId, ToolCallId,
+};
 
 mod counts;
 mod pdf;
 pub(crate) mod sequence;
 pub(crate) use counts::RequestCounter;
 pub use sequence::MaterializedItem;
+use verona_types::error::ErrorChain;
 
 /// The request source reference for a context entry: the entry id's text
 /// form.
@@ -152,7 +155,7 @@ pub struct RequestPreamble {
     // Keep inline MCP approval identities outside provider schemas. Deferred
     // tools already carry theirs. Earlier epochs retain their exact bytes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) mcp_descriptions: BTreeMap<String, String>,
+    pub(crate) mcp_descriptions: BTreeMap<String, McpDescriptionId>,
     // Earlier epochs must keep their exact tool-result prefixes for signed
     // provider content (§4.5). This affects display only, never permission.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -340,11 +343,11 @@ impl RequestPreamble {
         &self.deferred_tools
     }
 
-    pub(crate) fn mcp_description_id(&self, name: &str) -> Option<&str> {
+    pub(crate) fn mcp_description_id(&self, name: &str) -> Option<McpDescriptionId> {
         self.mcp_descriptions
             .get(name)
-            .map(String::as_str)
-            .or_else(|| self.deferred_tools.get(name)?.mcp_description_id.as_deref())
+            .copied()
+            .or_else(|| self.deferred_tools.get(name)?.mcp_description_id)
     }
 
     /// The bytes the preamble is stored as.
@@ -610,7 +613,7 @@ pub fn load_item(
 ) -> Result<Item, MaterializeError> {
     let object = store
         .get(content_ref.as_digest())
-        .map_err(|error| MaterializeError(error.to_string()))?;
+        .map_err(|error| MaterializeError(ErrorChain::new(&error).to_string()))?;
     serde_json::from_slice(&object.bytes).map_err(|error| MaterializeError(error.to_string()))
 }
 
@@ -1116,7 +1119,7 @@ pub enum PrepareError {
         actual: ObjectRef,
     },
     /// The path's attempt stack cannot be derived.
-    #[error("the path's attempt stack is invalid: {0}")]
+    #[error("the path's attempt stack is invalid")]
     Stack(#[from] StackError),
     /// An entry could not be materialized.
     #[error("entry {entry} could not be materialized: {error}")]
@@ -1127,16 +1130,16 @@ pub enum PrepareError {
         error: MaterializeError,
     },
     /// The request does not fit.
-    #[error("the request does not fit: {0}")]
+    #[error("the request does not fit")]
     Fit(#[from] FitFailure),
     /// The adapter could not produce a valid request.
-    #[error("the adapter could not lower the request: {0}")]
+    #[error("the adapter could not lower the request")]
     Lower(#[from] LowerError),
     /// A frozen object could not be encoded.
-    #[error("could not encode a frozen object: {0}")]
+    #[error("could not encode a frozen object")]
     Encode(#[source] serde_json::Error),
     /// The object store failed.
-    #[error("could not store a frozen object: {0}")]
+    #[error("could not store a frozen object")]
     Store(#[from] ObjectError),
 }
 
@@ -1904,6 +1907,33 @@ mod tests {
 
     fn scripted() -> ScriptedProvider {
         ScriptedProvider::new(Script::new().turn(Turn::new().text("Done.")))
+    }
+
+    #[test]
+    fn stored_mcp_description_ids_read_back_as_written() {
+        let hex = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b";
+        // A preamble as the code before #761 stored it: its MCP descriptions
+        // map each tool name to the id's bare hex.
+        let stored = |id: &str| {
+            format!(
+                r#"{{"mcp_descriptions":{{"mcp__notes__archive":"{id}"}},"label_tool_results":true}}"#
+            )
+            .into_bytes()
+        };
+        let bytes = stored(hex);
+        let preamble: RequestPreamble = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            preamble.mcp_description_id("mcp__notes__archive"),
+            Some(McpDescriptionId::of(b"archive"))
+        );
+        assert_eq!(preamble.mcp_description_id("mcp__notes__other"), None);
+        assert_eq!(preamble.to_bytes().unwrap(), bytes);
+        for bad in [&hex[1..], &hex.to_uppercase(), &format!("{}q", &hex[1..])] {
+            assert!(
+                serde_json::from_slice::<RequestPreamble>(&stored(bad)).is_err(),
+                "{bad:?} read"
+            );
+        }
     }
 
     #[test]

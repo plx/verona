@@ -281,7 +281,7 @@ pub enum LoopError {
     #[error(transparent)]
     BudgetNotice(#[from] verona_prompt::template::TemplateError),
     /// Usage history or a referenced price/response could not be read.
-    #[error("could not read budget history: {0}")]
+    #[error("could not read budget history")]
     BudgetHistory(#[from] crate::api::ApiError),
     /// A cumulative budget stopped further dispatch.
     #[error("{0}")]
@@ -318,11 +318,11 @@ pub enum LoopError {
     #[error(transparent)]
     Session(#[from] SessionError),
     /// The invocation could not be prepared. Nothing was sent.
-    #[error("the invocation could not be prepared: {0}")]
+    #[error("the invocation could not be prepared")]
     Prepare(#[from] PrepareError),
     /// A context transition was refused, such as an output whose input was
     /// prepared from a revision that is no longer selected (spec 14.3).
-    #[error("the transition was refused: {0}")]
+    #[error("the transition was refused")]
     Transition(#[from] TransitionError),
     /// The model's response failed. It was recorded as `invocation.failed`.
     #[error("invocation {invocation} failed: {reason}")]
@@ -1625,6 +1625,7 @@ mod tests {
     use verona_tools::registry::ToolOrigin;
     use verona_tools::result::ToolError;
     use verona_tools::tool::Tool;
+    use verona_types::BlockIndex;
 
     use super::*;
     use crate::session::SessionEnv;
@@ -2680,11 +2681,11 @@ mod tests {
             .text("So far")
             .tool_call("completed", "read", json!({"path":"a"}))
             .event(ProviderEvent::BlockStart {
-                index: 2,
+                index: BlockIndex::new(2),
                 block: ToolCallBlock::new("unfinished", "read", json!({})).into(),
             })
             .event(ProviderEvent::BlockDelta {
-                index: 2,
+                index: BlockIndex::new(2),
                 delta: Delta::ToolArguments {
                     json: r#"{"path":"#.into(),
                 },
@@ -2717,7 +2718,7 @@ mod tests {
         }
         assert_eq!(finished, [InvocationOutcome::Interrupted]);
         assert!(record.interrupted);
-        assert_eq!(record.partial.unwrap().incomplete, [2]);
+        assert_eq!(record.partial.unwrap().incomplete, [BlockIndex::new(2)]);
         assert!(!h.kinds().iter().any(|k| k == "operation.started"));
         assert!(matches!(
             steering.interrupt(None).await,
@@ -2773,7 +2774,7 @@ mod tests {
         let failure: FailureRecord = serde_json::from_slice(&bytes).expect("decode failure");
         let partial = failure.partial.expect("partial");
         assert_eq!(partial.blocks, [ContentBlock::text("Part")]);
-        assert_eq!(partial.incomplete, [0]);
+        assert_eq!(partial.incomplete, [BlockIndex::FIRST]);
         let mut events = Vec::new();
         while let Ok(event) = receiver.try_recv() {
             events.push(event);

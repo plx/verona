@@ -111,7 +111,7 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
     let (config, providers, roles) = match load(args, catalog) {
         Ok(settings) => settings,
         Err(error) if args.json => {
-            write_json(out, &json!({"error":error.to_string()}))?;
+            write_json(out, &json!({"error":format!("{error:#}")}))?;
             return Ok(Exit::Failure);
         }
         Err(error) => return Err(error),

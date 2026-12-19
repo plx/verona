@@ -107,6 +107,7 @@ use verona_provider::error::{ErrorDetail, ProviderError};
 use verona_provider::http::{HttpError, HttpStatusError, is_retryable_status};
 
 use crate::wire::ErrorResponse;
+use verona_types::error::ErrorChain;
 
 /// The phrase in the message of an `invalid_request_error` whose input is
 /// longer than the model's context window.
@@ -241,12 +242,14 @@ pub fn map_http_error(error: HttpError) -> ProviderError {
         HttpError::Status(status) => map_status_error(&status),
         HttpError::Admission(error) => ProviderError::Admission(error),
         HttpError::Config(_) | HttpError::Request(_) => {
-            ProviderError::InvalidRequest(detail(error.to_string()))
+            ProviderError::InvalidRequest(detail(ErrorChain::new(&error).to_string()))
         }
         HttpError::Connect(_)
         | HttpError::FirstByteTimeout { .. }
         | HttpError::IdleTimeout { .. }
-        | HttpError::Transport { .. } => ProviderError::Network(detail(error.to_string())),
+        | HttpError::Transport { .. } => {
+            ProviderError::Network(detail(ErrorChain::new(&error).to_string()))
+        }
     }
 }
 

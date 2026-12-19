@@ -10,6 +10,7 @@ use thiserror::Error;
 use verona_config::{load::PROJECT_DIR, paths::StorageLayout};
 
 use crate::skill::Skill;
+use verona_types::error::ErrorChain;
 
 /// One directory of skill packages and the filesystem boundary for its links.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,7 +81,7 @@ pub struct LocatedSkill {
 
 /// One file or root that could not be loaded.
 #[derive(Debug, Error)]
-#[error("{}: {cause}", path.display())]
+#[error("{}: {}", path.display(), ErrorChain::new(cause))]
 pub struct Problem {
     /// Path of the failing entry.
     pub path: PathBuf,

@@ -11,6 +11,7 @@
 
 use verona_exec::env::EnvError;
 use verona_permissions::paths::PathViolation;
+use verona_types::error::ErrorChain;
 
 /// Why the scheduler refused a tool call, and which kind of reason it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +56,7 @@ impl Refusal {
     /// read-only root or matching a protected pattern is a permission
     /// decision. A path that cannot be resolved is not.
     pub(super) fn path(violation: &PathViolation) -> Self {
-        let reason = violation.to_string();
+        let reason = ErrorChain::new(violation).to_string();
         match violation {
             PathViolation::OutsideWorkspace { .. }
             | PathViolation::ReadOnlyRoot { .. }
@@ -69,7 +70,7 @@ impl Refusal {
     /// A path the execution environment could not resolve. A path outside
     /// its roots, or one the backend refuses, is a permission decision.
     pub(super) fn environment(error: &EnvError) -> Self {
-        let reason = error.to_string();
+        let reason = ErrorChain::new(error).to_string();
         match error {
             EnvError::OutsideRoots { .. } | EnvError::PermissionDenied { .. } => {
                 Self::Permission(reason)

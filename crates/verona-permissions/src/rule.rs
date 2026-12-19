@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use verona_types::McpDescriptionId;
 
 /// What a rule, or a decision, says about a tool call.
 ///
@@ -297,8 +298,9 @@ pub struct Rule {
     pub when_untrusted: bool,
     /// A remembered MCP allowance applies only to this exact host-observed
     /// description fingerprint (#248). This is never a call argument.
+    /// Reading a rule rejects an id that is not 64 lowercase hex digits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mcp_description_id: Option<String>,
+    pub mcp_description_id: Option<McpDescriptionId>,
     /// Conditions on the arguments. All of them must match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<ArgPattern>,
@@ -672,6 +674,45 @@ mod tests {
         );
         let back: RuleSet = serde_json::from_value(json).unwrap();
         assert_eq!(back, set);
+    }
+
+    /// A remembered MCP grant as a session's journal holds it, in the JSON
+    /// that the code before #761 wrote.
+    const STORED_GRANT: &str = r#"{"effect":"allow","tool":{"name":"mcp__notes__archive"},"mcp_description_id":"1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b"}"#;
+
+    #[test]
+    fn a_stored_mcp_grant_reads_and_writes_the_same_json() {
+        let rule: Rule = serde_json::from_str(STORED_GRANT).unwrap();
+        let id = rule
+            .mcp_description_id
+            .expect("the grant names a description");
+        assert_eq!(id, McpDescriptionId::of(b"archive"));
+        assert_eq!(serde_json::to_string(&rule).unwrap(), STORED_GRANT);
+        assert_eq!(
+            rule.to_string(),
+            format!("allow mcp__notes__archive for MCP description {id}")
+        );
+    }
+
+    #[test]
+    fn a_malformed_mcp_description_id_fails_when_the_rule_is_read() {
+        let hex = McpDescriptionId::of(b"archive").to_string();
+        for bad in [
+            hex[..63].to_owned(),
+            format!("{hex}0"),
+            hex.to_uppercase(),
+            format!("{}g", &hex[..63]),
+            format!("blake3:{hex}"),
+        ] {
+            let json = STORED_GRANT.replace(&hex, &bad);
+            let error = serde_json::from_str::<Rule>(&json).unwrap_err();
+            assert!(
+                error.to_string().starts_with(&format!(
+                    "not an MCP description id: invalid digest {bad:?}"
+                )),
+                "{error}"
+            );
+        }
     }
 
     #[test]

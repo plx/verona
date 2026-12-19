@@ -139,13 +139,13 @@ pub enum CommandError {
     #[error("expected {0} YAML frontmatter delimiter on its own line")]
     Delimiter(&'static str),
     /// The frontmatter does not match the command format.
-    #[error("invalid command frontmatter: {0}")]
+    #[error("invalid command frontmatter")]
     Yaml(#[source] Box<serde_saphyr::Error>),
     /// A required value is blank.
     #[error("command {0} must contain non-whitespace text")]
     Empty(&'static str),
     /// A declared result schema is invalid.
-    #[error("invalid command result contract: {0}")]
+    #[error("invalid command result contract")]
     Contract(#[from] SchemaError),
     /// A template or render argument is invalid.
     #[error(transparent)]

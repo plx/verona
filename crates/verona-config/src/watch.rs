@@ -26,6 +26,7 @@ use toml::Value;
 
 use crate::layer::{KeyPath, Layer, LayerData, read_text};
 use crate::load::{Config, ConfigError, Loader};
+use verona_types::error::ErrorChain;
 
 /// A single observed update to values in the selected configuration layers.
 /// The sorted paths identify added, removed and changed leaves. The new
@@ -125,7 +126,7 @@ impl ConfigWatcher {
     }
 
     fn failure(&mut self, error: ConfigError) -> Result<Option<ConfigChange>, ConfigError> {
-        let detail = error.to_string();
+        let detail = ErrorChain::new(&error).to_string();
         if self.last_error.as_ref() == Some(&detail) {
             return Ok(None);
         }
@@ -151,7 +152,9 @@ impl ConfigWatcher {
             let next = read(&self.files);
             let stable = match (&previous, &next) {
                 (Ok(a), Ok(b)) => a == b,
-                (Err(a), Err(b)) => a.to_string() == b.to_string(),
+                (Err(a), Err(b)) => {
+                    ErrorChain::new(a).to_string() == ErrorChain::new(b).to_string()
+                }
                 _ => false,
             };
             if stable && let Some(event) = self.observe(previous)? {

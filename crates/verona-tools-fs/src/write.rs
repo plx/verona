@@ -48,7 +48,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::ByteSize;
+use verona_types::{ByteSize, error::ErrorChain};
 
 use crate::detect::FileLimits;
 use crate::ignore::{AgentAccess, IgnoreOptions};
@@ -481,9 +481,10 @@ pub(crate) fn env_error(action: &str, path: &str, error: EnvError) -> ToolError 
         | EnvError::Unsupported { .. }
         | EnvError::Io { .. }
         | EnvError::Backend(_)
-        | EnvError::Process(_)) => {
-            ToolError::failed(format!("Could not {action} {path}: {other}."))
-        }
+        | EnvError::Process(_)) => ToolError::failed(format!(
+            "Could not {action} {path}: {}.",
+            ErrorChain::new(&other)
+        )),
     }
 }
 

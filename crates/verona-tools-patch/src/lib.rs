@@ -33,6 +33,7 @@ mod streaming_parser;
 mod text_file;
 
 use parser::Hunk;
+use verona_types::error::ErrorChain;
 
 /// The largest patch text, and the largest file a patch reads or writes, in
 /// bytes.
@@ -270,11 +271,14 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
     }
 
     async fn resolve(&self, given: &Path) -> Result<(PathBuf, Physical), String> {
-        let path = self.env.resolve(given).map_err(|e| e.to_string())?;
+        let path = self
+            .env
+            .resolve(given)
+            .map_err(|e| ErrorChain::new(&e).to_string())?;
         self.refuse_agent_ignored(given, &path).await?;
         let physical = Physical::of(self.env, &path)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| ErrorChain::new(&e).to_string())?;
         if !(self.allows)(given, &physical) {
             return Err(format!("Permission denied for {}", given.display()));
         }
@@ -296,7 +300,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
                     .env
                     .read_prefix(&path, MAX_BYTES + 1)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| ErrorChain::new(&e).to_string())?;
                 if bytes.len() > MAX_BYTES {
                     return Err(format!(
                         "{} exceeds {}",
@@ -308,7 +312,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
                 Some((bytes, snapshot))
             }
             Err(e) if e.is_not_found() => None,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(ErrorChain::new(&e).to_string()),
         };
         let check = self
             .files
@@ -364,7 +368,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         self.env
             .write_atomic(current.physical.as_path(), bytes)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| ErrorChain::new(&e).to_string())?;
         let modified = self
             .env
             .metadata(current.physical.as_path())
@@ -386,7 +390,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         self.env
             .remove_file(&target.path)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| ErrorChain::new(&e).to_string())?;
         self.files.forget(&target.path);
         self.completed.push(Change::Removed(target.path.clone()));
         Ok(())
@@ -407,7 +411,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         {
             let physical_parent = Physical::of(self.env, parent)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| ErrorChain::new(&e).to_string())?;
             let suffix = path.strip_prefix(parent).map_err(|e| e.to_string())?;
             let projected = Physical(physical_parent.0.join(suffix));
             self.refuse_agent_ignored(given, path).await?;
@@ -435,7 +439,10 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         // Refuse a stale or denied later path before mutating an earlier file.
         // A never-created path is valid here since an earlier hunk may create it.
         let mut checked_paths = BTreeSet::new();
-        for planned in patch.plan_paths(self.env).map_err(|e| e.to_string())? {
+        for planned in patch
+            .plan_paths(self.env)
+            .map_err(|e| ErrorChain::new(&e).to_string())?
+        {
             if checked_paths.insert(planned.given) {
                 self.preflight(&planned).await?;
             }

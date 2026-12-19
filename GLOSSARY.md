@@ -398,6 +398,14 @@ converts with `as_digest` and `From`, never by copying bytes.
   keys `CountCache` (`crates/verona-tokens/src/cache.rs`) and records what a
   file tool saw (`FileSnapshot.digest`, `crates/verona-tools-fs/src/state.rs`).
   Neither is serialized.
+- **MCP description id**: `McpDescriptionId`
+  (`crates/verona-types/src/fingerprint.rs`), the `Blake3Digest` of an MCP
+  tool's original description and schemas, written as the bare hex. A
+  remembered MCP approval names it, so it covers only the description the
+  person approved. It is stored as `mcp_description_id` on `Rule`
+  (`crates/verona-permissions/src/rule.rs`), in configuration and in the
+  journal, on `ToolDefinition` (`crates/verona-tools/src/tool.rs`), and in
+  the epoch preamble. Reading any of them rejects a malformed id.
 - Other digests are written in the prefixed form: an instruction file's and
   an instruction snapshot's (`InstructionFile.digest` and
   `InstructionSnapshot.digest`, `crates/verona-instructions/src/snapshot.rs`),
@@ -405,8 +413,6 @@ converts with `as_digest` and `From`, never by copying bytes.
   `crates/verona-store/src/bundle.rs`), a hash of the bundle rather than the
   address of an object.
 - Some digests are a `String`. These hold bare hex, and #761 types them:
-  `mcp_description_id` on `ToolDefinition` (`crates/verona-tools/src/tool.rs`)
-  and `Rule` (`crates/verona-permissions/src/rule.rs`),
   `Attachment.source_digest` (`crates/verona-prompt/src/attachments.rs`), the
   `LoginSnapshot` digest (`crates/verona-exec/src/login.rs`), the
   decision-evaluation hashes (`crates/verona-decision/src/eval/run.rs`) and the
@@ -539,9 +545,6 @@ converts with `as_digest` and `From`, never by copying bytes.
   `: `. anyhow's `{:#}` prints the chain of an `anyhow::Error`, and
   `ErrorChain` (`crates/verona-types/src/error.rs`) prints the chain of any
   other error.
-- Today 84 thiserror messages also interpolate their source, so a printed
-  chain shows the cause twice, and many sites print only the message, so
-  the cause shows only because of that interpolation. #739 fixes both.
 
 ### Other words with more than one meaning
 
@@ -908,6 +911,7 @@ by line, so every row keeps this format:
 | Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Spill handle | `SpillHandle` | `crates/verona-types/src/digest.rs` |  | `spill:` followed by 64 lowercase hex digits |  |
+| Fingerprint of an MCP tool description, which a remembered MCP approval names | `McpDescriptionId` | `crates/verona-types/src/fingerprint.rs` |  | 64 lowercase hex digits |  |
 | Wall-clock instant | `Timestamp` | `crates/verona-types/src/time.rs` |  | a number: milliseconds since the Unix epoch, UTC |  |
 | Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
 | An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |
@@ -928,6 +932,8 @@ by line, so every row keeps this format:
 | Baseline token count, from an offline estimator before calibration | `BaselineTokens` | `crates/verona-types/src/tokens.rs` |  | a decimal number |  |
 | Billed token count, in the provider's units: usage, bills and limits | `BilledTokens` | `crates/verona-types/src/tokens.rs` |  | a decimal number |  |
 | Billed token counts for one response | `Usage` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) |  |  |
+| Index of a content block in one streamed response, and its position in the finished output, in provider events and client events alike | `BlockIndex` | `crates/verona-types/src/index.rs` |  | a plain integer from 0, at most `u32::MAX` |  |
+| Index of a summary part in a reasoning block | `SummaryPartIndex` | `crates/verona-types/src/index.rs` |  | a plain integer from 0, at most `u32::MAX` |  |
 | An amount of US dollars, finite and not negative | `Usd` | `crates/verona-types/src/money.rs` |  | a bare number, such as `0.75` |  |
 | A price in US dollars per million tokens, finite and not negative | `UsdPerMTok` | `crates/verona-types/src/money.rs` |  | a bare number, such as `3.0` |  |
 | Whole millionths of a US dollar, the unit of cost budgets | `MicroUsd` | `crates/verona-types/src/money.rs` |  | a bare integer, such as `500000` |  |

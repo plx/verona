@@ -40,6 +40,7 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::ignore::{AgentAccess, IgnoreOptions};
+use verona_types::error::ErrorChain;
 
 /// The order glob results are reported in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -509,7 +510,10 @@ pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<Pat
         | EnvError::Unsupported { .. }
         | EnvError::Io { .. }
         | EnvError::Backend(_)
-        | EnvError::Process(_)) => ToolError::failed(format!("Cannot open `{path}`: {other}.")),
+        | EnvError::Process(_)) => ToolError::failed(format!(
+            "Cannot open `{path}`: {}.",
+            ErrorChain::new(&other)
+        )),
     };
     let resolved = env.resolve(Path::new(path)).map_err(fail)?;
     let metadata = env.metadata(&resolved).await.map_err(fail)?;

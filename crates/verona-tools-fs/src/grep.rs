@@ -56,7 +56,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::ByteSize;
+use verona_types::{ByteSize, error::ErrorChain};
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
 use crate::ignore::{AgentAccess, IgnoreMatcher, IgnoreOptions, IgnoreStatus};
@@ -416,7 +416,9 @@ fn env_error(error: EnvError) -> ToolError {
         | EnvError::Unsupported { .. }
         | EnvError::Io { .. }
         | EnvError::Backend(_)
-        | EnvError::Process(_)) => ToolError::failed(capitalize(&other.to_string())),
+        | EnvError::Process(_)) => {
+            ToolError::failed(capitalize(&ErrorChain::new(&other).to_string()))
+        }
     }
 }
 

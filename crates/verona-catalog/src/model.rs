@@ -271,7 +271,7 @@ impl Model {
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
     /// The input is not valid JSON.
-    #[error("catalog JSON is invalid: {0}")]
+    #[error("catalog JSON is invalid")]
     Json(#[from] serde_json::Error),
 
     /// The JSON is valid but not in the models.dev shape.
@@ -279,7 +279,7 @@ pub enum CatalogError {
     Shape(String),
 
     /// One model entry could not be read.
-    #[error("model {provider}/{model} is invalid: {source}")]
+    #[error("model {provider}/{model} is invalid")]
     InvalidModel {
         /// The provider key.
         provider: String,
@@ -310,7 +310,7 @@ pub enum CatalogError {
     },
 
     /// An override file could not be read.
-    #[error("cannot read catalog overrides from {}: {source}", path.display())]
+    #[error("cannot read catalog overrides from {}", path.display())]
     Io {
         /// The file.
         path: PathBuf,

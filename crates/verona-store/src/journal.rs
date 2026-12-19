@@ -211,12 +211,12 @@ pub enum JournalError {
     },
 
     /// A model event to append could not be encoded. Nothing was appended.
-    #[error("an event could not be encoded: {0}")]
+    #[error("an event could not be encoded")]
     Encode(#[source] serde_json::Error),
 
     /// A stored row does not read as the model event it should hold: the
     /// payload is not an event, or a column disagrees with it (spec 3.2).
-    #[error("session {session}, event {seq}: {source}")]
+    #[error("session {session}, event {seq}")]
     CorruptRow {
         /// The session.
         session: SessionId,
@@ -228,7 +228,7 @@ pub enum JournalError {
     },
 
     /// Statements run inside an append failed for a reason of the caller's.
-    #[error("statements inside the append failed: {0}")]
+    #[error("statements inside the append failed")]
     Within(#[source] Box<dyn std::error::Error + Send + Sync>),
 
     /// The database could not be opened, configured, or migrated.
@@ -236,7 +236,7 @@ pub enum JournalError {
     Schema(#[from] SchemaError),
 
     /// SQLite reported an error.
-    #[error("SQLite error in the journal: {0}")]
+    #[error("SQLite error in the journal")]
     Sqlite(#[from] rusqlite::Error),
 }
 

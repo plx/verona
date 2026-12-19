@@ -44,7 +44,7 @@ pub enum ClaudeImportError {
     #[error(transparent)]
     Format(#[from] command::CommandError),
     /// Frontmatter was not a YAML mapping.
-    #[error("invalid Claude frontmatter: {0}")]
+    #[error("invalid Claude frontmatter")]
     Yaml(#[source] Box<serde_saphyr::Error>),
     /// A field had the wrong type, an empty required value, or malformed content.
     #[error("invalid Claude definition field {0}")]

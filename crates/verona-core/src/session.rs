@@ -187,7 +187,7 @@ pub enum SessionError {
         actual: Seq,
     },
     /// The reducer refused an event, so nothing was appended.
-    #[error("the reducer refused event #{seq}: {source}")]
+    #[error("the reducer refused event #{seq}")]
     Refused {
         /// The event's sequence number.
         seq: Seq,
@@ -196,7 +196,7 @@ pub enum SessionError {
         source: ApplyError,
     },
     /// A journal event could not be read as this version's event.
-    #[error("event #{seq} could not be decoded: {source}")]
+    #[error("event #{seq} could not be decoded")]
     Decode {
         /// The event's sequence number.
         seq: Seq,
@@ -215,10 +215,10 @@ pub enum SessionError {
     #[error("the session has no epoch")]
     NoEpoch,
     /// A context transition was refused.
-    #[error("the transition was refused: {0}")]
+    #[error("the transition was refused")]
     Transition(#[from] TransitionError),
     /// The selected history could not be checked for notice placement.
-    #[error("could not check entry {entry} for notice placement: {source}")]
+    #[error("could not check entry {entry} for notice placement")]
     NoticeHistory {
         /// The unreadable entry.
         entry: verona_model::id::EntryId,
@@ -227,7 +227,7 @@ pub enum SessionError {
         source: crate::prepare::MaterializeError,
     },
     /// The recorded message object could not be decoded.
-    #[error("could not read message object {object}: {source}")]
+    #[error("could not read message object {object}")]
     InputObject {
         /// The frozen object.
         object: ObjectRef,
@@ -236,16 +236,16 @@ pub enum SessionError {
         source: serde_json::Error,
     },
     /// A value could not be encoded.
-    #[error("could not encode: {0}")]
+    #[error("could not encode")]
     Encode(#[source] serde_json::Error),
     /// A successful plan operation has invalid recorded arguments.
-    #[error("invalid recorded session plan: {0}")]
+    #[error("invalid recorded session plan")]
     Plan(#[source] verona_tools::result::ToolError),
     /// The object store failed.
-    #[error("the object store failed: {0}")]
+    #[error("the object store failed")]
     Store(#[from] ObjectError),
     /// The journal failed for another reason.
-    #[error("the journal failed: {0}")]
+    #[error("the journal failed")]
     Journal(#[source] JournalError),
 }
 
