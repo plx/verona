@@ -1,4 +1,4 @@
-//! Typed lifecycle events and ordered host subscriptions (#261).
+//! Typed lifecycle events, ordered subscriptions and outcome policy (#261, #1029).
 
 use std::sync::Arc;
 
@@ -221,30 +221,84 @@ impl Outcome {
     /// Rejects blank messages, attempts to change an already-observed event
     /// and context additions to a session being sealed.
     pub fn validate(&self, point: Point) -> Result<(), &'static str> {
-        match self {
-            Self::RequireContinuation { .. } if point != Point::Stop => {
-                Err("continuation requires a stop event")
-            }
-            Self::RequireContinuation { reason } if reason.trim().is_empty() => {
-                Err("empty continuation reason")
-            }
-            Self::Block { reason } if reason.trim().is_empty() => Err("empty hook block reason"),
-            Self::Block { .. }
-            | Self::ModifyInput { .. }
-            | Self::ModifyInputAndAddContext { .. }
-                if point != Point::BeforeTool =>
-            {
-                Err("only a proposed tool can be blocked or edited")
-            }
-            Self::AddContext { text } | Self::ModifyInputAndAddContext { text, .. }
-                if text.trim().is_empty() =>
-            {
+        // Error precedence is part of the handler protocol. Check the point
+        // first for continuation and combined edits, the text first for blocks
+        // and context-only responses.
+        let proposal = || match point {
+            Point::BeforeTool => Ok(()),
+            Point::AfterTool
+            | Point::SessionStart
+            | Point::SessionEnd
+            | Point::UserMessage
+            | Point::Stop
+            | Point::ScopeEnter
+            | Point::ScopeClose => Err("only a proposed tool can be blocked or edited"),
+        };
+        let context = |text: &str| {
+            if text.trim().is_empty() {
                 Err("empty hook context")
+            } else {
+                Ok(())
             }
-            Self::AddContext { .. } if point == Point::SessionEnd => {
-                Err("cannot add context while ending a session")
+        };
+        match self {
+            Self::Continue {} => Ok(()),
+            Self::RequireContinuation { reason } => match point {
+                Point::Stop if reason.trim().is_empty() => Err("empty continuation reason"),
+                Point::Stop => Ok(()),
+                Point::BeforeTool
+                | Point::AfterTool
+                | Point::SessionStart
+                | Point::SessionEnd
+                | Point::UserMessage
+                | Point::ScopeEnter
+                | Point::ScopeClose => Err("continuation requires a stop event"),
+            },
+            Self::Block { reason } => {
+                if reason.trim().is_empty() {
+                    return Err("empty hook block reason");
+                }
+                proposal()
             }
-            _ => Ok(()),
+            Self::ModifyInput { .. } => proposal(),
+            Self::ModifyInputAndAddContext { text, .. } => {
+                proposal()?;
+                context(text)
+            }
+            Self::AddContext { text } => {
+                context(text)?;
+                match point {
+                    Point::SessionEnd => Err("cannot add context while ending a session"),
+                    Point::BeforeTool
+                    | Point::AfterTool
+                    | Point::SessionStart
+                    | Point::UserMessage
+                    | Point::Stop
+                    | Point::ScopeEnter
+                    | Point::ScopeClose => Ok(()),
+                }
+            }
+        }
+    }
+
+    /// External text the engine redacts before recording a decision.
+    /// Proposed arguments stay intact for schema and permission checks.
+    pub fn message_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Continue {} | Self::ModifyInput { .. } => None,
+            Self::Block { reason } | Self::RequireContinuation { reason } => Some(reason),
+            Self::AddContext { text } | Self::ModifyInputAndAddContext { text, .. } => Some(text),
+        }
+    }
+
+    /// Text to enqueue after validating this decision for `event`. A stop
+    /// check with no allowance left is recorded without another message.
+    #[must_use]
+    pub fn context(&self, event: &Event) -> Option<&str> {
+        match self {
+            Self::Continue {} | Self::Block { .. } | Self::ModifyInput { .. } => None,
+            Self::RequireContinuation { reason } => event.can_continue().then_some(reason),
+            Self::AddContext { text } | Self::ModifyInputAndAddContext { text, .. } => Some(text),
         }
     }
 }
