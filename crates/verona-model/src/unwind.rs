@@ -83,7 +83,7 @@ use crate::id::{
     AttemptId, EntryId, IdGen, ObjectRef, PolicyId, ProjectionId, RevisionId, SignalId,
 };
 use crate::operation::OperationDisposition;
-use crate::outcome::{ContractResult, Outcome};
+use crate::outcome::Outcome;
 use crate::proposal::{
     ConsideredAttempt, Released, ResolutionVerdict, Signal, SignalResolution, UnwindStep,
 };
@@ -93,7 +93,7 @@ use crate::scope::{AttemptClosure, ClosureDisposition};
 use crate::state::SessionState;
 use crate::transition::{
     Append, ContextTransition, LifecycleDecision, NewEntry, TransitionDraft, TransitionError,
-    TransitionOperation, append, derive_with_steps,
+    TransitionOperation, append, check_contract, derive_with_steps,
 };
 use crate::tree::{AttemptStack, OpenAttempt, Path, TreeError};
 
@@ -983,15 +983,7 @@ pub(crate) fn check_collapse(
     {
         return Err(UnwindError::OutcomeWithoutSignal(signal_id).into());
     }
-    // Spec 9.4: a draft outcome that does not meet its contract is a
-    // rejected proposal, not a closure.
-    if outcome
-        .contract_check
-        .as_ref()
-        .is_some_and(|check| check.result == ContractResult::Unmet)
-    {
-        return Err(TransitionError::ContractUnmet(outcome.id));
-    }
+    check_contract(outcome)?;
     for closure in &transition.closed {
         let is_outer = closure.attempt_id == outer.attempt_id;
         if closure.outcome_id != is_outer.then_some(outcome.id) {
@@ -1818,6 +1810,17 @@ mod tests {
             TransitionError::Unwind(UnwindError::AlreadyResolved(_))
         ));
         assert_eq!(s.replay(), s.state);
+    }
+
+    #[test]
+    fn unwind_checks_the_outermost_outcome_contract() {
+        let mut s = Session::new();
+        let task = s.enter("task", &[]);
+        s.enter("strategy", &[]);
+        let discovery = s.enter("discovery", &[]);
+        let (signal_id, _) = s.raise(discovery, SignalKind::GOAL_MOOT, Some(task));
+        let t = unwind(&s.state, s.unwind_command(signal_id), &Rules, &s.ids).unwrap();
+        crate::transition::assert_contract_results(&s.state, t);
     }
 
     /// A committed unwind that breaks a rule of spec 8.3 is refused by the

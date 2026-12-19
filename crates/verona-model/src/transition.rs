@@ -1486,6 +1486,15 @@ fn check_lifecycle(
     Ok(())
 }
 
+/// An unmet contract rejects the proposal before its attempt can close
+/// (spec 9.4). Each operation decides whether it requires an outcome.
+pub(crate) fn check_contract(outcome: &Outcome) -> Result<(), TransitionError> {
+    match outcome.contract_check.as_ref().map(|check| check.result) {
+        None | Some(ContractResult::Met | ContractResult::Waived) => Ok(()),
+        Some(ContractResult::Unmet) => Err(TransitionError::ContractUnmet(outcome.id)),
+    }
+}
+
 /// The shape each supported operation must have (spec 8.2, 8.4).
 #[expect(
     clippy::too_many_lines,
@@ -1577,15 +1586,7 @@ fn check_operation(
             if closure.outcome_id != Some(outcome.id) {
                 return Err(malformed("must close with its outcome"));
             }
-            // Spec 9.4: a draft outcome that does not meet its contract is a
-            // rejected proposal, not a closure.
-            if outcome
-                .contract_check
-                .as_ref()
-                .is_some_and(|check| check.result == ContractResult::Unmet)
-            {
-                return Err(TransitionError::ContractUnmet(outcome.id));
-            }
+            check_contract(outcome)?;
             if !matches!(entries.first().map(|e| &e.body),
                 Some(EntryBody::ScopeResult { represented_attempt_id, .. })
                     if *represented_attempt_id == top.attempt_id)
@@ -1949,6 +1950,38 @@ impl From<StackError> for TransitionError {
     fn from(error: StackError) -> Self {
         Self::Tree(TreeError::Stack(error))
     }
+}
+
+/// Replay each contract result against the same otherwise valid closure.
+#[cfg(test)]
+pub(crate) fn assert_contract_results(before: &SessionState, mut transition: ContextTransition) {
+    use crate::outcome::ContractCheck;
+    use crate::refs::ActorRef;
+
+    let at = transition.revision.defined_by;
+    let id = transition.outcomes[0].id;
+    let check = |result| ContractCheck {
+        contract_ref: ObjectRef::of(b"contract"),
+        result,
+        checked_by: ActorRef::Harness,
+    };
+    for result in [
+        None,
+        Some(ContractResult::Met),
+        Some(ContractResult::Waived),
+    ] {
+        transition.outcomes[0].contract_check = result.map(check);
+        let mut state = before.clone();
+        apply_transition(&mut state, &transition, at).unwrap();
+        assert_eq!(state.context.outcome(id), Some(&transition.outcomes[0]));
+    }
+    transition.outcomes[0].contract_check = Some(check(ContractResult::Unmet));
+    let mut state = before.clone();
+    assert!(matches!(
+        apply_transition(&mut state, &transition, at),
+        Err(TransitionError::ContractUnmet(bad)) if bad == id
+    ));
+    assert_eq!(&state, before);
 }
 
 #[cfg(test)]
@@ -3022,19 +3055,30 @@ mod tests {
     /// Spec 9.4: a draft outcome that does not meet its contract is a
     /// rejected proposal, not a closure.
     #[test]
-    fn unmet_contract_is_not_a_closure() {
+    fn finish_checks_the_contract_after_the_disposition() {
         let mut s = Session::new();
         s.work(1);
         s.enter("goal");
         let mut command = s.finish_command();
+        let valid = finish(&s.state, command.clone(), &Rules, &s.ids).unwrap();
+        assert_contract_results(&s.state, valid);
         command.outcome.contract_check = Some(crate::outcome::ContractCheck {
             contract_ref: obj("contract"),
             result: ContractResult::Unmet,
             checked_by: ActorRef::Harness,
         });
+        let id = command.outcome.id;
+        assert!(matches!(
+            finish(&s.state, command.clone(), &Rules, &s.ids),
+            Err(TransitionError::ContractUnmet(bad)) if bad == id
+        ));
+        command.disposition = ClosureDisposition::Unwound;
         assert!(matches!(
             finish(&s.state, command, &Rules, &s.ids),
-            Err(TransitionError::ContractUnmet(_))
+            Err(TransitionError::Malformed {
+                operation: TransitionOperation::Finish,
+                reason: "must close as completed, failed, or abandoned",
+            })
         ));
     }
 

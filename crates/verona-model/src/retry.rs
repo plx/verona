@@ -43,7 +43,7 @@ use crate::cut::{LegalCut, ProtocolRules};
 use crate::entry::EntryBody;
 use crate::id::{AttemptId, EntryId, IdGen, ObjectRef, RevisionId};
 use crate::operation::OperationDisposition;
-use crate::outcome::{ContractResult, Outcome};
+use crate::outcome::Outcome;
 use crate::policy::TransitionCost;
 use crate::refs::{EntryRef, EventRef};
 use crate::revision::Trigger;
@@ -52,7 +52,7 @@ use crate::scope::{AttemptClosure, ClosureDisposition, Execution, ScopeAttempt};
 use crate::state::SessionState;
 use crate::transition::{
     ContextTransition, LifecycleDecision, NewEntry, TransitionDraft, TransitionError,
-    TransitionOperation, derive_context,
+    TransitionOperation, check_contract, derive_context,
 };
 
 /// Where a retry places the new attempt (spec 8.5). See the module
@@ -309,13 +309,8 @@ pub(crate) fn check(
                 "records at most the earlier attempt's outcome",
             ));
         }
-        if let Some(outcome) = transition.outcomes.first()
-            && outcome
-                .contract_check
-                .as_ref()
-                .is_some_and(|check| check.result == ContractResult::Unmet)
-        {
-            return Err(TransitionError::ContractUnmet(outcome.id));
+        if let Some(outcome) = transition.outcomes.first() {
+            check_contract(outcome)?;
         }
     } else {
         if !state.context.is_closed(retry_of) {
@@ -470,6 +465,26 @@ mod tests {
                 .outcome(closure.outcome_id.unwrap())
                 .is_some()
         );
+        assert_eq!(s.replay(), s.state);
+    }
+
+    #[test]
+    fn active_retry_checks_the_contract_only_when_an_outcome_is_present() {
+        let mut s = Session::new();
+        let earlier = s.enter("strategy");
+        let RetryPlacement::ResumePoint(mut closure) = give_up() else {
+            unreachable!()
+        };
+        closure.outcome = Some(s.outcome(earlier).0);
+        let with = command(&s, earlier, RetryPlacement::ResumePoint(closure));
+        let t = retry(&s.state, with, &Rules, &s.ids).unwrap();
+        crate::transition::assert_contract_results(&s.state, t);
+
+        let without = command(&s, earlier, give_up());
+        let t = retry(&s.state, without, &Rules, &s.ids).unwrap();
+        assert_eq!(t.outcomes, []);
+        s.commit_transition(t);
+        assert_eq!(s.state.context.closure(earlier).unwrap().outcome_id, None);
         assert_eq!(s.replay(), s.state);
     }
 
