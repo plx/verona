@@ -5,9 +5,11 @@ to `verona-hooks`.
 
 - No outcome grants permission. Edited input goes through the normal
   permission rules, and a Claude `allow` only continues them.
-  `Outcome::validate` (`src/handler.rs`) ties each outcome to its points: a
-  new `Outcome` or `Point` variant is named there. Today the match ends in
-  `_ => Ok(())`, so a new variant is valid at every point unless listed.
+  `Outcome::validate` (`src/handler.rs`) covers each outcome and point,
+  including which error wins for blank text at an invalid point. Check
+  `message_mut` for redaction, `context` for the next input and
+  `notify_editing` in `crates/verona-core/src/hooks/runner.rs` for the
+  directive. Keep those matches exhaustive.
 - `Request`, `Event` and `Outcome` are stored and spoken. The engine
   stores them as the hook operation's input and output
   (`crates/verona-core/src/hooks/runner.rs`), and an HTTP hook receives

@@ -260,7 +260,26 @@ pub struct Model {
     pub status: ModelStatus,
 }
 
+/// Image and PDF inputs declared by a catalog entry, independent of any
+/// adapter's fallback for an unknown model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MediaInputs {
+    /// The model accepts images.
+    pub images: bool,
+    /// The model accepts PDFs.
+    pub pdfs: bool,
+}
+
 impl Model {
+    /// The media modalities declared for input, regardless of output types.
+    #[must_use]
+    pub fn media_inputs(&self) -> MediaInputs {
+        MediaInputs {
+            images: self.modalities.accepts(&Modality::Image),
+            pdfs: self.modalities.accepts(&Modality::Pdf),
+        }
+    }
+
     /// Whether the provider has deprecated the model.
     #[must_use]
     pub fn is_deprecated(&self) -> bool {

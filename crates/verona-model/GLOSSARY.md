@@ -39,7 +39,11 @@ in the [root glossary](../../GLOSSARY.md); this file adds this crate's words.
   structure that model text cannot create. `AttemptStack`
   (`crates/verona-model/src/tree.rs`) is derived from a path's markers and
   never stored. An `OpenAttempt`'s `resume_point` is the entry just before
-  its opening marker; a finish or an unwind cuts back to it.
+  its opening marker. A successor inherits its predecessor's resume point.
+  A finish or an unwind cuts back to it. For a committed attempt,
+  `SessionState::covered_region` (`crates/verona-model/src/transition/region.rs`)
+  returns the original entries in order. A fold covers only its recorded
+  interval, excluding any copied tail.
 - **Protocol group and legal cut**: a protocol group (`ProtocolGroupId`,
   `crates/verona-model/src/id.rs`) is entries a provider requires together,
   such as tool calls and their results. The caller says when one is

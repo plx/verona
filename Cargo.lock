@@ -8014,6 +8014,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "verona-catalog",
  "verona-content",
  "verona-provider",
  "verona-provider-openai",

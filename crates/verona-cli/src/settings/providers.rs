@@ -92,9 +92,7 @@ impl BuiltinProvider {
     /// Build this provider's transport, honoring its base-URL variable as
     /// the [environment snapshot](super::env_snapshot) holds it.
     ///
-    /// An adapter that checks model capabilities while lowering, such as
-    /// Anthropic's image and document support and media count limits or
-    /// OpenAI's reasoning support, reads them from `catalog`: the session's
+    /// Each adapter reads model capabilities from `catalog`, the session's
     /// effective catalog, after `verona models refresh` or as a resumed
     /// session recorded it. `None` keeps the adapter's bundled snapshot,
     /// which only suits checking that the transport can be built.
@@ -113,45 +111,52 @@ impl BuiltinProvider {
         env: &EnvSnapshot,
         catalog: Option<&Arc<Catalog>>,
     ) -> Result<Arc<dyn ProviderAdapter>> {
+        self.cataloged(env, catalog).map(|(client, _)| client)
+    }
+
+    /// Build the transport and the function that installs a resumed
+    /// session's catalog, retaining its endpoint and HTTP connection pool.
+    fn cataloged(
+        self,
+        env: &EnvSnapshot,
+        catalog: Option<&Arc<Catalog>>,
+    ) -> Result<(Arc<dyn ProviderAdapter>, Rebuild)> {
+        fn rebuildable<C: ProviderAdapter + Clone + 'static>(
+            client: C,
+            catalog: Option<&Arc<Catalog>>,
+            with_catalog: fn(C, Arc<Catalog>) -> C,
+        ) -> (Arc<dyn ProviderAdapter>, Rebuild) {
+            let client = match catalog {
+                Some(catalog) => with_catalog(client, Arc::clone(catalog)),
+                None => client,
+            };
+            let template = client.clone();
+            let rebuild: Rebuild =
+                Box::new(move |catalog| Arc::new(with_catalog(template.clone(), catalog)));
+            (Arc::new(client), rebuild)
+        }
         Ok(match self {
-            Self::Anthropic => Arc::new(anthropic(env, catalog)?),
-            Self::OpenAi => Arc::new(openai(env, catalog)?),
+            Self::Anthropic => {
+                let mut client = AnthropicClient::new()?;
+                if let Some(base) = env.base_url::<ApiRoot>(self.base_url_var())? {
+                    client = client.with_base_url(base)?;
+                }
+                rebuildable(client, catalog, AnthropicClient::with_catalog)
+            }
+            Self::OpenAi => {
+                let mut client = OpenAiClient::new()?;
+                if let Some(base) = env.base_url::<ApiRoot>(self.base_url_var())? {
+                    client = client.with_base_url(base)?;
+                }
+                rebuildable(client, catalog, OpenAiClient::with_catalog)
+            }
             Self::Google => {
                 let mut client = GeminiClient::new()?;
                 if let Some(base) = env.base_url::<TlsOrLoopback>(self.base_url_var())? {
                     client = client.with_base_url(base)?;
                 }
-                Arc::new(client)
+                rebuildable(client, catalog, GeminiClient::with_catalog)
             }
-        })
-    }
-
-    /// This provider's headless transport with `catalog` and the base URL
-    /// the [environment snapshot](super::env_snapshot) holds, and, when the
-    /// transport reads model capabilities from its catalog, how to rebuild
-    /// it for another one. Rebuilt clients share the original's connection
-    /// pool.
-    fn cataloged(
-        self,
-        catalog: &Arc<Catalog>,
-    ) -> Result<(Arc<dyn ProviderAdapter>, Option<Rebuild>)> {
-        fn rebuildable<C: ProviderAdapter + Clone + 'static>(
-            client: C,
-            with_catalog: fn(C, Arc<Catalog>) -> C,
-        ) -> (Arc<dyn ProviderAdapter>, Option<Rebuild>) {
-            let template = client.clone();
-            let rebuild: Rebuild =
-                Box::new(move |catalog| Arc::new(with_catalog(template.clone(), catalog)));
-            (Arc::new(client), Some(rebuild))
-        }
-        let env = super::env_snapshot();
-        Ok(match self {
-            Self::Anthropic => rebuildable(
-                anthropic(env, Some(catalog))?,
-                AnthropicClient::with_catalog,
-            ),
-            Self::OpenAi => rebuildable(openai(env, Some(catalog))?, OpenAiClient::with_catalog),
-            Self::Google => (self.adapter_in(env, Some(catalog))?, None),
         })
     }
 }
@@ -166,32 +171,6 @@ pub(crate) const SUPPORTED: [&str; BuiltinProvider::ALL.len()] = {
     }
     ids
 };
-
-/// The Anthropic client, honoring its base-URL variable as `env` holds it
-/// and lowering against `catalog` when one is given.
-fn anthropic(env: &EnvSnapshot, catalog: Option<&Arc<Catalog>>) -> Result<AnthropicClient> {
-    let mut client = AnthropicClient::new()?;
-    if let Some(catalog) = catalog {
-        client = client.with_catalog(Arc::clone(catalog));
-    }
-    if let Some(base) = env.base_url::<ApiRoot>(BuiltinProvider::Anthropic.base_url_var())? {
-        client = client.with_base_url(base)?;
-    }
-    Ok(client)
-}
-
-/// The OpenAI client, honoring its base-URL variable as `env` holds it and
-/// lowering against `catalog` when one is given.
-fn openai(env: &EnvSnapshot, catalog: Option<&Arc<Catalog>>) -> Result<OpenAiClient> {
-    let mut client = OpenAiClient::new()?;
-    if let Some(catalog) = catalog {
-        client = client.with_catalog(Arc::clone(catalog));
-    }
-    if let Some(base) = env.base_url::<ApiRoot>(BuiltinProvider::OpenAi.base_url_var())? {
-        client = client.with_base_url(base)?;
-    }
-    Ok(client)
-}
 
 /// Rebuilds a transport for another model catalog. See
 /// [`RoleProviders::bind_catalog`].
@@ -223,22 +202,23 @@ impl HeadlessProviders {
             let transport: Arc<dyn ProviderAdapter> = if let Some(client) = chat.client(provider) {
                 client
             } else if let Some(builtin) = BuiltinProvider::from_id(provider) {
-                let (transport, rebuild) = match builtin.cataloged(&shared) {
-                    Ok(pair) => pair,
-                    Err(error) => {
-                        let context = format!("invalid {provider} transport settings");
-                        // Only the endpoint validator guarantees its whole
-                        // chain is safe in a role-resolution trace.
-                        let reason = if error.is::<BaseUrlError>() {
-                            format!("{:#}", error.context(context))
-                        } else {
-                            context
-                        };
-                        unavailable.insert(id, reason);
-                        continue;
-                    }
-                };
-                rebuilds.extend(rebuild.map(|rebuild| (provider, rebuild)));
+                let (transport, rebuild) =
+                    match builtin.cataloged(super::env_snapshot(), Some(&shared)) {
+                        Ok(pair) => pair,
+                        Err(error) => {
+                            let context = format!("invalid {provider} transport settings");
+                            // Only the endpoint validator guarantees its whole
+                            // chain is safe in a role-resolution trace.
+                            let reason = if error.is::<BaseUrlError>() {
+                                format!("{:#}", error.context(context))
+                            } else {
+                                context
+                            };
+                            unavailable.insert(id, reason);
+                            continue;
+                        }
+                    };
+                rebuilds.push((provider, rebuild));
                 transport
             } else {
                 unavailable.insert(id, format!("invalid {provider} transport settings"));
@@ -258,8 +238,7 @@ impl HeadlessProviders {
             registry.register_resolved(id, transport, key);
         }
         // A server builds these transports once. A session it resumes swaps
-        // in the catalog it recorded, and the Anthropic and OpenAI clients
-        // follow.
+        // in the catalog it recorded, and the built-in clients follow.
         for (provider, rebuild) in rebuilds {
             registry.bind_catalog(provider, rebuild);
         }
@@ -392,6 +371,20 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn google_uses_a_supplied_catalog_instead_of_the_bundled_snapshot() {
+        let provider = BuiltinProvider::Google;
+        let var = provider.base_url_var();
+        let env = EnvSnapshot::from_pairs([(var, "")], &[var]);
+        let gemma = ModelId::from("gemma-4-31b-it");
+        let bundled = provider.adapter_in(&env, None).unwrap();
+        assert!(!bundled.capabilities(&gemma).documents);
+        // The model is absent from this snapshot, so the unknown-model
+        // fallback permits inline documents.
+        let supplied = provider.adapter_in(&env, Some(&Arc::default())).unwrap();
+        assert!(supplied.capabilities(&gemma).documents);
     }
 
     #[test]

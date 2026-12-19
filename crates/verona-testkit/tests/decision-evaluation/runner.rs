@@ -175,8 +175,12 @@ fn ledger_rechecks_the_event_after_its_checksum_passes() {
     let run = Run::new();
     let old = include_str!("ledger-v1.jsonl");
     let path = run.0.path().join("run.jsonl");
+    let reservation: Value = serde_json::from_str(old.lines().nth(1).unwrap()).unwrap();
+    let id = reservation["event"]["id"].as_str().unwrap();
+    let upper = id.to_ascii_uppercase();
+    assert_ne!(upper, id);
     let other = "0".repeat(64);
-    let invalid = "G".repeat(64);
+    let invalid = format!("g{}", &id[1..]);
     let mismatch = "inconsistent reserved experiment";
     let malformed = "invalid evaluation record";
     for (index, pointer, replace, error) in [
@@ -186,6 +190,9 @@ fn ledger_rechecks_the_event_after_its_checksum_passes() {
         (4, "/questions/0/instructions", "edited", mismatch),
         (4, "/policy/min_confidence", "0.7", mismatch),
         (1, "/freeze", &other, mismatch),
+        (1, "/id", &other, mismatch),
+        (1, "/id", &upper, malformed),
+        (1, "/id", &id[1..], malformed),
         (1, "/id", &invalid, malformed),
         (1, "/identity/input_hash", &invalid, malformed),
         (4, "/request_hash", &invalid, malformed),
@@ -214,12 +221,19 @@ fn ledger_requires_a_valid_checksum_and_accepts_a_missing_optional_request_hash(
     let path = run.0.path().join("run.jsonl");
     let header: Value = serde_json::from_str(old.lines().next().unwrap()).unwrap();
     let checksum = header["checksum"].as_str().unwrap();
+    let upper = checksum.to_ascii_uppercase();
+    assert_ne!(upper, checksum);
+    let short = &checksum[1..];
     for (replacement, message) in [
         ("0".repeat(64), "evaluation checksum mismatch"),
-        ("G".repeat(64), "invalid evaluation record"),
+        (upper, "invalid evaluation record"),
+        (short.to_owned(), "invalid evaluation record"),
+        (format!("g{short}"), "invalid evaluation record"),
     ] {
-        fs::write(&path, old.replacen(checksum, &replacement, 1)).unwrap();
+        let bytes = old.replacen(checksum, &replacement, 1);
+        fs::write(&path, &bytes).unwrap();
         run.rejects("replay", &[], message);
+        assert_eq!(run.log(), bytes);
     }
     run.configure(|plan| *plan = header["event"]["plan"].clone());
     let omitted = old.replacen(r#","request_hash":null"#, "", 1);

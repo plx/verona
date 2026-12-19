@@ -18,10 +18,16 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   new error path gets a test that a private string does not leak.
 - Chat Completions maps an error payload with one function
   (`chat::classify`) on the HTTP and stream paths.
+- Use `GeminiClient::media_inputs` in
+  `crates/verona-provider-compat/src/gemini.rs` for native Google
+  capabilities and lowering, including function responses. Keep the
+  original inline media profile for unknown models and for Vertex.
 - Status fallbacks come from `verona-provider`. Today `chat::http_error` and
   `gemini::error::response` keep their own tables (#748).
 - A change in lowered bytes bumps that adapter's version, including
-  `open-responses-v1` when OpenAI's `lower_for` changes.
+  `open-responses-v1` when OpenAI's `lower_for` changes. Bump
+  `gemini::ADAPTER_VERSION` for native Google and
+  `gemini::LOWER_REQUEST_VERSION` for `gemini::lower_request`.
 - The host's provider name is the [adapter id](../../GLOSSARY.md#provider)
   (`AdapterId`), extras key and quota scope. `with_http` validates it, and
   Open Responses refuses `openai`.

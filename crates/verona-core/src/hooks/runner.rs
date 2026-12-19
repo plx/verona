@@ -70,8 +70,10 @@ impl AgentLoop {
             };
             match self.run_hook(&request, handler.as_ref()).await? {
                 Some(Outcome::Block { reason }) => return Ok(Directive::Refuse(reason)),
-                Some(Outcome::RequireContinuation { .. }) if event.can_continue() => {
-                    return Ok(Directive::ContinueTurn);
+                Some(Outcome::RequireContinuation { .. }) => {
+                    if event.can_continue() {
+                        return Ok(Directive::ContinueTurn);
+                    }
                 }
                 Some(
                     Outcome::ModifyInput { input }
@@ -95,7 +97,7 @@ impl AgentLoop {
                         )));
                     }
                 }
-                _ => {}
+                Some(Outcome::Continue {} | Outcome::AddContext { .. }) | None => {}
             }
         }
         Ok(Directive::Proceed)
@@ -154,16 +156,9 @@ impl AgentLoop {
             EventDraft::new(self.session.next_id(), actor.clone(), payload).caused_by(start);
         let cause = self.session.event_ref(settled.id);
         let mut drafts = vec![settled];
-        let context = match &result {
-            Ok(Outcome::AddContext { text } | Outcome::ModifyInputAndAddContext { text, .. }) => {
-                Some(text)
-            }
-            Ok(Outcome::RequireContinuation { reason }) if request.event.can_continue() => {
-                Some(reason)
-            }
-            _ => None,
-        };
-        if let Some(text) = context {
+        if let Ok(outcome) = &result
+            && let Some(text) = outcome.context(&request.event)
+        {
             let mut input = Incoming::plain(Item::text(
                 Role::User,
                 format!("[External hook context]\n{text}"),
@@ -204,11 +199,7 @@ impl AgentLoop {
             .map_err(|_| "handler timed out")?
             .map_err(|_| "handler panicked")??;
         outcome.validate(request.event.point())?;
-        if let Outcome::Block { reason: text }
-        | Outcome::RequireContinuation { reason: text }
-        | Outcome::AddContext { text }
-        | Outcome::ModifyInputAndAddContext { text, .. } = &mut outcome
-        {
+        if let Some(text) = outcome.message_mut() {
             *text = self.scheduler.secrets.redact(text).into_owned();
         }
         Ok(outcome)

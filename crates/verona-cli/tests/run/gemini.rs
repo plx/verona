@@ -6,12 +6,12 @@ const PARALLEL: &str = concat!(
     include_str!("../../../verona-provider-compat/tests/fixtures/gemini/parallel.sse"),
     "\n"
 );
-const ANSWER: &str = concat!(
+pub(super) const ANSWER: &str = concat!(
     include_str!("../../../verona-provider-compat/tests/fixtures/gemini/answer.sse"),
     "\n"
 );
 
-fn google(project: &Fixture, server: &MockServer, subcommand: &str) -> Command {
+pub(super) fn google(project: &Fixture, server: &MockServer, subcommand: &str) -> Command {
     let mut cmd = project.subcommand(&server.uri(), subcommand);
     cmd.env_remove("ANTHROPIC_API_KEY")
         .env("GEMINI_API_KEY", "local-gemini-only")
@@ -19,7 +19,7 @@ fn google(project: &Fixture, server: &MockServer, subcommand: &str) -> Command {
     cmd
 }
 
-fn parts(body: &Value) -> Vec<&Value> {
+pub(super) fn parts(body: &Value) -> Vec<&Value> {
     body["contents"]
         .as_array()
         .expect("Gemini history")

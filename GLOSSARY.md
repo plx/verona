@@ -942,6 +942,7 @@ by line, so every row keeps this format:
 | Id of a file in a provider's store | `ProviderFileId` | `crates/verona-types/src/provider.rs` |  | any string, such as `file_1` |  |
 | Quota scope for rate limits | `&str` | `crates/verona-provider/src/http.rs` |  | such as `anthropic/count_tokens` |  |
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |
+| Image and PDF inputs declared for a model | `MediaInputs` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Tool name, as a tool gives it | `&str` | `crates/verona-tools/src/tool.rs` |  | ASCII letters, digits, `_` and `-` | #767 |
 | Qualified tool name, as the model calls it | `String` | `crates/verona-tools/src/registry.rs` |  | `read`, `{namespace}__{name}` or `mcp__{server}__{name}` | #767 |
 | Tool definition the registry snapshots at registration | `ToolDefinition` | `crates/verona-tools/src/tool.rs` |  |  |  |
@@ -976,6 +977,7 @@ by line, so every row keeps this format:
 | Private login capture for a session and working directory | `LoginCaptureDigest` | `crates/verona-exec/src/login.rs` |  | 64 lowercase hex digits |  |
 | Checkpoint key for one offline decision experiment | `JobId` | `crates/verona-decision/src/eval/run.rs` |  | 64 lowercase hex digits |  |
 | Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
+| Template registry id | `TemplateId` | `crates/verona-prompt/src/template.rs` |  | a relative slash path with no backslashes or empty, `.` or `..` segments, such as `system/base.md` |  |
 | Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Auxiliary preamble digest for token calibration | `PreambleDigest` | `crates/verona-tokens/src/endpoint.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Spill handle | `SpillHandle` | `crates/verona-types/src/digest.rs` |  | `spill:` followed by 64 lowercase hex digits |  |

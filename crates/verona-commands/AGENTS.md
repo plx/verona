@@ -33,8 +33,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Template digests are `TemplateDigest`, inside `verona-prompt`'s
-  `TemplateRef`. Command names are `CommandName` and agent names
+- Build a definition's `TemplateRef` with `command::definition_ref`.
+  It checks the `TemplateId` and hashes the whole file with `TemplateDigest`.
+- Command names are `CommandName` and agent names
   `AgentName` (`src/command.rs`, `src/agent.rs`). Strip a typed slash only
   with `without_slash`, or parse with `CommandName::from_typed`.
   `ModelPin.provider` is a registration key, never an adapter id.

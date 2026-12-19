@@ -24,7 +24,8 @@ cover the Bedrock, Vertex and Azure transports.
 - A change to the envelope in `src/bedrock/messages.rs` or
   `src/vertex/protocol.rs` bumps that adapter's own version prefix
   (`1-messages-`, `v1-messages-`). A change in a lowerer they wrap changes
-  the `ADAPTER_VERSION` they embed.
+  its embedded version. Vertex uses `gemini::LOWER_REQUEST_VERSION` for
+  the Google profile in `gemini::lower_request`.
 - Role params reach Bedrock and Vertex under the extras key the Messages
   lowerer reads, `anthropic`: each adapter's `dialect` names the format its
   lowerer speaks for the model, and Vertex answers per publisher. Each

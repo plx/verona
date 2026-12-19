@@ -4,26 +4,41 @@
 
 #![cfg(test)]
 
+#[path = "../../verona-testkit/tests/layered-config/mod.rs"]
+mod fixture;
+
 use std::fs;
 use std::path::Path;
 
 use serde::Deserialize;
-use tempfile::TempDir;
 use toml::Value;
 use verona_config::layer::{KeyPath, Layer, Location, Origin, Override};
-use verona_config::load::{Config, ConfigError, Loader, WarningKind, local_file, project_file};
+use verona_config::load::{
+    Config, ConfigError, Loader, PROJECT_DIR, WarningKind, local_file, project_file,
+};
 use verona_config::schema::{CREDENTIALS, PERMISSIONS, ROLES, SANDBOX, Section, SectionSpec};
 
-/// A fresh directory under Cargo's per-target temporary directory, holding
-/// an empty `.verona` directory. It is removed when the `TempDir` drops.
-fn scratch() -> TempDir {
-    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("create scratch dir");
-    fs::create_dir(dir.path().join(".verona")).expect("create .verona");
-    dir
-}
+use fixture::{scratch, write};
 
-fn write(path: &Path, text: &str) {
-    fs::write(path, text).expect("write config file");
+#[test]
+fn scratch_projects_are_isolated_and_removed_on_drop() {
+    let first = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let second = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let root = first.path().to_owned();
+    let other = second.path().to_owned();
+    assert_ne!(root, other);
+    for path in [&root, &other] {
+        assert_eq!(path.parent(), Some(Path::new(env!("CARGO_TARGET_TMPDIR"))));
+        let mut files = fs::read_dir(path.join(PROJECT_DIR)).unwrap();
+        assert!(files.next().is_none());
+    }
+    write(&project_file(&root), "[roles]\n");
+    assert!(!project_file(&other).try_exists().unwrap());
+    drop(first);
+    assert!(!root.try_exists().unwrap());
+    assert!(other.is_dir());
+    drop(second);
+    assert!(!other.try_exists().unwrap());
 }
 
 fn key(text: &str) -> KeyPath {
@@ -104,7 +119,7 @@ flags = "local"
 
 #[test]
 fn every_layer_overrides_the_one_below() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     let config = all_layers(dir).load().expect("loads");
 
@@ -138,7 +153,7 @@ fn every_layer_overrides_the_one_below() {
 
 #[test]
 fn missing_files_are_absent_layers() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     let config = Loader::new()
         .user_file(dir.join("nope.toml"))
@@ -157,7 +172,7 @@ fn missing_files_are_absent_layers() {
 
 #[test]
 fn provenance_names_the_file_line_and_overridden_layers() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     let config = all_layers(dir).load().expect("loads");
 
@@ -203,7 +218,7 @@ fn provenance_names_the_file_line_and_overridden_layers() {
 
 #[test]
 fn unknown_keys_warn_and_do_not_fail() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     write(&project_file(dir), "[roles]\n\n[mystery]\nanswer = 42\n");
     let config = Loader::new()
@@ -237,7 +252,7 @@ fn unknown_keys_warn_and_do_not_fail() {
 
 #[test]
 fn host_only_sections_are_known() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let user = tmp.path().join("user.toml");
     write(
         &user,
@@ -303,7 +318,7 @@ fn host_only_warnings(config: &Config) -> Vec<(Layer, &'static str, String)> {
 
 #[test]
 fn a_host_only_section_warns_in_the_project_file_and_not_in_the_user_file() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     let user = dir.join("user.toml");
     write(&user, "[sandbox]\nenabled = false\n");
@@ -359,7 +374,7 @@ fn a_host_only_section_warns_in_the_project_file_and_not_in_the_user_file() {
 
 #[test]
 fn a_host_only_section_warns_in_the_checkout_local_file_and_not_in_the_personal_file() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     let personal = dir.join("personal.toml");
     write(&personal, "[budgets.session]\ntokens = 10\n");
@@ -413,7 +428,7 @@ impl Section for Permissions {
 
 #[test]
 fn sections_are_typed_by_name() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     write(
         &project_file(dir),
@@ -447,7 +462,7 @@ fn sections_are_typed_by_name() {
 
 #[test]
 fn section_errors_name_the_file_line_and_key() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     write(
         &project_file(dir),
@@ -481,7 +496,7 @@ fn section_errors_name_the_file_line_and_key() {
 
 #[test]
 fn parse_errors_name_the_file_and_line() {
-    let tmp = scratch();
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     write(&local_file(dir), "[roles]\nmain = \n");
     let err = Loader::new()

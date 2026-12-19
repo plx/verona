@@ -16,7 +16,6 @@ use std::{
     path::{Component, Path},
 };
 use thiserror::Error;
-use verona_prompt::template::{TemplateDigest, TemplateRef};
 
 /// Host information for resolving tool complements, MCP server selections and model aliases.
 /// Populate this with the host's available tools and locally configured model choices.
@@ -205,10 +204,7 @@ pub fn command(
     if body.contains("${CLAUDE_") {
         warnings.insert("Claude runtime variables remain literal".into());
     }
-    let reference = TemplateRef {
-        id: format!("claude/commands/{name}.md"),
-        digest: TemplateDigest::of(source),
-    };
+    let reference = command::definition_ref(format!("claude/commands/{name}.md"), source)?;
     let metadata = command::Metadata {
         description,
         argument_hint: hint,
@@ -300,10 +296,7 @@ pub fn agent(
                 tools: allowed,
             },
             prompt: body.to_owned(),
-            reference: TemplateRef {
-                id: format!("claude/agents/{filename}.md"),
-                digest: TemplateDigest::of(source),
-            },
+            reference: command::definition_ref(format!("claude/agents/{filename}.md"), source)?,
         },
         warnings,
     })

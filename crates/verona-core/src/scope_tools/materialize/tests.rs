@@ -639,7 +639,7 @@ fn fold_trace(
     event: EventId,
     projection: Projection,
 ) -> Result<(), verona_model::transition::TransitionError> {
-    let transition = fold_transition(s, after, event, projection)?;
+    let transition = fold_transition(s, after, None, event, projection)?;
     record(s, event, transition);
     Ok(())
 }
@@ -652,6 +652,7 @@ fn fold_trace(
 fn fold_transition(
     s: &Session,
     after: EntryId,
+    through: Option<EntryId>,
     event: EventId,
     projection: Projection,
 ) -> Result<ContextTransition, verona_model::transition::TransitionError> {
@@ -669,7 +670,7 @@ fn fold_transition(
         expected_head: s.state().head_revision_id,
         revision_id: s.next_id(),
         after,
-        through: None,
+        through,
         checkpoint: None,
         scope: Scope::new(ScopeDraft {
             id: s.next_id(),
@@ -698,6 +699,63 @@ fn fold_transition(
         defined_by: at,
     };
     fold(s.state(), command, &rules, &SequentialIdGen::new())
+}
+
+#[test]
+fn a_committed_middle_fold_accepts_only_ordered_local_entries_before_its_copied_tail() {
+    let mut s = session();
+    let after = s.state().context.head().unwrap().head_id().unwrap();
+    let [call, answer] = round(&mut s, "inside");
+    let tail = content(&s, &Item::text(Role::User, "tail"), None);
+    let tail_id = tail.id;
+    append_items(&mut s, vec![tail]);
+    let event = s.next_id();
+    let projection = trace(&s, event, &[call, answer], 0, false);
+    let change = fold_transition(&s, after, Some(answer), event, projection).unwrap();
+    let result = change.entries[0].id();
+    let copy = change.entries[1].id();
+    let outcome = change.outcomes[0].clone();
+    record(&mut s, event, change);
+    let reopened = Session::open(s.env().clone(), s.id()).unwrap();
+    assert_eq!(request(&s), request(&reopened));
+    let state = reopened.state();
+    let entry = state.context.tree().unwrap().get(result).unwrap();
+    let materializer = StoreMaterializer::new(reopened.store()).with_state(state);
+    let render = |projection: &Projection| {
+        materializer.trace(
+            entry,
+            &outcome,
+            projection,
+            None,
+            ClosureDisposition::Completed,
+        )
+    };
+    assert!(render(&outcome.projections[0]).is_ok());
+    for (ids, outside) in [
+        (vec![answer, call], call),
+        (vec![call, call], call),
+        (vec![after], after),
+        (vec![tail_id], tail_id),
+        (vec![copy], copy),
+    ] {
+        let bad = trace(&s, event, &ids, 0, true);
+        assert_eq!(
+            render(&bad).unwrap_err().0,
+            format!(
+                "entry {outside} is outside the ordered trace region for {}",
+                outcome.attempt_id
+            )
+        );
+    }
+    let mut foreign = outcome.projections[0].clone();
+    foreign.selected_entries[1].session_id = s.next_id();
+    assert_eq!(
+        render(&foreign).unwrap_err().0,
+        format!(
+            "entry {answer} is outside the ordered trace region for {}",
+            outcome.attempt_id
+        )
+    );
 }
 
 const LITERAL: &str = r#""Use the staging host.""#;
@@ -936,6 +994,19 @@ fn a_rebuilt_trace_resolves_its_archived_opening_marker_and_selected_entries() {
     let after = request(&s);
     assert_eq!(after["messages"], before["messages"]);
     assert!(after["messages"].to_string().contains("archived-round"));
+
+    // A reference into the new epoch does not lead to the pre-closure path.
+    let state = s.state();
+    let entry = state.context.head().unwrap().head().unwrap();
+    let closure = state.context.closure(attempt).unwrap();
+    let outcome = state.context.outcome(closure.outcome_id.unwrap()).unwrap();
+    let mut wrong_epoch = outcome.projections[0].clone();
+    wrong_epoch.selected_entries[0].entry_id = entry.id();
+    let error = StoreMaterializer::new(s.store())
+        .with_state(state)
+        .trace(entry, outcome, &wrong_epoch, None, closure.disposition)
+        .unwrap_err();
+    assert_eq!(error.0, format!("missing covered path for {attempt}"));
 }
 
 #[test]

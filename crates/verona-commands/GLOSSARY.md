@@ -29,10 +29,11 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   in its scope. The user can grant them only to a command with a result
   contract, and each one granted is journaled as an attempt-scoped grant
   (`CommandGrant`, `crates/verona-core/src/commands.rs`).
-- **Template reference**: `TemplateRef`
-  (`crates/verona-prompt/src/template.rs`), the id `commands/<name>.md` or
-  `agents/<name>.md` plus the `TemplateDigest` of the whole file, front
-  matter included.
+- **Template reference** pairs a `TemplateId` such as `commands/review.md`
+  or `agents/review.md` with the `TemplateDigest` of the whole file, front
+  matter included (`TemplateRef` in `crates/verona-prompt/src/template.rs`).
+  Imports add the `claude/` prefix and use the file stem for agents and
+  the colon-separated name for commands.
 - **Agent definition**: `Agent` (`crates/verona-commands/src/agent.rs`), a
   child-agent profile selected by its `AgentName`: a prompt, a `role` (default `child`), an optional
   `ModelPin`, `inherit_overrides`, and `tools`, an exact allow list.
