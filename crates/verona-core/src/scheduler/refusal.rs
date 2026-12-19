@@ -67,16 +67,19 @@ impl Refusal {
         }
     }
 
-    /// A path the execution environment could not resolve. A path outside
-    /// its roots, or one the backend refuses, is a permission decision.
+    /// A path the execution environment could not resolve or reach. A path
+    /// outside its roots, as written or through a symbolic link, or one the
+    /// backend refuses, is a permission decision. Resolving a path is lexical
+    /// and does not follow links, so in practice the path policy
+    /// ([`Refusal::path`]) refuses a link that leads outside before any file
+    /// operation reaches it.
     pub(super) fn environment(error: &EnvError) -> Self {
         let reason = ErrorChain::new(error).to_string();
         match error {
-            EnvError::OutsideRoots { .. } | EnvError::PermissionDenied { .. } => {
-                Self::Permission(reason)
-            }
-            EnvError::InvalidPath { .. }
+            EnvError::OutsideRoots { .. }
             | EnvError::EscapesRoots { .. }
+            | EnvError::PermissionDenied { .. } => Self::Permission(reason),
+            EnvError::InvalidPath { .. }
             | EnvError::NotFound { .. }
             | EnvError::IsADirectory { .. }
             | EnvError::NotADirectory { .. }
@@ -135,6 +138,14 @@ mod tests {
         assert!(matches!(
             Refusal::environment(&EnvError::OutsideRoots { path: path.clone() }),
             Refusal::Permission(_)
+        ));
+        let escapes = EnvError::EscapesRoots {
+            path: path.clone(),
+            target: PathBuf::from("/elsewhere/config"),
+        };
+        assert!(matches!(
+            Refusal::environment(&escapes),
+            Refusal::Permission(reason) if reason == escapes.to_string()
         ));
         assert!(matches!(
             Refusal::environment(&EnvError::InvalidPath {
