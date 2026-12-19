@@ -83,7 +83,7 @@ pub(super) fn counts(
             usage.cache_write_tokens,
         ),
     ] {
-        if let Some(value) = value.and_then(|n| i64::try_from(n).ok()) {
+        if let Some(value) = value.and_then(|n| i64::try_from(n.get()).ok()) {
             span.span().set_attribute(KeyValue::new(key, value));
         }
     }

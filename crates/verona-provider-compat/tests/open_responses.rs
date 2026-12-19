@@ -21,7 +21,7 @@ use verona_provider::{
     request::{CanonicalRequest, ReasoningControls, RequestItem, ToolDefinition, ToolLoad},
 };
 use verona_provider_compat::responses::{Feature, OpenResponsesClient};
-use verona_types::ReasoningEffort;
+use verona_types::{BilledTokens, ReasoningEffort};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_bytes, header, method, path},
@@ -250,7 +250,7 @@ async fn tool_round_and_original_only_native_replay_use_the_registered_namespace
     .await
     .unwrap();
     assert_eq!(response.stop, Some(StopReason::ToolUse));
-    assert_eq!(response.usage.total_input_tokens(), 4);
+    assert_eq!(response.usage.total_input_tokens(), BilledTokens::new(4));
     assert_eq!(response.passthrough[0].provider, "lab");
     let ContentBlock::Reasoning(reasoning) = &response.blocks[0] else {
         panic!("missing reasoning")

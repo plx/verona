@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_content::block::{Citation, ContentBlock, NativePayload};
-use verona_types::{BlockIndex, SummaryPartIndex};
+use verona_types::{BilledTokens, BlockIndex, SummaryPartIndex};
 
 use crate::error::EventSequenceError;
 
@@ -175,29 +175,29 @@ pub struct Usage {
     /// Input tokens processed without the cache: neither read from it nor
     /// written to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_tokens: Option<u64>,
+    pub input_tokens: Option<BilledTokens>,
     /// Generated tokens, reasoning included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u64>,
+    pub output_tokens: Option<BilledTokens>,
     /// Input tokens read from the prompt cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_tokens: Option<u64>,
+    pub cache_read_tokens: Option<BilledTokens>,
     /// Input tokens written to the prompt cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_tokens: Option<u64>,
+    pub cache_write_tokens: Option<BilledTokens>,
     /// The part of `output_tokens` spent on reasoning, when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_tokens: Option<u64>,
+    pub reasoning_tokens: Option<BilledTokens>,
     /// The part of `cache_write_tokens` written with the provider's default
     /// lifetime ([`CacheTtl::Default`](crate::request::CacheTtl::Default)),
     /// when the provider splits writes by lifetime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_default_ttl_tokens: Option<u64>,
+    pub cache_write_default_ttl_tokens: Option<BilledTokens>,
     /// The part of `cache_write_tokens` written with the provider's longer
     /// lifetime ([`CacheTtl::Extended`](crate::request::CacheTtl::Extended)),
     /// when the provider splits writes by lifetime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_extended_ttl_tokens: Option<u64>,
+    pub cache_write_extended_ttl_tokens: Option<BilledTokens>,
     /// Requests made by provider-run tools, by tool name, such as
     /// `"web_search"`. A tool the provider does not report is absent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -219,7 +219,7 @@ pub struct Usage {
 impl Usage {
     /// Take every field `newer` reports, keeping the rest.
     pub fn merge(&mut self, newer: &Self) {
-        let take = |field: &mut Option<u64>, newer: Option<u64>| {
+        let take = |field: &mut Option<BilledTokens>, newer: Option<BilledTokens>| {
             if newer.is_some() {
                 *field = newer;
             }
@@ -252,7 +252,7 @@ impl Usage {
 
     /// All input tokens: uncached, read from the cache, and written to it.
     #[must_use]
-    pub fn total_input_tokens(&self) -> u64 {
+    pub fn total_input_tokens(&self) -> BilledTokens {
         [
             self.input_tokens,
             self.cache_read_tokens,
@@ -260,7 +260,7 @@ impl Usage {
         ]
         .into_iter()
         .flatten()
-        .fold(0, u64::saturating_add)
+        .sum()
     }
 }
 
@@ -698,9 +698,9 @@ mod tests {
                 model: Some("claude-opus-5-5".into()),
             },
             ProviderEvent::Usage(Usage {
-                input_tokens: Some(10),
-                output_tokens: Some(1),
-                cache_read_tokens: Some(100),
+                input_tokens: Some(BilledTokens::new(10)),
+                output_tokens: Some(BilledTokens::new(1)),
+                cache_read_tokens: Some(BilledTokens::new(100)),
                 ..Usage::default()
             }),
             start(0, ReasoningBlock::default()),
@@ -776,7 +776,7 @@ mod tests {
                 data: json!({"type": "ping"}),
             }),
             ProviderEvent::Usage(Usage {
-                output_tokens: Some(42),
+                output_tokens: Some(BilledTokens::new(42)),
                 ..Usage::default()
             }),
             ProviderEvent::Stop {
@@ -828,31 +828,43 @@ mod tests {
         assert_eq!(
             response.usage,
             Usage {
-                input_tokens: Some(10),
-                output_tokens: Some(42),
-                cache_read_tokens: Some(100),
+                input_tokens: Some(BilledTokens::new(10)),
+                output_tokens: Some(BilledTokens::new(42)),
+                cache_read_tokens: Some(BilledTokens::new(100)),
                 ..Usage::default()
             }
         );
-        assert_eq!(response.usage.total_input_tokens(), 110);
+        assert_eq!(response.usage.total_input_tokens(), BilledTokens::new(110));
         assert_eq!(response.stop, Some(StopReason::ToolUse));
         assert_eq!(response.passthrough.len(), 1);
     }
 
     #[test]
+    fn recorded_usage_keeps_every_count_as_a_json_number() {
+        let json = concat!(
+            r#"{"input_tokens":18446744073709551615,"output_tokens":30,"cache_read_tokens":1,"#,
+            r#""cache_write_tokens":5,"reasoning_tokens":12,"cache_write_default_ttl_tokens":2,"#,
+            r#""cache_write_extended_ttl_tokens":3,"server_tool_requests":{"web_search":2}}"#,
+        );
+        let usage: Usage = serde_json::from_str(json).unwrap();
+        assert_eq!(usage.total_input_tokens(), BilledTokens::new(u64::MAX));
+        assert_eq!(serde_json::to_string(&usage).unwrap(), json);
+    }
+
+    #[test]
     fn usage_merge_keeps_billing_details() {
         let mut usage = Usage {
-            input_tokens: Some(10),
-            cache_write_tokens: Some(300),
-            cache_write_default_ttl_tokens: Some(100),
-            cache_write_extended_ttl_tokens: Some(200),
+            input_tokens: Some(BilledTokens::new(10)),
+            cache_write_tokens: Some(BilledTokens::new(300)),
+            cache_write_default_ttl_tokens: Some(BilledTokens::new(100)),
+            cache_write_extended_ttl_tokens: Some(BilledTokens::new(200)),
             service_tier: Some("standard".into()),
             inference_geo: Some("global".into()),
             server_tool_requests: [("web_search".to_owned(), 1)].into(),
             ..Usage::default()
         };
         usage.merge(&Usage {
-            output_tokens: Some(50),
+            output_tokens: Some(BilledTokens::new(50)),
             speed: Some("fast".into()),
             server_tool_requests: [("web_search".to_owned(), 2), ("web_fetch".to_owned(), 1)]
                 .into(),
@@ -861,11 +873,11 @@ mod tests {
         assert_eq!(
             usage,
             Usage {
-                input_tokens: Some(10),
-                output_tokens: Some(50),
-                cache_write_tokens: Some(300),
-                cache_write_default_ttl_tokens: Some(100),
-                cache_write_extended_ttl_tokens: Some(200),
+                input_tokens: Some(BilledTokens::new(10)),
+                output_tokens: Some(BilledTokens::new(50)),
+                cache_write_tokens: Some(BilledTokens::new(300)),
+                cache_write_default_ttl_tokens: Some(BilledTokens::new(100)),
+                cache_write_extended_ttl_tokens: Some(BilledTokens::new(200)),
                 service_tier: Some("standard".into()),
                 speed: Some("fast".into()),
                 inference_geo: Some("global".into()),
@@ -1167,7 +1179,7 @@ mod tests {
             delta(1, Delta::Text { text: "x".into() }),
             stop(0),
             ProviderEvent::Usage(Usage {
-                output_tokens: Some(99),
+                output_tokens: Some(BilledTokens::new(99)),
                 ..Usage::default()
             }),
             end_turn(),
@@ -1251,7 +1263,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(ProviderEvent::Usage(Usage {
-                output_tokens: Some(3),
+                output_tokens: Some(BilledTokens::new(3)),
                 ..Usage::default()
             }))
             .expect("serialize"),

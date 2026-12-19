@@ -86,9 +86,8 @@ before they ask for review.
   observation. Marginal conversions apply only to differences. Wire fields
   keep their integer widths and convert at the boundary, rejecting overflow.
   Preserve the model spec's numeric records and the `u128` sums in
-  `UsageTotals`. Today usage and quotas (#773), spill counts (#939) and
-  role context limits (#969) still use integers. #969 also covers narrowing
-  Gemini caps.
+  `UsageTotals`. Today spill counts (#939) and role context limits (#969)
+  still use integers. #969 also covers narrowing Gemini caps.
   ([GLOSSARY.md](GLOSSARY.md#tokens))
 - Code picks behavior from what a thing declares, such as adapter metadata,
   tool metadata or a catalog entry, not by comparing its id or name with a

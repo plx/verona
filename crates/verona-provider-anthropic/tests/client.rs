@@ -503,8 +503,8 @@ async fn a_streamed_tool_call_exchange_end_to_end() {
     let turn_1 = accumulate(collect(&client, lowered, api_key()).await);
     assert!(turn_1.is_complete());
     assert_eq!(turn_1.stop, Some(StopReason::ToolUse));
-    assert_eq!(turn_1.usage.input_tokens, Some(472));
-    assert_eq!(turn_1.usage.output_tokens, Some(89));
+    assert_eq!(turn_1.usage.input_tokens, Some(BilledTokens::new(472)));
+    assert_eq!(turn_1.usage.output_tokens, Some(BilledTokens::new(89)));
     let [ContentBlock::Text(text), ContentBlock::ToolCall(call)] = turn_1.blocks.as_slice() else {
         panic!("expected text then a tool call, got {:?}", turn_1.blocks);
     };
@@ -674,12 +674,17 @@ async fn live_smoke_test() {
     let response = accumulate(events);
     assert!(response.is_complete(), "{response:?}");
     assert!(response.response_id.is_some());
-    assert!(response.usage.input_tokens.is_some_and(|tokens| tokens > 0));
+    assert!(
+        response
+            .usage
+            .input_tokens
+            .is_some_and(|tokens| tokens > BilledTokens::ZERO)
+    );
     assert!(
         response
             .usage
             .output_tokens
-            .is_some_and(|tokens| tokens > 0)
+            .is_some_and(|tokens| tokens > BilledTokens::ZERO)
     );
     eprintln!(
         "live smoke test: stop {:?}, usage {:?}, blocks {:?}",

@@ -36,6 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
+- Keep `BilledTokens` until `span::record_counts` writes span fields or
+  `export::fields::counts` converts to signed OTLP attributes.
 - `Outcome` (`crates/verona-telemetry/src/span.rs`) is a span's outcome,
   not `verona_model::outcome::Outcome`.
 - `SecretList` holds its values as `String` until #755. `UsageReport` keys

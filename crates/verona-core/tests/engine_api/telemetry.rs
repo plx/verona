@@ -9,6 +9,7 @@ use verona_provider::{
 };
 use verona_telemetry::export::Exporter;
 use verona_telemetry::init::{FileSink, LogConfig};
+use verona_types::BilledTokens;
 
 async fn locally<T>(fixture: &Fixture, open: impl Future<Output = T>) -> T {
     let dispatch = LogConfig {
@@ -162,10 +163,10 @@ fn scoped_script() -> Script {
                     json!({"record":"private-argument"}),
                 )
                 .usage(Usage {
-                    input_tokens: Some(10),
-                    cache_read_tokens: Some(6),
-                    cache_write_tokens: Some(2),
-                    output_tokens: Some(4),
+                    input_tokens: Some(BilledTokens::new(10)),
+                    cache_read_tokens: Some(BilledTokens::new(6)),
+                    cache_write_tokens: Some(BilledTokens::new(2)),
+                    output_tokens: Some(BilledTokens::new(4)),
                     ..Usage::default()
                 }),
         )

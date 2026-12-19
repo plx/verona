@@ -86,8 +86,8 @@ pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Chec
     {
         return Err(Failure::Contract);
     }
-    if !(1..=INPUT).contains(&answer.usage.total_input_tokens())
-        || !(1..=u64::from(OUTPUT)).contains(&answer.usage.output_tokens.unwrap_or_default())
+    if !(1..=INPUT).contains(&answer.usage.total_input_tokens().get())
+        || !(1..=u64::from(OUTPUT)).contains(&answer.usage.output_tokens.unwrap_or_default().get())
     {
         return Err(Failure::Budget);
     }

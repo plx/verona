@@ -1635,7 +1635,7 @@ mod tests {
     use verona_tools::registry::ToolOrigin;
     use verona_tools::result::ToolError;
     use verona_tools::tool::Tool;
-    use verona_types::BlockIndex;
+    use verona_types::{BilledTokens, BlockIndex};
 
     use super::*;
     use crate::session::SessionEnv;
@@ -2260,9 +2260,9 @@ mod tests {
         use crate::budgets::{BudgetStop, Metric};
         use verona_provider::event::Usage;
         let counts = |input, output, cache| Usage {
-            input_tokens: Some(input),
-            output_tokens: Some(output),
-            cache_read_tokens: Some(cache),
+            input_tokens: Some(BilledTokens::new(input)),
+            output_tokens: Some(BilledTokens::new(output)),
+            cache_read_tokens: Some(BilledTokens::new(cache)),
             ..Default::default()
         };
         let turn = Turn::new().usage(counts(3, 2, 3)).text("first");
@@ -2345,7 +2345,7 @@ mod tests {
                         h.agent = AgentLoop::start(s, h.agent.setup.clone()).unwrap();
                     }
                     h.provider.push(Turn::new().usage(verona_provider::event::Usage {
-                        input_tokens: Some(input), output_tokens: Some(output), ..Default::default()
+                        input_tokens: Some(BilledTokens::new(input)), output_tokens: Some(BilledTokens::new(output)), ..Default::default()
                     }).text("done"));
                     h.agent.submit(&Item::text(Role::User, "another run")).unwrap();
                     assert_eq!(h.agent.run().await.unwrap().stop, LoopStop::EndTurn);
@@ -2399,9 +2399,9 @@ mod tests {
         use verona_provider::event::Usage;
         use verona_types::Usd;
         let counts = Usage {
-            input_tokens: Some(250_000),
-            cache_read_tokens: Some(500_000),
-            output_tokens: Some(1),
+            input_tokens: Some(BilledTokens::new(250_000)),
+            cache_read_tokens: Some(BilledTokens::new(500_000)),
+            output_tokens: Some(BilledTokens::new(1)),
             ..Usage::default()
         };
         let script = Script::new()
@@ -2410,7 +2410,7 @@ mod tests {
                     .model("served")
                     .usage(counts.clone())
                     .usage(Usage {
-                        output_tokens: Some(125_000),
+                        output_tokens: Some(BilledTokens::new(125_000)),
                         ..Usage::default()
                     })
                     .text("first"),
@@ -2419,8 +2419,8 @@ mod tests {
                 Turn::new()
                     .model("served")
                     .usage(Usage {
-                        input_tokens: Some(0),
-                        output_tokens: Some(125_000),
+                        input_tokens: Some(BilledTokens::ZERO),
+                        output_tokens: Some(BilledTokens::new(125_000)),
                         ..Usage::default()
                     })
                     .interrupt_after(
@@ -2445,7 +2445,7 @@ mod tests {
             ),
             ("main", "scripted", "served")
         );
-        assert_eq!(first.usage.output_tokens, Some(125_000));
+        assert_eq!(first.usage.output_tokens, Some(BilledTokens::new(125_000)));
         assert_eq!(usage.total(&catalog).cost_usd.map(Usd::get), Some(3.5));
         h.agent.submit(&Item::text(Role::User, "again")).unwrap();
         let LoopError::Invocation {
@@ -2490,11 +2490,11 @@ mod tests {
                     .text("Hi")
                     .tool_call("c1", "read", json!({"path":"a"}))
                     .usage(Usage {
-                        input_tokens: Some(5),
+                        input_tokens: Some(BilledTokens::new(5)),
                         ..Usage::default()
                     })
                     .usage(Usage {
-                        output_tokens: Some(2),
+                        output_tokens: Some(BilledTokens::new(2)),
                         ..Usage::default()
                     })
                     .delay(std::time::Duration::from_millis(20)),

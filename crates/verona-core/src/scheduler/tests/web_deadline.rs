@@ -5,6 +5,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::time::{Instant, advance, sleep, timeout};
 use verona_provider::error::{ErrorDetail, ProviderError};
 use verona_tools::context::ToolTimeouts;
+use verona_types::BilledTokens;
 
 use super::*;
 use crate::controls::read_object;
@@ -163,8 +164,8 @@ async fn global_deadline_preserves_known_usage_from_a_stalled_summary() {
     let (failure, outcome) = times_out(delayed, |config| config.timeout = LIMIT).await;
     assert!(matches!(outcome, TransportOutcome::GaveUp { .. }));
     let usage = failure.partial.unwrap().usage;
-    assert_eq!(usage.input_tokens, Some(11));
-    assert_eq!(usage.output_tokens, Some(3));
+    assert_eq!(usage.input_tokens, Some(BilledTokens::new(11)));
+    assert_eq!(usage.output_tokens, Some(BilledTokens::new(3)));
 }
 
 #[tokio::test]
@@ -256,5 +257,8 @@ async fn cancelling_the_fetch_stops_its_summary() {
     assert!(!record.interrupted);
     // The cancellation reached the stream after it had begun.
     assert_eq!(record.message, "stream interrupted: cancelled");
-    assert_eq!(record.partial.unwrap().usage.input_tokens, Some(11));
+    assert_eq!(
+        record.partial.unwrap().usage.input_tokens,
+        Some(BilledTokens::new(11))
+    );
 }

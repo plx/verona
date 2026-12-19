@@ -100,6 +100,7 @@ mod tests {
     use verona_catalog::{snapshot::from_models_dev_value, usage::InvocationUsage};
     use verona_model::id::{IdGen, SequentialIdGen};
     use verona_provider::event::Usage;
+    use verona_types::BilledTokens;
 
     fn catalog() -> Catalog {
         let model =
@@ -117,9 +118,9 @@ mod tests {
             provider: provider.into(),
             model: model.into(),
             usage: Usage {
-                input_tokens: Some(input),
-                output_tokens: Some(4),
-                reasoning_tokens: Some(2),
+                input_tokens: Some(BilledTokens::new(input)),
+                output_tokens: Some(BilledTokens::new(4)),
+                reasoning_tokens: Some(BilledTokens::new(2)),
                 ..Usage::default()
             },
         }

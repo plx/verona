@@ -21,7 +21,7 @@ use verona_provider::request::{
     CanonicalRequest, ReasoningControls, ReasoningSummary, RequestItem, ToolDefinition,
 };
 use verona_provider_openai::client::OpenAiClient;
-use verona_types::ReasoningEffort;
+use verona_types::{BilledTokens, ReasoningEffort};
 use wiremock::matchers::{body_bytes, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -132,8 +132,11 @@ async fn streamed_tool_call_returns_its_result_in_the_next_frozen_request() {
     mount_stream(&server, &first, &stream).await;
     let response = collect(&client, first, api_key()).await.unwrap();
     assert_eq!(response.stop, Some(StopReason::ToolUse));
-    assert_eq!(response.usage.cache_read_tokens, Some(30));
-    assert_eq!(response.usage.reasoning_tokens, Some(7));
+    assert_eq!(
+        response.usage.cache_read_tokens,
+        Some(BilledTokens::new(30))
+    );
+    assert_eq!(response.usage.reasoning_tokens, Some(BilledTokens::new(7)));
     // Exercise the same serialization boundary used by persisted history.
     let stored = serde_json::to_vec(&Item::assistant(response.blocks)).unwrap();
     let reply: Item = serde_json::from_slice(&stored).unwrap();
@@ -189,7 +192,7 @@ async fn streamed_tool_call_returns_its_result_in_the_next_frozen_request() {
         .unwrap();
     assert_eq!(final_reply.stop, Some(StopReason::EndTurn));
     assert_eq!(final_reply.blocks, [ContentBlock::text("Read it.")]);
-    assert_eq!(final_reply.usage.input_tokens, Some(9));
+    assert_eq!(final_reply.usage.input_tokens, Some(BilledTokens::new(9)));
 }
 
 #[test]

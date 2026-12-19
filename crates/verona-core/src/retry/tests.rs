@@ -334,10 +334,10 @@ async fn reports_input_error_once_and_uses_previous_overhead_on_resume() {
         vec![
             Turn::error(overload(Duration::ZERO)),
             Turn::new().text("first").usage(Usage {
-                input_tokens: Some(150),
-                cache_read_tokens: Some(40),
-                cache_write_tokens: Some(10),
-                cache_write_default_ttl_tokens: Some(10),
+                input_tokens: Some(BilledTokens::new(150)),
+                cache_read_tokens: Some(BilledTokens::new(40)),
+                cache_write_tokens: Some(BilledTokens::new(10)),
+                cache_write_default_ttl_tokens: Some(BilledTokens::new(10)),
                 ..Usage::default()
             }),
             Turn::new().text("second").tokens(260, 5),
@@ -434,8 +434,8 @@ async fn partial_responses_record_known_input_and_preserve_missing_counts() {
     for input in [None, Some(0), Some(70)] {
         let turn = Turn::new()
             .usage(verona_provider::event::Usage {
-                input_tokens: input,
-                output_tokens: Some(8),
+                input_tokens: input.map(BilledTokens::new),
+                output_tokens: Some(BilledTokens::new(8)),
                 ..Default::default()
             })
             .fail(ProviderError::Network(ErrorDetail::new("closed")));

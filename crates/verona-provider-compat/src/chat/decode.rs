@@ -9,7 +9,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent as Event, StopReason, Usage},
     sse::{SseDecoder, SseEvent},
 };
-use verona_types::BlockIndex;
+use verona_types::{BilledTokens, BlockIndex};
 
 #[derive(Deserialize)]
 struct Chunk {
@@ -72,12 +72,14 @@ impl Counts {
         Usage {
             input_tokens: self
                 .prompt_tokens
-                .and_then(|n| n.checked_sub(cached.unwrap_or(0))),
-            output_tokens: self.completion_tokens,
-            cache_read_tokens: cached,
+                .and_then(|n| n.checked_sub(cached.unwrap_or(0)))
+                .map(BilledTokens::new),
+            output_tokens: self.completion_tokens.map(BilledTokens::new),
+            cache_read_tokens: cached.map(BilledTokens::new),
             reasoning_tokens: self
                 .completion_tokens_details
-                .and_then(|v| v.reasoning_tokens),
+                .and_then(|v| v.reasoning_tokens)
+                .map(BilledTokens::new),
             ..Usage::default()
         }
     }

@@ -90,7 +90,8 @@ use verona_model::id::{
 };
 use verona_model::scope::ClosureDisposition;
 use verona_types::{
-    BlockIndex, MediaType, ModelId, ProviderId, RoleId, SummaryPartIndex, time::Timestamp,
+    BilledTokens, BlockIndex, MediaType, ModelId, ProviderId, RoleId, SummaryPartIndex,
+    time::Timestamp,
 };
 
 use crate::command::{CommandId, Control, Effort, InputPart};
@@ -910,25 +911,35 @@ pub struct Usage {
     /// Input tokens processed without the cache: neither read from it nor
     /// written to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_tokens: Option<u64>,
+    #[schemars(with = "Option<u64>")]
+    #[cfg_attr(test, ts(as = "Option<u64>"))]
+    pub input_tokens: Option<BilledTokens>,
     /// Generated tokens, reasoning included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u64>,
+    #[schemars(with = "Option<u64>")]
+    #[cfg_attr(test, ts(as = "Option<u64>"))]
+    pub output_tokens: Option<BilledTokens>,
     /// Input tokens read from the prompt cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_tokens: Option<u64>,
+    #[schemars(with = "Option<u64>")]
+    #[cfg_attr(test, ts(as = "Option<u64>"))]
+    pub cache_read_tokens: Option<BilledTokens>,
     /// Input tokens written to the prompt cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_tokens: Option<u64>,
+    #[schemars(with = "Option<u64>")]
+    #[cfg_attr(test, ts(as = "Option<u64>"))]
+    pub cache_write_tokens: Option<BilledTokens>,
     /// The part of `output_tokens` spent on reasoning, when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_tokens: Option<u64>,
+    #[schemars(with = "Option<u64>")]
+    #[cfg_attr(test, ts(as = "Option<u64>"))]
+    pub reasoning_tokens: Option<BilledTokens>,
 }
 
 impl Usage {
     /// All input tokens: uncached, read from the cache, and written to it.
     #[must_use]
-    pub fn total_input_tokens(&self) -> u64 {
+    pub fn total_input_tokens(&self) -> BilledTokens {
         [
             self.input_tokens,
             self.cache_read_tokens,
@@ -936,7 +947,7 @@ impl Usage {
         ]
         .into_iter()
         .flatten()
-        .fold(0, u64::saturating_add)
+        .sum()
     }
 }
 
@@ -1481,8 +1492,8 @@ mod tests {
             ids.ephemeral(Ephemeral::UsageUpdated {
                 invocation: ids.invocation,
                 usage: Usage {
-                    input_tokens: Some(12),
-                    cache_read_tokens: Some(4_000),
+                    input_tokens: Some(BilledTokens::new(12)),
+                    cache_read_tokens: Some(BilledTokens::new(4_000)),
                     ..Usage::default()
                 },
             }),
@@ -1508,11 +1519,11 @@ mod tests {
                         },
                     ],
                     usage: Usage {
-                        input_tokens: Some(12),
-                        output_tokens: Some(85),
-                        cache_read_tokens: Some(4_000),
-                        cache_write_tokens: Some(150),
-                        reasoning_tokens: Some(40),
+                        input_tokens: Some(BilledTokens::new(12)),
+                        output_tokens: Some(BilledTokens::new(85)),
+                        cache_read_tokens: Some(BilledTokens::new(4_000)),
+                        cache_write_tokens: Some(BilledTokens::new(150)),
+                        reasoning_tokens: Some(BilledTokens::new(40)),
                     },
                 },
             ),
@@ -1896,15 +1907,30 @@ mod tests {
     }
 
     #[test]
+    fn recorded_usage_keeps_the_version_one_json() {
+        let json = r#"{"input_tokens":18446744073709551615,"output_tokens":7,"cache_read_tokens":3,"cache_write_tokens":0,"reasoning_tokens":5}"#;
+        let usage: Usage = serde_json::from_str(json).unwrap();
+        assert_eq!(usage.cache_write_tokens, Some(BilledTokens::ZERO));
+        assert_eq!(serde_json::to_vec(&usage).unwrap(), json.as_bytes());
+        let schema = serde_json::to_value(schemars::schema_for!(Usage)).unwrap();
+        assert_valid_and_round_trips(&schema, &[usage, Usage::default()]);
+    }
+
+    #[test]
     fn usage_totals_input_tokens_and_omits_unreported_counts() {
         let usage = Usage {
-            input_tokens: Some(10),
-            cache_read_tokens: Some(200),
-            cache_write_tokens: Some(30),
+            input_tokens: Some(BilledTokens::new(10)),
+            cache_read_tokens: Some(BilledTokens::new(200)),
+            cache_write_tokens: Some(BilledTokens::new(30)),
             ..Usage::default()
         };
-        assert_eq!(usage.total_input_tokens(), 240);
-        assert_eq!(Usage::default().total_input_tokens(), 0);
+        assert_eq!(usage.total_input_tokens(), BilledTokens::new(240));
+        let full = Usage {
+            input_tokens: Some(BilledTokens::new(u64::MAX)),
+            ..usage
+        };
+        assert_eq!(full.total_input_tokens(), BilledTokens::new(u64::MAX));
+        assert_eq!(Usage::default().total_input_tokens(), BilledTokens::ZERO);
         assert_eq!(
             serde_json::to_value(Usage::default()).expect("serializes"),
             json!({})

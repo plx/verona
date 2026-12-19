@@ -310,8 +310,11 @@ The spec defines these. Their ids are in `verona_model::id`.
   `BilledTokens::as_marginal_baseline` for a difference, such as one added
   item or the room left under a budget. PR #518 fixed two bugs that mixed
   the kinds; with the types, both fail to compile.
-- Still integers until #773's last slice: `Usage` and `Quota.tokens`.
-  `verona-model`'s `TokenCosts`, `Measurement`, `PressureThresholds` and
+- Provider and client `Usage`, `Quota.tokens` and invocation spans count
+  `BilledTokens`. Provider wire fields convert once on input. Server tool
+  requests count requests, and `UsageTotals` uses `u128` to sum billed
+  tokens across invocations.
+- `verona-model`'s `TokenCosts`, `Measurement`, `PressureThresholds` and
   `TransitionCost.tokens_billed_again` stay `u64`, because spec 10.1 and 17
   give them as numbers and do not say which kind they hold; `verona-core`
   converts with `get()`. `verona-roles` reads the context window as a `u64`
