@@ -836,13 +836,11 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the fixture's modification times are set relative to now"
-    )]
     async fn modified_sort_puts_newest_first() {
         let dir = Workspace::new();
-        let base = SystemTime::now() - Duration::from_secs(1000);
+        // Only the files' relative order matters, so a fixed past time,
+        // 2026-01-01T00:00:00Z, serves as the base.
+        let base = SystemTime::UNIX_EPOCH + Duration::from_hours(490_896);
         for (index, name) in ["b.txt", "a.txt", "c.txt", "d.txt"].iter().enumerate() {
             dir.write(name, "x");
             let file = fs::File::options()
