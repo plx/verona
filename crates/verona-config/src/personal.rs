@@ -59,15 +59,14 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use verona_types::layout::GIT_MARKER;
+
 use crate::paths::{
     PROJECTS_DIR, PathsError, READ_GIT, StorageLayout, create_dir, if_exists, project_key,
 };
 
 /// The personal file's name, inside the project's personal directory.
 pub const PERSONAL_FILE: &str = "config.toml";
-
-/// The name of git's per-checkout entry.
-const DOT_GIT: &str = ".git";
 
 /// Which project a checkout belongs to, for personal settings.
 ///
@@ -243,7 +242,7 @@ impl StorageLayout {
 /// a linked worktree that the repository lists. `None` otherwise.
 fn main_checkout_path(root: &Path) -> Result<Option<PathBuf>, PathsError> {
     for checkout in root.ancestors() {
-        let dot_git = checkout.join(DOT_GIT);
+        let dot_git = checkout.join(GIT_MARKER);
         // Do not follow a symlink: the back-link check compares against this
         // checkout's own `.git` file.
         let Some(meta) = if_exists(fs::symlink_metadata(&dot_git), READ_GIT, &dot_git)? else {
@@ -298,7 +297,7 @@ fn linked_worktree_main(dot_git: &Path) -> Result<Option<PathBuf>, PathsError> {
         return Ok(None);
     }
 
-    Ok(if common.file_name() == Some(DOT_GIT.as_ref()) {
+    Ok(if common.file_name() == Some(GIT_MARKER.as_ref()) {
         common.parent().map(Path::to_path_buf)
     } else {
         Some(common)

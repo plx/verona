@@ -157,6 +157,26 @@ const ALLOWED: &[Exception] = &[
         count: 1,
         reason: "login::probe passes the operating-system variable through to the login shell",
     },
+    Exception {
+        identity: ("R7.file", ".git", "verona-types"),
+        count: 1,
+        reason: "layout::GIT_MARKER names a checkout directory or linked worktree file",
+    },
+    Exception {
+        identity: ("R7.file", ".git", "verona-config"),
+        count: 1,
+        reason: "normalize_origin_url strips a case-sensitive remote URL suffix",
+    },
+    Exception {
+        identity: ("R7.file", "config.toml", "verona-config"),
+        count: 3,
+        reason: "PROJECT_FILE, USER_FILE and PERSONAL_FILE name distinct Verona settings layers",
+    },
+    Exception {
+        identity: ("R7.file", "config.toml", "verona-instructions"),
+        count: 1,
+        reason: "Codex chooses its own user configuration filename",
+    },
 ];
 
 const fn rmcp_session_id(key: &'static str) -> Exception {

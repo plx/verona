@@ -27,6 +27,7 @@ use std::str::FromStr;
 
 use toml::de::{DeTable, DeValue};
 use toml::{Table, Value};
+use verona_types::LOG_ENV_VAR;
 
 use crate::load::{ConfigError, Warning, WarningKind};
 
@@ -41,7 +42,11 @@ pub const ENV_SEPARATOR: &str = "__";
 /// `VERONA_HOME` relocates Verona's storage (#69) and `VERONA_LOG` sets the
 /// log filter. `VERONA_PROFILE` selects a configuration profile. These names
 /// are omitted from ordinary configuration values.
-pub const RESERVED_ENV_VARS: &[&str] = &["VERONA_HOME", "VERONA_LOG", crate::load::PROFILE_ENV];
+pub const RESERVED_ENV_VARS: &[&str] = &[
+    crate::paths::HOME_ENV,
+    LOG_ENV_VAR,
+    crate::load::PROFILE_ENV,
+];
 
 /// One configuration layer.
 ///
@@ -968,6 +973,7 @@ mod tests {
             ("VERONA_PERMISSIONS__DEFAULT_MODE", "ask"),
             ("VERONA_ROLES__MAIN__MAX_TOKENS", "4096"),
             ("VERONA_HOME", "/somewhere"),
+            ("VERONA_LOG", "trace"),
             ("PATH", "/bin"),
             ("VERONA_BAD____KEY", "x"),
         ]);

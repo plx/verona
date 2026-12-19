@@ -339,6 +339,11 @@ fn project_helpers_and_servers_are_diagnosed_without_execution() {
     fs::write(setup.root.join("project/.mcp.json"), "bad JSON").expect("invalid MCP manifest");
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
     assert_eq!(check(&checks, "servers.project")["status"], "failed");
+    let manifest = setup.root.join("project/.mcp.json").canonicalize().unwrap();
+    assert_eq!(
+        check(&checks, "servers.project")["message"],
+        format!("{} has no valid mcpServers object.", manifest.display())
+    );
 }
 
 #[test]

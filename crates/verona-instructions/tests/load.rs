@@ -743,7 +743,11 @@ fn compatibility_resources_respect_source_toggles_project_boundaries_and_file_ty
     let home = tmp.mkdir("home");
     let claude = tmp.write("repo/.claude/CLAUDE.md", "project");
     let global = tmp.write("home/.codex/AGENTS.md", "user");
+    let user_config = tmp.write("home/.codex/config.toml", "[mcp_servers]");
     let mcp = tmp.write("repo/.mcp.json", "{}");
+    tmp.write("repo/sub/.mcp.json", "not the checkout root");
+    tmp.write("repo/.verona/config.toml", "native project settings");
+    tmp.write("home/.config/verona/config.toml", "native user settings");
     let config = tmp.write("repo/sub/.codex/config.toml", "[mcp_servers]");
     let hidden = tmp.write("repo/sub/leaf/.codex/config.toml", "outside cwd");
     let personal = tmp.mkdir("home/.agents/skills");
@@ -758,6 +762,19 @@ fn compatibility_resources_respect_source_toggles_project_boundaries_and_file_ty
             claude: false,
             ..Default::default()
         },
+    );
+    assert_eq!(
+        report
+            .paths
+            .iter()
+            .filter(|item| item.kind == LayoutKind::McpConfig)
+            .map(|item| (item.source, item.scope, &item.path))
+            .collect::<Vec<_>>(),
+        [
+            (Harness::Codex, InstructionScope::User, &user_config),
+            (Harness::Claude, InstructionScope::Project, &mcp),
+            (Harness::Codex, InstructionScope::Project, &config),
+        ]
     );
     for path in [mcp, claude.clone(), claude_skills.clone()] {
         assert!(

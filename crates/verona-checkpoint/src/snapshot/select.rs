@@ -21,6 +21,7 @@ use std::{
 use anyhow::{Result, ensure};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use verona_tools_fs::ignore::DEFAULT_AGENT_IGNORE_FILE;
+use verona_types::layout::GIT_MARKER;
 
 use super::{CheckpointPath, GitCheckpoints, metadata, tree};
 
@@ -34,7 +35,7 @@ impl GitCheckpoints {
     pub(super) fn select(&self, record_exclusions: bool) -> Result<Selection> {
         let exclude = patterns(&self.root, DEFAULT_AGENT_IGNORE_FILE)?;
         let include = patterns(&self.root, ".worktreeinclude")?;
-        let git = metadata(&self.root.join(".git"))?.is_some();
+        let git = metadata(&self.root.join(GIT_MARKER))?.is_some();
         let tracked = if git {
             self.paths(true, &["--cached"])?
         } else {
@@ -119,7 +120,7 @@ impl GitCheckpoints {
             }
             parent.push(name);
             if !metadata(&parent)?.is_some_and(|m| m.is_dir())
-                || metadata(&parent.join(".git"))?.is_some()
+                || metadata(&parent.join(GIT_MARKER))?.is_some()
             {
                 return Ok(false);
             }

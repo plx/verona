@@ -61,9 +61,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Layer, Layered, SubscriberExt};
 use tracing_subscriber::registry::Registry;
 use tracing_subscriber::util::SubscriberInitExt;
-
-/// The environment variable read for filter directives.
-pub const LOG_ENV_VAR: &str = "VERONA_LOG";
+use verona_types::LOG_ENV_VAR;
 
 /// The environment variable read when [`LOG_ENV_VAR`] is unset or empty.
 pub const FALLBACK_ENV_VAR: &str = "RUST_LOG";
@@ -783,6 +781,7 @@ pub(crate) mod tests {
     )]
     fn env_directives_reads_the_log_variables_of_the_process() {
         const CHILD: &str = "VERONA_TELEMETRY_ENV_TEST_CHILD";
+        assert_eq!(LOG_ENV_VAR, "VERONA_LOG");
         if let Some(expected) = std::env::var_os(CHILD) {
             let expected = expected.into_string().expect("UTF-8 expectation");
             assert_eq!(env_directives(), Some(expected).filter(|e| !e.is_empty()));

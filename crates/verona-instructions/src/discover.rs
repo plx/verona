@@ -40,6 +40,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use verona_types::layout::GIT_MARKER;
 
 use crate::imports::{InstructionSettings, Precedence};
 use crate::layouts::{CLAUDE_PROJECT_FILES, HarnessHomes, HarnessSources};
@@ -319,7 +320,7 @@ impl SearchPlan {
 #[must_use]
 pub fn find_git_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
-        .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
+        .find(|dir| std::fs::symlink_metadata(dir.join(GIT_MARKER)).is_ok())
         .map(Path::to_path_buf)
 }
 

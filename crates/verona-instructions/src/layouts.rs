@@ -8,6 +8,7 @@
 use std::{fs, io::ErrorKind, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
+use verona_types::layout::{CLAUDE_DIR, PROJECT_MCP_MANIFEST};
 
 use crate::{InstructionScope, SearchPlan};
 
@@ -79,7 +80,7 @@ impl HarnessHomes {
     pub fn under(home: impl Into<PathBuf>) -> Self {
         let home = home.into();
         Self {
-            claude: Some(home.join(".claude")),
+            claude: Some(home.join(CLAUDE_DIR)),
             claude_state: Some(home.join(".claude.json")),
             codex: Some(home.join(".codex")),
             home: Some(home),
@@ -239,7 +240,7 @@ impl SearchPlan {
             }
             add(Codex, McpConfig, Project, dir.join(".codex/config.toml"));
             if dir == self.root {
-                add(Claude, McpConfig, Project, dir.join(".mcp.json"));
+                add(Claude, McpConfig, Project, dir.join(PROJECT_MCP_MANIFEST));
             }
         }
         report
