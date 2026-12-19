@@ -7698,7 +7698,6 @@ dependencies = [
  "verona-credentials",
  "verona-provider",
  "verona-testkit",
- "verona-tokens",
  "verona-types",
  "wiremock",
 ]

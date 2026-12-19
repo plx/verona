@@ -90,9 +90,19 @@ pub struct TokenBudget {
 }
 
 impl TokenBudget {
-    /// Uses Verona's byte-count heuristic on the frozen body and reads the
-    /// provider's output cap. When the cap is omitted, reserves 1,024 output
-    /// tokens. The provider's response headers reconcile remaining capacity.
+    /// Estimate input from the exact bytes to send. An uncapped request
+    /// reserves 1,024 output tokens. An explicit zero reserves none.
+    #[must_use]
+    pub fn for_body(body: &[u8], output: Option<u64>) -> Self {
+        let bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
+        Self {
+            input: bytes.div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
+            output: output.unwrap_or(1024),
+        }
+    }
+
+    /// Read the provider's output cap and reserve the frozen request through
+    /// [`Self::for_body`]. Response headers reconcile remaining capacity.
     #[must_use]
     pub fn for_request(request: &LoweredRequest) -> Self {
         #[derive(serde::Deserialize, Default)]
@@ -103,15 +113,11 @@ impl TokenBudget {
             max_output_tokens: Option<u64>,
         }
         let caps: Caps = serde_json::from_slice(&request.body).unwrap_or_default();
-        let bytes = u64::try_from(request.body.len()).unwrap_or(u64::MAX);
-        Self {
-            input: bytes.div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
-            output: caps
-                .max_output_tokens
-                .or(caps.completion)
-                .or(caps.max_tokens)
-                .unwrap_or(1024),
-        }
+        let output = caps
+            .max_output_tokens
+            .or(caps.completion)
+            .or(caps.max_tokens);
+        Self::for_body(&request.body, output)
     }
 
     fn charges(self) -> PerDimension<u64> {

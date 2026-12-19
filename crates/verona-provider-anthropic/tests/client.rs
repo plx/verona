@@ -28,6 +28,7 @@ use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, Sec
 use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
+use verona_provider::ratelimit::{Limits, RateLimits};
 use verona_provider::request::{
     CanonicalRequest, ReasoningControls, RequestItem, RequestSourceRef, ToolDefinition,
 };
@@ -42,12 +43,16 @@ const SECRET: &str = "sk-ant-api03-this-must-never-be-printed";
 
 /// A client for `server` that ignores any proxy in the environment.
 fn client_for(server: &MockServer) -> AnthropicClient {
+    client_with_limits(server, RateLimits::shared())
+}
+
+fn client_with_limits(server: &MockServer, limits: RateLimits) -> AnthropicClient {
     let http = HttpClient::new(HttpConfig {
         proxy: ProxyConfig::Disabled,
         ..HttpConfig::default()
     })
     .expect("HTTP client builds");
-    AnthropicClient::with_http(http)
+    AnthropicClient::with_http(http.with_rate_limits(limits))
         .with_base_url(&server.uri())
         .expect("mock server URI is a valid base URL")
 }
@@ -694,7 +699,7 @@ async fn live_smoke_test() {
 
 #[tokio::test]
 async fn zero_remaining_request_quota_stops_a_second_messages_post() {
-    use verona_provider::ratelimit::{Limits, RateLimitError, RateLimits};
+    use verona_provider::ratelimit::RateLimitError;
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(
@@ -704,15 +709,7 @@ async fn zero_remaining_request_quota_stops_a_second_messages_post() {
         .expect(1)
         .mount(&server)
         .await;
-    let http = HttpClient::new(HttpConfig {
-        proxy: ProxyConfig::Disabled,
-        ..HttpConfig::default()
-    })
-    .unwrap()
-    .with_rate_limits(RateLimits::new(Limits::default(), Duration::ZERO));
-    let client = AnthropicClient::with_http(http)
-        .with_base_url(&server.uri())
-        .unwrap();
+    let client = client_with_limits(&server, RateLimits::new(Limits::default(), Duration::ZERO));
     let first = collect(&client, hello(&client), Credentials::None).await;
     assert!(first.iter().all(Result::is_ok));
     let second = collect(&client, hello(&client), Credentials::None).await;
@@ -765,6 +762,7 @@ async fn invalid_count_responses_do_not_become_zero_or_offline_counts() {
 
 #[tokio::test]
 async fn text_request_counts_share_the_endpoint_and_keep_a_reported_zero() {
+    use verona_provider::ratelimit::{RateLimitKey, TokenBudget};
     use verona_tokens::estimator::{
         CountMessage, CountRequest, Precision, TokenEstimate, TokenEstimator,
     };
@@ -781,7 +779,32 @@ async fn text_request_counts_share_the_endpoint_and_keep_a_reported_zero() {
         .expect(1)
         .mount(&server)
         .await;
-    let client = client_for(&server);
+    // Counting reserves a request even when no token credit remains.
+    let limits = RateLimits::new(
+        Limits {
+            tokens: Some(std::num::NonZeroU32::MIN),
+            ..Limits::default()
+        },
+        Duration::ZERO,
+    );
+    let client = client_with_limits(&server, limits.clone());
+    let key = RateLimitKey::new(
+        "anthropic/count_tokens",
+        client.messages_url(),
+        &Credentials::None,
+    );
+    drop(
+        limits
+            .acquire(
+                key,
+                TokenBudget {
+                    input: 1,
+                    output: 0,
+                },
+            )
+            .await
+            .unwrap(),
+    );
     let estimator = client.token_estimator(&"claude-opus-4-7".into(), &Credentials::None);
     let mut request = CountRequest {
         model: "claude-opus-4-7".into(),
