@@ -66,11 +66,25 @@ fn rejected_chat_urls_keep_the_key_and_location_without_the_override_value() {
         (&["validate"][..], "config.toml:2:"),
         (&["validate", "-c", setting.as_str()][..], "command-line"),
     ] {
-        let failure = report(&mut project.run(args), 1);
-        let message = failure["error"].as_str().unwrap();
-        assert!(message.contains(key), "{message}");
-        assert!(message.contains(location), "{message}");
-        assert!(!message.contains("private"), "{message}");
+        for json in [false, true] {
+            let mut cmd = project.run(args);
+            if json {
+                cmd.arg("--json");
+            }
+            let out = cmd.output().unwrap();
+            assert_eq!(out.status.code(), Some(1));
+            let stdout = String::from_utf8(out.stdout).unwrap();
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            assert!(!stdout.contains("private") && !stderr.contains("private"));
+            let message = if json {
+                let failure = serde_json::from_str::<Value>(&stdout).unwrap();
+                failure["error"].as_str().unwrap().to_owned()
+            } else {
+                stderr
+            };
+            assert!(message.contains(key), "{message}");
+            assert!(message.contains(location), "{message}");
+        }
     }
 }
 
