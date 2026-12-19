@@ -4,36 +4,39 @@ use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_decision::eval::{Actor, Disposition, Outcome, Review};
+use verona_types::Blake3Digest;
 
 pub(super) const SOURCE: &str = "Claude Code 2.1.331 command hooks";
 
+/// The domain string is part of the stored observation's identity.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Domain {
+    Session,
+    Agent,
+    Action,
+    Cwd,
+    File,
+    Arguments,
+    Prompt,
+    #[serde(rename = "pre-v1")]
+    Proposal,
+}
+
 /// Opaque identifiers hide literal strings but still require private handling.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String")]
-pub(super) struct Id(pub(super) String);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Id(Blake3Digest);
 
-impl TryFrom<String> for Id {
-    type Error = &'static str;
-
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        if s.len() == 64
-            && s.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            Ok(Self(s))
-        } else {
-            Err("invalid observation id")
-        }
+impl Id {
+    pub(super) fn of(kind: Domain, parts: impl Serialize) -> Result<Self> {
+        Ok(Self(Blake3Digest::of(&serde_json::to_vec(&(kind, parts))?)))
     }
 }
 
-impl Id {
-    pub(super) fn of(kind: &str, parts: impl Serialize) -> Result<Self> {
-        Ok(Self(
-            blake3::hash(&serde_json::to_vec(&(kind, parts))?)
-                .to_hex()
-                .to_string(),
-        ))
+impl std::fmt::Display for Id {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
     }
 }
 
@@ -164,16 +167,26 @@ pub(super) struct Record {
     pub(super) event: Event,
 }
 
+// The host supplies these private correlation keys. Keep them distinct and
+// omit Debug and Display so they cannot appear in diagnostics.
+#[derive(Deserialize, Serialize)]
+#[serde(transparent)]
+struct HookSessionId(String);
+
+#[derive(Deserialize, Serialize)]
+#[serde(transparent)]
+struct HookToolUseId(String);
+
 #[derive(Deserialize)]
 struct Payload {
     hook_event_name: String,
-    session_id: String,
+    session_id: HookSessionId,
     agent_id: Option<String>,
     prompt_id: Option<String>,
     cwd: String,
     permission_mode: Option<Mode>,
     tool_name: Tool,
-    tool_use_id: String,
+    tool_use_id: HookToolUseId,
     tool_input: Value,
     tool_response: Option<Value>,
     reason: Option<String>,
@@ -191,22 +204,22 @@ pub(super) fn project(input: &[u8]) -> Result<Vec<u8>> {
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("missing file target"))?;
     ensure!(
-        [&hook.session_id, &hook.tool_use_id, &hook.cwd, target]
+        [&hook.session_id.0, &hook.tool_use_id.0, &hook.cwd, target]
             .into_iter()
             .all(|s| !s.trim().is_empty()),
         "missing correlation field"
     );
-    let session = Id::of("session", &hook.session_id)?;
+    let session = Id::of(Domain::Session, &hook.session_id)?;
     let agent = hook
         .agent_id
-        .map(|a| Id::of("agent", (&session, a)))
+        .map(|a| Id::of(Domain::Agent, (&session, a)))
         .transpose()?;
     let call = Call {
-        action: Id::of("action", (&session, &agent, hook.tool_use_id))?,
+        action: Id::of(Domain::Action, (&session, &agent, hook.tool_use_id))?,
         tool: hook.tool_name,
-        cwd: Id::of("cwd", &hook.cwd)?,
-        target: Id::of("file", (&hook.cwd, target))?,
-        arguments: Id::of("arguments", &hook.tool_input)?,
+        cwd: Id::of(Domain::Cwd, &hook.cwd)?,
+        target: Id::of(Domain::File, (&hook.cwd, target))?,
+        arguments: Id::of(Domain::Arguments, &hook.tool_input)?,
         session,
         agent,
     };
@@ -214,7 +227,7 @@ pub(super) fn project(input: &[u8]) -> Result<Vec<u8>> {
         "PreToolUse" => Event::PreToolUse(Before {
             prompt: hook
                 .prompt_id
-                .map(|p| Id::of("prompt", (&call.session, p)))
+                .map(|p| Id::of(Domain::Prompt, (&call.session, p)))
                 .transpose()?,
             mode: hook.permission_mode,
         }),

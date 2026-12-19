@@ -45,8 +45,6 @@ R1.id	crates/verona-provider-openai/src/wire.rs	struct Body.model	1
 R1.id	crates/verona-provider/src/event.rs	enum ProviderEvent::ResponseStart.model	1
 R1.id	crates/verona-provider/src/event.rs	struct DecodedResponse.model	1
 R1.id	crates/verona-store/src/catalog.rs	struct RawSession.session_id	1
-R1.id	crates/verona-testkit/decision-import/source.rs	struct Payload.session_id	1
-R1.id	crates/verona-testkit/decision-import/source.rs	struct Payload.tool_use_id	1
 R1.id	crates/verona-testkit/src/scripted.rs	impl Turn::fn model.model	1
 R1.id	crates/verona-testkit/src/scripted.rs	struct Turn.model	1
 R1.id	crates/verona-tokens/src/ctok.rs	impl ClaudeEstimator::fn for_model.model	1
