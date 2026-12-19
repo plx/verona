@@ -14,9 +14,13 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   later ones winning: the Claude state file's `mcpServers`, the project's
   `.mcp.json` (only in a trusted workspace), then `[mcp.servers.<name>]` from
   the execution settings. `enabled = false` or `disabled = true` turns a
-  server off; any other type is an error. `verona doctor` parses the manifests
-  itself and honors only `disabled`; #733 makes it use this crate. `env` keys
-  are not checked; #769 adds `EnvVarName`.
+  server off. A non-boolean flag is an error. Native settings that change
+  only flags or filters keep the imported transport. `env` keys are not
+  checked. #769 adds `EnvVarName`.
+- **Server inspection** through `Servers::inspect` returns an `Inspection` with
+  one `InspectedServer` per name and the manifest diagnostics. Each record
+  identifies the transport's `ServerSource`, checkout approval and effective
+  enablement or error. `verona doctor` uses this view without connecting.
 - **Tool filter**: `enabled_tools` and `disabled_tools` in a declaration,
   matched against the server's own tool names.
 - **Endpoint**: `Endpoint` (`crates/verona-mcp/src/lib.rs`): `Stdio`, a

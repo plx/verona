@@ -16,7 +16,7 @@ use verona_config::{
     load::{Config, ConfigError, WarningKind},
     paths::StorageLayout,
     personal::ProjectIdentity,
-    schema::{MCP, SANDBOX},
+    schema::SANDBOX,
 };
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, CredentialsConfig};
@@ -374,28 +374,6 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
         }
     }
     check_permissions(report, config, host);
-    if let Some(section) = config.values().get(MCP.name) {
-        match section.get("servers").and_then(|v| v.as_table()) {
-            Some(servers) => {
-                for (name, entry) in servers {
-                    server(
-                        report,
-                        name,
-                        entry
-                            .get("enabled")
-                            .is_some_and(|v| v.as_bool() == Some(false)),
-                        config.workspace_trusted()
-                            || host.get(&MCP.key(["servers", name])).is_some(),
-                    );
-                }
-            }
-            None => report.failed(
-                "servers.config",
-                "The mcp section has no servers table.",
-                "Use a table under mcp.servers for each configured server.",
-            ),
-        }
-    }
     let roles = match load_roles(config) {
         Ok(roles) => Some(roles),
         Err(err) => {
@@ -587,21 +565,62 @@ fn check_credentials(
     available
 }
 
-// Doctor inspects the declarations without starting a server. It reads the
-// manifest with the same rules as session startup.
-fn check_manifest(report: &mut Report, path: &Path, trusted: bool) {
-    use verona_mcp::config::{Enablement, ManifestError};
-    let servers = match verona_mcp::config::inspect_project_manifest(path) {
-        Ok(Some(servers)) => servers,
-        Ok(None) => {
-            report.add(
-                "servers.project",
-                Status::Ok,
-                "No project .mcp.json manifest.",
-                None,
-            );
-            return;
+fn check_servers(report: &mut Report, inspection: &verona_mcp::config::Inspection) {
+    use verona_mcp::config::{ServerError, ServerSource};
+    if inspection.configuration.is_err() {
+        report.failed(
+            "servers.config",
+            "The mcp section has no servers table.",
+            "Use a table under mcp.servers for each configured server.",
+        );
+    }
+    for (name, entry) in &inspection.servers {
+        match &entry.enabled {
+            Ok(enabled) => server(report, name, !enabled, entry.approved),
+            Err((source, error)) => {
+                let (message, fix) = match error {
+                    ServerError::Enablement => (
+                        "The enabled or disabled flag is not a boolean.".to_owned(),
+                        "Set enabled or disabled to true or false.",
+                    ),
+                    ServerError::Namespace(_)
+                    | ServerError::Filter(_)
+                    | ServerError::Declaration(_)
+                    | ServerError::InvalidOverride(_) => {
+                        (error.to_string(), "Check the MCP server declaration.")
+                    }
+                };
+                let status = if *source == ServerSource::ClaudeState {
+                    Status::Warning
+                } else {
+                    Status::Failed
+                };
+                report.add(format!("server.{name}"), status, message, Some(fix));
+            }
         }
+    }
+}
+
+fn check_manifest(
+    report: &mut Report,
+    path: &Path,
+    project: &Result<Option<usize>, verona_mcp::config::ManifestError>,
+) {
+    use verona_mcp::config::ManifestError;
+    match project {
+        Ok(Some(0)) => report.add(
+            "servers.project",
+            Status::Ok,
+            "No declared project servers.",
+            None,
+        ),
+        Ok(Some(_)) => {}
+        Ok(None) => report.add(
+            "servers.project",
+            Status::Ok,
+            "No project .mcp.json manifest.",
+            None,
+        ),
         Err(err) => {
             let (message, fix) = match err {
                 ManifestError::Inaccessible(_) | ManifestError::NotAFile => (
@@ -632,30 +651,6 @@ fn check_manifest(report: &mut Report, path: &Path, trusted: bool) {
                 ),
             };
             report.failed("servers.project", message, fix);
-            return;
-        }
-    };
-    if servers.is_empty() {
-        report.add(
-            "servers.project",
-            Status::Ok,
-            "No declared project servers.",
-            None,
-        );
-    }
-    for declared in servers {
-        match declared.enablement {
-            Enablement::Invalid => report.failed(
-                format!("server.{}", declared.name),
-                "The enabled or disabled flag is not a boolean.",
-                "Set enabled or disabled to true or false.",
-            ),
-            enablement => server(
-                report,
-                &declared.name,
-                enablement == Enablement::Disabled,
-                trusted,
-            ),
         }
     }
 }

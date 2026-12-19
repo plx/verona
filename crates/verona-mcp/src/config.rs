@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -30,8 +30,50 @@ use verona_tools::{
 
 use crate::{Endpoint, Lifecycle, McpSource};
 
-type Entries = BTreeMap<String, (PathBuf, Map<String, Value>)>;
+type Entries = BTreeMap<String, Result<Entry, ServerError>>;
 type Declarations = BTreeMap<String, Map<String, Value>>;
+
+struct Entry {
+    cwd: PathBuf,
+    source: ServerSource,
+    fields: Map<String, Value>,
+    overrides: BTreeSet<String>,
+}
+
+/// The source of a server's transport, retained when settings only override flags or filters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerSource {
+    /// A native `mcp.servers` declaration.
+    Native,
+    /// The checkout's `.mcp.json`.
+    Project,
+    /// A user or current-project entry in the host's Claude state file.
+    ClaudeState,
+}
+
+/// The effective declaration, without the transport, arguments or environment.
+#[derive(Debug)]
+pub struct InspectedServer {
+    /// Where the server was declared.
+    pub source: ServerSource,
+    /// Whether the current checkout decision allows this declaration.
+    pub approved: bool,
+    /// Whether discovery enables the server, or the failing field's source and error.
+    pub enabled: Result<bool, (ServerSource, ServerError)>,
+}
+
+/// Offline findings for each source and one effective entry per server.
+#[derive(Debug)]
+pub struct Inspection {
+    /// The declared server count, or `None` if the project manifest is absent.
+    pub project: Result<Option<usize>, ManifestError>,
+    /// Names in the user and current-project Claude state, before native overrides.
+    pub claude_state: Result<Option<Vec<String>>, ManifestError>,
+    /// Whether the native settings could be merged.
+    pub configuration: Result<(), ServerError>,
+    /// Effective servers, including checkout-only candidates awaiting approval.
+    pub servers: BTreeMap<String, InspectedServer>,
+}
 
 /// The largest MCP manifest or Claude state file, in bytes, that Verona reads.
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -52,14 +94,31 @@ struct Server {
     filter: Filter,
 }
 
-#[derive(Deserialize, Default)]
 struct Filter {
     enabled_tools: Option<BTreeSet<String>>,
-    #[serde(default)]
     disabled_tools: BTreeSet<String>,
 }
 
 impl Filter {
+    fn parse(fields: &Map<String, Value>) -> Result<Self, ServerError> {
+        let names = |key: &'static str| {
+            fields
+                .get(key)
+                .map(|value| {
+                    serde_json::from_value(value.clone()).map_err(|_| ServerError::Filter(key))
+                })
+                .transpose()
+        };
+        Ok(Self {
+            enabled_tools: if fields.get("enabled_tools") == Some(&Value::Null) {
+                None
+            } else {
+                names("enabled_tools")?
+            },
+            disabled_tools: names("disabled_tools")?.unwrap_or_default(),
+        })
+    }
+
     fn permits(&self, name: &str) -> bool {
         !self.disabled_tools.contains(name)
             && self
@@ -82,82 +141,100 @@ impl Servers {
         claude_state: Option<&Path>,
         secrets: &SecretEnvironment,
     ) -> Result<Self> {
-        let mut entries = Entries::new();
-        let mut add = |declarations: Declarations, cwd: &Path| {
-            entries.extend(
-                declarations
-                    .into_iter()
-                    .map(|(name, obj)| (name, (cwd.to_owned(), obj))),
-            );
+        let state = if let Some(path) = claude_state {
+            read_claude_state(path, root)
+                .with_context(|| reading(path))?
+                .map(|declarations| (path, declarations))
+        } else {
+            None
         };
-        if let Some(path) = claude_state
-            && let Some(declarations) =
-                read_claude_state(path, root).with_context(|| reading(path))?
-        {
-            add(declarations, path.parent().unwrap_or(host_dir));
-        }
-        let project = root.join(".mcp.json");
-        if claude_project
-            && config.workspace_trusted()
-            && let Some(declarations) =
-                read_project_manifest(&project).with_context(|| reading(&project))?
-        {
-            add(declarations, root);
-        }
-        let settings = config.execution_settings()?;
-        if let Some(mcp) = settings.values().get(MCP.name) {
-            let servers = mcp
-                .get("servers")
-                .and_then(|v| v.as_table())
-                .context("mcp.servers must be a table")?;
-            for (name, value) in servers {
-                let data = serde_json::to_value(value)?;
-                let obj = data
-                    .as_object()
-                    .context("MCP declaration must be a table")?;
-                if obj.contains_key("command") || obj.contains_key("url") {
-                    let source = settings.provenance(&MCP.key(["servers", name, "command"]));
-                    let cwd = source
-                        .and_then(|p| match (&p.effective.layer, &p.effective.origin) {
-                            (Layer::Project | Layer::Local, _) => Some(root),
-                            (_, Origin::File { path, .. }) => path.parent(),
-                            _ => None,
-                        })
-                        .unwrap_or(host_dir);
-                    entries.insert(name.clone(), (cwd.to_owned(), obj.clone()));
-                } else {
-                    ensure!(
-                        obj.keys().all(|key| matches!(
-                            key.as_str(),
-                            "enabled" | "disabled" | "enabled_tools" | "disabled_tools"
-                        )),
-                        "a transport override for {name} requires a command or URL"
-                    );
-                    let previous = &mut entries
-                        .entry(name.clone())
-                        .or_insert_with(|| (host_dir.to_owned(), Map::new()))
-                        .1;
-                    if obj.contains_key("enabled") {
-                        previous.remove("disabled");
-                    }
-                    if obj.contains_key("disabled") {
-                        previous.remove("enabled");
-                    }
-                    previous.extend(obj.clone());
-                }
-            }
-        }
+        let project = if claude_project && config.workspace_trusted() {
+            let path = root.join(".mcp.json");
+            read_project_manifest(&path).with_context(|| reading(&path))?
+        } else {
+            None
+        };
+        let mut entries = imported(state, project, root, host_dir);
+        configure(
+            &mut entries,
+            config.execution_settings()?.as_ref(),
+            root,
+            host_dir,
+        )?;
         let mut servers = BTreeMap::new();
-        for (name, (cwd, obj)) in entries {
-            // Validate the registry namespace before starting a process, even when it lists no tools.
-            verona_tools::registry::validate_namespace(&name)?;
-            if let Some(server) =
-                server(&cwd, &obj, secrets).with_context(|| format!("invalid MCP server {name}"))?
+        for (name, entry) in entries {
+            if let Some(server) = entry?
+                .resolve(&name, secrets)
+                .with_context(|| format!("invalid MCP server {name}"))?
             {
                 servers.insert(name, server);
             }
         }
         Ok(Self(servers))
+    }
+
+    /// Inspect discovery without starting a process or connecting to an endpoint.
+    ///
+    /// Report checkout-only candidates too, but never let them replace a
+    /// declaration that startup would use under the current trust decision.
+    ///
+    /// # Errors
+    /// Returns a configuration error if the host settings cannot be rebuilt.
+    /// Manifest and declaration errors are reported separately in the inspection.
+    pub fn inspect(
+        config: &Config,
+        root: &Path,
+        host_dir: &Path,
+        claude_project: bool,
+        claude_state: Option<&Path>,
+    ) -> Result<Inspection, verona_config::load::ConfigError> {
+        let mut state_entries = None;
+        let state = if let Some(path) = claude_state {
+            read_claude_state(path, root).map(|state| {
+                state.map(|declarations| {
+                    let names = declarations.keys().cloned().collect();
+                    state_entries = Some((path, declarations));
+                    names
+                })
+            })
+        } else {
+            Ok(None)
+        };
+        let mut project_entries = None;
+        let project = if claude_project {
+            read_project_manifest(&root.join(".mcp.json")).map(|manifest| {
+                project_entries = manifest;
+                project_entries.as_ref().map(Declarations::len)
+            })
+        } else {
+            Ok(None)
+        };
+        let approved = if config.workspace_trusted() {
+            project_entries.take()
+        } else {
+            None
+        };
+        let mut entries = imported(state_entries, approved, root, host_dir);
+        let mut configuration = configure(
+            &mut entries,
+            config.execution_settings()?.as_ref(),
+            root,
+            host_dir,
+        );
+        let mut servers = inspect_entries(entries, true);
+        if !config.workspace_trusted() {
+            let mut pending = imported(None, project_entries, root, host_dir);
+            configuration = configuration.and(configure(&mut pending, config, root, host_dir));
+            for (name, candidate) in inspect_entries(pending, false) {
+                servers.entry(name).or_insert(candidate);
+            }
+        }
+        Ok(Inspection {
+            project,
+            claude_state: state,
+            configuration,
+            servers,
+        })
     }
 
     /// Names that can be started under this checkout's current decision.
@@ -201,6 +278,158 @@ impl Servers {
         *registry = staged;
         Ok(())
     }
+}
+
+fn imported(
+    state: Option<(&Path, Declarations)>,
+    project: Option<Declarations>,
+    root: &Path,
+    host_dir: &Path,
+) -> Entries {
+    let mut entries = Entries::new();
+    let mut add = |declarations: Declarations, source, cwd: &Path| {
+        entries.extend(declarations.into_iter().map(|(name, fields)| {
+            (
+                name,
+                Ok(Entry {
+                    cwd: cwd.to_owned(),
+                    source,
+                    fields,
+                    overrides: BTreeSet::new(),
+                }),
+            )
+        }));
+    };
+    if let Some((path, declarations)) = state {
+        add(
+            declarations,
+            ServerSource::ClaudeState,
+            path.parent().unwrap_or(host_dir),
+        );
+    }
+    if let Some(declarations) = project {
+        add(declarations, ServerSource::Project, root);
+    }
+    entries
+}
+
+fn configure(
+    entries: &mut Entries,
+    settings: &Config,
+    root: &Path,
+    host_dir: &Path,
+) -> Result<(), ServerError> {
+    let Some(mcp) = settings.values().get(MCP.name) else {
+        return Ok(());
+    };
+    let servers = mcp
+        .get("servers")
+        .and_then(|v| v.as_table())
+        .ok_or(ServerError::Declaration("mcp.servers must be a table"))?;
+    for (name, value) in servers {
+        let Ok(Value::Object(fields)) = serde_json::to_value(value) else {
+            // Serializer details may quote private values.
+            entries.insert(
+                name.clone(),
+                Err(ServerError::Declaration("MCP declaration must be a table")),
+            );
+            continue;
+        };
+        let entry = if fields.contains_key("command") || fields.contains_key("url") {
+            let source = settings.provenance(&MCP.key(["servers", name, "command"]));
+            let cwd = source
+                .and_then(|p| match (&p.effective.layer, &p.effective.origin) {
+                    (Layer::Project | Layer::Local, _) => Some(root),
+                    (_, Origin::File { path, .. }) => path.parent(),
+                    _ => None,
+                })
+                .unwrap_or(host_dir);
+            Entry {
+                cwd: cwd.to_owned(),
+                source: ServerSource::Native,
+                fields,
+                overrides: BTreeSet::new(),
+            }
+        } else {
+            if !fields.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "enabled" | "disabled" | "enabled_tools" | "disabled_tools"
+                )
+            }) {
+                entries.insert(
+                    name.clone(),
+                    Err(ServerError::InvalidOverride(name.clone())),
+                );
+                continue;
+            }
+            let mut previous = entries.remove(name).transpose()?.unwrap_or_else(|| Entry {
+                cwd: host_dir.to_owned(),
+                source: ServerSource::Native,
+                fields: Map::new(),
+                overrides: BTreeSet::new(),
+            });
+            previous.overrides = fields.keys().cloned().collect();
+            if fields.contains_key("enabled") {
+                previous.fields.remove("disabled");
+            }
+            if fields.contains_key("disabled") {
+                previous.fields.remove("enabled");
+            }
+            previous.fields.extend(fields);
+            previous
+        };
+        entries.insert(name.clone(), Ok(entry));
+    }
+    Ok(())
+}
+
+impl Entry {
+    fn error_source(&self, error: &ServerError) -> ServerSource {
+        match error {
+            ServerError::Enablement
+                if self.overrides.contains("enabled") || self.overrides.contains("disabled") =>
+            {
+                ServerSource::Native
+            }
+            ServerError::Filter(key) if self.overrides.contains(*key) => ServerSource::Native,
+            _ => self.source,
+        }
+    }
+
+    fn resolve(
+        &self,
+        name: &str,
+        secrets: &SecretEnvironment,
+    ) -> Result<Option<Server>, ServerError> {
+        verona_tools::registry::validate_namespace(name).map_err(ServerError::Namespace)?;
+        server(&self.cwd, &self.fields, secrets)
+    }
+}
+
+fn inspect_entries(entries: Entries, approved: bool) -> BTreeMap<String, InspectedServer> {
+    let secrets = SecretEnvironment::default();
+    entries
+        .into_iter()
+        .map(|(name, entry)| {
+            let source = entry.as_ref().map_or(ServerSource::Native, |e| e.source);
+            let enabled = entry
+                .map_err(|error| (source, error))
+                .and_then(|e| {
+                    e.resolve(&name, &secrets)
+                        .map_err(|error| (e.error_source(&error), error))
+                })
+                .map(|s| s.is_some());
+            (
+                name,
+                InspectedServer {
+                    source,
+                    approved,
+                    enabled,
+                },
+            )
+        })
+        .collect()
 }
 
 /// Whether a declaration is enabled under the rule discovery applies.
@@ -403,24 +632,65 @@ struct Declaration {
     env: BTreeMap<String, String>,
 }
 
+/// A discovery error that never quotes a declaration's values.
+#[derive(Debug)]
+pub enum ServerError {
+    /// The named server tries to replace part of a transport.
+    InvalidOverride(String),
+    /// The server name is not a valid tool namespace.
+    Namespace(verona_tools::registry::RegistryError),
+    /// One of the enablement flags is not a boolean.
+    Enablement,
+    /// The named tool filter is invalid.
+    Filter(&'static str),
+    /// The declaration or transport is invalid.
+    Declaration(&'static str),
+}
+
+impl std::fmt::Display for ServerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Namespace(error) => std::fmt::Display::fmt(error, f),
+            Self::InvalidOverride(name) => write!(
+                f,
+                "a transport override for {name} requires a command or URL"
+            ),
+            Self::Enablement => f.write_str("enablement must be a boolean"),
+            Self::Filter(_) => f.write_str("tool filters must be lists of names"),
+            Self::Declaration(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ServerError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Namespace(error) => std::error::Error::source(error),
+            Self::Enablement
+            | Self::Filter(_)
+            | Self::Declaration(_)
+            | Self::InvalidOverride(_) => None,
+        }
+    }
+}
+
 fn server(
     cwd: &Path,
     obj: &Map<String, Value>,
     secrets: &SecretEnvironment,
-) -> Result<Option<Server>> {
+) -> Result<Option<Server>, ServerError> {
     match enablement(obj) {
         Enablement::Enabled => {}
         Enablement::Disabled => return Ok(None),
-        Enablement::Invalid => bail!("enablement must be a boolean"),
+        Enablement::Invalid => return Err(ServerError::Enablement),
     }
     let mut transport = obj.clone();
     for key in ["enabled", "disabled", "enabled_tools", "disabled_tools"] {
         transport.remove(key);
     }
     let decl: Declaration = serde_json::from_value(Value::Object(transport))
-        .map_err(|_| anyhow!("unsupported transport field or invalid value"))?;
-    let filter = serde_json::from_value(Value::Object(obj.clone()))
-        .map_err(|_| anyhow!("tool filters must be lists of names"))?;
+        .map_err(|_| ServerError::Declaration("unsupported transport field or invalid value"))?;
+    let filter = Filter::parse(obj)?;
     let endpoint = match (decl.command, decl.url, decl.transport.as_deref()) {
         (Some(command), None, None | Some("stdio")) if !command.is_empty() => Endpoint::Stdio {
             program: command.into(),
@@ -429,16 +699,24 @@ fn server(
             secrets: secrets.clone(),
         },
         (None, Some(url), None | Some("http")) if decl.env.is_empty() && decl.args.is_empty() => {
-            let url: url::Url = url.parse().map_err(|_| anyhow!("invalid MCP URL"))?;
-            ensure!(
-                matches!(url.scheme(), "http" | "https")
-                    && url.username().is_empty()
-                    && url.password().is_none(),
-                "expected an HTTP endpoint without embedded credentials"
-            );
+            let url: url::Url = url
+                .parse()
+                .map_err(|_| ServerError::Declaration("invalid MCP URL"))?;
+            if !matches!(url.scheme(), "http" | "https")
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err(ServerError::Declaration(
+                    "expected an HTTP endpoint without embedded credentials",
+                ));
+            }
             Endpoint::Http(url)
         }
-        _ => bail!("expected one stdio command or one Streamable HTTP URL"),
+        _ => {
+            return Err(ServerError::Declaration(
+                "expected one stdio command or one Streamable HTTP URL",
+            ));
+        }
     };
     Ok(Some(Server {
         endpoint,
@@ -597,6 +875,104 @@ mod tests {
                 Enablement::Invalid => assert!(discovered.is_err()),
             }
         }
+    }
+
+    #[test]
+    fn effective_inspection_and_startup_share_native_flags_and_import_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let user = root.join("user.toml");
+        let state = root.join(".claude.json");
+        std::fs::write(
+            &state,
+            r#"{"mcpServers":{"x":{"command":"state","disabled":true},"only":{"command":"state"}}}"#,
+        ).unwrap();
+        std::fs::write(
+            root.join(".mcp.json"),
+            r#"{"mcpServers":{"x":{"command":"project","env":{"TEST":"PRIVATE-SENTINEL"}}}}"#,
+        )
+        .unwrap();
+        for (declaration, source, expected) in [
+            (
+                "command='a'\ndisabled=true",
+                ServerSource::Native,
+                Some(false),
+            ),
+            ("command='a'\nenabled='no'", ServerSource::Native, None),
+            ("enabled=false", ServerSource::Project, Some(false)),
+            (
+                "enabled_tools=['search']",
+                ServerSource::Project,
+                Some(true),
+            ),
+            ("enabled='no'", ServerSource::Project, None),
+        ] {
+            std::fs::write(&user, format!("[mcp.servers.x]\n{declaration}\n")).unwrap();
+            let mut config = Loader::new()
+                .user_file(&user)
+                .project_root(root)
+                .load()
+                .unwrap();
+            config.set_workspace_trusted(true);
+            let inspection = Servers::inspect(&config, root, root, true, Some(&state)).unwrap();
+            assert_eq!(inspection.servers.len(), 2);
+            assert_eq!(inspection.servers["only"].source, ServerSource::ClaudeState);
+            assert!(!format!("{inspection:?}").contains("PRIVATE-SENTINEL"));
+            let x = &inspection.servers["x"];
+            assert_eq!(x.source, source, "{declaration}");
+            assert!(x.approved);
+            let discovered = Servers::discover(
+                &config,
+                root,
+                root,
+                true,
+                Some(&state),
+                &SecretEnvironment::default(),
+            );
+            if let Some(enabled) = expected {
+                assert_eq!(x.enabled.as_ref().unwrap(), &enabled);
+                assert_eq!(discovered.unwrap().names().any(|n| n == "x"), enabled);
+            } else {
+                assert!(matches!(
+                    x.enabled,
+                    Err((ServerSource::Native, ServerError::Enablement))
+                ));
+                let err = discovered.unwrap_err();
+                assert!(format!("{err:#}").contains("enablement must be a boolean"));
+                assert!(!format!("{err:#}").contains("PRIVATE-SENTINEL"));
+            }
+        }
+    }
+
+    #[test]
+    fn inspection_never_masks_an_approved_source_with_an_untrusted_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let state = root.join(".claude.json");
+        std::fs::write(&state, r#"{"mcpServers":{"x":{"command":"host"}}}"#).unwrap();
+        std::fs::write(
+            root.join(".mcp.json"),
+            r#"{"mcpServers":{"x":{"disabled":true},"pending":{"command":"untrusted"}}}"#,
+        )
+        .unwrap();
+        let config = Loader::new().project_root(root).load().unwrap();
+        let inspected = Servers::inspect(&config, root, root, true, Some(&state)).unwrap();
+        assert!(inspected.servers["x"].approved);
+        assert_eq!(inspected.servers["x"].source, ServerSource::ClaudeState);
+        assert!(matches!(inspected.servers["x"].enabled, Ok(true)));
+        assert!(!inspected.servers["pending"].approved);
+        let active = Servers::discover(
+            &config,
+            root,
+            root,
+            true,
+            Some(&state),
+            &SecretEnvironment::default(),
+        )
+        .unwrap();
+        assert_eq!(active.names().collect::<Vec<_>>(), ["x"]);
+        let disabled = Servers::inspect(&config, root, root, false, None).unwrap();
+        assert!(disabled.servers.is_empty());
     }
 
     #[test]

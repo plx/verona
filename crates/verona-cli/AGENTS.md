@@ -8,11 +8,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   exit codes (`Exit`), settings loading and the commands.
 - The only crate that may use `anyhow` or print to stdout or stderr. Today
   `verona-checkpoint` and `verona-mcp` also use `anyhow` (#790).
-- `doctor` calls the parsers and provider facts the commands use. Today
-  `check_manifest` and `mcp_names` parse MCP manifests themselves, and
-  `check_credentials` names `GOOGLE_BASE_URL` where
-  `crates/verona-cli/src/settings/providers.rs` reads `GEMINI_BASE_URL`
-  (#733).
+- `doctor` calls the parsers and provider facts the commands use. Read
+  effective server declarations once with `Servers::inspect`
+  (`crates/verona-mcp/src/config.rs`) and use `BuiltinProvider::base_url_var`
+  (`crates/verona-cli/src/settings/providers.rs`) for provider variables.
 - Reads the process environment only through the crates that own it:
   `verona-config`, `verona-credentials` and `verona-telemetry`. The home,
   the harness directories, the shell, `PATH` and the base URLs come from

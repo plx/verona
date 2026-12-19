@@ -4,10 +4,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Ownership
 
-- Owns MCP manifest parsing, discovery and the enablement rule
-  (`Servers::discover` and `server` in `crates/verona-mcp/src/config.rs`).
-  Other crates call it rather than parse `.mcp.json`. Today `verona doctor`
-  parses manifests itself and honors only `disabled` (#733).
+- Owns MCP manifest parsing, discovery, overrides and enablement.
+  Keep `Servers::inspect` and `Servers::discover` on the same merge and
+  validation path in `crates/verona-mcp/src/config.rs`. Inspection starts
+  nothing and reports checkout-only candidates separately from approvals.
 - Spawning is `verona-exec`'s. Today the stdio transport spawns with
   `kill_on_drop`, which kills the server but not its children (#750).
 - HTTP clients come from `verona_provider::http::HttpClient`, with a
