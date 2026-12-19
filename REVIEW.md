@@ -69,9 +69,12 @@ before they ask for review.
   treats only `"disabled": true` as disabled, while `server` in
   `crates/verona-mcp/src/config.rs` also honors `"enabled": false`.
   ([AGENTS.md](AGENTS.md#types-and-shared-definitions))
-- A definition that moves keeps a deprecated alias at its old path. The PR
-  moves its uses, and marks any use that cannot move yet with
-  `#[expect(deprecated, reason = "#N")]`.
+- An atomic move deletes the old path. A staged move names the old path,
+  replacement, remaining callers and retirement issue. Check each
+  `#[expect(deprecated)]` against the actual item it uses, including short
+  names and test code. The last caller's PR removes the alias, constant or
+  forwarding function. A public compatibility exception names one path
+  and explains which clients still need it. Never deprecate a re-export.
   ([AGENTS.md](AGENTS.md#types-and-shared-definitions))
 - A value with a rule is checked by its type where it enters: serde,
   configuration, CLI arguments, the wire or tool arguments. It is not

@@ -26,6 +26,10 @@
 //! - R5 ([`rules::r5`]): no id type, `macro_rules!` macro, or string
 //!   constant with the same value is defined in two crates, and only
 //!   `verona-testkit` defines a `TempDir`, in test code too.
+//!   [`rules::migrations`] checks each staged alias, constant and forwarding
+//!   function against its explicit uses, including tests (#1034). Retire
+//!   the old path with the last use. A public compatibility exception
+//!   needs one `R5.retire` entry in [`ALLOWED`] with its exact key and reason.
 //! - R6 ([`rules::r6`], #727): a tuple struct keeps its fields private, and
 //!   a type that derives `Debug` holds no secret in a string field or a
 //!   collection of strings.
@@ -57,8 +61,8 @@
 //! - Meaning. The rules match names and literals, not resolved types: a
 //!   `pub use` re-export is not a definition, and two types with different
 //!   names for one concept are not found.
-//! - A `#[deprecated]` item, which is the deprecation ledger's alias at a
-//!   type's old path, not a definition.
+//! - The definition and glossary checks skip deprecated aliases. R5 reads
+//!   them first and rejects deprecated re-exports.
 //! - Literals in attributes (doc comments, serde renames, error messages)
 //!   and inside `env!`, `option_env!`, `concat!` and `include_*`. R8 reads
 //!   error messages as format strings, not as literals.

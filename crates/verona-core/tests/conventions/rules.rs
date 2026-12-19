@@ -7,6 +7,7 @@
 //! [`crate::FAMILIES`] with a test in `main.rs`.
 
 pub(crate) mod glossary;
+mod migrations;
 pub(crate) mod r1;
 pub(crate) mod r2;
 pub(crate) mod r5;
@@ -38,8 +39,8 @@ pub(crate) struct Finding {
     pub(crate) rule: &'static str,
     pub(crate) path: String,
     pub(crate) line: usize,
-    /// Whether the finding is in test code. Only `R5.tempdir` reports test
-    /// code, and it reports it as production code.
+    /// Whether the finding is in test code. R5's `TempDir` and migration
+    /// checks enforce both production and test code.
     pub(crate) test: bool,
     /// What [`crate::ALLOWED`] and the baseline match: a file for a rule
     /// about one file, or the name or literal for a rule across crates.
@@ -99,6 +100,7 @@ pub(crate) fn check(
     r1::check(facts, table, &mut out);
     r2::check(facts, table, &mut out);
     r5::check(facts, &mut out);
+    migrations::check(facts, &mut out);
     r6::check(facts, &mut out);
     r7::check(facts, &mut out);
     r8::check(facts, &mut out);
@@ -124,6 +126,8 @@ fn apply_exceptions(findings: &mut [Finding], exceptions: &[Exception]) -> Vec<S
             Some("repeats an earlier entry. Remove the duplicate")
         } else if !crate::FAMILIES.contains(&family(rule)) {
             Some("needs an enforced rule")
+        } else if rule == "R5.migration" || (rule == "R5.retire" && entry.count != 1) {
+            Some("can excuse only one named public compatibility path under R5.retire")
         } else if entry.reason.trim().is_empty() {
             Some("needs a nonblank reason")
         } else if entry.count == 0 {

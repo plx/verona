@@ -16,11 +16,12 @@
 //!   `Error`, with the field that thiserror's `source()` returns, which R8
 //!   looks at (#739).
 //!
-//! A `#[deprecated]` item is not a definition: it is the deprecation
-//! ledger's alias at a type's old path (`AGENTS.md`, "Types and shared
-//! definitions"). Literals in attributes, such as doc comments, serde
+//! [`ledger`] records migrations before the definition checks skip deprecated
+//! items. Literals in attributes, such as doc comments, serde
 //! renames and error messages, are not collected, and neither are literals
 //! inside `env!`, `option_env!`, `concat!` and `include_*`.
+
+pub(crate) mod ledger;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -283,6 +284,7 @@ pub(crate) struct ErrorMessage {
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
     pub(crate) defs: Vec<Def>,
+    pub(crate) migrations: Vec<ledger::Entry>,
     pub(crate) type_macros: Vec<TypeMacro>,
     pub(crate) macro_calls: Vec<MacroCall>,
     pub(crate) literals: Vec<Literal>,
@@ -299,6 +301,8 @@ impl Facts {
     /// Adds one file's facts. When the whole file is test code, so is
     /// everything in it.
     pub(crate) fn extend(&mut self, other: Self, file_is_test: bool) {
+        // A test can be the last user of a staged alias.
+        self.migrations.extend(other.migrations);
         self.defs.extend(other.defs.into_iter().map(|mut d| {
             d.test |= file_is_test;
             d
@@ -547,6 +551,7 @@ fn macro_type_names(tokens: &TokenStream) -> Vec<(String, usize, Option<bool>)> 
 pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
     let mut scan = FileScan {
         src,
+        external_expectation: ledger::external_expectation(src, ast),
         test: 0,
         scope: Vec::new(),
         enclosing_derives: Vec::new(),
@@ -558,6 +563,7 @@ pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
 
 struct FileScan<'a> {
     src: Source<'a>,
+    external_expectation: Option<proc_macro2::LineColumn>,
     /// How many enclosing items are test code; above zero means test code.
     test: usize,
     scope: Vec<String>,
@@ -750,9 +756,23 @@ impl FileScan<'_> {
 }
 
 impl<'ast> Visit<'ast> for FileScan<'_> {
-    fn visit_attribute(&mut self, _: &'ast Attribute) {
-        // Attributes are not code: skip doc comments, serde renames and
-        // error messages. `enter` reads the attributes that mark test code.
+    fn visit_attribute(&mut self, i: &'ast Attribute) {
+        self.check_migration_target(i);
+    }
+
+    fn visit_item(&mut self, i: &'ast Item) {
+        self.migration_item(i);
+        visit::visit_item(self, i);
+    }
+
+    fn visit_local(&mut self, i: &'ast syn::Local) {
+        self.migration_uses(&i.attrs, |paths| paths.visit_local(i));
+        visit::visit_local(self, i);
+    }
+
+    fn visit_field(&mut self, i: &'ast syn::Field) {
+        self.migration_uses(&i.attrs, |paths| paths.visit_field(i));
+        visit::visit_field(self, i);
     }
 
     fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
@@ -768,6 +788,7 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
+        self.migration_uses(&i.attrs, |paths| paths.visit_impl_item_fn(i));
         let test = self.enter(&i.attrs, format!("fn {}", i.sig.ident));
         visit::visit_impl_item_fn(self, i);
         self.leave(test);
@@ -878,6 +899,9 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
     }
 
     fn visit_fn_arg(&mut self, i: &'ast FnArg) {
+        if let FnArg::Typed(typed) = i {
+            self.migration_uses(&typed.attrs, |paths| paths.visit_pat_type(typed));
+        }
         if let FnArg::Typed(typed) = i
             && let Pat::Ident(pat) = &*typed.pat
         {
