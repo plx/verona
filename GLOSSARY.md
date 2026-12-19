@@ -398,6 +398,14 @@ converts with `as_digest` and `From`, never by copying bytes.
   keys `CountCache` (`crates/verona-tokens/src/cache.rs`) and records what a
   file tool saw (`FileSnapshot.digest`, `crates/verona-tools-fs/src/state.rs`).
   Neither is serialized.
+- **MCP description id**: `McpDescriptionId`
+  (`crates/verona-types/src/fingerprint.rs`), the `Blake3Digest` of an MCP
+  tool's original description and schemas, written as the bare hex. A
+  remembered MCP approval names it, so it covers only the description the
+  person approved. It is stored as `mcp_description_id` on `Rule`
+  (`crates/verona-permissions/src/rule.rs`), in configuration and in the
+  journal, on `ToolDefinition` (`crates/verona-tools/src/tool.rs`), and in
+  the epoch preamble. Reading any of them rejects a malformed id.
 - Other digests are written in the prefixed form: an instruction file's and
   an instruction snapshot's (`InstructionFile.digest` and
   `InstructionSnapshot.digest`, `crates/verona-instructions/src/snapshot.rs`),
@@ -405,8 +413,6 @@ converts with `as_digest` and `From`, never by copying bytes.
   `crates/verona-store/src/bundle.rs`), a hash of the bundle rather than the
   address of an object.
 - Some digests are a `String`. These hold bare hex, and #761 types them:
-  `mcp_description_id` on `ToolDefinition` (`crates/verona-tools/src/tool.rs`)
-  and `Rule` (`crates/verona-permissions/src/rule.rs`),
   `Attachment.source_digest` (`crates/verona-prompt/src/attachments.rs`), the
   `LoginSnapshot` digest (`crates/verona-exec/src/login.rs`), the
   decision-evaluation hashes (`crates/verona-decision/src/eval/run.rs`) and the
@@ -905,6 +911,7 @@ by line, so every row keeps this format:
 | Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Spill handle | `SpillHandle` | `crates/verona-types/src/digest.rs` |  | `spill:` followed by 64 lowercase hex digits |  |
+| Fingerprint of an MCP tool description, which a remembered MCP approval names | `McpDescriptionId` | `crates/verona-types/src/fingerprint.rs` |  | 64 lowercase hex digits |  |
 | Wall-clock instant | `Timestamp` | `crates/verona-types/src/time.rs` |  | a number: milliseconds since the Unix epoch, UTC |  |
 | Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
 | An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |

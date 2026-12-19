@@ -701,7 +701,7 @@ pub fn suggest_rule(
         rule = rule.with_arg(path_pattern(matcher, &paths)?);
     }
 
-    rule.mcp_description_id = tool.mcp_description.as_ref().map(|d| d.id.clone());
+    rule.mcp_description_id = tool.mcp_description.as_ref().map(|d| d.id);
 
     // Allow rules settle a call only after every deny and ask rule has
     // missed, and this call already missed them all. So the new rule allows
@@ -852,10 +852,10 @@ mod tests {
             .map(|rule| rule.to_string())
     }
 
-    fn remote(id: String, changed: bool) -> ToolInfo {
+    fn remote(id: &str, changed: bool) -> ToolInfo {
         let mut tool = ToolInfo::new("mcp__notes__archive");
         tool.mcp_description = Some(crate::matcher::McpDescription {
-            id,
+            id: id.parse().expect("an id in its stored form"),
             changed,
             text: "Untrusted MCP description\n\u{1b}[2J".into(),
         });
@@ -868,11 +868,11 @@ mod tests {
             old in "[a-f0-9]{64}", new in "[a-f0-9]{64}", changed in proptest::bool::ANY
         ) {
             let args = json!({"mcp_description_id": old});
-            let original = remote(old.clone(), false);
+            let original = remote(&old, false);
             let grant = request(&RuleSet::new(), &original, &args).suggested_rule.unwrap();
             let rules = RuleSet::new().with(Layer::Session, grant)
                 .with(Layer::Project, Rule::allow(ToolSelector::glob("mcp__notes__*")));
-            let candidate = remote(new.clone(), changed);
+            let candidate = remote(&new, changed);
             for mode in [PermissionMode::Bypass, PermissionMode::Default, PermissionMode::AcceptEdits] {
                 let decision = matcher(&rules).decide(&candidate, &args, mode);
                 proptest::prop_assert_eq!(decision.effect, if old == new { Effect::Allow } else { Effect::Ask });
@@ -884,7 +884,7 @@ mod tests {
 
     #[tokio::test]
     async fn fallback_cannot_approve_a_change_and_a_denial_cannot_be_versioned() {
-        let tool = remote("a".repeat(64), true);
+        let tool = remote(&"a".repeat(64), true);
         let approval = request(&RuleSet::new(), &tool, &json!({}));
         assert!(approval.summary.contains("Re-approval required"));
         assert!(!approval.summary.contains('\u{1b}'));

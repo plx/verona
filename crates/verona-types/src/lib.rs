@@ -91,6 +91,7 @@ pub use effort::ReasoningEffort;
 pub mod error;
 
 pub mod fingerprint;
+pub use fingerprint::McpDescriptionId;
 
 mod index;
 

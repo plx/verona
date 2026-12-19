@@ -64,7 +64,7 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
 use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
-use verona_types::{PermissionMode, ToolCallId};
+use verona_types::{McpDescriptionId, PermissionMode, ToolCallId};
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
@@ -268,7 +268,7 @@ pub(crate) struct ToolGrant {
 #[derive(Serialize)]
 struct Authorization<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    mcp_description_id: Option<&'a str>,
+    mcp_description_id: Option<McpDescriptionId>,
     decision: &'a Decision,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval: Option<&'a ApprovalOutcome>,
@@ -1115,7 +1115,7 @@ impl AgentLoop {
             cause,
             &attribution,
             Authorization {
-                mcp_description_id: info.mcp_description.as_ref().map(|d| d.id.as_str()),
+                mcp_description_id: info.mcp_description.as_ref().map(|d| d.id),
                 decision: &decision,
                 approval: approval.as_ref(),
                 denial: denied.as_ref().map(Refusal::reason),

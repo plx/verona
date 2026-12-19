@@ -64,11 +64,11 @@ impl Engine {
                     continue;
                 }
                 let tool = entry.definition();
-                if let Some(id) = &tool.mcp_description_id {
+                if let Some(id) = tool.mcp_description_id {
                     setup
                         .preamble
                         .mcp_descriptions
-                        .insert(tool.name.clone(), id.clone());
+                        .insert(tool.name.clone(), id);
                 }
                 setup.preamble.base.tools.push(ToolDefinition::function(
                     PreambleSource::ClientTool(&tool.name),
