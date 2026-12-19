@@ -46,6 +46,9 @@
 //! worktree, gets its own identity, so it cannot read another project's
 //! personal settings. Any other `.git` file (a submodule, or a checkout made
 //! with `--separate-git-dir`) also leaves the checkout with its own identity.
+//! A file or path in these steps that does not exist counts as absent, but
+//! any other error reading one is returned rather than taken as "not a
+//! linked worktree" (see [`ProjectIdentity::resolve`]).
 //!
 //! The identity follows the main checkout's path, so moving a repository
 //! leaves its personal file behind. The header that
@@ -56,7 +59,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::paths::{PROJECTS_DIR, PathsError, StorageLayout, create_dir, project_key};
+use crate::paths::{
+    PROJECTS_DIR, PathsError, READ_GIT, StorageLayout, create_dir, if_exists, project_key,
+};
 
 /// The personal file's name, inside the project's personal directory.
 pub const PERSONAL_FILE: &str = "config.toml";
@@ -79,14 +84,18 @@ pub struct ProjectIdentity {
 impl ProjectIdentity {
     /// The identity of the project at `root`, which is canonicalized first.
     ///
-    /// A `.git` file that cannot be read or does not describe a linked
-    /// worktree of a repository that lists this checkout is not an error: the
-    /// checkout keeps its own identity.
+    /// Git metadata that does not describe a linked worktree of a repository
+    /// that lists this checkout is not an error, and the checkout keeps its
+    /// own identity. That covers a `.git` file without a `gitdir:` line, a
+    /// back-link that does not match, an admin directory outside the
+    /// repository's `worktrees/`, text that is not UTF-8, and a file or path
+    /// that does not exist. Any other I/O error is returned.
     ///
     /// # Errors
     ///
     /// Returns [`PathsError::Io`] if `root` cannot be canonicalized, for
-    /// example because it does not exist.
+    /// example because it does not exist, or as
+    /// [`ProjectIdentity::for_canonical_root`] describes.
     pub fn resolve(root: impl AsRef<Path>) -> Result<Self, PathsError> {
         let root = root.as_ref();
         let canonical = root.canonicalize().map_err(|source| PathsError::Io {
@@ -94,7 +103,7 @@ impl ProjectIdentity {
             path: root.to_path_buf(),
             source,
         })?;
-        Ok(Self::for_canonical_root(canonical))
+        Self::for_canonical_root(canonical)
     }
 
     /// The identity of the project whose root is already canonical.
@@ -102,19 +111,25 @@ impl ProjectIdentity {
     /// This reads `.git` entries at and above `canonical_root`, but does not
     /// canonicalize the root itself. Use [`ProjectIdentity::resolve`] when the
     /// root may be relative or contain symlinks.
-    #[must_use]
-    pub fn for_canonical_root(canonical_root: impl Into<PathBuf>) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathsError::Io`] if, while checking for a linked worktree,
+    /// the nearest `.git` entry, its admin directory's `commondir` or
+    /// `gitdir` file, or a path one of them names exists but cannot be read
+    /// or canonicalized.
+    pub fn for_canonical_root(canonical_root: impl Into<PathBuf>) -> Result<Self, PathsError> {
         let root = canonical_root.into();
-        let main = main_checkout_path(&root);
+        let main = main_checkout_path(&root)?;
         let linked = main.is_some();
         let path = main.unwrap_or_else(|| root.clone());
         let key = project_key(&path);
-        Self {
+        Ok(Self {
             root,
             path,
             key,
             linked,
-        }
+        })
     }
 
     /// The canonical root this identity was resolved from.
@@ -226,101 +241,115 @@ impl StorageLayout {
 
 /// The path `root` has in its repository's main checkout, when `root` is in
 /// a linked worktree that the repository lists. `None` otherwise.
-fn main_checkout_path(root: &Path) -> Option<PathBuf> {
+fn main_checkout_path(root: &Path) -> Result<Option<PathBuf>, PathsError> {
     for checkout in root.ancestors() {
         let dot_git = checkout.join(DOT_GIT);
         // Do not follow a symlink: the back-link check compares against this
         // checkout's own `.git` file.
-        match fs::symlink_metadata(&dot_git) {
-            Ok(meta) if meta.file_type().is_file() => {
-                let main = linked_worktree_main(&dot_git)?;
-                let rel = root.strip_prefix(checkout).ok()?;
-                return Some(if rel.as_os_str().is_empty() {
-                    main
-                } else {
-                    main.join(rel)
-                });
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            // A `.git` directory, a symlink, anything else, or an entry that
-            // cannot be read: the nearest repository is not a linked
-            // worktree.
-            Ok(_) | Err(_) => return None,
+        let Some(meta) = if_exists(fs::symlink_metadata(&dot_git), READ_GIT, &dot_git)? else {
+            continue;
+        };
+        // A `.git` directory, a symlink or anything else: the nearest
+        // repository is not a linked worktree.
+        if !meta.file_type().is_file() {
+            return Ok(None);
         }
+        let Some(main) = linked_worktree_main(&dot_git)? else {
+            return Ok(None);
+        };
+        let Ok(rel) = root.strip_prefix(checkout) else {
+            return Ok(None);
+        };
+        return Ok(Some(if rel.as_os_str().is_empty() {
+            main
+        } else {
+            main.join(rel)
+        }));
     }
-    None
+    Ok(None)
 }
 
 /// The main checkout of the linked worktree whose `.git` file is `dot_git`,
 /// when the worktree's admin directory lists it. See the module docs.
-fn linked_worktree_main(dot_git: &Path) -> Option<PathBuf> {
-    let checkout = dot_git.parent()?;
-    let text = fs::read_to_string(dot_git).ok()?;
-    let gitdir = text
-        .lines()
-        .find_map(|line| line.strip_prefix("gitdir:"))?
-        .trim();
-    let admin = checkout.join(gitdir).canonicalize().ok()?;
+fn linked_worktree_main(dot_git: &Path) -> Result<Option<PathBuf>, PathsError> {
+    let Some(checkout) = dot_git.parent() else {
+        return Ok(None);
+    };
+    let Some(text) = read_utf8(dot_git)? else {
+        return Ok(None);
+    };
+    let Some(gitdir) = text.lines().find_map(|line| line.strip_prefix("gitdir:")) else {
+        return Ok(None);
+    };
+    let Some(admin) = canonical(&checkout.join(gitdir.trim()))? else {
+        return Ok(None);
+    };
 
-    let common = read_path(&admin, "commondir")?;
-    let worktrees = common.join("worktrees").canonicalize().ok()?;
+    let Some(common) = read_path(&admin, "commondir")? else {
+        return Ok(None);
+    };
+    let Some(worktrees) = canonical(&common.join("worktrees"))? else {
+        return Ok(None);
+    };
     if admin.parent() != Some(worktrees.as_path()) {
-        return None;
+        return Ok(None);
     }
-    if read_path(&admin, "gitdir")? != dot_git {
-        return None;
+    if read_path(&admin, "gitdir")?.as_deref() != Some(dot_git) {
+        return Ok(None);
     }
 
-    if common.file_name() == Some(DOT_GIT.as_ref()) {
+    Ok(if common.file_name() == Some(DOT_GIT.as_ref()) {
         common.parent().map(Path::to_path_buf)
     } else {
         Some(common)
-    }
+    })
 }
 
 /// Reads the file `name` in `dir`, which holds one path, relative to `dir`
 /// when not absolute, and canonicalizes that path.
-fn read_path(dir: &Path, name: &str) -> Option<PathBuf> {
-    let text = fs::read_to_string(dir.join(name)).ok()?;
-    let line = text.lines().next()?.trim();
+fn read_path(dir: &Path, name: &str) -> Result<Option<PathBuf>, PathsError> {
+    let Some(text) = read_utf8(&dir.join(name))? else {
+        return Ok(None);
+    };
+    let line = text.lines().next().unwrap_or_default().trim();
     if line.is_empty() {
-        return None;
+        return Ok(None);
     }
     // `canonicalize` also resolves the `..` segments these files usually hold.
-    dir.join(line).canonicalize().ok()
+    canonical(&dir.join(line))
+}
+
+/// The text of the file at `path`. `None` if it does not exist or is not
+/// UTF-8, because such a file does not describe a linked worktree.
+fn read_utf8(path: &Path) -> Result<Option<String>, PathsError> {
+    Ok(if_exists(fs::read(path), READ_GIT, path)?.and_then(|bytes| String::from_utf8(bytes).ok()))
+}
+
+/// The canonical form of `path`, or `None` if it does not exist.
+fn canonical(path: &Path) -> Result<Option<PathBuf>, PathsError> {
+    if_exists(path.canonicalize(), "canonicalize Git metadata path", path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// A temporary directory, removed on drop. Its path is resolved (macOS
+    /// `/var` is a link), so it matches the resolved paths identities record.
+    struct TempRoot {
+        path: PathBuf,
+        _dir: tempfile::TempDir,
+    }
 
-    /// A fresh, canonical directory under the system temp dir, removed on
-    /// drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "verona-personal-{label}-{}-{n}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).expect("create temp dir");
-            Self(dir.canonicalize().expect("canonical temp dir"))
+    impl TempRoot {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("create temp dir");
+            let path = dir.path().canonicalize().expect("canonical temp dir");
+            Self { path, _dir: dir }
         }
 
         fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            &self.path
         }
     }
 
@@ -345,7 +374,7 @@ mod tests {
 
     #[test]
     fn a_plain_directory_is_its_own_project() {
-        let tmp = TempDir::new("plain");
+        let tmp = TempRoot::new();
         let identity = ProjectIdentity::resolve(tmp.path()).expect("resolves");
         assert_eq!(identity.root(), tmp.path());
         assert_eq!(identity.path(), tmp.path());
@@ -355,7 +384,7 @@ mod tests {
 
     #[test]
     fn a_main_checkout_keys_like_its_state_directory() {
-        let tmp = TempDir::new("main");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         fs::create_dir_all(main.join(".git")).expect("mkdir");
         let identity = ProjectIdentity::resolve(&main).expect("resolves");
@@ -367,7 +396,7 @@ mod tests {
 
     #[test]
     fn a_linked_worktree_shares_the_main_checkouts_identity() {
-        let tmp = TempDir::new("linked");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("repo-feature");
         git_worktree(&main, &worktree, "repo-feature");
@@ -383,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_subdirectory_maps_to_the_same_subdirectory_of_the_main_checkout() {
-        let tmp = TempDir::new("subdir");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("wt");
         git_worktree(&main, &worktree, "wt");
@@ -405,7 +434,7 @@ mod tests {
     fn relative_links_resolve_against_their_own_directories() {
         // Git 2.48 and later can write relative links
         // (`worktree.useRelativePaths`).
-        let tmp = TempDir::new("relative");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("wt");
         let admin = main.join(".git/worktrees/wt");
@@ -421,7 +450,7 @@ mod tests {
 
     #[test]
     fn worktrees_of_a_bare_repository_share_the_git_directory() {
-        let tmp = TempDir::new("bare");
+        let tmp = TempRoot::new();
         let bare = tmp.path().join("repo.git");
         let one = tmp.path().join("one");
         let two = tmp.path().join("two");
@@ -449,7 +478,7 @@ mod tests {
 
     #[test]
     fn a_claimed_worktree_that_the_repository_does_not_list_keeps_its_own_identity() {
-        let tmp = TempDir::new("claimed");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("real");
         git_worktree(&main, &worktree, "real");
@@ -493,7 +522,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_git_symlink_into_a_real_worktree_keeps_its_own_identity() {
-        let tmp = TempDir::new("symlink");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("real");
         git_worktree(&main, &worktree, "real");
@@ -511,7 +540,7 @@ mod tests {
 
     #[test]
     fn other_git_files_keep_their_own_identity() {
-        let tmp = TempDir::new("other");
+        let tmp = TempRoot::new();
         // A submodule: the `.git` file points at a git directory with no
         // `commondir`.
         let modules = tmp.path().join("super/.git/modules/sub");
@@ -529,9 +558,73 @@ mod tests {
     }
 
     #[test]
+    fn content_that_does_not_describe_a_worktree_keeps_its_own_identity() {
+        let tmp = TempRoot::new();
+        let no_gitdir = tmp.path().join("no-gitdir");
+        fs::create_dir_all(&no_gitdir).expect("mkdir");
+        fs::write(no_gitdir.join(".git"), "worktree: elsewhere\n").expect(".git");
+        let identity = ProjectIdentity::resolve(&no_gitdir).expect("no gitdir line");
+        assert_eq!(identity.path(), no_gitdir);
+        assert!(!identity.is_linked_worktree());
+
+        let latin1 = tmp.path().join("latin1");
+        fs::create_dir_all(&latin1).expect("mkdir");
+        fs::write(latin1.join(".git"), b"gitdir: latin\xe9\n").expect(".git");
+        assert_eq!(
+            ProjectIdentity::resolve(&latin1).expect("not UTF-8").path(),
+            latin1
+        );
+
+        // A link to an admin directory that does not exist.
+        let dangling = tmp.path().join("dangling");
+        fs::create_dir_all(&dangling).expect("mkdir");
+        fs::write(
+            dangling.join(".git"),
+            "gitdir: ../repo/.git/worktrees/gone\n",
+        )
+        .expect(".git");
+        assert_eq!(
+            ProjectIdentity::resolve(&dangling)
+                .expect("missing admin")
+                .path(),
+            dangling
+        );
+    }
+
+    #[test]
+    fn unreadable_worktree_metadata_is_an_error() {
+        let tmp = TempRoot::new();
+        let main = tmp.path().join("repo");
+        let worktree = tmp.path().join("wt");
+        git_worktree(&main, &worktree, "wt");
+        let commondir = main.join(".git/worktrees/wt/commondir");
+        fs::remove_file(&commondir).expect("remove commondir");
+        // A directory gives an I/O error other than "not found" when read,
+        // even for root, which file permissions would not stop.
+        fs::create_dir(&commondir).expect("commondir directory");
+
+        let err = ProjectIdentity::resolve(&worktree).expect_err("unreadable commondir");
+        assert!(
+            matches!(&err, PathsError::Io { path, .. } if *path == commondir),
+            "{err}"
+        );
+        let err = ProjectIdentity::for_canonical_root(worktree.join("sub"))
+            .expect_err("unreadable commondir below the root");
+        assert!(matches!(err, PathsError::Io { .. }), "{err}");
+
+        // The main checkout does not read the worktree's admin directory.
+        assert_eq!(
+            ProjectIdentity::resolve(&main)
+                .expect("main checkout")
+                .path(),
+            main
+        );
+    }
+
+    #[test]
     fn the_nearest_git_entry_decides() {
         // A main checkout nested inside a linked worktree is its own project.
-        let tmp = TempDir::new("nested");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("wt");
         git_worktree(&main, &worktree, "wt");
@@ -545,7 +638,7 @@ mod tests {
 
     #[test]
     fn a_missing_root_is_an_error() {
-        let tmp = TempDir::new("missing");
+        let tmp = TempRoot::new();
         let err = ProjectIdentity::resolve(tmp.path().join("nope")).expect_err("missing");
         assert!(matches!(err, PathsError::Io { .. }), "{err}");
     }
@@ -571,7 +664,7 @@ mod tests {
 
     #[test]
     fn ensure_personal_file_writes_a_header_once() {
-        let tmp = TempDir::new("ensure");
+        let tmp = TempRoot::new();
         let layout = StorageLayout::under_home(tmp.path().join("vh"));
         let identity = ProjectIdentity::resolve(tmp.path()).expect("resolves");
 

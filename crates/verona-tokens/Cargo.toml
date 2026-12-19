@@ -8,8 +8,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Exposes `testing`, the estimators other crates' tests share.
+test-support = []
+
 [dependencies]
-verona-content = { workspace = true }
 verona-types = { workspace = true }
 async-trait = { workspace = true }
 ctok-rs = { workspace = true }
@@ -25,6 +28,7 @@ tokio = { workspace = true }
 verona-catalog = { workspace = true }
 verona-provider = { workspace = true }
 verona-provider-anthropic = { workspace = true }
+verona-types = { workspace = true }
 wiremock = { workspace = true }
 
 [lints]

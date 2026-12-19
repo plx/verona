@@ -9,6 +9,10 @@ to `verona-context`.
   returns a `TruncationRecord`. `SpillHandle`'s text form, `spill:` and 64
   hex digits, appears in model-visible markers and is parsed back from
   model input, so it stays byte-identical.
+- `ReadWindow` and `SpillPage` keep their JSON. Their lines are
+  `LineNumber`s, an empty page's `first_line` and `last_line` are `None` and
+  serialize as 0, and a window's `start` of 0 still reads as line 1.
+  ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))
 - A limit the model sees is enforced in the unit its schema advertises.
   `archive_search` counts characters, as its `maxLength` does. Today
   `tool_search` advertises 256 characters and checks 256 bytes (#738).
@@ -33,8 +37,6 @@ to `verona-context`.
   block. Async code calls them on a blocking thread, as `archive_search` does
   (`src/archive.rs`). Today `verona-core`'s spill reader resolves a whole
   spilled object inline (#793).
-- `Accountant` and `PathAccount` count baseline tokens, and
-  `Headroom.estimated_tokens` holds a baseline sum. A new caller says which
-  kind it needs. Today no code outside `src/accounting.rs` uses them, and
-  `verona-core` measures requests with its own `RequestCosts` (#773).
-  ([GLOSSARY.md](../../GLOSSARY.md#tokens))
+- `ModelLimits` (`src/accounting.rs`) holds `BilledTokens`, the provider's
+  units, and counts nothing: `verona-core` measures requests with its own
+  `RequestCosts`. ([GLOSSARY.md](../../GLOSSARY.md#tokens))

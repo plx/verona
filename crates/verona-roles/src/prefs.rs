@@ -12,55 +12,19 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use verona_types::{ReasoningEffort, RoleId};
 
-use crate::role::RoleId;
+/// Moved to [`verona_types::ProviderId`].
+#[deprecated(note = "use verona_types::ProviderId (#759)")]
+pub type ProviderId = verona_types::ProviderId;
 
-verona_types::string_id! {
-    /// The name of a provider, such as `anthropic` or `openai`.
-    pub struct ProviderId(String);
-}
+/// Moved to [`verona_types::ModelId`].
+#[deprecated(note = "use verona_types::ModelId (#759)")]
+pub type ModelId = verona_types::ModelId;
 
-verona_types::string_id! {
-    /// A model id as the provider names it, such as `claude-opus-5-5`.
-    pub struct ModelId(String);
-}
-
-/// How much reasoning effort to ask of a model.
-///
-/// The levels are the union of what current providers accept. A provider
-/// adapter maps each level to the nearest one its API supports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Effort {
-    /// No extended reasoning.
-    None,
-    /// The least reasoning a model offers while still reasoning.
-    Minimal,
-    /// Low effort: fast and cheap.
-    Low,
-    /// Medium effort.
-    Medium,
-    /// High effort.
-    High,
-    /// Extra-high effort for long-horizon work.
-    Xhigh,
-    /// The most effort a model offers.
-    Max,
-}
-
-impl fmt::Display for Effort {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::None => "none",
-            Self::Minimal => "minimal",
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::Xhigh => "xhigh",
-            Self::Max => "max",
-        })
-    }
-}
+/// Moved to [`verona_types::ReasoningEffort`].
+#[deprecated(note = "use verona_types::ReasoningEffort (#777)")]
+pub type Effort = ReasoningEffort;
 
 /// A request parameter value, such as a temperature or an output limit.
 ///
@@ -95,7 +59,7 @@ pub type Params = BTreeMap<String, ParamValue>;
 pub struct Settings {
     /// The reasoning effort, when one was chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub effort: Option<Effort>,
+    pub effort: Option<ReasoningEffort>,
     /// The merged request parameters.
     #[serde(skip_serializing_if = "Params::is_empty")]
     pub params: Params,
@@ -106,10 +70,10 @@ pub struct Settings {
 #[serde(deny_unknown_fields)]
 pub struct RolePreference {
     /// The model that serves the role on this provider.
-    pub model: ModelId,
+    pub model: verona_types::ModelId,
     /// The reasoning effort to request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<Effort>,
+    pub effort: Option<ReasoningEffort>,
     /// Request parameters for this provider and role.
     #[serde(default, skip_serializing_if = "Params::is_empty")]
     pub params: Params,
@@ -117,7 +81,7 @@ pub struct RolePreference {
 
 impl RolePreference {
     /// Creates a preference for a model with no effort or parameters.
-    pub fn new(model: impl Into<ModelId>) -> Self {
+    pub fn new(model: impl Into<verona_types::ModelId>) -> Self {
         Self {
             model: model.into(),
             effort: None,
@@ -204,16 +168,16 @@ impl fmt::Display for PrioritySource {
 #[serde(default, deny_unknown_fields)]
 pub struct ProviderPriority {
     /// The order for roles without their own.
-    pub global: Vec<ProviderId>,
+    pub global: Vec<verona_types::ProviderId>,
     /// Orders that replace the global one for particular roles.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub roles: BTreeMap<RoleId, Vec<ProviderId>>,
+    pub roles: BTreeMap<RoleId, Vec<verona_types::ProviderId>>,
 }
 
 impl ProviderPriority {
     /// Returns the order to use for a role and where it came from.
     #[must_use]
-    pub fn for_role(&self, role: &RoleId) -> (&[ProviderId], PrioritySource) {
+    pub fn for_role(&self, role: &RoleId) -> (&[verona_types::ProviderId], PrioritySource) {
         match self.roles.get(role) {
             Some(order) => (order, PrioritySource::Role),
             None => (&self.global, PrioritySource::Global),
@@ -230,12 +194,12 @@ impl ProviderPriority {
 #[serde(deny_unknown_fields)]
 pub struct SessionOverride {
     /// The provider to use.
-    pub provider: ProviderId,
+    pub provider: verona_types::ProviderId,
     /// The model to use.
-    pub model: ModelId,
+    pub model: verona_types::ModelId,
     /// The reasoning effort, replacing any from preferences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<Effort>,
+    pub effort: Option<ReasoningEffort>,
     /// Parameters that take precedence over every other layer.
     #[serde(default, skip_serializing_if = "Params::is_empty")]
     pub params: Params,
@@ -243,7 +207,10 @@ pub struct SessionOverride {
 
 impl SessionOverride {
     /// Pins a role to a provider and model with no other settings.
-    pub fn new(provider: impl Into<ProviderId>, model: impl Into<ModelId>) -> Self {
+    pub fn new(
+        provider: impl Into<verona_types::ProviderId>,
+        model: impl Into<verona_types::ModelId>,
+    ) -> Self {
         Self {
             provider: provider.into(),
             model: model.into(),
@@ -255,6 +222,8 @@ impl SessionOverride {
 
 #[cfg(test)]
 mod tests {
+    use verona_types::{ModelId, ProviderId};
+
     use super::*;
 
     #[test]
@@ -271,7 +240,7 @@ mod tests {
 
         let (main, source) = prefs.for_role(&RoleId::from("main")).expect("main");
         assert_eq!(main.model, ModelId::from("large"));
-        assert_eq!(main.effort, Some(Effort::Xhigh));
+        assert_eq!(main.effort, Some(ReasoningEffort::Xhigh));
         assert_eq!(source, PreferenceSource::Role);
 
         let (other, source) = prefs.for_role(&RoleId::from("title")).expect("default");

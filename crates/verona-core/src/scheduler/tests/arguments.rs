@@ -222,7 +222,7 @@ impl Handler for Rewrite {
         let verona_hooks::Event::BeforeTool { call, .. } = &request.event else {
             return Ok(Outcome::Continue {});
         };
-        let options = if call.id == "a" {
+        let options = if call.id.as_str() == "a" {
             json!("deep")
         } else {
             json!({"depth": 7})

@@ -8,13 +8,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-use verona_provider::request::ToolDefinition;
+use verona_provider::request::{PreambleSource, ToolDefinition};
 use verona_tools::{
     registry::ToolOrigin,
     source::{MCP_INLINE_LIMIT, SourceTrust, ToolSource},
 };
-
-const SOURCE: &str = "preamble:client-tool:";
 
 impl Engine {
     /// Whether the host has reserved this MCP namespace, even if its catalogue is empty.
@@ -73,7 +71,7 @@ impl Engine {
                         .insert(tool.name.clone(), id);
                 }
                 setup.preamble.base.tools.push(ToolDefinition::function(
-                    format!("{SOURCE}{}", tool.name),
+                    PreambleSource::ClientTool(&tool.name),
                     tool.name.clone(),
                     tool.description.clone(),
                     tool.input_schema.clone(),
@@ -83,8 +81,7 @@ impl Engine {
         if has_client_sources {
             setup.preamble.defer_client_tools(tools, deferred);
         }
-        self.open_inner(&command, Some(setup))
-            .map_err(|error| Rejection::new(command.id, command.command.session(), error))
+        self.open_with(command, Some(setup)).await
     }
 }
 
@@ -98,7 +95,12 @@ pub(super) fn validate_epoch(
         return Ok(());
     };
     let recorded = read_object::<RequestPreamble>(session, epoch.preamble_ref).map_err(storage)?;
-    let is_client = |tool: &&ToolDefinition| tool.source.as_str().starts_with(SOURCE);
+    let is_client = |tool: &&ToolDefinition| {
+        matches!(
+            tool.source.as_preamble(),
+            Some(PreambleSource::ClientTool(_))
+        )
+    };
     let supplied = client
         .into_iter()
         .flat_map(|setup| &setup.preamble.base.tools)

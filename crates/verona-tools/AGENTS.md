@@ -21,8 +21,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `ToolOrigin` is hashed into script stub fingerprints: a new field is
   `#[serde(default, skip_serializing_if = ..)]`.
 - A new `ToolContent` or `ClientRendering` variant also updates the
-  protocol mirror and the `verona-core` conversions. Today
-  `#[non_exhaustive]` hides the missing match arms (#758).
+  protocol mirror and the `verona-core` conversions. The conversions name
+  every variant, so the build fails until each handles the new one.
 - A tool parses its own arguments. Today nothing on the call path runs
   `CompiledSchema::validate_or_repair`, although
   `crates/verona-tools/src/validate.rs` says so (#796).

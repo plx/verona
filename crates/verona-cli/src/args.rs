@@ -15,13 +15,12 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::PathBuf;
-use std::str::FromStr;
 
 use clap::builder::TypedValueParser;
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
-use verona_config::layer::{KeyPath, parse_override};
-use verona_config::load::ConfigError;
+use verona_commands::command::CommandName;
+use verona_config::layer::Override;
 use verona_telemetry::export::OtlpEndpoint;
 
 /// Top-level arguments for the `verona` binary.
@@ -177,7 +176,7 @@ impl TypedValueParser for OtlpEndpointParser {
     ) -> Result<OtlpEndpoint, clap::Error> {
         value
             .to_str()
-            .ok_or(verona_telemetry::export::Error::Endpoint)
+            .ok_or(verona_telemetry::export::ExporterError::Endpoint)
             .and_then(str::parse)
             .map_err(|rule| {
                 let message = match arg {
@@ -232,8 +231,13 @@ pub(crate) struct RunArgs {
     pub(crate) prompt: Option<String>,
 
     /// Run a registered Markdown command.
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["prompt", "attachments"])]
-    pub(crate) command: Option<String>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        value_parser = CommandName::from_typed,
+        conflicts_with_all = ["prompt", "attachments"]
+    )]
+    pub(crate) command: Option<CommandName>,
 
     /// Pass one command argument. Repeat to preserve argument boundaries.
     #[arg(
@@ -333,6 +337,12 @@ impl fmt::Display for OutputFormat {
 }
 
 /// How tool calls are approved during a run.
+///
+/// The `--permission-mode` flag's mirror of [`verona_types::PermissionMode`].
+/// It exists for clap's `ValueEnum`, whose help text, taken from these doc
+/// comments, describes each mode for a headless run. The two convert with
+/// `From`, and the tests check that every shared mode has a flag value with
+/// the same spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum PermissionMode {
     /// Follow the configured rules, and fail calls that would ask.
@@ -345,48 +355,28 @@ pub(crate) enum PermissionMode {
     Bypass,
 }
 
+// jscpd:ignore-start Each mirror needs its own exhaustive From, as the protocol's has (#777).
+impl From<PermissionMode> for verona_types::PermissionMode {
+    fn from(mode: PermissionMode) -> Self {
+        match mode {
+            PermissionMode::Default => Self::Default,
+            PermissionMode::AcceptEdits => Self::AcceptEdits,
+            PermissionMode::Plan => Self::Plan,
+            PermissionMode::Bypass => Self::Bypass,
+        }
+    }
+}
+// jscpd:ignore-end
+
 /// A `-c key=value` configuration override.
 ///
-/// The argument is read with the configuration layer's own grammar,
-/// [`parse_override`]: the key is a TOML dotted key, so a quoted segment
-/// such as `roles."my role".model` names a key with a space in it. The value
-/// is kept as written. The configuration layer decides how to interpret it
-/// for the key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConfigOverride {
-    /// The dotted configuration key, such as `model.default`.
-    pub(crate) key: KeyPath,
-    /// The value, as written after the first `=`.
-    pub(crate) value: String,
-    /// The key as written, without surrounding whitespace. [`KeyPath`]'s
-    /// own display can quote a segment differently.
-    written_key: String,
-}
-
-impl ConfigOverride {
-    /// The override as [`verona_config::load::Loader::flags`] takes it: the
-    /// key as written, `=`, then the value. The loader records this text as
-    /// the origin of the values it sets.
-    pub(crate) fn flag(&self) -> String {
-        format!("{}={}", self.written_key, self.value)
-    }
-}
-
-impl FromStr for ConfigOverride {
-    type Err = ConfigError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let (key, value) = parse_override(text)?;
-        // The value is the text after the first `=`, so the key as written
-        // is everything before that `=`.
-        let written_key = text[..text.len() - value.len() - 1].trim();
-        Ok(Self {
-            key,
-            value: value.to_owned(),
-            written_key: written_key.to_owned(),
-        })
-    }
-}
+/// clap parses each argument once, with the configuration layer's own
+/// grammar ([`Override::parse`]), and the loader takes the result as it is
+/// ([`verona_config::load::Loader::overrides`]). The key is a TOML dotted
+/// key, so a quoted segment such as `roles."my role".model` names a key with
+/// a space in it, and `roles."a=b".model` one with `=`. The value is kept as
+/// written. The configuration layer decides how to interpret it for the key.
+pub(crate) type ConfigOverride = Override;
 
 /// Arguments for `verona doctor`.
 #[derive(Debug, Clone, Args)]
@@ -407,6 +397,8 @@ pub(crate) struct DoctorArgs {
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
+    use verona_config::layer::KeyPath;
+    use verona_config::load::ConfigError;
 
     use super::*;
 
@@ -540,7 +532,7 @@ mod tests {
         assert_eq!(
             run.config
                 .iter()
-                .map(|o| (o.key.clone(), o.value.as_str()))
+                .map(|o| (o.key().clone(), o.value()))
                 .collect::<Vec<_>>(),
             [
                 (KeyPath::new(["model", "default"]), "x"),
@@ -585,26 +577,58 @@ mod tests {
     }
 
     #[test]
+    fn every_shared_permission_mode_has_a_flag_value_with_its_name() {
+        for shared in verona_types::PermissionMode::ALL {
+            let flag = parse_run(&["--permission-mode", shared.as_str()])
+                .permission_mode
+                .expect("a mode");
+            assert_eq!(verona_types::PermissionMode::from(flag), shared);
+        }
+        assert_eq!(
+            PermissionMode::value_variants().len(),
+            verona_types::PermissionMode::ALL.len()
+        );
+    }
+
+    #[test]
     fn config_override_parsing() {
         let parsed: ConfigOverride = "a.b = c=d ".parse().expect("valid override");
-        assert_eq!(parsed.key, KeyPath::new(["a", "b"]));
-        assert_eq!(parsed.value, " c=d ");
-        assert_eq!(parsed.flag(), "a.b= c=d ");
+        assert_eq!(parsed.key(), &KeyPath::new(["a", "b"]));
+        assert_eq!(parsed.value(), " c=d ");
+        assert_eq!(parsed.to_string(), "a.b= c=d ");
         let empty_value: ConfigOverride = "key=".parse().expect("empty value is allowed");
-        assert_eq!(empty_value.value, "");
+        assert_eq!(empty_value.value(), "");
 
         let quoted = parse_run(&["-c", r#"roles."my role".model=x"#]).config;
         let [quoted] = quoted.as_slice() else {
             panic!("expected one override, got {quoted:?}");
         };
-        assert_eq!(quoted.key, KeyPath::new(["roles", "my role", "model"]));
-        assert_eq!(quoted.value, "x");
-        // The loader gets the key as written, not as `KeyPath` displays it.
+        assert_eq!(quoted.key(), &KeyPath::new(["roles", "my role", "model"]));
+        assert_eq!(quoted.value(), "x");
+        // The loader records the key as written, not as `KeyPath` displays it.
         let single: ConfigOverride = " roles.'my role'.model =x".parse().expect("valid");
-        assert_eq!(single.key, quoted.key);
-        assert_eq!(single.flag(), "roles.'my role'.model=x");
+        assert_eq!(single.key(), quoted.key());
+        assert_eq!(single.to_string(), "roles.'my role'.model=x");
 
-        for text in ["novalue", " =x", "a b=x"] {
+        // A quoted segment can hold `=`. The value is everything after the
+        // `=` that ends the key.
+        let overrides = parse_run(&["-c", r#"roles."a=b".model=x"#, "-c", "a.b=c=d"]).config;
+        assert_eq!(
+            overrides
+                .iter()
+                .map(|o| (o.key().clone(), o.value(), o.to_string()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    KeyPath::new(["roles", "a=b", "model"]),
+                    "x",
+                    r#"roles."a=b".model=x"#.to_owned()
+                ),
+                (KeyPath::new(["a", "b"]), "c=d", "a.b=c=d".to_owned()),
+            ]
+        );
+
+        for text in ["novalue", " =x", "a b=x", r#""a=b""#] {
             assert!(
                 matches!(
                     text.parse::<ConfigOverride>(),
@@ -618,13 +642,16 @@ mod tests {
             assert_eq!(err.kind(), ErrorKind::ValueValidation, "{text}");
             assert_eq!(err.exit_code(), 2, "{text}");
         }
-        let Err(err) = parse(&["run", "-c", "a b=x"]) else {
-            panic!("a key with a bare space should be rejected");
-        };
-        assert!(
-            err.to_string().contains("invalid key `a b`"),
-            "the TOML key error: {err}"
-        );
+        // The message is the key error for the text before the first `=`.
+        for (text, key) in [("a b=x", "a b"), (r#""a=b""#, r#""a"#)] {
+            let Err(err) = parse(&["run", "-c", text]) else {
+                panic!("{text} should be rejected");
+            };
+            assert!(
+                err.to_string().contains(&format!("invalid key `{key}`")),
+                "the TOML key error: {err}"
+            );
+        }
     }
 
     #[test]

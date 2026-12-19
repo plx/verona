@@ -6,8 +6,9 @@ use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_provider::{
     adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation},
     error::LowerError,
-    request::{CanonicalRequest, RequestItem, SourceRef, ToolChoice, ToolSpec},
+    request::{CanonicalRequest, RequestItem, RequestSourceRef, ToolChoice, ToolSpec},
 };
+use verona_types::ToolCallId;
 
 fn unsupported(what: impl Into<String>) -> LowerError {
     LowerError::Unsupported { what: what.into() }
@@ -18,11 +19,11 @@ struct Messages {
     rows: Vec<Value>,
     map: SourceMap,
     changes: Vec<Transformation>,
-    pending: BTreeSet<String>,
+    pending: BTreeSet<ToolCallId>,
 }
 
 impl Messages {
-    fn change(&mut self, source: &SourceRef, block: Option<usize>, change: Change) {
+    fn change(&mut self, source: &RequestSourceRef, block: Option<usize>, change: Change) {
         self.changes.push(Transformation {
             source: source.clone(),
             block,
@@ -30,7 +31,7 @@ impl Messages {
         });
     }
 
-    fn cache(&mut self, source: &SourceRef, marked: bool) {
+    fn cache(&mut self, source: &RequestSourceRef, marked: bool) {
         if marked {
             self.change(
                 source,
@@ -44,7 +45,7 @@ impl Messages {
 
     fn result(
         &mut self,
-        source: &SourceRef,
+        source: &RequestSourceRef,
         block: usize,
         result: &ToolResultBlock,
     ) -> Result<(), LowerError> {
@@ -128,7 +129,7 @@ impl Messages {
                     }
                     if call.caller.is_some()
                         || call.toolset.is_some()
-                        || call.id.trim().is_empty()
+                        || call.id.as_str().trim().is_empty()
                         || call.name.trim().is_empty()
                     {
                         return Err(unsupported("invalid or provider-specific function call"));

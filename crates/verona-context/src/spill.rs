@@ -54,10 +54,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use verona_store::objects::{MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::{TokenEstimator, fit_to_budget};
 use verona_tools::result::{ToolContent, ToolResult};
+use verona_types::{BaselineTokens, LineNumber, ZeroLineNumber};
 
 /// When a tool's text output is truncated, and how the kept part is split.
 ///
@@ -194,7 +195,7 @@ impl TextSize {
     pub fn measure(text: &str, estimator: &(impl TokenEstimator + ?Sized)) -> Self {
         Self {
             bytes: len_u64(text),
-            tokens: estimator.count_text(text).tokens,
+            tokens: estimator.count_text(text).tokens.get(),
             lines: line_count(text),
         }
     }
@@ -254,11 +255,13 @@ pub struct SpilledResult {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum ReadWindow {
-    /// Whole lines, counting from 1.
+    /// Whole lines.
     Lines {
-        /// The first line to read. Zero reads from line 1.
-        start: u64,
-        /// How many lines to read.
+        /// The first line to read. It serializes as a plain integer, and
+        /// deserializing reads 0 as line 1, as it always has.
+        #[serde(deserialize_with = "zero_is_first_line")]
+        start: LineNumber,
+        /// How many lines to read: a count, not a line number.
         count: u64,
     },
     /// A byte range. Offsets inside a character move back to its start.
@@ -279,10 +282,14 @@ pub struct SpillPage {
     pub text: String,
     /// The byte offset of `text` in the full output.
     pub offset: u64,
-    /// The line the page starts on, counting from 1, or 0 for an empty page.
-    pub first_line: u64,
-    /// The line the page ends on, counting from 1, or 0 for an empty page.
-    pub last_line: u64,
+    /// The line the page starts on, or `None` for an empty page. It
+    /// serializes as a plain integer, 0 when absent.
+    #[serde(with = "zero_is_none")]
+    pub first_line: Option<LineNumber>,
+    /// The line the page ends on, or `None` for an empty page. It
+    /// serializes as a plain integer, 0 when absent.
+    #[serde(with = "zero_is_none")]
+    pub last_line: Option<LineNumber>,
     /// The size of the full output.
     pub total: TextSize,
     /// Whether the page stops short of the window asked for, because of the
@@ -290,9 +297,44 @@ pub struct SpillPage {
     pub cut_short: bool,
 }
 
+/// Reads a [`ReadWindow`]'s first line, where 0 has always meant line 1.
+fn zero_is_first_line<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LineNumber, D::Error> {
+    match LineNumber::new(u64::deserialize(deserializer)?) {
+        Ok(line) => Ok(line),
+        Err(ZeroLineNumber) => Ok(LineNumber::FIRST),
+    }
+}
+
+/// The serialized form of a [`SpillPage`] line, which writes and reads 0 for
+/// an empty page's absent line.
+mod zero_is_none {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use verona_types::{LineNumber, ZeroLineNumber};
+
+    #[expect(
+        clippy::ref_option,
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's `with` passes the field by reference"
+    )]
+    pub(super) fn serialize<S: Serializer>(
+        line: &Option<LineNumber>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        line.map_or(0, LineNumber::get).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<LineNumber>, D::Error> {
+        match LineNumber::new(u64::deserialize(deserializer)?) {
+            Ok(line) => Ok(Some(line)),
+            Err(ZeroLineNumber) => Ok(None),
+        }
+    }
+}
+
 /// Why spilling or reading spilled output failed.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SpillError {
     /// The object store failed, or has no object for the handle.
     #[error(transparent)]
@@ -438,17 +480,20 @@ impl Spiller {
         let limits = self.policy.default;
         let byte_cap = usize::try_from(limits.max_bytes).unwrap_or(usize::MAX);
         let mut end = full.floor_char_boundary(wanted_end.min(start.saturating_add(byte_cap)));
-        end = fit_to_budget(&*self.estimator, &full[start..end], limits.max_tokens).len() + start;
+        let budget = BaselineTokens::new(limits.max_tokens);
+        end = fit_to_budget(&*self.estimator, &full[start..end], budget).len() + start;
         if end == start && start < wanted_end {
             end = full.ceil_char_boundary(start + 1);
         }
 
         let text = &full[start..end];
         let (first_line, last_line) = if text.is_empty() {
-            (0, 0)
+            (None, None)
         } else {
-            let first = newlines(&full[..start]) + 1;
-            (first, first + line_count(text) - 1)
+            let first = LineNumber::FIRST.saturating_add(newlines(&full[..start]));
+            // A non-empty text has at least one line.
+            let last = first.saturating_add(line_count(text) - 1);
+            (Some(first), Some(last))
         };
         Ok(SpillPage {
             handle: *handle,
@@ -486,7 +531,11 @@ impl Spiller {
         // The head: a prefix within its byte and token budgets, ending on a
         // line break when one falls in its second half.
         let head_cap = text.floor_char_boundary(to_usize(head_bytes).min(text.len()));
-        let mut head = fit_to_budget(estimator, &text[..head_cap], head_tokens);
+        let mut head = fit_to_budget(
+            estimator,
+            &text[..head_cap],
+            BaselineTokens::new(head_tokens),
+        );
         if !head.is_empty()
             && !head.ends_with('\n')
             && let Some(newline) = head.rfind('\n')
@@ -583,9 +632,8 @@ fn framed_marker(
 fn window_bounds(text: &str, window: ReadWindow) -> (usize, usize) {
     match window {
         ReadWindow::Lines { start, count } => {
-            let first = start.max(1);
-            let begin = line_start(text, first);
-            let end = line_start(text, first.saturating_add(count));
+            let begin = line_start(text, start);
+            let end = line_start(text, start.saturating_add(count));
             (begin, end.max(begin))
         }
         ReadWindow::Bytes { offset, len } => {
@@ -596,13 +644,14 @@ fn window_bounds(text: &str, window: ReadWindow) -> (usize, usize) {
     }
 }
 
-/// The byte offset where line `line` (counting from 1) starts, or the end of
-/// the text if it has fewer lines.
-fn line_start(text: &str, line: u64) -> usize {
-    if line <= 1 {
+/// The byte offset where line `line` starts, or the end of the text if it
+/// has fewer lines.
+fn line_start(text: &str, line: LineNumber) -> usize {
+    // Line 1 starts the text, and line n follows newline n - 1.
+    let Some(skip) = line.get().checked_sub(2) else {
         return 0;
-    }
-    let skip = to_usize(line - 2);
+    };
+    let skip = to_usize(skip);
     text.match_indices('\n')
         .nth(skip)
         .map_or(text.len(), |(index, _)| index + 1)
@@ -615,7 +664,7 @@ fn fit_suffix<'a>(
     text: &'a str,
     budget: u64,
 ) -> &'a str {
-    let fits = |start: usize| estimator.count_text(&text[start..]).tokens <= budget;
+    let fits = |start: usize| estimator.count_text(&text[start..]).tokens.get() <= budget;
     if fits(0) {
         return text;
     }
@@ -678,6 +727,10 @@ mod tests {
 
     use super::*;
 
+    fn line(number: u64) -> LineNumber {
+        LineNumber::new(number).expect("a test line number is at least 1")
+    }
+
     fn spiller(policy: SpillPolicy) -> (Spiller, Arc<MemoryObjectStore>) {
         let store = Arc::new(MemoryObjectStore::new());
         let spiller = Spiller::new(store.clone(), Arc::new(HeuristicEstimator::new()), policy);
@@ -732,6 +785,7 @@ mod tests {
             estimator
                 .count_text(&format!("{}{}", &text[..head], &text[text.len() - tail..]))
                 .tokens
+                .get()
         );
         assert_eq!(
             record.last_elided_line - record.first_elided_line + 1,
@@ -941,13 +995,16 @@ mod tests {
             .read(
                 &handle,
                 ReadWindow::Lines {
-                    start: 41,
+                    start: line(41),
                     count: 3,
                 },
             )
             .expect("reads");
         assert_eq!(page.text, "line 0041\nline 0042\nline 0043\n");
-        assert_eq!((page.first_line, page.last_line), (41, 43));
+        assert_eq!(
+            (page.first_line, page.last_line),
+            (Some(line(41)), Some(line(43)))
+        );
         assert_eq!(page.offset, 400);
         assert_eq!(page.total.lines, 100);
         assert!(!page.cut_short);
@@ -962,35 +1019,101 @@ mod tests {
             )
             .expect("reads");
         assert_eq!(page.text, "0100\n");
-        assert_eq!((page.first_line, page.last_line), (100, 100));
+        assert_eq!(
+            (page.first_line, page.last_line),
+            (Some(line(100)), Some(line(100)))
+        );
         assert!(!page.cut_short);
 
         let page = spiller
             .read(
                 &handle,
                 ReadWindow::Lines {
-                    start: 0,
+                    start: LineNumber::FIRST,
                     count: 1_000,
                 },
             )
             .expect("reads");
         assert_eq!(page.text, text[..300]);
-        assert_eq!((page.first_line, page.last_line), (1, 30));
+        assert_eq!(
+            (page.first_line, page.last_line),
+            (Some(LineNumber::FIRST), Some(line(30)))
+        );
         assert!(page.cut_short);
 
         let page = spiller
             .read(
                 &handle,
                 ReadWindow::Lines {
-                    start: 101,
+                    start: line(101),
                     count: 5,
                 },
             )
             .expect("reads");
         assert_eq!(page.text, "");
-        assert_eq!((page.first_line, page.last_line), (0, 0));
+        assert_eq!((page.first_line, page.last_line), (None, None));
         assert_eq!(page.offset, 1_000);
         assert!(!page.cut_short);
+    }
+
+    #[test]
+    fn windows_and_pages_keep_their_json_and_zero_still_reads() {
+        let (spiller, _) = spiller(SpillPolicy::new(SpillLimits::new(300, 10_000)));
+        let text = numbered(100);
+        let handle = spill(&spiller, "shell", &text).record.handle;
+
+        // A window's start of 0 reads from line 1, as it always has.
+        let from_zero: ReadWindow =
+            serde_json::from_value(json!({"by": "lines", "start": 0, "count": 2})).expect("window");
+        let from_one: ReadWindow =
+            serde_json::from_value(json!({"by": "lines", "start": 1, "count": 2})).expect("window");
+        assert_eq!(from_zero, from_one);
+        assert_eq!(
+            from_one,
+            ReadWindow::Lines {
+                start: LineNumber::FIRST,
+                count: 2
+            }
+        );
+        let window = ReadWindow::Lines {
+            start: line(41),
+            count: 3,
+        };
+        assert_eq!(
+            serde_json::to_value(window).expect("serializes"),
+            json!({"by": "lines", "start": 41, "count": 3})
+        );
+
+        // An empty page still writes and reads 0 for its lines.
+        let empty = spiller
+            .read(
+                &handle,
+                ReadWindow::Lines {
+                    start: line(101),
+                    count: 5,
+                },
+            )
+            .expect("reads");
+        let json = serde_json::to_value(&empty).expect("serializes");
+        assert_eq!(
+            (&json["first_line"], &json["last_line"]),
+            (&json!(0), &json!(0))
+        );
+        assert_eq!(
+            serde_json::from_value::<SpillPage>(json).expect("reads back"),
+            empty
+        );
+
+        let page = spiller.read(&handle, window).expect("reads");
+        let json = serde_json::to_value(&page).expect("serializes");
+        assert_eq!(
+            (&json["first_line"], &json["last_line"]),
+            (&json!(41), &json!(43))
+        );
+        assert_eq!(
+            serde_json::from_value::<SpillPage>(json).expect("reads back"),
+            page
+        );
     }
 
     #[test]

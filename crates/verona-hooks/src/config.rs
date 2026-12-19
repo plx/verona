@@ -10,6 +10,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use serde::Deserialize;
 use verona_config::{load::Config, schema::HOOKS};
 use verona_exec::process::CommandSpec;
+use verona_types::Secs;
 
 use crate::{
     FailurePolicy, Point, Registry, VerifyUntilGreen, command::CommandHook, http::HttpHook,
@@ -19,6 +20,7 @@ pub(crate) use claude::Selector;
 
 /// A configuration error. Diagnostics never include a command or its arguments.
 #[derive(Debug, thiserror::Error)]
+#[expect(clippy::error_impl_error, reason = "renamed by #790")]
 pub enum Error {
     /// An invalid or unavailable trusted layer.
     #[error("invalid hook settings: {0}")]
@@ -40,6 +42,11 @@ struct Settings {
     handlers: Vec<Definition>,
 }
 
+/// A handler's `timeout_secs`: at least 1 second, so a zero is refused when
+/// the settings are read. The hook constructors still refuse a timeout too
+/// long for the platform's clock.
+type Timeout = Secs<1>;
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Definition {
@@ -48,21 +55,21 @@ enum Definition {
         point: Point,
         command: String,
         args: Option<Vec<String>>,
-        timeout_secs: u64,
+        timeout_secs: Timeout,
         failure_policy: Option<FailurePolicy>,
     },
     Http {
         name: String,
         point: Point,
         url: String,
-        timeout_secs: u64,
+        timeout_secs: Timeout,
         failure_policy: Option<FailurePolicy>,
     },
     VerifyUntilGreen {
         name: String,
         command: String,
         args: Option<Vec<String>>,
-        timeout_secs: u64,
+        timeout_secs: Timeout,
     },
 }
 
@@ -80,7 +87,7 @@ impl Definition {
                 if matches!(point, Point::ScopeEnter | Point::ScopeClose) {
                     return Err("scope events have no command protocol");
                 }
-                let spec = spec(command, args, cwd, Duration::from_secs(timeout_secs))?;
+                let spec = spec(command, args, cwd, timeout_secs.duration())?;
                 let command =
                     CommandHook::new(spec)?.with_failure_policy(policy(point, failure_policy)?);
                 registry.register(point, name, Arc::new(command))
@@ -94,7 +101,7 @@ impl Definition {
             } => {
                 let hook = HttpHook::new(
                     &url,
-                    Duration::from_secs(timeout_secs),
+                    timeout_secs.duration(),
                     policy(point, failure_policy)?,
                 )?;
                 registry.register(point, name, Arc::new(hook))
@@ -105,7 +112,7 @@ impl Definition {
                 args,
                 timeout_secs,
             } => {
-                let spec = spec(command, args, cwd, Duration::from_secs(timeout_secs))?;
+                let spec = spec(command, args, cwd, timeout_secs.duration())?;
                 registry.register(Point::Stop, name, Arc::new(VerifyUntilGreen::new(spec)?))
             }
         }

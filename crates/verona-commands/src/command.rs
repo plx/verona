@@ -1,19 +1,21 @@
-//! Parse native command definitions and render their versioned scope templates (#180).
+//! Parse native command definitions and render their versioned scope templates (#180),
+//! and the validated command name (#775).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::Arc;
 use thiserror::Error;
 use verona_prompt::{
     registry::TemplateRegistry,
     template::{TemplateDigest, TemplateError, TemplateOrigin, TemplateRef},
 };
-use verona_roles::role::RoleId;
 use verona_tools::{schema::SchemaError, validate::CompiledSchema};
+use verona_types::RoleId;
 
 /// YAML metadata for a native command. Its filename supplies the command name.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Metadata {
     /// One-line description shown when selecting a command.
@@ -32,10 +34,72 @@ pub struct Metadata {
     pub result_contract: Option<Value>,
 }
 
+/// Whether `name` follows the rule that command and agent names share: not
+/// empty, and no `/`, `\` or whitespace.
+pub(crate) fn is_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['/', '\\']) && !name.chars().any(char::is_whitespace)
+}
+
+/// Text that is not a [`CommandName`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("use a command name that is not empty and has no '/', '\\' or whitespace")]
+pub struct CommandNameError;
+
+verona_types::validated_string! {
+    /// The name a slash command is invoked by, without the leading `/`: not
+    /// empty, and no `/`, `\` or whitespace.
+    ///
+    /// Every source of commands produces one. A native file's stem is one, a
+    /// Claude-compatible file joins its subdirectories with `:`, and an MCP
+    /// prompt is `mcp__{server}__{prompt}`. Each source adds its own rules on
+    /// top of this one.
+    ///
+    /// ```
+    /// use verona_commands::command::CommandName;
+    ///
+    /// let name: CommandName = "review".parse()?;
+    /// assert_eq!(name.as_str(), "review");
+    /// assert_eq!(CommandName::from_typed("/review")?, name);
+    /// assert!("two words".parse::<CommandName>().is_err());
+    /// assert!(CommandName::from_typed("//review").is_err());
+    /// # Ok::<(), verona_commands::command::CommandNameError>(())
+    /// ```
+    pub struct CommandName(String);
+    error = CommandNameError;
+    validate = |name: &str| if is_name(name) { Ok(()) } else { Err(CommandNameError) };
+}
+
+impl CommandName {
+    /// Parses a command name as a user typed it, with or without one leading
+    /// `/`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandNameError`] if the text without that slash is not a
+    /// command name.
+    pub fn from_typed(typed: &str) -> Result<Self, CommandNameError> {
+        Self::new(without_slash(typed))
+    }
+
+    /// The built-in `help`. No check can fail: the name is four lowercase
+    /// letters.
+    pub(crate) fn help() -> Self {
+        Self("help".to_owned())
+    }
+}
+
+/// Strips one leading `/` from a command name as a user typed it. This is the
+/// only place the slash is removed: a second `/` stays, and the name is then
+/// not a [`CommandName`].
+#[must_use]
+pub fn without_slash(typed: &str) -> &str {
+    typed.strip_prefix('/').unwrap_or(typed)
+}
+
 /// A validated command and its registered goal template.
 #[derive(Debug, Clone)]
 pub struct Command {
-    name: String,
+    name: CommandName,
     source: Arc<str>,
     metadata: Metadata,
     reference: TemplateRef,
@@ -49,7 +113,7 @@ enum Body {
 }
 
 /// The values for constructing a scope, including the complete definition's identity.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenderedCommand {
     /// Goal and success criteria after substituting the caller's arguments.
     pub goal: String,
@@ -67,7 +131,7 @@ pub struct RenderedCommand {
 
 /// A malformed definition or a goal that could not be rendered.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum CommandError {
     /// A definition lacks an unambiguous name.
     #[error("expected a non-empty command filename without whitespace or path separators")]
     Name,
@@ -88,23 +152,22 @@ pub enum Error {
     Template(#[from] TemplateError),
 }
 
-pub(crate) fn definition_name(path: &Path) -> Result<&str, Error> {
-    let name = path
-        .file_stem()
+/// Parses a definition file's stem as a name: a [`CommandName`] for a
+/// command, an [`AgentName`](crate::agent::AgentName) for an agent.
+pub(crate) fn definition_name<N: FromStr>(path: &Path) -> Result<N, CommandError> {
+    path.file_stem()
         .and_then(|s| s.to_str())
-        .ok_or(Error::Name)?;
-    if name.is_empty() || name.contains(['/', '\\']) || name.chars().any(char::is_whitespace) {
-        return Err(Error::Name);
-    }
-    Ok(name)
+        .ok_or(CommandError::Name)?
+        .parse()
+        .map_err(|_| CommandError::Name)
 }
 
-pub(crate) fn frontmatter(source: &str) -> Result<(&str, &str), Error> {
+pub(crate) fn frontmatter(source: &str) -> Result<(&str, &str), CommandError> {
     let text = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut lines = text.split_inclusive('\n');
-    let first = lines.next().ok_or(Error::Delimiter("opening"))?;
+    let first = lines.next().ok_or(CommandError::Delimiter("opening"))?;
     if first.trim_end() != "---" {
-        return Err(Error::Delimiter("opening"));
+        return Err(CommandError::Delimiter("opening"));
     }
     let mut offset = first.len();
     for line in lines {
@@ -113,7 +176,7 @@ pub(crate) fn frontmatter(source: &str) -> Result<(&str, &str), Error> {
         }
         offset += line.len();
     }
-    Err(Error::Delimiter("closing"))
+    Err(CommandError::Delimiter("closing"))
 }
 
 impl Command {
@@ -123,23 +186,23 @@ impl Command {
     /// # Errors
     ///
     /// Reports the field, schema, or template that fails validation.
-    pub fn parse(path: &Path, source: &str) -> Result<Self, Error> {
-        let name = definition_name(path)?;
+    pub fn parse(path: &Path, source: &str) -> Result<Self, CommandError> {
+        let name: CommandName = definition_name(path)?;
         let (header, body) = frontmatter(source)?;
         let metadata: Metadata =
-            serde_saphyr::from_str(header).map_err(|e| Error::Yaml(Box::new(e)))?;
+            serde_saphyr::from_str(header).map_err(|e| CommandError::Yaml(Box::new(e)))?;
         if metadata.description.trim().is_empty() {
-            return Err(Error::Empty("description"));
+            return Err(CommandError::Empty("description"));
         }
         if body.trim().is_empty() {
-            return Err(Error::Empty("goal"));
+            return Err(CommandError::Empty("goal"));
         }
         for (field, values) in [
             ("capabilities", &metadata.capabilities),
             ("tool_grants", &metadata.tool_grants),
         ] {
             if values.iter().any(|v| v.trim().is_empty()) {
-                return Err(Error::Empty(field));
+                return Err(CommandError::Empty(field));
             }
         }
         if let Some(schema) = &metadata.result_contract {
@@ -158,7 +221,7 @@ impl Command {
             },
         )?;
         Ok(Self {
-            name: name.to_owned(),
+            name,
             source: source.into(),
             metadata,
             reference,
@@ -167,7 +230,7 @@ impl Command {
     }
 
     pub(crate) fn imported(
-        name: String,
+        name: CommandName,
         source: &str,
         metadata: Metadata,
         reference: TemplateRef,
@@ -190,7 +253,7 @@ impl Command {
 
     /// Name used after the leading slash.
     #[must_use]
-    pub fn name(&self) -> &str {
+    pub const fn name(&self) -> &CommandName {
         &self.name
     }
 
@@ -205,7 +268,7 @@ impl Command {
     /// # Errors
     ///
     /// An unavailable argument, a template error or an empty rendered goal.
-    pub fn render(&self, args: &[String]) -> Result<RenderedCommand, Error> {
+    pub fn render(&self, args: &[String]) -> Result<RenderedCommand, CommandError> {
         match &self.body {
             Body::Native(_) => self.render_with_input(args, ""),
             Body::Claude(_) => self.render_with_input(args, &args.join(" ")),
@@ -223,7 +286,7 @@ impl Command {
         &self,
         args: &[String],
         input: &str,
-    ) -> Result<RenderedCommand, Error> {
+    ) -> Result<RenderedCommand, CommandError> {
         #[derive(Serialize)]
         struct Arguments<'a> {
             args: &'a [String],
@@ -237,7 +300,7 @@ impl Command {
             Body::Claude(body) => body.render(args, input),
         };
         if goal.trim().is_empty() {
-            return Err(Error::Empty("rendered goal"));
+            return Err(CommandError::Empty("rendered goal"));
         }
         Ok(RenderedCommand {
             goal,

@@ -107,7 +107,12 @@ pub(crate) fn run(args: &InspectArgs, out: &mut impl Write) -> Result<()> {
             args.session.is_none(),
             "inspect git takes a checkout directory and no session ID"
         );
-        let git = verona_checkpoint::git::inspect(cwd)?;
+        let git = verona_checkpoint::git::inspect(cwd)?.with_context(|| {
+            format!(
+                "the directory {} is not in a Git working tree",
+                cwd.display()
+            )
+        })?;
         if args.json {
             return write_json(out, &git);
         }
@@ -124,7 +129,7 @@ pub(crate) fn run(args: &InspectArgs, out: &mut impl Write) -> Result<()> {
         writeln!(out, "{git}")?;
         return Ok(());
     }
-    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(cwd)?);
+    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(cwd)?)?;
     inspect(project.dir(), args, out)
 }
 
@@ -463,7 +468,7 @@ fn context_row<'a>(
             let item: Item = serde_json::from_slice(&object(objects, *content_ref)?.bytes)
                 .with_context(|| format!("decoding content of entry {}", entry.id()))?;
             (
-                RequestCosts::item_tokens(&item, estimator),
+                RequestCosts::item_tokens(&item, estimator).get(),
                 Some(serde_json::to_value(item)?),
             )
         }
@@ -485,7 +490,7 @@ fn context_row<'a>(
                 Some(r) => {
                     let text = ScopeText::read(objects, r)?;
                     (
-                        estimator.count_text(&text.raw).tokens,
+                        estimator.count_text(&text.raw).tokens.get(),
                         Some(Value::String(text.render(json_output, || {
                             model_projection(outcome, projection)
                         }))),
@@ -506,7 +511,7 @@ fn context_row<'a>(
             .with_context(|| format!("decoding capability of entry {}", entry.id()))?
             .item;
             (
-                RequestCosts::item_tokens(&item, estimator),
+                RequestCosts::item_tokens(&item, estimator).get(),
                 Some(serde_json::to_value(item)?),
             )
         }

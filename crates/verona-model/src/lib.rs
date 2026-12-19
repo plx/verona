@@ -31,6 +31,8 @@ pub mod rewind;
 pub mod scope;
 pub mod session;
 pub mod state;
+#[cfg(test)]
+pub(crate) mod testing;
 pub mod transition;
 pub mod tree;
 pub mod unwind;

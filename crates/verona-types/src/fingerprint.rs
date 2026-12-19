@@ -9,7 +9,19 @@
 //! and names it. Its `FromStr` and deserializer accept only that form, so a
 //! malformed value fails where it is read, not where it is used.
 //!
-//! - [`McpDescriptionId`]: bare hex, the digest's own serde form.
+//! - [`McpDescriptionId`], the fingerprint of an MCP tool description that a
+//!   remembered approval is pinned to: bare hex, the digest's own serde
+//!   form.
+//!
+//! # Rules
+//!
+//! - A fingerprint keeps the text form its values were stored in before it
+//!   was typed, and its doc names that form, what was hashed and where it is
+//!   stored. `FromStr` and `Deserialize` accept only that form.
+//! - Its tests read a value in that form back to the same text and reject
+//!   malformed ones.
+//! - [`McpDescriptionId`] stays bare hex: settings files, journals and
+//!   preambles hold it.
 
 use std::borrow::Cow;
 use std::fmt;

@@ -300,7 +300,10 @@ mod tests {
         cache.count_with_digest(&est, digest, "text");
         cache.count_with_digest(&est, digest, "text");
         assert_eq!(est.calls(), 1);
-        assert_eq!(cache.get(digest, est.family()).map(|e| e.tokens), Some(2));
+        assert_eq!(
+            cache.get(digest, est.family()).map(|e| e.tokens.get()),
+            Some(2)
+        );
     }
 
     #[test]
@@ -360,7 +363,10 @@ mod tests {
         cache.count_text(&est, "text");
         // The object store's address of the same text finds the count.
         let stored = Blake3Digest::of(b"text");
-        assert_eq!(cache.get(stored, est.family()).map(|e| e.tokens), Some(2));
+        assert_eq!(
+            cache.get(stored, est.family()).map(|e| e.tokens.get()),
+            Some(2)
+        );
         cache.count_with_digest(&est, stored, "text");
         assert_eq!(est.calls(), 1);
     }

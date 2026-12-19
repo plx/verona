@@ -189,8 +189,8 @@ async fn invalid_frames_and_unadvertised_methods_leave_the_connection_usable() {
 async fn editor_can_approve_an_actual_tool_see_its_diff_and_reload_the_saved_session() {
     let provider = write_provider(2).await;
     let fixture = Fixture::new();
-    policy(&fixture.0);
-    let cwd = fixture.0.canonicalize().unwrap();
+    policy(&fixture.root);
+    let cwd = fixture.root.canonicalize().unwrap();
     let mut editor = Editor::start(&fixture, &provider.uri());
     editor.init().await;
     let opened = editor
@@ -277,8 +277,8 @@ async fn editor_can_approve_an_actual_tool_see_its_diff_and_reload_the_saved_ses
 async fn editor_cancel_settles_the_prompt_while_the_permission_dialog_is_open() {
     let provider = write_provider(1).await;
     let fixture = Fixture::new();
-    policy(&fixture.0);
-    let cwd = fixture.0.canonicalize().unwrap();
+    policy(&fixture.root);
+    let cwd = fixture.root.canonicalize().unwrap();
     let mut editor = Editor::start(&fixture, &provider.uri());
     editor.init().await;
     let session = editor
@@ -304,9 +304,10 @@ async fn editor_cancel_settles_the_prompt_while_the_permission_dialog_is_open() 
 #[tokio::test]
 #[ignore = "just acp-conformance builds the pinned SDK in its own Cargo workspace"]
 async fn pinned_official_editor() {
-    let provider = write_provider(2).await;
+    // An approved turn, then a cancelled turn whose dialog Verona withdraws.
+    let provider = write_provider(3).await;
     let fixture = Fixture::new();
-    policy(&fixture.0);
+    policy(&fixture.root);
     trust(&fixture, "--yes").await;
     let client = std::env::var_os("VERONA_ACP_TEST_CLIENT").expect("path to pinned ACP SDK client");
     let mut command = fixture.process(&provider.uri(), &client);
@@ -326,7 +327,7 @@ async fn pinned_official_editor() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        std::fs::read_to_string(fixture.0.join("hello.txt")).unwrap(),
+        std::fs::read_to_string(fixture.root.join("hello.txt")).unwrap(),
         "hello\n"
     );
     for request in provider.received_requests().await.unwrap() {
@@ -345,7 +346,7 @@ async fn a_stop_sequence_ends_the_editor_turn() {
         .mount(&provider)
         .await;
     let fixture = Fixture::new();
-    let cwd = fixture.0.canonicalize().unwrap();
+    let cwd = fixture.root.canonicalize().unwrap();
     let mut editor = Editor::start(&fixture, &provider.uri());
     editor.init().await;
     let session = editor
@@ -369,8 +370,8 @@ async fn denied_and_unrecognized_permission_choices_leave_the_workspace_untouche
     let provider = write_provider(4).await;
     for option in ["deny", "unknown"] {
         let fixture = Fixture::new();
-        policy(&fixture.0);
-        let cwd = fixture.0.canonicalize().unwrap();
+        policy(&fixture.root);
+        let cwd = fixture.root.canonicalize().unwrap();
         let mut editor = Editor::start(&fixture, &provider.uri());
         editor.init().await;
         let session = editor
@@ -426,7 +427,7 @@ async fn slow_attachment_can_be_cancelled_while_the_same_editor_opens_another_se
         .mount(&attachment)
         .await;
     let fixture = Fixture::new();
-    let cwd = fixture.0.canonicalize().unwrap();
+    let cwd = fixture.root.canonicalize().unwrap();
     let mut editor = Editor::start(&fixture, &provider.uri());
     editor.init().await;
     let session = editor

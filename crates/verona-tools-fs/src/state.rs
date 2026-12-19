@@ -126,7 +126,6 @@ pub enum WriteCheck {
 /// Why a write was refused: the agent's view of the file is missing or out
 /// of date. The messages are written for the model.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum StaleFile {
     /// The file exists but was never read.
     #[error("{} has not been read yet. Read it before changing it.", path.display())]

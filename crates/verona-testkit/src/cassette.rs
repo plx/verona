@@ -68,6 +68,8 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
 
+use crate::env;
+
 /// The cassette format version this module reads and writes.
 pub const CASSETTE_VERSION: u32 = 1;
 
@@ -76,11 +78,13 @@ pub const REDACTED: &str = "[REDACTED]";
 
 /// The environment variable that switches [`CassetteSession`] to recording.
 ///
-/// Any value other than empty, `0`, `false`, `no` or `off` records.
+/// It is read with [`env::flag`]: any value other than empty, `0`, `false`,
+/// `no` or `off` records.
 pub const RECORD_ENV: &str = "VERONA_RECORD";
 
-/// The environment variable CI systems set. When it is set to anything other
-/// than empty, `0`, `false`, `no` or `off`, recording is refused.
+/// The environment variable CI systems set. It is read with [`env::flag`]:
+/// when it is set to anything other than empty, `0`, `false`, `no` or `off`,
+/// recording is refused.
 pub const CI_ENV: &str = "CI";
 
 /// A header the cassette servers add to responses they make up themselves,
@@ -666,34 +670,29 @@ impl Mode {
     /// [`CassetteError::RecordingInCi`] when recording is asked for and
     /// [`CI_ENV`] is set.
     pub fn from_env() -> Result<Self, CassetteError> {
-        Self::resolve(
-            std::env::var(RECORD_ENV).ok().as_deref(),
-            std::env::var(CI_ENV).ok().as_deref(),
-        )
+        Self::from_switches(env::flag(RECORD_ENV), env::flag(CI_ENV))
     }
 
-    /// The mode for the given values of [`RECORD_ENV`] and [`CI_ENV`].
+    /// The mode for the given values of [`RECORD_ENV`] and [`CI_ENV`], `None`
+    /// for a variable that is unset. Each is read as [`env::flag`] reads it.
     ///
     /// # Errors
     ///
     /// [`CassetteError::RecordingInCi`] when `record` and `ci` are both set.
     pub fn resolve(record: Option<&str>, ci: Option<&str>) -> Result<Self, CassetteError> {
-        if !is_set(record) {
+        Self::from_switches(env::is_on(record), env::is_on(ci))
+    }
+
+    /// The mode for the given states of the two switches.
+    fn from_switches(record: bool, ci: bool) -> Result<Self, CassetteError> {
+        if !record {
             Ok(Self::Replay)
-        } else if is_set(ci) {
+        } else if ci {
             Err(CassetteError::RecordingInCi)
         } else {
             Ok(Self::Record)
         }
     }
-}
-
-/// Whether a flag variable is set to something other than a "no" value.
-fn is_set(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
-        let value = value.trim().to_ascii_lowercase();
-        !matches!(value.as_str(), "" | "0" | "false" | "no" | "off")
-    })
 }
 
 /// An error from loading, saving, recording or replaying a cassette.
@@ -1325,7 +1324,7 @@ impl CassetteSession {
                 Ok(Self::Replay(ReplayServer::start(cassette, &config).await?))
             }
             Mode::Record => {
-                if is_set(std::env::var(CI_ENV).ok().as_deref()) {
+                if env::flag(CI_ENV) {
                     return Err(CassetteError::RecordingInCi);
                 }
                 let client =
@@ -1378,6 +1377,9 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+
+    /// More than any response these tests read.
+    const BODY_LIMIT: usize = 64 * 1024;
 
     const SSE: &str = "event: message_start\ndata: {\"type\":\"message_start\"}\n\n\
                        event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
@@ -1436,12 +1438,6 @@ mod tests {
         }
     }
 
-    fn scratch_path(name: &str) -> PathBuf {
-        std::env::temp_dir()
-            .join(format!("verona-cassette-{}", std::process::id()))
-            .join(name)
-    }
-
     #[tokio::test]
     async fn record_then_replay_round_trip() {
         let upstream = MockServer::start().await;
@@ -1473,7 +1469,7 @@ mod tests {
         .await
         .expect("tape request succeeds");
         assert_eq!(response.request_id(), Some("req_123"));
-        assert_eq!(response.text().await.expect("body"), SSE);
+        assert_eq!(response.text_limited(BODY_LIMIT).await.expect("body"), SSE);
         let tape = recorder.finish();
 
         // The upstream saw exactly one request; replay must not reach it.
@@ -1498,7 +1494,8 @@ mod tests {
         assert_eq!(only.response.body(), SSE.as_bytes());
 
         // Through the file format and back.
-        let path = scratch_path("round-trip/cassette.json");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("round-trip/cassette.json");
         tape.save(&path).expect("saves");
         let loaded = Cassette::load(&path).expect("loads");
         assert_eq!(loaded, tape);
@@ -1531,9 +1528,8 @@ mod tests {
                 .map(HeaderValue::as_bytes),
             Some(&b"text/event-stream"[..])
         );
-        assert_eq!(response.text().await.expect("body"), SSE);
+        assert_eq!(response.text_limited(BODY_LIMIT).await.expect("body"), SSE);
         session.finish().expect("every interaction played");
-        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]
@@ -1683,7 +1679,10 @@ mod tests {
             let response = post(&client, format!("{}{path}", server.uri()), &[], "")
                 .await
                 .expect("in order");
-            assert_eq!(response.text().await.expect("body"), expected);
+            assert_eq!(
+                response.text_limited(BODY_LIMIT).await.expect("body"),
+                expected
+            );
         }
         assert_eq!(server.played(), 2);
         assert!(
@@ -1723,7 +1722,10 @@ mod tests {
             let response = post(&client, format!("{}{path}", server.uri()), &[], "different")
                 .await
                 .expect("matches loosely");
-            assert_eq!(response.text().await.expect("body"), expected);
+            assert_eq!(
+                response.text_limited(BODY_LIMIT).await.expect("body"),
+                expected
+            );
         }
         // Each interaction plays once.
         post(&client, format!("{}/second", server.uri()), &[], "")
@@ -1757,7 +1759,10 @@ mod tests {
         let response = post(&client, format!("{}/stream", server.uri()), &[], "")
             .await
             .expect("replays");
-        let body = response.bytes().await.expect("whole body");
+        let body = response
+            .bytes_limited(BODY_LIMIT)
+            .await
+            .expect("whole body");
         assert_eq!(&body[..], b"data: 1\n\ndata: 2\n\n\xff\xfe");
 
         let response = post(&client, format!("{}/broken", server.uri()), &[], "")
@@ -1779,9 +1784,10 @@ mod tests {
 
     #[tokio::test]
     async fn replaying_a_missing_cassette_says_how_to_record() {
+        let dir = tempfile::tempdir().expect("temp dir");
         let error = CassetteSession::start_with_mode(
             Mode::Replay,
-            scratch_path("does-not-exist.json"),
+            dir.path().join("does-not-exist.json"),
             "http://unused.invalid",
             CassetteConfig::default(),
         )
@@ -1923,7 +1929,12 @@ mod tests {
         let slow = tokio::spawn({
             let client = client.clone();
             let url = format!("{}/slow", recorder.uri());
-            async move { post(&client, url, &[], "").await?.text().await }
+            async move {
+                post(&client, url, &[], "")
+                    .await?
+                    .text_limited(BODY_LIMIT)
+                    .await
+            }
         });
         // Send the fast request only once the slow one has arrived.
         while recorder.cassette().interactions.is_empty() {
@@ -1932,7 +1943,7 @@ mod tests {
         let fast = post(&client, format!("{}/fast", recorder.uri()), &[], "")
             .await
             .expect("fast")
-            .text()
+            .text_limited(BODY_LIMIT)
             .await
             .expect("fast body");
         assert_eq!(fast, "fast");

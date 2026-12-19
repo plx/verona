@@ -44,7 +44,8 @@ target/debug/verona decision-eval replay --corpus "$f/seed-v1.json" \
   --min-probability 0.86 --min-confidence 0.80
 ```
 
-The second command changes both thresholds offline. The evidence answer had
+The second command changes both thresholds offline. Each flag takes a number
+from 0 to 1, and any other value is a usage error. The evidence answer had
 probability 0.871 and confidence 0.827. Lowering the probability cutoff from
 0.90 changes the hypothetical route on that case. A single case gives no
 estimate of the quality of either cutoff.

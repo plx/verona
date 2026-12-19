@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
 use verona_config::{load::Config, paths::StorageLayout};
 use verona_instructions::{
     InstructionScope, InstructionSnapshot,
-    layouts::{Harness, HarnessHomes, LayoutKind, LayoutPath, LayoutReport},
+    layouts::{Harness, LayoutKind, LayoutPath, LayoutReport},
 };
 use verona_mcp::config::{Enablement, MAX_MANIFEST_BYTES, ManifestError};
 use verona_skills::discover;
@@ -20,7 +20,7 @@ pub(super) fn check(
 ) -> anyhow::Result<()> {
     let settings = settings::instruction_settings(config, host)?;
     let claude = settings.sources.claude;
-    let homes = HarnessHomes::from_env();
+    let homes = settings::harness_homes();
     let loader = settings::instruction_loader(cwd, layout, settings, homes.clone());
     let plan = loader.plan()?;
     if claude {

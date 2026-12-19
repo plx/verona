@@ -28,10 +28,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use tempfile::TempPath;
 use verona_model::id::ObjectRef;
 use verona_types::Blake3Digest;
 
@@ -445,17 +445,22 @@ impl FsObjectStore {
         self.root.join(shard).join(rest)
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: the time only makes a temporary file name unique"
-    )]
-    fn temp_path(&self) -> PathBuf {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        staging_dir(&self.root).join(format!("{}-{nanos}-{n}.tmp", std::process::id()))
+    /// Creates a temporary file under `<root>/tmp/`, removed when the
+    /// returned path is dropped.
+    ///
+    /// The name is random, and the file is created only if no file has that
+    /// name; otherwise another name is tried. So a concurrent writer, in this
+    /// process or another, never shares the file, and a file that a crashed
+    /// writer left behind never blocks a write. The file has the permissions
+    /// `File::create` would give it, and the object it becomes keeps them.
+    fn temp_file(&self) -> io::Result<(File, TempPath)> {
+        let temp = tempfile::Builder::new()
+            .prefix("")
+            .suffix(".tmp")
+            .make_in(staging_dir(&self.root), |path| {
+                OpenOptions::new().write(true).create_new(true).open(path)
+            })?;
+        Ok(temp.into_parts())
     }
 
     /// Opens an object file and parses its header, leaving the reader at the
@@ -517,28 +522,21 @@ impl FsObjectStore {
             .ok_or_else(|| io::Error::other("object path has no parent"))?;
         fs::create_dir_all(shard)?;
 
-        let temp_path = self.temp_path();
-        let result = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp_path)?;
-            writeln!(file, "{FILE_MAGIC}")?;
-            writeln!(file, "{}", meta.media_type)?;
-            write_payload(&mut file)?;
-            file.sync_all()?;
-            drop(file);
-            // A hard link publishes the file atomically and, unlike a rename,
-            // fails instead of replacing a file another writer published
-            // first. That writer's metadata wins.
-            match fs::hard_link(&temp_path, &final_path) {
-                Ok(()) => Ok(true),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-                Err(err) => Err(err),
-            }
-        })();
-        let _ = fs::remove_file(&temp_path);
-        result
+        // Dropping `temp_path` removes the temporary file, however this ends.
+        let (mut file, temp_path) = self.temp_file()?;
+        writeln!(file, "{FILE_MAGIC}")?;
+        writeln!(file, "{}", meta.media_type)?;
+        write_payload(&mut file)?;
+        file.sync_all()?;
+        drop(file);
+        // A hard link publishes the file atomically and, unlike a rename,
+        // fails instead of replacing a file another writer published first.
+        // That writer's metadata wins.
+        match fs::hard_link(&temp_path, &final_path) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -550,7 +548,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 
 /// Directories cannot be opened for syncing on this platform.
 #[cfg(not(unix))]
-#[allow(
+#[expect(
     clippy::unnecessary_wraps,
     reason = "keeps the signature of the Unix version"
 )]
@@ -610,39 +608,7 @@ impl ObjectStore for FsObjectStore {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, reason = "a test fails on an unexpected error")]
-
     use super::*;
-
-    /// A fresh directory under the system temp dir, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the time only makes the test directory's name unique"
-        )]
-        fn new() -> Self {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "verona-objects-test-{}-{nanos}-{n}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     /// Deterministic pseudo-random bytes (xorshift), so large-blob tests do
     /// not compress or repeat trivially.
@@ -661,14 +627,14 @@ mod tests {
 
     fn each_store(test: impl Fn(&dyn ObjectStore)) {
         test(&MemoryObjectStore::new());
-        let dir = TempDir::new();
-        test(&FsObjectStore::open(dir.0.join("objects")).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        test(&FsObjectStore::open(dir.path().join("objects")).unwrap());
     }
 
     #[test]
     fn objects_live_under_their_bare_hex_digest() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let digest = store
             .put(&MediaType::TEXT_UTF8, b"hello")
             .unwrap()
@@ -676,7 +642,7 @@ mod tests {
             .digest;
         assert_eq!(digest, Blake3Digest::of(b"hello"));
         let path = dir
-            .0
+            .path()
             .join("ea")
             .join("8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f");
         assert_eq!(store.object_path(&digest), path);
@@ -789,8 +755,8 @@ mod tests {
 
     #[test]
     fn fs_store_keeps_one_file() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let mut digest = None;
         for _ in 0..3 {
             digest = Some(
@@ -804,7 +770,49 @@ mod tests {
         let path = store.object_path(&digest.unwrap());
         let shard = path.parent().unwrap();
         assert_eq!(fs::read_dir(shard).unwrap().count(), 1);
-        assert_eq!(fs::read_dir(staging_dir(&dir.0)).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(staging_dir(dir.path())).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_stray_temporary_file_neither_blocks_a_write_nor_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
+        // What a writer that crashed before removing its temporary file
+        // leaves behind, here under a name built from this process's id.
+        let stray = staging_dir(dir.path()).join(format!("{}-0.tmp", std::process::id()));
+        fs::write(&stray, b"left behind").unwrap();
+        for bytes in [&b"one"[..], b"two", b"three"] {
+            let digest = store
+                .put(&MediaType::OCTET_STREAM, bytes)
+                .unwrap()
+                .meta
+                .digest;
+            assert_eq!(store.get(&digest).unwrap().bytes, bytes);
+        }
+        let left: Vec<_> = fs::read_dir(staging_dir(dir.path()))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(left, [stray]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_object_file_has_the_permissions_of_a_created_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
+        let digest = store
+            .put(&MediaType::OCTET_STREAM, b"mode")
+            .unwrap()
+            .meta
+            .digest;
+        let created = dir.path().join("created");
+        File::create(&created).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+        // Not the owner-only mode a `tempfile` file is created with.
+        assert_eq!(mode(&store.object_path(&digest)), mode(&created));
     }
 
     #[test]
@@ -843,6 +851,10 @@ mod tests {
     #[expect(
         clippy::exit,
         reason = "the test reruns itself as a child process that exits to simulate a crash"
+    )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself as a child process and passes it the store root and phase in its environment"
     )]
     fn interrupted_large_write_can_be_reopened_and_retried() {
         use std::process::{Command, exit};
@@ -939,8 +951,8 @@ mod tests {
 
     #[test]
     fn fs_store_detects_flipped_byte() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let digest = store
             .put(&MediaType::TEXT_UTF8, b"payload")
             .unwrap()
@@ -966,8 +978,8 @@ mod tests {
 
     #[test]
     fn fs_store_detects_truncation() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let digest = store
             .put(&MediaType::TEXT_UTF8, b"payload")
             .unwrap()
@@ -984,8 +996,8 @@ mod tests {
 
     #[test]
     fn fs_store_detects_malformed_header() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let digest = store
             .put(&MediaType::TEXT_UTF8, b"payload")
             .unwrap()
@@ -1008,14 +1020,14 @@ mod tests {
 
     #[test]
     fn fs_store_reopens_with_existing_objects() {
-        let dir = TempDir::new();
-        let digest = FsObjectStore::open(&dir.0)
+        let dir = tempfile::tempdir().unwrap();
+        let digest = FsObjectStore::open(dir.path())
             .unwrap()
             .put(&MediaType::JSON, b"{\"a\":1}")
             .unwrap()
             .meta
             .digest;
-        let reopened = FsObjectStore::open(&dir.0).unwrap();
+        let reopened = FsObjectStore::open(dir.path()).unwrap();
         let object = reopened.get(&digest).unwrap();
         assert_eq!(object.bytes, b"{\"a\":1}");
         assert_eq!(object.meta.media_type, MediaType::JSON);
@@ -1024,8 +1036,8 @@ mod tests {
     #[test]
     fn racing_puts_agree_on_the_first_metadata() {
         for _ in 0..20 {
-            let dir = TempDir::new();
-            let store = Arc::new(FsObjectStore::open(&dir.0).unwrap());
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(FsObjectStore::open(dir.path()).unwrap());
             let barrier = Arc::new(std::sync::Barrier::new(8));
             let handles: Vec<_> = (0..8)
                 .map(|i| {
@@ -1043,14 +1055,14 @@ mod tests {
             assert_eq!(outcomes.iter().filter(|o| o.created).count(), 1);
             let stored = store.meta(&Blake3Digest::of(b"contested")).unwrap();
             assert!(outcomes.iter().all(|o| o.meta == stored));
-            assert_eq!(fs::read_dir(staging_dir(&dir.0)).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(staging_dir(dir.path())).unwrap().count(), 0);
         }
     }
 
     #[test]
     fn stores_are_usable_across_threads() {
-        let dir = TempDir::new();
-        let store: Arc<dyn ObjectStore> = Arc::new(FsObjectStore::open(&dir.0).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ObjectStore> = Arc::new(FsObjectStore::open(dir.path()).unwrap());
         let handles: Vec<_> = (0..8)
             .map(|i| {
                 let store = Arc::clone(&store);

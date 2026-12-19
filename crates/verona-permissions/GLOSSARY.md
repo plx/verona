@@ -24,8 +24,10 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Ceiling**: `Ceiling` (`disable_bypass`, `managed_allow_only`), managed
   policy's limits on the other layers. The CLI never sets it and never fills
   `Layer::Managed`; only tests do. #798 documents both as reserved for #138.
-- **Mode and decision**: `Mode` (`crates/verona-permissions/src/mode.rs`)
-  is the baseline for a call no rule settles. `Matcher::decide` returns a
+- **Mode and decision**: `PermissionMode`
+  (`crates/verona-types/src/permission.rs`, with the deprecated alias `Mode`
+  in `crates/verona-permissions/src/mode.rs`) is the baseline for a call no
+  rule settles. `Matcher::decide` returns a
   `Decision`: an effect, its `Reason`, and the mode applied and requested.
   The order of steps is in the module docs of
   `crates/verona-permissions/src/matcher.rs`.

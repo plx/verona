@@ -5,9 +5,11 @@
 //! trace, caused by the failed invocation. Neither creates a scope attempt.
 
 use std::collections::{BTreeSet, BinaryHeap};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use verona_model::apply::Payload;
 use verona_model::id::{InvocationId, ObjectRef, OperationId};
 use verona_model::invocation::{InvocationInput, InvocationProgress, InvocationProgressed};
@@ -17,9 +19,10 @@ use verona_provider::error::ProviderError;
 use verona_provider::event::DecodedResponse;
 use verona_provider::request::CanonicalRequest;
 use verona_provider::retry::{DelaySource, GiveUpReason, RetryPolicy, RetrySchedule};
-use verona_roles::role::RoleId;
+use verona_roles::resolve::ResolveError;
 use verona_tokens::endpoint::{InputEstimate, Reconciliation};
 use verona_tokens::estimator::EstimatorRegistry;
+use verona_types::{BilledTokens, ProviderId, RoleId};
 
 use crate::scheduler::TurnPolicy;
 
@@ -28,7 +31,6 @@ use crate::r#loop::{
 };
 use crate::roles::{HealthChange, RoleError, RoleProvider};
 use crate::session::EventDraft;
-use verona_roles::{prefs::ProviderId, resolve::ResolveError};
 
 /// Evidence from one observed dispatch of a frozen invocation input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,7 +39,8 @@ pub struct TransportAttempt {
     pub number: u32,
     /// The maximum number of sends the policy allowed for this provider.
     pub max_attempts: u32,
-    /// How long the transport ran before the result was observed.
+    /// How long the transport ran before the result was observed, by
+    /// tokio's clock, which a test can pause.
     pub elapsed: Duration,
     /// Comparison with this response's reported input usage, when available (#225).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -371,7 +374,9 @@ impl AgentLoop {
                 None
             },
             baseline,
-            estimated: baseline,
+            // No observation yet. `calibrate` below replaces this with the
+            // latest compatible one, if there is any.
+            estimated: baseline.as_uncalibrated_billed(),
         };
 
         // The epoch preamble fixes the tool set and the adapter version fixes the
@@ -413,6 +418,8 @@ impl AgentLoop {
 
     /// Send a tool-free auxiliary invocation without changing the context
     /// head or turning a model proposal into another operation (#274).
+    /// Cancelling `owner`, the token of the tool call that asked for it, also
+    /// stops the invocation.
     pub(crate) async fn send_summary(
         &mut self,
         dispatch: Dispatch,
@@ -420,9 +427,17 @@ impl AgentLoop {
         provider: &RoleProvider,
         request: LoweredRequest,
         estimate: &InputEstimate,
+        owner: &CancellationToken,
     ) -> Result<(EventRef, Option<ReceivedOutput>), LoopError> {
         let (observed, result) = self
-            .send_with_retry(dispatch, &choice.provider, provider, request, estimate)
+            .send_owned_with_retry(
+                dispatch,
+                &choice.provider,
+                provider,
+                request,
+                estimate,
+                Some(owner),
+            )
             .await?;
         match result {
             Ok(output) => Ok((observed, Some(output))),
@@ -434,17 +449,28 @@ impl AgentLoop {
         }
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: each attempt's duration in its transport record"
-    )]
     async fn send_with_retry(
+        &mut self,
+        dispatch: Dispatch,
+        provider_id: &ProviderId,
+        provider: &RoleProvider,
+        request: LoweredRequest,
+        estimate: &InputEstimate,
+    ) -> Result<(EventRef, Result<ReceivedOutput, Box<FailedTransport>>), LoopError> {
+        self.send_owned_with_retry(dispatch, provider_id, provider, request, estimate, None)
+            .await
+    }
+
+    /// As [`Self::send_with_retry`]. When a tool call started the invocation,
+    /// `owner` is that call's token and each attempt listens on a child of it.
+    async fn send_owned_with_retry(
         &mut self,
         mut dispatch: Dispatch,
         provider_id: &ProviderId,
         provider: &RoleProvider,
         request: LoweredRequest,
         estimate: &InputEstimate,
+        owner: Option<&CancellationToken>,
     ) -> Result<(EventRef, Result<ReceivedOutput, Box<FailedTransport>>), LoopError> {
         let invocation = dispatch.invocation;
         let recovery = self
@@ -457,7 +483,7 @@ impl AgentLoop {
             self.enter(LoopState::Streaming);
             let started = Instant::now();
             let result = self
-                .stream(dispatch, request.clone(), provider_id, provider)
+                .stream(dispatch, request.clone(), provider_id, provider, owner)
                 .await;
             let elapsed = started.elapsed();
             self.enter(LoopState::Committing);
@@ -581,7 +607,10 @@ impl AgentLoop {
 fn reconcile(estimate: &InputEstimate, response: &DecodedResponse) -> Option<Reconciliation> {
     response.usage.input_tokens?;
     let input = response.usage.total_input_tokens();
-    Some(estimate.reconcile(input, (input / 20).max(16)))
+    Some(estimate.reconcile(
+        BilledTokens::new(input),
+        BilledTokens::new((input / 20).max(16)),
+    ))
 }
 
 #[cfg(test)]

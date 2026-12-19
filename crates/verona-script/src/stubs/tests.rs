@@ -432,6 +432,10 @@ mod worker {
         host_calls: 4,
     };
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "VERONA_TEST_MONTY names the pinned worker for these opt-in tests"
+    )]
     fn runtime() -> MontyRuntime {
         let path = env::var_os("VERONA_TEST_MONTY").expect("run tests/worker/check.py");
         MontyRuntime::new(path, [12; 32]).unwrap()

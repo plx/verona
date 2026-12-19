@@ -1,11 +1,11 @@
 # Scoped Agent Harness: Core Data Model
-## Draft 0.3, revision 5: 10 December 2026
+## Draft 0.3, revision 6: 16 December 2026
 
 **Status:** Accepted as the basis for implementation on 10 December 2026. Type declarations and operations below are illustrative interfaces, not an implemented library. This draft supersedes 0.2. Changes from here on are made by editing this file, with the reason recorded in the change that makes them.
 
 ## 0. What changed since 0.2
 
-Draft 0.2 ended with a list of open questions. This draft records the answers given in discussion and what follows from them. Revision 2 also records the answers to the design questions that the first revision of 0.3 left open. Revision 3 records that the two proposals in 4.4 were accepted as drafted, which leaves no undiscussed proposal in the draft, and declares the shared reference types (3.2). Revision 4 says what answers a scope's entering tool call while the scope is open (4.4, 4.7, 13.2). A review of revision 3 found that the text left that call unanswered until the scope closed. Revision 5 fills gaps that the first implementation found: the stored form of an event (3.2), payloads for the session events (3.8), cancellation requests and the operation events (12.1, 12.2), the transfer of an operation to another session (12.2), and message presentation as a derived fact (12.3). The list of changes from 0.1 to 0.2 is in draft 0.2.
+Draft 0.2 ended with a list of open questions. This draft records the answers given in discussion and what follows from them. Revision 2 also records the answers to the design questions that the first revision of 0.3 left open. Revision 3 records that the two proposals in 4.4 were accepted as drafted, which leaves no undiscussed proposal in the draft, and declares the shared reference types (3.2). Revision 4 says what answers a scope's entering tool call while the scope is open (4.4, 4.7, 13.2). A review of revision 3 found that the text left that call unanswered until the scope closed. Revision 5 fills gaps that the first implementation found: the stored form of an event (3.2), payloads for the session events (3.8), cancellation requests and the operation events (12.1, 12.2), the transfer of an operation to another session (12.2), and message presentation as a derived fact (12.3). Revision 6 records the wire dialect an invocation input was lowered in, so that replay chooses conversation rules by format and not by adapter ID (13.1). The list of changes from 0.1 to 0.2 is in draft 0.2.
 
 - **Decided:** answered in discussion.
 - **Trial:** adopted as the starting point, with a named fallback if it goes badly (18.3).
@@ -1389,6 +1389,8 @@ When a pending message is selected for the model, commit its entry before starti
 The exact request also depends on the preamble, model settings, rendering decisions, and provider protocol.
 
 ~~~ts
+type WireDialect = "messages" | "responses" | "chat_completions" | "gemini";
+
 type InvocationInput = {
   invocation_id: InvocationId;
   context_revision_id: RevisionId;
@@ -1401,6 +1403,7 @@ type InvocationInput = {
 
   adapter_id: string;
   adapter_version: string;
+  wire_dialect?: WireDialect;       // The format the adapter lowered the request in.
   model_config_ref: ObjectRef;      // Model, effort, limits, and other request parameters.
 
   request_ref: ObjectRef;
@@ -1412,6 +1415,15 @@ type InvocationInput = {
 ~~~
 
 The frontier says which events were available to the preparation step. It does not claim that every earlier event was selected. The included-source list and frozen request establish the exact content prepared for dispatch.
+
+An adapter ID names an adapter instance, not the wire format it speaks. Several adapters share a format: Claude is served over Messages directly and through Bedrock and Vertex AI, and Azure OpenAI and Open Responses servers speak Responses. The wire dialect is the format the adapter declared for the invocation's model when the input was prepared. Its values are a closed set, one per format:
+
+- `messages`: Anthropic Messages.
+- `responses`: OpenAI Responses.
+- `chat_completions`: OpenAI-compatible Chat Completions.
+- `gemini`: Google Gemini `GenerateContent`.
+
+The format decides some conversation rules: whether a trace can be lowered as native blocks (9.3, 13.2) and when a protocol group is complete (4.4). Work that applies those rules to an earlier invocation, such as rendering a scope result for it or estimating what a cut bills again, takes them from the recorded dialect, never from the adapter ID. An input recorded without a dialect uses the fallback: the adapter ID `openai` means `responses`, and any other ID means `messages`. This was the harness's rule before inputs recorded their dialect.
 
 Store the semantic request body and its content dependencies, not authentication credentials or incidental transport secrets. Preserve opaque native blocks where required. Record outputs against the invocation input that generated them, even if the current head changes before the output is accepted.
 

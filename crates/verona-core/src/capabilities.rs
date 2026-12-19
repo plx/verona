@@ -14,17 +14,17 @@ use verona_model::{
     refs::ActorRef,
     transition::{self, Append},
 };
-use verona_provider::request::{RequestItem, SystemBlock, ToolLoad};
+use verona_provider::request::{PreambleSource, RequestItem, SystemBlock, ToolLoad};
 use verona_store::objects::{MediaType, ObjectError, ObjectStore};
 
-const INDEX_SOURCE: &str = "preamble:capability-index";
+const INDEX_SOURCE: PreambleSource<'static> = PreambleSource::Block("capability-index");
 
 /// Invalid definitions or failures recording a manual or its load.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum CapabilityRecordError {
     /// A capability definition or index was invalid.
     #[error(transparent)]
-    Manual(#[from] capability::Error),
+    Manual(#[from] capability::CapabilityError),
     /// A preamble already has a skill catalog.
     #[error("the preamble already has a recorded skill catalog")]
     AlreadyIndexed,
@@ -44,14 +44,20 @@ pub enum Error {
 /// # Errors
 ///
 /// Reports an invalid manual or a failed object write.
-pub fn store_manual(store: &dyn ObjectStore, manual: &Manual) -> Result<ObjectRef, Error> {
+pub fn store_manual(
+    store: &dyn ObjectStore,
+    manual: &Manual,
+) -> Result<ObjectRef, CapabilityRecordError> {
     manual.validate()?;
     let bytes = serde_json::to_vec(manual)?;
     let object = store.put(&MediaType::JSON, &bytes)?;
     Ok(object.meta.object_ref())
 }
 
-fn read_manual(store: &dyn ObjectStore, reference: ObjectRef) -> Result<Manual, Error> {
+fn read_manual(
+    store: &dyn ObjectStore,
+    reference: ObjectRef,
+) -> Result<Manual, CapabilityRecordError> {
     let object = store.get(reference.as_digest())?;
     let manual: Manual = serde_json::from_slice(&object.bytes)?;
     manual.validate()?;
@@ -70,7 +76,7 @@ impl RequestPreamble {
         &mut self,
         store: &dyn ObjectStore,
         manuals: impl IntoIterator<Item = &'a Manual>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), CapabilityRecordError> {
         let mut next = self.capability_index.clone();
         for manual in manuals {
             let reference = store_manual(store, manual)?;
@@ -92,16 +98,16 @@ impl RequestPreamble {
         store: &dyn ObjectStore,
         discovery: &verona_skills::discover::Discovery,
         max_listing_bytes: usize,
-    ) -> Result<ObjectRef, Error> {
+    ) -> Result<ObjectRef, CapabilityRecordError> {
         use verona_skills::snapshot::{Inclusion, Snapshot};
         if self.skill_catalog_ref.is_some() {
-            return Err(Error::AlreadyIndexed);
+            return Err(CapabilityRecordError::AlreadyIndexed);
         }
         let mut next = self.capability_index.clone();
         let snapshot = Snapshot::capture(
             discovery,
             max_listing_bytes,
-            |manual, inclusion| -> Result<_, Error> {
+            |manual, inclusion| -> Result<_, CapabilityRecordError> {
                 let reference = store_manual(store, manual)?;
                 if inclusion == Inclusion::Listed {
                     next.insert(manual, reference)?;
@@ -124,7 +130,7 @@ impl RequestPreamble {
                 .base
                 .system
                 .iter_mut()
-                .find(|b| b.source.as_str() == INDEX_SOURCE)
+                .find(|b| b.source.as_preamble() == Some(INDEX_SOURCE))
             {
                 *old = block;
             } else {
@@ -161,7 +167,7 @@ impl Session {
         action: CapabilityAction,
         retention: Retention,
         actor: ActorRef,
-    ) -> Result<EntryId, Error> {
+    ) -> Result<EntryId, CapabilityRecordError> {
         read_manual(self.store(), reference)?;
         if self.epoch().is_none() {
             return Err(SessionError::NoEpoch.into());

@@ -20,7 +20,10 @@ use verona_credentials::{
         mcp::{ClientMetadata, ServerMetadata, Target, TokenStore},
     },
 };
-use verona_tools::{context::ToolContext, source::ToolSource};
+use verona_tools::{
+    context::{ToolContext, test_operation_id},
+    source::ToolSource,
+};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{method, path},
@@ -207,7 +210,7 @@ async fn approved_remote_source_signs_in_reuses_the_grant_and_reauthorizes_a_rej
     assert_eq!(prompts.load(Ordering::SeqCst), 1);
     revoked.store(true, Ordering::SeqCst);
     let response = second
-        .call("probe", &ToolContext::new("probe"), json!({}))
+        .call("probe", &ToolContext::new(test_operation_id(1)), json!({}))
         .await
         .unwrap();
     assert_eq!(response.joined_text(), "received");

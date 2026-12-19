@@ -32,13 +32,14 @@ use async_trait::async_trait;
 use globset::{GlobBuilder, GlobMatcher};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_exec::env::{EnvError, Environment, FileKind};
-use verona_tools::context::{CancellationToken, ToolContext};
+use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
-use crate::ignore::{IgnoreOptions, IgnoreStatus};
+use crate::ignore::{AgentAccess, IgnoreOptions};
 
 /// The order glob results are reported in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -253,7 +254,6 @@ impl Tool for GlobTool {
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
         let ignore = walk_options(&self.config.ignore, args.include_ignored);
         refuse_agent_ignored(env.as_ref(), &dir, path_arg, &ignore).await?;
-        let root = env.roots().primary().to_path_buf();
         ctx.check_cancelled()?;
 
         let scan = GlobScan {
@@ -272,9 +272,9 @@ impl Tool for GlobTool {
         let paths: Vec<String> = found
             .paths
             .iter()
-            .map(|path| display_path(&root, path))
+            .map(|path| env.roots().display(path))
             .collect();
-        let shown_dir = display_path(&root, &dir);
+        let shown_dir = env.roots().display(&dir);
         let truncated = found.total > paths.len();
 
         let mut text = String::new();
@@ -503,7 +503,13 @@ pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<Pat
         EnvError::InvalidPath { reason, .. } => {
             ToolError::invalid_arguments(format!("`path` is invalid: {reason}"))
         }
-        other => ToolError::failed(format!("Cannot open `{path}`: {other}.")),
+        other @ (EnvError::IsADirectory { .. }
+        | EnvError::NotADirectory { .. }
+        | EnvError::PermissionDenied { .. }
+        | EnvError::Unsupported { .. }
+        | EnvError::Io { .. }
+        | EnvError::Backend(_)
+        | EnvError::Process(_)) => ToolError::failed(format!("Cannot open `{path}`: {other}.")),
     };
     let resolved = env.resolve(Path::new(path)).map_err(fail)?;
     let metadata = env.metadata(&resolved).await.map_err(fail)?;
@@ -521,36 +527,19 @@ pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<Pat
 /// A walk applies ignore rules only below its starting directory, so naming
 /// an ignored directory would otherwise list its contents. That is fine for
 /// `.gitignore` rules, which only keep files out of searches, but the agent
-/// ignore file asks to keep the agent away altogether. The directory is
-/// checked against the rules of the environment root that contains it.
+/// ignore file asks to keep the agent away altogether. The directory goes
+/// through [`IgnoreOptions::refuse_agent_ignored`], the check every
+/// path-taking tool makes, so a link to an excluded directory is refused
+/// too.
 pub(crate) async fn refuse_agent_ignored(
     env: &dyn Environment,
     dir: &Path,
     path: &str,
     options: &IgnoreOptions,
 ) -> Result<(), ToolError> {
-    if options.agent_ignore_file.is_none() {
-        return Ok(());
-    }
-    let Some(root) = env
-        .roots()
-        .iter()
-        .filter(|root| dir.starts_with(root))
-        .max_by_key(|root| root.components().count())
-        .map(Path::to_path_buf)
-    else {
-        return Ok(());
-    };
-    let dir = dir.to_path_buf();
-    let options = options.clone();
-    let status = run_blocking(move || Ok(options.matcher(root).check(&dir, true))).await?;
-    if status == IgnoreStatus::AgentIgnored {
-        Err(ToolError::permission_denied(format!(
-            "`{path}` is excluded by the agent ignore file."
-        )))
-    } else {
-        Ok(())
-    }
+    options
+        .refuse_agent_ignored(env, dir, true, path, AgentAccess::Read)
+        .await
 }
 
 /// The ignore rules for one call: the configured ones, or with
@@ -579,17 +568,6 @@ where
     tokio::task::spawn_blocking(walk)
         .await
         .map_err(|err| ToolError::failed(format!("The directory walk failed: {err}")))?
-}
-
-/// A path for the model: relative to the workspace root with `/`
-/// separators, `.` for the root itself, or absolute when the path is in
-/// another root.
-pub(crate) fn display_path(root: &Path, path: &Path) -> String {
-    match path.strip_prefix(root) {
-        Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
-        Ok(relative) => slash_path(relative),
-        Err(_) => path.display().to_string(),
-    }
 }
 
 /// A relative path joined with `/`, whatever the platform's separator.
@@ -622,45 +600,33 @@ pub(crate) fn walk_errors_notice(errors: usize, first: Option<&str>) -> Option<S
 #[cfg(test)]
 pub(crate) mod tests {
     use std::fs;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use verona_exec::local::LocalEnvironment;
-    use verona_tools::context::EnvironmentHandle;
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
 
     use super::*;
 
-    /// A temporary directory, removed on drop.
-    pub(crate) struct TempDir(pub(crate) PathBuf);
+    /// A temporary workspace, removed on drop.
+    pub(crate) struct Workspace(tempfile::TempDir);
 
-    impl TempDir {
+    impl Workspace {
         pub(crate) fn new() -> Self {
-            static COUNTER: AtomicUsize = AtomicUsize::new(0);
-            let name = format!(
-                "verona-glob-test-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed)
-            );
-            let path = std::env::temp_dir().join(name);
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).expect("create temp dir");
-            Self(path)
+            Self(tempfile::tempdir().expect("create temp dir"))
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            self.0.path()
         }
 
         pub(crate) fn write(&self, relative: &str, contents: &str) {
-            let path = self.0.join(relative);
+            let path = self.path().join(relative);
             fs::create_dir_all(path.parent().expect("has parent")).expect("create parent");
             fs::write(path, contents).expect("write file");
         }
 
         pub(crate) fn mkdir(&self, relative: &str) {
-            fs::create_dir_all(self.0.join(relative)).expect("create dir");
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            fs::create_dir_all(self.path().join(relative)).expect("create dir");
         }
     }
 
@@ -676,12 +642,12 @@ pub(crate) mod tests {
     pub(crate) fn context(root: &Path) -> ToolContext {
         let env: Arc<dyn Environment> =
             Arc::new(LocalEnvironment::new(root).expect("local environment"));
-        ToolContext::new("op").with_environment(EnvironmentHandle::new(env))
+        ToolContext::new(test_operation_id(1)).with_environment(EnvironmentHandle::new(env))
     }
 
     /// A repository with ignored, hidden, agent-ignored and nested files.
-    fn sample_repo() -> TempDir {
-        let dir = TempDir::new();
+    fn sample_repo() -> Workspace {
+        let dir = Workspace::new();
         dir.mkdir(".git");
         dir.write(".gitignore", "target/\n*.log\n");
         dir.write(".veronaignore", "secrets/\n");
@@ -722,7 +688,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn recursive_pattern_respects_ignore_rules_and_sorts_by_path() {
         let repo = sample_repo();
-        let result = glob(&repo.0, json!({"pattern": "**/*.rs"})).await;
+        let result = glob(repo.path(), json!({"pattern": "**/*.rs"})).await;
         assert!(!result.is_error, "{}", result.joined_text());
         // `src/a/deep.rs` comes before `src/a-b.rs`: paths sort component
         // by component, not as plain strings.
@@ -744,11 +710,11 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn star_stays_within_one_segment() {
         let repo = sample_repo();
-        let result = glob(&repo.0, json!({"pattern": "*.rs"})).await;
+        let result = glob(repo.path(), json!({"pattern": "*.rs"})).await;
         assert_eq!(paths(&result), ["build.rs"]);
-        let result = glob(&repo.0, json!({"pattern": "src/*.rs"})).await;
+        let result = glob(repo.path(), json!({"pattern": "src/*.rs"})).await;
         assert_eq!(paths(&result), ["src/a-b.rs", "src/lib.rs", "src/main.rs"]);
-        let result = glob(&repo.0, json!({"pattern": "./src/{lib,main}.rs"})).await;
+        let result = glob(repo.path(), json!({"pattern": "./src/{lib,main}.rs"})).await;
         assert_eq!(paths(&result), ["src/lib.rs", "src/main.rs"]);
     }
 
@@ -756,7 +722,7 @@ pub(crate) mod tests {
     async fn include_ignored_shows_hidden_and_gitignored_but_not_agent_ignored() {
         let repo = sample_repo();
         let result = glob(
-            &repo.0,
+            repo.path(),
             json!({"pattern": "**/*.rs", "include_ignored": true}),
         )
         .await;
@@ -773,21 +739,36 @@ pub(crate) mod tests {
             ]
         );
         let result = glob(
-            &repo.0,
+            repo.path(),
             json!({"pattern": ".github/**", "include_ignored": true}),
         )
         .await;
         assert_eq!(paths(&result), [".github/workflows/ci.yml"]);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_to_an_agent_ignored_directory_is_not_walked() {
+        let repo = sample_repo();
+        std::os::unix::fs::symlink("secrets", repo.path().join("door")).expect("link");
+        for path in ["secrets", "door"] {
+            let result = glob(repo.path(), json!({"pattern": "**", "path": path})).await;
+            assert!(
+                result.joined_text().starts_with("Permission denied:"),
+                "{path}: {}",
+                result.joined_text()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn path_scopes_the_search_and_results_stay_workspace_relative() {
         let repo = sample_repo();
-        let result = glob(&repo.0, json!({"pattern": "*.rs", "path": "src"})).await;
+        let result = glob(repo.path(), json!({"pattern": "*.rs", "path": "src"})).await;
         assert_eq!(paths(&result), ["src/a-b.rs", "src/lib.rs", "src/main.rs"]);
-        let absolute = repo.0.join("src/a");
+        let absolute = repo.path().join("src/a");
         let result = glob(
-            &repo.0,
+            repo.path(),
             json!({"pattern": "**", "path": absolute.to_str().expect("utf-8")}),
         )
         .await;
@@ -797,7 +778,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn results_are_capped_with_a_notice() {
         let repo = sample_repo();
-        let result = glob(&repo.0, json!({"pattern": "**/*.rs", "limit": 2})).await;
+        let result = glob(repo.path(), json!({"pattern": "**/*.rs", "limit": 2})).await;
         assert!(!result.is_error);
         assert_eq!(paths(&result), ["build.rs", "src/a/deep.rs"]);
         let text = result.joined_text();
@@ -819,7 +800,7 @@ pub(crate) mod tests {
         });
         let result = small
             .call(
-                &context(&repo.0),
+                &context(repo.path()),
                 json!({"pattern": "**/*.rs", "limit": 50}),
             )
             .await
@@ -836,7 +817,7 @@ pub(crate) mod tests {
             ..GlobConfig::default()
         });
         let result = tool
-            .call(&context(&repo.0), json!({"pattern": "**"}))
+            .call(&context(repo.path()), json!({"pattern": "**"}))
             .await
             .expect("runs");
         let structured = result.structured.as_ref().expect("structured");
@@ -856,23 +837,23 @@ pub(crate) mod tests {
         reason = "the fixture's modification times are set relative to now"
     )]
     async fn modified_sort_puts_newest_first() {
-        let dir = TempDir::new();
+        let dir = Workspace::new();
         let base = SystemTime::now() - Duration::from_secs(1000);
         for (index, name) in ["b.txt", "a.txt", "c.txt", "d.txt"].iter().enumerate() {
             dir.write(name, "x");
             let file = fs::File::options()
                 .write(true)
-                .open(dir.0.join(name))
+                .open(dir.path().join(name))
                 .expect("open");
             let offset = [30, 10, 20, 20][index];
             file.set_modified(base + Duration::from_secs(offset))
                 .expect("set mtime");
         }
-        let result = glob(&dir.0, json!({"pattern": "*.txt", "sort": "modified"})).await;
+        let result = glob(dir.path(), json!({"pattern": "*.txt", "sort": "modified"})).await;
         // c and d share a time, so the path breaks the tie.
         assert_eq!(paths(&result), ["b.txt", "c.txt", "d.txt", "a.txt"]);
         let result = glob(
-            &dir.0,
+            dir.path(),
             json!({"pattern": "*.txt", "sort": "modified", "limit": 2}),
         )
         .await;
@@ -887,7 +868,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn no_matches_explains_what_was_skipped() {
         let repo = sample_repo();
-        let result = glob(&repo.0, json!({"pattern": "**/*.log"})).await;
+        let result = glob(repo.path(), json!({"pattern": "**/*.log"})).await;
         assert!(!result.is_error);
         assert_eq!(paths(&result), Vec::<String>::new());
         assert_eq!(
@@ -939,7 +920,7 @@ pub(crate) mod tests {
             ),
         ];
         for (args, expected) in cases {
-            let result = glob(&repo.0, args.clone()).await;
+            let result = glob(repo.path(), args.clone()).await;
             assert!(result.is_error, "{args}");
             assert!(
                 result.joined_text().starts_with(expected),
@@ -952,12 +933,15 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn needs_an_environment_and_honors_cancellation() {
         let result = tool()
-            .call(&ToolContext::new("op"), json!({"pattern": "*"}))
+            .call(
+                &ToolContext::new(test_operation_id(1)),
+                json!({"pattern": "*"}),
+            )
             .await;
         assert!(matches!(result, Err(ToolError::Failed { .. })));
 
         let repo = sample_repo();
-        let ctx = context(&repo.0);
+        let ctx = context(repo.path());
         ctx.cancellation().cancel();
         let result = tool().call(&ctx, json!({"pattern": "**"})).await;
         assert_eq!(result, Err(ToolError::Cancelled));
@@ -969,17 +953,6 @@ pub(crate) mod tests {
         assert_eq!(pattern_depth("src/*.rs"), Some(2));
         assert_eq!(pattern_depth("{a,b/c}/*.rs"), Some(3));
         assert_eq!(pattern_depth("src/**/*.rs"), None);
-    }
-
-    #[test]
-    fn display_paths_are_workspace_relative() {
-        let root = Path::new("/work");
-        assert_eq!(display_path(root, Path::new("/work")), ".");
-        assert_eq!(
-            display_path(root, Path::new("/work/src/lib.rs")),
-            "src/lib.rs"
-        );
-        assert_eq!(display_path(root, Path::new("/other/x")), "/other/x");
     }
 
     #[test]

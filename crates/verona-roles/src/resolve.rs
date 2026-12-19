@@ -39,12 +39,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use verona_catalog::model::ModelKind;
+use verona_types::{ModelId, ProviderId, RoleId};
 
 use crate::prefs::{
-    ModelId, Params, PreferenceSource, PrioritySource, ProviderId, ProviderPreferences,
-    ProviderPriority, RolePreference, SessionOverride, Settings,
+    Params, PreferenceSource, PrioritySource, ProviderPreferences, ProviderPriority,
+    RolePreference, SessionOverride, Settings,
 };
-use crate::role::{RoleDef, RoleId, RoleKind, RoleRequirements};
+use crate::role::{RoleDef, RoleRequirements};
 
 /// Whether a provider can be called right now.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -74,7 +76,7 @@ pub trait ProviderAvailability {
         &self,
         _provider: &ProviderId,
         _model: &ModelId,
-        _kind: RoleKind,
+        _kind: ModelKind,
     ) -> Availability {
         Availability::Available
     }
@@ -100,7 +102,7 @@ impl ProviderAvailability for BTreeSet<ProviderId> {
 #[serde(default)]
 pub struct ModelInfo {
     /// Whether the model is a language model or a decision model.
-    pub kind: RoleKind,
+    pub kind: ModelKind,
     /// The model supports tool calls.
     pub tools: bool,
     /// The model accepts image input.
@@ -116,7 +118,7 @@ impl ModelInfo {
     /// Lists what this model lacks to serve a role of `kind` with
     /// `requirements`. An empty list means the model qualifies.
     #[must_use]
-    pub fn unmet(&self, kind: RoleKind, requirements: &RoleRequirements) -> Vec<Unmet> {
+    pub fn unmet(&self, kind: ModelKind, requirements: &RoleRequirements) -> Vec<Unmet> {
         let mut unmet = Vec::new();
         if self.kind != kind {
             unmet.push(Unmet::Kind {
@@ -184,9 +186,9 @@ pub enum Unmet {
     /// The model is of the wrong kind.
     Kind {
         /// The kind the role needs.
-        required: RoleKind,
+        required: ModelKind,
         /// The model's kind.
-        found: RoleKind,
+        found: ModelKind,
     },
     /// The model does not support tool calls.
     Tools,
@@ -288,7 +290,7 @@ pub enum TraceStep {
         /// The role being tried.
         role: RoleId,
         /// The kind of model it needs.
-        kind: RoleKind,
+        kind: ModelKind,
         /// The requirements in force, including those of earlier roles in the
         /// chain.
         requirements: RoleRequirements,
@@ -519,8 +521,8 @@ fn join(providers: &[ProviderId]) -> String {
 ///
 /// ```
 /// use std::collections::{BTreeMap, BTreeSet};
-/// use verona_roles::prefs::ProviderId;
 /// use verona_roles::resolve::{ModelInfo, Resolver, ResolverInput};
+/// use verona_types::ProviderId;
 ///
 /// // A role nobody wrote code for, defined entirely in data.
 /// let input: ResolverInput = toml::from_str(r#"
@@ -669,7 +671,7 @@ impl<'a> Resolver<'a> {
     fn pinned(
         &self,
         role: &RoleId,
-        kind: RoleKind,
+        kind: ModelKind,
         requirements: &RoleRequirements,
         session: &'a SessionOverride,
         trace: &mut Trace,
@@ -700,7 +702,7 @@ impl<'a> Resolver<'a> {
     fn first_provider(
         &self,
         role: &RoleId,
-        kind: RoleKind,
+        kind: ModelKind,
         requirements: &RoleRequirements,
         providers: &[&'a ProviderId],
         trace: &mut Trace,
@@ -753,7 +755,7 @@ impl<'a> Resolver<'a> {
         &self,
         provider: &ProviderId,
         model: &ModelId,
-        kind: RoleKind,
+        kind: ModelKind,
         requirements: &RoleRequirements,
     ) -> Result<bool, SkipReason> {
         if let Availability::Unavailable { reason } =
@@ -832,7 +834,8 @@ fn dedup(order: &[ProviderId]) -> Vec<&ProviderId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prefs::{Effort, ParamValue};
+    use crate::prefs::ParamValue;
+    use verona_types::ReasoningEffort;
 
     /// A catalog with a large and a small model on two providers.
     ///
@@ -843,7 +846,7 @@ mod tests {
     /// - `acme/judge`: a decision model.
     fn catalog() -> BTreeMap<(ProviderId, ModelId), ModelInfo> {
         let llm = |tools, vision, reasoning, context| ModelInfo {
-            kind: RoleKind::Llm,
+            kind: ModelKind::Llm,
             tools,
             vision,
             reasoning,
@@ -869,7 +872,7 @@ mod tests {
             (
                 ("acme".into(), "judge".into()),
                 ModelInfo {
-                    kind: RoleKind::Decision,
+                    kind: ModelKind::Decision,
                     ..ModelInfo::default()
                 },
             ),
@@ -967,7 +970,7 @@ mod tests {
             (res.provider.as_str(), res.model.as_str()),
             ("openai", "big")
         );
-        assert_eq!(res.settings.effort, Some(Effort::Xhigh));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::Xhigh));
         // Anthropic is first in priority but has no preference for the role.
         assert_eq!(
             res.trace.skipped().collect::<Vec<_>>(),
@@ -986,7 +989,7 @@ mod tests {
             (res.provider.as_str(), res.model.as_str()),
             ("anthropic", "big")
         );
-        assert_eq!(res.settings.effort, Some(Effort::High));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::High));
         assert_eq!(res.trace.skipped().count(), 0);
         assert!(matches!(
             res.trace.steps().last(),
@@ -1006,7 +1009,7 @@ mod tests {
             (res.provider.as_str(), res.model.as_str()),
             ("openai", "big")
         );
-        assert_eq!(res.settings.effort, Some(Effort::Medium));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::Medium));
         assert_eq!(
             res.trace.skipped().collect::<Vec<_>>(),
             [(
@@ -1092,8 +1095,8 @@ mod tests {
             Some(&SkipReason::RequirementsUnmet {
                 model: "small".into(),
                 unmet: vec![Unmet::Kind {
-                    required: RoleKind::Decision,
-                    found: RoleKind::Llm
+                    required: ModelKind::Decision,
+                    found: ModelKind::Llm
                 }],
             })
         );
@@ -1289,7 +1292,7 @@ mod tests {
             (res.provider.as_str(), res.model.as_str()),
             ("openai", "small")
         );
-        assert_eq!(res.settings.effort, Some(Effort::Minimal));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::Minimal));
         assert!(matches!(
             res.trace.steps().last(),
             Some(TraceStep::Select {
@@ -1299,7 +1302,7 @@ mod tests {
         ));
         // A role the provider names still uses its own preference.
         let main = resolve(&input, "main").expect("resolves");
-        assert_eq!(main.settings.effort, Some(Effort::Medium));
+        assert_eq!(main.settings.effort, Some(ReasoningEffort::Medium));
     }
 
     #[test]
@@ -1349,7 +1352,7 @@ mod tests {
         // role's defaults win over its fallbacks', and the preference's
         // parameters win over every role default.
         let res = resolve(&input(""), "summarizer").expect("resolves");
-        assert_eq!(res.settings.effort, Some(Effort::High));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::High));
         assert_eq!(
             res.settings.params,
             Params::from([
@@ -1375,7 +1378,7 @@ mod tests {
             ("openai", "big")
         );
         // OpenAI's own preference names the same model, so its effort holds.
-        assert_eq!(res.settings.effort, Some(Effort::Medium));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::Medium));
         assert_eq!(
             res.settings.params["max_output_tokens"],
             ParamValue::Integer(64000)
@@ -1406,7 +1409,7 @@ mod tests {
             "#,
         );
         let res = resolve(&input, "main").expect("resolves");
-        assert_eq!(res.settings.effort, Some(Effort::Max));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::Max));
         assert_eq!(res.settings.params["temperature"], ParamValue::Float(1.0));
     }
 

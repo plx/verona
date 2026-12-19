@@ -130,7 +130,7 @@ fn prepare(client: &Vertex, request: &CanonicalRequest) -> (LoweredRequest, Valu
 }
 
 async fn send(client: &Vertex, request: LoweredRequest) -> Result<DecodedResponse, ProviderError> {
-    let mut stream = client.stream(request, Credentials::None, CancelToken::new());
+    let mut stream = client.stream(request, Credentials::None, CancellationToken::new());
     let mut response = ResponseAccumulator::new();
     while let Some(event) = stream.try_next().await? {
         response.apply(&event).expect("canonical events");
@@ -179,7 +179,7 @@ async fn exchange(model: &str, operation: &str, call: &str, answer: &str) {
             .blocks
             .iter()
             .any(|b| matches!(b, ContentBlock::ToolCall(c)
-        if c.id=="read-01" && c.name=="read" && c.arguments==json!({"path":"file.txt"})))
+        if c.id.as_str()=="read-01" && c.name=="read" && c.arguments==json!({"path":"file.txt"})))
     );
 
     let stored = serde_json::to_vec(&reply.blocks).expect("store call");
@@ -283,6 +283,10 @@ fn credentials_file(origin: &str) -> String {
 // A fresh process isolates ADC discovery without modifying global environment
 // variables in the test runner. Both OAuth and the inference URL are loopback.
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test reruns itself in a child process to isolate ADC discovery"
+)]
 async fn sdk_application_default_credentials() {
     const CHILD: &str = "VERONA_VERTEX_TEST_PORT";
     const FILE: &str = "GOOGLE_APPLICATION_CREDENTIALS";
@@ -394,6 +398,10 @@ fn projects_and_locations_keep_the_documented_lengths_and_characters() {
         // A valid project ID that is also a location name: only the types
         // keep the two arguments of `Vertex::new` apart.
         "global".into(),
+        // A project ID goes into the URL path, not the host, so the reserved
+        // hyphens a location refuses are fine here.
+        "ab--cd".into(),
+        "xn--project".into(),
     ] {
         assert_eq!(
             GcpProject::new(good.as_str()).expect("project").as_str(),
@@ -434,6 +442,9 @@ fn projects_and_locations_keep_the_documented_lengths_and_characters() {
         "us_central1".into(),
         "us-central1-".into(),
         "us central1".into(),
+        "xn--0".into(),
+        "xn--us-central1".into(),
+        "ab--c".into(),
     ] {
         assert!(
             matches!(Location::new(bad.as_str()), Err(ClientError::Location)),
@@ -463,6 +474,8 @@ proptest! {
 
     #[test]
     fn every_checked_location_names_a_google_host(name in "[a-z]([a-z0-9-]{0,50}[a-z0-9])?") {
+        // Reserved labels such as `xn--0` are refused; see the unit test above.
+        prop_assume!(name.get(2..4) != Some("--"));
         let location = Location::new(name.as_str()).expect("checked location");
         let root = endpoint::root(&project(), &location).expect("root");
         prop_assert_eq!(root.scheme(), "https");
@@ -521,7 +534,7 @@ async fn only_a_frozen_vertex_request_with_google_authorization_can_send() {
         Err(ProviderError::InvalidRequest(_))
     ));
     let key = Credentials::ApiKey(Secret::new("not-a-google-credential"));
-    let mut stream = client.stream(prepared.clone(), key, CancelToken::new());
+    let mut stream = client.stream(prepared.clone(), key, CancellationToken::new());
     assert!(matches!(
         stream.next().await,
         Some(Err(ProviderError::Auth(_)))
@@ -665,7 +678,7 @@ async fn cancellation_interrupts_sdk_lookup_before_inference() {
     let waiting = Arc::new(tokio::sync::Notify::new());
     let client = local(&server, Pending(waiting.clone()));
     let (prepared, _) = prepare(&client, &question(GEMINI));
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let mut stream = client.stream(prepared, Credentials::None, cancel.clone());
     let events = tokio::time::timeout(Duration::from_secs(5), async {
         let cancel_pending = async {
@@ -863,4 +876,54 @@ async fn google_managed_claude_requires_inline_media_in_messages_and_results() {
             .is_empty()
     );
     assert_eq!(credentials.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn the_dialect_and_extras_key_follow_the_publisher() {
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    let id = client.info().id;
+    for (model, dialect, key) in [
+        (CLAUDE, WireDialect::Messages, "anthropic"),
+        (
+            "claude-opus-4-1@20250805",
+            WireDialect::Messages,
+            "anthropic",
+        ),
+        (GEMINI, WireDialect::Gemini, "vertex"),
+    ] {
+        let found = client.dialect(&ModelId::new(model));
+        assert_eq!(found, dialect, "{model}");
+        assert_eq!(found.extras_key(&id), key, "{model}");
+    }
+
+    // The Anthropic lowerer sends unrecognized extras as top-level fields.
+    let key = client.dialect(&ModelId::new(CLAUDE)).extras_key(&id);
+    let mut request = question(CLAUDE);
+    request
+        .extras
+        .entry(key.to_owned())
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    let (_, body) = prepare(&client, &request);
+    assert_eq!(body["temperature"], 0.25);
+
+    // The adapter id is not a Messages namespace.
+    let mut request = question(CLAUDE);
+    request
+        .extras
+        .entry(id.clone())
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    assert!(matches!(
+        client.lower(&request),
+        Err(LowerError::Unsupported { .. })
+    ));
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("no dispatch")
+            .is_empty()
+    );
 }

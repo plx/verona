@@ -30,9 +30,10 @@
 //!
 //! ```
 //! use serde_json::json;
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::block::{ContentBlock, ToolCallBlock, ToolResultBlock};
 //! use verona_content::item::{Item, Role};
-//! use verona_provider::adapter::{CancelToken, Credentials, ProviderAdapter};
+//! use verona_provider::adapter::{Credentials, ProviderAdapter};
 //! use verona_provider::event::StopReason;
 //! use verona_provider::request::{CanonicalRequest, RequestItem, ToolDefinition};
 //! use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn, collect};
@@ -63,7 +64,7 @@
 //! # futures::executor::block_on(async {
 //! // Step one: the model asks for the file.
 //! let lowered = provider.lower(&request)?;
-//! let first = collect(provider.stream(lowered, Credentials::None, CancelToken::new())).await?;
+//! let first = collect(provider.stream(lowered, Credentials::None, CancellationToken::new())).await?;
 //! assert_eq!(first.stop, Some(StopReason::ToolUse));
 //! assert_eq!(
 //!     first.blocks[1],
@@ -77,7 +78,7 @@
 //!     Item::user(vec![ToolResultBlock::new("call_1", vec![ContentBlock::text("hello")]).into()]),
 //! ));
 //! let lowered = provider.lower(&request)?;
-//! let second = collect(provider.stream(lowered, Credentials::None, CancelToken::new())).await?;
+//! let second = collect(provider.stream(lowered, Credentials::None, CancellationToken::new())).await?;
 //! assert_eq!(second.blocks, [ContentBlock::text("It says hello.")]);
 //! assert_eq!(second.stop, Some(StopReason::EndTurn));
 //!
@@ -101,17 +102,19 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::stream;
 use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{ContentBlock, ReasoningBlock, TextBlock, ToolCallBlock};
 use verona_content::item::Role;
 use verona_provider::adapter::{
-    AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-    ProviderStream, SourceMap,
+    AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+    SourceMap, WireDialect,
 };
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::event::{
     DecodedResponse, Delta, ProviderEvent, ResponseAccumulator, StopReason, Usage,
 };
-use verona_provider::request::{CanonicalRequest, ModelId};
+use verona_provider::request::CanonicalRequest;
+use verona_types::{ModelId, ToolCallId};
 
 /// The adapter id a [`ScriptedProvider`] reports by default.
 pub const ADAPTER_ID: &str = "scripted";
@@ -216,10 +219,13 @@ impl Matcher {
 
     /// Some item holds a result for the tool call `call_id`.
     #[must_use]
-    pub fn tool_result(call_id: impl Into<String>) -> Self {
+    pub fn tool_result(call_id: impl Into<ToolCallId>) -> Self {
         let call_id = call_id.into();
         Self::new(
-            format!("the request holds a result for tool call {call_id:?}"),
+            format!(
+                "the request holds a result for tool call {:?}",
+                call_id.as_str()
+            ),
             move |request| {
                 request
                     .items
@@ -329,7 +335,7 @@ enum Step {
     Block(ContentBlock),
     /// A tool call whose argument fragments are sent verbatim.
     RawToolCall {
-        id: String,
+        id: ToolCallId,
         name: String,
         arguments: String,
     },
@@ -465,7 +471,7 @@ impl Turn {
     #[must_use]
     pub fn tool_call(
         self,
-        id: impl Into<String>,
+        id: impl Into<ToolCallId>,
         name: impl Into<String>,
         arguments: Value,
     ) -> Self {
@@ -477,7 +483,7 @@ impl Turn {
     #[must_use]
     pub fn tool_call_text(
         mut self,
-        id: impl Into<String>,
+        id: impl Into<ToolCallId>,
         name: impl Into<String>,
         arguments: impl Into<String>,
     ) -> Self {
@@ -813,6 +819,7 @@ pub struct Script {
     chunking: Chunking,
     info: AdapterInfo,
     capabilities: Capabilities,
+    dialect: WireDialect,
 }
 
 impl Default for Script {
@@ -823,7 +830,8 @@ impl Default for Script {
 
 impl Script {
     /// An empty script with [`Chunking::default`], adapter id
-    /// [`ADAPTER_ID`], and every capability on.
+    /// [`ADAPTER_ID`], every capability on, and the
+    /// [`WireDialect::Messages`] dialect.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -839,6 +847,7 @@ impl Script {
                 documents: true,
                 parallel_tool_calls: true,
             },
+            dialect: WireDialect::Messages,
         }
     }
 
@@ -874,6 +883,15 @@ impl Script {
     #[must_use]
     pub fn capabilities(mut self, capabilities: Capabilities) -> Self {
         self.capabilities = capabilities;
+        self
+    }
+
+    /// The wire dialect to report, for every model. It selects the request
+    /// extras key and the conversation rules the engine applies, not how
+    /// the scripted provider encodes requests.
+    #[must_use]
+    pub fn dialect(mut self, dialect: WireDialect) -> Self {
+        self.dialect = dialect;
         self
     }
 }
@@ -933,6 +951,7 @@ pub struct ScriptedProvider {
     chunking: Chunking,
     info: AdapterInfo,
     capabilities: Capabilities,
+    dialect: WireDialect,
 }
 
 impl ScriptedProvider {
@@ -949,6 +968,7 @@ impl ScriptedProvider {
             chunking: script.chunking,
             info: script.info,
             capabilities: script.capabilities,
+            dialect: script.dialect,
         }
     }
 
@@ -1090,6 +1110,10 @@ impl ProviderAdapter for ScriptedProvider {
         self.capabilities
     }
 
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        self.dialect
+    }
+
     /// Validate `request` and encode it as JSON, mapping each system block,
     /// tool and item to its place in the body.
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
@@ -1132,7 +1156,7 @@ impl ProviderAdapter for ScriptedProvider {
         &self,
         request: LoweredRequest,
         _credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         let plan = match self.next_turn(&request) {
             Ok((number, turn)) => turn.plan(number, &request.model, self.chunking),
@@ -1164,7 +1188,7 @@ struct Playback {
     /// Tracks what was sent, to report it if the stream fails.
     accumulator: ResponseAccumulator,
     sent_any: bool,
-    cancel: CancelToken,
+    cancel: CancellationToken,
     done: bool,
 }
 
@@ -1278,7 +1302,7 @@ mod tests {
 
     fn open(provider: &ScriptedProvider, request: &CanonicalRequest) -> ProviderStream {
         let lowered = provider.lower(request).expect("lowers");
-        provider.stream(lowered, Credentials::None, CancelToken::new())
+        provider.stream(lowered, Credentials::None, CancellationToken::new())
     }
 
     async fn events(
@@ -1643,7 +1667,7 @@ mod tests {
             .text("first")
             .delay(Duration::from_secs(600))
             .text("never"));
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         let lowered = provider.lower(&request()).expect("lowers");
         let mut stream = provider.stream(lowered, Credentials::None, cancel.clone());
         // Start, then the first block's start, delta and stop.
@@ -1673,7 +1697,7 @@ mod tests {
     async fn a_request_cancelled_up_front_yields_cancelled_alone() {
         let provider = one(Turn::new().text("hi"));
         let lowered = provider.lower(&request()).expect("lowers");
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         cancel.cancel();
         let events: Vec<_> = provider
             .stream(lowered, Credentials::None, cancel)
@@ -1805,7 +1829,8 @@ mod tests {
         let second = with_tool_result(request(), "c1");
         let lowered = provider.lower(&first).expect("lowers");
         let _ =
-            collect(provider.stream(lowered.clone(), Credentials::None, CancelToken::new())).await;
+            collect(provider.stream(lowered.clone(), Credentials::None, CancellationToken::new()))
+                .await;
         let _ = respond(&provider, &second).await;
 
         assert_eq!(handle.requests()[0], lowered);
@@ -1819,12 +1844,17 @@ mod tests {
         let provider = ScriptedProvider::new(
             Script::new()
                 .adapter_info(AdapterInfo::new("fake", "9"))
-                .capabilities(Capabilities::default()),
+                .capabilities(Capabilities::default())
+                .dialect(WireDialect::Responses),
         );
         assert_eq!(provider.info(), AdapterInfo::new("fake", "9"));
         assert_eq!(
             provider.capabilities(&ModelId::new("any")),
             Capabilities::default()
+        );
+        assert_eq!(
+            provider.dialect(&ModelId::new("any")),
+            WireDialect::Responses
         );
         let default = ScriptedProvider::new(Script::new());
         assert!(
@@ -1832,5 +1862,6 @@ mod tests {
                 .capabilities(&ModelId::new("any"))
                 .parallel_tool_calls
         );
+        assert_eq!(default.dialect(&ModelId::new("any")), WireDialect::Messages);
     }
 }

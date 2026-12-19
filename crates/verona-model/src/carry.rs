@@ -147,6 +147,10 @@ mod tests {
         tree.extend(from, entries).unwrap()
     }
 
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "setup failures panic, so they are not mistaken for the error under test"
+    )]
     fn finish(
         tree: &EntryTree,
         live: &Path,

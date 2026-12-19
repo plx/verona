@@ -9,6 +9,7 @@ use super::{Answer, AnswerCheck, AnswerSource, Broker, Host, Question, QuestionH
 use crate::session::{EventDraft, Session};
 use async_trait::async_trait;
 use std::{sync::Arc, time::Duration};
+use verona_config::schema::ASK_USER;
 use verona_model::{
     apply::Payload,
     event::Attribution,
@@ -18,12 +19,12 @@ use verona_model::{
 };
 use verona_permissions::{
     matcher::{Matcher, ToolInfo},
-    mode::Mode,
     rule::Effect,
 };
 use verona_protocol::event::{ErrorInfo, ErrorKind};
 use verona_telemetry::init::Redact;
 use verona_tools::result::ToolError;
+use verona_types::PermissionMode;
 
 #[derive(Debug)]
 pub(crate) struct External {
@@ -33,7 +34,7 @@ pub(crate) struct External {
     pub(crate) server: String,
     pub(crate) tool: String,
     pub(crate) permissions: Arc<Matcher>,
-    pub(crate) mode: Mode,
+    pub(crate) mode: PermissionMode,
     pub(crate) control_revision: Option<EventRef>,
 }
 
@@ -138,7 +139,7 @@ impl External {
                         .settings()
                         .map_err(failed)?
                         .ambient
-                        .get("ask_user")
+                        .get(ASK_USER.name)
                         .cloned(),
                 )?;
                 let id = session.next_id();
@@ -170,7 +171,7 @@ impl External {
                 let requested = session.commit(vec![event]).map_err(failed)?[0];
                 let waiting = Waiting { id, requested };
                 broker.awaiting().insert(parent, waiting);
-                Ok((waiting, Duration::from_millis(settings.timeout_ms)))
+                Ok((waiting, settings.timeout_ms.duration()))
             })
             .await
             .map_err(failed)?
@@ -181,7 +182,7 @@ impl External {
 impl QuestionHost for External {
     async fn ask(
         &self,
-        operation: &str,
+        operation: OperationId,
         question: &Question,
     ) -> Result<(Answer, AnswerSource), ToolError> {
         self.ask_checked(operation, question, Arc::new(|_| Ok(())))
@@ -190,12 +191,12 @@ impl QuestionHost for External {
 
     async fn ask_checked(
         &self,
-        operation: &str,
+        operation: OperationId,
         question: &Question,
         check: AnswerCheck,
     ) -> Result<(Answer, AnswerSource), ToolError> {
         let parent = self.parent;
-        if operation != parent.to_string() || !self.host.broker.interactive() {
+        if operation != parent || !self.host.broker.interactive() {
             return Err(failed("MCP input needs an attached question client"));
         }
         let question = self.visible(question)?;

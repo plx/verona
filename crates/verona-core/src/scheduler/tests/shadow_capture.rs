@@ -16,6 +16,7 @@ use verona_decision::{
     question::{DecisionQuestion, DecisionState},
 };
 use verona_permissions::approval::RememberScope;
+use verona_types::Millis;
 
 mod snap;
 
@@ -25,9 +26,33 @@ fn settings() -> shadow::Settings {
         sample: Sample::Challenge,
         concurrency: 4,
         max_requests: 10,
-        timeout_ms: 4000,
+        timeout_ms: Millis::new(4000).unwrap(),
         min_probability: Threshold::new(0.98).unwrap(),
         min_confidence: Threshold::new(0.95).unwrap(),
+    }
+}
+
+#[test]
+fn the_timeout_range_is_checked_when_the_settings_are_read() {
+    let mut value = serde_json::to_value(settings()).unwrap();
+    assert_eq!(value["timeout_ms"], json!(4000));
+    for (count, accepted) in [(1, true), (60_000, true), (0, false), (60_001, false)] {
+        value["timeout_ms"] = json!(count);
+        match serde_json::from_value::<shadow::Settings>(value.clone()) {
+            Ok(decoded) => {
+                assert!(accepted, "{count}");
+                assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+            }
+            Err(error) => {
+                assert!(!accepted, "{count}: {error}");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("expected a whole number of milliseconds from 1 to 60000"),
+                    "{error}"
+                );
+            }
+        }
     }
 }
 
@@ -91,7 +116,7 @@ async fn native_assessments_preserve_workspace_provenance_on_reopen() {
         else {
             panic!("expected one recorded assessment");
         };
-        assert_eq!(request.point.as_str(), APPROVAL_ASSESSMENT);
+        assert_eq!(request.point, APPROVAL_ASSESSMENT);
         assert_eq!(request.config.purpose, Purpose::ApprovalAssessment);
         assert!(request.config.shadow);
         let input = request.capture.as_ref().unwrap().input.as_ref().unwrap();
@@ -105,7 +130,38 @@ async fn native_assessments_preserve_workspace_provenance_on_reopen() {
     }
 }
 
-async fn run_observer(enabled: bool, allow_fallback: bool) -> (Vec<String>, Vec<Value>) {
+/// Allows every call once, as a person who answers each question would.
+#[derive(Debug)]
+struct AllowOnce;
+
+#[async_trait]
+impl verona_permissions::approval::Approver for AllowOnce {
+    async fn approve(
+        &self,
+        _: &ApprovalRequest,
+    ) -> Result<
+        verona_permissions::approval::ApprovalDecision,
+        verona_permissions::approval::ApproverUnavailable,
+    > {
+        Ok(verona_permissions::approval::ApprovalDecision::AllowOnce)
+    }
+}
+
+/// The asked call was escalated by the rules, then approved by a person or,
+/// with no one to ask, denied by the fallback.
+fn assert_answered(history: &[verona_decision::eval::Review], approve: bool) {
+    let mut expected = vec![(Actor::Rule, Disposition::Escalated)];
+    if approve {
+        expected.push((Actor::Human, Disposition::Approved));
+    } else {
+        expected.push((Actor::Human, Disposition::NotReviewed));
+        expected.push((Actor::Rule, Disposition::Denied));
+    }
+    let actual: Vec<_> = history.iter().map(|r| (r.actor, r.disposition)).collect();
+    assert_eq!(actual, expected);
+}
+
+async fn run_observer(enabled: bool, approve: bool) -> (Vec<String>, Vec<Value>) {
     let trace = Arc::new(Timeline::default());
     let turn = Turn::new()
         .tool_call("a", "probe", json!({"label":"allowed"}))
@@ -121,11 +177,9 @@ async fn run_observer(enabled: bool, allow_fallback: bool) -> (Vec<String>, Vec<
         .scheduler
         .rules
         .push(Layer::Session, Rule::deny(ToolSelector::name("blocked")));
-    if allow_fallback {
-        agent.scheduler.approvals = ApprovalFlow::headless(ApprovalConfig {
-            timeout: None,
-            fallback: verona_permissions::approval::Fallback::Allow,
-        });
+    if approve {
+        agent.scheduler.approvals =
+            ApprovalFlow::interactive(ApprovalConfig::default(), Arc::new(AllowOnce));
     }
     let model = backend(3, "eligible_within_policy");
     if enabled {
@@ -171,13 +225,10 @@ async fn run_observer(enabled: bool, allow_fallback: bool) -> (Vec<String>, Vec<
             cases[1].input.restriction,
             verona_decision::eval::Restriction::None
         );
-        assert_eq!(cases[1].history.len(), 3);
-        assert_eq!(cases[1].history[0].disposition, Disposition::Escalated);
-        assert_eq!(cases[1].history[1].disposition, Disposition::NotReviewed);
-        assert_eq!(cases[1].history[2].actor, Actor::Rule);
+        assert_answered(&cases[1].history, approve);
         assert_eq!(
             cases[1].outcome,
-            if allow_fallback {
+            if approve {
                 Outcome::Succeeded
             } else {
                 Outcome::NotRun
@@ -206,10 +257,10 @@ async fn run_observer(enabled: bool, allow_fallback: bool) -> (Vec<String>, Vec<
 }
 
 #[tokio::test]
-async fn rules_asks_and_configured_fallback_have_identical_effects_with_or_without_shadow() {
-    for allow in [true, false] {
-        let control = run_observer(false, allow).await;
-        assert_eq!(control, run_observer(true, allow).await);
+async fn rules_asks_and_answers_have_identical_effects_with_or_without_shadow() {
+    for approve in [true, false] {
+        let control = run_observer(false, approve).await;
+        assert_eq!(control, run_observer(true, approve).await);
     }
 }
 
@@ -254,12 +305,10 @@ async fn plan_mode_prohibition_survives_export_even_when_the_backend_suggests_el
 #[tokio::test]
 async fn a_protected_path_overrides_allow_and_explicit_review_in_the_frozen_packet() {
     use verona_decision::eval::Restriction;
-    use verona_model::id::{IdGen, SessionId, SystemIdGen};
     use verona_tools_fs::{read::ReadTool, state::FileStateTracker};
 
-    let id: SessionId = SystemIdGen.next_id();
-    let root = std::env::temp_dir().join(format!("shadow-path-{id}"));
-    std::fs::create_dir(&root).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
     std::fs::write(root.join("private.key"), "fixture").unwrap();
     for (rule, matcher) in [
         (
@@ -271,7 +320,7 @@ async fn a_protected_path_overrides_allow_and_explicit_review_in_the_frozen_pack
             Disposition::Escalated,
         ),
     ] {
-        let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&root).unwrap());
+        let env: SharedEnvironment = Arc::new(LocalEnvironment::new(root).unwrap());
         let turn = Turn::new().tool_call("r", "read", json!({"path": "private.key"}));
         let mut agent = agent(
             two_turns(turn, "r"),
@@ -296,7 +345,7 @@ async fn a_protected_path_overrides_allow_and_explicit_review_in_the_frozen_pack
         assert_eq!(report["cases"][0]["assessment"]["route"], "deny");
         assert_eq!(case.input.restriction, Restriction::Deny);
     }
-    std::fs::remove_dir_all(root).unwrap();
+    tmp.close().unwrap();
 }
 
 #[tokio::test]
@@ -368,7 +417,7 @@ async fn full_queue_delayed_results_cancellation_and_timeouts_never_block_the_to
             Arc::new(Slow(wake.clone())),
             shadow::Settings {
                 concurrency: 1,
-                timeout_ms: 60_000,
+                timeout_ms: Millis::new(60_000).unwrap(),
                 ..settings()
             },
         );
@@ -599,7 +648,7 @@ proptest::proptest! {
             let last=(count-1).to_string();
             let mut agent=agent(two_turns(turn,&last),probes(&trace),None);
             enable(&mut agent,Arc::new(Slow(Arc::new(Notify::new()))),shadow::Settings {
-                max_requests:u32::from(budget),concurrency:capacity,timeout_ms:60_000,..settings()
+                max_requests:u32::from(budget),concurrency:capacity,timeout_ms:Millis::new(60_000).unwrap(),..settings()
             });
             agent.run().await.unwrap();
             agent.cancel_approval_shadow();
@@ -645,7 +694,10 @@ async fn plan_submission_requires_a_person_even_with_an_allow_rule_and_a_positiv
     enable(&mut agent, backend(2, "eligible_within_policy"), settings());
     agent.run().await.unwrap();
     assert_eq!(agent.finish_approval_shadow().await, 0);
-    assert_eq!(agent.permission_mode().unwrap(), Mode::Plan);
+    assert_eq!(
+        agent.permission_mode().unwrap(),
+        verona_types::PermissionMode::Plan
+    );
     let data = cold(&agent).evaluation.unwrap();
     let (case, _) = data
         .corpus

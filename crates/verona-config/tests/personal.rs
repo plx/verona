@@ -4,27 +4,31 @@
 //!
 //! The tests skip themselves when `git` cannot run.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests build worktree fixtures with the git command"
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use tempfile::TempDir;
 use toml::Value;
 use verona_config::layer::{KeyPath, Layer};
 use verona_config::load::{Loader, local_file, project_file};
 use verona_config::paths::StorageLayout;
 use verona_config::personal::ProjectIdentity;
 
-/// A fresh, canonical directory under Cargo's per-target temporary
-/// directory.
-fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("verona-config-personal")
-        .join(name);
-    if dir.exists() {
-        fs::remove_dir_all(&dir).expect("clear scratch dir");
-    }
-    fs::create_dir_all(&dir).expect("create scratch dir");
-    dir.canonicalize().expect("canonical scratch dir")
+/// A fresh directory under Cargo's per-target temporary directory, removed
+/// when the `TempDir` drops. Its path is canonical, since the target
+/// directory may sit behind a link (macOS `/var` is one), so it matches the
+/// paths git reports.
+fn scratch() -> TempDir {
+    let parent = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .canonicalize()
+        .expect("canonical target temporary directory");
+    tempfile::tempdir_in(parent).expect("create scratch dir")
 }
 
 /// Runs git in `dir`, isolated from the machine's git configuration.
@@ -102,8 +106,9 @@ fn load(layout: &StorageLayout, root: &Path) -> verona_config::load::Config {
 
 #[test]
 fn personal_settings_reach_every_worktree_and_no_other_project() {
-    let dir = scratch("worktrees");
-    let Some((main, worktree)) = repo_with_worktree(&dir) else {
+    let tmp = scratch();
+    let dir = tmp.path();
+    let Some((main, worktree)) = repo_with_worktree(dir) else {
         return;
     };
     let layout = StorageLayout::under_home(dir.join("verona-home"));
@@ -149,8 +154,9 @@ fn personal_settings_reach_every_worktree_and_no_other_project() {
 
 #[test]
 fn the_shared_project_file_and_the_local_file_bracket_the_personal_one() {
-    let dir = scratch("precedence");
-    let Some((main, worktree)) = repo_with_worktree(&dir) else {
+    let tmp = scratch();
+    let dir = tmp.path();
+    let Some((main, worktree)) = repo_with_worktree(dir) else {
         return;
     };
     let layout = StorageLayout::under_home(dir.join("verona-home"));

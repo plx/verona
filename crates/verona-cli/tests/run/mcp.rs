@@ -18,7 +18,7 @@ async fn project_server_starts_only_in_the_approved_checkout() {
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/server.py");
     std::fs::write(
-        f.0.join(".mcp.json"),
+        f.root.join(".mcp.json"),
         json!({"mcpServers":{
             "local":{"command":"python3", "args":[script,"legacy"]},
             "off":{"command":"must-never-be-launched", "disabled":true}
@@ -26,9 +26,9 @@ async fn project_server_starts_only_in_the_approved_checkout() {
         .to_string(),
     )
     .unwrap();
-    std::fs::create_dir_all(f.0.join(".verona")).unwrap();
+    std::fs::create_dir_all(f.root.join(".verona")).unwrap();
     std::fs::write(
-        f.0.join(".verona/config.toml"),
+        f.root.join(".verona/config.toml"),
         "[mcp.servers.local]\nenabled_tools=['echo','crash']\ndisabled_tools=['crash']\n",
     )
     .unwrap();
@@ -67,7 +67,7 @@ async fn project_server_starts_only_in_the_approved_checkout() {
         } else {
             assert_eq!(names, Vec::<&str>::new());
         }
-        let launches = std::fs::read_to_string(f.0.join("starts")).unwrap_or_default();
+        let launches = std::fs::read_to_string(f.root.join("starts")).unwrap_or_default();
         assert_eq!(launches.lines().count(), usize::from(decision.is_some()));
     }
 }

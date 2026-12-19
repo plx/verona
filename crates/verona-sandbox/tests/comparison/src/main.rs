@@ -44,6 +44,10 @@ fn wrap(port: u16) -> Result<()> {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "execs the fixture in place of this wrapper, which check.py starts with a timeout; the separately built example links no Verona crate"
+    )]
     let mut command = Command::new("./fixture");
     command.arg("check").arg(port.to_string());
     Sandbox::apply_auto(&caps)?;

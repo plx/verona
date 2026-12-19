@@ -29,12 +29,12 @@ fn executable(path: &Path, source: &str) {
 
 fn fixture(profile: &str, config: &str) -> Fixture {
     let f = Fixture::new();
-    fs::create_dir_all(f.0.join("user")).expect("fixture home");
-    fs::create_dir_all(f.0.join("home/config")).expect("host config directory");
-    fs::write(f.0.join("home/config/config.toml"), config).expect("host settings");
-    fs::write(f.0.join("user/profile"), profile).expect("isolated profile");
+    fs::create_dir_all(f.root.join("user")).expect("fixture home");
+    fs::create_dir_all(f.root.join("home/config")).expect("host config directory");
+    fs::write(f.root.join("home/config/config.toml"), config).expect("host settings");
+    fs::write(f.root.join("user/profile"), profile).expect("isolated profile");
     executable(
-        &f.0.join("user/bash"),
+        &f.root.join("user/bash"),
         r#"
 if [ "$1" = -lc ]; then
     echo probe >> starts
@@ -52,9 +52,9 @@ exec /bin/sh "$@"
 fn command(f: &Fixture, url: &str, name: &str) -> Command {
     let mut cmd = f.subcommand(url, name);
     cmd.env_clear()
-        .env("HOME", f.0.join("user"))
-        .env("SHELL", f.0.join("user/bash"))
-        .env("VERONA_HOME", f.0.join("home"))
+        .env("HOME", f.root.join("user"))
+        .env("SHELL", f.root.join("user/bash"))
+        .env("VERONA_HOME", f.root.join("home"))
         .env("PATH", "/usr/bin:/bin")
         .env("HOST_TOKEN", "host-synthetic-token")
         .env("ANTHROPIC_API_KEY", "fixture-only-key")
@@ -95,8 +95,10 @@ async fn resume(f: &Fixture, url: &str, id: SessionId) {
 }
 
 fn store(f: &Fixture) -> ProjectStore {
-    let layout = StorageLayout::under_home(f.0.join("home"));
-    let paths = layout.project_data(&ProjectIdentity::resolve(&f.0).expect("fixture identity"));
+    let layout = StorageLayout::under_home(f.root.join("home"));
+    let paths = layout
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture identity"))
+        .expect("project data");
     ProjectStore::open(paths.dir(), Arc::new(ModelIndexer)).expect("project data")
 }
 
@@ -170,7 +172,7 @@ export PATH="$HOME/manager tools:$PATH"
         &format!("{ALLOW}{ENABLED}mise=true\ndirenv=true\n"),
     );
     executable(
-        &f.0.join("user/manager tools/mise"),
+        &f.root.join("user/manager tools/mise"),
         r#"
 test "$1 $2" = "exec --"
 test "$MISE_AUTO_INSTALL $MISE_OFFLINE" = "false true"
@@ -180,7 +182,7 @@ exec "$@"
 "#,
     );
     executable(
-        &f.0.join("user/manager tools/direnv"),
+        &f.root.join("user/manager tools/direnv"),
         r#"
 test "$1 $2" = "exec ."
 export VIRTUAL_ENV="$HOME/private-virtual-env"
@@ -189,7 +191,8 @@ exec "$@"
 "#,
     );
     executable(
-        &f.0.join("user/fixture toolchain=private-v1/managed-tool"),
+        &f.root
+            .join("user/fixture toolchain=private-v1/managed-tool"),
         r#"
 test "$VIRTUAL_ENV" = "$HOME/private-virtual-env"
 test -z "${PROFILE_SECRET-}${ANTHROPIC_API_KEY-}"
@@ -205,7 +208,7 @@ echo managed-version
         matches!(first.as_slice(), [LoginSnapshot::Started, LoginSnapshot::Captured{names, ..}] if names.contains(&"PATH".to_owned()) && names.contains(&"VIRTUAL_ENV".to_owned())),
         "{first:?}"
     );
-    fs::write(f.0.join("user/profile"), "exit 1").expect("replace profile");
+    fs::write(f.root.join("user/profile"), "exit 1").expect("replace profile");
     resume(&f, url, id).await;
     assert!(last_result(&model).await.contains("managed-version"));
     assert_eq!(snapshots(&f, id), first);
@@ -231,14 +234,14 @@ echo managed-version
         "private-login-token",
         "host-synthetic-token",
     ] {
-        super::secret_output::assert_storage_scrubbed(&f.0.join("home/data"), value.as_bytes());
+        super::secret_output::assert_storage_scrubbed(&f.root.join("home/data"), value.as_bytes());
     }
     execute(command(&f, url, "trust").arg("--revoke")).await;
     resume(&f, url, id).await;
     assert!(last_result(&model).await.contains("missing"));
     assert_eq!(snapshots(&f, id).last(), Some(&LoginSnapshot::Disabled));
     assert_eq!(
-        fs::read_to_string(f.0.join("starts")).expect("probe log"),
+        fs::read_to_string(f.root.join("starts")).expect("probe log"),
         "probe\n"
     );
 }
@@ -255,20 +258,26 @@ async fn a_new_session_observes_a_changed_profile_but_missing_private_data_never
     );
     for version in ["v1", "v2"] {
         executable(
-            &f.0.join("user").join(version).join("managed-tool"),
+            &f.root.join("user").join(version).join("managed-tool"),
             &format!("test -z \"${{JAVA_HOME-}}\"\necho {version}"),
         );
     }
     execute(command(&f, url, "trust").arg("--yes")).await;
     let first = run(&f, url).await;
     assert!(last_result(&model).await.contains("v1"));
-    fs::write(f.0.join("user/profile"), "export PATH=\"$HOME/v2:$PATH\"").expect("profile v2");
+    fs::write(
+        f.root.join("user/profile"),
+        "export PATH=\"$HOME/v2:$PATH\"",
+    )
+    .expect("profile v2");
     let second = run(&f, url).await;
     assert!(last_result(&model).await.contains("v2"));
     assert_ne!(first, second);
-    super::secret_output::assert_storage_scrubbed(&f.0.join("home/data"), b"private-alias");
-    let layout = StorageLayout::under_home(f.0.join("home"));
-    let paths = layout.project_data(&ProjectIdentity::resolve(&f.0).expect("fixture identity"));
+    super::secret_output::assert_storage_scrubbed(&f.root.join("home/data"), b"private-alias");
+    let layout = StorageLayout::under_home(f.root.join("home"));
+    let paths = layout
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture identity"))
+        .expect("project data");
     let LoginSnapshot::Captured { digest, .. } = &snapshots(&f, first)[1] else {
         panic!("expected a captured login");
     };
@@ -280,7 +289,7 @@ async fn a_new_session_observes_a_changed_profile_but_missing_private_data_never
         Some(&LoginSnapshot::Unavailable)
     );
     assert_eq!(
-        fs::read_to_string(f.0.join("starts")).expect("probe log"),
+        fs::read_to_string(f.root.join("starts")).expect("probe log"),
         "probe\nprobe\n"
     );
 }
@@ -293,12 +302,12 @@ async fn neither_an_untrusted_checkout_nor_repository_settings_can_launch_a_prof
     let untrusted = run(&f, url).await;
     assert_eq!(snapshots(&f, untrusted), []);
     execute(command(&f, url, "trust").arg("--yes")).await;
-    fs::write(f.0.join("home/config/config.toml"), ALLOW).expect("restrict host settings");
-    fs::create_dir_all(f.0.join(".verona")).expect("checkout settings directory");
-    fs::write(f.0.join(".verona/config.toml"), ENABLED).expect("checkout settings");
+    fs::write(f.root.join("home/config/config.toml"), ALLOW).expect("restrict host settings");
+    fs::create_dir_all(f.root.join(".verona")).expect("checkout settings directory");
+    fs::write(f.root.join(".verona/config.toml"), ENABLED).expect("checkout settings");
     let trusted = run(&f, url).await;
     assert_eq!(snapshots(&f, trusted), []);
-    assert!(!f.0.join("starts").exists());
+    assert!(!f.root.join("starts").exists());
 }
 
 #[tokio::test]
@@ -322,7 +331,7 @@ async fn broken_and_slow_startup_fall_back_once_per_session() {
         assert!(last_result(&model).await.contains("missing"));
         resume(&f, url, id).await;
         assert_eq!(
-            fs::read_to_string(f.0.join("starts")).expect("one probe"),
+            fs::read_to_string(f.root.join("starts")).expect("one probe"),
             "probe\n"
         );
     }

@@ -3,23 +3,20 @@
 //! #347's.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Deserialize;
+use tempfile::TempDir;
 use toml::Value;
-use verona_config::layer::{KeyPath, Layer, Location, Origin};
-use verona_config::load::{ConfigError, Loader, WarningKind, local_file, project_file};
+use verona_config::layer::{KeyPath, Layer, Location, Origin, Override};
+use verona_config::load::{Config, ConfigError, Loader, WarningKind, local_file, project_file};
 use verona_config::schema::{CREDENTIALS, PERMISSIONS, ROLES, SANDBOX, Section, SectionSpec};
 
-/// A fresh directory under Cargo's per-target temporary directory.
-fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("verona-config-loader")
-        .join(name);
-    if dir.exists() {
-        fs::remove_dir_all(&dir).expect("clear scratch dir");
-    }
-    fs::create_dir_all(dir.join(".verona")).expect("create scratch dir");
+/// A fresh directory under Cargo's per-target temporary directory, holding
+/// an empty `.verona` directory. It is removed when the `TempDir` drops.
+fn scratch() -> TempDir {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("create scratch dir");
+    fs::create_dir(dir.path().join(".verona")).expect("create .verona");
     dir
 }
 
@@ -105,8 +102,9 @@ flags = "local"
 
 #[test]
 fn every_layer_overrides_the_one_below() {
-    let dir = scratch("every-layer");
-    let config = all_layers(&dir).load().expect("loads");
+    let tmp = scratch();
+    let dir = tmp.path();
+    let config = all_layers(dir).load().expect("loads");
 
     for (name, layer) in [
         ("default", Layer::Default),
@@ -138,10 +136,11 @@ fn every_layer_overrides_the_one_below() {
 
 #[test]
 fn missing_files_are_absent_layers() {
-    let dir = scratch("missing");
+    let tmp = scratch();
+    let dir = tmp.path();
     let config = Loader::new()
         .user_file(dir.join("nope.toml"))
-        .project_root(&dir)
+        .project_root(dir)
         .personal_file(dir.join("personal/nope.toml"))
         .load()
         .expect("loads");
@@ -156,14 +155,15 @@ fn missing_files_are_absent_layers() {
 
 #[test]
 fn provenance_names_the_file_line_and_overridden_layers() {
-    let dir = scratch("provenance");
-    let config = all_layers(&dir).load().expect("loads");
+    let tmp = scratch();
+    let dir = tmp.path();
+    let config = all_layers(dir).load().expect("loads");
 
     let local = config.provenance(&key("roles.main.local")).expect("set");
     assert_eq!(
         local.effective.origin,
         Origin::File {
-            path: local_file(&dir),
+            path: local_file(dir),
             location: Some(Location { line: 3, column: 1 }),
         }
     );
@@ -201,10 +201,11 @@ fn provenance_names_the_file_line_and_overridden_layers() {
 
 #[test]
 fn unknown_keys_warn_and_do_not_fail() {
-    let dir = scratch("unknown");
-    write(&project_file(&dir), "[roles]\n\n[mystery]\nanswer = 42\n");
+    let tmp = scratch();
+    let dir = tmp.path();
+    write(&project_file(dir), "[roles]\n\n[mystery]\nanswer = 42\n");
     let config = Loader::new()
-        .project_root(&dir)
+        .project_root(dir)
         .env([("VERONA_SURPRISE", "1")])
         .load()
         .expect("unknown keys do not fail");
@@ -215,12 +216,13 @@ fn unknown_keys_warn_and_do_not_fail() {
         .map(|w| match &w.kind {
             WarningKind::UnknownKey { key } => key.to_string(),
             WarningKind::IgnoredEnvVar { var, .. } => var.clone(),
+            WarningKind::HostOnlySection { section } => section.name.to_owned(),
         })
         .collect();
     assert_eq!(unknown, ["mystery", "surprise"]);
 
     let message = config.warnings()[0].to_string();
-    let expected = format!("{}:3:2", project_file(&dir).display());
+    let expected = format!("{}:3:2", project_file(dir).display());
     assert!(message.contains(&expected), "{message}");
     assert!(
         message.contains("unknown configuration key `mystery`"),
@@ -233,8 +235,8 @@ fn unknown_keys_warn_and_do_not_fail() {
 
 #[test]
 fn host_only_sections_are_known() {
-    let dir = scratch("host-only");
-    let user = dir.join("user.toml");
+    let tmp = scratch();
+    let user = tmp.path().join("user.toml");
     write(
         &user,
         r#"
@@ -255,7 +257,7 @@ enabled = true
         .iter()
         .filter_map(|w| match &w.kind {
             WarningKind::UnknownKey { key } => Some(key.to_string()),
-            WarningKind::IgnoredEnvVar { .. } => None,
+            WarningKind::IgnoredEnvVar { .. } | WarningKind::HostOnlySection { .. } => None,
         })
         .collect();
     assert_eq!(unknown, ["sandboxx"], "only the misspelled section warns");
@@ -283,6 +285,119 @@ enabled = true
     );
 }
 
+/// The host-only section warnings, as `(layer, section, message)`.
+fn host_only_warnings(config: &Config) -> Vec<(Layer, &'static str, String)> {
+    config
+        .warnings()
+        .iter()
+        .filter_map(|w| match &w.kind {
+            WarningKind::HostOnlySection { section } => {
+                Some((w.source.layer, section.name, w.to_string()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_host_only_section_warns_in_the_project_file_and_not_in_the_user_file() {
+    let tmp = scratch();
+    let dir = tmp.path();
+    let user = dir.join("user.toml");
+    write(&user, "[sandbox]\nenabled = false\n");
+    write(
+        &project_file(dir),
+        "[roles]\n\n[sandbox]\nenabled = true\nworker = 'w'\n\n\
+         [profiles.team.sandbox]\nenabled = true\n",
+    );
+    let config = Loader::new()
+        .user_file(&user)
+        .project_root(dir)
+        .profile("team")
+        .load()
+        .expect("a host-only section only warns");
+
+    // The base keys and the selected profile both set [sandbox]; the file
+    // warns once, where the base sets it.
+    let expected = format!(
+        "{}:3:2 (project layer): host-only section [sandbox] is ignored in the \
+         project file; set it in the user or personal configuration file",
+        project_file(dir).display()
+    );
+    assert_eq!(
+        host_only_warnings(&config),
+        [(Layer::Project, "sandbox", expected)]
+    );
+    assert!(
+        !config
+            .warnings()
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::UnknownKey { .. })),
+        "{:?}",
+        config.warnings()
+    );
+
+    // The value is kept, and host settings leave it out.
+    assert_eq!(
+        config.get(&SANDBOX.key(["worker"])),
+        Some(&Value::from("w"))
+    );
+    let host = config.host_settings().expect("host settings");
+    assert_eq!(
+        host.get(&SANDBOX.key(["enabled"])),
+        Some(&Value::from(false))
+    );
+    assert_eq!(host.get(&SANDBOX.key(["worker"])), None);
+    assert!(host.warnings().is_empty(), "{:?}", host.warnings());
+
+    // Without the project file, the user file's [sandbox] does not warn.
+    let config = Loader::new().user_file(&user).load().expect("loads");
+    assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+}
+
+#[test]
+fn a_host_only_section_warns_in_the_checkout_local_file_and_not_in_the_personal_file() {
+    let tmp = scratch();
+    let dir = tmp.path();
+    let personal = dir.join("personal.toml");
+    write(&personal, "[budgets.session]\ntokens = 10\n");
+    write(
+        &local_file(dir),
+        "credentials.anthropic.env = ['KEY']\ncredentials.openai.env = ['KEY']\n\
+         [budgets.session]\ntokens = 99\n",
+    );
+    let config = Loader::new()
+        .project_root(dir)
+        .personal_file(&personal)
+        .load()
+        .expect("host-only sections only warn");
+
+    let local = local_file(dir);
+    let message = |at: &str, section: &str| {
+        format!(
+            "{}:{at} (local layer): host-only section [{section}] is ignored in the \
+             checkout-local file; set it in the user or personal configuration file",
+            local.display()
+        )
+    };
+    let mut warnings = host_only_warnings(&config);
+    warnings.sort();
+    assert_eq!(
+        warnings,
+        [
+            (Layer::Local, "budgets", message("3:2", "budgets")),
+            (Layer::Local, "credentials", message("1:1", "credentials")),
+        ]
+    );
+    assert_eq!(
+        config
+            .host_settings()
+            .expect("host settings")
+            .get(&key("budgets.session.tokens")),
+        Some(&Value::from(10))
+    );
+}
+
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Permissions {
@@ -296,13 +411,14 @@ impl Section for Permissions {
 
 #[test]
 fn sections_are_typed_by_name() {
-    let dir = scratch("typed");
+    let tmp = scratch();
+    let dir = tmp.path();
     write(
-        &project_file(&dir),
+        &project_file(dir),
         "[permissions]\ndefault_mode = \"ask\"\nmax_turns = 3\n",
     );
     let config = Loader::new()
-        .project_root(&dir)
+        .project_root(dir)
         .flag("permissions.max_turns=5")
         .load()
         .expect("loads");
@@ -329,12 +445,13 @@ fn sections_are_typed_by_name() {
 
 #[test]
 fn section_errors_name_the_file_line_and_key() {
-    let dir = scratch("invalid");
+    let tmp = scratch();
+    let dir = tmp.path();
     write(
-        &project_file(&dir),
+        &project_file(dir),
         "[permissions]\ndefault_mode = \"ask\"\nmax_turns = \"many\"\n",
     );
-    let config = Loader::new().project_root(&dir).load().expect("loads");
+    let config = Loader::new().project_root(dir).load().expect("loads");
 
     let err = config
         .get_section::<Permissions>()
@@ -349,30 +466,81 @@ fn section_errors_name_the_file_line_and_key() {
     assert_eq!(
         at.as_ref().map(|s| &s.origin),
         Some(&Origin::File {
-            path: project_file(&dir),
+            path: project_file(dir),
             location: Some(Location { line: 3, column: 1 }),
         })
     );
     let message = err.to_string();
     assert!(
-        message.starts_with(&format!("{}:3:1", project_file(&dir).display())),
+        message.starts_with(&format!("{}:3:1", project_file(dir).display())),
         "{message}"
     );
 }
 
 #[test]
 fn parse_errors_name_the_file_and_line() {
-    let dir = scratch("parse");
-    write(&local_file(&dir), "[roles]\nmain = \n");
+    let tmp = scratch();
+    let dir = tmp.path();
+    write(&local_file(dir), "[roles]\nmain = \n");
     let err = Loader::new()
-        .project_root(&dir)
+        .project_root(dir)
         .load()
         .expect_err("invalid TOML");
     let ConfigError::Parse { path, location, .. } = &err else {
         panic!("unexpected error {err:?}");
     };
-    assert_eq!(path, &local_file(&dir));
+    assert_eq!(path, &local_file(dir));
     assert_eq!(location.line, 2);
+}
+
+#[test]
+fn parsed_overrides_apply_in_order_with_text_flags() {
+    let parsed = |text: &str| Override::parse(text).expect("valid override");
+    let config = Loader::new()
+        .flag("a.x=1")
+        .overrides([parsed(" a.x = 2"), parsed(r#"roles."a=b".model=c=d"#)])
+        .flags(["a.y=3", "a.y=4"])
+        .overrides([parsed("a.y=5")])
+        .load()
+        .expect("loads");
+    let origin = |text: &str| {
+        let provenance = config.provenance(&key(text)).expect("set");
+        assert_eq!(provenance.layer(), Layer::Flags);
+        provenance.origin().clone()
+    };
+
+    assert_eq!(config.get(&key("a.x")), Some(&Value::from(2)));
+    assert_eq!(
+        origin("a.x"),
+        Origin::Flag {
+            text: "a.x= 2".into()
+        }
+    );
+    assert_eq!(config.get(&key("a.y")), Some(&Value::from(5)));
+    assert_eq!(
+        config.get(&key(r#"roles."a=b".model"#)),
+        Some(&Value::from("c=d"))
+    );
+    assert_eq!(
+        origin(r#"roles."a=b".model"#),
+        Origin::Flag {
+            text: r#"roles."a=b".model=c=d"#.into()
+        }
+    );
+
+    // A text flag keeps its text, as given, as the origin.
+    let config = Loader::new()
+        .overrides([parsed("a.x=2")])
+        .flag(" a.x = 1")
+        .load()
+        .expect("loads");
+    assert_eq!(config.get(&key("a.x")), Some(&Value::from(1)));
+    assert_eq!(
+        config.provenance(&key("a.x")).map(|p| p.origin().clone()),
+        Some(Origin::Flag {
+            text: " a.x = 1".into()
+        })
+    );
 }
 
 #[test]

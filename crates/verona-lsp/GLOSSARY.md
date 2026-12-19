@@ -26,8 +26,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   kills the whole tree.
 - **Authorized file**: `AuthorizedFile` (`crates/verona-lsp/src/symbols.rs`),
   the canonical path the scheduler approved for one `lsp` call, passed as the
-  tool's environment handle. Any code can build one; #771 lets only the
-  permission check do so.
+  tool's environment handle. It is built only from a `CheckedPath`, so only
+  the permission check can approve a file.
 - **Symbol tool**: `SymbolTool`, the `lsp` tool (`NAME`). The model names a
   symbol and an optional occurrence, never a position. Locations outside
   the call's read filter are hidden, and no operation applies an edit.
@@ -39,5 +39,6 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-lsp/src/diagnostics.rs`) compares a `Baseline` taken before
   an edit with the settled diagnostics after it, and reports the new ones as a
   `Report`. `diagnostics::Mode` (`off`, `auto` or `on_request`) says when the
-  model sees it. In `[lsp.diagnostics]`, `quiet_ms` is a `u64` and
-  `timeout_ms` a `NonZeroUsize`; #774 reads both as durations.
+  model sees it. `diagnostics::Settings` is `[lsp.diagnostics]`, read from
+  the execution settings like server definitions. Its `quiet_ms` is a
+  `Millis` (any number) and `timeout_ms` a `Millis<1>` (at least 1).

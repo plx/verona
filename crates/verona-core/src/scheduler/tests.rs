@@ -4,6 +4,7 @@ mod arguments;
 mod assessments;
 mod handoff;
 mod progress;
+mod refusals;
 mod scripts;
 mod search;
 mod shadow_capture;
@@ -212,7 +213,7 @@ async fn reads_overlap_and_results_commit_in_call_order_across_write_barriers() 
             recorded(&agent, id)["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .to_string()
+                .to_owned()
         })
         .collect::<Vec<_>>();
     assert_eq!(ordered, ["first", "second", "change", "after"]);
@@ -382,14 +383,12 @@ async fn timeouts_cancel_the_tool_and_large_text_has_a_retrievable_handle() {
 
 #[tokio::test]
 async fn a_directory_search_and_a_direct_read_observe_the_same_protections() {
-    use verona_model::id::{IdGen, SessionId, SystemIdGen};
     use verona_tools_fs::{grep::GrepTool, read::ReadTool, state::FileStateTracker};
-    let unique: SessionId = SystemIdGen.next_id();
-    let dir = std::env::temp_dir().join(format!("verona-schedule-{unique}"));
-    std::fs::create_dir(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     std::fs::write(dir.join("visible.txt"), "marker PUBLIC").unwrap();
     std::fs::write(dir.join("private.key"), "marker PRIVATE").unwrap();
-    let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&dir).unwrap());
+    let env: SharedEnvironment = Arc::new(LocalEnvironment::new(dir).unwrap());
     let turn = Turn::new()
         .tool_call(
             "a",
@@ -415,7 +414,7 @@ async fn a_directory_search_and_a_direct_read_observe_the_same_protections() {
     let direct = recorded(&agent, outcome.operations[1]);
     assert_eq!(direct["is_error"], true);
     assert!(direct["denial"].as_str().unwrap().contains("protected"));
-    std::fs::remove_dir_all(dir).unwrap();
+    tmp.close().unwrap();
 }
 
 #[derive(Debug)]
@@ -1033,12 +1032,10 @@ async fn interrupts_and_mode_changes_take_effect_while_waiting_for_approval() {
 #[tokio::test]
 async fn a_reaped_shell_keeps_the_output_captured_before_an_interrupt() {
     use verona_exec::shell_tool::ShellTool;
-    use verona_model::id::{IdGen, SessionId, SystemIdGen};
-    let unique: SessionId = SystemIdGen.next_id();
-    let dir = std::env::temp_dir().join(format!("verona-interrupt-{unique}"));
-    std::fs::create_dir(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     let environment: SharedEnvironment = Arc::new(
-        LocalEnvironment::new(&dir)
+        LocalEnvironment::new(dir)
             .unwrap()
             .with_shell(verona_exec::process::Shell::system()),
     );
@@ -1078,19 +1075,17 @@ async fn a_reaped_shell_keeps_the_output_captured_before_an_interrupt() {
     );
     assert_eq!(recorded(&agent, id)["structured"]["output"], "started\n");
     assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
-    std::fs::remove_dir_all(dir).unwrap();
+    tmp.close().unwrap();
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn shell_dispatch_requires_permission_for_every_command_before_any_member_runs() {
     use verona_exec::{process::Shell, shell_tool::ShellTool};
-    use verona_model::id::{IdGen, SessionId, SystemIdGen};
     use verona_permissions::rule::ArgPattern;
 
-    let id: SessionId = SystemIdGen.next_id();
-    let dir = std::env::temp_dir().join(format!("verona-shell-permission-{id}"));
-    std::fs::create_dir(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     for (shell, line, expected) in [
         (
             Shell::system(),
@@ -1107,7 +1102,7 @@ async fn shell_dispatch_requires_permission_for_every_command_before_any_member_
         ),
     ] {
         let environment: SharedEnvironment =
-            Arc::new(LocalEnvironment::new(&dir).unwrap().with_shell(shell));
+            Arc::new(LocalEnvironment::new(dir).unwrap().with_shell(shell));
         let mut agent = agent(
             two_turns(
                 Turn::new().tool_call("shell", "shell", json!({"command":line})),
@@ -1140,7 +1135,8 @@ async fn shell_dispatch_requires_permission_for_every_command_before_any_member_
             assert!(!dir.join("marker").exists());
         }
     }
-    std::fs::remove_dir(dir).unwrap();
+    // No command wrote anything, so the directory is still empty.
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }
 
 #[cfg(unix)]

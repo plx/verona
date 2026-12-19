@@ -5,14 +5,16 @@
 
 use std::{collections::BTreeMap, net::IpAddr, str::FromStr, time::Duration};
 
-use futures::StreamExt;
 use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
-use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
+use verona_provider::http::{BodyError, HttpClient, HttpConfig, ProxyConfig};
 
 use super::{ChatClient, ClientError};
+
+/// The most bytes of one metadata response that discovery reads.
+const MAX_METADATA_BYTES: usize = 1024 * 1024;
 
 /// The dialect spoken by an explicitly configured local deployment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,19 +118,16 @@ async fn read(http: &HttpClient, root: &Url, path: &str) -> Result<Value, Discov
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|_| DiscoveryError::Request)?;
-    let mut stream = http
+    let bytes = http
         .execute(request)
         .await
         .map_err(|_| DiscoveryError::Request)?
-        .into_byte_stream();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| DiscoveryError::Request)?;
-        if bytes.len().saturating_add(chunk.len()) > 1024 * 1024 {
-            return Err(DiscoveryError::TooLarge);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+        .bytes_limited(MAX_METADATA_BYTES)
+        .await
+        .map_err(|error| match error {
+            BodyError::TooLarge { .. } => DiscoveryError::TooLarge,
+            BodyError::Read(_) => DiscoveryError::Request,
+        })?;
     serde_json::from_slice(&bytes).map_err(|_| DiscoveryError::Invalid)
 }
 

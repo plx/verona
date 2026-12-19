@@ -115,7 +115,7 @@ fn running_hosts_recheck_shared_grants_against_checkout_trust_and_the_file() {
 
 #[test]
 fn profile_overrides_receive_scoped_grants_and_are_rechecked_after_removal() {
-    use verona_config::{layer::KeyPath, load::Loader};
+    use verona_config::{load::Loader, schema::PERMISSIONS};
     let (_dir, layout, _, files) = fixture();
     let path = layout.user_file();
     fs::create_dir_all(layout.config_dir()).unwrap();
@@ -124,7 +124,7 @@ fn profile_overrides_receive_scoped_grants_and_are_rechecked_after_removal() {
     let load = |name| Loader::new().user_file(&path).profile(name).load().unwrap();
     let effective = |name| -> Vec<Rule> {
         load(name)
-            .get(&KeyPath::new(["permissions", "rules"]))
+            .get(&PERMISSIONS.key(["rules"]))
             .unwrap()
             .clone()
             .try_into()

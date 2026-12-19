@@ -21,6 +21,21 @@
 //! bare form, for the model to read spilled tool output with. It lives here
 //! so that `verona-context`, which writes handles, and `verona-store`, which
 //! follows them when it bundles a session, share one definition.
+//!
+//! # Rules
+//!
+//! - Keep `Display`, `FromStr` and serde in the bare form. Stored object
+//!   paths and decision hashes are written in it.
+//! - Offer the prefixed form only by name: [`Blake3Digest::to_prefixed`],
+//!   [`Blake3Digest::parse_prefixed`] and [`prefixed`].
+//! - Both parsers accept only 64 lowercase hex digits.
+//! - [`SpillHandle`] writes `spill:` and the bare form, which the model sees
+//!   and writes back and stored tool results hold. Keep it byte-identical,
+//!   and keep its parser taking the bare digest the model may write back.
+//! - A change to any form, or to what a parser accepts, shows that stored
+//!   values still read.
+//! - `ObjectRef` is named by the spec, so it stays in `verona_model::id` and
+//!   wraps a [`Blake3Digest`] from this crate.
 
 use std::borrow::Cow;
 use std::fmt;

@@ -3,9 +3,9 @@
 use futures::{StreamExt, executor::block_on, stream};
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::ContentBlock;
 use verona_provider::{
-    adapter::CancelToken,
     error::{ErrorDetail, ProviderError},
     event::{ProviderEvent, ResponseAccumulator, StopReason},
     sse::SseEvent,
@@ -26,7 +26,7 @@ fn collect(
     block_on(
         StreamDecoder::new()
             .with_request_id(Some("req_fixture".into()))
-            .into_stream(stream::iter(chunks), CancelToken::new())
+            .into_stream(stream::iter(chunks), CancellationToken::new())
             .collect(),
     )
 }
@@ -93,7 +93,7 @@ fn only_client_tool_search_yields_an_executable_call() {
             let ContentBlock::ToolCall(search) = &response.blocks[0] else {
                 panic!("missing search")
             };
-            assert_eq!(search.id, "lookup");
+            assert_eq!(search.id.as_str(), "lookup");
             assert_eq!(search.name, "tool_search");
             assert_eq!(search.arguments, json!({"query":"calendar"}));
         } else {
@@ -116,7 +116,7 @@ fn completed_reasoning_and_tool_arguments_are_replayable_and_usage_is_not_double
     let ContentBlock::ToolCall(tool) = &response.blocks[1] else {
         panic!("tool")
     };
-    assert_eq!(tool.id, "call_fixture");
+    assert_eq!(tool.id.as_str(), "call_fixture");
     assert_eq!(tool.toolset.as_deref(), Some("workspace"));
     assert_eq!(tool.arguments, json!({"path":"README.md"}));
     let ContentBlock::Reasoning(r) = &response.blocks[2] else {
@@ -232,7 +232,7 @@ fn failed_terminal_snapshot_delivers_unstreamed_output_and_usage_before_the_erro
 
 #[test]
 fn already_cancelled_stream_yields_no_events_and_errors_once() {
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     cancel.cancel();
     let events = block_on(
         StreamDecoder::new()
@@ -292,7 +292,7 @@ fn program_caller_is_retained_on_streamed_functions() {
     };
     let caller = block.caller.as_ref().expect("program caller");
     assert_eq!(caller.tool_type, "program");
-    assert_eq!(caller.call_id, "program-1");
+    assert_eq!(caller.call_id.as_str(), "program-1");
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn interrupted_completed_tool_round_keeps_finalized_reasoning_for_replay() {
         "completed items stay replayable after disconnect"
     );
     assert!(
-        matches!(&decoded.blocks[1], ContentBlock::ToolCall(call) if call.id == "call_fixture")
+        matches!(&decoded.blocks[1], ContentBlock::ToolCall(call) if call.id.as_str() == "call_fixture")
     );
     let ContentBlock::Reasoning(block) = &decoded.blocks[2] else {
         panic!("expected reasoning")
