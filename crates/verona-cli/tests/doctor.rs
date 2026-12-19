@@ -13,6 +13,9 @@ use std::{
     process::{Command, Output},
 };
 
+#[path = "fixtures/permission_rules.rs"]
+mod permission_rules;
+
 /// A temporary directory for one test, removed on drop.
 struct Setup {
     root: PathBuf,
@@ -256,6 +259,46 @@ fn config_errors_report_location_and_independent_storage_failures_with_json_exit
     );
     assert_eq!(check(&checks, "storage.data")["status"], "failed");
     assert_eq!(check(&checks, "storage.state")["status"], "ok");
+}
+
+#[test]
+fn offline_permission_rules_report_failures_without_values_and_keep_checking() {
+    for (user, project, error) in permission_rules::CASES {
+        let setup = Setup::new();
+        setup.user_file(user);
+        fs::write(setup.root.join("project/.verona/config.toml"), project).unwrap();
+        for json in [false, true] {
+            let mut doctor = setup.doctor();
+            doctor
+                .env("HOME", setup.root.canonicalize().unwrap())
+                .env("ANTHROPIC_API_KEY", "fixture");
+            if json {
+                doctor.arg("--json");
+            }
+            let out = doctor.output().unwrap();
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(!text.contains("private-sentinel"));
+            assert!(!String::from_utf8_lossy(&out.stderr).contains("private-sentinel"));
+            assert_eq!(
+                out.status.code(),
+                Some(i32::from(error.is_some())),
+                "{text}"
+            );
+            if json {
+                let report: Value = serde_json::from_str(&text).unwrap();
+                let checks = report["checks"].as_array().unwrap();
+                let row = checks.iter().find(|row| row["name"] == "permissions");
+                assert_eq!(
+                    row.map(|row| row["status"].as_str().unwrap()),
+                    error.map(|_| "failed")
+                );
+                assert_eq!(check(checks, "role.main")["status"], "ok");
+            } else {
+                assert_eq!(text.contains("[failed] permissions"), error.is_some());
+                assert!(text.contains("role.main"));
+            }
+        }
+    }
 }
 
 #[test]

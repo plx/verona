@@ -12,7 +12,6 @@ use verona_config::{
 };
 use verona_credentials::resolve::CredentialsConfig;
 use verona_hooks::{Point, Registry};
-use verona_permissions::matcher::{Matcher, PathBases};
 use verona_roles::config::load_roles;
 
 use crate::{Exit, args::ConfigOverride, settings};
@@ -122,13 +121,8 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             let execution = config.execution_settings()?;
             verona_lsp::registry::Registry::from_config(&config)?;
             verona_core::controls::anthropic_cache_ttl(config.values())?;
-            settings::permission_mode(&config)?;
-            settings::permission_mode(&host)?;
-            verona_permissions::approval::ApprovalConfig::from_config(&config)?;
+            settings::validate_permissions(&config, &host, &cwd, settings::permission_home())?;
             verona_skills::grants::Policy::from_config(&config, &settings::config_root(&cwd))?;
-            let mut bases = PathBases::new(cwd);
-            bases.home = settings::permission_home();
-            Matcher::new(&settings::rules(&config)?, bases)?;
             host.get_section::<CredentialsConfig>()?;
             verona_core::checks::command(execution.values())?;
             let mut warnings: Vec<_> = config.warnings().iter().map(ToString::to_string).collect();

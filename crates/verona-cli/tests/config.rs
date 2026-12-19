@@ -9,6 +9,9 @@
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
 
+#[path = "fixtures/permission_rules.rs"]
+mod permission_rules;
+
 /// A temporary directory for one test, removed on drop.
 struct Project {
     root: PathBuf,
@@ -540,6 +543,29 @@ fn project_local_decision_settings_do_not_require_a_host_backend() {
         );
         let result = report(&mut project.run(&["validate"]), 0);
         assert_eq!(result["warnings"], json!([]));
+    }
+}
+
+#[test]
+fn offline_permission_rules_explain_matcher_failures() {
+    for (user, checkout, error) in permission_rules::CASES {
+        let project = Project::new();
+        project.write("home/config/config.toml", user);
+        project.write("work/.verona/config.toml", checkout);
+        let mut command = project.run(&["validate"]);
+        command.env("HOME", project.root.canonicalize().unwrap());
+        let text = command.output().unwrap();
+        let expected = i32::from(error.is_some());
+        assert_eq!(text.status.code(), Some(expected), "{text:?}");
+        let data = report(&mut command, expected);
+        assert_eq!(data["valid"], error.is_none());
+        if let Some(detail) = error {
+            assert!(
+                String::from_utf8_lossy(&text.stderr).contains(detail),
+                "{text:?}"
+            );
+            assert!(data["error"].as_str().unwrap().contains(detail), "{data}");
+        }
     }
 }
 
