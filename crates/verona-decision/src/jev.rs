@@ -19,7 +19,7 @@ use verona_provider::{
     http::{HttpClient, HttpConfig, HttpError},
     ratelimit::TokenBudget,
 };
-use verona_types::Usd;
+use verona_types::{Millis, Usd};
 
 use crate::{
     answer::DecisionAnswer,
@@ -42,12 +42,14 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 #[serde(default, deny_unknown_fields)]
 pub struct JevConfig {
     /// Deadline for one whole batch in milliseconds (1–60,000).
-    pub timeout_ms: u64,
+    pub timeout_ms: Millis<1, 60_000>,
 }
 
 impl Default for JevConfig {
     fn default() -> Self {
-        Self { timeout_ms: 15_000 }
+        Self {
+            timeout_ms: const { Millis::new(15_000).expect("15 seconds is in range") },
+        }
     }
 }
 
@@ -57,9 +59,6 @@ pub enum JevError {
     /// Invalid settings.
     #[error(transparent)]
     Config(#[from] verona_config::load::ConfigError),
-    /// Timeout outside the supported range.
-    #[error("expected a Jev timeout of 1–60000 ms")]
-    Timeout,
     /// The host supplied no usable OpenRouter key.
     #[error("OpenRouter credential unavailable")]
     Credential,
@@ -85,11 +84,8 @@ impl JevBackend {
     ///
     /// # Errors
     ///
-    /// Rejects a blank key, unsupported deadline or transport setup failure.
+    /// Rejects a blank key or a transport setup failure.
     pub fn new(config: JevConfig, key: ApiKey) -> Result<Self, JevError> {
-        if !(1..=60_000).contains(&config.timeout_ms) {
-            return Err(JevError::Timeout);
-        }
         if key.is_blank() {
             return Err(JevError::Credential);
         }
@@ -102,7 +98,7 @@ impl JevBackend {
             http,
             endpoint: ENDPOINT.into(),
             key,
-            timeout: Duration::from_millis(config.timeout_ms),
+            timeout: config.timeout_ms.duration(),
         })
     }
 

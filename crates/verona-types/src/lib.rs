@@ -83,6 +83,7 @@ pub mod digest;
 pub use digest::{Blake3Digest, ParseDigestError, ParseSpillHandleError, SpillHandle};
 
 mod duration;
+pub use duration::{DurationError, Millis, Secs};
 
 mod effort;
 pub use effort::ReasoningEffort;

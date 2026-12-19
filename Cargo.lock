@@ -7718,6 +7718,7 @@ dependencies = [
  "verona-model",
  "verona-process",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7740,6 +7741,7 @@ dependencies = [
  "verona-model",
  "verona-provider",
  "verona-tools",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7777,6 +7779,7 @@ dependencies = [
  "verona-exec",
  "verona-permissions",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -8325,6 +8328,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
