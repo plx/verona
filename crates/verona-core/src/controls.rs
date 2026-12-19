@@ -139,6 +139,17 @@ pub(crate) enum CheckAuthority {
     Checkout,
 }
 
+/// Validate the effective budgets and question defaults from [`Config::host_settings`].
+/// This needs no session and leaves the selection of journaled values to session setup.
+///
+/// # Errors
+/// Returns the invalid key and its source location when available.
+pub fn validate_host_controls(host: &Config) -> Result<(), ConfigError> {
+    host.section::<crate::budgets::Limits>(&BUDGETS)?;
+    host.section::<crate::questions::Settings>(&ASK_USER)?;
+    Ok(())
+}
+
 /// Read the configured lifetime of Anthropic cache writes. The default is five minutes.
 ///
 /// # Errors
@@ -580,10 +591,7 @@ impl Session {
         let layers = config.layers();
         let host = config.host_settings()?;
         let mut contributions = trust::policy(config, &host)?;
-        // Diagnose the host's final values while their file locations are
-        // available. Only the contributing leaves enter the journal.
-        host.section::<crate::budgets::Limits>(&BUDGETS)?;
-        host.section::<crate::questions::Settings>(&ASK_USER)?;
+        validate_host_controls(&host)?;
         let budget = BUDGETS.path();
         let questions = ASK_USER.path();
         anthropic_cache_ttl(config.values())?;
@@ -909,7 +917,10 @@ mod tests {
             ),
         ];
         let errors = cases.map(|(text, key)| {
-            let err = session.apply_config(&user(text)).expect_err(key);
+            let config = user(text);
+            let offline = validate_host_controls(&config.host_settings().unwrap()).expect_err(key);
+            let err = session.apply_config(&config).expect_err(key);
+            assert_eq!(err.to_string(), offline.to_string());
             assert_eq!(session.head(), original);
             (key, err)
         });

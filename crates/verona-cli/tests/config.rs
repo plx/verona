@@ -365,6 +365,57 @@ fn host_only_sections_validate_without_unknown_key_warnings() {
 }
 
 #[test]
+fn validation_checks_effective_host_controls_without_opening_a_session() {
+    const HOST: &str = "home/config/config.toml";
+    let p = Project::new();
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["valid"], true);
+    for (text, key, replacement) in [
+        ("[ask_user]\ntimeout_ms = 0", "ask_user.timeout_ms", 30_000),
+        ("[ask_user]\ntimeout_ms = '30s'", "ask_user.timeout_ms", 1),
+        (
+            "[ask_user]\ndefault_option = 5",
+            "ask_user.default_option",
+            4,
+        ),
+        (
+            "[budgets.session]\ntokens = 'lots'",
+            "budgets.session.tokens",
+            100,
+        ),
+    ] {
+        p.write(HOST, text);
+        let plain = p.run(&["validate"]).output().unwrap();
+        assert_eq!(plain.status.code(), Some(1), "{key}: {plain:?}");
+        let stderr = String::from_utf8(plain.stderr).unwrap();
+        let failure = report(&mut p.run(&["validate"]), 1);
+        assert_eq!(failure["valid"], false);
+        for message in [stderr.as_str(), failure["error"].as_str().unwrap()] {
+            assert!(message.contains("config.toml:2:1"), "{message}");
+            assert!(message.contains(&format!("key `{key}`")), "{message}");
+        }
+        let setting = format!("{key}={replacement}");
+        let valid = report(&mut p.run(&["validate", "-c", &setting]), 0);
+        assert_eq!(valid["valid"], true);
+    }
+    p.write(HOST, "[ask_user]\n[budgets]");
+    p.write(
+        "work/.verona/config.local.toml",
+        "[ask_user]\ntimeout_ms = 0\n[budgets.session]\ntokens = 'lots'",
+    );
+    let ignored = report(&mut p.run(&["validate"]), 0);
+    let text = output(&mut p.run(&["validate"]), 0);
+    for section in ["ask_user", "budgets"] {
+        let warning = format!("host-only section [{section}] is ignored");
+        assert!(
+            ignored["warnings"].to_string().contains(&warning),
+            "{ignored}"
+        );
+        assert!(text.contains(&warning), "{text}");
+    }
+    assert!(!p.root.join("home/data").exists());
+}
+
+#[test]
 fn validation_warns_when_a_checkout_file_sets_a_host_only_section() {
     let p = Project::new();
     p.write("home/config/config.toml", "[sandbox]\nenabled = false\n");

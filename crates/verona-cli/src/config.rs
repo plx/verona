@@ -121,6 +121,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             let execution = config.execution_settings()?;
             verona_lsp::registry::Registry::from_config(&config)?;
             verona_core::controls::anthropic_cache_ttl(config.values())?;
+            verona_core::controls::validate_host_controls(&host)?;
             settings::validate_permissions(&config, &host, &cwd, settings::permission_home())?;
             verona_skills::grants::Policy::from_config(&config, &settings::config_root(&cwd))?;
             host.get_section::<CredentialsConfig>()?;

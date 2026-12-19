@@ -40,7 +40,7 @@ Embedded hosts can also authorize a remote MCP server with its approved OAuth is
 
 Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.
 
-`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks and the configured after-edit command. It prints warnings for unknown sections, for host-only sections in project or checkout-local files and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
+`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks, the configured after-edit command, question defaults and timeouts, and budgets. It prints warnings for unknown sections, for host-only sections in project or checkout-local files and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
 
 All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces, dots or `=`, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the `=` that ends the key. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
 
@@ -945,6 +945,7 @@ timeout_ms = 30000
 
 The built-in defaults are option 1 and 30 seconds. Set `default_option` to 1 through 4 and `timeout_ms` to 1 through 86400000. If a question offers fewer choices than the configured number, the fallback returns a tool error. The general tool deadline and session interruption also apply. These settings come from host-owned layers and are frozen in the session.
 
-When a session loads an invalid value from `[ask_user]` or `[budgets]`,
-the error names the full key, such as `ask_user.timeout_ms`, and the file
-and line that set it when available.
+`verona config validate` and session setup check the final host values of
+`[ask_user]` and `[budgets]` after overrides. An error names the full key,
+such as `ask_user.timeout_ms`, and the file and line that set it when
+available. Validation opens no session.
