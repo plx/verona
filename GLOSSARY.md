@@ -222,15 +222,19 @@ The spec defines these. Their ids are in `verona_model::id`.
 
 - **Tool call id**: the provider's id for a call to a tool the harness runs,
   `ToolCallBlock.id` (`crates/verona-content/src/block.rs`).
-  `ToolResultBlock.call_id` answers it. Content blocks hold it as a
-  `String`; the protocol has the type `ToolCallId`
-  (`crates/verona-protocol/src/event.rs`).
+  `ToolResultBlock.call_id` answers it. Type: `ToolCallId`
+  (`crates/verona-types/src/tool_call.rs`), which the protocol re-exports as
+  `verona_protocol::event::ToolCallId`. The harness mints a few for calls
+  no model made, each beside the code that makes the call, such as
+  `after_edit_check_call_id` (`crates/verona-core/src/scheduler.rs`).
 - **Server tool call id**: the provider's id for a call to a tool it runs,
   `ServerToolCallBlock.id`. `ServerToolResultBlock.call_id` answers it.
+  Type: `ServerToolCallId` (`crates/verona-types/src/tool_call.rs`).
 - **Tool caller**: `ToolCaller.call_id` names the server tool call whose
-  code made a harness tool call. It is a server tool call id, not a tool call
-  id.
-- #764 types both as `ToolCallId` and `ServerToolCallId`.
+  code made a harness tool call. It is a `ServerToolCallId`, not a
+  `ToolCallId`.
+- Provider wire structs keep both ids as `String`, as the provider's JSON
+  has them. An adapter converts where it lowers and decodes.
 
 ### Operation, approval and command ids
 
@@ -857,8 +861,8 @@ by line, so every row keeps this format:
 | Line-ending style of a text file | `LineEnding` | `crates/verona-tools-fs/src/text.rs` |  |  |  |
 | Line number, counting from 1 | `LineNumber` | `crates/verona-types/src/line.rs` |  | a plain integer, at least 1 |  |
 | Inclusive range of line numbers | `LineRange` | `crates/verona-types/src/line.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form) | an object with `start` and `end`, such as `{"start":2,"end":7}`; an attachment selection writes `#L2-L7` |  |
-| Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-protocol/src/event.rs` |  | the provider's id, such as `toolu_01A…` | #764 |
-| Tool call id of a tool the provider runs | `String` | `crates/verona-content/src/block.rs` |  | the provider's id | #764 |
+| Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-types/src/tool_call.rs` |  | any string: the provider's id, such as `toolu_01A…` |  |
+| Tool call id of a tool the provider runs | `ServerToolCallId` | `crates/verona-types/src/tool_call.rs` |  | any string: the provider's id, such as `srvtoolu_01A…` |  |
 | Approval request id | `ApprovalId` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (duplicate, removed by #780) | any string; the engine uses the operation id's text | #780 |
 | The question put to a person about one tool call | `ApprovalRequest` | `crates/verona-permissions/src/approval.rs` |  |  |  |
 | Who settled an approval request | `ApprovalSource` | `crates/verona-permissions/src/approval.rs` |  | a JSON object tagged by `kind`, such as `headless` |  |

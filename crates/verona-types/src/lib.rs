@@ -121,3 +121,4 @@ mod tokens;
 pub use tokens::{BaselineTokens, BilledTokens};
 
 mod tool_call;
+pub use tool_call::{ServerToolCallId, ToolCallId};

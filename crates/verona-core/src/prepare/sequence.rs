@@ -9,6 +9,7 @@ use verona_model::entry::{ContextEntry, EntryBody};
 use verona_model::id::{EntryId, EpochId, ProtocolGroupId};
 use verona_model::refs::SourceRef;
 use verona_provider::request::{Provenance, RequestItem};
+use verona_types::ToolCallId;
 
 use super::{Materialize, MaterializeError, ResultLowering, ScopeResultRef, entry_source};
 
@@ -103,7 +104,7 @@ pub(crate) fn materialize(
     Ok(segments.into_iter().map(|s| s.items).collect())
 }
 
-fn call_ids(items: &[MaterializedItem]) -> Vec<String> {
+fn call_ids(items: &[MaterializedItem]) -> Vec<ToolCallId> {
     items
         .iter()
         .flat_map(|item| item.request.item.tool_calls().map(|call| call.id.clone()))

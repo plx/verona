@@ -139,6 +139,7 @@ use verona_provider::adapter::ProviderStream;
 use verona_provider::error::{ErrorDetail, EventSequenceError, ProviderError};
 use verona_provider::event::{Delta, ProviderEvent, RawEvent, StopReason, Usage};
 use verona_provider::sse::{SseDecoder, SseEvent, decoded_stream};
+use verona_types::ServerToolCallId;
 
 use crate::error::{AnthropicErrorType, classify, error_code};
 
@@ -817,7 +818,7 @@ fn caller(wire: Option<Value>) -> (Option<ToolCaller>, bool) {
         (_, Some(call_id)) => (
             Some(ToolCaller {
                 tool_type: wire.kind,
-                call_id,
+                call_id: ServerToolCallId::new(call_id),
             }),
             lossless,
         ),
@@ -912,7 +913,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                     && only_known(&call.extra, &["type"]),
                 block: ServerToolCallBlock {
                     provider: PROVIDER.to_owned(),
-                    id: call.id,
+                    id: ServerToolCallId::new(call.id),
                     name: call.name,
                     input: call.input,
                     caller,
@@ -928,7 +929,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                 lossless: known && only_known(&result.extra, &["type"]),
                 block: ServerToolResultBlock {
                     provider: PROVIDER.to_owned(),
-                    call_id: result.tool_use_id,
+                    call_id: ServerToolCallId::new(result.tool_use_id),
                     result_type: kind.to_owned(),
                     content: result.content,
                     caller,
