@@ -1,7 +1,8 @@
 # Review notes: verona-provider-cloud
 
-Apply the [root checklist](../../REVIEW.md) first. These items cover the
-Bedrock, Vertex and Azure transports.
+Apply the [root checklist](../../REVIEW.md) and the
+[shared provider checks](../verona-provider/REVIEW.md) first. These items
+cover the Bedrock, Vertex and Azure transports.
 
 - Every module sits behind a feature (`bedrock`, `vertex`, `azure`) that no
   workspace crate enables. `just ci` runs clippy and rustdoc on them with
@@ -28,6 +29,7 @@ Bedrock, Vertex and Azure transports.
   lowerer reads, `anthropic`: each adapter's `dialect` names the format its
   lowerer speaks for the model, and Vertex answers per publisher. Each
   invocation records that dialect, and replay applies its cut rules.
-- A Claude error classifies as the Anthropic adapter classifies it. Today
-  Bedrock matches its own `"prompt is too long"` literal and Vertex the
-  exported `PROMPT_TOO_LONG` (#747), and their status fallbacks differ (#748).
+- A Claude error classifies as the Anthropic adapter classifies it.
+  Bedrock and Vertex use Anthropic's
+  [`is_prompt_too_long`](../verona-provider-anthropic/src/error.rs).
+  Today their status fallbacks still differ from Anthropic's (#748).

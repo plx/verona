@@ -20,10 +20,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Commit journal changes only through `Session::commit`. Return
   `SessionError::HeadMoved`; never retry it. Journal a frozen request
   before sending it.
-- Never block a runtime worker on a store call, file lock, replay or
-  process, or hold a `std::sync::Mutex` guard across one. Today
-  `Session::commit_recorded` appends inline, and `Engine::open` holds the
-  `sessions` lock while it replays (#793).
+- Keep store calls, file locks, replays and process work off runtime
+  workers and outside `std::sync::Mutex` guards. Today
+  `SessionHandle::resume` holds the writer lock across a commit
+  (`crates/verona-core/src/api/engine.rs`, #793).
 - Take the times and ids the journal records from `SessionEnv`. Today
   `SessionHandle::notify` and `send_interruptible_prompt` mint client
   command ids from `SystemIdGen`, and no issue changes that.

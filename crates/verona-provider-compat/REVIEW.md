@@ -1,7 +1,8 @@
 # Review notes: verona-provider-compat
 
-Apply the [root checklist](../../REVIEW.md) first. These items cover Chat
-Completions, local servers, Open Responses and native Gemini.
+Apply the [root checklist](../../REVIEW.md) and the
+[shared provider checks](../verona-provider/REVIEW.md) first. These items
+cover Chat Completions, local servers, Open Responses and native Gemini.
 
 - An error keeps only the status, request id, retry hint and recognized
   codes, never the provider's message, the endpoint or a header value,
@@ -11,11 +12,11 @@ Completions, local servers, Open Responses and native Gemini.
   `aborted_or_contradictory_streams_never_yield_a_completed_tool_call`
   (`src/chat/tests.rs`) that sends a private string and checks the error
   does not contain it.
-- Chat Completions classifies an error payload with one function on the HTTP
-  and stream paths, as Gemini does with `gemini::error::response`. Today
-  `Decoder::decode` (`src/chat/decode.rs`) reports every error frame and
-  unparsable chunk as a retryable `Server` error and drops the serde error
-  (#741).
+- Chat Completions uses [`chat::classify`](src/chat.rs) for both HTTP and
+  stream errors, as Gemini uses `gemini::error::response`. Check that
+  [`Decoder::decode`](src/chat/decode.rs) recognizes an error before it
+  tries to parse a chunk. For a malformed chunk, `unparsed` keeps serde's
+  category, line and column and omits its text, which can quote the input.
 - A change that lowers any request to different bytes bumps that adapter's
   version: `chat-completions-v1`, `LocalServer::version`,
   `gemini::ADAPTER_VERSION` (which Vertex embeds), or `open-responses-v1`,

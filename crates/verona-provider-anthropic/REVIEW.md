@@ -1,7 +1,9 @@
 # Review notes: verona-provider-anthropic
 
-Apply the [root checklist](../../REVIEW.md) first. These items cover the
-Messages lowerer and stream decoder, which Bedrock and Vertex also use.
+Apply the [root checklist](../../REVIEW.md) and the
+[shared provider checks](../verona-provider/REVIEW.md) first. These items
+cover the Messages lowerer and stream decoder, which Bedrock and Vertex
+also use.
 
 - A change that lowers any canonical request to different bytes bumps
   `ADAPTER_VERSION` (`src/lower.rs`). Bedrock and Vertex build their
@@ -13,10 +15,10 @@ Messages lowerer and stream decoder, which Bedrock and Vertex also use.
   unchanged, and only from an original item in its epoch to a model that
   can read it.
   ([spec 4.5](../../docs/spec/data-model.md#45-provider-bound-content))
-- An Anthropic error maps the same way over HTTP (`classify` in `src/error.rs`)
-  and inside a stream (`StreamDecoder::api_error` in `src/stream.rs`). Today
-  the stream maps a prompt-too-long `invalid_request_error` to `InvalidRequest`
-  and ignores `details.error_code` (#747).
+- HTTP failures and `StreamDecoder::api_error` use the same
+  [`classify` and `error_code`](src/error.rs). Check both paths for a
+  prompt-too-long `invalid_request_error` mapping to `ContextTooLong`
+  and for preservation of `details.error_code`.
 - No `match` on model ids decides a capability here; the catalog's table in
   `crates/verona-catalog/src/anthropic.rs` does. `tests/model_capabilities.rs`
   records what each lookup answers per model, and a PR that changes a row

@@ -36,6 +36,8 @@ settings, and what it runs and serves.
   exits with code 2 before any work starts. `ConfigOverride` aliases
   `verona_config::layer::Override`. `settings::loader` passes it to
   `Loader::overrides` without splitting or reparsing quoted keys.
+- A new async command reuses the [CLI runtime](src/runtime.rs) without
+  adding a Tokio runtime builder.
 - `verona doctor` uses the same parsers and tables as startup.
   `check_credentials` takes the variable name from `BuiltinProvider::base_url_var`.
   `layouts::check` (`src/doctor/layouts.rs`) calls `Servers::inspect` once.

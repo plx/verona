@@ -29,12 +29,14 @@ to `verona-hooks`.
   environment proxies, and a 64 KiB reply cap. A failed `before_tool` run
   blocks the call by default; imported `PreToolUse` defaults to
   `continue`.
-- An error never includes a command, its arguments or a settings file's
-  contents (`config::Error`). Today `load` replaces `Config::section` errors
-  other than a bad URL with a fixed message, losing key, file and line
-  (#791), and `Handler::run`
-  and `Registry::register` return `String` and `&'static str` (#790).
-- Every point and stop reason the README lists comes from a production path.
-  Today only tests call `AgentLoop::end_session`, so `session_end` never fires
-  in the CLI (#795), and `verona-core` reports every `LoopStop::Stopped` as
-  `provider` (#754).
+- Registration and dispatch use [typed errors](../../REVIEW.md#errors).
+  Today `Handler::run` and `Registry::register` return `String` and
+  `&'static str` (#790). Errors never include a command, its arguments
+  or a settings file's contents. Today `load` preserves the location of
+  a bad URL but replaces other `Config::section` errors with a fixed
+  message, losing key, file and line (#791).
+- Each documented hook point and stop reason has a production caller.
+  Check the [delivery table](README.md#delivery) against
+  [the engine](../verona-core/src/hooks.rs). Only a library host that
+  calls `AgentLoop::end_session` delivers `SessionEnd`. CLI sessions remain
+  resumable (#399). A stop sequence reaches `Stop` as `end_turn`.

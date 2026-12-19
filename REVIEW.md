@@ -7,9 +7,7 @@ before they ask for review.
 
 - Every item should hold. When one does not, request a change, or ask the
   PR to say why the item does not apply.
-- The link at the end of an item is the rule behind it. An issue link names
-  the issue that writes the rule down or fixes the code that breaks it. An
-  item with no link is a rule of this file.
+- Each check links to its rule, implementation or tracking issue.
 - "Today" names existing code that breaks the rule. Do not ask a PR to fix
   that code unless its issue owns it, and do not accept a new instance.
 - `just ci` checks formatting, clippy, tests, docs and the dependency rules
@@ -51,9 +49,9 @@ before they ask for review.
 
 - `just ci` passes, and the PR says so.
   ([AGENTS.md](AGENTS.md#working-agreement))
-- A PR that changes Markdown or a workflow also passes `just lint`. Typos,
-  whitespace and actionlint run only there and in CI's `hk` job
-  (`.github/workflows/ci.yml`), not in `just ci`.
+- A PR that changes Markdown or a workflow also passes [`just lint`](justfile).
+  Typos, whitespace and actionlint run there and in CI's
+  [`hk` job](.github/workflows/ci.yml), outside `just ci`.
 - A user-visible change, such as a flag, an output, a configuration key, a
   protocol message or a tool's behavior, updates its page in
   [the documentation](docs/README.md). A new page gets a row there.
@@ -112,18 +110,21 @@ before they ask for review.
 - No `.ok()`, `.ok()?`, `map_err(|_| ..)`, `let _ =` or `Err(_) =>` turns a
   failure that a user or the model should hear about into absence, a default or
   a different error. Only "not found" becomes absence. For example,
-  `git_state` in `crates/verona-cli/src/run/setup.rs` distinguishes
+  `git_state` in [CLI setup](crates/verona-cli/src/run/setup.rs) distinguishes
   `GitFacts::NoRepository` from `GitFacts::Unavailable`.
 - A deliberate discard says why at the site, in a comment or an
-  `#[expect(.., reason = "...")]`. Today most do not. (#791)
+  `#[expect(.., reason = "...")]`. Today most do not.
+  ([#791](https://github.com/plx/verona/issues/791))
 - An error keeps its cause as `source()`. Its message describes only its own
   layer and does not interpolate the value `source()` returns. A wrapper that
   adds nothing is `#[error(transparent)]`. Code that shows an error to a
   person, a client or the model shows its causes too.
+  ([Error messages and chains](GLOSSARY.md#error-messages-and-chains))
 - A library crate's public functions return a `thiserror` type, not
   `anyhow::Error`, `String` or `&'static str`. `anyhow` is for `verona-cli`
   only. Today `verona-checkpoint` and `verona-mcp` use `anyhow`, and
-  `verona-hooks` returns strings. (#790)
+  `verona-hooks` returns strings.
+  ([#790](https://github.com/plx/verona/issues/790))
 
 ## Async code
 
@@ -133,8 +134,9 @@ before they ask for review.
   dedicated thread. The engine keeps synchronous session commits on the
   blocking pool. It polls each writer turn there with `off_workers` and
   uses `run` for individual operations such as opening a session
-  (`crates/verona-core/src/api/engine/blocking.rs`). Check other callers
-  separately (#793).
+  ([engine blocking helpers](crates/verona-core/src/api/engine/blocking.rs)).
+  Check other callers separately
+  ([#793](https://github.com/plx/verona/issues/793)).
 
 ## Secrets
 
@@ -153,7 +155,7 @@ before they ask for review.
   that value can be a secret, as in the `credentials` section, the error keeps
   the key and location and drops the message. Today `Config::section`
   (`crates/verona-config/src/load.rs`) returns the message, and some callers
-  pass it on. (#791)
+  pass it on. ([#791](https://github.com/plx/verona/issues/791))
 
 ## Compatibility
 
@@ -170,10 +172,10 @@ before they ask for review.
   configured still pass.
   ([verona-types docs](crates/verona-types/src/lib.rs))
 - The PR lists each regenerated snapshot, binding and generated table, with
-  the reason, and the reviewer reads those diffs. `just protocol-bindings`,
-  `just config-reference` and insta make their tests pass again, so a
-  passing test shows only that the file is current, not that the change is
-  compatible.
+  the reason, and the reviewer reads those diffs. The
+  [generation recipes](justfile) (`just protocol-bindings` and
+  `just config-reference`) and insta can bring files up to date even
+  when a change breaks compatibility.
 
 ## Data model
 
@@ -205,18 +207,20 @@ before they ask for review.
   `crates/verona-core/tests/workspace_layout.rs` enforce this. The one
   `#[allow]` left, on the fold harness that two crates compile in
   `crates/verona-model/tests/invariants.rs`, carries
-  `#[expect(clippy::allow_attributes)]`. (#723)
+  `#[expect(clippy::allow_attributes)]`.
+  ([AGENTS.md](AGENTS.md#working-agreement), #723)
 
 ## Tests
 
 - Each behavior the PR claims, including each failure and refusal path, has
   a test that fails without the change.
+  ([#718](https://github.com/plx/verona/issues/718))
 - A `compile_fail` doctest has a compiling twin that differs only in the
   failing line, as in `crates/verona-types/src/newtype.rs`. Stable rustdoc does
   not check why an example fails, and CI's pinned-nightly job checks only its
-  error code. (#729, #849)
+  error code. ([AGENTS.md](AGENTS.md#working-agreement), #729, #849)
 - A test that needs a directory uses `tempfile`, not a new hand-written
-  `TempDir`. (#756)
+  `TempDir`. ([#756](https://github.com/plx/verona/issues/756))
 
 ## Crate review notes
 

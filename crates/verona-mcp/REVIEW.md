@@ -14,6 +14,8 @@ to `verona-mcp`.
 - An error about a declaration names the file and the server, never a
   value: `manifest` and `server` replace serde's message, because `env`
   values can be secrets.
+- Check that [declaration parsing](src/config.rs) validates each `env`
+  key as an environment variable name before launching a process.
 - A stdio server runs without a shell, and `SecretEnvironment::scrub` runs
   after the declaration's `env` is applied, so a declaration cannot put back a
   scrubbed name. Today `env` keys are not validated, so a key such as
