@@ -13,8 +13,8 @@ use verona_model::{
     id::{AttemptId, ObjectRef, OperationId},
     invocation::{InvocationInput, InvocationProgress, InvocationProgressed},
     operation::{OperationOutcomeUnknown, OperationSettled, OperationState},
-    outcome::{Outcome, Projection, Rung},
-    refs::{ActorRef, SourceRef},
+    outcome::Rung,
+    refs::ActorRef,
     state::SessionState,
     transition::ContextTransition,
 };
@@ -30,7 +30,7 @@ use verona_store::objects::ObjectStore;
 use verona_tools::result::{ClientRendering, ToolContent as ResultContent, ToolResult};
 use verona_types::{ProviderId, RoleId};
 
-use super::ApiError;
+use super::{ApiError, ScopeTextOrigins};
 use crate::{r#loop::FailureRecord, prepare::FrozenModelConfig, roles::RecordedResolution, stream};
 
 pub(super) fn read_object<T: DeserializeOwned>(
@@ -160,6 +160,7 @@ fn output(result: ToolResult) -> ToolOutput {
 pub(super) fn project(
     store: &dyn ObjectStore,
     state: &mut SessionState,
+    origins: &mut ScopeTextOrigins,
     row: RawEvent,
     visible: bool,
 ) -> Result<Option<ClientEvent>, ApiError> {
@@ -170,6 +171,7 @@ pub(super) fn project(
     let attribution = row.attribution.clone().unwrap_or_default();
     let event = AnyEvent::from_raw(row)?;
     state.apply(&event)?;
+    origins.observe(state, &event);
     if !visible {
         return Ok(None);
     }
@@ -245,7 +247,7 @@ pub(super) fn project(
             event
         }
         Payload::ContextTransitionCommitted(t) => {
-            let Some(event) = scope_change(store, state, &t)? else {
+            let Some(event) = scope_change(store, state, origins, &t)? else {
                 return Ok(None);
             };
             event
@@ -350,27 +352,6 @@ fn unknown_tool(
     }))
 }
 
-// The first put of identical bytes fixes their shared media type. Use the
-// closure's recorded producer to recognize the model and repair-check item
-// encodings instead (#664). An older literal can itself look like JSON.
-fn item_headline(outcome: &Outcome, projection: &Projection, t: &ContextTransition) -> bool {
-    projection.first_hand
-        && projection.defined_by == outcome.defined_by
-        && match (&projection.authored_by, outcome.source_refs.as_slice()) {
-            (
-                ActorRef::Model {
-                    invocation_id: Some(author),
-                },
-                [SourceRef::Invocation { invocation_id }],
-            ) => author == invocation_id,
-            (ActorRef::Harness, [SourceRef::Operation { .. }]) => t
-                .trigger
-                .as_ref()
-                .is_some_and(|trigger| trigger.kind.as_str() == crate::checks::CHECK_PASSED),
-            _ => false,
-        }
-}
-
 // Unwrap only one canonical text item. Keep richer records intact.
 fn headline_text(raw: String, is_item: bool) -> Result<String, ApiError> {
     if is_item
@@ -386,6 +367,7 @@ fn headline_text(raw: String, is_item: bool) -> Result<String, ApiError> {
 fn scope_change(
     store: &dyn ObjectStore,
     state: &SessionState,
+    origins: &ScopeTextOrigins,
     t: &ContextTransition,
 ) -> Result<Option<Durable>, ApiError> {
     if let ([attempt], []) = (t.opened.as_slice(), t.closed.as_slice()) {
@@ -395,7 +377,7 @@ fn scope_change(
         let object = store.get(scope.shown_goal_ref().as_digest())?;
         let goal = if object.meta.media_type == verona_types::MediaType::JSON {
             serde_json::from_slice(&object.bytes)?
-        } else if super::model_scope_goal(state, scope)
+        } else if origins.goal(state, scope)
             && let Ok(text) = serde_json::from_slice::<String>(&object.bytes)
         {
             text
@@ -418,7 +400,7 @@ fn scope_change(
             .and_then(|id| state.context.outcome(id))
             .and_then(|outcome| {
                 let p = outcome.projection(&Rung::HEADLINE)?;
-                Some((p.content_ref?, item_headline(outcome, p, t)))
+                Some((p.content_ref?, origins.projection(outcome, p)))
             })
             .map(|(reference, is_item)| {
                 let object = store.get(reference.as_digest())?;
@@ -559,6 +541,7 @@ mod tests {
     fn headline_reading_leaves_other_records_intact() {
         for original in [
             r#"{"role":"user","content":[{"type":"text","text":"x","unknown":1}]}"#,
+            r#"{"role":"user","content":[{"type":"text","text":"x","citations":[{"source":"keep"}]}]}"#,
             r#"{"role":"assistant","content":[{"type":"text","text":"x"}]}"#,
             r#"{"role":"user","content":[{"type":"text","text":"x"},{"type":"text","text":"y"}]}"#,
             "Already plain",

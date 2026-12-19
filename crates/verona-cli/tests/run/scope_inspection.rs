@@ -370,6 +370,156 @@ fn write_literals(fixture: &Fixture, expected: &MediaType) {
     }
 }
 
+// A check records the actual duration in its narrative. Replay that same
+// journal against objects put in the opposite order so every byte is fixed.
+#[cfg(unix)]
+pub(crate) async fn check_repair_display(
+    fixture: &Fixture,
+    session: &str,
+    attempt: &Value,
+    check: &str,
+) {
+    use verona_store::objects::{FsObjectStore, ObjectStore};
+
+    let brief = format!("Repair the failed check: {check}");
+    let headline = format!("Check passed: {check}");
+    let tree = inspect_output(fixture, session, &["scopes"]).await;
+    let context = inspect_output(fixture, session, &["context"]).await;
+    let raw = inspect(fixture, session, &["context"]).await;
+    assert!(tree.lines().any(|line| line.ends_with(&brief)), "{tree}");
+    assert!(tree.lines().any(|line| line.ends_with(&headline)), "{tree}");
+    assert!(
+        context.lines().any(|line| line.trim() == headline),
+        "{context}"
+    );
+    let narrative: String = serde_json::from_str(attempt["narrative"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        tree.matches(&narrative.replace('\n', "\\n")).count(),
+        2,
+        "{tree}"
+    );
+    let transcript = || {
+        use verona_core::api::SessionReader;
+        use verona_model::id::Seq;
+        use verona_protocol::event::{ClientEvent, Durable};
+
+        let env = SessionEnv::for_project(&Arc::new(project_store(fixture)));
+        let reader = SessionReader::open(&env, session.parse().unwrap()).unwrap();
+        let head = reader.head().unwrap();
+        let events = reader.transcript(Seq::ZERO, head).unwrap();
+        let entered = events
+            .iter()
+            .position(|event| event.kind() == "scope_entered")
+            .unwrap();
+        let after = events[entered].seq().unwrap();
+        assert_eq!(
+            reader.transcript(after, head).unwrap(),
+            events[entered + 1..]
+        );
+        events
+            .into_iter()
+            .filter_map(|event| {
+                let ClientEvent::Durable(row) = event else {
+                    return None;
+                };
+                match row.event {
+                    Durable::ScopeEntered { goal, .. } => Some(goal),
+                    Durable::ScopeClosed { headline, .. } => headline,
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = [brief, headline];
+    assert_eq!(transcript(), expected);
+    check_repair_origins(fixture, session);
+    let store = project_store(fixture);
+    let alternate = FsObjectStore::open(fixture.root.join("text-first")).unwrap();
+    let records = [&attempt["goal"], &attempt["narrative"]]
+        .into_iter()
+        .chain(attempt["projection_contents"].as_object().unwrap().values());
+    for record in records {
+        let bytes = record.as_str().unwrap().as_bytes();
+        let original = store.objects().put(&MediaType::TEXT_UTF8, bytes).unwrap();
+        assert!(!original.created);
+        assert_eq!(original.meta.media_type, MediaType::JSON);
+        alternate.put(&MediaType::TEXT_UTF8, bytes).unwrap();
+        let second = alternate.put(&MediaType::JSON, bytes).unwrap();
+        assert!(!second.created);
+        assert_eq!(second.meta.media_type, MediaType::TEXT_UTF8);
+        assert_eq!(second.meta.digest, original.meta.digest);
+        std::fs::rename(
+            alternate.object_path(&second.meta.digest),
+            store.objects().object_path(&original.meta.digest),
+        )
+        .unwrap();
+    }
+    assert_eq!(transcript(), expected);
+    assert_eq!(inspect_output(fixture, session, &["scopes"]).await, tree);
+    assert_eq!(
+        inspect_output(fixture, session, &["context"]).await,
+        context
+    );
+    assert_eq!(inspect(fixture, session, &["context"]).await, raw);
+    assert_eq!(
+        &inspect(fixture, session, &["scopes"]).await["attempts"][0],
+        attempt
+    );
+}
+
+#[cfg(unix)]
+fn check_repair_origins(fixture: &Fixture, session: &str) {
+    use verona_core::api::ScopeTextOrigins;
+    use verona_model::{
+        apply::{AnyEvent, Payload},
+        state::SessionState,
+    };
+
+    let mut state = SessionState::default();
+    let mut origins = ScopeTextOrigins::default();
+    let mut missing_trigger = ScopeTextOrigins::default();
+    let mut foreign_declaration = ScopeTextOrigins::default();
+    let rows = super::super::session_events(fixture, session);
+    let later_event = rows.last().unwrap().event_ref();
+    for row in rows {
+        let event = AnyEvent::from_raw(row).unwrap();
+        state.apply(&event).unwrap();
+        origins.observe(&state, &event);
+        let mut altered = event.clone();
+        if let AnyEvent::Known(envelope) = &mut altered
+            && let Payload::ContextTransitionCommitted(t) = &mut envelope.data
+            && !t.outcomes.is_empty()
+        {
+            t.trigger = None;
+        }
+        missing_trigger.observe(&state, &altered);
+        let mut foreign = event.clone();
+        if let AnyEvent::Known(envelope) = &mut foreign
+            && matches!(&envelope.data, Payload::ContextTransitionCommitted(t) if !t.scopes.is_empty())
+        {
+            envelope.attribution = None;
+        }
+        foreign_declaration.observe(&state, &foreign);
+        if let AnyEvent::Known(envelope) = &event
+            && let Payload::ContextTransitionCommitted(t) = &envelope.data
+            && let [outcome] = t.outcomes.as_slice()
+        {
+            let projection = &outcome.projections[0];
+            assert!(origins.projection(outcome, projection));
+            assert!(!missing_trigger.projection(outcome, projection));
+            assert!(!foreign_declaration.projection(outcome, projection));
+            let mut later = projection.clone();
+            later.defined_by = later_event;
+            assert!(!origins.projection(outcome, &later));
+            let mut derived = projection.clone();
+            derived.first_hand = false;
+            assert!(!origins.projection(outcome, &derived));
+            return;
+        }
+    }
+    panic!("missing repair outcome");
+}
+
 async fn exercise_scope(text_first: bool) {
     let server = provider().await;
     let fixture = Fixture::new();

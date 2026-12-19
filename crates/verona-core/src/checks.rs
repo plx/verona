@@ -102,6 +102,11 @@ fn policies(state: &SessionState) -> PolicySet {
 // whose contracts can be other object formats.
 const CHECK_TEMPLATE: &[u8] = br#"{"template":"verona.after_edit_check","version":1}"#;
 
+pub(crate) fn is_repair_scope(scope: &Scope) -> bool {
+    scope.goal_authority() == &ActorRef::Harness
+        && scope.template_ref() == Some(ObjectRef::of(CHECK_TEMPLATE))
+}
+
 pub(crate) struct FrozenCheck {
     reference: ObjectRef,
     command: String,
@@ -109,10 +114,10 @@ pub(crate) struct FrozenCheck {
 }
 
 pub(crate) fn contract(s: &Session, scope: &Scope) -> Result<Option<FrozenCheck>, SettingsError> {
-    let Some(reference) = scope.outcome_contract_ref().filter(|_| {
-        scope.goal_authority() == &ActorRef::Harness
-            && scope.template_ref() == Some(ObjectRef::of(CHECK_TEMPLATE))
-    }) else {
+    let Some(reference) = scope
+        .outcome_contract_ref()
+        .filter(|_| is_repair_scope(scope))
+    else {
         return Ok(None);
     };
     let value: Value = read_object(s, reference)?;

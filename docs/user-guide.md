@@ -666,9 +666,11 @@ verona inspect scopes --json
 The scopes view shows each attempt’s goal or brief, its narrative and the
 available result projections. The context view shows the projection selected
 for that revision. Both commands display plain scope text on a single line,
-escaping control characters. Verona uses the recorded model proposal or
-original projection to display this text even when another session already
-stored the same bytes as plain text. For older records without that evidence,
+escaping control characters. Verona recognizes text from model scope tools
+and after-edit checks even when another session already stored the same
+bytes as plain text. Replaying a repair shows the original brief and passing
+headline. Inspection also shows the check output in the narrative and result.
+For older records without that evidence,
 Verona uses the stored media type. Mixed content and unrecognized fields
 stay visible in their stored form. Add `--json` to retain the original scope
 strings, including serialized content items. Context estimates still use the

@@ -431,6 +431,8 @@ async fn host_literals_that_look_like_scope_records_keep_their_quotes_and_wrappe
             .any(|frame| matches!(frame, ClientEvent::Durable(row)
         if matches!(&row.event, Durable::ScopeEntered {goal, ..} if goal == literal)))
     );
+    assert!(replay.iter().any(|frame| matches!(frame, ClientEvent::Durable(row)
+        if matches!(&row.event, Durable::ScopeClosed { headline: Some(text), .. } if text == &wrapper))));
     assert_eq!(reader.head().unwrap(), head);
 }
 
