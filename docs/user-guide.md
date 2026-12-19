@@ -210,7 +210,7 @@ A completed turn exits with code 0. A setup error, model failure or iteration li
 
 Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the active offline catalog. [Roles and model selection](roles.md)
 
-`verona models refresh` updates that catalog for new sessions. Role resolution and OpenAI requests then agree on which models support reasoning. A resumed session keeps the catalog it started with for both, whether `verona sessions resume`, `verona serve` or an ACP editor reopens it. [Refresh the model catalog](roles.md#refresh-the-model-catalog)
+`verona models refresh` updates the catalog for new sessions. Role resolution and OpenAI requests use it to check reasoning support. Anthropic, native OpenAI and Google Gemini requests use it to check image and PDF support. Anthropic also uses it to set the image and page limits for the whole request. A resumed session keeps its original catalog, whether `verona sessions resume`, `verona serve` or an ACP editor reopens it. [Refresh the model catalog](roles.md#refresh-the-model-catalog)
 
 For text files, `read` returns numbered lines. If the byte limit stops a page early, use the `offset` in the notice to continue at the first omitted line. The notice about shortened lines and the structured `lines_cut` count cover only the lines shown on this page. A read is complete only when it returns every line in full.
 
