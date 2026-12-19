@@ -73,6 +73,8 @@
 //! attempt, which close several levels at once, are built and checked by
 //! [`crate::unwind`] (#102).
 
+pub mod region;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -2781,6 +2783,7 @@ mod tests {
         let p = s.work(2);
         let (a, _) = s.enter("goal");
         s.work(2);
+        let first = s.live()[p.len()..].to_vec();
         let before = s.state.context.stack().unwrap().top().copied().unwrap();
         let head_entry = s.state.context.head().unwrap().head_id();
 
@@ -2804,7 +2807,16 @@ mod tests {
         );
 
         s.work(1);
+        let both = s.live()[p.len()..].to_vec();
         s.finish();
+        assert_eq!(
+            s.state.covered_region(a),
+            Ok(region::CoveredRegion::Scope(first))
+        );
+        assert_eq!(
+            s.replay().covered_region(a2),
+            Ok(region::CoveredRegion::Scope(both))
+        );
         assert_eq!(s.stack(), Vec::<AttemptId>::new());
         let live = s.live();
         assert_eq!(&live[..2], p.as_slice());

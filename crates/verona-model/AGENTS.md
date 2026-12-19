@@ -8,6 +8,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   and the reducer `apply` (`crates/verona-model/src/apply.rs`).
 - Generated ids are defined only in the one `define_id!` call in
   `crates/verona-model/src/id.rs`, each under a prefix of its own.
+- Use `SessionState::covered_region` in
+  `crates/verona-model/src/transition/region.rs` for committed attempts.
+  It follows the recorded fold bounds or the resume point before closure,
+  including earlier epochs.
 
 ## Rules
 

@@ -237,6 +237,12 @@ fn a_fold_in_the_middle_copies_what_came_after() {
         })
     );
     assert!(!s.live().contains(&x1));
+    assert_eq!(
+        s.replay().covered_region(f),
+        Ok(crate::transition::region::CoveredRegion::Fold(vec![
+            x1, user_id, x2
+        ]))
+    );
     assert_eq!(t.cost.unwrap().tokens_billed_again, 120);
     assert_eq!(s.replay(), s.state);
 

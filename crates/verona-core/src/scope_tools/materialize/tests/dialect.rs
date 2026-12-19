@@ -108,7 +108,7 @@ fn recorded(adapter: &ScriptedProvider, keep: bool) -> Recorded {
 fn fold_cost(s: &Session, after: EntryId, selected: &[EntryId]) -> u64 {
     let event = s.next_id();
     let projection = trace(s, event, selected, 0, true);
-    let mut transition = fold_transition(s, after, event, projection).unwrap();
+    let mut transition = fold_transition(s, after, None, event, projection).unwrap();
     crate::scope_tools::cost::record(s, s.state(), &mut transition).unwrap();
     transition.cost.unwrap().tokens_billed_again
 }

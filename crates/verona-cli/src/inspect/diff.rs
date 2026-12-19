@@ -12,9 +12,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use verona_model::{
     entry::{ContextEntry, EntryBody},
-    id::{AttemptId, EntryId, InvocationId, RevisionId, SessionId},
+    id::{EntryId, InvocationId, RevisionId, SessionId},
     rebuild::Method,
     state::SessionState,
+    transition::region::CoveredRegion,
 };
 
 use super::{encoded_body, lookup_invocation, object, replay_through, write_json};
@@ -212,7 +213,10 @@ impl<'a> RevisionDiff<'a> {
                         ..
                     } = &entry.body
                 {
-                    covered_region(state, *represented_attempt_id)?
+                    match state.covered_region(*represented_attempt_id)? {
+                        CoveredRegion::Fold(entries) => ("fold", entries),
+                        CoveredRegion::Scope(entries) => ("scope_result", entries),
+                    }
                 } else {
                     continue;
                 };
@@ -236,50 +240,6 @@ impl<'a> RevisionDiff<'a> {
             replacements,
         })
     }
-}
-
-// A fold records its exact interval, including when it ended before the head.
-// A forward-declared attempt instead gets its interval from the stack immediately
-// before closure. A scope succession retains the original resume point.
-fn covered_region(state: &SessionState, id: AttemptId) -> Result<(&'static str, Vec<EntryId>)> {
-    let attempt = state
-        .attempts
-        .get(id)
-        .context("scope result has no attempt")?;
-    let tree = state.context.tree().context("missing entry tree")?;
-    let (kind, path, start) = if let Some(range) = &attempt.covers {
-        (
-            "fold",
-            tree.path_to(Some(range.through.entry_id))
-                .context("missing end of fold")?,
-            Some(range.after.entry_id),
-        )
-    } else {
-        let closure = state.context.closure(id).context("missing scope closure")?;
-        let previous = state
-            .context
-            .revisions()
-            .find(|r| r.defined_by == closure.defined_by)
-            .and_then(|r| r.previous_head)
-            .and_then(|r| state.context.revision(r))
-            .context("missing revision before scope closure")?;
-        let path = tree
-            .path_to(previous.head)
-            .context("missing path before scope closure")?;
-        let start = path
-            .stack()?
-            .find(id)
-            .context("missing attempt before closure")?
-            .resume_point;
-        ("scope_result", path, start)
-    };
-    let prefix = path
-        .prefix_through(start)
-        .context("missing start of scope region")?;
-    let entries = path
-        .after(&prefix)
-        .context("scope region is outside its path")?;
-    Ok((kind, entries.into_iter().map(ContextEntry::id).collect()))
 }
 
 #[derive(Serialize)]
