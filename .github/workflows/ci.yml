@@ -309,7 +309,8 @@ jobs:
         run: |
           go install "github.com/rhysd/actionlint/cmd/actionlint@v${ACTIONLINT_VERSION}"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - run: hk check --all
+      # The workspace test jobs above already run conventions and workspace_layout.
+      - run: hk check --all --skip-step coherence
 
   audit:
     name: Dependency audit

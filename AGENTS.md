@@ -20,8 +20,10 @@ tracks the build, and each task issue names the crate and files it owns.
   needs a follow-up issue.
 - Run `just ci` before pushing. Warnings are errors, and `unsafe` is
   forbidden.
-- Check baseline edits with `just conventions-diff origin/main` after
-  fetching the base. The [conventions test](crates/verona-core/tests/conventions/main.rs)
+- Run `just coherence` for conventions and workspace layout. After fetching
+  the base, `just coherence-base origin/main` runs `just conventions-diff`
+  and `just dupes` against one commit.
+  The [conventions test](crates/verona-core/tests/conventions/main.rs)
   explains how to record a rename or a new rule's existing findings.
 - A lint exception is `#[expect(lint, reason = "...")]` on the smallest
   enclosing item, never `#[allow]`.

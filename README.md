@@ -47,10 +47,12 @@ Common commands (run `just` for the full list):
 | `just test`         | Run the test suite                                     |
 | `just clippy`       | Deny warnings in the workspace, all cloud transports and CI's grammar and script feature subsets |
 | `just fmt`          | Format all Rust code                                   |
-| `just ci`           | Run what CI runs: fmt check, clippy, tests, docs       |
+| `just ci`           | Check formatting, Clippy, workspace tests and docs     |
 | `just ready`        | Format, apply workspace and cloud clippy fixes, then run `just ci` |
 | `just audit`        | Check dependency licenses, RustSec advisories and bans |
-| `just conventions-report` | Print every finding of the conventions test |
+| `just coherence`    | Enforce conventions and workspace layout offline       |
+| `just coherence-base origin/main` | Compare baseline keys and cross-crate clones with a fetched commit |
+| `just conventions-report` | Print every finding, including advisory rules, without enforcing the checks |
 | `just lint`         | Run every hk check against all files                   |
 | `just dupes-markers` | Check duplicate-code suppressions offline |
 | `just dupes`        | Check suppressions and new cross-crate copies against the fetched base |
@@ -61,6 +63,21 @@ The engine interleaving tests run offline with a virtual clock. They exercise a 
 ```sh
 VERONA_SIM_SEED=17 cargo test -p verona-core --test e2e interleavings::replay_engine_seed
 ```
+
+### Check a change to an owner or convention
+
+After `just owners`, run `just coherence` for a quick check of the Rust
+sources, manifests, glossary, crate indexes and conventions baseline. It
+uses the locked dependencies already in Cargo's cache. On a fresh checkout,
+run `cargo fetch --locked` once while online. The check needs no remote
+ref or Node.js and leaves the baseline alone. Use `just conventions-report`
+to inspect individual findings, including the ones outside the hard checks.
+
+Before pushing, fetch the comparison history with `git fetch origin main`
+and run `just coherence-base origin/main`. It checks each baseline key and
+then runs `just dupes` against the same commit. The latter needs Node.js,
+npm and network access on first use. Also run `just ci`. Its workspace test
+suite includes both integration tests from `just coherence`.
 
 ### Duplicate code
 
@@ -106,12 +123,19 @@ Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
   trailing whitespace, final newlines, line endings) and fails on anything it
   cannot fix: remaining clippy warnings, typos, merge-conflict markers, large
   files, and `actionlint` errors in workflows.
-- **pre-push** runs `cargo fmt --check`, clippy with `-D warnings`, and the
-  full test suite.
+- **check** adds the targeted coherence tests for Rust, manifests, crate
+  notes, the glossary and the check configuration. This step stays out of
+  pre-commit and fix.
+- **pre-push** runs the relevant formatting and Clippy checks. It runs the
+  full workspace tests once when hk selects a Rust input. Other pushes
+  run the two coherence tests, including deletions that hk can omit from
+  the file list.
 
-CI runs the same `hk check --all` alongside separate fmt, clippy (Linux and
-macOS), test (Linux and macOS), micro-VM, docs, MSRV, dependency audit and
-`compile_fail` error code jobs. The `compile_fail` job runs the doctests on a
+CI covers coherence in the Linux and macOS workspace test jobs, so the hk
+job skips that one duplicate step. Separate jobs cover formatting, Clippy,
+the micro-VM, docs, MSRV, dependencies and `compile_fail` error codes.
+The test jobs also run the ACP and Monty fixtures, OS sandbox and clangd.
+Linux adds Docker and the optional cloud transports. The `compile_fail` job runs the doctests on a
 pinned nightly, because only nightly rustdoc checks the error code that a
 `compile_fail` example names. On pull requests and merge-queue groups, a
 duplicate-code job fails when the change adds a copy of code that another crate

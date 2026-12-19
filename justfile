@@ -63,6 +63,26 @@ config-reference:
 protocol-bindings:
     VERONA_UPDATE_PROTOCOL_BINDINGS=1 cargo test --locked -p verona-protocol --lib bindings::checked_in_client_bindings_match_the_protocol
 
+# Enforce conventions and workspace layout offline with cached dependencies.
+coherence:
+    @bash .github/scripts/coherence.sh
+
+# Compare baseline keys and cross-crate clones with a fetched Git revision.
+[positional-arguments]
+coherence-base base="origin/main":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    revision=$(git rev-parse --verify --quiet --end-of-options "$1^{commit}") || {
+        echo "Cannot resolve base '$1'. Fetch its history first (git fetch origin main for origin/main)." >&2
+        exit 1
+    }
+    just conventions-diff "$revision"
+    command -v npm >/dev/null || {
+        echo "Install Node.js and npm for the clone check. The first npm exec needs network access." >&2
+        exit 1
+    }
+    just dupes "$revision"
+
 # Print every finding of the conventions test, the measured-only rules and blocked R1 ids included.
 conventions-report:
     cargo test --locked -p verona-core --test conventions -- --ignored --exact report --nocapture
@@ -108,10 +128,10 @@ dupes-report:
 doc-open:
     cargo doc --workspace --no-deps --open
 
-# Run everything CI runs: fmt, clippy, tests and docs.
+# Check formatting, Clippy (including feature subsets), workspace tests and docs.
 ci: fmt-check clippy test doc
 
-# Format code, apply clippy fixes, then run the full CI suite.
+# Format code, apply Clippy fixes, then run the local ci recipe.
 ready: fmt clippy-fix ci
 
 # Install the hk git hooks into this clone.

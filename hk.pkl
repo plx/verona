@@ -6,6 +6,12 @@ amends "hk:/Config.pkl"
 import "hk:/Builtins.pkl"
 
 local rust_inputs = List("**/*.rs", "**/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml")
+local coherence_inputs = rust_inputs + List(
+  "**/AGENTS.md", "**/CLAUDE.md", "**/GLOSSARY.md", "**/REVIEW.md",
+  "crates/verona-core/tests/conventions/**", "hk.pkl", "justfile",
+  ".github/scripts/coherence.sh", ".github/scripts/conventions-diff.sh",
+  ".github/workflows/ci.yml"
+)
 
 // Both Rust steps run once for the whole workspace, rather than once per
 // crate as the cargo builtins do.
@@ -65,14 +71,28 @@ steps {
 }
 
 hooks {
+  // Keep the targeted Cargo run out of the shared pre-commit and fix steps.
+  ["check"] {
+    steps {
+      ["coherence"] {
+        glob = coherence_inputs
+        check = "bash .github/scripts/coherence.sh"
+        exclusive = true
+      }
+    }
+  }
+
   // Heavier checks that run before code leaves the machine.
   ["pre-push"] {
     steps {
       ["cargo-fmt"] = fmt
       ["cargo-clippy"] = clippy
       ["cargo-test"] {
-        glob = rust_inputs
-        check = "cargo test --workspace --quiet"
+        // hk may omit deleted paths. Always check ownership on push,
+        // including a change that only removes a crate's REVIEW.md.
+        check = new Command {
+          argv = List("bash", ".github/scripts/coherence.sh", "push") + rust_inputs + List("--", "{{files}}")
+        }
         exclusive = true
       }
     }
