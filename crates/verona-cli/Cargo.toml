@@ -18,7 +18,6 @@ name = "verona"
 path = "src/main.rs"
 
 [dependencies]
-blake3 = { workspace = true }
 verona-acp = { workspace = true }
 async-trait = { workspace = true }
 verona-commands = { workspace = true }
