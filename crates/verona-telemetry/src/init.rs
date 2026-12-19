@@ -479,12 +479,21 @@ pub fn record_content(kind: &str, content: &str) {
 ///
 /// ```
 /// use verona_telemetry::init::ContentSummary;
-/// assert_eq!(ContentSummary("two\nlines").to_string(), "<9 bytes, 2 lines>");
+/// let summary = ContentSummary::new("two\nlines");
+/// assert_eq!(summary.to_string(), "<9 bytes, 2 lines>");
+/// assert_eq!(format!("{summary:?}"), summary.to_string());
 /// ```
-///
-/// `Debug` prints the same summary, so `?ContentSummary(..)` is safe too.
 #[derive(Clone, Copy)]
-pub struct ContentSummary<'a>(pub &'a str);
+pub struct ContentSummary<'a>(&'a str);
+
+impl<'a> ContentSummary<'a> {
+    /// Borrow content for a byte and line count. Both `Display` and `Debug`
+    /// show only these counts.
+    #[must_use]
+    pub const fn new(content: &'a str) -> Self {
+        Self(content)
+    }
+}
 
 impl fmt::Display for ContentSummary<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -883,17 +892,23 @@ pub(crate) mod tests {
 
     #[test]
     fn content_summary_hides_text() {
-        let out = capture(&LogConfig::default(), None, || {
-            tracing::info!(prompt = %ContentSummary("abc\ndef\n"), "prepared");
-        });
-        assert!(out.contains("prompt=<8 bytes, 2 lines>"), "{out}");
-        assert!(!out.contains("abc"), "{out}");
-        assert_eq!(ContentSummary("x").to_string(), "<1 bytes, 1 line>");
-        let out = capture(&LogConfig::default(), None, || {
-            tracing::info!(prompt = ?ContentSummary("private prompt"), "debug form");
-        });
-        assert!(out.contains("prompt=<14 bytes, 1 line>"), "{out}");
-        assert!(!out.contains("private"), "{out}");
+        for (content, expected) in [
+            ("", "<0 bytes, 0 lines>"),
+            ("x", "<1 bytes, 1 line>"),
+            ("sentinel", "<8 bytes, 1 line>"),
+            ("sentinel\nx\n", "<11 bytes, 2 lines>"),
+            ("sentinel日é", "<13 bytes, 1 line>"),
+        ] {
+            let summary = ContentSummary::new(content);
+            assert_eq!(summary.to_string(), expected);
+            assert_eq!(format!("{summary:?}"), expected);
+            let out = capture(&LogConfig::default(), None, || {
+                tracing::info!(display = %summary, debug = ?summary, "prepared");
+            });
+            assert!(out.contains(&format!("display={expected}")), "{out}");
+            assert!(out.contains(&format!("debug={expected}")), "{out}");
+            assert!(!out.contains("sentinel"), "{out}");
+        }
     }
 
     #[test]

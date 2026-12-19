@@ -90,8 +90,6 @@ R5.id	ApprovalId	verona-protocol	1
 R5.id	CommandId	verona-model	1
 R5.id	CommandId	verona-protocol	1
 R6.pub_field	crates/verona-core/src/prepare.rs	struct MaterializeError	1
-R6.pub_field	crates/verona-store/src/catalog.rs	struct UnknownLinkKind	1
-R6.pub_field	crates/verona-telemetry/src/init.rs	struct ContentSummary	1
 R7.env	VERONA_LOG	verona-config	1
 R7.env	VERONA_LOG	verona-telemetry	1
 R7.file	.claude	verona-commands	1
