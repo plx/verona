@@ -8,6 +8,7 @@ use std::{
 
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
+use verona_types::Blake3Digest;
 
 struct Run(TempDir);
 
@@ -101,6 +102,79 @@ fn old_ledger_replays_both_request_hash_forms_and_resumes_without_repeating() {
         }
         assert_eq!(run.log(), old);
     }
+}
+
+#[test]
+fn ledger_rechecks_the_event_after_its_checksum_passes() {
+    let run = Run::new();
+    let old = include_str!("ledger-v1.jsonl");
+    let path = run.0.path().join("run.jsonl");
+    let other = "0".repeat(64);
+    let invalid = "G".repeat(64);
+    let mismatch = "inconsistent reserved experiment";
+    let malformed = "invalid evaluation record";
+    for (index, pointer, replace, error) in [
+        (4, "/request_hash", other.as_str(), mismatch),
+        (1, "/identity/revision", "tampered", mismatch),
+        (1, "/state/sections/0/title", "edited", mismatch),
+        (4, "/questions/0/instructions", "edited", mismatch),
+        (4, "/policy/min_confidence", "0.7", mismatch),
+        (1, "/freeze", &other, mismatch),
+        (1, "/id", &invalid, malformed),
+        (1, "/identity/input_hash", &invalid, malformed),
+        (4, "/request_hash", &invalid, malformed),
+        (5, "/observation/id", &invalid, malformed),
+    ] {
+        // Preserve the original field order when changing the event. A JSON
+        // map would sort the keys and exercise only the checksum check.
+        let line = old.lines().nth(index).unwrap();
+        let (_, event) = line
+            .strip_suffix('}')
+            .unwrap()
+            .split_once(",\"event\":")
+            .unwrap();
+        let parsed: Value = serde_json::from_str(event).unwrap();
+        let before = parsed.pointer(pointer).unwrap().as_str().unwrap();
+        assert_eq!(event.matches(before).count(), 1, "{pointer}");
+        let edited = event.replacen(before, replace, 1);
+        let checksum = Blake3Digest::of(edited.as_bytes());
+        let revised = format!(r#"{{"checksum":"{checksum}","event":{edited}}}"#);
+        let bytes = old.replacen(line, &revised, 1);
+        fs::write(&path, &bytes).unwrap();
+        run.rejects("replay", &[], error);
+        assert_eq!(run.log(), bytes);
+    }
+}
+
+#[test]
+fn a_malformed_freeze_is_rejected_before_reading_the_log() {
+    let run = Run::new();
+    let output = run.invoke("replay", &["--confirm", &"F".repeat(64)]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--confirm"));
+    assert!(!run.0.path().join("run.jsonl").exists());
+}
+
+#[test]
+fn ledger_requires_a_valid_checksum_and_accepts_a_missing_optional_request_hash() {
+    let run = Run::new();
+    let old = include_str!("ledger-v1.jsonl");
+    let path = run.0.path().join("run.jsonl");
+    let header: Value = serde_json::from_str(old.lines().next().unwrap()).unwrap();
+    let checksum = header["checksum"].as_str().unwrap();
+    for (replacement, message) in [
+        ("0".repeat(64), "evaluation checksum mismatch"),
+        ("G".repeat(64), "invalid evaluation record"),
+    ] {
+        fs::write(&path, old.replacen(checksum, &replacement, 1)).unwrap();
+        run.rejects("replay", &[], message);
+    }
+    run.configure(|plan| *plan = header["event"]["plan"].clone());
+    let omitted = old.replacen(r#","request_hash":null"#, "", 1);
+    assert_ne!(old, omitted);
+    fs::write(path, &omitted).unwrap();
+    assert_eq!(run.ok("replay", &[])["cases"][0]["status"], "answered");
+    assert_eq!(run.log(), omitted);
 }
 
 #[test]

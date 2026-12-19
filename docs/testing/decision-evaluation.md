@@ -111,6 +111,11 @@ responses, attempt and timing information. Request IDs are hashed. A single
 writer locks the log and syncs a checksummed reservation before dispatch,
 then syncs each result as it arrives. A torn last line is ignored on replay
 and removed on the next write. Invalid complete records stop processing.
+Job ids, freeze values and checksums are 64 lowercase hexadecimal digits.
+Replay recomputes each event checksum and checks the reservation's job id,
+rendered input, ordered questions and policy. When a reservation includes a
+Snap request hash, replay encodes the stored request locally to check the
+hash. No credentials or network connection are needed.
 An unmatched reservation remains uncertain and consumes its budget.
 Rerunning the command resumes skipped or missing work. Completed failures
 are retained. Use a different trial to retry a terminal or uncertain result.

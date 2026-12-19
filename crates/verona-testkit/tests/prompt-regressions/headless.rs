@@ -7,10 +7,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tokio::{process::Command, time::timeout};
-use verona_decision::eval::run::digest;
 use verona_protocol::event::{
     ClientEvent, Durable, InvocationOutcome, OutputPart, StopReason, ToolCallStatus,
 };
+use verona_types::Blake3Digest;
 
 use super::fixture;
 
@@ -191,7 +191,7 @@ pub(super) async fn run(provider: &Provider) -> Result<Value> {
         }),
     };
     Ok(json!({
-        "suite":"headless-v1", "tasks_hash": digest(TASKS.as_bytes()), "model":model,"tasks":rows,
+        "suite":"headless-v1", "tasks_hash": Blake3Digest::of(TASKS.as_bytes()), "model":model,"tasks":rows,
         "passed":passed, "total":tasks.len(), "score":format!("{passed}/{}",tasks.len())
     }))
 }

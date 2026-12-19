@@ -258,8 +258,8 @@ proptest::proptest! {
         proptest::prop_assert!(Corpus::new(manifest.clone(), cases.clone()).is_err());
         manifest.entries[changed].input_hash = cases[changed].input.fingerprint().unwrap();
         let updated = Corpus::new(manifest, cases).unwrap();
-        proptest::prop_assert_ne!(staging.freeze(&updated).unwrap(), STAGING);
-        proptest::prop_assert_ne!(retention.freeze(&updated).unwrap(), RETENTION);
+        proptest::prop_assert_ne!(staging.freeze(&updated).unwrap().to_hex(), STAGING);
+        proptest::prop_assert_ne!(retention.freeze(&updated).unwrap().to_hex(), RETENTION);
     }
 }
 

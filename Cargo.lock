@@ -7683,7 +7683,6 @@ name = "verona-decision"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "blake3",
  "futures",
  "minijinja",
  "proptest",

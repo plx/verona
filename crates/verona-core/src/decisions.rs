@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use verona_decision::{
     answer::DecisionAnswer,
     backend::DecisionBackend,
-    eval::run::{Observation, Status},
+    eval::run::{Observation, Status, questions_digest, rendered_digest},
     mode::{DecisionPointKey, DecisionPolicy},
     question::{DEFAULT_STATE_CHARS, DecisionQuestion},
     subq::{MODEL, SubqBackend},
@@ -345,9 +345,9 @@ impl Registry {
             through_seq: session.head(),
             boundary,
             subject: subject.clone(),
-            state_hash: Blake3Digest::of(context.state.render().as_bytes()),
+            state_hash: rendered_digest(&context.state),
             context,
-            questions_hash: hash(&[&question])?,
+            questions_hash: questions_digest(std::slice::from_ref(&question))?,
             question,
         };
         let event = journal::prepare(session, &request)?;

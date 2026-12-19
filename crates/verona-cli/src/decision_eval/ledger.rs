@@ -12,13 +12,13 @@ use serde::{Deserialize, Serialize};
 use verona_decision::{
     eval::{
         policy::Policy,
-        run::{Identity, Job, Observation, Plan, Status, digest},
+        run::{Identity, Job, JobId, Observation, Plan, Status},
     },
     question::{DecisionQuestion, DecisionState},
 };
-use verona_types::time::Timestamp;
+use verona_types::{Blake3Digest, time::Timestamp};
 
-use super::Limits;
+use super::{Limits, worker::request_digest};
 
 // The published text context window is a conservative bound on input usage.
 // A failed request without an observed count retains the entire reservation.
@@ -44,7 +44,7 @@ impl Credit {
         self.tokens = self.tokens.saturating_add(other.tokens);
     }
 
-    fn remaining_charge(self, observation: &Observation) -> Result<Self> {
+    fn remaining_charge(self, observation: &Observation<JobId>) -> Result<Self> {
         let requests = u64::try_from(observation.attempts.len())?;
         ensure!(
             requests <= self.requests,
@@ -71,39 +71,46 @@ impl Limits {
 enum Event {
     Run {
         started_ms: Timestamp,
-        freeze: String,
+        freeze: Blake3Digest,
         plan: Plan,
         limits: Limits,
     },
     Reserved {
-        id: String,
-        freeze: String,
+        id: JobId,
+        freeze: Blake3Digest,
         started_ms: Timestamp,
         identity: Box<Identity>,
         policy: Policy,
         questions: Vec<DecisionQuestion>,
         state: DecisionState,
-        request_hash: Option<String>,
+        request_hash: Option<Blake3Digest>,
         credit: Credit,
     },
     Observed {
-        observation: Box<Observation>,
+        observation: Box<Observation<JobId>>,
     },
+}
+
+impl Event {
+    fn checksum(&self) -> Result<Blake3Digest, serde_json::Error> {
+        Ok(Blake3Digest::of(&serde_json::to_vec(self)?))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Line {
-    checksum: String,
+    checksum: Blake3Digest,
     event: Event,
 }
 
 pub(super) struct Ledger {
     file: File,
     spent: Credit,
-    pending: BTreeMap<String, Credit>,
-    freezes: BTreeMap<String, String>,
-    pub(super) records: BTreeMap<String, Observation>,
+    current_freeze: Option<Blake3Digest>,
+    pending: BTreeMap<JobId, Credit>,
+    freezes: BTreeMap<JobId, Blake3Digest>,
+    pub(super) records: BTreeMap<JobId, Observation<JobId>>,
 }
 
 impl Ledger {
@@ -126,6 +133,7 @@ impl Ledger {
         let mut ledger = Self {
             file,
             spent: Credit::default(),
+            current_freeze: None,
             pending: BTreeMap::new(),
             freezes: BTreeMap::new(),
             records: BTreeMap::new(),
@@ -152,7 +160,7 @@ impl Ledger {
             let line: Line = serde_json::from_slice(&bytes)
                 .with_context(|| format!("invalid evaluation record at byte {offset}"))?;
             ensure!(
-                line.checksum == digest(&serde_json::to_vec(&line.event)?),
+                line.checksum == line.event.checksum()?,
                 "evaluation checksum mismatch at byte {offset}"
             );
             ensure!(
@@ -167,7 +175,7 @@ impl Ledger {
 
     fn apply(&mut self, event: Event) -> Result<()> {
         match event {
-            Event::Run { .. } => {}
+            Event::Run { freeze, .. } => self.current_freeze = Some(freeze),
             Event::Reserved {
                 id,
                 freeze,
@@ -177,21 +185,21 @@ impl Ledger {
                 state,
                 questions,
                 policy,
-                ..
+                request_hash,
             } => {
                 ensure!(
-                    id == digest(&serde_json::to_vec(&identity)?)
-                        && identity.rendered_hash == digest(state.render().as_bytes())
-                        && identity.questions_hash == digest(&serde_json::to_vec(&questions)?)
-                        && policy.fingerprint() == identity.policy_hash
-                        && identity.max_chars == state.max_chars(),
+                    self.current_freeze == Some(freeze)
+                        && identity.matches(id, &state, &questions, policy)?
+                        && request_hash.is_none_or(|expected| {
+                            request_digest(&state, &questions) == Some(expected)
+                        }),
                     "inconsistent reserved experiment"
                 );
                 ensure!(!self.complete(&id), "duplicate evaluation reservation");
                 self.spent.add(credit);
-                self.pending.insert(id.clone(), credit);
-                self.freezes.insert(id.clone(), freeze);
-                let mut uncertain = Observation::empty(id.clone(), Status::Uncertain);
+                self.pending.insert(id, credit);
+                self.freezes.insert(id, freeze);
+                let mut uncertain = Observation::empty(id, Status::Uncertain);
                 uncertain.started_ms = started_ms;
                 self.records.insert(id, uncertain);
             }
@@ -209,14 +217,14 @@ impl Ledger {
                     self.spent.tokens -= credit.tokens;
                     self.spent.add(actual);
                 }
-                self.records.insert(id.clone(), *observation);
+                self.records.insert(*id, *observation);
             }
         }
         Ok(())
     }
 
     fn append(&mut self, event: Event) -> Result<()> {
-        let checksum = digest(&serde_json::to_vec(&event)?);
+        let checksum = event.checksum()?;
         let line = Line { checksum, event };
         let mut bytes = serde_json::to_vec(&line)?;
         bytes.push(b'\n');
@@ -226,11 +234,11 @@ impl Ledger {
         Ok(())
     }
 
-    pub(super) fn bind_holdout(&self, jobs: &[Job], freeze: &str) -> Result<()> {
+    pub(super) fn bind_holdout(&self, jobs: &[Job], freeze: Blake3Digest) -> Result<()> {
         for job in jobs {
             if let Some(old) = self.freezes.get(&job.id) {
                 ensure!(
-                    old == freeze,
+                    *old == freeze,
                     "cannot reuse a holdout under a different freeze"
                 );
             }
@@ -242,19 +250,19 @@ impl Ledger {
     pub(super) fn start(
         &mut self,
         plan: &Plan,
-        freeze: &str,
+        freeze: Blake3Digest,
         limits: &Limits,
         now: Timestamp,
     ) -> Result<()> {
         self.append(Event::Run {
             started_ms: now,
-            freeze: freeze.into(),
+            freeze,
             plan: plan.clone(),
             limits: *limits,
         })
     }
 
-    pub(super) fn complete(&self, id: &str) -> bool {
+    pub(super) fn complete(&self, id: &JobId) -> bool {
         self.records
             .get(id)
             .is_some_and(|obs| obs.status != Status::Skipped)
@@ -270,9 +278,9 @@ impl Ledger {
     pub(super) fn reserve(
         &mut self,
         job: &Job,
-        freeze: &str,
+        freeze: Blake3Digest,
         limits: &Limits,
-        request_hash: Option<String>,
+        request_hash: Option<Blake3Digest>,
         now: Timestamp,
     ) -> Result<()> {
         let questions = job.policy.questions();
@@ -282,8 +290,8 @@ impl Ledger {
             Credit::reserve(limits)
         };
         self.append(Event::Reserved {
-            id: job.id.clone(),
-            freeze: freeze.into(),
+            id: job.id,
+            freeze,
             started_ms: now,
             identity: Box::new(job.identity.clone()),
             policy: job.policy,
@@ -294,7 +302,7 @@ impl Ledger {
         })
     }
 
-    pub(super) fn finish(&mut self, observation: Observation) -> Result<()> {
+    pub(super) fn finish(&mut self, observation: Observation<JobId>) -> Result<()> {
         self.append(Event::Observed {
             observation: Box::new(observation),
         })
@@ -350,11 +358,11 @@ mod tests {
             // Only encode the request. No backend, credentials or network.
             let request_hash = live.then(|| {
                 let body = SubqBackend::request_body(&job.state, &job.policy.questions()).unwrap();
-                digest(&body)
+                Blake3Digest::of(&body)
             });
             let mut log = Ledger::open(&path, true)?;
-            log.start(&plan, &freeze, &limits, now)?;
-            log.reserve(job, &freeze, &limits, request_hash, now)?;
+            log.start(&plan, freeze, &limits, now)?;
+            log.reserve(job, freeze, &limits, request_hash, now)?;
             let mut record = job.empty(status);
             record.started_ms = now;
             record.ended_ms = now;
@@ -391,10 +399,10 @@ mod tests {
         let now = Timestamp::from_millis(500);
         {
             let mut log = Ledger::open(&path, true)?;
-            log.start(&plan, &freeze, &limits, now)?;
-            log.reserve(&jobs[1], &freeze, &limits, None, now)?;
+            log.start(&plan, freeze, &limits, now)?;
+            log.reserve(&jobs[1], freeze, &limits, None, now)?;
             assert!(log.fits(&limits));
-            log.reserve(&jobs[2], &freeze, &limits, None, now)?;
+            log.reserve(&jobs[2], freeze, &limits, None, now)?;
             assert!(!log.fits(&limits));
             let mut failure = jobs[1].empty(Status::RateLimited);
             failure.attempts = vec![serde_json::json!({"status":429}); 2];
@@ -430,7 +438,8 @@ mod tests {
             requests: 3,
             tokens: 3 * SNAP_WINDOW,
         };
-        let mut record = Observation::empty("trial".into(), Status::Timeout);
+        let mut record =
+            Observation::empty(JobId::from(Blake3Digest::of(b"trial")), Status::Timeout);
         record.attempts = vec![serde_json::json!({}); 2];
         record.tokens = Some((412, 0));
         let charged = credit.remaining_charge(&record)?;

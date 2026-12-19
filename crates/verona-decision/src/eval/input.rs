@@ -2,6 +2,7 @@
 
 use crate::question::DecisionState;
 use serde::{Deserialize, Serialize};
+use verona_types::Blake3Digest;
 
 use super::{EvalError, valid_id};
 
@@ -228,11 +229,9 @@ impl Input {
     /// # Errors
     ///
     /// Returns a validation error for an invalid decision-time input.
-    pub fn fingerprint(&self) -> Result<String, EvalError> {
+    pub fn fingerprint(&self) -> Result<Blake3Digest, EvalError> {
         self.validate()?;
-        Ok(blake3::hash(&serde_json::to_vec(self)?)
-            .to_hex()
-            .to_string())
+        Ok(Blake3Digest::of(&serde_json::to_vec(self)?))
     }
 
     /// Render only decision-time data. Inspect [`DecisionState::is_truncated`]
