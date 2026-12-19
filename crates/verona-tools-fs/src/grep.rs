@@ -60,6 +60,7 @@ use verona_types::{ByteSize, error::ErrorChain};
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
 use crate::ignore::{AgentAccess, IgnoreMatcher, IgnoreOptions, IgnoreStatus};
+use crate::read::cut_line;
 use crate::structural::Dialect;
 use crate::text::{self, DecodeError};
 
@@ -840,11 +841,11 @@ impl Collector {
 fn push_shortened(out: &mut String, bytes: &[u8], max_chars: usize) {
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim_end_matches(['\n', '\r']);
-    match text.char_indices().nth(max_chars) {
-        Some((cut, _)) => {
-            let rest = text[cut..].chars().count();
-            out.push_str(&text[..cut]);
-            let _ = write!(out, "… [{rest} more characters]");
+    match cut_line(text, max_chars) {
+        Some(cut) => {
+            out.push_str(cut.kept);
+            // Formatting into a String cannot fail.
+            let _ = write!(out, "… [{} more characters]", cut.dropped);
         }
         None => out.push_str(text),
     }
@@ -1680,6 +1681,26 @@ mod tests {
             "y".repeat(94)
         );
         assert_eq!(out, expected);
+    }
+
+    #[tokio::test]
+    async fn content_cuts_at_scalar_boundaries_after_removing_crlf() {
+        let dir = Workspace::new();
+        dir.write("f.txt", "é🙂\r\né🙂a\r\nb界é🙂\r\n");
+        let tool = GrepTool::with_config(GrepConfig {
+            max_line_chars: 2,
+            ..hermetic_config()
+        });
+        let out = text(
+            &tool,
+            &dir,
+            json!({"pattern": ".", "output_mode": "content"}),
+        )
+        .await;
+        assert_eq!(
+            out,
+            "f.txt\n1:é🙂\n2:é🙂… [1 more characters]\n3:b界… [2 more characters]"
+        );
     }
 
     #[tokio::test]

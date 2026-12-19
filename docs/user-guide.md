@@ -194,6 +194,7 @@ Use `verona models resolve main --explain` to see why the headless runtime selec
 
 `verona models refresh` updates that catalog for new sessions. Role resolution and OpenAI requests then agree on which models support reasoning. A resumed session keeps the catalog it started with for both, whether `verona sessions resume`, `verona serve` or an ACP editor reopens it. [Refresh the model catalog](roles.md#refresh-the-model-catalog)
 
+For text files, `read` returns numbered lines. If the byte limit stops a page early, use the `offset` in the notice to continue at the first omitted line. The notice about shortened lines and the structured `lines_cut` count cover only the lines shown on this page. A read is complete only when it returns every line in full.
 
 Use `read` or `view_image` to inspect a local screenshot. Both accept a file path and return an image preview. Verona recognizes PNG, JPEG, GIF, WebP, BMP, TIFF and ICO, including extensionless images with a recognized signature. It displays the first frame, applies the recorded orientation, and resizes oversized images proportionally. The preview has a longest side of at most 1,568 pixels and at most 3.5 MB of encoded image bytes before base64. Source files are limited to 64 MiB and decoded pixels to 192 MiB. `view_image` checks both its named permissions and the file's read permissions.
 
