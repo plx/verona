@@ -585,6 +585,10 @@ fn check_servers(report: &mut Report, inspection: &verona_mcp::config::Inspectio
                         "The enabled or disabled flag is not a boolean.".to_owned(),
                         "Set enabled or disabled to true or false.",
                     ),
+                    ServerError::Endpoint(rule) => (
+                        ErrorChain::new(rule).to_string(),
+                        "Set url to an HTTP or HTTPS address without embedded credentials.",
+                    ),
                     ServerError::Namespace(_)
                     | ServerError::Filter(_)
                     | ServerError::Declaration(_)

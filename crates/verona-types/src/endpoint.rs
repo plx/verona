@@ -68,6 +68,16 @@ impl EndpointPolicy for HookUrl {
     const QUERY: bool = true;
 }
 
+/// MCP server declarations historically permit both queries and fragments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct McpServerUrl;
+
+impl EndpointPolicy for McpServerUrl {
+    const HTTP: PlainHttp = PlainHttp::Always;
+    const QUERY: bool = true;
+    const FRAGMENT: bool = true;
+}
+
 /// Gemini and Azure roots. Azure also validates its resource host grammar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TlsOrLoopback;
@@ -126,6 +136,9 @@ pub fn is_loopback(url: &Url) -> bool {
 /// Why an endpoint failed validation. No variant stores the supplied URL.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidEndpoint {
+    /// A configuration field supplied another type in place of URL text.
+    #[error("expected an endpoint URL string")]
+    ExpectedString,
     /// An argument did not contain UTF-8 text.
     #[error("endpoint must be valid UTF-8")]
     Encoding,

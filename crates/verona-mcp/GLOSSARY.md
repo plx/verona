@@ -25,7 +25,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   matched against the server's own tool names.
 - **Endpoint**: `Endpoint` (`crates/verona-mcp/src/lib.rs`): `Stdio`, a
   program started without a shell and with host credential variables
-  removed; `Http`, a Streamable HTTP URL; or `AuthorizedHttp`, an
+  removed, `Http` with a checked `HttpEndpoint<McpServerUrl>` for
+  Streamable HTTP, or `AuthorizedHttp` with an
   `AuthorizedEndpoint` (`crates/verona-mcp/src/authorization.rs`) that
   carries the host-approved OAuth grant. A stdio server declared in project
   or local configuration starts in the project root, one from another file

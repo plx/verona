@@ -118,6 +118,7 @@ also reject queries and fragments.
 | `SearchEndpoint` | SearXNG in `verona-tools-web`, with the web tools' text and host checks | Loopback only |
 | `OAuthUrl` | OAuth authorization, device, token, verification and registration endpoints. Queries allowed | Loopback only |
 | `HookUrl` | Native HTTP handlers. Queries allowed | Any host |
+| `McpServerUrl` | Streamable HTTP servers. Queries and fragments allowed | Any host |
 
 `EnvSnapshot::base_url` (`crates/verona-config/src/env_snapshot.rs`) returns
 the provider's checked root or a `BaseUrlError` naming its variable.
