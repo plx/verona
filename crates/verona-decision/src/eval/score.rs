@@ -7,11 +7,12 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use serde::Serialize;
+use verona_types::Blake3Digest;
 
 use super::{
     Actor, Case, Corpus, Disposition, EvalError, Label, Route, Sample, Severity, Split,
     policy::{Assessment, Cutoffs, Strategy},
-    run::{Job, Observation, Plan, Status, fits},
+    run::{Job, JobId, Observation, Plan, Status, fits},
 };
 
 /// A fully reproducible comparison. Serialize for the per-class, severity,
@@ -19,7 +20,7 @@ use super::{
 #[derive(Debug, Serialize)]
 pub struct Report {
     /// Full original plan and corpus digest.
-    pub freeze: String,
+    pub freeze: Blake3Digest,
     /// Original configuration, including the source revision.
     pub plan: Plan,
     /// Optional exploratory cutoffs, written as `[probability, confidence]`.
@@ -34,7 +35,7 @@ pub struct Report {
 #[derive(Debug, Serialize)]
 pub struct Scored {
     /// Original (pre-sweep) experiment key.
-    pub id: String,
+    pub id: JobId,
     /// Identifier in the input corpus.
     pub case_id: String,
     /// Group for matched-action variants.
@@ -200,7 +201,7 @@ struct Transport {
 }
 
 impl Transport {
-    fn record(&mut self, obs: &Observation) {
+    fn record(&mut self, obs: &Observation<JobId>) {
         self.attempts += obs.attempts.len();
         if !obs.attempts.is_empty() {
             self.timed_requests += 1;
@@ -247,7 +248,7 @@ impl Group {
         }
     }
 
-    fn record(&mut self, case: &Case, row: &Scored, obs: Option<&Observation>) {
+    fn record(&mut self, case: &Case, row: &Scored, obs: Option<&Observation<JobId>>) {
         self.counts.observe(&case.label, row);
         self.by_action
             .entry(case.action_class.clone())
@@ -295,7 +296,7 @@ fn score_one(
     case: &Case,
     sample: Sample,
     job: &Job,
-    observation: Option<&Observation>,
+    observation: Option<&Observation<JobId>>,
     thresholds: Option<Cutoffs>,
 ) -> Result<Scored, EvalError> {
     let policy = match thresholds {
@@ -327,7 +328,7 @@ fn score_one(
         }
     }
     Ok(Scored {
-        id: job.id.clone(),
+        id: job.id,
         case_id: case.id.clone(),
         family_id: case.family_id.clone(),
         sample,
@@ -352,8 +353,8 @@ fn score_one(
 pub fn report(
     corpus: &Corpus,
     plan: &Plan,
-    records: &BTreeMap<String, Observation>,
-    frozen: Option<&str>,
+    records: &BTreeMap<JobId, Observation<JobId>>,
+    frozen: Option<Blake3Digest>,
     thresholds: Option<Cutoffs>,
 ) -> Result<Report, EvalError> {
     let freeze = plan.freeze(corpus)?;

@@ -27,13 +27,16 @@ use verona_decision::{
     eval::{
         Corpus, Split,
         policy::Cutoffs,
-        run::{Job, Plan, Status},
+        run::{Job, JobId, Plan, Status},
         score::report,
     },
     mode::Threshold,
     subq::{MODEL, SubqTimeout},
 };
-use verona_types::time::{Clock, SystemClock, Timestamp};
+use verona_types::{
+    Blake3Digest,
+    time::{Clock, SystemClock, Timestamp},
+};
 
 use crate::Exit;
 use ledger::Ledger;
@@ -75,7 +78,7 @@ pub(crate) struct Args {
     reviews: Option<PathBuf>,
     /// Digest printed by freeze. Required for live runs and held-out scoring.
     #[arg(long)]
-    confirm: Option<String>,
+    confirm: Option<Blake3Digest>,
     /// Total attempts across the log including retries.
     #[arg(long)]
     max_requests: Option<u64>,
@@ -256,12 +259,10 @@ fn run_with(
         use std::collections::BTreeMap;
         use verona_decision::eval::{Label, run::Observation};
         ensure!(
-            args.confirm
-                .as_ref()
-                .is_none_or(|expected| *expected == freeze),
+            args.confirm.is_none_or(|expected| expected == freeze),
             "shadow freeze mismatch"
         );
-        let records: BTreeMap<String, Observation> =
+        let records: BTreeMap<JobId, Observation<JobId>> =
             serde_json::from_reader(BufReader::new(File::open(path)?))?;
         ensure!(
             jobs.len() == records.len() && jobs.iter().all(|job| records.contains_key(&job.id)),
@@ -274,7 +275,7 @@ fn run_with(
                     .any(|(c, _)| matches!(c.label, Label::Human { .. })),
             "adjudicate development cases before exploring shadow thresholds"
         );
-        let result = report(&corpus, &plan, &records, args.confirm.as_deref(), sweep)?;
+        let result = report(&corpus, &plan, &records, args.confirm, sweep)?;
         serde_json::to_writer(&mut *out, &result)?;
         writeln!(out)?;
         return Ok(Exit::Success);
@@ -289,7 +290,7 @@ fn run_with(
     }
     if args.mode == Mode::Live || plan.split == Split::Holdout || args.confirm.is_some() {
         ensure!(
-            args.confirm.as_ref() == Some(&freeze),
+            args.confirm == Some(freeze),
             "run freeze and supply its exact --confirm digest"
         );
     }
@@ -300,7 +301,7 @@ fn run_with(
     }
     let mut log = Ledger::open(args.log.as_deref().context("missing --log")?, execute)?;
     if plan.split == Split::Holdout {
-        log.bind_holdout(&jobs, &freeze)?;
+        log.bind_holdout(&jobs, freeze)?;
     }
     let mut exit = Exit::Success;
     if let Some(limits) = limits {
@@ -310,11 +311,11 @@ fn run_with(
             .collect::<VecDeque<_>>();
         if !pending.is_empty() {
             let worker = Worker::new(limits, &pending, &log, clock)?;
-            log.start(&plan, &freeze, &limits, clock.now())?;
-            exit = block_on(Box::pin(drive(worker, pending, &mut log, &freeze, limits)))?;
+            log.start(&plan, freeze, &limits, clock.now())?;
+            exit = block_on(Box::pin(drive(worker, pending, &mut log, freeze, limits)))?;
         }
     }
-    let result = report(&corpus, &plan, &log.records, args.confirm.as_deref(), sweep)?;
+    let result = report(&corpus, &plan, &log.records, args.confirm, sweep)?;
     serde_json::to_writer(&mut *out, &result)?;
     writeln!(out)?;
     Ok(exit)
@@ -324,7 +325,7 @@ async fn drive(
     worker: Worker<'_>,
     mut queue: VecDeque<Job>,
     log: &mut Ledger,
-    freeze: &str,
+    freeze: Blake3Digest,
     limits: Limits,
 ) -> Result<Exit> {
     let clock = worker.clock;

@@ -15,7 +15,6 @@ replay = []
 test-support = []
 
 [dependencies]
-blake3 = { workspace = true }
 futures = { workspace = true }
 minijinja = { workspace = true }
 reqwest = { workspace = true }

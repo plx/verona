@@ -2,7 +2,7 @@
 
 use super::*;
 use verona_decision::{
-    eval::{Route, run::digest},
+    eval::Route,
     subq::{MODEL, SubqBackend},
 };
 use verona_model::id::SessionId;
@@ -142,7 +142,10 @@ async fn replay(deny: bool, returned: &str) -> shadow::Evaluation {
     assert_eq!(obs.tokens, Some((217, 0)));
     assert_eq!(obs.attempts.len(), 1);
     assert_eq!(obs.attempts[0]["status"], 200);
-    assert_eq!(obs.attempts[0]["request_id"], digest(REQUEST_ID.as_bytes()));
+    assert_eq!(
+        obs.attempts[0]["request_id"],
+        Blake3Digest::of(REQUEST_ID.as_bytes()).to_hex()
+    );
     assert_eq!(obs.status, sample.status);
     assert_eq!(report.cases[0].status, Some(sample.status));
     assert_eq!(report.cases[0].expected, None);

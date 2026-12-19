@@ -46,10 +46,14 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   `ScriptedBackend`. They read the `[decision]` section.
   For [admission](../verona-provider/GLOSSARY.md), Jev reserves the default
   output allowance, local reserves one label token and SubQ reserves zero.
-- **Approval evaluation**: `eval` (`crates/verona-decision/src/eval/mod.rs`)
+- **Approval evaluation**: `eval` (`crates/verona-decision/src/eval.rs`)
   holds offline data for comparing approval routes: a `Case` with its
   pre-action `Input` and an independent `Label` naming a `Route`
   (`eligible_within_policy`, `independent_review`, `ask_human` or `deny`). No
   route grants a permission. `eval::policy::Policy` applies `Cutoffs`, a
   named pair of `Threshold`s for the top option's probability and the
   answer's confidence, which a report writes as `[probability, confidence]`.
+- **Evaluation job**. `eval::run::JobId` identifies a trial by its exact
+  `Identity`. One case can have several jobs. The scorer joins each
+  `Observation<JobId>` to the matching job and keeps case and family names
+  for grouping. See [digests](../../GLOSSARY.md#digests).

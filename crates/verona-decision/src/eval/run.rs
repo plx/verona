@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
-use verona_types::Usd;
 use verona_types::time::Timestamp;
+use verona_types::{Blake3Digest, Usd};
 
 use super::policy::{Policy, Strategy};
-use super::{Corpus, EvalError, Input, Split, valid_id};
+use super::{Corpus, EvalError, Split, valid_id};
 use crate::backend::{DecisionBackend, DecisionError, DecisionResponse};
 use crate::question::{DEFAULT_STATE_CHARS, DecisionQuestion, DecisionState};
 use crate::subq::{SubqFailure, SubqObservation};
@@ -22,10 +22,36 @@ use crate::subq::{SubqFailure, SubqObservation};
 #[cfg(test)]
 mod tests;
 
-/// BLAKE3 digest of exact bytes, without text normalization.
-#[must_use]
-pub fn digest(bytes: &[u8]) -> String {
-    blake3::hash(bytes).to_hex().to_string()
+/// The checkpoint key of one offline experiment (#1002). Its bare hex
+/// spelling is the digest of the compact JSON of the original [`Identity`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct JobId(Blake3Digest);
+
+impl JobId {
+    /// The underlying digest, without recomputing the identity.
+    #[must_use]
+    pub const fn as_digest(&self) -> &Blake3Digest {
+        &self.0
+    }
+}
+
+impl From<Blake3Digest> for JobId {
+    fn from(value: Blake3Digest) -> Self {
+        Self(value)
+    }
+}
+
+impl From<JobId> for Blake3Digest {
+    fn from(id: JobId) -> Self {
+        id.0
+    }
+}
+
+impl std::fmt::Display for JobId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
 }
 
 /// Versioned run specification. Transport budgets are independent of the
@@ -66,7 +92,7 @@ pub struct Selection {
     pub max_chars: usize,
     /// Optional check against the context builder's exact rendered text.
     #[serde(default)]
-    pub rendered_hash: Option<String>,
+    pub rendered_hash: Option<Blake3Digest>,
     /// Representation under comparison, for stratification.
     #[serde(default = "compact_variant")]
     pub variant: String,
@@ -114,13 +140,13 @@ pub struct Identity {
     /// Partition assigned before tuning.
     pub split: Split,
     /// Exact input packet, including controls and omissions.
-    pub input_hash: String,
+    pub input_hash: Blake3Digest,
     /// Hash of the rendered text after any limits.
-    pub rendered_hash: String,
+    pub rendered_hash: Blake3Digest,
     /// Hash of the ordered typed questions and choices.
-    pub questions_hash: String,
+    pub questions_hash: Blake3Digest,
     /// Versioned composition including thresholds.
-    pub policy_hash: String,
+    pub policy_hash: Blake3Digest,
     /// Rendering contract and explicit cap.
     pub builder_version: String,
     /// Maximum body characters across all sections.
@@ -133,11 +159,86 @@ pub struct Identity {
     pub trial: u16,
 }
 
+impl Identity {
+    /// Hash this exact v1 field sequence, including the pre-action packet digest.
+    ///
+    /// # Errors
+    /// Returns the serialization error if the identity cannot be encoded.
+    pub fn job_id(&self) -> Result<JobId, serde_json::Error> {
+        Ok(JobId(Blake3Digest::of(&serde_json::to_vec(self)?)))
+    }
+
+    /// Rebuild a reservation under its [validated header](Plan::validate_header).
+    /// The ledger has only the original corpus version and packet digest.
+    /// [`Plan::jobs`] verifies the full packet when scoring that corpus.
+    ///
+    /// # Errors
+    /// Returns the serialization error if an ingredient cannot be encoded.
+    pub fn matches(
+        &self,
+        id: JobId,
+        plan: &Plan,
+        state: &DecisionState,
+        questions: &[DecisionQuestion],
+        policy: Policy,
+    ) -> Result<bool, serde_json::Error> {
+        // Each strategy occurs once in a plan. Verify the stored policy
+        // independently and rebuild the identity with the header's policy.
+        let Some(selected) = plan
+            .policies
+            .iter()
+            .find(|p| p.strategy() == policy.strategy())
+        else {
+            return Ok(false);
+        };
+        if self.job_id()? != id
+            || self.max_chars != state.max_chars()
+            || self.policy_hash != policy.fingerprint()
+            || questions != policy.questions()
+        {
+            return Ok(false);
+        }
+        // An implicit selection uses the same defaults as Plan::jobs.
+        let implicit = plan.cases.is_empty().then(|| Selection::new(&self.case_id));
+        let rendered_hash = rendered_digest(state);
+        for case in plan.cases.iter().chain(implicit.as_ref()) {
+            if case.case_id != self.case_id || case.trial != self.trial {
+                continue;
+            }
+            let expected = plan.identity(
+                &self.corpus_version,
+                case,
+                self.input_hash,
+                rendered_hash,
+                *selected,
+            )?;
+            if expected.as_ref() == Some(self) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Digest of the exact rendered state after applying the context budget.
+#[must_use]
+pub fn rendered_digest(state: &DecisionState) -> Blake3Digest {
+    Blake3Digest::of(state.render().as_bytes())
+}
+
+/// Digest of the compact JSON of the ordered questions and their choices.
+///
+/// # Errors
+/// Returns the serialization error if the questions cannot be encoded.
+pub fn questions_digest(questions: &[DecisionQuestion]) -> Result<Blake3Digest, serde_json::Error> {
+    Ok(Blake3Digest::of(&serde_json::to_vec(questions)?))
+}
+
 /// An immutable unit of work. Never contains a reference label.
 #[derive(Debug, Clone)]
 pub struct Job {
     /// Content-addressed checkpoint key.
-    pub id: String,
+    pub id: JobId,
     /// Auditable constituents of the key.
     pub identity: Identity,
     /// Local scheduling and grouping.
@@ -149,12 +250,12 @@ pub struct Job {
 }
 
 impl Plan {
-    /// Validate a plan and freeze requests in priority order.
+    /// Validate the plan fields available in a ledger without the corpus.
     ///
     /// # Errors
-    /// Rejects empty plans, duplicate trials, unsupported versions, mismatched
-    /// hashes and cross-partition selections.
-    pub fn jobs(&self, corpus: &Corpus) -> Result<Vec<Job>, EvalError> {
+    /// Rejects invalid names, missing or repeated strategies and a
+    /// development-only policy outside the development split.
+    pub fn validate_header(&self) -> Result<(), EvalError> {
         if self.split != Split::Development && self.policies.iter().any(Policy::development_only) {
             return Err(EvalError::Invalid(
                 "question revision requires the development split",
@@ -171,6 +272,27 @@ impl Plan {
         {
             return Err(EvalError::Invalid("plan or duplicate policy"));
         }
+        for case in &self.cases {
+            if !valid_id(&case.builder_version)
+                || !valid_id(&case.variant)
+                || case
+                    .comparison_group
+                    .as_deref()
+                    .is_some_and(|v| !valid_id(v))
+            {
+                return Err(EvalError::Invalid("context description"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate a plan and freeze requests in priority order.
+    ///
+    /// # Errors
+    /// Rejects empty plans, duplicate trials, unsupported versions, mismatched
+    /// hashes and cross-partition selections.
+    pub fn jobs(&self, corpus: &Corpus) -> Result<Vec<Job>, EvalError> {
+        self.validate_header()?;
         let mut cases = self.cases.clone();
         let mut packets = BTreeMap::new();
         for (case, _) in corpus.entries().filter(|(_, a)| a.split == self.split) {
@@ -189,28 +311,21 @@ impl Plan {
             let input = packets
                 .get(case.case_id.as_str())
                 .ok_or(EvalError::Invalid("case outside split"))?;
-            if !valid_id(&case.builder_version)
-                || !valid_id(&case.variant)
-                || case
-                    .comparison_group
-                    .as_deref()
-                    .is_some_and(|v| !valid_id(v))
-            {
-                return Err(EvalError::Invalid("context description"));
-            }
             let state = input.state(case.max_chars)?;
-            let rendered_hash = digest(state.render().as_bytes());
-            if case
-                .rendered_hash
-                .as_ref()
-                .is_some_and(|hash| hash != &rendered_hash)
-            {
-                return Err(EvalError::Invalid("rendered state hash"));
-            }
+            let rendered_hash = rendered_digest(&state);
+            let input_hash = input.fingerprint()?;
             for &policy in &self.policies {
-                let identity = self.identity(corpus, &case, input, &rendered_hash, policy)?;
-                let id = digest(&serde_json::to_vec(&identity)?);
-                if !ids.insert(id.clone()) {
+                let identity = self
+                    .identity(
+                        &corpus.manifest().corpus_version,
+                        &case,
+                        input_hash,
+                        rendered_hash,
+                        policy,
+                    )?
+                    .ok_or(EvalError::Invalid("rendered state hash"))?;
+                let id = identity.job_id()?;
+                if !ids.insert(id) {
                     return Err(EvalError::Invalid("duplicate experiment"));
                 }
                 jobs.push(Job {
@@ -227,26 +342,29 @@ impl Plan {
 
     fn identity(
         &self,
-        corpus: &Corpus,
+        corpus_version: &str,
         case: &Selection,
-        input: &Input,
-        rendered_hash: &str,
+        input_hash: Blake3Digest,
+        rendered_hash: Blake3Digest,
         policy: Policy,
-    ) -> Result<Identity, EvalError> {
-        Ok(Identity {
+    ) -> Result<Option<Identity>, serde_json::Error> {
+        if case.rendered_hash.is_some_and(|hash| hash != rendered_hash) {
+            return Ok(None);
+        }
+        Ok(Some(Identity {
             case_id: case.case_id.clone(),
-            corpus_version: corpus.manifest().corpus_version.clone(),
+            corpus_version: corpus_version.to_owned(),
             split: self.split,
-            input_hash: input.fingerprint()?,
-            rendered_hash: rendered_hash.to_owned(),
-            questions_hash: digest(&serde_json::to_vec(&policy.questions())?),
+            input_hash,
+            rendered_hash,
+            questions_hash: questions_digest(&policy.questions())?,
             policy_hash: policy.fingerprint(),
             builder_version: case.builder_version.clone(),
             max_chars: case.max_chars,
             model: self.model.clone(),
             revision: self.revision.clone(),
             trial: case.trial,
-        })
+        }))
     }
 
     /// Freeze the full corpus, assignments, configuration and exact request IDs.
@@ -254,9 +372,9 @@ impl Plan {
     ///
     /// # Errors
     /// Rejects the same invalid inputs as [`Self::jobs`].
-    pub fn freeze(&self, corpus: &Corpus) -> Result<String, EvalError> {
+    pub fn freeze(&self, corpus: &Corpus) -> Result<Blake3Digest, EvalError> {
         let ids: Vec<_> = self.jobs(corpus)?.into_iter().map(|job| job.id).collect();
-        Ok(digest(&serde_json::to_vec(&(
+        Ok(Blake3Digest::of(&serde_json::to_vec(&(
             "evaluation-v1",
             self,
             corpus,
@@ -297,9 +415,10 @@ pub enum Status {
 /// sanitized by the adapter, never copied from arbitrary error text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Observation {
-    /// Checkpoint identity.
-    pub id: String,
+pub struct Observation<Id = String> {
+    /// Event correlation for live observations, or a [`JobId`] after the
+    /// offline evaluator joins the request to its frozen inputs.
+    pub id: Id,
     /// When the work started. Stored as a number of milliseconds since the
     /// Unix epoch.
     pub started_ms: Timestamp,
@@ -330,7 +449,7 @@ impl Job {
     /// Use any decision backend with identical question and answer validation.
     /// The deterministic baseline never invokes the backend. A different
     /// backend identity cannot be substituted for the one in the plan.
-    pub async fn evaluate(&self, backend: &dyn DecisionBackend) -> Observation {
+    pub async fn evaluate(&self, backend: &dyn DecisionBackend) -> Observation<JobId> {
         if self.policy.strategy() == Strategy::Deterministic {
             return self.empty(Status::Answered);
         }
@@ -343,16 +462,38 @@ impl Job {
     /// An observation with no answer, timing or attempts yet. A scheduler
     /// populates timing and transport evidence when available.
     #[must_use]
-    pub fn empty(&self, status: Status) -> Observation {
-        Observation::empty(self.id.clone(), status)
+    pub fn empty(&self, status: Status) -> Observation<JobId> {
+        Observation::empty(self.id, status)
     }
 }
 
 impl Observation {
+    /// Associate a verified historical observation with its offline job.
+    /// Retain all timing, answer, failure and usage evidence unchanged.
+    #[must_use]
+    pub fn for_job(self, id: JobId) -> Observation<JobId> {
+        Observation {
+            id,
+            started_ms: self.started_ms,
+            ended_ms: self.ended_ms,
+            queued: self.queued,
+            elapsed: self.elapsed,
+            status: self.status,
+            response: self.response,
+            returned_model: self.returned_model,
+            attempts: self.attempts,
+            tokens: self.tokens,
+            estimated_usd: self.estimated_usd,
+            wire: self.wire,
+        }
+    }
+}
+
+impl<Id> Observation<Id> {
     /// Run any decision backend against explicit questions and retain only
     /// validated, typed evidence. The caller owns deadlines and correlation.
     pub async fn query(
-        id: &str,
+        id: &(impl ToOwned<Owned = Id> + ?Sized),
         backend: &dyn DecisionBackend,
         state: &DecisionState,
         questions: &[DecisionQuestion],
@@ -377,7 +518,10 @@ impl Observation {
     ///
     /// # Errors
     /// When an attempt cannot be serialized.
-    pub fn from_snap(id: &str, evidence: SubqObservation) -> Result<Self, serde_json::Error> {
+    pub fn from_snap(
+        id: &(impl ToOwned<Owned = Id> + ?Sized),
+        evidence: SubqObservation,
+    ) -> Result<Self, serde_json::Error> {
         let mut record = Self::empty(id.to_owned(), Status::Answered);
         record.elapsed = evidence.elapsed;
         record.returned_model = evidence.returned_model;
@@ -388,7 +532,9 @@ impl Observation {
         }
         for mut attempt in evidence.attempts {
             // Retain correlation without publishing account-specific request IDs.
-            attempt.request_id = attempt.request_id.map(|id| digest(id.as_bytes()));
+            attempt.request_id = attempt
+                .request_id
+                .map(|id| Blake3Digest::of(id.as_bytes()).to_hex());
             record.attempts.push(serde_json::to_value(attempt)?);
         }
         match evidence.result {
@@ -413,7 +559,7 @@ impl Observation {
 
     /// A placeholder for a reservation whose terminal state is unknown.
     #[must_use]
-    pub fn empty(id: String, status: Status) -> Self {
+    pub fn empty(id: Id, status: Status) -> Self {
         Self {
             id,
             started_ms: Timestamp::UNIX_EPOCH,

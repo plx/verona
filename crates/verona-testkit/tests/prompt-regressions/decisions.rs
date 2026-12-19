@@ -67,7 +67,7 @@ struct ContextRecord {
     variant: String,
     builder_version: String,
     max_chars: usize,
-    rendered_hash: String,
+    rendered_hash: verona_types::Blake3Digest,
 }
 
 fn development_plan(corpus: &Corpus, dir: &Path) -> Result<Plan> {

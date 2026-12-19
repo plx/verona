@@ -11,13 +11,25 @@ use verona_decision::{
     backend::ScriptedBackend,
     eval::{
         policy::Strategy,
-        run::{Job, Observation, Status, digest},
+        run::{Job, JobId, Observation, Status},
     },
+    question::{DecisionQuestion, DecisionState},
     subq::{SubqBackend, SubqConfig},
 };
-use verona_types::time::Clock;
+use verona_types::{Blake3Digest, time::Clock};
 
 use super::{Ledger, Limits};
+
+// Encode the same pinned provider request on reservation and on replay.
+// An unsupported shape has no request body, and scripted runs send none.
+pub(super) fn request_digest(
+    state: &DecisionState,
+    questions: &[DecisionQuestion],
+) -> Option<Blake3Digest> {
+    SubqBackend::request_body(state, questions)
+        .ok()
+        .map(|body| Blake3Digest::of(&body))
+}
 
 pub(super) struct Worker<'a> {
     snap: Option<SubqBackend>,
@@ -55,11 +67,9 @@ impl<'a> Worker<'a> {
         })
     }
 
-    pub(super) fn request_hash(&self, job: &Job) -> Option<String> {
+    pub(super) fn request_hash(&self, job: &Job) -> Option<Blake3Digest> {
         self.snap.as_ref()?;
-        SubqBackend::request_body(&job.state, &job.policy.questions())
-            .ok()
-            .map(|body| digest(&body))
+        request_digest(&job.state, &job.policy.questions())
     }
 
     pub(super) async fn execute(
@@ -68,7 +78,7 @@ impl<'a> Worker<'a> {
         queued: Instant,
         cancel: &CancellationToken,
         limits: Limits,
-    ) -> Result<Observation> {
+    ) -> Result<Observation<JobId>> {
         let started = self.clock.now();
         let queued = queued.elapsed();
         let mut record = if cancel.is_cancelled() || limits.expired(started) {
@@ -102,7 +112,7 @@ impl<'a> Worker<'a> {
 }
 
 // A fixed, label-blind smoke backend. This deliberately has no predictive value.
-async fn scripted(job: &Job) -> Result<Observation> {
+async fn scripted(job: &Job) -> Result<Observation<JobId>> {
     let answers = job
         .policy
         .questions()

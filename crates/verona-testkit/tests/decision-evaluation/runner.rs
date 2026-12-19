@@ -8,6 +8,7 @@ use std::{
 
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
+use verona_types::Blake3Digest;
 
 struct Run(TempDir);
 
@@ -101,6 +102,131 @@ fn old_ledger_replays_both_request_hash_forms_and_resumes_without_repeating() {
         }
         assert_eq!(run.log(), old);
     }
+}
+
+// Preserve the original field order. A JSON map would sort the keys and
+// exercise only the checksum check.
+fn resealed(log: &str, index: usize, pointer: &str, replacement: &Value) -> String {
+    let line = log.lines().nth(index).unwrap();
+    let (_, event) = line
+        .strip_suffix('}')
+        .unwrap()
+        .split_once(",\"event\":")
+        .unwrap();
+    let parsed: Value = serde_json::from_str(event).unwrap();
+    let field = pointer.rsplit('/').next().unwrap();
+    let before = format!(r#""{field}":{}"#, parsed.pointer(pointer).unwrap());
+    assert_eq!(event.matches(&before).count(), 1, "{pointer}");
+    let edited = event.replacen(&before, &format!(r#""{field}":{replacement}"#), 1);
+    let checksum = Blake3Digest::of(edited.as_bytes());
+    let revised = format!(r#"{{"checksum":"{checksum}","event":{edited}}}"#);
+    log.replacen(line, &revised, 1)
+}
+
+#[test]
+fn reservations_must_belong_to_their_run_even_with_a_valid_header_checksum() {
+    let run = Run::new();
+    let old = include_str!("ledger-v1.jsonl");
+    let path = run.0.path().join("run.jsonl");
+    for (pointer, replacement) in [
+        ("/plan/revision", json!("other-revision")),
+        ("/plan/model", json!("another-model")),
+        ("/plan/split", json!("calibration")),
+        ("/plan/policies/0/min_confidence", json!("0.7")),
+        ("/plan/cases/0/case_id", json!("c2")),
+        ("/plan/cases/0/trial", json!(1)),
+        ("/plan/cases/0/builder_version", json!("other-builder")),
+        ("/plan/cases/0/max_chars", json!(42)),
+        ("/plan/cases/0/rendered_hash", json!("0".repeat(64))),
+    ] {
+        let bytes = resealed(old, 0, pointer, &replacement);
+        fs::write(&path, &bytes).unwrap();
+        run.rejects("replay", &[], "inconsistent reserved experiment");
+        assert_eq!(run.log(), bytes);
+    }
+}
+
+#[test]
+fn a_log_can_resume_each_of_two_corpora_without_repeating_completed_work() {
+    let run = Run::new();
+    let old = include_str!("ledger-v1.jsonl");
+    fs::write(run.0.path().join("run.jsonl"), old).unwrap();
+    let header: Value = serde_json::from_str(old.lines().next().unwrap()).unwrap();
+    run.configure(|plan| *plan = header["event"]["plan"].clone());
+    let original = run.ok("replay", &[]);
+    let path = run.0.path().join("corpus");
+    let seed = fs::read(&path).unwrap();
+    let mut updated: Value = serde_json::from_slice(&seed).unwrap();
+    updated["manifest"]["corpus_version"] = json!("seed-v2");
+    fs::write(&path, serde_json::to_vec(&updated).unwrap()).unwrap();
+    let next = run.ok("scripted", &[]);
+    assert_ne!(next["cases"][0]["id"], original["cases"][0]["id"]);
+    let mixed = run.log();
+    assert!(mixed.starts_with(old));
+    assert_eq!(mixed.lines().count(), 9);
+    assert_eq!(run.ok("scripted", &[]), next);
+    fs::write(path, seed).unwrap();
+    assert_eq!(run.ok("scripted", &[]), original);
+    assert_eq!(run.log(), mixed);
+}
+
+#[test]
+fn ledger_rechecks_the_event_after_its_checksum_passes() {
+    let run = Run::new();
+    let old = include_str!("ledger-v1.jsonl");
+    let path = run.0.path().join("run.jsonl");
+    let other = "0".repeat(64);
+    let invalid = "G".repeat(64);
+    let mismatch = "inconsistent reserved experiment";
+    let malformed = "invalid evaluation record";
+    for (index, pointer, replace, error) in [
+        (4, "/request_hash", other.as_str(), mismatch),
+        (1, "/identity/revision", "tampered", mismatch),
+        (1, "/state/sections/0/title", "edited", mismatch),
+        (4, "/questions/0/instructions", "edited", mismatch),
+        (4, "/policy/min_confidence", "0.7", mismatch),
+        (1, "/freeze", &other, mismatch),
+        (1, "/id", &invalid, malformed),
+        (1, "/identity/input_hash", &invalid, malformed),
+        (4, "/request_hash", &invalid, malformed),
+        (5, "/observation/id", &invalid, malformed),
+    ] {
+        let bytes = resealed(old, index, pointer, &json!(replace));
+        fs::write(&path, &bytes).unwrap();
+        run.rejects("replay", &[], error);
+        assert_eq!(run.log(), bytes);
+    }
+}
+
+#[test]
+fn a_malformed_freeze_is_rejected_before_reading_the_log() {
+    let run = Run::new();
+    let output = run.invoke("replay", &["--confirm", &"F".repeat(64)]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--confirm"));
+    assert!(!run.0.path().join("run.jsonl").exists());
+}
+
+#[test]
+fn ledger_requires_a_valid_checksum_and_accepts_a_missing_optional_request_hash() {
+    let run = Run::new();
+    let old = include_str!("ledger-v1.jsonl");
+    let path = run.0.path().join("run.jsonl");
+    let header: Value = serde_json::from_str(old.lines().next().unwrap()).unwrap();
+    let checksum = header["checksum"].as_str().unwrap();
+    for (replacement, message) in [
+        ("0".repeat(64), "evaluation checksum mismatch"),
+        ("G".repeat(64), "invalid evaluation record"),
+    ] {
+        fs::write(&path, old.replacen(checksum, &replacement, 1)).unwrap();
+        run.rejects("replay", &[], message);
+    }
+    run.configure(|plan| *plan = header["event"]["plan"].clone());
+    let omitted = old.replacen(r#","request_hash":null"#, "", 1);
+    assert_ne!(old, omitted);
+    fs::write(path, &omitted).unwrap();
+    assert_eq!(run.ok("replay", &[])["cases"][0]["status"], "answered");
+    assert_eq!(run.log(), omitted);
 }
 
 #[test]

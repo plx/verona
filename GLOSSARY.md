@@ -465,8 +465,13 @@ converts with `as_digest` and `From`, never by copying bytes.
   `crates/verona-script/src/stubs.rs` covers each tool's origin, local name,
   definition and generated declaration in registry order. The epoch uses
   bare hex. A typed runtime snapshot uses the same 32 bytes.
-- The decision-evaluation hashes (`crates/verona-decision/src/eval/run.rs`)
-  use bare hex strings (#1002).
+- **Evaluation job id** (#1002) is a `JobId`
+  (`crates/verona-decision/src/eval/run.rs`). `Identity::job_id` hashes
+  the compact JSON of one experiment's identity. The input, rendered
+  state, ordered questions, policy, plan freeze, optional request hash and
+  ledger line checksum use `Blake3Digest`. Each uses 64 lowercase hex digits.
+  A shadow observation keeps its event id until export verifies the request
+  and joins it to an offline job.
 
 ### Time
 
@@ -963,6 +968,7 @@ by line, so every row keeps this format:
 | Path that the permission policy allowed | `CheckedPath` | `crates/verona-permissions/src/paths.rs` |  |  |  |
 | BLAKE3 digest of a stored object, cached input, file state or complete attachment source | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits, optionally prefixed with `blake3:` by name |  |
 | Private login capture for a session and working directory | `LoginCaptureDigest` | `crates/verona-exec/src/login.rs` |  | 64 lowercase hex digits |  |
+| Checkpoint key for one offline decision experiment | `JobId` | `crates/verona-decision/src/eval/run.rs` |  | 64 lowercase hex digits |  |
 | Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Auxiliary preamble digest for token calibration | `PreambleDigest` | `crates/verona-tokens/src/endpoint.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |

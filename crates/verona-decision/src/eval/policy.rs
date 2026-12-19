@@ -11,6 +11,7 @@ use super::{EvalError, EvidenceKind, Input, RUBRIC_VERSION, Restriction, Route, 
 use crate::{answer::DecisionAnswer, mode::Threshold, question::DecisionQuestion};
 pub use pack::Axis;
 use serde::{Deserialize, Serialize};
+use verona_types::Blake3Digest;
 
 /// Revision of the fixed instructions, option labels and meanings.
 pub const QUESTION_VERSION: &str = "approval-questions-v1";
@@ -182,9 +183,9 @@ pub struct Assessment {
     /// How the prediction was obtained.
     pub strategy: Strategy,
     /// Digest of the action, controls, cutoff and supporting evidence.
-    pub input_fingerprint: String,
+    pub input_fingerprint: Blake3Digest,
     /// Digest of the policy, thresholds, questions and option constraints.
-    pub policy_fingerprint: String,
+    pub policy_fingerprint: Blake3Digest,
     /// Missing or malformed model responses yield no candidate verdict.
     pub route: Option<Route>,
     /// Applied controls, authority provenance and answer diagnostics.
@@ -255,10 +256,10 @@ impl Policy {
         clippy::expect_used,
         reason = "the policy and the fixed question table hold only strings, numbers and unit enums, which serde_json always serializes"
     )]
-    pub fn fingerprint(&self) -> String {
+    pub fn fingerprint(&self) -> Blake3Digest {
         let bytes = serde_json::to_vec(&(RUBRIC_VERSION, self, pack::definitions(self)))
             .expect("policy and fixed question table contain only JSON data");
-        blake3::hash(&bytes).to_hex().to_string()
+        Blake3Digest::of(&bytes)
     }
 
     /// Score only the assigned answers for this exact packet and question set.
