@@ -24,6 +24,7 @@ use verona_provider::{
 };
 use verona_types::ModelId;
 // jscpd:ignore-end
+use verona_provider::ratelimit::{QuotaScope, TokenBudget};
 use verona_types::{
     InvalidEndpoint,
     endpoint::{ApiRoot, IntoEndpoint},
@@ -238,7 +239,7 @@ impl ResponsesTransport {
         credentials: Credentials,
         cancel: CancellationToken,
     ) -> ProviderStream {
-        let budget = verona_provider::ratelimit::TokenBudget::for_request(request);
+        let budget = TokenBudget::for_request(request);
         let prepared = self.build_request(request, &credentials);
         let http = self.http.clone();
         let adapter = self.adapter.id.clone();
@@ -247,8 +248,8 @@ impl ResponsesTransport {
                 return Err(ProviderError::Cancelled);
             }
             let response = {
-                let send =
-                    pin!(http.execute_model(prepared?, adapter.as_str(), credentials, budget));
+                let quota = QuotaScope::for_adapter(&adapter);
+                let send = pin!(http.execute_model(prepared?, quota, credentials, budget));
                 let cancelled = pin!(cancel.cancelled());
                 match future::select(cancelled, send).await {
                     Either::Left(_) => return Err(ProviderError::Cancelled),

@@ -16,7 +16,7 @@ use verona_credentials::{
 use verona_provider::{
     adapter::{Credentials, Secret},
     http::{BodyError, HttpClient, HttpConfig, HttpError},
-    ratelimit::TokenBudget,
+    ratelimit::{QuotaScope, TokenBudget},
 };
 use verona_types::{Millis, Usd};
 
@@ -171,7 +171,7 @@ impl JevBackend {
             .http
             .execute_model(
                 request,
-                "openrouter",
+                QuotaScope::new("openrouter"),
                 Credentials::ApiKey(Secret::new(key)),
                 budget,
             )

@@ -589,7 +589,7 @@ fn limited(base: &str) -> super::OpenResponsesClient {
     ));
     super::OpenResponsesClient::with_http("limited", base, http)
         .expect("API root")
-        .with_model("gpt-5.4", [Feature::WebSocket])
+        .with_model("gpt-5.4", [Feature::WebSocket, Feature::Compaction])
 }
 
 async fn check_cooldown(client: &super::OpenResponsesClient) {
@@ -605,6 +605,11 @@ async fn check_cooldown(client: &super::OpenResponsesClient) {
     let lowered = client.lower(&request).expect("lower HTTP request");
     assert!(matches!(
         super::send(client, lowered, credentials()).await,
+        Err(ProviderError::Admission(_))
+    ));
+    let compact = another.compact(&request).expect("prepare compact");
+    assert!(matches!(
+        compact.send(CancellationToken::new()).await,
         Err(ProviderError::Admission(_))
     ));
 }

@@ -16,7 +16,9 @@ use verona_provider::adapter::Credentials;
 use verona_provider::http::{
     BodyError, HttpClient, HttpConfig, HttpError, ProxyConfig, USER_AGENT,
 };
-use verona_provider::ratelimit::{Limits, RateLimitError, RateLimitKey, RateLimits, TokenBudget};
+use verona_provider::ratelimit::{
+    Limits, QuotaScope, RateLimitError, RateLimitKey, RateLimits, TokenBudget,
+};
 use verona_provider::retry::{
     AttemptOutcome, AttemptRecord, DelaySource, GiveUpReason, RetryPolicy, Retryable,
 };
@@ -162,6 +164,59 @@ async fn rate_limit_honors_retry_after() {
 }
 
 #[tokio::test]
+async fn a_model_cooldown_blocks_other_paths_in_its_scope_only() {
+    let server = MockServer::start().await;
+    respond(
+        &server,
+        1,
+        ResponseTemplate::new(429).insert_header("retry-after", "3600"),
+    )
+    .await;
+    let client = client(HttpConfig::default())
+        .with_rate_limits(RateLimits::new(Limits::default(), Duration::ZERO));
+    let post = |path: &str| {
+        client
+            .post(format!("{}{path}", server.uri()))
+            .build()
+            .unwrap()
+    };
+    let budget = TokenBudget::for_body(b"", Some(0));
+    let err = client
+        .execute_model(
+            post("/v1/messages"),
+            QuotaScope::for_adapter(&verona_types::ANTHROPIC_ADAPTER),
+            Credentials::None,
+            budget,
+        )
+        .await
+        .expect_err("mock quota");
+    assert_eq!(err.status(), Some(http::StatusCode::TOO_MANY_REQUESTS));
+
+    // Pause only after the network exchange. The next call must fail locally.
+    tokio::time::pause();
+    let path = "/v1/messages/count_tokens";
+    let blocked = client
+        .execute_model(
+            post(path),
+            QuotaScope::new("anthropic"),
+            Credentials::None,
+            budget,
+        )
+        .await;
+    assert!(matches!(
+        blocked,
+        Err(HttpError::Admission(RateLimitError::WaitExpired(_)))
+    ));
+    let count = RateLimitKey::new(
+        QuotaScope::new("anthropic/count_tokens"),
+        post(path).url(),
+        &Credentials::None,
+    );
+    drop(client.rate_limits().acquire(count, budget).await.unwrap());
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn retry_after_dates_are_measured_from_the_client_clock() {
     let server = MockServer::start().await;
     // An hour after the client's clock, and long before the system's.
@@ -186,12 +241,12 @@ async fn retry_after_dates_are_measured_from_the_client_clock() {
     // installs both read the date against the client's clock.
     let request = client.post(&url).body("{}").build().expect("request");
     let error = client
-        .execute_model(request, "dated", Credentials::None, budget)
+        .execute_model(request, QuotaScope::new("dated"), Credentials::None, budget)
         .await
         .expect_err("rate limited");
     assert_eq!(error.retry_after(), Some(Duration::from_secs(3600)));
     let key = RateLimitKey::new(
-        "dated",
+        QuotaScope::new("dated"),
         &url.parse().expect("server URL"),
         &Credentials::None,
     );

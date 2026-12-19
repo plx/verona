@@ -77,8 +77,16 @@ fn location(name: &str) -> Location {
 }
 
 fn local(server: &MockServer, credentials: impl Into<GoogleCredentials>) -> Vertex {
+    local_project(server, &project(), credentials)
+}
+
+fn local_project(
+    server: &MockServer,
+    project: &GcpProject,
+    credentials: impl Into<GoogleCredentials>,
+) -> Vertex {
     let mut vertex = Vertex::with_credentials(
-        &project(),
+        project,
         &location("us-central1"),
         credentials.into(),
         HttpConfig {
@@ -622,6 +630,35 @@ async fn vertex_context_limits_are_distinct_from_other_bad_requests_and_never_ec
         };
         assert_eq!(detail.status, Some(400));
         assert_eq!(detail.request_id.as_deref(), Some("req-context"));
+    }
+}
+
+#[tokio::test]
+async fn publishers_share_a_quota_only_within_the_project() {
+    use verona_provider::ratelimit::{Limits, RateLimits};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "120"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let limits = RateLimits::new(Limits::default(), Duration::ZERO);
+    for project in [PROJECT, "second-project"] {
+        let id = GcpProject::new(project).unwrap();
+        let mut client = local_project(&server, &id, Rotating::default());
+        client.http = client.http.with_rate_limits(limits.clone());
+        assert_eq!(client.quota.as_str(), format!("vertex/{project}"));
+        let (claude, _) = prepare(&client, &question(CLAUDE));
+        assert!(matches!(
+            send(&client, claude).await,
+            Err(ProviderError::RateLimited { .. })
+        ));
+        let (gemini, _) = prepare(&client, &question(GEMINI));
+        assert!(matches!(
+            send(&client, gemini).await,
+            Err(ProviderError::Admission(_))
+        ));
     }
 }
 

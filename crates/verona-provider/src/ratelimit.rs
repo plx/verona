@@ -17,7 +17,7 @@ use governor::Quota;
 use http::{HeaderMap, StatusCode};
 use tokio::sync::{Mutex as Queue, watch};
 use tokio::time::Instant;
-use verona_types::time::Timestamp;
+use verona_types::{AdapterId, time::Timestamp};
 
 use crate::adapter::{Credentials, LoweredRequest};
 use crate::http::parse_retry_after;
@@ -131,16 +131,29 @@ impl TokenBudget {
     }
 }
 
+verona_types::string_id! {
+    /// The bucket a service counts a request against (#1009).
+    /// Callers choose the scope before admission. An endpoint with its
+    /// own allowance uses a distinct name such as `anthropic/count_tokens`.
+    /// Keep credentials and URLs out of the name. [`RateLimitKey`] accounts
+    /// for them separately and may print the scope in diagnostics.
+    pub struct QuotaScope(String);
+}
+
+impl QuotaScope {
+    /// Share the adapter's allowance across its endpoints and transports.
+    #[must_use]
+    pub fn for_adapter(adapter: &AdapterId) -> Self {
+        Self::new(adapter.as_str())
+    }
+}
+
 /// A quota scope at a URL origin and a credential, held without retaining
 /// the secret. Requests with equal keys share one queue and one set of
 /// learned limits.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RateLimitKey {
-    /// The quota scope, the domain the provider counts these requests
-    /// against: usually the adapter's id, or a narrower scope such as
-    /// `anthropic/count_tokens` or `vertex/{project}`. Not a provider's
-    /// registration key.
-    quota: String,
+    quota: QuotaScope,
     origin: String,
     credential: Option<blake3::Hash>,
 }
@@ -149,8 +162,28 @@ impl RateLimitKey {
     /// Identifies a quota scope at a URL origin. All model endpoints of one
     /// scope and origin share the credential's quota, including keyless
     /// local sessions.
+    ///
+    /// ```
+    /// use verona_provider::{adapter::Credentials, ratelimit};
+    ///
+    /// let url = "https://example.org/v1/messages".parse().unwrap();
+    /// let key = ratelimit::RateLimitKey::new(
+    ///     ratelimit::QuotaScope::new("anthropic"), &url, &Credentials::None,
+    /// );
+    /// ```
+    ///
+    /// A provider registration key cannot stand in for a quota scope.
+    ///
+    /// ```compile_fail,E0308
+    /// use verona_provider::{adapter::Credentials, ratelimit};
+    ///
+    /// let url = "https://example.org/v1/messages".parse().unwrap();
+    /// let key = ratelimit::RateLimitKey::new(
+    ///     verona_types::ProviderId::new("anthropic"), &url, &Credentials::None,
+    /// );
+    /// ```
     #[must_use]
-    pub fn new(quota: &str, url: &reqwest::Url, credentials: &Credentials) -> Self {
+    pub fn new(quota: QuotaScope, url: &reqwest::Url, credentials: &Credentials) -> Self {
         let credential = match credentials {
             Credentials::None => None,
             Credentials::ApiKey(secret) | Credentials::BearerToken(secret) => {
@@ -158,7 +191,7 @@ impl RateLimitKey {
             }
         };
         Self {
-            quota: quota.into(),
+            quota,
             origin: url.origin().ascii_serialization(),
             credential,
         }
@@ -168,7 +201,7 @@ impl RateLimitKey {
 impl fmt::Debug for RateLimitKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RateLimitKey")
-            .field("quota", &self.quota)
+            .field("quota", &self.quota.as_str())
             .field("origin", &self.origin)
             .finish_non_exhaustive()
     }

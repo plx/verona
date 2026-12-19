@@ -34,8 +34,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Use `verona_types::ModelId`, and `Usage`, `verona_types::ReasoningEffort`
   and `Secret` (a plain `String` until #755).
 - Use `AdapterId` for the adapter instance and `BindingNamespace` for
-  request extras, native tools and raw events. Pass a quota scope as
-  `quota` to `HttpClient::execute_model`.
+  request extras, native tools and raw events. Share a `QuotaScope`
+  across HTTP and WebSocket calls charged to one allowance.
 - Number stream blocks with `BlockIndex` and summary parts with
   `SummaryPartIndex` (`verona-types`). A provider's own index is a wire
   index: an integer named `wire_index`, never a `BlockIndex`.

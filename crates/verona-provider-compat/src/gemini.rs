@@ -27,7 +27,7 @@ use verona_provider::{
     },
     error::{LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError, HttpResponse},
-    ratelimit::TokenBudget,
+    ratelimit::{QuotaScope, TokenBudget},
     request::CanonicalRequest,
     sse::decoded_stream,
 };
@@ -264,7 +264,7 @@ impl ProviderAdapter for GeminiClient {
             let response = {
                 let send = pin!(http.execute_model(
                     prepared?,
-                    GOOGLE_ADAPTER.as_str(),
+                    QuotaScope::for_adapter(&GOOGLE_ADAPTER),
                     credentials,
                     budget(&request)
                 ));

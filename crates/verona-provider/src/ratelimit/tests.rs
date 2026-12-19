@@ -63,9 +63,9 @@ fn cap_precedence_includes_zero_and_falls_back_on_malformed_json() {
     }
 }
 
-fn key(quota: &str, secret: Option<&str>) -> RateLimitKey {
+fn key(quota: impl Into<QuotaScope>, secret: Option<&str>) -> RateLimitKey {
     RateLimitKey::new(
-        quota,
+        quota.into(),
         &reqwest::Url::parse("http://localhost/v1").unwrap(),
         &secret.map_or(Credentials::None, |value| {
             Credentials::ApiKey(Secret::new(value))
@@ -117,7 +117,7 @@ async fn concurrent_sessions_reserve_both_dimensions_together() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_blocked_key_cannot_block_another_provider_or_credential() {
+async fn a_blocked_key_cannot_block_another_scope_or_credential() {
     let registry = RateLimits::new(
         Limits {
             requests: NonZeroU32::new(1),
@@ -151,7 +151,76 @@ async fn a_blocked_key_cannot_block_another_provider_or_credential() {
     assert!(matches!(limited,Err(RateLimitError::WaitExpired(d)) if d==Duration::from_secs(2)));
     assert_eq!(other, Duration::ZERO);
     assert_eq!(before.elapsed(), Duration::from_secs(2));
-    assert!(!format!("{:?}", key("a", Some("secret-value"))).contains("secret-value"));
+    assert_eq!(
+        format!("{:?}", key("a", Some("secret-value"))),
+        r#"RateLimitKey { quota: "a", origin: "http://localhost", .. }"#
+    );
+}
+
+#[test]
+fn adapter_scopes_keep_the_existing_bucket_names() {
+    use verona_types::{ANTHROPIC_ADAPTER, GOOGLE_ADAPTER, OPENAI_ADAPTER};
+
+    for (adapter, bucket) in [
+        (&*ANTHROPIC_ADAPTER, "anthropic"),
+        (&*GOOGLE_ADAPTER, "google"),
+        (&*OPENAI_ADAPTER, "openai"),
+        (&AdapterId::new("Lab.dev"), "Lab.dev"),
+        (
+            &AdapterId::new("azure.resource.demo.chat"),
+            "azure.resource.demo.chat",
+        ),
+    ] {
+        assert_eq!(QuotaScope::for_adapter(adapter).as_str(), bucket);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cooldown_is_local_to_the_scope_origin_and_credential() {
+    let limits = RateLimits::new(Limits::default(), Duration::from_secs(6));
+    for (scope, independent) in [
+        ("anthropic", "anthropic/count_tokens"),
+        ("vertex/project-a", "vertex/project-b"),
+    ] {
+        let origin = "https://api.example.org/v1/messages".parse().unwrap();
+        let credentials = Credentials::ApiKey(Secret::new("one"));
+        let scope = QuotaScope::new(scope);
+        let k = RateLimitKey::new(scope.clone(), &origin, &credentials);
+        limits.acquire(k, EMPTY).await.unwrap().observe(
+            StatusCode::TOO_MANY_REQUESTS,
+            &headers(&[("retry-after", "5")]),
+            NOW,
+        );
+        let start = Instant::now();
+        for other in [
+            "http://api.example.org/v1/messages",
+            "https://other.example.org/v1/messages",
+            "https://api.example.org:8443/v1/messages",
+        ] {
+            let url = other.parse().unwrap();
+            let k = RateLimitKey::new(scope.clone(), &url, &credentials);
+            drop(limits.acquire(k, EMPTY).await.unwrap());
+        }
+        for other in [
+            RateLimitKey::new(QuotaScope::new(independent), &origin, &credentials),
+            RateLimitKey::new(scope.clone(), &origin, &Credentials::None),
+            RateLimitKey::new(
+                scope.clone(),
+                &origin,
+                &Credentials::ApiKey(Secret::new("two")),
+            ),
+        ] {
+            drop(limits.acquire(other, EMPTY).await.unwrap());
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO);
+
+        // The credential bytes still identify the account across auth schemes.
+        let path = "https://API.example.org:443/elsewhere".parse().unwrap();
+        let bearer = Credentials::BearerToken(Secret::new("one"));
+        let same = RateLimitKey::new(scope, &path, &bearer);
+        drop(limits.acquire(same, EMPTY).await.unwrap());
+        assert_eq!(start.elapsed(), Duration::from_secs(5));
+    }
 }
 
 #[tokio::test(start_paused = true)]

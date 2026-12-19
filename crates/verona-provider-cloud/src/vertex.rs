@@ -53,7 +53,7 @@ use verona_provider::{
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig},
-    ratelimit::TokenBudget,
+    ratelimit::{QuotaScope, TokenBudget},
     request::CanonicalRequest,
 };
 use verona_provider_anthropic::{client::AnthropicClient, lower, stream::StreamDecoder};
@@ -87,7 +87,7 @@ pub struct Vertex {
     root: Url,
     credentials: GoogleCredentials,
     http: HttpClient,
-    quota: String,
+    quota: QuotaScope,
 }
 
 impl fmt::Debug for Vertex {
@@ -158,7 +158,7 @@ impl Vertex {
             root,
             credentials,
             http,
-            quota: format!("vertex/{project}"),
+            quota: QuotaScope::new(format!("vertex/{project}")),
         })
     }
 
@@ -253,7 +253,7 @@ impl Vertex {
         }
         let response = self
             .http
-            .execute_model(post, &self.quota, Credentials::None, budget)
+            .execute_model(post, self.quota.clone(), Credentials::None, budget)
             .await
             .map_err(protocol::http)?;
         Ok(match publisher {
