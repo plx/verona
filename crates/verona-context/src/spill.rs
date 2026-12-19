@@ -264,7 +264,9 @@ pub enum ReadWindow {
         /// How many lines to read: a count, not a line number.
         count: u64,
     },
-    /// A byte range. Offsets inside a character move back to its start.
+    /// A byte range. The start rounds down and the end rounds up to UTF-8
+    /// character boundaries. Continue at the returned [`SpillPage::offset`]
+    /// plus the byte length of the page's text.
     Bytes {
         /// The first byte to read.
         offset: u64,
@@ -1117,6 +1119,34 @@ mod tests {
             serde_json::from_value::<SpillPage>(json).expect("reads back"),
             page
         );
+    }
+
+    #[test]
+    fn byte_pages_report_the_snapped_start_and_clamp_at_eof() {
+        let (spiller, store) = spiller(SpillPolicy::default());
+        for text in ["", "éAB", "€🦀"] {
+            let stored = store.put(&MediaType::TEXT_UTF8, text.as_bytes()).unwrap();
+            let handle = SpillHandle::from_digest(stored.meta.digest);
+            let page = |offset| {
+                spiller
+                    .read(&handle, ReadWindow::Bytes { offset, len: 1 })
+                    .unwrap()
+            };
+            for (start, ch) in text.char_indices() {
+                for byte in start..start + ch.len_utf8() {
+                    let part = page(byte as u64);
+                    assert_eq!(part.offset, start as u64);
+                    assert_eq!(part.text, ch.to_string());
+                }
+            }
+            let end = text.len() as u64;
+            for offset in [end, end + 1, u64::MAX] {
+                let part = page(offset);
+                assert_eq!(part.offset, end);
+                assert_eq!(part.text, "");
+                assert_eq!((part.first_line, part.last_line), (None, None));
+            }
+        }
     }
 
     #[test]

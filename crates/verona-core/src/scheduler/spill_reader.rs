@@ -1,7 +1,7 @@
-//! The bounded model-facing reader for #111's spilled output.
+//! The bounded model-facing reader for #111's spilled output (#1017).
 
 use std::num::NonZeroU64;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -13,7 +13,7 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::registry::{RegistryError, ToolOrigin};
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::SpillHandle;
+use verona_types::{ByteSize, SpillHandle};
 
 use crate::r#loop::LoopSetup;
 use crate::session::Session;
@@ -21,7 +21,7 @@ use verona_store::objects::ObjectError;
 use verona_types::error::ErrorChain;
 
 pub(super) const NAME: &str = "read_spill";
-const PAGE_BYTES: u64 = 32 * 1024;
+const PAGE_BYTES: usize = 32 * 1024;
 const SOURCE: PreambleSource<'static> = PreambleSource::Builtin("read_spill");
 
 pub(super) fn advertised(setup: &LoopSetup) -> bool {
@@ -126,7 +126,16 @@ impl Tool for Reader {
         NAME
     }
     fn description(&self) -> &'static str {
-        "Read a bounded UTF-8 page from a spill: handle in a tool result. Supply a byte offset (zero for the beginning) and a positive length. Each page contains up to 32 KiB. To continue, advance the offset by the byte length of the returned text."
+        static DESCRIPTION: LazyLock<String> = LazyLock::new(|| {
+            format!(
+                "Read a page from a spill handle in this session's tool results. Supply a zero-based \
+                 byte offset on a UTF-8 character boundary and a positive byte length. Pages contain \
+                 whole characters up to {}. Advance by the byte length of the returned text. An empty \
+                 page means end of output.",
+                ByteSize::from_len(PAGE_BYTES)
+            )
+        });
+        &DESCRIPTION
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{
@@ -155,10 +164,21 @@ impl Tool for Reader {
                 &args.handle,
                 ReadWindow::Bytes {
                     offset: args.offset,
-                    len: args.length.get().min(PAGE_BYTES),
+                    len: args.length.get().min(ByteSize::from_len(PAGE_BYTES).get()),
                 },
             )
             .map_err(|e| ToolError::failed(ErrorChain::new(&e).to_string()))?;
-        Ok(ToolResult::text(page.text))
+        // A start past EOF also moves back, but returns an empty page.
+        if args.offset < page.total.bytes && args.offset != page.offset {
+            return Err(ToolError::invalid_arguments(format!(
+                "offset {} is inside a UTF-8 character. Please use offset {}.",
+                args.offset, page.offset
+            )));
+        }
+        // A byte window can round its end up. Leave a character crossing
+        // the page ceiling for the next call at the returned byte count.
+        let mut text = page.text;
+        text.truncate(text.floor_char_boundary(PAGE_BYTES));
+        Ok(ToolResult::text(text))
     }
 }
