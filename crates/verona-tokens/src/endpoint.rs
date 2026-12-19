@@ -1,7 +1,35 @@
 //! Input predictions and their reconciliation against provider usage (#225).
 
 use serde::{Deserialize, Serialize};
-use verona_types::{BaselineTokens, BilledTokens, ModelId, ProviderId};
+use verona_types::{BaselineTokens, BilledTokens, Blake3Digest, ModelId, ProviderId};
+
+/// Digest of the serialized system blocks and tool declarations that replace
+/// the epoch's preamble for an auxiliary invocation (#1003).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PreambleDigest(#[serde(with = "verona_types::digest::prefixed")] Blake3Digest);
+
+impl PreambleDigest {
+    /// The digest of the stored auxiliary preamble.
+    #[must_use]
+    pub const fn as_digest(&self) -> &Blake3Digest {
+        &self.0
+    }
+
+    // Only omission identifies an ordinary request. Treating a null field
+    // as absent would let a damaged auxiliary sample train the main request.
+    fn present<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Self>, D::Error> {
+        Self::deserialize(deserializer).map(Some)
+    }
+}
+
+impl From<Blake3Digest> for PreambleDigest {
+    fn from(digest: Blake3Digest) -> Self {
+        Self(digest)
+    }
+}
 
 /// An input prediction that can be made before the request is sent.
 ///
@@ -19,8 +47,12 @@ pub struct InputEstimate {
     pub family: crate::estimator::TokenizerFamily,
     /// Digest of an auxiliary invocation's system blocks and tool declarations.
     /// Ordinary invocations use the epoch's preamble and omit this value.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preamble_override: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "PreambleDigest::present"
+    )]
+    pub preamble_override: Option<PreambleDigest>,
     /// Offline estimate including visible tool schemas and default framing.
     pub baseline: BaselineTokens,
     /// Prediction after applying a compatible prior overhead observation,
@@ -237,11 +269,26 @@ mod tests {
         assert_eq!(serde_json::to_string(&sample).unwrap(), json);
     }
 
+    #[test]
+    fn only_the_same_auxiliary_preamble_reuses_the_observed_overhead() {
+        let digest = Blake3Digest::of(b"summary instructions");
+        let mut previous = prediction(100);
+        previous.preamble_override = Some(digest.into());
+        let sample = previous.reconcile(billed(135), BilledTokens::ZERO);
+        let mut next = prediction(80);
+        next.preamble_override = Some(Blake3Digest::of(b"different instructions").into());
+        assert!(!next.calibrate(&sample));
+        assert_eq!(next.estimated, billed(80));
+        next.preamble_override = Some(digest.into());
+        assert!(next.calibrate(&sample));
+        assert_eq!(next.estimated, billed(115));
+    }
+
     proptest! {
         #[test]
         fn separate_preambles_do_not_calibrate_each_other(baseline: u64, past: u64, actual: u64) {
             let mut auxiliary = prediction(past);
-            auxiliary.preamble_override = Some("alternate-system-and-tools".to_owned());
+            auxiliary.preamble_override = Some(Blake3Digest::of(b"summary instructions").into());
             let mut main = prediction(baseline);
             prop_assert!(!main.calibrate(&auxiliary.reconcile(billed(actual), BilledTokens::ZERO)));
             prop_assert!(!auxiliary.calibrate(&main.reconcile(billed(actual), BilledTokens::ZERO)));

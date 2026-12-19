@@ -22,7 +22,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `crates/verona-types/src/tokens.rs` lists, never through `get()` and
   `new()`. Keep `adjusted` private.
 - `InputEstimate` and `Reconciliation` keep a serde form older journals
-  read; `verona-core` drops calibration it cannot parse.
+  read. Omit `preamble_override` for ordinary requests. Auxiliary requests
+  use a prefixed `PreambleDigest` from `crates/verona-tokens/src/endpoint.rs`.
+  `verona-core` drops calibration it cannot parse.
 - Every estimator counts `""` as zero, and `HeuristicEstimator` over-counts
   and never shrinks as text grows. `Precision` stays ordered by trust.
 - Pick a tokenizer from a typed provider and the model, never by comparing

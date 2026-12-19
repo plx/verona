@@ -416,6 +416,11 @@ converts with `as_digest` and `From`, never by copying bytes.
   digest, and `From` converts both ways. `TemplateDigest`
   (`crates/verona-prompt/src/template.rs`), the digest of a template's
   source, wraps one the same way and uses the same form.
+- **Auxiliary preamble digest**: `PreambleDigest`
+  (`crates/verona-tokens/src/endpoint.rs`), the prefixed digest of the
+  serialized preamble that replaces the epoch's system blocks and tools.
+  Calibration compares the stored digest in `preamble_override`. Ordinary
+  requests omit the field.
 - **Store digest**: the `Blake3Digest` that addresses an object, written as
   the bare hex. It names the object's file: `FsObjectStore::object_path`
   uses the first two digits as a directory. `ObjectMeta::object_ref`
@@ -959,6 +964,7 @@ by line, so every row keeps this format:
 | Private login capture for a session and working directory | `LoginCaptureDigest` | `crates/verona-exec/src/login.rs` |  | 64 lowercase hex digits |  |
 | Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
+| Auxiliary preamble digest for token calibration | `PreambleDigest` | `crates/verona-tokens/src/endpoint.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Spill handle | `SpillHandle` | `crates/verona-types/src/digest.rs` |  | `spill:` followed by 64 lowercase hex digits |  |
 | Fingerprint of an MCP tool description, which a remembered MCP approval names | `McpDescriptionId` | `crates/verona-types/src/fingerprint.rs` |  | 64 lowercase hex digits |  |
 | Search endpoint digest | `SearchEndpointDigest` | `crates/verona-tools-web/src/search.rs` |  | array of 32 bytes |  |

@@ -633,22 +633,26 @@ async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
         String::from_utf8_lossy(&continued.stderr)
     );
     let events = store.read_events(&id, Seq::ZERO).unwrap();
-    let predictions: Vec<_> = events
+    let samples: Vec<_> = events
         .iter()
         .filter_map(|event| event.data["progress"]["attempt_ref"].as_str())
         .map(|reference| {
             let attempt: verona_core::retry::TransportAttempt =
                 object(&store, reference.parse().expect("recorded transport"));
-            attempt
-                .input_reconciliation
-                .expect("fixture input usage")
-                .prediction
+            attempt.input_reconciliation.expect("fixture input usage")
         })
-        .filter(|input| input.preamble_override.is_some())
+        .filter(|sample| sample.prediction.preamble_override.is_some())
         .collect();
-    let [first, retried] = predictions.as_slice() else {
+    let [initial, retry] = samples.as_slice() else {
         panic!("two auxiliary dispatches")
     };
+    let (first, retried) = (&initial.prediction, &retry.prediction);
+    assert_eq!(retried.preamble_override, first.preamble_override);
+    assert_eq!(
+        retried.estimated.get(),
+        retried.baseline.get() + initial.reported.get() - first.baseline.get(),
+        "the reopened session applies the original auxiliary overhead exactly once"
+    );
     assert!(
         retried.baseline < first.baseline,
         "reserve the observed overhead before selecting text"
