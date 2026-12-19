@@ -12,10 +12,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   effective server declarations once with `Servers::inspect`
   (`crates/verona-mcp/src/config.rs`) and use `BuiltinProvider::base_url_var`
   (`crates/verona-cli/src/settings/providers.rs`) for provider variables.
-- Share `shell`, `web_search` and `mcp_servers` in
-  `crates/verona-cli/src/settings.rs` between startup and `config validate`.
-  Validation never probes a worker, runs a shell, resolves credentials
-  or connects to a server.
+- Share `settings::mcp_servers` (`crates/verona-cli/src/settings.rs`) between
+  startup and `config validate`. Offline discovery needs only credential
+  variable names. Never resolve credentials or attach clients to validate.
 - Reads the process environment only through the crates that own it:
   `verona-config`, `verona-credentials` and `verona-telemetry`. The home,
   the harness directories, the shell, `PATH` and the base URLs come from
@@ -23,9 +22,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- Validate an argument when clap parses it, into a library type, so a bad
-  value exits with code 2. Pass each parsed `-c` value (`ConfigOverride`
-  in `crates/verona-cli/src/args.rs`) through `Loader::overrides` once.
+- Keep `settings::shell` and `settings::web_search` offline and host-only.
+- Validate in clap with library types (bad arguments exit 2). Pass each
+  `-c` value (`ConfigOverride` in `crates/verona-cli/src/args.rs`) to
+  `Loader::overrides` once.
 - Use `EndpointParser` in `crates/verona-cli/src/args.rs` for HTTP
   endpoint flags so clap never prints a rejected URL.
 - Add no Tokio runtime builder, `block_in_place` or `Handle::block_on`: a
