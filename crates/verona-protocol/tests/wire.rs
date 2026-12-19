@@ -258,12 +258,13 @@ async fn subscriptions_emit_only_negotiated_frames_in_the_exported_schema() {
         approvals: true,
         questions: true,
     };
-    for enabled in [false, true] {
-        let offered = if enabled {
-            vec!["pending_approvals", "structured_questions", "live_previews"]
-        } else {
-            vec!["unknown"]
-        };
+    for offered in [
+        vec!["unknown"],
+        vec!["pending_approvals"],
+        vec!["structured_questions"],
+        vec!["live_previews"],
+        vec!["pending_approvals", "structured_questions", "live_previews"],
+    ] {
         let (client, server) = tokio::io::duplex(4096);
         let (incoming, outgoing) = tokio::io::split(server);
         let talk = async {
@@ -292,21 +293,20 @@ async fn subscriptions_emit_only_negotiated_frames_in_the_exported_schema() {
                 }
             }
             seen.sort();
-            if enabled {
+            let mut expected = vec!["session/event"];
+            if offered.contains(&"live_previews") {
                 assert_eq!(deliveries, ["durable", "ephemeral"]);
-                assert_eq!(
-                    seen,
-                    [
-                        "session/approvals",
-                        "session/event",
-                        "session/event",
-                        "session/questions"
-                    ]
-                );
+                expected.push("session/event");
             } else {
                 assert_eq!(deliveries, ["durable"]);
-                assert_eq!(seen, ["session/event"]);
             }
+            if offered.contains(&"pending_approvals") {
+                expected.insert(0, "session/approvals");
+            }
+            if offered.contains(&"structured_questions") {
+                expected.push("session/questions");
+            }
+            assert_eq!(seen, expected, "offered {offered:?}");
         };
         let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             tokio::join!(wire::serve(&host, incoming, outgoing), talk)
