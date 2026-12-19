@@ -35,7 +35,10 @@ use verona_provider::{
     request::CanonicalRequest,
     sse::decoded_stream,
 };
-use verona_types::ModelId;
+use verona_types::{
+    InvalidEndpoint, ModelId,
+    endpoint::{ApiRoot, IntoEndpoint},
+};
 
 /// Invalid host configuration. Error messages never contain endpoint or header values.
 #[derive(Debug, Error)]
@@ -45,7 +48,7 @@ pub enum ClientError {
     Provider,
     /// The root must be an HTTP(S) URL without user information, query or fragment.
     #[error("invalid Chat Completions API root")]
-    Endpoint,
+    Endpoint(#[from] InvalidEndpoint),
     /// Duplicate, malformed or transport-controlled header.
     #[error("invalid or reserved Chat Completions header")]
     Header,
@@ -69,7 +72,7 @@ impl ChatClient {
     ///
     /// # Errors
     /// Rejects invalid provider IDs or URLs and HTTP initialization errors.
-    pub fn new(provider: &str, base_url: &str) -> Result<Self, ClientError> {
+    pub fn new(provider: &str, base_url: impl IntoEndpoint<ApiRoot>) -> Result<Self, ClientError> {
         let http = HttpClient::new(HttpConfig::default()).map_err(ClientError::Http)?;
         Self::with_http(provider, base_url, http)
     }
@@ -81,7 +84,7 @@ impl ChatClient {
     /// including those with embedded credentials, a query or a fragment.
     pub fn with_http(
         provider: &str,
-        base_url: &str,
+        base_url: impl IntoEndpoint<ApiRoot>,
         http: HttpClient,
     ) -> Result<Self, ClientError> {
         if provider.is_empty()
@@ -91,21 +94,10 @@ impl ChatClient {
         {
             return Err(ClientError::Provider);
         }
-        let mut endpoint = Url::parse(base_url).map_err(|_| ClientError::Endpoint)?;
-        if !matches!(endpoint.scheme(), "https" | "http")
-            || endpoint.host().is_none()
-            || !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-            || endpoint.query().is_some()
-            || endpoint.fragment().is_some()
-        {
-            return Err(ClientError::Endpoint);
-        }
-        endpoint
-            .path_segments_mut()
-            .map_err(|()| ClientError::Endpoint)?
-            .pop_if_empty()
-            .extend(["chat", "completions"]);
+        let endpoint = base_url
+            .into_endpoint()?
+            .append(["chat", "completions"])?
+            .into_url();
         Ok(Self {
             provider: provider.to_owned(),
             http,

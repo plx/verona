@@ -126,6 +126,7 @@ async fn bad_metadata_does_not_yield_partial_or_ambiguous_results() {
 #[tokio::test]
 async fn profiles_stay_on_loopback_and_discovery_bounds_responses() {
     for url in [
+        "http:///127.0.0.1/v1",
         "https://example.org/v1",
         "http://127.0.0.1/api",
         "http://localhost.evil.invalid/v1",
@@ -136,13 +137,14 @@ async fn profiles_stay_on_loopback_and_discovery_bounds_responses() {
         assert!(Ollama.client("local", url).is_err());
         assert!(matches!(
             Ollama.discover(url).await,
-            Err(DiscoveryError::Endpoint)
+            Err(DiscoveryError::Endpoint(_))
         ));
     }
     for url in [
         "http://[::1]:8080/v1",
         "http://localhost:8080/v1",
         "http://127.1.2.3/v1",
+        "https://127.0.0.2/v1",
     ] {
         assert!(Ollama.client("local", url).is_ok());
     }

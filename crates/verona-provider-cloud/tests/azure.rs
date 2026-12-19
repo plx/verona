@@ -425,11 +425,20 @@ fn azure_speaks_responses_and_reads_request_settings_under_its_own_id() {
 
 #[test]
 fn reject_invalid_targets_and_separate_resources_without_network_access() {
+    let local = verona_types::HttpEndpoint::<verona_types::endpoint::TlsOrLoopback>::new(
+        "http://127.0.0.2:8080",
+    )
+    .unwrap();
+    assert_eq!(
+        ResourceOrigin::new(local).unwrap().as_str(),
+        "http://127.0.0.2:8080/"
+    );
     let first = azure("https://first.openai.azure.com/", DEPLOYMENT);
     let second = azure("https://second.services.ai.azure.com", DEPLOYMENT);
     assert_ne!(first.info(), second.info());
     assert!(first.with_developer_identity().is_ok());
     for endpoint in [
+        "https:///example.openai.azure.com",
         "http://example.openai.azure.com",
         "https://example.openai.azure.com.other.test",
         "https://other.test",
@@ -448,7 +457,10 @@ fn reject_invalid_targets_and_separate_resources_without_network_access() {
         "",
     ] {
         assert!(
-            matches!(ResourceOrigin::new(endpoint), Err(AzureError::Endpoint)),
+            matches!(
+                ResourceOrigin::new(endpoint),
+                Err(AzureError::Endpoint(_) | AzureError::Resource)
+            ),
             "{endpoint}"
         );
         assert!(endpoint.parse::<ResourceOrigin>().is_err());

@@ -28,8 +28,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A `Conversation`'s response id and compacted window never enter the
   journal (`crates/verona-provider-compat/src/responses/chain.rs`).
 - Send every request through `verona_provider::http::HttpClient`.
-- Local servers are reached only on loopback, with proxies and redirects
-  off. Today each client checks its base URL by hand (#768).
+- Check roots through `HttpEndpoint` in `crates/verona-types/src/endpoint.rs`.
+  Use `ApiRoot` for Chat and Open Responses, `TlsOrLoopback` for Gemini and
+  `LocalApiRoot` for local servers. Keep local proxies and redirects off.
 
 ## Tests
 

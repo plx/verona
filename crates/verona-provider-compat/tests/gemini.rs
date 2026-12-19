@@ -315,6 +315,26 @@ async fn invalid_requests_and_cancellation_never_reach_the_server() {
 }
 
 #[test]
+fn api_root_accepts_loopback_http_and_refuses_remote_http() {
+    let adapter = GeminiClient::new().unwrap();
+    for root in [
+        "http://127.0.0.2/v1beta",
+        "http://LOCALHOST",
+        "http://[::1]",
+    ] {
+        adapter.clone().with_base_url(root).expect(root);
+    }
+    for root in [
+        "http://localhost.example",
+        "http://192.0.2.1",
+        "https://example.org#private",
+    ] {
+        let error = adapter.clone().with_base_url(root).unwrap_err();
+        assert!(!format!("{error:?}").contains("private"));
+    }
+}
+
+#[test]
 fn lowering_maps_native_controls_media_and_cache_evidence() {
     use verona_content::block::{DocumentBlock, ImageBlock, MediaSource};
     use verona_provider::request::CacheBreakpoint;

@@ -15,7 +15,7 @@ use futures::{
     StreamExt, TryStreamExt,
     future::{self, Either},
 };
-use reqwest::{Url, header::HeaderValue};
+use reqwest::header::HeaderValue;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -31,7 +31,10 @@ use verona_provider::{
     request::CanonicalRequest,
     sse::decoded_stream,
 };
-use verona_types::ModelId;
+use verona_types::{
+    HttpEndpoint, InvalidEndpoint, ModelId,
+    endpoint::{IntoEndpoint, TlsOrLoopback},
+};
 
 /// Verona provider ID for the Gemini Developer API.
 pub const PROVIDER: &str = "google";
@@ -71,7 +74,7 @@ pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1
 pub enum ClientError {
     /// A credential-free HTTPS root or local HTTP fixture root is required.
     #[error("invalid Gemini API base URL")]
-    Endpoint,
+    Endpoint(#[from] InvalidEndpoint),
     /// Shared transport initialization failed.
     #[error("cannot initialize Gemini HTTP transport")]
     Http(#[source] HttpError),
@@ -82,7 +85,7 @@ pub enum ClientError {
 #[derive(Debug, Clone)]
 pub struct GeminiClient {
     http: HttpClient,
-    root: Url,
+    root: HttpEndpoint<TlsOrLoopback>,
 }
 
 impl GeminiClient {
@@ -101,7 +104,7 @@ impl GeminiClient {
     pub fn with_config(config: HttpConfig) -> Result<Self, ClientError> {
         Ok(Self {
             http: HttpClient::single_request(config).map_err(ClientError::Http)?,
-            root: Url::parse(DEFAULT_BASE_URL).map_err(|_| ClientError::Endpoint)?,
+            root: DEFAULT_BASE_URL.parse()?,
         })
     }
 
@@ -110,19 +113,11 @@ impl GeminiClient {
     /// # Errors
     /// Rejects embedded credentials, queries, fragments and non-HTTPS URLs
     /// except HTTP on a loopback address.
-    pub fn with_base_url(mut self, root: &str) -> Result<Self, ClientError> {
-        let url = Url::parse(root).map_err(|_| ClientError::Endpoint)?;
-        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        if !(url.scheme() == "https" || (url.scheme() == "http" && local))
-            || url.host().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(ClientError::Endpoint);
-        }
-        self.root = url;
+    pub fn with_base_url(
+        mut self,
+        root: impl IntoEndpoint<TlsOrLoopback>,
+    ) -> Result<Self, ClientError> {
+        self.root = root.into_endpoint()?;
         Ok(self)
     }
 
@@ -145,7 +140,7 @@ impl GeminiClient {
         }
         let mut header = HeaderValue::from_str(key.expose()).map_err(|_| error::auth())?;
         header.set_sensitive(true);
-        let mut url = self.root.clone();
+        let mut url = self.root.as_url().clone();
         url.path_segments_mut()
             .map_err(|()| error::invalid("invalid Gemini API root"))?
             .pop_if_empty()

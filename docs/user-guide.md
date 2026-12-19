@@ -152,7 +152,7 @@ printf '%s\n' 'Explain how this workspace is organized.' | verona run - --output
 verona run -C ./example --permission-mode plan --output-format stream-json "Review the last change."
 ```
 
-For Google, inspect the selection offline with `verona models resolve main --explain -c "providers.priority.global=['google']"`. Verona reads `GEMINI_API_KEY` by default. You can name another environment variable in `[credentials.google]` in your host configuration. A custom `GEMINI_BASE_URL` must include the API version, such as `https://gateway.example/v1beta`. Use a trusted HTTPS host or a loopback address for local HTTP testing. The configured host receives the key and prompt.
+For Google, inspect the selection offline with `verona models resolve main --explain -c "providers.priority.global=['google']"`. Verona reads `GEMINI_API_KEY` by default. You can name another environment variable in `[credentials.google]` in your host configuration. A custom `GEMINI_BASE_URL` must include the API version, such as `https://gateway.example/v1beta`. Use a trusted HTTPS host or a [loopback host](configuration.md#provider-endpoints) for local HTTP testing. The configured host receives the key and prompt.
 
 Verona uses Google's native [streaming GenerateContent API](https://ai.google.dev/api/generate-content). Each request carries the selected history, including function calls and their paired results. The native format lets Verona preserve [thought signatures](https://ai.google.dev/gemini-api/docs/thought-signatures?generate-content=true) on the exact parts that Google signed. Copies and changes of model omit the bound data, so finish an active tool round before switching models. Keep session files private. They contain the conversation and signatures.
 
@@ -1023,8 +1023,9 @@ verona run --otel-traces-endpoint http://127.0.0.1:4318/v1/traces "Review this c
 ```
 
 Export is off by default. Environment variables alone do not enable it.
-The URL must omit credentials, query and fragment. Verona checks the URL
-when it parses the command line and exits with status 2 if the URL is
+The URL must have an explicit host and omit credentials, query and fragment.
+Verona checks the URL when it parses the command line and exits with
+status 2 if the URL is
 invalid. The error names the flag and the rule but not the URL. The
 OpenTelemetry SDK supports collector headers through
 `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.

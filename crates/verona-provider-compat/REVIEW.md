@@ -30,8 +30,8 @@ Completions, local servers, Open Responses and native Gemini.
   (`src/responses/chain.rs`, `src/responses/prepare.rs`).
 - Local discovery and `LocalServer::client` (`src/chat/local.rs`) reach only
   loopback addresses, with proxies and redirects off, and discovery sends no
-  key or custom header. Today each client checks its base URL by hand, with its
-  own rule for plain `http` (#768).
+  key or custom header. Both use `LocalApiRoot` and pin `localhost` to
+  `127.0.0.1` before connecting. Gemini restricts HTTP to loopback.
 - A change to Open Responses lowering or transport runs the ignored
   `official_` acceptance tests, which CI does not run
   ([how](../../docs/testing/open-responses.md#reproduce-the-acceptance-run)).

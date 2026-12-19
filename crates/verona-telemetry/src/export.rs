@@ -13,8 +13,6 @@ mod local_tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fmt,
-    str::FromStr,
     time::Duration,
 };
 
@@ -29,11 +27,11 @@ use opentelemetry_sdk::{
     propagation::TraceContextPropagator,
     trace::{SdkTracer, SdkTracerProvider},
 };
-use url::Url;
 use verona_model::{
     id::{AttemptId, InvocationId, ObjectRef, OperationId, ScopeId, SessionId},
     scope::ScopeAttempt,
 };
+use verona_types::{HttpEndpoint, endpoint::Otlp};
 
 use crate::span::{self, OperationKind, Outcome};
 pub use events::Batch;
@@ -43,13 +41,9 @@ use events::Change;
 #[derive(Debug, Clone)]
 pub struct Exporter(SdkTracerProvider);
 
-/// Parsing or initialization failed. The endpoint and any headers stay private.
+/// Exporter initialization failed. The endpoint and any headers stay private.
 #[derive(Debug, thiserror::Error)]
 pub enum ExporterError {
-    /// [`OtlpEndpoint`] rejected the supplied URL: it is not a URL, is not
-    /// HTTP(S), has no host, or includes credentials, a query or a fragment.
-    #[error("expected an HTTP(S) traces endpoint without credentials, a query or a fragment")]
-    Endpoint,
     /// The SDK could not initialize its exporter.
     #[error("could not initialize the OpenTelemetry HTTP exporter")]
     Exporter,
@@ -60,52 +54,8 @@ pub enum ExporterError {
 ///
 /// It is an `http` or `https` URL with a host and no user name, password,
 /// query or fragment. Parse it with [`str::parse`] or [`TryFrom`]; an
-/// invalid value fails with [`ExporterError::Endpoint`], which never repeats it.
-/// [`as_str`](Self::as_str) returns the normalized URL.
-#[derive(Clone, PartialEq, Eq)]
-pub struct OtlpEndpoint(Url);
-
-impl OtlpEndpoint {
-    /// The normalized URL, as the exporter sends requests to it.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-// jscpd:ignore-start verona-provider-openai's endpoint() checks the same; HttpEndpoint replaces both, #768
-impl FromStr for OtlpEndpoint {
-    type Err = ExporterError;
-
-    fn from_str(endpoint: &str) -> Result<Self, ExporterError> {
-        let url = Url::parse(endpoint).map_err(|_| ExporterError::Endpoint)?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(ExporterError::Endpoint);
-        }
-        Ok(Self(url))
-    }
-}
-// jscpd:ignore-end
-
-impl TryFrom<&str> for OtlpEndpoint {
-    type Error = ExporterError;
-
-    fn try_from(endpoint: &str) -> Result<Self, ExporterError> {
-        endpoint.parse()
-    }
-}
-
-impl fmt::Debug for OtlpEndpoint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("OtlpEndpoint").field(&self.as_str()).finish()
-    }
-}
+/// invalid value fails with [`verona_types::InvalidEndpoint`], which never repeats it.
+pub type OtlpEndpoint = HttpEndpoint<Otlp>;
 
 impl Exporter {
     /// Use an existing SDK provider, for example with an in-memory collector.
@@ -580,6 +530,7 @@ mod tests {
     fn otlp_endpoint_accepts_http_and_https_urls_with_a_host() {
         for url in [
             "http://127.0.0.1:4318/v1/traces",
+            "http://collector.example:4318/v1/traces",
             "https://collector.example/v1/traces",
         ] {
             let parsed: OtlpEndpoint = url.parse().expect(url);
@@ -592,6 +543,8 @@ mod tests {
     fn otlp_endpoint_rejects_other_urls_without_repeating_them() {
         for url in [
             "not-a-url",
+            "http:///x",
+            "https://",
             "ftp://collector.example/v1/traces",
             "https://user:private@collector.example/v1/traces",
             "https://private@collector.example/v1/traces",
@@ -599,11 +552,10 @@ mod tests {
             "https://collector.example/v1/traces#frag",
         ] {
             let err = url.parse::<OtlpEndpoint>().expect_err(url);
-            assert!(matches!(err, ExporterError::Endpoint), "{url}: {err:?}");
-            assert!(matches!(
-                OtlpEndpoint::try_from(url),
-                Err(ExporterError::Endpoint)
-            ));
+            assert_eq!(
+                OtlpEndpoint::try_from(url).expect_err(url).to_string(),
+                err.to_string()
+            );
             assert!(!err.to_string().contains("private"), "{url}: {err}");
         }
     }

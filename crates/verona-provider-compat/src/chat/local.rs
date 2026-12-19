@@ -3,13 +3,17 @@
 //! Discovery reads metadata only. It never loads weights, sends a chat
 //! request, follows a redirect, or persists a server's model list.
 
-use std::{collections::BTreeMap, net::IpAddr, str::FromStr, time::Duration};
+use std::{collections::BTreeMap, str::FromStr, time::Duration};
 
-use reqwest::{Method, Url};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 use verona_provider::http::{BodyError, HttpClient, HttpConfig, ProxyConfig};
+use verona_types::{
+    HttpEndpoint, InvalidEndpoint,
+    endpoint::{ApiRoot, IntoEndpoint, LocalApiRoot},
+};
 
 use super::{ChatClient, ClientError};
 
@@ -66,7 +70,7 @@ pub enum DiscoveryError {
     Profile,
     /// The URL must identify a local OpenAI-compatible API root.
     #[error("supply a loopback HTTP(S) API root ending in /v1")]
-    Endpoint,
+    Endpoint(#[from] InvalidEndpoint),
     /// The server could not be reached or rejected the metadata request.
     #[error("local model discovery failed while requesting metadata")]
     Request,
@@ -78,29 +82,8 @@ pub enum DiscoveryError {
     Invalid,
 }
 
-fn root(base: &str) -> Result<Url, DiscoveryError> {
-    let mut url = Url::parse(base).map_err(|_| DiscoveryError::Endpoint)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !matches!(url.path(), "/v1" | "/v1/")
-    {
-        return Err(DiscoveryError::Endpoint);
-    }
-    if url.host_str() == Some("localhost") {
-        url.set_ip_host(IpAddr::from([127, 0, 0, 1]))
-            .map_err(|()| DiscoveryError::Endpoint)?;
-    }
-    if !url
-        .host_str()
-        .and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-        .is_some_and(|ip| ip.is_loopback())
-    {
-        return Err(DiscoveryError::Endpoint);
-    }
-    Ok(url)
+fn root(base: impl IntoEndpoint<LocalApiRoot>) -> Result<HttpEndpoint<ApiRoot>, InvalidEndpoint> {
+    base.into_endpoint()?.try_into()
 }
 
 fn transport() -> Result<HttpClient, ClientError> {
@@ -111,8 +94,12 @@ fn transport() -> Result<HttpClient, ClientError> {
     .map_err(ClientError::Http)
 }
 
-async fn read(http: &HttpClient, root: &Url, path: &str) -> Result<Value, DiscoveryError> {
-    let endpoint = root.join(path).map_err(|_| DiscoveryError::Endpoint)?;
+async fn read(
+    http: &HttpClient,
+    root: &HttpEndpoint<ApiRoot>,
+    path: &str,
+) -> Result<Value, DiscoveryError> {
+    let endpoint = root.as_url().join(path).map_err(InvalidEndpoint::Parse)?;
     let request = http
         .request(Method::GET, endpoint)
         .timeout(Duration::from_secs(5))
@@ -137,9 +124,12 @@ impl LocalServer {
     ///
     /// # Errors
     /// Returns a client error for invalid provider names, URLs or transports.
-    pub fn client(self, provider: &str, base_url: &str) -> Result<ChatClient, ClientError> {
-        let url = root(base_url).map_err(|_| ClientError::Endpoint)?;
-        let mut client = ChatClient::with_http(provider, url.as_str(), transport()?)?;
+    pub fn client(
+        self,
+        provider: &str,
+        base_url: impl IntoEndpoint<LocalApiRoot>,
+    ) -> Result<ChatClient, ClientError> {
+        let mut client = ChatClient::with_http(provider, root(base_url)?, transport()?)?;
         client.local = Some(self);
         Ok(client)
     }
@@ -159,7 +149,10 @@ impl LocalServer {
     /// # Errors
     /// Rejects non-loopback endpoints, failed or oversized responses and
     /// malformed model lists.
-    pub async fn discover(self, base_url: &str) -> Result<Vec<LocalModel>, DiscoveryError> {
+    pub async fn discover(
+        self,
+        base_url: impl IntoEndpoint<LocalApiRoot>,
+    ) -> Result<Vec<LocalModel>, DiscoveryError> {
         let url = root(base_url)?;
         let http = transport().map_err(|_| DiscoveryError::Request)?;
         let (path, key) = match self {

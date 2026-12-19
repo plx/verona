@@ -118,6 +118,33 @@ fn portable_history_preserves_roles_and_uses_only_the_deployments_options() {
 }
 
 #[test]
+fn chat_and_responses_accept_checked_proxy_roots_and_hide_rejected_values() {
+    use verona_provider_compat::chat::ChatClient;
+    use verona_types::{HttpEndpoint, endpoint::ApiRoot, error::ErrorChain};
+
+    let checked = HttpEndpoint::<ApiRoot>::new("http://proxy.example/v1").unwrap();
+    ChatClient::new("chat", checked.clone()).unwrap();
+    OpenResponsesClient::new("responses", checked).unwrap();
+    for bad in [
+        "http:///x",
+        "https://private@proxy.example",
+        "http://proxy.example?private",
+    ] {
+        let chat = ChatClient::new("chat", bad).unwrap_err();
+        let responses = OpenResponsesClient::new("responses", bad).unwrap_err();
+        for diagnostic in [ErrorChain::new(&chat), ErrorChain::new(&responses)] {
+            let message = diagnostic.to_string();
+            assert!(
+                message.contains("expected an explicit host")
+                    || message.contains("must not include"),
+                "{message}"
+            );
+            assert!(!message.contains("private"));
+        }
+    }
+}
+
+#[test]
 fn unregistered_media_and_openai_file_identifiers_are_rejected() {
     let mut request = question();
     request.items[0].item.content.push(

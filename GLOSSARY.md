@@ -102,6 +102,20 @@ adapter id and the binding namespace are `String` fields still named
   `"local-decision"` (`crates/verona-decision/src/local.rs`) and
   `vertex/{project}` (`crates/verona-provider-cloud/src/vertex.rs`).
 
+### Configured HTTP endpoints
+
+`HttpEndpoint<P>` (`crates/verona-types/src/endpoint.rs`) carries a parsed
+URL and the policy its caller needs. All policies require HTTP(S), an
+explicit host and no user name or password. The provider and OTLP policies
+also reject queries and fragments.
+
+| Policy | Use | Plain HTTP |
+| --- | --- | --- |
+| `ApiRoot` | Anthropic Messages, OpenAI and Open Responses, Chat Completions | Any host, including a configured proxy |
+| `TlsOrLoopback` | Gemini, Azure `ResourceOrigin` | Loopback only. Azure further requires an IP literal for HTTP and an Azure resource host for HTTPS |
+| `LocalApiRoot` | Local discovery and local Chat Completions | Loopback only, including HTTPS. Both require a `/v1` root |
+| `Otlp` | `OtlpEndpoint` for trace export | Any host |
+
 ### Model id and model family
 
 - **Model id**: the provider's own name for a model, as its API expects it,
@@ -887,6 +901,7 @@ by line, so every row keeps this format:
 | Provider registration key | `ProviderId` | `crates/verona-types/src/provider.rs` |  | any string, such as `anthropic` |  |
 | Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` |  | any string, such as `claude-opus-5-5` |  |
 | Role name | `RoleId` | `crates/verona-types/src/role.rs` |  | any string, such as `main` |  |
+| Configured HTTP endpoint | `HttpEndpoint` | `crates/verona-types/src/endpoint.rs` |  | normalized URL as a string |  |
 | Model family for prompt and tool variants | `ModelFamily` | `crates/verona-catalog/src/family.rs` |  | lowercase ASCII letters, digits, `-` and `_`, such as `claude` |  |
 | Parts of a model id: prefixes, base id and suffix | `ModelIdParts` | `crates/verona-types/src/model_id.rs` |  |  |  |
 | Model line, version and date of a Claude model id | `ClaudeParts` | `crates/verona-types/src/model_id.rs` |  |  |  |

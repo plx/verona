@@ -35,9 +35,9 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   [the user guide](../../docs/user-guide.md#read-local-session-traces). The
   export also ends spans as `transferred` or `detached`, the two values
   `ExportOutcome` (`src/export.rs`) adds to `Outcome`'s.
-- `Exporter::otlp` refuses an endpoint with credentials, a query or a fragment,
-  and its errors never include the URL. Today the check is written by hand
-  (#768), and the CLI flag reaches it only when an engine is built (#736).
+- The CLI parses the traces flag into `OtlpEndpoint` before initializing an
+  engine. The `Otlp` policy refuses credentials, queries and fragments.
+  Errors name the flag and the rule without repeating the URL.
 - `init` installs the process-wide subscriber, which a process can do once.
   A test that calls it gets its own integration-test binary, as
   `tests/global_init.rs` does; other tests build a scoped `Dispatch` with

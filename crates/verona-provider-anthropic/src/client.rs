@@ -99,7 +99,10 @@ use verona_provider::adapter::{
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
 use verona_provider::request::CanonicalRequest;
-use verona_types::{ModelId, ProviderId};
+use verona_types::{
+    HttpEndpoint, InvalidEndpoint, ModelId, ProviderId,
+    endpoint::{ApiRoot, IntoEndpoint},
+};
 
 use crate::error::map_http_error;
 use crate::lower::{self, MAX_CACHE_BREAKPOINTS, PROVIDER};
@@ -118,11 +121,8 @@ pub const API_KEY_HEADER: &str = "x-api-key";
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     /// The base URL cannot address the Messages endpoint.
-    #[error("invalid Anthropic base URL: {reason}")]
-    InvalidBaseUrl {
-        /// What is wrong with it. Never the URL itself.
-        reason: String,
-    },
+    #[error("invalid Anthropic base URL")]
+    InvalidBaseUrl(#[from] InvalidEndpoint),
     /// The HTTP client could not be built.
     #[error(transparent)]
     Http(#[from] HttpError),
@@ -135,7 +135,7 @@ pub enum ClientError {
 #[derive(Debug, Clone)]
 pub struct AnthropicClient {
     http: HttpClient,
-    base_url: Url,
+    base_url: HttpEndpoint<ApiRoot>,
     messages_url: Url,
     catalog: Arc<Catalog>,
 }
@@ -165,7 +165,7 @@ impl AnthropicClient {
         reason = "DEFAULT_BASE_URL is a fixed https URL, so it parses and can have a path"
     )]
     pub fn with_http(http: HttpClient) -> Self {
-        let base_url = Url::parse(DEFAULT_BASE_URL).expect("DEFAULT_BASE_URL parses");
+        let base_url = HttpEndpoint::new(DEFAULT_BASE_URL).expect("DEFAULT_BASE_URL parses");
         let messages_url = messages_url(&base_url).expect("DEFAULT_BASE_URL can have a path");
         Self {
             http,
@@ -195,22 +195,11 @@ impl AnthropicClient {
     /// `http` or `https` URL with no user name, password, query or fragment.
     /// Credentials belong in [`Credentials`], where they stay out of logs,
     /// not in the URL.
-    pub fn with_base_url(mut self, base_url: &str) -> Result<Self, ClientError> {
-        let invalid = |reason: &str| ClientError::InvalidBaseUrl {
-            reason: reason.to_owned(),
-        };
-        let base_url = Url::parse(base_url).map_err(|error| invalid(&error.to_string()))?;
-        if !matches!(base_url.scheme(), "http" | "https") {
-            return Err(invalid("the scheme must be http or https"));
-        }
-        if !base_url.username().is_empty() || base_url.password().is_some() {
-            return Err(invalid(
-                "it carries credentials; pass them as Credentials instead",
-            ));
-        }
-        if base_url.query().is_some() || base_url.fragment().is_some() {
-            return Err(invalid("it has a query or fragment"));
-        }
+    pub fn with_base_url(
+        mut self,
+        base_url: impl IntoEndpoint<ApiRoot>,
+    ) -> Result<Self, ClientError> {
+        let base_url = base_url.into_endpoint()?;
         self.messages_url = messages_url(&base_url)?;
         self.base_url = base_url;
         Ok(self)
@@ -219,7 +208,7 @@ impl AnthropicClient {
     /// The base URL requests go to.
     #[must_use]
     pub fn base_url(&self) -> &Url {
-        &self.base_url
+        self.base_url.as_url()
     }
 
     /// The Messages endpoint's full URL.
@@ -441,15 +430,11 @@ pub fn api_key_credentials(key: &ApiKey) -> Credentials {
 }
 
 /// The Messages endpoint under `base_url`.
-fn messages_url(base_url: &Url) -> Result<Url, ClientError> {
-    let mut url = base_url.clone();
-    url.path_segments_mut()
-        .map_err(|()| ClientError::InvalidBaseUrl {
-            reason: "it cannot have a path".to_owned(),
-        })?
-        .pop_if_empty()
-        .extend(MESSAGES_PATH.split('/'));
-    Ok(url)
+fn messages_url(base_url: &HttpEndpoint<ApiRoot>) -> Result<Url, ClientError> {
+    Ok(base_url
+        .clone()
+        .append(MESSAGES_PATH.split('/'))?
+        .into_url())
 }
 
 /// A header value holding a secret, marked so `Debug` hides it.
@@ -484,6 +469,7 @@ mod tests {
     fn base_urls_keep_their_path_prefix() {
         let client = AnthropicClient::new().expect("client builds");
         for (base, expected) in [
+            ("http://proxy.test/api", "http://proxy.test/api/v1/messages"),
             ("http://127.0.0.1:8080", "http://127.0.0.1:8080/v1/messages"),
             (
                 "http://127.0.0.1:8080/",
@@ -508,6 +494,8 @@ mod tests {
         let client = AnthropicClient::new().expect("client builds");
         for base in [
             "not a url",
+            "http:///x",
+            "https://",
             "ftp://example.com",
             "mailto:someone@example.com",
             "https://user:hunter2@gateway.example",
@@ -519,7 +507,7 @@ mod tests {
                 .with_base_url(base)
                 .expect_err("refused base URL");
             assert!(
-                matches!(error, ClientError::InvalidBaseUrl { .. }),
+                matches!(error, ClientError::InvalidBaseUrl(_)),
                 "{base}: {error}"
             );
             assert!(!error.to_string().contains("hunter2"), "{error}");
