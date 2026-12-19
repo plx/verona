@@ -196,6 +196,9 @@ impl ProviderAdapter for ChatClient {
     fn capabilities(&self, _: &ModelId) -> Capabilities {
         Capabilities::default()
     }
+    fn uses_inline_media_types(&self) -> bool {
+        true
+    }
     fn dialect(&self, _: &ModelId) -> WireDialect {
         WireDialect::ChatCompletions
     }
