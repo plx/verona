@@ -448,10 +448,15 @@ converts with `as_digest` and `From`, never by copying bytes.
   and a session bundle's trailer (`content_digest`,
   `crates/verona-store/src/bundle.rs`), a hash of the bundle rather than the
   address of an object.
+- **Search endpoint digest**: `SearchEndpointDigest` in
+  `crates/verona-tools-web/src/search.rs` covers the parsed fallback URL's
+  bytes. The epoch stores the 32 integers, or `null` for no fallback.
+- **Script stub fingerprint**: `StubFingerprint` in
+  `crates/verona-script/src/stubs.rs` covers each tool's origin, local name,
+  definition and generated declaration in registry order. The epoch uses
+  bare hex. A typed runtime snapshot uses the same 32 bytes.
 - The decision-evaluation hashes (`crates/verona-decision/src/eval/run.rs`)
-  use bare hex strings (#1002), as does the
-  script stub fingerprint (`ToolStubs::fingerprint`,
-  `crates/verona-script/src/stubs.rs`, #1001).
+  use bare hex strings (#1002).
 
 ### Time
 
@@ -948,6 +953,8 @@ by line, so every row keeps this format:
 | Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Spill handle | `SpillHandle` | `crates/verona-types/src/digest.rs` |  | `spill:` followed by 64 lowercase hex digits |  |
 | Fingerprint of an MCP tool description, which a remembered MCP approval names | `McpDescriptionId` | `crates/verona-types/src/fingerprint.rs` |  | 64 lowercase hex digits |  |
+| Search endpoint digest | `SearchEndpointDigest` | `crates/verona-tools-web/src/search.rs` |  | array of 32 bytes |  |
+| Script stub fingerprint | `StubFingerprint` | `crates/verona-script/src/stubs.rs` |  | 64 lowercase hex digits in the epoch source |  |
 | Wall-clock instant | `Timestamp` | `crates/verona-types/src/time.rs` |  | a number: milliseconds since the Unix epoch, UTC |  |
 | Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
 | An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |
