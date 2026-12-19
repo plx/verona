@@ -9,7 +9,7 @@ use verona_model::refs::{EntryRef, SourceRef};
 use verona_model::scope::ClosureDisposition;
 use verona_provider::request::{Provenance, RequestItem};
 
-use verona_store::objects::{Digest, MediaType};
+use verona_types::{MediaType, ToolCallId};
 
 use super::StoreMaterializer;
 use crate::prepare::{MaterializeError, MaterializedItem, ResultLowering, load_item, sequence};
@@ -20,7 +20,7 @@ impl StoreMaterializer<'_> {
         entry: &ContextEntry,
         outcome: &Outcome,
         projection: &Projection,
-        answer: Option<&str>,
+        answer: Option<&ToolCallId>,
         disposition: ClosureDisposition,
     ) -> Result<ResultLowering, MaterializeError> {
         let archived = self.archived_items(outcome.attempt_id, &projection.selected_entries)?;
@@ -31,7 +31,7 @@ impl StoreMaterializer<'_> {
         );
         let place = |content: Vec<ContentBlock>| {
             let item = if let Some(call) = answer {
-                let mut block = ToolResultBlock::new(call, content);
+                let mut block = ToolResultBlock::new(call.clone(), content);
                 block.is_error = disposition != ClosureDisposition::Completed;
                 Item::user(vec![block.into()])
             } else {
@@ -165,7 +165,7 @@ impl StoreMaterializer<'_> {
                 })?;
             let object = self
                 .store
-                .get(&Digest::from_bytes(*note.text_ref.digest()))
+                .get(note.text_ref.as_digest())
                 .map_err(|e| MaterializeError(e.to_string()))?;
             let text = if object.meta.media_type == MediaType::JSON {
                 serde_json::from_slice::<String>(&object.bytes)

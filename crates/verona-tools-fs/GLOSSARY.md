@@ -16,7 +16,7 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   Replacing a whole file needs a whole-file record; a
   `ReadRange::DocumentView` (PDF pages, notebook cells) never counts as one.
 - **File snapshot**: `FileSnapshot`, a file's modification time, length and
-  `ContentDigest` as a tool saw it. It is not a file checkpoint; see
+  [content digest](../../GLOSSARY.md#digests) as a tool saw it. It is not a file checkpoint; see
   [snapshot](../../GLOSSARY.md#other-words-with-more-than-one-meaning).
 - **Text format**: `TextFormat` (`crates/verona-tools-fs/src/text.rs`), the
   encoding, byte order mark and `LineEnding` that `decode` found, so that
@@ -47,9 +47,6 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   edit accept instead of text. Its language is the private `Dialect`
   (`crates/verona-tools-fs/src/structural.rs`).
 - **File watch**: `FileWatch` (`crates/verona-tools-fs/src/watch.rs`)
-  reports a `FileChange` (`Modified`, `Removed`, `Created`) to a file the
-  session has read. Native notifications are only hints; it compares the
+  reports a `FileChange` (`Created`, `Modified`, `Removed`) to a file the
+  session has read, and a `verona-prompt` notice tells the model. Native notifications are only hints; it compares the
   file with the tracker's record.
-- **Byte caps in KiB**: grep states its byte caps in whole KiB, rounded down,
-  so a cap under 1 KiB reads "0 KiB" (`crates/verona-tools-fs/src/grep.rs`).
-  #774 adds a byte size with an exact display.

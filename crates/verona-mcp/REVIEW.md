@@ -17,12 +17,14 @@ to `verona-mcp`.
   scrubbed name. Today `env` keys are not validated, so a key such as
   `ANTHROPIC_API_KEY=x` gets past the scrub (#769), and `kill_on_drop` kills
   the server but not its children (#750).
-- The Streamable HTTP client follows no redirects and has timeouts. Today
-  `http_client` (`src/connection.rs`) sets none (#749). A bearer token goes
-  only to the approved URL (`AuthorizedEndpoint::send` refuses another URI;
-  `validate_resource` checks origin and path), and a request is resent only
-  after an HTTP authentication rejection, since any other failure may follow a
-  call the server already ran. OAuth store calls run in `spawn_blocking`.
+- The Streamable HTTP client (`http_client`, `src/connection.rs`) follows no
+  redirects and has the shared connect timeout but no total timeout, since SSE
+  responses stay open; the source timeout or the tool's execution deadline
+  bounds each request. A bearer token goes only to the approved URL
+  (`AuthorizedEndpoint::send` refuses another URI; `validate_resource` checks
+  origin and path), and a request is resent only after an HTTP authentication
+  rejection, since any other failure may follow a call the server already ran.
+  OAuth store calls run in `spawn_blocking`.
 - A tool call is never replayed on a new connection (crate docs in
   `src/lib.rs`), and cancelling a call drops its future.
 - Server text is untrusted. Every tool description starts with `NOTICE` and
@@ -36,5 +38,6 @@ to `verona-mcp`.
   again. `Snapshot` is the stored object of a `snapshot.recorded` event
   under `mcp:<server>`; its camelCase JSON stays readable.
 - A value from a server that other crates rely on is checked where it enters.
-  Today `tool_result` copies an image's `mime_type` unchecked, so `image/PNG`
-  makes later Anthropic requests fail to lower (#772).
+  Today `tool_result` copies an image's `mime_type` unchecked, so one that
+  does not validate, such as `png`, makes later Anthropic requests fail to
+  lower (#772).

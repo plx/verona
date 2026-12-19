@@ -67,7 +67,7 @@ fn cases() -> Vec<(DecisionState, Vec<DecisionQuestion>)> {
 #[ignore = "requires explicit live Snap authorization, a stop time and a new output directory"]
 #[expect(
     clippy::disallowed_methods,
-    reason = "a live capture must stop before its real stop time"
+    reason = "a live capture reads its stop time and output directory from the environment, and must stop before that real time"
 )]
 async fn capture_snap_contract() {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -82,8 +82,8 @@ async fn capture_snap_contract() {
     let dir = std::path::PathBuf::from(
         std::env::var_os("VERONA_SUBQ_CAPTURE").expect("scratch directory"),
     );
-    let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv)
-        .resolve("subq")
+    let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv, None)
+        .resolve(&"subq".into())
         .expect("set a SubQ credential")
         .key;
     let server = RecordingServer::start(
@@ -107,7 +107,7 @@ async fn capture_snap_contract() {
         reserved += body.len() + 512;
         assert!(i < 10 && reserved <= 16_384 && now + 16 < stop);
         let obs = backend
-            .evaluate(&state, &questions, &CancelToken::new())
+            .evaluate(&state, &questions, &CancellationToken::new())
             .await;
         let mut cassette = server.cassette();
         for (index, item) in cassette.interactions.iter_mut().enumerate() {
@@ -158,7 +158,7 @@ async fn replay_snap_contract() {
     let backend = fixture_backend(server.uri(), "fixture-only".into());
     for (i, (state, questions)) in cases().into_iter().enumerate() {
         let obs = backend
-            .evaluate(&state, &questions, &CancelToken::new())
+            .evaluate(&state, &questions, &CancellationToken::new())
             .await;
         let answers = obs.result.unwrap().answers;
         assert_eq!(answers.len(), questions.len());
@@ -370,7 +370,7 @@ async fn bounded_failures_do_not_disclose_key_or_error_text() {
             .mount_as_scoped(&server)
             .await;
         let obs = backend
-            .evaluate(&state, &questions, &CancelToken::new())
+            .evaluate(&state, &questions, &CancellationToken::new())
             .await;
         assert_eq!(obs.result, Err(failure));
         assert_eq!(obs.attempts.len(), 1);
@@ -409,7 +409,7 @@ async fn retries_transient_errors_only_within_the_call_budget() {
         .mount(&server)
         .await;
     let obs = backend
-        .evaluate(&state, &questions, &CancelToken::new())
+        .evaluate(&state, &questions, &CancellationToken::new())
         .await;
     let [first, last] = obs.attempts.as_slice() else {
         panic!("expected two attempts")
@@ -430,7 +430,7 @@ async fn retries_transient_errors_only_within_the_call_budget() {
         .mount(&other)
         .await;
     let obs = backend
-        .evaluate(&state, &questions, &CancelToken::new())
+        .evaluate(&state, &questions, &CancellationToken::new())
         .await;
     assert_eq!(obs.result, Err(SubqFailure::RateLimited));
     assert_eq!(obs.attempts[0].retry_after, Some(Duration::from_secs(120)));
@@ -442,7 +442,7 @@ async fn cancellation_and_deadline_never_produce_an_answer() {
     let server = mock_server().await;
     let mut backend = fixture_backend(&server.uri(), "local-only".into());
     let (state, questions) = cases().remove(0);
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     cancel.cancel();
     let obs = backend.evaluate(&state, &questions, &cancel).await;
     assert_eq!(obs.result, Err(SubqFailure::Cancelled));
@@ -459,7 +459,7 @@ async fn cancellation_and_deadline_never_produce_an_answer() {
         })
         .mount(&server)
         .await;
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let (obs, ()) = tokio::join!(backend.evaluate(&state, &questions, &cancel), async {
         tokio::time::timeout(Duration::from_secs(5), arrived.notified())
             .await
@@ -468,11 +468,50 @@ async fn cancellation_and_deadline_never_produce_an_answer() {
     });
     assert_eq!(obs.result, Err(SubqFailure::Cancelled));
     assert_eq!(obs.attempts[0].failure, Some(SubqFailure::Cancelled));
-    backend.config.timeout_ms = 50;
+    backend.config.timeout_ms = SubqTimeout::new(50).unwrap();
     assert!(matches!(
         backend.answer(&state, &questions).await,
         Err(DecisionError::Timeout { .. })
     ));
+}
+
+#[test]
+fn the_host_deadline_is_checked_where_the_settings_are_read() {
+    use verona_config::{
+        layer::{Layer, LayerData},
+        schema::Schema,
+    };
+    let resolver = CredentialResolver::with_env(
+        CredentialsConfig::default(),
+        std::collections::BTreeMap::new(),
+        None,
+    )
+    .with_override("subq", "fixture".into());
+    for timeout_ms in [0, 60_001] {
+        let user = LayerData::from_toml(
+            Layer::User,
+            "user.toml",
+            &format!("[decision.subq]\ntimeout_ms={timeout_ms}"),
+        )
+        .unwrap();
+        let config = Config::from_layers(Schema::builtin(), vec![user]).unwrap();
+        let error = SubqBackend::from_config(&config, &resolver).unwrap_err();
+        assert!(matches!(error, SubqError::Config(_)), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("expected a whole number of milliseconds from 1 to 60000"),
+            "{error}"
+        );
+    }
+    for max_attempts in [0, 4] {
+        let config = SubqConfig {
+            max_attempts,
+            ..SubqConfig::default()
+        };
+        let error = SubqBackend::new(config, "fixture".into()).unwrap_err();
+        assert_eq!(error.to_string(), "expected 1–3 SubQ attempts");
+    }
 }
 
 #[test]
@@ -511,6 +550,7 @@ fn host_only_config_preserves_rules_and_local_backends() {
     let resolver = CredentialResolver::with_env(
         CredentialsConfig::default(),
         std::collections::BTreeMap::new(),
+        None,
     );
     assert!(
         SubqBackend::from_config(&config, &resolver)
@@ -561,7 +601,7 @@ async fn enforces_request_bounds_before_attempting_and_caps_responses() {
     let (state, questions) = cases().remove(0);
     let server = mock_server().await;
     let backend = fixture_backend(&server.uri(), "local-only".into());
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let empty = backend.answer(&state, &[]).await.unwrap();
     assert_eq!(empty.answers, []);
     let many = vec![questions[0].clone(); 256];
@@ -602,7 +642,7 @@ async fn missing_retry_headers_use_bounded_backoff() {
         .mount(&server)
         .await;
     let obs = backend
-        .evaluate(&state, &questions, &CancelToken::new())
+        .evaluate(&state, &questions, &CancellationToken::new())
         .await;
     assert_eq!(obs.result, Err(SubqFailure::RateLimited));
     assert_eq!(obs.attempts.len(), 2);

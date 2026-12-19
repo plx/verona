@@ -18,7 +18,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use verona_config::layer::{KeyPath, Layer, LayerData, Origin};
 use verona_config::load::{Config, ConfigError, merge};
-use verona_config::schema::{ASK_USER, BUDGETS, PROMPT_CACHE, default_permission_mode_key};
+use verona_config::schema::{
+    ASK_USER, BUDGETS, CHECKS, PROMPT_CACHE, PROVIDERS, ROLES, default_permission_mode_key,
+};
 use verona_model::apply::Payload;
 use verona_model::control::{ConfigApplied, ConfigLayer};
 use verona_model::id::{ObjectRef, PolicyId};
@@ -27,7 +29,8 @@ use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::state::SessionState;
 use verona_protocol::command::{Control, Effort, PermissionMode};
 use verona_roles::config::{RolesConfigError, load_roles};
-use verona_store::objects::{Digest, ObjectError, ObjectStore};
+use verona_store::objects::{ObjectError, ObjectStore};
+use verona_types::{ModelId, ProviderId, RoleId};
 
 use crate::r#loop::LoopConfig;
 use crate::session::{EventDraft, Session, SessionError};
@@ -82,7 +85,7 @@ pub enum SettingsError {
 #[serde(tag = "verona_settings", rename_all = "snake_case")]
 enum Values {
     Loop {
-        provider: String,
+        provider: ProviderId,
         config: LoopConfig,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         catalog_ref: Option<ObjectRef>,
@@ -101,8 +104,8 @@ enum Values {
         control: Control,
     },
     ChildRole {
-        role: String,
-        overrides: BTreeMap<String, ModelOverride>,
+        role: RoleId,
+        overrides: BTreeMap<RoleId, ModelOverride>,
     },
 }
 
@@ -123,10 +126,10 @@ pub(crate) fn loop_catalog_ref(
 /// A role's current model pin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOverride {
-    /// The required adapter.
-    pub provider: String,
-    /// The selected model on that adapter.
-    pub model: String,
+    /// The registration key of the required provider.
+    pub provider: ProviderId,
+    /// The selected model id on that provider.
+    pub model: ModelId,
     /// A reasoning effort explicitly chosen by the client.
     pub effort: Option<Effort>,
 }
@@ -160,12 +163,12 @@ pub fn anthropic_cache_ttl(
 /// Session settings materialized from the reducer's configuration projection.
 #[derive(Debug)]
 pub struct SessionSettings {
-    pub(crate) role: String,
-    pub(crate) overrides: BTreeMap<String, ModelOverride>,
+    pub(crate) role: RoleId,
+    pub(crate) overrides: BTreeMap<RoleId, ModelOverride>,
     pub(crate) permission_mode: PermissionMode,
     pub(crate) ambient: toml::Table,
     pub(crate) catalog_ref: Option<ObjectRef>,
-    startup: Option<(String, LoopConfig)>,
+    startup: Option<(ProviderId, LoopConfig)>,
     mode_from_user: bool,
     has_config_snapshot: bool,
     pub(crate) workspace_trusted: bool,
@@ -175,7 +178,7 @@ pub struct SessionSettings {
 impl Default for SessionSettings {
     fn default() -> Self {
         Self {
-            role: "main".into(),
+            role: RoleId::new("main"),
             overrides: BTreeMap::new(),
             permission_mode: PermissionMode::default(),
             ambient: toml::Table::new(),
@@ -303,13 +306,13 @@ impl SessionSettings {
 
     /// The role selected for the main loop.
     #[must_use]
-    pub fn role(&self) -> &str {
+    pub fn role(&self) -> &RoleId {
         &self.role
     }
 
     /// Model pins, by role.
     #[must_use]
-    pub fn overrides(&self) -> &BTreeMap<String, ModelOverride> {
+    pub fn overrides(&self) -> &BTreeMap<RoleId, ModelOverride> {
         &self.overrides
     }
 
@@ -344,10 +347,10 @@ impl SessionSettings {
             .ok_or(SettingsError::MissingLoop)
     }
 
-    pub(crate) fn startup_provider(&self) -> Result<&str, SettingsError> {
+    pub(crate) fn startup_provider(&self) -> Result<&ProviderId, SettingsError> {
         self.startup
             .as_ref()
-            .map(|(provider, _)| provider.as_str())
+            .map(|(provider, _)| provider)
             .ok_or(SettingsError::MissingLoop)
     }
 }
@@ -374,7 +377,7 @@ pub(crate) fn read_stored_object<T: DeserializeOwned>(
     store: &dyn ObjectStore,
     object: ObjectRef,
 ) -> Result<T, SettingsError> {
-    let bytes = store.get(&Digest::from_bytes(*object.digest()))?;
+    let bytes = store.get(object.as_digest())?;
     serde_json::from_slice(&bytes.bytes).map_err(|source| SettingsError::Decode { object, source })
 }
 
@@ -436,7 +439,7 @@ impl Session {
 
     pub(crate) fn initialize_settings(
         &mut self,
-        provider: String,
+        provider: ProviderId,
         config: &LoopConfig,
         ambient: Option<&Config>,
         catalog_ref: Option<ObjectRef>,
@@ -512,10 +515,10 @@ impl Session {
     pub(crate) fn inherit_child_role(
         &mut self,
         selection: &crate::api::ChildRole,
-        inherited: &BTreeMap<String, ModelOverride>,
+        inherited: &BTreeMap<RoleId, ModelOverride>,
         cause: EventRef,
     ) -> Result<(), SettingsError> {
-        let role = selection.role.to_string();
+        let role = selection.role.clone();
         let mut overrides = inherited.clone();
         if let Some(pin) = &selection.model {
             overrides.insert(role.clone(), pin.clone());
@@ -545,12 +548,12 @@ impl Session {
             layer =
                 toml::Table::try_from(serde_json::json!({"permissions": {"default_mode":mode}}))?;
         }
-        let limits = crate::budgets::Limits::parse(settings.ambient.get("budgets"))?;
+        let limits = crate::budgets::Limits::parse(settings.ambient.get(BUDGETS.name))?;
         let quota = limits.session.tightened(allowance);
         if quota != limits.session {
             let mut budgets = toml::Table::new();
             budgets.insert("session".into(), toml::Value::try_from(quota)?);
-            layer.insert("budgets".into(), budgets.into());
+            layer.insert(BUDGETS.name.into(), budgets.into());
         }
         if !layer.is_empty() {
             let draft = self
@@ -587,12 +590,10 @@ impl Session {
             .map_err(|e| SettingsError::InvalidQuestion(e.to_string()))?;
         anthropic_cache_ttl(config.values())?;
         let cache_ttl = PROMPT_CACHE.key(["anthropic_ttl"]);
+        let (roles, providers) = (ROLES.path(), PROVIDERS.path());
         let root = KeyPath::root();
         let effective = config.provenance_under(&root).filter(|(key, _)| {
-            matches!(
-                key.segments().first().map(String::as_str),
-                Some("roles" | "providers")
-            ) || *key == &cache_ttl
+            key.starts_with(&roles) || key.starts_with(&providers) || *key == &cache_ttl
         });
         for (key, provenance) in effective
             .chain(host.provenance_under(&budget))
@@ -614,7 +615,7 @@ impl Session {
                     &Values::Layer {
                         reset: drafts.is_empty(),
                         workspace_trusted: config.workspace_trusted(),
-                        checkout_check: values.contains_key("checks")
+                        checkout_check: values.contains_key(CHECKS.name)
                             && matches!(layer.layer(), Layer::Project | Layer::Local),
                         toml: toml::to_string(&values)?,
                     },
@@ -715,7 +716,7 @@ mod tests {
     use crate::r#loop::{AgentLoop, LoopSetup};
     use crate::prepare::{FrozenModelConfig, ModelConfig, RequestPreamble};
     use crate::session::SessionEnv;
-    use verona_provider::request::ReasoningEffort;
+    use verona_types::ReasoningEffort;
 
     fn env() -> SessionEnv {
         SessionEnv::new(
@@ -968,6 +969,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn resuming_rebuilds_bound_adapters_for_the_recorded_catalog() {
+        use crate::roles::RoleProviders;
+        use verona_catalog::snapshot::from_models_dev_value;
+        use verona_provider::adapter::{AdapterInfo, ProviderAdapter};
+        let catalog = |price| {
+            from_models_dev_value(serde_json::json!({
+            "fixture":{"models":{"a":{"limit":{"context":100,"output":10},"cost":{"input":price,"output":2}}}}
+        }), None).unwrap()
+        };
+        let scripted = |id: &str| -> Arc<dyn ProviderAdapter> {
+            Arc::new(ScriptedProvider::new(
+                Script::new().adapter_info(AdapterInfo::new(id, "test")),
+            ))
+        };
+        let env = env();
+        let session = Session::create(env.clone()).unwrap();
+        let id = session.id();
+        let setup = setup(Arc::new(ScriptedProvider::new(Script::new())), "a");
+        let first = AgentLoop::start_with_providers(
+            session,
+            setup.clone(),
+            None,
+            RoleProviders::new(catalog(1)),
+        )
+        .unwrap();
+        drop(first);
+        // A server registers its transports once, against its own catalog.
+        let mut providers = RoleProviders::new(catalog(100));
+        providers.register("fixture", scripted("startup"), Credentials::None);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        providers.bind_catalog("fixture", {
+            let seen = seen.clone();
+            move |catalog| {
+                seen.lock().unwrap().push(catalog);
+                scripted("rebuilt")
+            }
+        });
+        let resumed = AgentLoop::start_with_providers(
+            Session::open(env, id).unwrap(),
+            setup,
+            None,
+            providers,
+        )
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(&*seen[0], &catalog(1));
+        let transport = resumed.providers.get(&"fixture".into()).unwrap();
+        assert_eq!(transport.adapter.info().id, "rebuilt");
+    }
+
     #[tokio::test]
     async fn replay_uses_recorded_inputs_even_when_the_environment_changes() {
         let env = env();
@@ -1023,8 +1076,8 @@ mod tests {
             })
             .expect("pin model");
         let settings = agent.session().settings().expect("settings");
-        assert_eq!(settings.role, "main");
-        assert_eq!(settings.overrides["reviewer"].model, "alternate");
+        assert_eq!(settings.role.as_str(), "main");
+        assert_eq!(settings.overrides["reviewer"].model.as_str(), "alternate");
         let change = agent
             .session_mut()
             .set_control(Control::Role {
@@ -1080,7 +1133,7 @@ mod tests {
         let replayed =
             Session::open(agent.session().env().clone(), agent.session().id()).expect("reopen");
         let settings = replayed.settings().expect("load controls");
-        assert_eq!(settings.role, "reviewer");
+        assert_eq!(settings.role.as_str(), "reviewer");
         assert!(settings.overrides.is_empty());
         assert_eq!(
             settings.loop_config().expect("config").model.model.as_str(),
@@ -1155,7 +1208,7 @@ mod tests {
         for layer in &layers {
             let object = session
                 .store()
-                .get(&Digest::from_bytes(*layer.config.values_ref.digest()))
+                .get(layer.config.values_ref.as_digest())
                 .expect("object");
             let text = std::str::from_utf8(&object.bytes).expect("UTF-8");
             assert!(!text.contains("private-value"));
@@ -1220,7 +1273,7 @@ mod tests {
             )
             .expect("start");
             let settings = agent.session().settings().expect("settings");
-            assert_eq!(settings.role, "reviewer");
+            assert_eq!(settings.role.as_str(), "reviewer");
             assert_eq!(
                 settings.permission_mode,
                 starting_mode.unwrap_or(PermissionMode::Bypass)

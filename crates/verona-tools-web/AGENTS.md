@@ -25,7 +25,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   and never puts it in the result; errors never quote the body or query.
 - Bound every size: the 1 MiB body, the 64 KiB Markdown cut and the HTML
   depth and node checks in `select`. `prompt` and `query` limits count
-  characters. Today the messages restate limits as literals (#774).
+  characters. Messages format each limit from its constant, a byte limit
+  through `ByteSize`.
 - `Registration` is frozen in each epoch: keep its fields, serde form and
   the hashed URL text. Today the hash is a bare `[u8; 32]`; #761 types it
   and keeps its form.
@@ -37,8 +38,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Adapter ids are `&str` until #785, and `WebFetch` parses `Content-Type` by
-  hand until #772. `WEB_SEARCH` is here but `WEB_FETCH` is in
+- Adapter ids are `&str` until #785. `WebFetch` reads `Content-Type` as a
+  `verona_types::MediaType`. `WEB_SEARCH` is here but `WEB_FETCH` is in
   `crates/verona-permissions/src/domain.rs` until #765.
 
 ## Tests

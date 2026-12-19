@@ -22,8 +22,8 @@ use verona_model::{
 };
 use verona_permissions::rule::{Layer, Rule, RuleSet, ToolSelector};
 use verona_prompt::template::TemplateRef;
-use verona_roles::role::RoleId;
 use verona_tools::registry::ToolRegistry;
+use verona_types::RoleId;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename = "verona_command_template")]
@@ -75,9 +75,7 @@ impl CommandGrant {
         {
             let object = s
                 .store()
-                .get(&verona_store::objects::Digest::from_bytes(
-                    *grant.permits_ref.digest(),
-                ))
+                .get(grant.permits_ref.as_digest())
                 .map_err(SessionError::from)?;
             if serde_json::from_slice::<Self>(&object.bytes)
                 .is_ok_and(|r| r.command_tool == "scope_finish")
@@ -352,9 +350,7 @@ pub(crate) fn scope_role(s: &Session) -> Result<Option<RoleId>, LoopError> {
         if let ActorRef::Command { template_ref } = scope.goal_authority() {
             let object = s
                 .store()
-                .get(&verona_store::objects::Digest::from_bytes(
-                    *template_ref.digest(),
-                ))
+                .get(template_ref.as_digest())
                 .map_err(SessionError::from)?;
             if let Ok(definition) = serde_json::from_slice::<Definition>(&object.bytes)
                 && definition.role.is_some()

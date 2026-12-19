@@ -12,10 +12,11 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use tokio::task::{JoinError, JoinSet};
+use tokio_util::sync::CancellationToken;
 use verona_decision::{
     eval::{
         Input, Sample, Source as EvidenceSource,
-        policy::{Policy, QUESTION_VERSION, Strategy},
+        policy::{Cutoffs, Policy, QUESTION_VERSION, Strategy},
         run::{Observation, Status},
     },
     mode::{DecisionMode, DecisionPointKey, DecisionPolicy, Threshold},
@@ -23,7 +24,7 @@ use verona_decision::{
     rules::RulesBackend,
 };
 use verona_model::id::PolicyId;
-use verona_provider::adapter::CancelToken;
+use verona_types::Millis;
 
 use super::{
     Backend, Completed, ConsultationError, Context, Disposition, Point, Prepared, Registry,
@@ -34,7 +35,7 @@ use crate::r#loop::AgentLoop;
 pub use export::{Dataset, Evaluation, Sampling, export};
 pub(crate) use packet::Proposal;
 
-const KEY: &str = super::APPROVAL_ASSESSMENT;
+const KEY: DecisionPointKey = super::APPROVAL_ASSESSMENT;
 
 /// Provenance and corpus version for a native pre-approval export.
 pub const SOURCE: &str = "verona.shadow.v1";
@@ -53,7 +54,7 @@ pub struct Settings {
     /// Maximum submissions. Skips consume no backend budget.
     pub max_requests: u32,
     /// Deadline per consultation, from 1 to 60,000 milliseconds.
-    pub timeout_ms: u32,
+    pub timeout_ms: Millis<1, 60_000>,
     /// Minimum top-option probability for offline analysis.
     pub min_probability: Threshold,
     /// Separate confidence threshold for offline analysis.
@@ -61,9 +62,11 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn policy(&self) -> Result<Policy, ConsultationError> {
-        Ok(Policy::new(Strategy::Direct)
-            .with_thresholds(self.min_probability.value(), self.min_confidence.value())?)
+    fn policy(&self) -> Policy {
+        Policy::new(Strategy::Direct).with_thresholds(Cutoffs {
+            probability: self.min_probability,
+            confidence: self.min_confidence,
+        })
     }
 }
 
@@ -83,29 +86,26 @@ impl Config {
     /// Refuses invalid budgets, empty revisions and invalid backend names.
     pub fn new(settings: Settings, backend: Backend) -> Result<Self, ConsultationError> {
         if !(1..=16).contains(&settings.concurrency)
-            || !(1..=60_000).contains(&settings.timeout_ms)
             || settings.max_requests == 0
             || settings.revision.trim().is_empty()
             || settings.revision.trim() != settings.revision
             || backend.name().trim() != backend.name()
         {
-            return Err(ConsultationError::Configuration(KEY.into()));
+            return Err(ConsultationError::Configuration(KEY.to_string()));
         }
         let point = Point {
             purpose: super::Purpose::ApprovalAssessment,
             policy_id: PolicyId::new("approval.shadow", 1)
-                .map_err(|_| ConsultationError::Configuration(KEY.into()))?,
+                .map_err(|_| ConsultationError::Configuration(KEY.to_string()))?,
             policy: DecisionPolicy::new(DecisionMode::Assist, settings.min_confidence),
             backend: backend.name().into(),
             role: None,
             prompt_version: QUESTION_VERSION.into(),
             max_chars: DEFAULT_STATE_CHARS,
-            timeout_ms: settings.timeout_ms,
+            timeout_ms: settings.timeout_ms.widen(),
             shadow: true,
         };
-        let key =
-            DecisionPointKey::new(KEY).map_err(|_| ConsultationError::Configuration(KEY.into()))?;
-        let registry = Registry::new(BTreeMap::from([(key, point)]), [backend])?;
+        let registry = Registry::new(BTreeMap::from([(KEY, point)]), [backend])?;
         Ok(Self { settings, registry })
     }
 
@@ -226,10 +226,10 @@ impl Queue {
             input,
             skipped,
         };
-        let question = settings.policy()?.questions().remove(0);
+        let question = settings.policy().questions().remove(0);
         let prepared = self.config.registry.prepare_for(
             session,
-            KEY,
+            &KEY,
             &subject,
             question,
             Some(Box::new(capture)),
@@ -252,7 +252,7 @@ impl Queue {
 #[derive(Debug)]
 pub(super) struct Workers {
     tasks: JoinSet<Work>,
-    cancel: CancelToken,
+    cancel: CancellationToken,
     max_requests: u32,
     concurrency: u16,
     submitted: u32,
@@ -263,7 +263,7 @@ impl Workers {
     pub(super) fn new(max_requests: u32, concurrency: u16) -> Self {
         Self {
             tasks: JoinSet::new(),
-            cancel: CancelToken::new(),
+            cancel: CancellationToken::new(),
             max_requests,
             concurrency,
             submitted: 0,
@@ -334,7 +334,7 @@ impl Workers {
 
     pub(super) fn cancel(&mut self) {
         self.cancel.cancel();
-        self.cancel = CancelToken::new();
+        self.cancel = CancellationToken::new();
     }
 }
 

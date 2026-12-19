@@ -9,14 +9,19 @@ use crate::{
     session::{EventDraft, Session, SessionEnv},
 };
 mod outcome;
+#[cfg(test)]
+mod tests;
 pub use outcome::{ChildResult, ChildStatus};
 
 use crate::controls::ModelOverride;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::ControlFlow,
     sync::Arc,
 };
+use verona_commands::agent::{Agent, AgentName};
+use verona_config::schema::BUDGETS;
 use verona_content::item::{Item, Role};
 use verona_model::{
     apply::Payload,
@@ -30,8 +35,8 @@ use verona_protocol::{
     command::{ClientCommand, Command, PermissionMode},
     event::ErrorInfo,
 };
-use verona_roles::role::RoleId;
 use verona_store::objects::ObjectStore;
+use verona_types::RoleId;
 
 /// Maximum nested depth and immediate children in a project engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,10 +86,67 @@ pub(super) struct Reservation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Profile {
-    pub name: String,
+    pub name: ProfileName,
     pub prompt: String,
     pub reference: verona_prompt::template::TemplateRef,
     pub tools: Option<BTreeSet<String>>,
+}
+
+impl Profile {
+    /// The profile a new child records for `agent`.
+    pub(super) fn of(agent: &Agent) -> Self {
+        Self {
+            name: ProfileName::Agent(agent.name.clone()),
+            prompt: agent.prompt.clone(),
+            reference: agent.reference.clone(),
+            tools: agent.metadata.tools.clone(),
+        }
+    }
+}
+
+/// The agent name a child's task records, as a bare JSON string.
+///
+/// Every new profile is built from an [`AgentName`]. Before #775,
+/// `EngineBuilder::with_child_tools` accepted an agent with any name,
+/// including `""`, so a journal can hold a name that is not an `AgentName`.
+/// [`Self::recorded`] reads such a name as it was written, so the session
+/// replays and the name re-encodes unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ProfileName {
+    /// A valid agent name, which every new profile has.
+    Agent(AgentName),
+    /// Recorded text that is not a valid agent name.
+    Recorded(String),
+}
+
+impl ProfileName {
+    /// The lenient path for a name read from a journal: a valid name becomes
+    /// an [`AgentName`], and any other text is kept as it was.
+    fn recorded(text: String) -> Self {
+        match AgentName::try_from(text.as_str()) {
+            Ok(name) => Self::Agent(name),
+            Err(_) => Self::Recorded(text),
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Agent(name) => name.as_str(),
+            Self::Recorded(text) => text,
+        }
+    }
+}
+
+impl Serialize for ProfileName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProfileName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::recorded)
+    }
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -114,7 +176,7 @@ pub(super) struct InitialTask {
     #[serde(default)]
     pub(super) selection: Option<ChildRole>,
     #[serde(default)]
-    pub(super) overrides: BTreeMap<String, ModelOverride>,
+    pub(super) overrides: BTreeMap<RoleId, ModelOverride>,
     #[serde(default)]
     verona_child_tools: Policy,
     parent_attempt: Option<verona_model::id::AttemptId>,
@@ -124,22 +186,36 @@ impl SessionHandle {
     /// Run a short journal operation on the current single writer, even when
     /// a model or tool is waiting. A racing turn completion drops its command
     /// before running it or acknowledges it after the closure has finished.
+    /// An idle writer runs it on a blocking thread, and a running writer in
+    /// its turn.
     async fn with_writer<T: Send + 'static>(
         &self,
         f: impl Fn(&mut Session) -> Result<T, ErrorInfo> + Send + Sync + 'static,
     ) -> Result<T, ErrorInfo> {
         let f = Arc::new(f);
         loop {
-            let mut phase = self.inner.phase.subscribe();
-            let steering = {
-                let mut writer = lock(&self.inner.writer);
-                if let Some(agent) = writer.as_mut() {
-                    return f(agent.session_mut());
-                }
-                match &*phase.borrow_and_update() {
-                    RunState::Running(handle) => handle.clone(),
-                    RunState::Idle(_) => return Err(invalid("session writer has stopped")),
-                }
+            let phase = self.inner.phase.subscribe();
+            let task = f.clone();
+            let (mut phase, next) = self
+                .idle(move |handle| {
+                    let mut phase = phase;
+                    let mut writer = lock(&handle.inner.writer);
+                    let next = if let Some(agent) = writer.as_mut() {
+                        ControlFlow::Break(task(agent.session_mut()))
+                    } else {
+                        match &*phase.borrow_and_update() {
+                            RunState::Running(steering) => ControlFlow::Continue(steering.clone()),
+                            RunState::Idle(_) => {
+                                ControlFlow::Break(Err(invalid("session writer has stopped")))
+                            }
+                        }
+                    };
+                    (phase, next)
+                })
+                .await?;
+            let steering = match next {
+                ControlFlow::Continue(steering) => steering,
+                ControlFlow::Break(result) => return result,
             };
             let task = f.clone();
             if let Ok(result) = steering.with_writer(move |s| task(s)).await {
@@ -355,7 +431,7 @@ fn reserve(
         } else {
             BTreeMap::new()
         },
-        allowance: crate::budgets::Limits::parse(settings.ambient.get("budgets"))
+        allowance: crate::budgets::Limits::parse(settings.ambient.get(BUDGETS.name))
             .map_err(storage)?
             .child,
         parent_attempt: s
@@ -475,7 +551,11 @@ pub(crate) fn apply_child_profile(
             .base
             .system
             .push(verona_provider::request::SystemBlock::new(
-                format!("agent:{}@{}", profile.name, profile.reference.digest),
+                format!(
+                    "agent:{}@{}",
+                    profile.name.as_str(),
+                    profile.reference.digest
+                ),
                 profile.prompt,
             ));
     }
@@ -567,8 +647,10 @@ impl Engine {
         let reserved = parent
             .with_writer(move |s| reserve(s, task, &text, &selection, profile.as_ref(), limits))
             .await?;
-        let child = self.open_child(&reserved)?;
-        child.run_pending_child(task);
+        let child = self.open_child(reserved).await?;
+        child
+            .idle(move |child| child.run_pending_child(task))
+            .await?;
         Ok(ChildSession {
             parent: parent.clone(),
             child,
@@ -591,8 +673,10 @@ impl Engine {
                 saved_reservation(s, sent)
             })
             .await?;
-        let child = self.open_child(&reserved)?;
-        child.run_pending_child(task);
+        let child = self.open_child(reserved).await?;
+        child
+            .idle(move |child| child.run_pending_child(task))
+            .await?;
         Ok(ChildSession {
             parent: parent.clone(),
             child,
@@ -600,13 +684,16 @@ impl Engine {
         })
     }
 
-    fn open_child(&self, reservation: &Reservation) -> Result<SessionHandle, ErrorInfo> {
+    // Like `Engine::open`, this replays or creates a session on a blocking thread.
+    async fn open_child(&self, reservation: Reservation) -> Result<SessionHandle, ErrorInfo> {
+        self.offload(move |engine| engine.open_child_inner(&reservation))
+            .await
+    }
+
+    fn open_child_inner(&self, reservation: &Reservation) -> Result<SessionHandle, ErrorInfo> {
+        crate::api::assert_blocking_allowed();
         let id = reservation.task.sent.target_session_id;
-        let env = SessionEnv::new(
-            self.builder.store.clone(),
-            self.builder.store.objects().clone(),
-        );
-        let mut sessions = lock(&self.sessions);
+        let env = SessionEnv::for_project(&self.builder.store);
         self.ensure_running()?;
         if env.journal.head(&id).map_err(storage)? != Seq::ZERO {
             let state = SessionReader::open(&env, id)
@@ -617,11 +704,9 @@ impl Engine {
             {
                 return Err(invalid("existing session has another creation cause"));
             }
-            if let Some(inner) = sessions.get(&id).and_then(std::sync::Weak::upgrade) {
-                return Ok(SessionHandle { inner });
+            if let Some(handle) = self.active(id) {
+                return Ok(handle);
             }
-
-            drop(sessions);
             return self.open_inner(
                 &ClientCommand::new(
                     format!("child-resume/{id}"),
@@ -638,7 +723,7 @@ impl Engine {
             },
         );
         let (agent, lease) = self.create(&env, &create, Some(reservation), None)?;
-        Ok(self.attach(&mut sessions, agent, lease))
+        Ok(self.attach(agent, lease))
     }
 }
 

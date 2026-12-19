@@ -44,6 +44,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use verona_model::id::{OperationId, SessionId};
+use verona_types::{ModelId, ProviderId, RoleId};
 
 use crate::event::ApprovalId;
 use crate::event::model_schema::{OperationIdSchema, SessionIdSchema};
@@ -252,14 +253,19 @@ pub enum InputPart {
         reference: String,
     },
     /// A file or directory named by a literal path. It resolves in the session
-    /// environment like a plain path mention in an `attachment` reference, but
-    /// is never read as mention syntax, so `#L12`, a leading `@` and `://` are
-    /// part of the name.
+    /// environment like a path or line selection in an `attachment` reference,
+    /// but the path is never read as mention syntax, so `#L12`, a leading `@`
+    /// and `://` are part of the name.
     AttachmentPath {
         /// The path, for example `/work/notes#L12`. A relative path is
         /// resolved against the environment's primary root, normally the
         /// project directory.
         path: String,
+        /// The lines of a text file to attach, like a `#L2-L7` selection in
+        /// an `attachment` reference. Absent, the whole file or directory
+        /// is attached.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<LineRange>,
     },
     /// An image.
     Image {
@@ -278,6 +284,73 @@ impl InputPart {
     }
 }
 
+/// An inclusive range of lines in a text file, counted from 1. `start` is at
+/// least 1 and `end` is not before it, so `{"start":10,"end":20}` names lines
+/// 10 through 20 and `{"start":7,"end":7}` names line 7 alone.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LineRange {
+    /// The first line, counted from 1.
+    #[schemars(range(min = 1))]
+    start: u64,
+    /// The last line, which is not before `start`.
+    #[schemars(range(min = 1))]
+    end: u64,
+}
+
+impl LineRange {
+    /// Lines `start` through `end`, both included. `None` when `start` is 0
+    /// or `end` is before `start`; deserializing refuses those too.
+    ///
+    /// ```
+    /// use verona_protocol::command::LineRange;
+    ///
+    /// let lines = LineRange::new(10, 20).expect("a valid range");
+    /// assert_eq!((lines.start(), lines.end()), (10, 20));
+    /// assert_eq!(LineRange::new(0, 3), None);
+    /// assert_eq!(LineRange::new(20, 10), None);
+    /// ```
+    #[must_use]
+    pub const fn new(start: u64, end: u64) -> Option<Self> {
+        if start == 0 || end < start {
+            None
+        } else {
+            Some(Self { start, end })
+        }
+    }
+
+    /// The first line, counted from 1.
+    #[must_use]
+    pub const fn start(self) -> u64 {
+        self.start
+    }
+
+    /// The last line, counted from 1.
+    #[must_use]
+    pub const fn end(self) -> u64 {
+        self.end
+    }
+}
+
+impl<'de> Deserialize<'de> for LineRange {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// The unchecked wire form.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Unchecked {
+            start: u64,
+            end: u64,
+        }
+        let Unchecked { start, end } = Unchecked::deserialize(deserializer)?;
+        Self::new(start, end).ok_or_else(|| {
+            serde::de::Error::custom(format_args!(
+                "line range {start}-{end} must start at line 1 or later and not end before it starts"
+            ))
+        })
+    }
+}
+
 /// A session control: a setting a person can change while the session runs.
 /// Tagged by `kind`.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -288,17 +361,25 @@ pub enum Control {
     /// The role the session's main loop runs as, such as `main`.
     Role {
         /// The role's name.
-        role: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        role: RoleId,
     },
     /// Pin a role to a provider and model for the rest of the session,
     /// overriding preferences.
     ModelOverride {
         /// The role to pin, such as `main` or `summarizer`.
-        role: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        role: RoleId,
         /// The provider, such as `anthropic`.
-        provider: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        provider: ProviderId,
         /// The model, as the provider names it.
-        model: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        model: ModelId,
         /// The reasoning effort, replacing any from preferences.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<Effort>,
@@ -306,7 +387,9 @@ pub enum Control {
     /// Remove a role's model override, so preferences choose again.
     ClearModelOverride {
         /// The role.
-        role: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        role: RoleId,
     },
     /// How permissive the session is for tool calls no rule settles.
     PermissionMode {
@@ -317,6 +400,10 @@ pub enum Control {
 
 /// How much reasoning effort to ask of a model. A provider adapter maps each
 /// level to the nearest one its API supports.
+// The client protocol's mirror of `verona_types::ReasoningEffort`, kept
+// here so that its JSON Schema and TypeScript binding are generated with
+// the protocol. The two convert with `From`, level for level. This note is not
+// a doc comment because the schema's description comes from those.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
@@ -339,10 +426,43 @@ pub enum Effort {
     Max,
 }
 
+impl From<verona_types::ReasoningEffort> for Effort {
+    fn from(effort: verona_types::ReasoningEffort) -> Self {
+        use verona_types::ReasoningEffort as Shared;
+        match effort {
+            Shared::None => Self::None,
+            Shared::Minimal => Self::Minimal,
+            Shared::Low => Self::Low,
+            Shared::Medium => Self::Medium,
+            Shared::High => Self::High,
+            Shared::Xhigh => Self::Xhigh,
+            Shared::Max => Self::Max,
+        }
+    }
+}
+
+impl From<Effort> for verona_types::ReasoningEffort {
+    fn from(effort: Effort) -> Self {
+        match effort {
+            Effort::None => Self::None,
+            Effort::Minimal => Self::Minimal,
+            Effort::Low => Self::Low,
+            Effort::Medium => Self::Medium,
+            Effort::High => Self::High,
+            Effort::Xhigh => Self::Xhigh,
+            Effort::Max => Self::Max,
+        }
+    }
+}
+
 /// How permissive a session is for tool calls that no rule settles.
 ///
 /// Modes are spelled as in configuration: `default`, `accept-edits`, `plan`
 /// and `bypass`.
+// The client protocol's mirror of `verona_types::PermissionMode`, kept
+// here so that its JSON Schema and TypeScript binding are generated with
+// the protocol. The two convert with `From`, mode for mode. This note is not
+// a doc comment because the schema's description comes from those.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -360,14 +480,35 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
-    /// The more restrictive of a requested mode and a host or parent ceiling.
+    /// The more restrictive of a requested mode and a host or parent ceiling,
+    /// as [`verona_types::PermissionMode::limited_by`] decides.
     #[must_use]
-    pub const fn limited_by(self, ceiling: Self) -> Self {
-        match (self, ceiling) {
-            (Self::Plan, _) | (_, Self::Plan) => Self::Plan,
-            (Self::Default, _) | (_, Self::Default) => Self::Default,
-            (Self::AcceptEdits, _) | (_, Self::AcceptEdits) => Self::AcceptEdits,
-            (Self::Bypass, Self::Bypass) => Self::Bypass,
+    pub fn limited_by(self, ceiling: Self) -> Self {
+        verona_types::PermissionMode::from(self)
+            .limited_by(ceiling.into())
+            .into()
+    }
+}
+
+impl From<verona_types::PermissionMode> for PermissionMode {
+    fn from(mode: verona_types::PermissionMode) -> Self {
+        use verona_types::PermissionMode as Shared;
+        match mode {
+            Shared::Default => Self::Default,
+            Shared::AcceptEdits => Self::AcceptEdits,
+            Shared::Plan => Self::Plan,
+            Shared::Bypass => Self::Bypass,
+        }
+    }
+}
+
+impl From<PermissionMode> for verona_types::PermissionMode {
+    fn from(mode: PermissionMode) -> Self {
+        match mode {
+            PermissionMode::Default => Self::Default,
+            PermissionMode::AcceptEdits => Self::AcceptEdits,
+            PermissionMode::Plan => Self::Plan,
+            PermissionMode::Bypass => Self::Bypass,
         }
     }
 }
@@ -467,6 +608,11 @@ mod tests {
                         },
                         InputPart::AttachmentPath {
                             path: "/work/notes#L12".into(),
+                            lines: None,
+                        },
+                        InputPart::AttachmentPath {
+                            path: "/work/src/lib.rs".into(),
+                            lines: LineRange::new(2, 7),
                         },
                     ],
                 },
@@ -691,9 +837,78 @@ mod tests {
     }
 
     #[test]
+    fn a_line_range_starts_at_line_one_and_does_not_end_before_it_starts() {
+        let one = LineRange::new(7, 7).expect("one line");
+        assert_eq!((one.start(), one.end()), (7, 7));
+        assert_eq!(
+            serde_json::to_value(LineRange::new(10, 20)).unwrap(),
+            json!({"start": 10, "end": 20})
+        );
+        let schema = command_schema();
+        for (start, end) in [(0, 0), (0, 3), (20, 10)] {
+            assert_eq!(LineRange::new(start, end), None);
+            let part = json!({"kind": "attachment_path", "path": "a.rs",
+                "lines": {"start": start, "end": end}});
+            let error = serde_json::from_value::<InputPart>(part.clone()).unwrap_err();
+            assert!(error.to_string().contains("line range"), "{error}");
+            let command = json!({"id": "cmd-1", "command": {"type": "send_message",
+                "session": SequentialIdGen::new().next_id::<SessionId>().to_string(),
+                "content": [part]}});
+            // The schema states the lower bound; only the parser can order the ends.
+            assert_eq!(jsonschema::is_valid(&schema, &command), start != 0);
+        }
+        let extra = json!({"start": 1, "end": 2, "column": 4});
+        assert!(serde_json::from_value::<LineRange>(extra).is_err());
+    }
+
+    #[test]
+    fn a_literal_path_without_lines_keeps_its_earlier_wire_form() {
+        let earlier = json!({"kind": "attachment_path", "path": "/w/notes#L12"});
+        let part: InputPart = serde_json::from_value(earlier.clone()).unwrap();
+        assert_eq!(
+            part,
+            InputPart::AttachmentPath {
+                path: "/w/notes#L12".into(),
+                lines: None
+            }
+        );
+        assert_eq!(serde_json::to_value(&part).unwrap(), earlier);
+    }
+
+    #[test]
     fn an_unknown_command_type_is_rejected() {
         let json = json!({"id": "cmd-1", "command": {"type": "reboot"}});
         assert!(serde_json::from_value::<ClientCommand>(json.clone()).is_err());
         assert!(!jsonschema::is_valid(&command_schema(), &json));
+    }
+
+    #[test]
+    fn effort_converts_level_for_level_with_the_same_wire_name() {
+        for shared in verona_types::ReasoningEffort::ALL {
+            let mirror = Effort::from(shared);
+            assert_eq!(verona_types::ReasoningEffort::from(mirror), shared);
+            assert_eq!(
+                serde_json::to_value(mirror).unwrap(),
+                serde_json::to_value(shared).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn permission_mode_converts_mode_for_mode_with_the_same_wire_name() {
+        for shared in verona_types::PermissionMode::ALL {
+            let mirror = PermissionMode::from(shared);
+            assert_eq!(verona_types::PermissionMode::from(mirror), shared);
+            assert_eq!(
+                serde_json::to_value(mirror).unwrap(),
+                serde_json::to_value(shared).unwrap()
+            );
+            for ceiling in verona_types::PermissionMode::ALL {
+                assert_eq!(
+                    mirror.limited_by(ceiling.into()),
+                    PermissionMode::from(shared.limited_by(ceiling))
+                );
+            }
+        }
     }
 }

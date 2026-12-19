@@ -60,7 +60,7 @@ async fn manual_and_native_dispatch_share_one_scoped_load_and_the_real_operation
                 .expect(RequestMatcher::new("typed load after result", |request| {
                     request.items.last().is_some_and(|item| {
                         item.tool_load.as_ref().is_some_and(|load| {
-                            load.call_id == "find"
+                            load.call_id.as_str() == "find"
                                 && load.name == "probe"
                                 && load.description.contains("scheduled")
                         })

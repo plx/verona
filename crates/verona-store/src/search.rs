@@ -19,14 +19,18 @@
 //! }
 //! ```
 
+use std::fmt;
+use std::str::FromStr;
+
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use verona_model::{
     id::{ScopeId, SessionId},
     refs::{EventRef, Timestamp},
 };
 
 use crate::{
-    journal::{Journal, JournalError, Seq, SqlText},
+    journal::{Journal, JournalError, Seq, SqlText, seq_from_sql},
     layout::{LayoutError, ProjectStore},
     projections::{ProjectionError, Projector, open_read_only},
     schema::StoreOptions,
@@ -66,6 +70,80 @@ impl<'a> ArchiveQuery<'a> {
     }
 }
 
+/// The kinds of record the archive indexes. The archive's tables and the
+/// handles given to the model hold each kind as its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveRecordKind {
+    /// A message the session received.
+    MessageReceived,
+    /// A message the session sent.
+    MessageSent,
+    /// A content entry in the session's context.
+    Content,
+    /// A recorded note.
+    Note,
+    /// An attempt's outcome.
+    Outcome,
+    /// A recorded export.
+    Export,
+}
+
+impl ArchiveRecordKind {
+    /// Every kind, in a stable order.
+    pub const ALL: [Self; 6] = [
+        Self::MessageReceived,
+        Self::MessageSent,
+        Self::Content,
+        Self::Note,
+        Self::Outcome,
+        Self::Export,
+    ];
+
+    /// The kind's name, as the archive stores it and handles carry it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MessageReceived => "message_received",
+            Self::MessageSent => "message_sent",
+            Self::Content => "content",
+            Self::Note => "note",
+            Self::Outcome => "outcome",
+            Self::Export => "export",
+        }
+    }
+}
+
+impl fmt::Display for ArchiveRecordKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The error from parsing an unknown [`ArchiveRecordKind`] name.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown archive record kind {0:?}")]
+pub struct UnknownArchiveRecordKind(String);
+
+impl UnknownArchiveRecordKind {
+    /// The name as written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ArchiveRecordKind {
+    type Err = UnknownArchiveRecordKind;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == s)
+            .ok_or_else(|| UnknownArchiveRecordKind(s.to_owned()))
+    }
+}
+
 /// One directly indexed record, with a link to the event that recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveHit {
@@ -75,8 +153,8 @@ pub struct ArchiveHit {
     pub seq: Seq,
     /// Its recorded time, used for ordering hits across sessions.
     pub recorded_at: Timestamp,
-    /// One of `message_received`, `message_sent`, `content`, `note`, `outcome` or `export`.
-    pub kind: String,
+    /// What kind of record it is.
+    pub kind: ArchiveRecordKind,
     /// The stable ID of the message, entry, note, outcome or export.
     pub record_id: String,
     /// An excerpt of the indexed text around the phrase.
@@ -96,7 +174,6 @@ pub struct ArchiveResults {
 
 /// Failure to synchronize or query a session archive index.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SearchError {
     /// The project's session databases could not be enumerated.
     #[error(transparent)]
@@ -174,7 +251,8 @@ impl ProjectStore {
                     .cmp(&a.recorded_at)
                     .then_with(|| a.event.session_id.cmp(&b.event.session_id))
                     .then_with(|| b.seq.cmp(&a.seq))
-                    .then_with(|| a.kind.cmp(&b.kind))
+                    // By name, as each session's query orders them.
+                    .then_with(|| a.kind.as_str().cmp(b.kind.as_str()))
                     .then_with(|| a.record_id.cmp(&b.record_id))
             });
             result.hits.truncate(query.limit);
@@ -233,18 +311,11 @@ fn query_session(
         ],
         |r| {
             let id: String = r.get(0)?;
-            let event_id = id.parse().map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    0,
-                    rusqlite::types::Type::Text,
-                    Box::new(e),
-                )
-            })?;
+            let event_id = id.parse().map_err(|e| text_conversion(0, e))?;
             let sequence: i64 = r.get(1)?;
-            let seq = Seq::new(
-                u64::try_from(sequence)
-                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, sequence))?,
-            );
+            let seq = seq_from_sql(sequence, "archive sequence")
+                .map_err(|err| rusqlite::Error::IntegralValueOutOfRange(1, err.value))?;
+            let kind: String = r.get(3)?;
             Ok(ArchiveHit {
                 event: EventRef {
                     session_id: session,
@@ -252,11 +323,59 @@ fn query_session(
                 },
                 seq,
                 recorded_at: Timestamp::from_millis(r.get(2)?),
-                kind: r.get(3)?,
+                kind: kind.parse().map_err(|e| text_conversion(3, e))?,
                 record_id: r.get(4)?,
                 snippet: r.get(5)?,
             })
         },
     )?;
     rows.collect::<Result<_, _>>().map_err(Into::into)
+}
+
+/// A `TEXT` column, at `index`, that does not parse as its type.
+fn text_conversion(
+    index: usize,
+    err: impl std::error::Error + Send + Sync + 'static,
+) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(err))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+
+    #[test]
+    fn archive_record_kinds_read_back_as_written() {
+        let names: Vec<&str> = ArchiveRecordKind::ALL
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "message_received",
+                "message_sent",
+                "content",
+                "note",
+                "outcome",
+                "export"
+            ]
+        );
+        for kind in ArchiveRecordKind::ALL {
+            assert_eq!(kind.to_string(), kind.as_str());
+            assert_eq!(kind.as_str().parse::<ArchiveRecordKind>(), Ok(kind));
+            let json = serde_json::to_value(kind).expect("serialize");
+            assert_eq!(json, Value::from(kind.as_str()));
+            assert_eq!(
+                serde_json::from_value::<ArchiveRecordKind>(json).expect("deserialize"),
+                kind
+            );
+        }
+        assert_eq!(
+            "notes".parse::<ArchiveRecordKind>(),
+            Err(UnknownArchiveRecordKind("notes".to_owned()))
+        );
+    }
 }

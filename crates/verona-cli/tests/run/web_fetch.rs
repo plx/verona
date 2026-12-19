@@ -36,7 +36,7 @@ async fn domain_rules_stop_denied_requests_and_label_the_approved_page() {
         ResponseTemplate::new(200).set_body_raw(stream,"text/event-stream")
     }).expect(6).mount(&provider).await;
     let fixture = Fixture::new();
-    let dir = fixture.0.join("home/config");
+    let dir = fixture.root.join("home/config");
     fs::create_dir_all(&dir).expect("private config");
     for (effect, domain, allowed) in [
         ("deny", "127.0.0.1", false),

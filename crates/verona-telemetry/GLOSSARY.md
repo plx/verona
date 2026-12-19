@@ -18,10 +18,9 @@ words.
   one of three scrubbers ([secrets](../../GLOSSARY.md#secrets)); #755 keeps
   one.
 - **Filter source**: `FilterSource`, where the level directives came from:
-  `LogConfig::filter`, else a nonzero `LogConfig::verbosity`, else
-  `VERONA_LOG`, else `RUST_LOG`, else `info`. The CLI computes its own level
-  and passes it as `filter`; see its
-  [glossary](../verona-cli/GLOSSARY.md).
+  `LogConfig::filter`, else `VERONA_LOG`, else `RUST_LOG`, else `info`. This
+  crate has no mapping from `-v` or `-q`. The CLI computes its own level and
+  passes it as `filter`; see its [glossary](../verona-cli/GLOSSARY.md).
 - **Span**: `session`, `attempt`, `invocation` or `operation`, all at
   `INFO`, named and fielded as `span::names` and `span::fields` list
   (`crates/verona-telemetry/src/span.rs`). A span records only its own id;
@@ -53,4 +52,5 @@ words.
   billed counts and catalog cost by project, session, role, provider and
   model. It files projects under their
   [project id](../../GLOSSARY.md#session-project-and-workspace), not their
-  project key, and its role, provider and model keys are `String`.
+  project key, and its role, provider and model keys are `RoleId`,
+  `ProviderId` and `ModelId`.

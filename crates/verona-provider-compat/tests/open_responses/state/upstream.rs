@@ -8,12 +8,12 @@ use tokio::{
     process::Command,
     time::timeout,
 };
+use tokio_util::sync::CancellationToken;
 use verona_content::{
     block::{ContentBlock, ToolResultBlock},
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::CancelToken,
     event::DecodedResponse,
     request::{CanonicalRequest, RequestItem},
 };
@@ -63,7 +63,7 @@ async fn send(
 ) -> DecodedResponse {
     let turn = chain.turn(request, source).expect("prepare");
     assert_eq!(turn.lowered().unaccounted_sources(request).len(), 0);
-    let response = drain(turn, CancelToken::new()).await.expect("decode");
+    let response = drain(turn, CancellationToken::new()).await.expect("decode");
     assert!(response.is_complete());
     assert_eq!(response.blocks, vec![ContentBlock::text("OK")]);
     response
@@ -85,7 +85,10 @@ async fn companion(case: &Value) {
     if matches!(id, "compact-response" | "websocket-compact-new-chain") {
         let compaction = chain.compact(&request).expect("compact");
         assert_eq!(compaction.lowered().unaccounted_sources(&request).len(), 0);
-        let result = compaction.send(CancelToken::new()).await.expect("receipt");
+        let result = compaction
+            .send(CancellationToken::new())
+            .await
+            .expect("receipt");
         assert_eq!(result.output()[0]["encrypted_content"], "opaque");
         if id == "websocket-compact-new-chain" {
             let input = bodies[1]["input"]
@@ -135,7 +138,7 @@ async fn companion(case: &Value) {
                 "invalid_request_error"
             };
             let turn = chain.turn(&request, "reply").expect("valid request");
-            let error = drain(turn, CancelToken::new())
+            let error = drain(turn, CancellationToken::new())
                 .await
                 .expect_err("failed continuation");
             assert_eq!(

@@ -5,7 +5,7 @@ use super::*;
 use std::fs;
 
 fn put(f: &Fixture, path: &str, content: impl AsRef<[u8]>) {
-    let file = f.0.join(path);
+    let file = f.root.join(path);
     fs::create_dir_all(file.parent().expect("fixture directory")).expect("create config parent");
     fs::write(file, content).expect("write hook settings");
 }
@@ -75,7 +75,7 @@ async fn project_hooks_wait_for_trust_and_cold_resume_rechecks_it_without_replay
     let f = Fixture::new();
     let server = serve(4).await;
     let url = server.uri();
-    let events = f.0.join("events");
+    let events = f.root.join("events");
     put(
         &f,
         ".verona/config.toml",
@@ -151,7 +151,7 @@ async fn host_hooks_survive_untrusted_disabling_and_honor_the_host_source_toggle
     put(&f, ".claude/settings.json", r#"{"disableAllHooks":true}"#);
     start(&f, &server.uri()).await;
     assert_eq!(
-        fs::read_to_string(f.0.join("events")).unwrap(),
+        fs::read_to_string(f.root.join("events")).unwrap(),
         "host\nuser UserPromptSubmit\n"
     );
     put(
@@ -161,7 +161,7 @@ async fn host_hooks_survive_untrusted_disabling_and_honor_the_host_source_toggle
     );
     start(&f, &server.uri()).await;
     assert_eq!(
-        fs::read_to_string(f.0.join("events")).unwrap(),
+        fs::read_to_string(f.root.join("events")).unwrap(),
         "host\nuser UserPromptSubmit\nhost\n"
     );
 }
@@ -232,7 +232,7 @@ async fn matching_command_can_block_an_allowed_tool_even_under_continue_policy()
         }
     }
     assert_eq!(
-        fs::read_to_string(f.0.join("events")).unwrap(),
+        fs::read_to_string(f.root.join("events")).unwrap(),
         "matched\nmatched\nmatched\n"
     );
 }
@@ -273,15 +273,15 @@ async fn http_and_verification_need_trust_and_share_the_configured_continuation_
         ),
     );
     start(&f, &server.uri()).await;
-    assert!(!f.0.join("checks").exists());
+    assert!(!f.root.join("checks").exists());
     assert_eq!(endpoint.received_requests().await.unwrap().len(), 0);
     success(f.subcommand("", "trust").arg("--yes")).await;
     success(f.subcommand("", "config").arg("validate")).await;
     assert_eq!(endpoint.received_requests().await.unwrap().len(), 0);
-    assert!(!f.0.join("checks").exists());
+    assert!(!f.root.join("checks").exists());
     let id = start(&f, &server.uri()).await;
     assert_eq!(
-        fs::read_to_string(f.0.join("checks")).unwrap(),
+        fs::read_to_string(f.root.join("checks")).unwrap(),
         "check\ncheck\ncheck\n"
     );
     let event: Value = endpoint.received_requests().await.unwrap()[0]

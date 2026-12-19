@@ -2,7 +2,7 @@
 
 #![cfg(test)]
 
-use std::{fs, path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -10,12 +10,12 @@ use verona_model::{
     apply::{AnyEvent, Payload},
     control::{CancellationRequested, CancellationTarget},
     event::{EventKind, JournalEvent, RawEvent},
-    id::{IdGen, Seq, SessionId, SystemIdGen},
+    id::{Seq, SessionId},
     state::SessionState,
 };
 use verona_store::{
     catalog::ModelIndexer,
-    journal::{Journal, NewEvent, UnixMillis},
+    journal::{Journal, NewEvent},
     layout::ProjectStore,
     projections::{Projector, open_read_only, session_events},
     schema::StoreOptions,
@@ -27,24 +27,16 @@ const FORWARD: &str = include_str!("fixtures/journal/forward.jsonl");
 const SESSION: &str = "ses_00000000000070008000000000000001";
 const INVOCATION: &str = "inv_00000000000070008000000000000001";
 
-struct Project(PathBuf);
+/// A project in a temporary directory, removed on drop.
+struct Project(tempfile::TempDir);
 
 impl Project {
     fn new() -> Self {
-        Self(std::env::temp_dir().join(format!(
-            "verona-schema-{}",
-            SystemIdGen.next_id::<SessionId>()
-        )))
+        Self(tempfile::tempdir().expect("create temp dir"))
     }
 
     fn open(&self) -> ProjectStore {
-        ProjectStore::open(&self.0, Arc::new(ModelIndexer)).expect("open fixture project")
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        ProjectStore::open(self.0.path(), Arc::new(ModelIndexer)).expect("open fixture project")
     }
 }
 
@@ -54,7 +46,7 @@ fn row(line: &str) -> NewEvent {
         id: event.id,
         kind: event.kind,
         schema_version: event.schema_version,
-        recorded_at: UnixMillis(event.recorded_at.as_millis()),
+        recorded_at: event.recorded_at,
         payload: line.as_bytes().to_vec(),
     }
 }

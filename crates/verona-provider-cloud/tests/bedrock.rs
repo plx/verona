@@ -11,14 +11,16 @@ use aws_smithy_types::event_stream::{Header, HeaderValue, Message};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use futures::StreamExt;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::item::{Item, Role};
 use verona_provider::{
-    adapter::{CancelToken, Credentials, ProviderAdapter, ProviderStream, Secret},
+    adapter::{Credentials, ProviderAdapter, ProviderStream, Secret, WireDialect},
     error::ProviderError,
     event::{ProviderEvent, ResponseAccumulator, StopReason},
     request::{CanonicalRequest, RequestItem},
 };
 use verona_provider_cloud::bedrock::Bedrock;
+use verona_types::ModelId;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
 const PROFILE: &str = "us.anthropic.claude-sonnet-4-6";
@@ -109,7 +111,7 @@ async fn server(reply: ResponseTemplate) -> MockServer {
     server
 }
 
-fn stream(client: &Bedrock, cancel: CancelToken) -> ProviderStream {
+fn stream(client: &Bedrock, cancel: CancellationToken) -> ProviderStream {
     let prepared = client.lower(&request(PROFILE)).expect("prepare replay");
     client.stream(prepared, Credentials::None, cancel)
 }
@@ -133,7 +135,7 @@ async fn replays_a_signed_messages_exchange_with_exact_prepared_bytes() {
     assert!(!format!("{adapter:?}{prepared:?}").contains("fixture-secret"));
 
     let body = prepared.body.clone();
-    let mut frames = adapter.stream(prepared, Credentials::None, CancelToken::new());
+    let mut frames = adapter.stream(prepared, Credentials::None, CancellationToken::new());
     let mut observed = ResponseAccumulator::new();
     while let Some(frame) = frames.next().await {
         observed.apply(&frame.unwrap()).unwrap();
@@ -168,6 +170,37 @@ async fn replays_a_signed_messages_exchange_with_exact_prepared_bytes() {
 }
 
 #[tokio::test]
+async fn speaks_messages_and_reads_request_settings_from_the_messages_extras() {
+    let server = MockServer::start().await;
+    let adapter = client(&server.uri());
+    let dialect = adapter.dialect(&ModelId::new(PROFILE));
+    assert_eq!(dialect, WireDialect::Messages);
+    let id = adapter.info().id;
+    let key = dialect.extras_key(&id);
+    assert_eq!(key, "anthropic");
+
+    // The Anthropic lowerer sends unrecognized extras as top-level fields.
+    let mut input = request(PROFILE);
+    input
+        .extras
+        .entry(key.to_owned())
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    let body: Value = serde_json::from_slice(&adapter.lower(&input).unwrap().body).unwrap();
+    assert_eq!(body["temperature"], 0.25);
+
+    // The adapter id is not an extras namespace.
+    let mut input = request(PROFILE);
+    input
+        .extras
+        .entry("bedrock".into())
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    assert!(adapter.lower(&input).is_err());
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
 async fn refuses_an_unknown_model_reserved_fields_and_non_sdk_credentials_before_dispatch() {
     let server = MockServer::start().await;
     let client = client(&server.uri());
@@ -186,14 +219,14 @@ async fn refuses_an_unknown_model_reserved_fields_and_non_sdk_credentials_before
     let mut frames = client.stream(
         prepared,
         Credentials::ApiKey(Secret::new("fixture-token")),
-        CancelToken::new(),
+        CancellationToken::new(),
     );
     assert!(matches!(
         frames.next().await,
         Some(Err(ProviderError::Auth(_)))
     ));
     assert!(frames.next().await.is_none());
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     cancel.cancel();
     let mut frames = stream(&client, cancel);
     assert!(matches!(
@@ -218,7 +251,7 @@ async fn service_failures_are_classified_once_without_leaking_signed_requests() 
             .insert_header("retry-after", "7")
             .set_body_json(json!({"message":"prompt is too long: fixture-private"}));
         let server = server(reply).await;
-        let mut frames = stream(&client(&server.uri()), CancelToken::new());
+        let mut frames = stream(&client(&server.uri()), CancellationToken::new());
         let failure = frames.next().await.unwrap().unwrap_err();
         assert!(frames.next().await.is_none());
         let detail = failure.detail().unwrap();
@@ -260,14 +293,14 @@ async fn only_a_validation_exception_saying_the_prompt_is_too_long_is_context_to
             .insert_header("x-amzn-errortype", "ValidationException")
             .set_body_json(json!({ "message": text }));
         let rejecting = server(reply).await;
-        let mut frames = stream(&client(&rejecting.uri()), CancelToken::new());
+        let mut frames = stream(&client(&rejecting.uri()), CancellationToken::new());
         let failure = frames.next().await.unwrap().unwrap_err();
         assert!(expected(&failure), "{text}: {failure:?}");
 
         // Reported as an exception part way through the stream.
         let reply = response_with_exception(partial, Some(("validationException", text)));
         let interrupting = server(reply).await;
-        let mut frames = stream(&client(&interrupting.uri()), CancelToken::new());
+        let mut frames = stream(&client(&interrupting.uri()), CancellationToken::new());
         let mut cause = None;
         while let Some(frame) = frames.next().await {
             if let Err(ProviderError::StreamInterrupted { cause: inner, .. }) = frame {
@@ -287,7 +320,7 @@ async fn stream_exception_after_a_partial_reply_preserves_the_service_error_clas
         Some("throttlingException"),
     ))
     .await;
-    let mut frames = stream(&client(&server.uri()), CancelToken::new());
+    let mut frames = stream(&client(&server.uri()), CancellationToken::new());
     while let Some(frame) = frames.next().await {
         if let Err(ProviderError::StreamInterrupted { cause, decoded }) = frame {
             assert_eq!(decoded.incomplete, [0]);
@@ -308,7 +341,7 @@ async fn interruption_keeps_only_the_events_already_decoded() {
     for cancelled in [true, false] {
         let events = fixture();
         let server = server(response(&events["events"].as_array().unwrap()[..3])).await;
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         let mut frames = stream(&client(&server.uri()), cancel.clone());
         let mut observed = ResponseAccumulator::new();
         let failure = loop {

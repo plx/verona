@@ -11,7 +11,7 @@ use url::Url;
 use verona_exec::process::{self, CommandSpec, ProcessError};
 
 use crate::client::{Client, ClientError, ClientOptions};
-use crate::registry::{Definition, Registry, RegistryError, locate, search_path};
+use crate::registry::{Definition, Registry, RegistryError, locate};
 
 /// Registry, path or server failures during a managed operation.
 #[derive(Debug, Error)]
@@ -66,7 +66,6 @@ pub struct Manager {
     roots: Vec<PathBuf>,
     instances: BTreeMap<Key, Instance>,
     open_routes: BTreeMap<PathBuf, Route>,
-    search: Vec<PathBuf>,
     allow_install: bool,
     timeout: Duration,
 }
@@ -74,6 +73,8 @@ pub struct Manager {
 impl Manager {
     /// Register existing workspace directories. Nested roots take precedence.
     /// No process is started and installation is disabled by default.
+    /// Programs named without a path are looked up in the registry's
+    /// [search path](Registry::with_search_path).
     ///
     /// # Errors
     /// Reports missing roots and paths that are not directories.
@@ -95,7 +96,6 @@ impl Manager {
             roots: ordered,
             instances: BTreeMap::new(),
             open_routes: BTreeMap::new(),
-            search: search_path(),
             allow_install: false,
             timeout: Duration::from_secs(30),
         })
@@ -262,7 +262,7 @@ impl Manager {
             instance.client = None;
             let executable = executable(
                 def,
-                &self.search,
+                &self.registry.search_path,
                 self.allow_install,
                 self.timeout,
                 &self.registry.secret_env,
@@ -341,11 +341,16 @@ async fn executable(
     if let Some((installer, args)) = def.install.split_first().filter(|_| allow_install) {
         let program = locate(Path::new(installer), search)
             .ok_or_else(|| RegistryError::Missing(installer.into()))?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a host's installer runs in the system temporary directory, outside any checkout"
+        )]
+        let outside = std::env::temp_dir();
         // On timeout the process manager kills the installer's whole tree.
         // It removes only the built-in credential names, so also remove the
         // registry's, which include configured aliases.
         let mut spec = CommandSpec::program(program, args)
-            .cwd(std::env::temp_dir())
+            .cwd(outside)
             .timeout(limit);
         for name in secret_env.names() {
             spec = spec.env_remove(name);

@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use verona_content::item::{Item, Role};
 use verona_core::session::{Session, SessionEnv};
-use verona_store::objects::MediaType;
 use verona_tokens::estimator::{EstimatorRegistry, TokenizerFamily};
+use verona_types::MediaType;
 
 const GOAL: &str = "Check the local greeting report.";
 const EVIDENCE: &str = "GREETING fixture-729";
@@ -53,7 +53,7 @@ async fn provider() -> MockServer {
 async fn run_scope(fixture: &Fixture, endpoint: &str) -> (String, Vec<String>) {
     // The host permits these tools. The user must still review each proposed
     // change to the scope stack through the regular approval channel.
-    let config = fixture.0.join("home/config");
+    let config = fixture.root.join("home/config");
     std::fs::create_dir_all(&config).expect("create fixture host config");
     std::fs::write(
         config.join("config.toml"),
@@ -67,7 +67,7 @@ async fn run_scope(fixture: &Fixture, endpoint: &str) -> (String, Vec<String>) {
     ",
     )
     .expect("permit the two scope tools");
-    std::fs::write(fixture.0.join("report.txt"), EVIDENCE).expect("write greeting report");
+    std::fs::write(fixture.root.join("report.txt"), EVIDENCE).expect("write greeting report");
     let (mut child, mut client) = stdio(fixture, endpoint, true);
     let session = client.prompt().await;
     let mut invocations = Vec::new();
@@ -486,7 +486,7 @@ async fn check_views(fixture: &Fixture, session: &str, opening: &str) -> (Value,
     let raw = selected["content"].as_str().expect("raw projection");
     assert_eq!(
         selected["estimated_tokens"],
-        estimator.count_text(raw).tokens
+        estimator.count_text(raw).tokens.get()
     );
     let display = check_display(fixture, session, attempt, selected).await;
     (scopes, display)

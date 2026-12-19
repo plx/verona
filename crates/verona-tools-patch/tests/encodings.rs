@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 use verona_exec::{env::Environment, local::LocalEnvironment};
 use verona_tools::{
-    context::{EnvironmentHandle, ToolContext},
+    context::{EnvironmentHandle, ToolContext, test_operation_id},
     tool::Tool,
 };
 use verona_tools_fs::{
@@ -71,7 +71,7 @@ impl Workspace {
 
     /// Calls the edit tool, returning its error message if it fails.
     async fn edit(&self, args: Value) -> Result<(), String> {
-        let ctx = ToolContext::new("edit")
+        let ctx = ToolContext::new(test_operation_id(1))
             .with_environment(EnvironmentHandle::new(Arc::clone(&self.env)));
         let result = EditTool::new(Arc::clone(&self.files))
             .call(&ctx, args)

@@ -98,6 +98,7 @@ use verona_model::cut::{LegalCut, ProtocolRules, protocol_group};
 use verona_model::entry::ContextEntry;
 use verona_model::id::{EntryId, EpochId, ProtocolGroupId};
 use verona_provider::request::Provenance;
+use verona_types::ToolCallId;
 
 use crate::lower::PROVIDER;
 
@@ -181,11 +182,11 @@ pub fn group_complete_in<'a>(
     };
     let calls: Vec<_> = members()
         .filter(|(_, item)| item.role == Role::Assistant)
-        .flat_map(|(at, item)| item.tool_calls().map(move |call| (at, call.id.as_str())))
+        .flat_map(|(at, item)| item.tool_calls().map(move |call| (at, &call.id)))
         .collect();
     if members()
         .flat_map(|(_, item)| item.tool_results())
-        .any(|result| !calls.iter().any(|(_, id)| *id == result.call_id))
+        .any(|result| !calls.iter().any(|(_, id)| **id == result.call_id))
     {
         return false;
     }
@@ -194,7 +195,7 @@ pub fn group_complete_in<'a>(
         let answers = sequence
             .iter()
             .flat_map(|item| item.tool_results())
-            .filter(|result| result.call_id == call_id)
+            .filter(|result| &result.call_id == call_id)
             .count();
         answers == 1 && answered_next(&sequence, at).contains(&call_id)
     })
@@ -214,14 +215,14 @@ pub fn trace_rounds_complete(items: &[&Item]) -> bool {
     for (at, item) in items.iter().enumerate() {
         for call in item.tool_calls() {
             if item.role != Role::Assistant
-                || !calls.insert(call.id.as_str())
-                || !answered_next(&items, at).contains(&call.id.as_str())
+                || !calls.insert(&call.id)
+                || !answered_next(&items, at).contains(&&call.id)
             {
                 return false;
             }
         }
         for result in item.tool_results() {
-            if item.role != Role::User || !results.insert(result.call_id.as_str()) {
+            if item.role != Role::User || !results.insert(&result.call_id) {
                 return false;
             }
         }
@@ -245,7 +246,7 @@ fn lowers_to_nothing(block: &ContentBlock) -> bool {
 /// after other content in its message does not count, and neither does
 /// anything after a system item, which ends the assistant message without a
 /// user message to answer it.
-fn answered_next<'a>(items: &[&'a Item], call_at: usize) -> Vec<&'a str> {
+fn answered_next<'a>(items: &[&'a Item], call_at: usize) -> Vec<&'a ToolCallId> {
     let mut answered = Vec::new();
     let mut in_results = false;
     let mut after_other = false;
@@ -262,7 +263,7 @@ fn answered_next<'a>(items: &[&'a Item], call_at: usize) -> Vec<&'a str> {
                 {
                     match block {
                         ContentBlock::ToolResult(result) if !after_other => {
-                            answered.push(result.call_id.as_str());
+                            answered.push(&result.call_id);
                         }
                         _ => after_other = true,
                     }

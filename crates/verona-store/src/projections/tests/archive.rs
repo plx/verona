@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use proptest::prelude::*;
 use serde_json::json;
+use tempfile::TempDir;
 use verona_content::{
     block::{ContentBlock, ReasoningBlock},
     item::{Item, Role},
@@ -17,29 +18,30 @@ use verona_model::{
     refs::{ActorRef, ExportRef},
     session::{ProjectBasis, SessionProjectAssigned},
 };
+use verona_types::MediaType;
 
-use super::{Builder, TempDir};
+use super::Builder;
 use crate::{
     catalog::ModelIndexer,
     journal::Journal,
     layout::ProjectStore,
-    objects::{MediaType, ObjectStore},
+    objects::ObjectStore,
     projections::{Projector, open_read_only},
     schema::StoreOptions,
-    search::{ArchiveQuery, ArchiveResults},
+    search::{ArchiveQuery, ArchiveRecordKind, ArchiveResults},
 };
 
 fn open(dir: &TempDir) -> ProjectStore {
-    ProjectStore::open(dir.0.join("project"), Arc::new(ModelIndexer)).expect("open fixture project")
+    ProjectStore::open(dir.path().join("project"), Arc::new(ModelIndexer))
+        .expect("open fixture project")
 }
 fn put(store: &ProjectStore, media: &MediaType, bytes: &[u8]) -> ObjectRef {
-    let digest = store
+    store
         .objects()
         .put(media, bytes)
         .expect("put fixture object")
         .meta
-        .digest;
-    ObjectRef::from_digest(*digest.as_bytes())
+        .object_ref()
 }
 fn assign(b: &mut Builder, name: &str) {
     b.commit(Payload::SessionProjectAssigned(SessionProjectAssigned {
@@ -78,7 +80,7 @@ fn kinds(results: &ArchiveResults) -> Vec<&str> {
 
 #[test]
 fn a_direct_note_survives_nested_scope_collapse_and_rebuild() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     // The existing lifecycle fixture references these objects in its content and results.
     for text in ["work", "result", "narrative"] {
@@ -144,7 +146,7 @@ fn a_direct_note_survives_nested_scope_collapse_and_rebuild() {
 
 #[test]
 fn project_and_session_filters_use_identity_and_preserve_global_limit() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut a = Builder::new();
     let mut b = Builder::with_ids(SequentialIdGen::starting_at(12345));
@@ -202,8 +204,68 @@ fn project_and_session_filters_use_identity_and_preserve_global_limit() {
 }
 
 #[test]
+fn note_text_is_found_whatever_the_case_or_parameters_of_its_media_type() {
+    let dir = TempDir::new().expect("create temp dir");
+    let store = open(&dir);
+    let mut b = Builder::new();
+    for (media_type, text) in [
+        ("Text/Markdown; charset=UTF-8", "Markdown pumice"),
+        ("Application/JSON ; v=1", r#""Plain json granite""#),
+        ("application/LD+JSON", r#""Suffixed json basalt""#),
+        ("image/png", "Binary obsidian"),
+    ] {
+        let media_type = MediaType::new(media_type).unwrap();
+        note(&mut b, put(&store, &media_type, text.as_bytes()), None);
+    }
+    Projector::new()
+        .append_events(&store, &b.session, Seq::ZERO, &b.events)
+        .unwrap();
+    for word in ["pumice", "granite", "basalt"] {
+        assert_eq!(
+            kinds(&store.search(&ArchiveQuery::new(word)).unwrap()),
+            ["note"],
+            "{word}"
+        );
+    }
+    assert_eq!(
+        kinds(&store.search(&ArchiveQuery::new("obsidian")).unwrap()),
+        Vec::<&str>::new()
+    );
+}
+
+#[test]
+fn an_archive_indexed_at_version_2_is_rebuilt_with_case_insensitive_media_types() {
+    let dir = TempDir::new().expect("create temp dir");
+    let store = open(&dir);
+    let mut b = Builder::new();
+    let media_type = MediaType::new("Text/Markdown").unwrap();
+    note(&mut b, put(&store, &media_type, b"Markdown pumice"), None);
+    Projector::new()
+        .append_events(&store, &b.session, Seq::ZERO, &b.events)
+        .unwrap();
+    let q = ArchiveQuery::new("pumice");
+    assert_eq!(kinds(&store.search(&q).unwrap()), ["note"]);
+
+    // Version 2 compared media types case-sensitively and indexed this note
+    // with no text. At the current version its frontier stays current.
+    let conn = rusqlite::Connection::open(store.session_path(&b.session)).unwrap();
+    conn.execute("UPDATE archive_text SET body = ''", [])
+        .unwrap();
+    assert_eq!(kinds(&store.search(&q).unwrap()), Vec::<&str>::new());
+
+    conn.execute(
+        "UPDATE projection_meta SET value = 2 WHERE key = 'version'",
+        [],
+    )
+    .unwrap();
+    let rebuilt = store.search(&q).unwrap();
+    assert_eq!(kinds(&rebuilt), ["note"]);
+    assert_eq!(rebuilt.incomplete_events, 0);
+}
+
+#[test]
 fn deferred_objects_arriving_after_commit_are_retried_without_new_events() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     let bytes = b"Recovered notebook";
@@ -228,7 +290,7 @@ fn deferred_objects_arriving_after_commit_are_retried_without_new_events() {
 
 #[test]
 fn search_indexes_message_text_outcomes_and_export_descriptions() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     for text in ["work", "result", "narrative"] {
@@ -299,7 +361,7 @@ fn message_mirrors_are_deduplicated_only_when_the_content_matches() {
         refs::SourceRef,
         transition::{self, Append, NewEntry},
     };
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     let original = put(&store, &MediaType::TEXT_UTF8, b"Calibrated sensor");
@@ -487,7 +549,7 @@ fn fold_range(
 
 #[test]
 fn a_fold_finds_only_covered_work_including_message_mirrors_prior_results_and_copies() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     let text = |value: &str| put(&store, &MediaType::TEXT_UTF8, value.as_bytes());
@@ -545,7 +607,7 @@ fn a_fold_finds_only_covered_work_including_message_mirrors_prior_results_and_co
 
 #[test]
 fn failed_archive_insert_rolls_back_the_journal_and_all_projections() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     let projector = Projector::new();
@@ -583,12 +645,42 @@ fn failed_archive_insert_rolls_back_the_journal_and_all_projections() {
     );
 }
 
+#[test]
+fn a_stored_record_kind_that_does_not_parse_fails_the_search() {
+    use crate::search::SearchError;
+    let dir = TempDir::new().expect("create temp dir");
+    let store = open(&dir);
+    let mut b = Builder::new();
+    note(&mut b, put(&store, &MediaType::TEXT_UTF8, b"granite"), None);
+    store
+        .append_events(&b.session, Seq::ZERO, &b.events)
+        .unwrap();
+    assert_eq!(
+        kinds(&store.search(&ArchiveQuery::new("granite")).unwrap()),
+        ["note"]
+    );
+    let conn = rusqlite::Connection::open(store.session_path(&b.session)).unwrap();
+    conn.execute("UPDATE archive_records SET kind = 'notes'", [])
+        .unwrap();
+    let err = store
+        .search(&ArchiveQuery::new("granite"))
+        .expect_err("an unknown stored kind");
+    assert!(
+        matches!(
+            &err,
+            SearchError::Sqlite(rusqlite::Error::FromSqlConversionFailure(3, _, source))
+                if source.to_string() == "unknown archive record kind \"notes\""
+        ),
+        "{err:?}"
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     #[test]
     fn incremental_index_and_clean_rebuild_agree_on_generated_notes(words in prop::collection::vec(0u8..5,1..15),
         chunk in 1usize..6, limit in 1usize..12){
-        let dir=TempDir::new();let store=open(&dir);let mut b=Builder::new();
+        let dir=TempDir::new().expect("create temp dir");let store=open(&dir);let mut b=Builder::new();
         for &n in &words{
             let text=format!("sample tag{n}");note(&mut b,put(&store,&MediaType::TEXT_UTF8,text.as_bytes()),None);
         }
@@ -606,7 +698,7 @@ proptest! {
 #[test]
 fn archived_pages_check_project_session_and_record_identity_and_preserve_unicode() {
     use crate::search::SearchError;
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut first = Builder::new();
     let mut second = Builder::with_ids(SequentialIdGen::starting_at(12345));
@@ -639,7 +731,7 @@ fn archived_pages_check_project_session_and_record_identity_and_preserve_unicode
     }
     for forged in [
         crate::search::ArchiveHandle {
-            kind: "outcome".into(),
+            kind: ArchiveRecordKind::Outcome,
             ..handle.clone()
         },
         crate::search::ArchiveHandle {
@@ -687,7 +779,7 @@ fn archived_pages_check_project_session_and_record_identity_and_preserve_unicode
 #[test]
 fn partial_archive_records_can_be_loaded_after_their_objects_arrive() {
     use crate::search::{ArchiveHandle, SearchError};
-    let dir = TempDir::new();
+    let dir = TempDir::new().expect("create temp dir");
     let store = open(&dir);
     let mut b = Builder::new();
     assign(&mut b, "restoring");
@@ -695,7 +787,7 @@ fn partial_archive_records_can_be_loaded_after_their_objects_arrive() {
     let id = note(&mut b, ObjectRef::of(bytes), None);
     let handle = ArchiveHandle {
         event: b.state.notes[&id].defined_by,
-        kind: "note".into(),
+        kind: ArchiveRecordKind::Note,
         record_id: id.to_string(),
     };
     store

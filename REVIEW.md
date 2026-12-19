@@ -82,9 +82,7 @@ before they ask for review.
   counts characters. ([GLOSSARY.md](GLOSSARY.md#bytes-characters-and-lines))
 - Code picks behavior from what a thing declares, such as adapter metadata,
   tool metadata or a catalog entry, not by comparing its id or name with a
-  string. Today `with_adapter` in
-  `crates/verona-core/src/scope_tools/materialize.rs` compares the adapter id.
-  (#731, [GLOSSARY.md](GLOSSARY.md#provider))
+  string. ([GLOSSARY.md](GLOSSARY.md#provider))
 
 ## Errors
 
@@ -166,12 +164,11 @@ before they ask for review.
   enum must keep `#[non_exhaustive]` (a `verona-protocol` type) or the arm
   fails closed. Such an arm has a comment saying what a new variant does there,
   as the wildcard arms over protocol enums in `crates/verona-acp/src/events.rs`
-  do once #758 has commented them. Today `result_blocks` in
-  `crates/verona-core/src/loop.rs` drops any new `ToolContent` variant from
-  what the model sees. (#758)
+  do. ([AGENTS.md](AGENTS.md#types-and-shared-definitions))
 - A new `#[non_exhaustive]` is on a `verona-protocol` type, which Rust code
   outside the workspace matches, or on a struct to force construction through a
-  constructor, with a comment saying so. (#758)
+  constructor, with a comment saying so.
+  ([AGENTS.md](AGENTS.md#types-and-shared-definitions))
 - A lint exception is `#[expect(lint, reason = "...")]` on the smallest item
   that needs it, never `#[allow]` and never crate-wide. An `expect` fails the
   build once its lint stops firing; an `allow` goes stale. Clippy's
@@ -197,8 +194,8 @@ Each crate's `REVIEW.md` lists the risks specific to that crate and links
 back here. A crate with no specific risks says so in one line.
 
 - [`verona-types`](crates/verona-types/REVIEW.md): no-I/O dependency list,
-  spec-named types, macro output in every crate, exact equality behind
-  `Borrow<str>`, absolute macro paths, secrets.
+  spec-named types, each module's stated rules, macro output in every
+  crate, exact equality behind `Borrow<str>`, absolute macro paths, secrets.
 - [`verona-model`](crates/verona-model/REVIEW.md): spec first, recorded
   events and schema versions, raw fallback, no I/O and a pure reducer,
   constructors that prove a check, new ids and their prefixes, new event
@@ -321,9 +318,8 @@ back here. A crate with no specific risks says so in one line.
   redaction, finish checks, sources compiled by other crates.
 - [`verona-core`](crates/verona-core/REVIEW.md): commit path and replay,
   command idempotency, freeze before dispatch, authorization before
-  effects, tool output redaction, mirror conversions and wildcard arms,
-  blocking work and mutexes, adapter metadata, tool identity, turn
-  completion, layout rules.
+  effects, tool output redaction, mirror conversions, blocking work and
+  mutexes, adapter metadata, tool identity, turn completion, layout rules.
 - [`verona-cli`](crates/verona-cli/REVIEW.md): host-only and trusted
   settings, one secret list, stdout for frames, `anyhow` and error chains,
   exit codes and JSON status, argument parsing, doctor through library

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, content::Content, dictionary};
 use verona_tools::result::ToolError;
+use verona_types::ByteSize;
 
 use super::{MAX_DECODED_STREAM, MAX_INPUT};
 
@@ -355,7 +356,10 @@ pub(super) fn pages(source: &Document, selected: &[ObjectId]) -> Result<Vec<u8>>
     let mut bytes = Vec::new();
     export.output.save_to(&mut bytes).map_err(invalid)?;
     if bytes.len() > MAX_INPUT {
-        return Err(invalid("32 MiB output limit"));
+        return Err(invalid(format_args!(
+            "{} output limit",
+            ByteSize::from_len(MAX_INPUT)
+        )));
     }
     Ok(bytes)
 }

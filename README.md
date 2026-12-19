@@ -66,10 +66,15 @@ Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
 - **pre-push** runs `cargo fmt --check`, clippy with `-D warnings`, and the
   full test suite.
 
-CI runs the same `hk check --all` alongside separate fmt, clippy, test (Linux
-and macOS), docs, MSRV and dependency audit jobs. On pull requests, a
+CI runs the same `hk check --all` alongside separate fmt, clippy (Linux and
+macOS), test (Linux and macOS), micro-VM, docs, MSRV, dependency audit and
+`compile_fail` error code jobs. The `compile_fail` job runs the doctests on a
+pinned nightly, because only nightly rustdoc checks the error code that a
+`compile_fail` example names. On pull requests and merge-queue groups, a
 duplicate-code job fails when the change adds a copy of code that another crate
-already has; `just dupes` runs the same check locally. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
+already has; `just dupes` runs the same check locally. CI and parser fuzzing
+also run on the `merge_group` event, so a merge queue on `main` can test each
+pull request on top of the ones queued ahead of it. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
 
 ## License
 

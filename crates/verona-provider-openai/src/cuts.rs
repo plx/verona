@@ -30,6 +30,7 @@ use verona_content::item::{Item, Role};
 use verona_model::cut::{CutError, ProtocolRules, protocol_group};
 use verona_model::entry::{ContextEntry, EntryBody};
 use verona_model::id::{EntryId, ProtocolGroupId};
+use verona_types::ToolCallId;
 
 /// Responses cut rules for a map of entries to their lowered items. Supply
 /// content entries and scope results, including a prospective scope result
@@ -112,8 +113,8 @@ pub fn group_complete_in<'a>(
         .filter(|(g, _)| *g == Some(group))
         .flat_map(|(_, item)| {
             item.tool_calls()
-                .map(|c| c.id.as_str())
-                .chain(item.tool_results().map(|r| r.call_id.as_str()))
+                .map(|c| &c.id)
+                .chain(item.tool_results().map(|r| &r.call_id))
         })
         .collect();
     inspect_pairs(
@@ -142,7 +143,7 @@ pub fn invalid_prefix_item<'a>(sequence: impl IntoIterator<Item = Member<'a>>) -
 
 fn inspect_pairs<'a>(
     sequence: impl IntoIterator<Item = Member<'a>>,
-    relevant: impl Fn(&str) -> bool,
+    relevant: impl Fn(&ToolCallId) -> bool,
     group: Option<ProtocolGroupId>,
     require_answers: bool,
 ) -> Result<(), usize> {
@@ -154,19 +155,19 @@ fn inspect_pairs<'a>(
                 ContentBlock::ToolCall(call) if relevant(&call.id) => {
                     if item.role != Role::Assistant
                         || group.is_some() && member != group
-                        || calls.insert(call.id.as_str(), (at, member)).is_some()
+                        || calls.insert(&call.id, (at, member)).is_some()
                     {
                         return Err(at);
                     }
                 }
                 ContentBlock::ToolResult(result) if relevant(&result.call_id) => {
-                    let Some(&(call_at, origin)) = calls.get(result.call_id.as_str()) else {
+                    let Some(&(call_at, origin)) = calls.get(&result.call_id) else {
                         return Err(at);
                     };
                     if item.role != Role::User
                         || call_at >= at
                         || member.is_some() && member != origin
-                        || !answered.insert(result.call_id.as_str())
+                        || !answered.insert(&result.call_id)
                     {
                         return Err(at);
                     }

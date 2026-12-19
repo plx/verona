@@ -195,7 +195,10 @@ fn reasoning() -> ReasoningBlock {
 fn checked(r: &CanonicalRequest) -> (LoweredRequest, Value) {
     let frozen = lower(r).unwrap();
     let body = serde_json::from_slice::<Value>(&frozen.body).unwrap();
-    assert_eq!(frozen.unaccounted_sources(r), Vec::<&SourceRef>::new());
+    assert_eq!(
+        frozen.unaccounted_sources(r),
+        Vec::<&RequestSourceRef>::new()
+    );
     for mapping in frozen.source_map.mappings() {
         assert!(body.pointer(&mapping.pointer).is_some(), "{mapping:?}");
         assert_eq!(frozen.source_map.resolve(&mapping.pointer), Some(mapping));
@@ -343,6 +346,55 @@ fn provider_native_items_and_multimodal_tool_failures_preserve_payloads() {
         frozen.transformations[0].change,
         Change::Converted { .. }
     ));
+}
+
+#[test]
+fn inline_media_types_match_ignoring_case_and_parameters_and_keep_their_text() {
+    let inline = |media_type: &str| MediaSource::Base64 {
+        media_type: media_type.into(),
+        data: "AA==".into(),
+    };
+    let image = |media_type: &str| {
+        ContentBlock::Image(ImageBlock {
+            source: inline(media_type),
+        })
+    };
+    let document = |media_type: &str| {
+        ContentBlock::Document(DocumentBlock {
+            source: inline(media_type),
+            title: None,
+            context: None,
+            enable_citations: false,
+        })
+    };
+    let mut r = base();
+    r.items.push(RequestItem::new(
+        "media",
+        Item::user(vec![
+            image("Image/PNG; x=y"),
+            document("application/PDF"),
+            document("Text/Plain; charset=utf-8"),
+        ]),
+    ));
+    let (_, body) = checked(&r);
+    let content = &body["input"][0]["content"];
+    assert_eq!(content[0]["image_url"], "data:Image/PNG; x=y;base64,AA==");
+    assert_eq!(content[1]["file_data"], "data:application/PDF;base64,AA==");
+    assert_eq!(content[1]["filename"], "document.pdf");
+    assert_eq!(content[2]["filename"], "document.txt");
+
+    for block in [
+        image("png"),
+        image("text/plain"),
+        document("application/x-pdf"),
+    ] {
+        let mut r = base();
+        r.items
+            .push(RequestItem::new("media", Item::user(vec![block])));
+        assert!(
+            matches!(lower(&r), Err(Rejection::Element { at, block: Some(0), .. }) if at.as_str() == "media")
+        );
+    }
 }
 
 #[test]

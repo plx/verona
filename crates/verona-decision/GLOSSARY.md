@@ -13,9 +13,10 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Decision point**: a place in the engine that may consult a decision model,
   named by a `DecisionPointKey` (`crates/verona-decision/src/mode.rs`): any
   non-empty text without whitespace, such as `stop_check`, so configuration
-  can add points. Code builds keys from literals with the fallible
-  `DecisionPointKey::new`, as `crates/verona-core/src/decisions/shadow.rs`
-  does; #775 adds `DecisionPointKey::from_static`.
+  can add points. Code names a point fixed at compile time with
+  `DecisionPointKey::from_static`, as the engine's reserved
+  `APPROVAL_ASSESSMENT`, `ROUTING` and `STOP_CHECK` do
+  (`crates/verona-core/src/decisions/roles.rs`, `decisions/turn.rs`).
 - **Question and state**: a `DecisionQuestion`
   (`crates/verona-decision/src/question.rs`) is a `choice` among labelled
   `DecisionOption`s or a `yes_no` question, with instructions a person could
@@ -28,8 +29,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   confidence is the top probability unless the backend reports its own.
 - **Mode, threshold and policy**: a `DecisionPolicy` pairs a `DecisionMode`
   (`replace`, `cascade`, `assist`, `guard` or `trigger`) with a
-  `Threshold`, a confidence from 0 to 1. Every mode except `replace` uses
-  an answer only when its confidence reaches the threshold.
+  `Threshold`, a cutoff from 0 to 1. Every mode except `replace` uses an
+  answer only when its confidence reaches the threshold.
 - **Resolution and escalation**: `DecisionPolicy::resolve` and `consult`
   return a `Resolution`: use the answer, or escalate to the LLM with an
   `Escalation` (low confidence, a failed backend, or an answer that does
@@ -47,5 +48,6 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   holds offline data for comparing approval routes: a `Case` with its
   pre-action `Input` and an independent `Label` naming a `Route`
   (`eligible_within_policy`, `independent_review`, `ask_human` or `deny`). No
-  route grants a permission. `eval::policy::Policy` takes its thresholds as
-  raw `f64` values; #775 uses `Threshold` there and for the CLI flags.
+  route grants a permission. `eval::policy::Policy` applies `Cutoffs`, a
+  named pair of `Threshold`s for the top option's probability and the
+  answer's confidence, which a report writes as `[probability, confidence]`.

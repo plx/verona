@@ -143,7 +143,7 @@ fn checked_in_client_bindings_match_the_protocol() {
     ];
     for (name, content) in generated {
         let path = manifest.join(name);
-        if std::env::var_os("VERONA_UPDATE_PROTOCOL_BINDINGS").is_some() {
+        if verona_testkit::env::flag("VERONA_UPDATE_PROTOCOL_BINDINGS") {
             std::fs::write(&path, &content).unwrap();
         }
         let checked_in = std::fs::read_to_string(&path).unwrap_or_default();

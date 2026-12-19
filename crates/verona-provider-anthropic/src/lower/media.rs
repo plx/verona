@@ -7,16 +7,39 @@ use super::{Draft, PROVIDER, Violation, base_model_id};
 use crate::wire::{CitationConfig, ContentBlockParam, DocumentParam, ImageParam, MediaSourceParam};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use imagesize::{ImageSize, ImageType};
-use std::sync::LazyLock;
-use verona_catalog::{
-    model::{Catalog, Modality},
-    snapshot,
-};
+use verona_catalog::model::{Catalog, Modality};
 use verona_content::block::{ContentBlock, MediaSource};
-use verona_provider::request::{CanonicalRequest, SourceRef};
+use verona_provider::request::{CanonicalRequest, RequestSourceRef};
+use verona_types::MediaType;
 
 pub(crate) const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// The image media types the Messages API accepts, each with the header its
+/// bytes must have. The API reference lists them as lowercase literals, so
+/// lowering sends the accepted type's text, whatever case and parameters the
+/// recorded type has.
+static IMAGE_TYPES: [(MediaType, ImageType); 4] = [
+    (MediaType::IMAGE_PNG, ImageType::Png),
+    (MediaType::IMAGE_JPEG, ImageType::Jpeg),
+    (MediaType::IMAGE_WEBP, ImageType::Webp),
+    (MediaType::IMAGE_GIF, ImageType::Gif),
+];
+
+/// The accepted image type that `media_type` names, ignoring case and
+/// parameters. A media type that does not validate names none.
+fn accepted_image(media_type: &str) -> Option<&'static (MediaType, ImageType)> {
+    let media_type = MediaType::new(media_type).ok()?;
+    IMAGE_TYPES
+        .iter()
+        .find(|(accepted, _)| media_type.is(accepted))
+}
+
+/// Whether `media_type` validates and names `expected`, ignoring case and
+/// parameters.
+fn names(media_type: &str, expected: &MediaType) -> bool {
+    MediaType::new(media_type).is_ok_and(|media_type| media_type.is(expected))
+}
 
 pub(crate) struct Support {
     pub(crate) images: bool,
@@ -24,13 +47,13 @@ pub(crate) struct Support {
     pub(crate) count_limit: usize,
 }
 
-pub(crate) fn support(model: &str) -> Support {
-    static CATALOG: LazyLock<Option<Catalog>> = LazyLock::new(|| snapshot::bundled().ok());
-    let model = CATALOG.as_ref().and_then(|catalog| {
-        catalog
-            .get(PROVIDER, model)
-            .or_else(|| catalog.get(PROVIDER, base_model_id(model)))
-    });
+/// What `catalog` says `model` accepts, looked up by its id and then by its
+/// [base id](base_model_id). A model the catalog does not list accepts no
+/// media and gets the smaller count limit.
+pub(crate) fn support(catalog: &Catalog, model: &str) -> Support {
+    let model = catalog
+        .get(PROVIDER, model)
+        .or_else(|| catalog.get(PROVIDER, base_model_id(model)));
     Support {
         images: model.is_some_and(|m| m.modalities.accepts(&Modality::Image)),
         documents: model.is_some_and(|m| m.modalities.accepts(&Modality::Pdf)),
@@ -67,9 +90,9 @@ pub(super) struct MediaInput {
 }
 
 impl MediaInput {
-    pub(super) fn new(request: &CanonicalRequest) -> Self {
+    pub(super) fn new(request: &CanonicalRequest, catalog: &Catalog) -> Self {
         Self {
-            support: support(request.model.as_str()),
+            support: support(catalog, request.model.as_str()),
             inline_bytes: 0,
             pdf_pages: 0,
         }
@@ -107,19 +130,19 @@ impl MediaInput {
     ) -> Result<MediaSourceParam, MediaError> {
         match source {
             MediaSource::Base64 { media_type, data } => {
-                if image {
+                let wire_type = if image {
                     check_limit("base64 image bytes", data.len(), MAX_IMAGE_BYTES)?;
-                    if !matches!(
-                        media_type.as_str(),
-                        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-                    ) {
+                    let Some((accepted, _)) = accepted_image(media_type) else {
                         return Err(MediaError::Invalid("unsupported image MIME type"));
-                    }
-                } else if media_type != "application/pdf" {
+                    };
+                    accepted.as_str().to_owned()
+                } else if names(media_type, &MediaType::APPLICATION_PDF) {
+                    MediaType::APPLICATION_PDF.as_str().to_owned()
+                } else {
                     return Err(MediaError::Invalid(
                         "inline binary documents require application/pdf",
                     ));
-                }
+                };
                 self.add_inline(data.len())?;
                 if !image {
                     let bytes = BASE64_STANDARD
@@ -136,14 +159,16 @@ impl MediaInput {
                     check_limit("PDF pages", self.pdf_pages, self.support.count_limit)?;
                 }
                 Ok(MediaSourceParam::Base64 {
-                    media_type: media_type.clone(),
+                    media_type: wire_type,
                     data: data.clone(),
                 })
             }
-            MediaSource::Text { media_type, text } if !image && media_type == "text/plain" => {
+            MediaSource::Text { media_type, text }
+                if !image && names(media_type, &MediaType::TEXT_PLAIN) =>
+            {
                 self.add_inline(text.len())?;
                 Ok(MediaSourceParam::Text {
-                    media_type: media_type.clone(),
+                    media_type: MediaType::TEXT_PLAIN.as_str().to_owned(),
                     data: text.clone(),
                 })
             }
@@ -240,7 +265,11 @@ fn check_limit(kind: &'static str, actual: usize, limit: usize) -> Result<(), Me
     }
 }
 
-fn record(errors: &mut Vec<Violation>, (at, block): (&SourceRef, usize), reason: MediaError) {
+fn record(
+    errors: &mut Vec<Violation>,
+    (at, block): (&RequestSourceRef, usize),
+    reason: MediaError,
+) {
     errors.push(Violation::Media {
         at: at.clone(),
         block,
@@ -248,19 +277,13 @@ fn record(errors: &mut Vec<Violation>, (at, block): (&SourceRef, usize), reason:
     });
 }
 
-fn image_size(mime: &str, data: &str, max_side: usize) -> Result<(), MediaError> {
+fn image_size(media_type: &str, data: &str, max_side: usize) -> Result<(), MediaError> {
     let bytes = BASE64_STANDARD
         .decode(data)
         .map_err(|_| MediaError::Invalid("invalid image base64"))?;
     let kind =
         imagesize::image_type(&bytes).map_err(|_| MediaError::Invalid("invalid image header"))?;
-    if !matches!(
-        (kind, mime),
-        (ImageType::Png, "image/png")
-            | (ImageType::Gif, "image/gif")
-            | (ImageType::Jpeg, "image/jpeg")
-            | (ImageType::Webp, "image/webp")
-    ) {
+    if accepted_image(media_type).is_none_or(|&(_, header)| header != kind) {
         return Err(MediaError::Invalid(
             "image MIME type differs from its header",
         ));
@@ -275,7 +298,7 @@ fn image_size(mime: &str, data: &str, max_side: usize) -> Result<(), MediaError>
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Rejection, lower};
+    use super::super::{Rejection, bundled_catalog, lower, lower_with_catalog};
     use super::*;
     use proptest::prelude::*;
     use verona_content::{
@@ -412,6 +435,132 @@ mod tests {
         );
     }
 
+    /// A 1x1 PNG.
+    const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmz8AAAAASUVORK5CYII=";
+
+    /// `block` with its inline source's media type replaced by `media_type`.
+    fn typed(mut block: ContentBlock, media_type: &str) -> ContentBlock {
+        let source = match &mut block {
+            ContentBlock::Image(image) => &mut image.source,
+            ContentBlock::Document(doc) => &mut doc.source,
+            other => panic!("{other:?} has no media source"),
+        };
+        match source {
+            MediaSource::Base64 { media_type: t, .. } | MediaSource::Text { media_type: t, .. } => {
+                *t = media_type.into();
+            }
+            other => panic!("{other:?} has no media type"),
+        }
+        block
+    }
+
+    fn png(media_type: &str) -> ContentBlock {
+        image(MediaSource::Base64 {
+            media_type: media_type.into(),
+            data: ONE_PIXEL_PNG.into(),
+        })
+    }
+
+    fn text_document(media_type: &str) -> ContentBlock {
+        ContentBlock::Document(DocumentBlock {
+            source: MediaSource::Text {
+                media_type: media_type.into(),
+                text: "Supplement".into(),
+            },
+            title: None,
+            context: None,
+            enable_citations: false,
+        })
+    }
+
+    #[test]
+    fn media_types_match_ignoring_case_and_parameters_and_lower_in_lowercase() {
+        let mut req = request(
+            "claude-opus-5-5",
+            vec![
+                typed(pdf(1), "application/PDF"),
+                typed(pdf(1), " Application/Pdf ; name=a.pdf"),
+                text_document("Text/Plain; charset=utf-8"),
+                png("Image/Png; x=y"),
+            ],
+        );
+        req.items.push(RequestItem::new(
+            "call",
+            Item::assistant(vec![
+                ToolCallBlock::new("read1", "read", serde_json::json!({})).into(),
+            ]),
+        ));
+        req.items.push(RequestItem::new(
+            "result",
+            Item::user(vec![
+                ToolResultBlock::new("read1", vec![png("image/PNG")]).into(),
+            ]),
+        ));
+        let lowered = lower(&req).expect("case and parameters do not stop lowering");
+        let body: serde_json::Value = serde_json::from_slice(&lowered.body).unwrap();
+        let user = &body["messages"][0]["content"];
+        assert_eq!(user[0]["source"]["media_type"], "application/pdf");
+        assert_eq!(user[1]["source"]["media_type"], "application/pdf");
+        assert_eq!(user[2]["source"]["media_type"], "text/plain");
+        assert_eq!(user[3]["source"]["media_type"], "image/png");
+        let result = &body["messages"][2]["content"][0]["content"][0];
+        assert_eq!(result["source"]["media_type"], "image/png");
+        assert_eq!(result["source"]["data"], ONE_PIXEL_PNG);
+    }
+
+    #[test]
+    fn accepted_media_types_lower_unchanged() {
+        let req = request(
+            "claude-opus-5-5",
+            vec![
+                pdf(1),
+                text_document("text/plain"),
+                png("image/png"),
+                inline_image(1, 1),
+            ],
+        );
+        let body: serde_json::Value = serde_json::from_slice(&lower(&req).unwrap().body).unwrap();
+        let types: Vec<_> = (0..4)
+            .map(|i| body["messages"][0]["content"][i]["source"]["media_type"].clone())
+            .collect();
+        assert_eq!(
+            types,
+            ["application/pdf", "text/plain", "image/png", "image/gif"]
+        );
+    }
+
+    #[test]
+    fn a_media_type_that_does_not_validate_or_differs_from_the_header_is_rejected() {
+        let cases = [
+            (png("png"), "unsupported image MIME type"),
+            (png("image/png\n"), "unsupported image MIME type"),
+            (png("image/pngx"), "unsupported image MIME type"),
+            (png("Image/JPEG"), "image MIME type differs from its header"),
+            (
+                typed(pdf(1), "application/x-pdf"),
+                "inline binary documents require application/pdf",
+            ),
+            (
+                typed(pdf(1), "pdf"),
+                "inline binary documents require application/pdf",
+            ),
+        ];
+        for (block, reason) in cases {
+            assert_eq!(
+                reasons(&request("claude-opus-5-5", vec![block])),
+                [MediaError::Invalid(reason)]
+            );
+        }
+        assert!(matches!(
+            reasons(&request(
+                "claude-opus-5-5",
+                vec![text_document("text/markdown")]
+            ))
+            .as_slice(),
+            [MediaError::Invalid(_)]
+        ));
+    }
+
     #[test]
     fn invalid_sources_models_and_assistant_media_are_rejected() {
         let sources = [
@@ -446,8 +595,9 @@ mod tests {
             ));
         }
         let img = inline_image(1, 1);
-        assert!(!support("unlisted-model").images);
-        assert!(!support("unlisted-model").documents);
+        let bundled = bundled_catalog();
+        assert!(!support(&bundled, "unlisted-model").images);
+        assert!(!support(&bundled, "unlisted-model").documents);
         assert!(matches!(
             reasons(&request("unlisted-model", vec![img.clone()])).as_slice(),
             [MediaError::Invalid(_)]
@@ -461,6 +611,62 @@ mod tests {
         ));
         assert!(
             matches!(lower(&req),Err(Rejection::Violations(v)) if matches!(v.as_slice(),[Violation::UnsupportedBlock{kind:"image",..}]))
+        );
+    }
+
+    #[test]
+    fn a_catalog_window_of_a_million_tokens_raises_the_count_limit_to_600() {
+        let bundled = bundled_catalog();
+        let model = "claude-haiku-4-5";
+        let models = bundled.models().cloned().map(|mut m| {
+            if m.provider.as_str() == PROVIDER && m.id.as_str() == model {
+                m.context_window = 1_000_000;
+            }
+            m
+        });
+        let catalog = Catalog::new(None, models).unwrap();
+        assert_eq!(support(&bundled, model).count_limit, 100);
+        assert_eq!(support(&catalog, model).count_limit, 600);
+
+        let pages = request(model, vec![pdf(101)]);
+        assert_eq!(
+            reasons(&pages),
+            [MediaError::Limit {
+                kind: "PDF pages",
+                actual: 101,
+                limit: 100
+            }]
+        );
+        assert!(lower_with_catalog(&pages, &catalog).is_ok());
+        assert_eq!(
+            lower_with_catalog(&request(model, vec![pdf(601)]), &catalog).unwrap_err(),
+            Rejection::Violations(vec![Violation::Media {
+                at: "user".into(),
+                block: 0,
+                reason: MediaError::Limit {
+                    kind: "PDF pages",
+                    actual: 601,
+                    limit: 600
+                },
+            }])
+        );
+        let file = image(MediaSource::File {
+            provider: PROVIDER.into(),
+            file_id: "file-image".into(),
+        });
+        let images = request(model, vec![file; 101]);
+        assert!(matches!(
+            reasons(&images).as_slice(),
+            [MediaError::Limit {
+                kind: "image count",
+                actual: 101,
+                limit: 100
+            }]
+        ));
+        assert!(lower_with_catalog(&images, &catalog).is_ok());
+        assert_eq!(
+            lower_with_catalog(&images, &bundled).unwrap_err(),
+            lower(&images).unwrap_err()
         );
     }
 

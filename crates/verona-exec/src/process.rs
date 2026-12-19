@@ -23,6 +23,9 @@
 //!
 //! Dropping the future returned by [`run`] also kills the tree.
 //!
+//! The process tree itself, for this module and for the synchronous callers
+//! below it, comes from `verona-process` (#751).
+//!
 //! # Long-lived children
 //!
 //! A server that runs alongside the harness, such as an MCP stdio server or
@@ -37,15 +40,17 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-// Re-exported so callers of `long_lived_command` can name the command and
-// the spawned child without their own `process-wrap` dependency.
-#[doc(no_inline)]
-pub use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use tokio::io::AsyncWriteExt;
 use tokio::process::ChildStdin;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
+use tokio_util::task::AbortOnDropHandle;
 use verona_credentials::environment::SecretEnvironment;
+use verona_process::Leader;
+// Re-exported so callers of `long_lived_command` can name the command and
+// the spawned child without their own `process-wrap` dependency.
+#[doc(no_inline)]
+pub use verona_process::{ChildWrapper, CommandWrap};
 
 use crate::output::{self, CaptureMode, CapturedStreams, OutputLimit};
 
@@ -53,10 +58,6 @@ use crate::output::{self, CaptureMode, CapturedStreams, OutputLimit};
 /// normally close at once; this bounds the wait when a process that escaped
 /// the tree still holds them.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
-
-/// `SIGTERM`, which has this number on every Unix platform.
-#[cfg(unix)]
-const SIGTERM: i32 = 15;
 
 /// What to run: a program with arguments, or a line for a shell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +114,13 @@ impl Shell {
     /// The platform's standard shell: `/bin/sh -c` on Unix, and on Windows
     /// the program in `COMSPEC` (or `cmd.exe`) with `/C`.
     #[must_use]
+    #[cfg_attr(
+        windows,
+        expect(
+            clippy::disallowed_methods,
+            reason = "COMSPEC is where Windows documents its system shell, so reading it is the system-shell lookup"
+        )
+    )]
     pub fn system() -> Self {
         #[cfg(windows)]
         {
@@ -311,14 +319,7 @@ impl CommandSpec {
             command.stdout(Stdio::piped());
             command.stderr(Stdio::piped());
         });
-
-        #[cfg(unix)]
-        command.wrap(process_wrap::tokio::ProcessSession);
-        #[cfg(windows)]
-        command
-            .wrap(process_wrap::tokio::JobObject)
-            .wrap(process_wrap::tokio::KillOnDrop);
-
+        verona_process::wrap(&mut command, Leader::Session);
         command
     }
 }
@@ -337,15 +338,15 @@ impl CommandSpec {
 /// [`ChildWrapper::kill`], kills every process in the tree. On Windows the
 /// child runs in a job object that is closed on drop.
 ///
-/// On Unix the child leads a new process group, where [`run`] starts a new
-/// session. `process_wrap`'s `ProcessSession` calls `setsid` in a `pre_exec`
-/// hook, and any `pre_exec` hook makes the standard library start the child
-/// with `fork` instead of `posix_spawn`. On macOS a child started with `fork`
-/// can abort before it runs `exec` (#676). The group is set with
-/// `CommandExt::process_group`, which the standard library passes to
-/// `posix_spawn` as `POSIX_SPAWN_SETPGROUP`. Other settings can still make it
-/// use `fork`, such as a bare program name with a `PATH` that `configure`
-/// sets.
+/// On Unix the child leads a new process group ([`Leader::Group`]), where
+/// [`run`] starts a new session. `process_wrap`'s `ProcessSession` calls
+/// `setsid` in a `pre_exec` hook, and any `pre_exec` hook makes the standard
+/// library start the child with `fork` instead of `posix_spawn`. On macOS a
+/// child started with `fork` can abort before it runs `exec` (#676). The
+/// group is set with `CommandExt::process_group`, which the standard library
+/// passes to `posix_spawn` as `POSIX_SPAWN_SETPGROUP`. Other settings can
+/// still make it use `fork`, such as a bare program name with a `PATH` that
+/// `configure` sets.
 ///
 /// Without a session of its own, the child keeps the harness's controlling
 /// terminal, and a signal that the terminal sends to the foreground group,
@@ -360,91 +361,8 @@ pub fn long_lived_command(
         configure(command);
         secrets.scrub(command.as_std_mut());
     });
-
-    #[cfg(unix)]
+    verona_process::wrap(&mut command, Leader::Group);
     command
-        .wrap(process_wrap::tokio::ProcessGroup::leader())
-        .wrap(process_wrap::tokio::KillOnDrop)
-        .wrap(KillGroupOnDrop);
-    #[cfg(windows)]
-    command
-        .wrap(process_wrap::tokio::JobObject)
-        .wrap(process_wrap::tokio::KillOnDrop);
-
-    command
-}
-
-/// Kills the child's process group when the child is dropped.
-///
-/// `process_wrap`'s `KillOnDrop` relies on Tokio's `kill_on_drop`, which
-/// kills only the group leader. This wraps the child so that dropping it
-/// also signals the rest of the group.
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug)]
-struct KillGroupOnDrop;
-
-#[cfg(unix)]
-impl process_wrap::tokio::CommandWrapper for KillGroupOnDrop {
-    fn wrap_child(
-        &mut self,
-        child: Box<dyn ChildWrapper>,
-        _core: &CommandWrap,
-    ) -> std::io::Result<Box<dyn ChildWrapper>> {
-        let group = child
-            .id()
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(rustix::process::Pid::from_raw);
-        Ok(Box::new(GroupChild {
-            guard: GroupGuard(group),
-            inner: child,
-        }))
-    }
-}
-
-/// A child whose process group is killed when it is dropped.
-#[cfg(unix)]
-#[derive(Debug)]
-struct GroupChild {
-    // Declared first so it is dropped first: the group is signalled while the
-    // leader, if nobody has waited for it, still holds the group's ID.
-    guard: GroupGuard,
-    inner: Box<dyn ChildWrapper>,
-}
-
-#[cfg(unix)]
-impl ChildWrapper for GroupChild {
-    fn inner(&self) -> &dyn ChildWrapper {
-        self.inner.as_ref()
-    }
-
-    fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
-        self.inner.as_mut()
-    }
-
-    fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
-        let Self { mut guard, inner } = *self;
-        guard.0 = None;
-        inner
-    }
-}
-
-/// Sends `SIGKILL` to a process group when dropped. A group that is already
-/// gone is not an error.
-#[cfg(unix)]
-#[derive(Debug)]
-struct GroupGuard(Option<rustix::process::Pid>);
-
-#[cfg(unix)]
-impl Drop for GroupGuard {
-    fn drop(&mut self) {
-        if let Some(group) = self.0.take()
-            && let Err(error) =
-                rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
-            && error != rustix::io::Errno::SRCH
-        {
-            tracing::debug!(%error, "killing a dropped process group failed");
-        }
-    }
 }
 
 /// Why the command ended.
@@ -567,28 +485,29 @@ pub async fn run(
     cancel: impl Future<Output = ()>,
 ) -> Result<ProcessOutput, ProcessError> {
     let started = Instant::now();
-    let child = spec
+    // Dropping the child kills its tree, so the tree is killed however `run`
+    // ends, including when its future is dropped.
+    let mut child = spec
         .to_command()
         .spawn()
         .map_err(|source| ProcessError::Spawn {
             program: spec.invocation.program().to_owned(),
             source,
         })?;
-    let mut tree = TreeGuard::new(child);
 
     // A process that left the tree could hold stdin open without reading
     // it, so the feeder is aborted however `run` ends, including when its
     // future is dropped.
-    let stdin_task = match (&spec.stdin, tree.child.stdin().take()) {
-        (Stdin::Bytes(bytes), Some(pipe)) => {
-            Some(AbortOnDrop(tokio::spawn(feed_stdin(pipe, bytes.clone()))))
-        }
+    let stdin_task = match (&spec.stdin, child.stdin().take()) {
+        (Stdin::Bytes(bytes), Some(pipe)) => Some(AbortOnDropHandle::new(tokio::spawn(
+            feed_stdin(pipe, bytes.clone()),
+        ))),
         _ => None,
     };
     let (stop_capture, stop) = oneshot::channel();
     let mut capture = tokio::spawn(output::pump(
-        tree.child.stdout().take(),
-        tree.child.stderr().take(),
+        child.stdout().take(),
+        child.stderr().take(),
         spec.capture,
         spec.limit,
         stop,
@@ -600,7 +519,7 @@ pub async fn run(
     // Wait on the main process only. On Windows the job's own wait also
     // waits for background processes, which are killed below instead.
     let outcome = tokio::select! {
-        status = tree.child.inner_mut().wait() => {
+        status = verona_process::main_process(child.as_mut()).wait() => {
             status.map_err(ProcessError::Wait)?;
             Outcome::Completed
         }
@@ -608,12 +527,16 @@ pub async fn run(
         () = cancel => Outcome::Cancelled,
     };
 
-    match outcome {
-        Outcome::Completed => tree.kill(),
-        Outcome::TimedOut | Outcome::Cancelled => tree.terminate(spec.kill_grace).await,
+    // Kill the rest of the tree, after the grace period on a timeout or a
+    // cancel. A tree that has already exited is not an error.
+    let grace = match outcome {
+        Outcome::Completed => Duration::ZERO,
+        Outcome::TimedOut | Outcome::Cancelled => spec.kill_grace,
+    };
+    if let Err(error) = verona_process::terminate(child.as_mut(), grace).await {
+        tracing::debug!(%error, "killing the process tree failed; it may have exited");
     }
-    let status = tree.child.wait().await.map_err(ProcessError::Wait)?;
-    tree.disarm();
+    let status = child.wait().await.map_err(ProcessError::Wait)?;
 
     drop(stdin_task);
     let joined = if let Ok(joined) = tokio::time::timeout(DRAIN_GRACE, &mut capture).await {
@@ -649,65 +572,6 @@ async fn feed_stdin(mut pipe: ChildStdin, bytes: Vec<u8>) {
     }
 }
 
-/// Aborts a spawned task when dropped.
-#[derive(Debug)]
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// Owns the spawned tree and kills it if dropped before [`disarm`](Self::disarm).
-#[derive(Debug)]
-struct TreeGuard {
-    child: Box<dyn ChildWrapper>,
-    armed: bool,
-}
-
-impl TreeGuard {
-    fn new(child: Box<dyn ChildWrapper>) -> Self {
-        Self { child, armed: true }
-    }
-
-    /// Kill every process in the tree without waiting. A tree that has
-    /// already exited is not an error.
-    fn kill(&mut self) {
-        if let Err(error) = self.child.start_kill() {
-            tracing::debug!(%error, "killing the process tree failed; it may have exited");
-        }
-    }
-
-    /// Stop the tree: `SIGTERM` and up to `grace` for the main process to
-    /// exit, then kill everything that is left.
-    #[cfg_attr(
-        not(unix),
-        expect(clippy::unused_async, reason = "only the Unix version awaits")
-    )]
-    async fn terminate(&mut self, grace: Duration) {
-        #[cfg(unix)]
-        if !grace.is_zero() && self.child.signal(SIGTERM).is_ok() {
-            let _ = tokio::time::timeout(grace, self.child.inner_mut().wait()).await;
-        }
-        #[cfg(not(unix))]
-        let _ = grace;
-        self.kill();
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for TreeGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            self.kill();
-        }
-    }
-}
-
 // Two attributes, not cfg(all(test, unix)): clippy recognizes test code only
 // by a plain cfg(test).
 #[cfg(test)]
@@ -728,14 +592,6 @@ mod tests {
 
     fn stdout_text(output: &ProcessOutput) -> String {
         separate(output).0.to_lossy_string()
-    }
-
-    /// A fresh scratch directory for one test.
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("verona-exec-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create scratch dir");
-        dir
     }
 
     /// Wait long enough for a surviving process to create `marker`, then
@@ -795,9 +651,9 @@ mod tests {
 
     #[tokio::test]
     async fn cwd_env_and_stdin_reach_the_command() {
-        let dir = scratch("cwd");
+        let dir = tempfile::tempdir().expect("create scratch dir");
         let spec = CommandSpec::shell(r#"pwd; echo "$VERONA_TEST_VAR"; echo "${HOME-unset}"; cat"#)
-            .cwd(&dir)
+            .cwd(dir.path())
             .env("VERONA_TEST_VAR", "set")
             .env_remove("HOME")
             .stdin("from stdin");
@@ -807,22 +663,22 @@ mod tests {
         let pwd = PathBuf::from(lines.next().expect("pwd line"));
         assert_eq!(
             pwd.canonicalize().expect("canonical pwd"),
-            dir.canonicalize().expect("canonical dir")
+            dir.path().canonicalize().expect("canonical dir")
         );
         assert_eq!(lines.next(), Some("set"));
         assert_eq!(lines.next(), Some("unset"));
         assert_eq!(lines.next(), Some("from stdin"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn explicit_process_environment_overrides_cannot_reintroduce_provider_keys() {
-        let spec = CommandSpec::program("/usr/bin/env", Vec::<OsString>::new())
-            .env_clear()
-            .env("OPENAI_API_KEY", "fixture-only")
-            .env("ANTHROPIC_API_KEY", "fixture-only")
-            .env("OPENROUTER_API_KEY", "fixture-only")
-            .env("VERONA_FIXTURE_NORMAL", "retained");
+        let mut spec = CommandSpec::program("/usr/bin/env", Vec::<OsString>::new()).env_clear();
+        for (_, names) in verona_credentials::resolve::DEFAULT_ENV_VARS {
+            for name in *names {
+                spec = spec.env(name, "fixture-only");
+            }
+        }
+        let spec = spec.env("VERONA_FIXTURE_NORMAL", "retained");
         let output = run(&spec, pending()).await.unwrap();
         assert!(output.success());
         assert_eq!(
@@ -856,8 +712,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_timeout_kills_a_grandchild() {
-        let dir = scratch("timeout");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         // The subshell is a child of the shell, and its `sleep` and `touch`
         // are grandchildren.
         let spec = CommandSpec::shell(r#"(sleep 1; touch "$MARKER") & echo started; sleep 30"#)
@@ -875,13 +731,12 @@ mod tests {
         assert!(output.duration < Duration::from_secs(5), "{output:?}");
         assert_eq!(stdout_text(&output), "started\n");
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn cancel_mid_run_kills_the_tree() {
-        let dir = scratch("cancel");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let spec = CommandSpec::shell(r#"(sleep 1; touch "$MARKER") & echo started; sleep 30"#)
             .env("MARKER", &marker);
         let output = run(&spec, tokio::time::sleep(Duration::from_millis(300)))
@@ -892,7 +747,6 @@ mod tests {
         assert!(output.duration < Duration::from_secs(5), "{output:?}");
         assert_eq!(stdout_text(&output), "started\n");
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -927,8 +781,8 @@ mod tests {
 
     #[tokio::test]
     async fn background_jobs_do_not_outlive_the_command() {
-        let dir = scratch("background");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let spec =
             CommandSpec::shell(r#"(sleep 1; touch "$MARKER") & echo done"#).env("MARKER", &marker);
         let output = run(&spec, pending()).await.expect("run");
@@ -937,19 +791,17 @@ mod tests {
         // The background job holds stdout open; the run must not wait for it.
         assert!(output.duration < Duration::from_millis(900), "{output:?}");
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn dropping_the_run_kills_the_tree() {
-        let dir = scratch("drop");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let spec =
             CommandSpec::shell(r#"(sleep 1; touch "$MARKER") & sleep 30"#).env("MARKER", &marker);
         let dropped = tokio::time::timeout(Duration::from_millis(300), run(&spec, pending())).await;
         assert!(dropped.is_err(), "the run should still be going");
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A long-lived child of `sh -c script` with `MARKER` set to `marker`,
@@ -983,7 +835,7 @@ mod tests {
     fn a_long_lived_command_scrubs_the_callers_secrets_after_configuring() {
         let config = verona_credentials::resolve::CredentialsConfig {
             providers: [(
-                "custom".to_owned(),
+                "custom".into(),
                 verona_credentials::resolve::ProviderCredentials {
                     env: Some(vec!["VERONA_FIXTURE_ALIAS".into()]),
                     ..Default::default()
@@ -1038,8 +890,8 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_long_lived_child_kills_its_tree() {
-        let dir = scratch("long-lived-drop");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let child = long_lived_shell(
             r#"(sleep 1; touch "$MARKER") & echo started; sleep 30"#,
             &marker,
@@ -1047,13 +899,12 @@ mod tests {
         .await;
         drop(child);
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn dropping_an_exited_long_lived_child_kills_its_background_jobs() {
-        let dir = scratch("long-lived-exited");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let mut child = long_lived_shell(
             r#"(sleep 1; touch "$MARKER") >/dev/null & echo started"#,
             &marker,
@@ -1066,7 +917,6 @@ mod tests {
         assert!(status.success());
         drop(child);
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

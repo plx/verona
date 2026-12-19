@@ -12,8 +12,9 @@ to `verona-permissions`.
   (`opaque_shells_and_inputs_exclude_even_unconditional_allows`)
 - The matcher does no I/O and normalizes rule paths lexically. File access is
   authorized only by `PathPolicy::check` or `check_after_unlink`
-  (`src/paths.rs`), which resolve symlinks. Today `CheckedPath` has public
-  fields, so holding one proves nothing (#771). ([GLOSSARY.md](GLOSSARY.md))
+  (`src/paths.rs`), which resolve symlinks. `CheckedPath`'s fields are
+  private, so holding one proves the check allowed it.
+  ([GLOSSARY.md](GLOSSARY.md))
 - `Authority::of` (`src/provenance.rs`) labels a block untrusted from its
   shape, never its text. A new `ContentBlock` variant that carries tool,
   server or document content is listed there. Today the match ends in
@@ -30,11 +31,12 @@ to `verona-permissions`.
   which replay reads back. The trust record JSON
   (`<state>/workspace-trust/<project key>.json`) is stored too. A new field
   has `#[serde(default, skip_serializing_if = ..)]`.
-- A new variant of `Mode`, `RememberScope`, `Layer` or `ApprovalSource` also
+- A new variant of `RememberScope`, `Layer` or `ApprovalSource` also
   changes its `verona-protocol` mirror and the conversions in `verona-core`.
   Today the protocol-to-permissions `RememberScope` match in `answer`
-  (`crates/verona-core/src/api/approvals.rs`) ends in `_ =>`, and `Mode` has
-  three definitions (#777).
+  (`crates/verona-core/src/api/approvals.rs`) ends in `_ =>`. A new
+  `verona_types::PermissionMode` also needs a `--permission-mode` value in
+  `crates/verona-cli/src/args.rs`, which a CLI test checks.
 - `ApprovalFiles::persist` (`src/remember.rs`) blocks on a file lock and fsync,
   so async code calls it on a blocking thread, as `persist_approval` does. It
   edits TOML in place, keeps comments, replaces the file atomically, and

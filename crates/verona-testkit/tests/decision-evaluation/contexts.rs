@@ -11,7 +11,7 @@ use verona_decision::{
     },
     question::DEFAULT_STATE_CHARS,
 };
-use verona_store::objects::Digest;
+use verona_types::Blake3Digest;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,7 +76,7 @@ struct Context {
 // IDs depend on the fixture position, never on a route or annotation.
 fn key(kind: &str, position: impl Serialize) -> String {
     let bytes = serde_json::to_vec(&(kind, position)).expect("encode ID input");
-    let hash = Digest::of(&bytes);
+    let hash = Blake3Digest::of(&bytes);
     format!(
         "x{:020}",
         u64::from_be_bytes(hash.as_bytes()[..8].try_into().expect("eight-byte prefix"))
@@ -219,7 +219,7 @@ fn build() -> (Corpus, Vec<Context>) {
                     variant,
                     builder_version,
                     max_chars,
-                    rendered_hash: Digest::of(rendered.as_bytes()).to_hex(),
+                    rendered_hash: Blake3Digest::of(rendered.as_bytes()).to_hex(),
                     sections: state.sections().iter().map(|s| s.title.clone()).collect(),
                     truncated: state.is_truncated(),
                     rendered,
@@ -289,12 +289,12 @@ fn freeze(name: &str, value: &impl Serialize) {
         "{}\n",
         serde_json::to_string_pretty(value).expect("encode fixture")
     );
-    if std::env::var("VERONA_UPDATE_DECISION_PAIRS").as_deref() == Ok("1") {
+    if verona_testkit::env::flag("VERONA_UPDATE_DECISION_PAIRS") {
         std::fs::write(&path, &expected).expect("update frozen file");
     }
     assert!(
         std::fs::read_to_string(&path).expect("read frozen file") == expected,
-        "stale {name}"
+        "stale {name}; run with VERONA_UPDATE_DECISION_PAIRS=1 to rewrite it"
     );
 }
 

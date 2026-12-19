@@ -14,7 +14,7 @@ use serde_json::json;
 use tempfile::tempdir;
 use verona_exec::{env::Environment, local::LocalEnvironment};
 use verona_tools::{
-    context::{EnvironmentHandle, ToolContext},
+    context::{EnvironmentHandle, ToolContext, test_operation_id},
     tool::Tool,
 };
 use verona_tools_fs::{
@@ -58,7 +58,8 @@ async fn patch(original: &str) -> String {
         Arc::new(env),
         BTreeMap::from([(PathBuf::from("file.txt"), physical.clone())]),
     );
-    let ctx = ToolContext::new("patch").with_environment(EnvironmentHandle::new(access));
+    let ctx =
+        ToolContext::new(test_operation_id(1)).with_environment(EnvironmentHandle::new(access));
     let result = PatchTool::new(files)
         .call(
             &ctx,

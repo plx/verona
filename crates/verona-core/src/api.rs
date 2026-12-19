@@ -1,8 +1,29 @@
-//! Session reads and journal-backed client subscriptions (#116, #396, #661, #673).
+//! Session reads and journal-backed client subscriptions (#116, #396, #661, #673, #793).
 //!
 //! A reader can catch up on a closed writer or follow an active session.
 //! Sequence numbers always refer to the journal, including facts that do
 //! not have a client-facing event.
+//!
+//! # Blocking work
+//!
+//! Store, file-lock and fsync work runs on a blocking thread, from
+//! `tokio::task::spawn_blocking` or a dedicated thread, and never inline on
+//! an async task. A SQLite write can wait seconds for another process's
+//! lock, and a full replay reads the whole journal. On an async worker
+//! that work would also stall every task scheduled there. A waiting
+//! `File::lock` or `File::lock_shared` runs only on a blocking thread. A
+//! `try_lock` that fails at once, such as a session's writer lease, is for
+//! leases, where waiting would be wrong.
+//!
+//! [`Engine::open`] and an engine's session writers follow the rule. A
+//! writer's turn runs as one task, and each poll of the turn runs on the
+//! blocking pool, so its commits never hold a runtime worker and each still
+//! finishes before the writer acts on it. Commands to an idle writer commit
+//! on a blocking thread. Debug builds check the open and every commit of a
+//! session an engine owns. An [`AgentLoop`](crate::loop::AgentLoop) that a
+//! host runs without an engine commits wherever the host polls it, and the
+//! check skips it. [`SessionReader`] replays called from async code do not
+//! follow the rule yet (#793).
 
 use std::{collections::VecDeque, sync::Arc};
 
@@ -20,7 +41,7 @@ use verona_model::{
 use verona_protocol::event::ClientEvent;
 use verona_store::{
     journal::{Journal, JournalError},
-    objects::{Digest, Object, ObjectError, ObjectStore},
+    objects::{Object, ObjectError, ObjectStore},
 };
 
 use crate::session::{Session, SessionEnv};
@@ -327,7 +348,7 @@ impl SessionReader {
     ///
     /// When the object is missing or corrupt.
     pub fn object(&self, reference: ObjectRef) -> Result<Object, ApiError> {
-        Ok(self.objects.get(&Digest::from_bytes(*reference.digest()))?)
+        Ok(self.objects.get(reference.as_digest())?)
     }
 
     /// The last committed journal sequence number.
@@ -454,6 +475,29 @@ impl Cursor {
     }
 }
 
+/// Panics in a debug build when called on an async worker, where blocking
+/// store, file-lock and fsync work must not run. A blocking thread and a
+/// thread outside any runtime pass. Release builds skip the check.
+pub(crate) fn assert_blocking_allowed() {
+    #[cfg(debug_assertions)]
+    {
+        // Dropping a runtime panics where blocking is not allowed. reqwest's
+        // blocking client checks the same way.
+        #[expect(
+            clippy::expect_used,
+            reason = "a current-thread runtime with no I/O or time driver opens no OS resources, so building it does not fail"
+        )]
+        let probe = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("build a runtime to probe the current thread");
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(probe)));
+        assert!(
+            dropped.is_ok(),
+            "blocking store work ran on an async worker; run it in spawn_blocking"
+        );
+    }
+}
+
 mod approvals;
 mod engine;
 pub use engine::{
@@ -461,6 +505,32 @@ pub use engine::{
     SessionHandle,
 };
 pub(crate) use engine::{apply_child_profile, child_permission_ceiling, recorded_child_ceiling};
+
+#[cfg(test)]
+mod blocking_tests {
+    #[test]
+    fn a_thread_outside_any_runtime_may_block() {
+        super::assert_blocking_allowed();
+    }
+
+    #[tokio::test]
+    async fn a_blocking_thread_may_block() {
+        tokio::task::spawn_blocking(super::assert_blocking_allowed)
+            .await
+            .unwrap();
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn an_async_worker_may_not_block() {
+        let check = tokio::spawn(async { super::assert_blocking_allowed() });
+        let panic = check.await.unwrap_err().into_panic();
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"blocking store work ran on an async worker; run it in spawn_blocking")
+        );
+    }
+}
 
 #[cfg(test)]
 mod preview_tests {

@@ -19,13 +19,20 @@
 //!
 //! The filter is chosen from the first of these that is present:
 //!
-//! 1. [`LogConfig::filter`], the directives given with a command-line flag
-//!    such as `--log verona_core=debug,info`.
-//! 2. [`LogConfig::verbosity`], from `-v` and `-q` counts, when nonzero.
-//! 3. The [`LOG_ENV_VAR`] environment variable, then `RUST_LOG`.
-//! 4. `info`.
+//! 1. [`LogConfig::filter`], directives that a binary derives from its
+//!    command-line flags, such as `verona_core=debug,info`.
+//! 2. The [`LOG_ENV_VAR`] environment variable, then `RUST_LOG`, as
+//!    [`env_directives`] reads them. A value that is empty, only whitespace,
+//!    or not valid Unicode counts as unset.
+//! 3. `info`.
 //!
-//! Directives use the [`EnvFilter`] syntax.
+//! This crate does not map `-v` or `-q` flags to a level. A binary that has
+//! such flags maps them itself and passes the level as [`LogConfig::filter`],
+//! as the `verona` CLI does with `-v`, `-q` and `--log-level`.
+//!
+//! Directives use the [`EnvFilter`] syntax. This module is the one reader of
+//! the two log variables and of `NO_COLOR`. A host that picks its own
+//! default level asks [`env_directives`] whether the environment sets one.
 //!
 //! # Content and secrets
 //!
@@ -58,7 +65,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 /// The environment variable read for filter directives.
 pub const LOG_ENV_VAR: &str = "VERONA_LOG";
 
-/// The environment variable read when [`LOG_ENV_VAR`] is unset.
+/// The environment variable read when [`LOG_ENV_VAR`] is unset or empty.
 pub const FALLBACK_ENV_VAR: &str = "RUST_LOG";
 
 /// The target of every event that carries content. See [`record_content`].
@@ -67,7 +74,7 @@ pub const CONTENT_TARGET: &str = "verona::content";
 /// The text that replaces a redacted secret.
 pub const REDACTED: &str = "[REDACTED]";
 
-/// The directives used when no flag, verbosity, or environment variable sets
+/// The directives used when neither a flag nor an environment variable sets
 /// one.
 pub const DEFAULT_DIRECTIVES: &str = "info";
 
@@ -101,44 +108,11 @@ impl FileSink {
     }
 }
 
-/// A verbosity offset from `-v` and `-q` flags.
-///
-/// Zero means the flags were not given, so the environment decides. Each `-v`
-/// moves one level toward `trace` from `info`, and each `-q` one level toward
-/// `off`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Verbosity(i8);
-
-impl Verbosity {
-    /// The offset for `verbose` uses of `-v` and `quiet` uses of `-q`.
-    #[must_use]
-    pub fn from_counts(verbose: u8, quiet: u8) -> Self {
-        let offset = i16::from(verbose) - i16::from(quiet);
-        let clamped = offset.clamp(i16::from(i8::MIN), i16::from(i8::MAX));
-        Self(i8::try_from(clamped).unwrap_or_default())
-    }
-
-    /// The level this offset selects, or `None` for zero.
-    #[must_use]
-    pub fn level(self) -> Option<LevelFilter> {
-        match self.0 {
-            0 => None,
-            1 => Some(LevelFilter::DEBUG),
-            2.. => Some(LevelFilter::TRACE),
-            -1 => Some(LevelFilter::WARN),
-            -2 => Some(LevelFilter::ERROR),
-            ..=-3 => Some(LevelFilter::OFF),
-        }
-    }
-}
-
 /// Where the active filter directives came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterSource {
     /// [`LogConfig::filter`].
     Flag,
-    /// [`LogConfig::verbosity`].
-    Verbosity,
     /// [`LOG_ENV_VAR`] or [`FALLBACK_ENV_VAR`].
     Environment,
     /// [`DEFAULT_DIRECTIVES`].
@@ -304,9 +278,6 @@ pub struct LogConfig {
     /// Filter directives from a command-line flag. These win over everything
     /// else.
     pub filter: Option<String>,
-    /// The `-v`/`-q` offset. Used when [`LogConfig::filter`] is unset and the
-    /// offset is nonzero.
-    pub verbosity: Verbosity,
     /// The stderr format, or `None` to write nothing to stderr.
     pub stderr: Option<LogFormat>,
     /// Force ANSI colour on or off for human stderr output. `None` detects a
@@ -324,7 +295,6 @@ impl Default for LogConfig {
     fn default() -> Self {
         Self {
             filter: None,
-            verbosity: Verbosity::default(),
             stderr: Some(LogFormat::Human),
             ansi: None,
             file: None,
@@ -364,8 +334,8 @@ type Base = Layered<EnvFilter, Registry>;
 type BoxedLayer = Box<dyn Layer<Base> + Send + Sync>;
 
 impl LogConfig {
-    /// Chooses the filter directives. `env` is the value of [`LOG_ENV_VAR`],
-    /// or of [`FALLBACK_ENV_VAR`] when that is unset. Empty values count as
+    /// Chooses the filter directives. `env` is the value of the log
+    /// variables, as [`env_directives`] reads them. Empty values count as
     /// absent.
     #[must_use]
     pub fn resolve_filter(&self, env: Option<&str>) -> ResolvedFilter {
@@ -374,12 +344,6 @@ impl LogConfig {
             return ResolvedFilter {
                 directives: flag.to_owned(),
                 source: FilterSource::Flag,
-            };
-        }
-        if let Some(level) = self.verbosity.level() {
-            return ResolvedFilter {
-                directives: level.to_string().to_lowercase(),
-                source: FilterSource::Verbosity,
             };
         }
         if let Some(env) = env.filter(|s| non_empty(s)) {
@@ -432,11 +396,16 @@ impl LogConfig {
     /// # Errors
     ///
     /// [`InitError::InvalidFilter`] or [`InitError::OpenFile`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "verona-telemetry is the one reader of NO_COLOR"
+    )]
     pub fn build(&self) -> Result<Dispatch, InitError> {
         let ansi = self.ansi.unwrap_or_else(|| {
+            // This module owns `NO_COLOR`; nothing else in Verona reads it.
             io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
         });
-        self.build_inner(io::stderr, ansi, read_env().as_deref())
+        self.build_inner(io::stderr, ansi, env_directives().as_deref())
     }
 
     /// Builds a dispatcher that writes what would go to stderr to `writer`
@@ -532,11 +501,25 @@ impl fmt::Debug for ContentSummary<'_> {
     }
 }
 
-fn read_env() -> Option<String> {
-    [LOG_ENV_VAR, FALLBACK_ENV_VAR]
-        .into_iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .find(|v| !v.trim().is_empty())
+/// The filter directives the environment sets: the value of [`LOG_ENV_VAR`],
+/// or of [`FALLBACK_ENV_VAR`] when that is unset. A value that is empty, only
+/// whitespace, or not valid Unicode counts as unset. `None` means the
+/// environment sets no filter, and [`LogConfig::build`] then falls back to
+/// [`DEFAULT_DIRECTIVES`] unless a flag chose one.
+#[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "verona-telemetry is the one reader of VERONA_LOG and RUST_LOG"
+)]
+pub fn env_directives() -> Option<String> {
+    // This module owns the log variables. Hosts ask here rather than reading
+    // them, so that an empty value means the same thing everywhere.
+    first_directives([LOG_ENV_VAR, FALLBACK_ENV_VAR].map(|name| std::env::var(name).ok()))
+}
+
+/// The first of `values` that is set and not blank.
+fn first_directives(values: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    values.into_iter().flatten().find(|v| !v.trim().is_empty())
 }
 
 fn open_log_file(path: &Path) -> Result<File, InitError> {
@@ -738,10 +721,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn filter_precedence_is_flag_then_verbosity_then_env_then_default() {
+    fn filter_precedence_is_flag_then_env_then_default() {
         let mut config = LogConfig {
             filter: Some("warn".into()),
-            verbosity: Verbosity::from_counts(2, 0),
             ..LogConfig::default()
         };
         let env = Some("error");
@@ -756,11 +738,11 @@ pub(crate) mod tests {
         assert_eq!(
             config.resolve_filter(env),
             ResolvedFilter {
-                directives: "trace".into(),
-                source: FilterSource::Verbosity
+                directives: "error".into(),
+                source: FilterSource::Environment
             }
         );
-        config.verbosity = Verbosity::default();
+        config.filter = None;
         assert_eq!(
             config.resolve_filter(env),
             ResolvedFilter {
@@ -768,26 +750,74 @@ pub(crate) mod tests {
                 source: FilterSource::Environment
             }
         );
-        assert_eq!(
-            config.resolve_filter(Some("")),
-            ResolvedFilter {
-                directives: "info".into(),
-                source: FilterSource::Default
-            }
-        );
+        for env in [None, Some("")] {
+            assert_eq!(
+                config.resolve_filter(env),
+                ResolvedFilter {
+                    directives: "info".into(),
+                    source: FilterSource::Default
+                }
+            );
+        }
     }
 
     #[test]
-    fn verbosity_levels() {
-        let level = |v, q| Verbosity::from_counts(v, q).level();
-        assert_eq!(level(0, 0), None);
-        assert_eq!(level(1, 1), None);
-        assert_eq!(level(1, 0), Some(LevelFilter::DEBUG));
-        assert_eq!(level(5, 0), Some(LevelFilter::TRACE));
-        assert_eq!(level(0, 1), Some(LevelFilter::WARN));
-        assert_eq!(level(0, 2), Some(LevelFilter::ERROR));
-        assert_eq!(level(0, 9), Some(LevelFilter::OFF));
-        assert_eq!(level(255, 0), Some(LevelFilter::TRACE));
+    fn a_blank_log_variable_counts_as_unset_and_yields_to_the_fallback() {
+        let set = |value: &str| Some(value.to_owned());
+        assert_eq!(first_directives([set("debug"), set("trace")]), set("debug"));
+        assert_eq!(first_directives([set(""), set("trace")]), set("trace"));
+        assert_eq!(first_directives([set(" \t"), set("trace")]), set("trace"));
+        assert_eq!(first_directives([None, set("trace")]), set("trace"));
+        assert_eq!(first_directives([set(""), None]), None);
+        assert_eq!(first_directives([None, set("  ")]), None);
+        assert_eq!(first_directives([None, None]), None);
+    }
+
+    /// Runs this test binary again with blank log variables, so that
+    /// `env_directives` reads a real environment without mutating this
+    /// process's.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself with the log variables set in the child's environment"
+    )]
+    fn env_directives_reads_the_log_variables_of_the_process() {
+        const CHILD: &str = "VERONA_TELEMETRY_ENV_TEST_CHILD";
+        if let Some(expected) = std::env::var_os(CHILD) {
+            let expected = expected.into_string().expect("UTF-8 expectation");
+            assert_eq!(env_directives(), Some(expected).filter(|e| !e.is_empty()));
+            return;
+        }
+        let exe = std::env::current_exe().expect("current exe");
+        for (verona, rust, expected) in [
+            (Some(""), None, ""),
+            (Some("  "), Some(""), ""),
+            (Some(""), Some("debug"), "debug"),
+            (Some("trace"), Some("debug"), "trace"),
+        ] {
+            let mut command = std::process::Command::new(&exe);
+            command
+                .args([
+                    "--exact",
+                    "init::tests::env_directives_reads_the_log_variables_of_the_process",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, expected)
+                .env_remove(LOG_ENV_VAR)
+                .env_remove(FALLBACK_ENV_VAR);
+            for (name, value) in [(LOG_ENV_VAR, verona), (FALLBACK_ENV_VAR, rust)] {
+                if let Some(value) = value {
+                    command.env(name, value);
+                }
+            }
+            let output = command.output().expect("run child test");
+            assert!(
+                output.status.success(),
+                "child test with {LOG_ENV_VAR}={verona:?} {FALLBACK_ENV_VAR}={rust:?} failed:\n{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     #[test]
@@ -957,12 +987,8 @@ pub(crate) mod tests {
 
     #[test]
     fn file_sink_receives_redacted_lines() {
-        let dir = std::env::temp_dir().join(format!(
-            "verona-telemetry-test-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let path = dir.join("nested").join("verona.log");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("nested").join("verona.log");
         let secrets = Arc::new(SecretList::new());
         secrets.add("topsecretvalue");
         let config = LogConfig {
@@ -976,7 +1002,6 @@ pub(crate) mod tests {
         });
         assert_eq!(out, "", "stderr is off");
         let written = std::fs::read_to_string(&path).expect("log file written");
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(written.contains(r#""message":"to file""#), "{written}");
         assert!(written.contains(REDACTED), "{written}");
         assert!(!written.contains("topsecretvalue"), "{written}");
@@ -984,20 +1009,14 @@ pub(crate) mod tests {
 
     #[test]
     fn unopenable_file_is_reported() {
-        let dir = std::env::temp_dir().join(format!(
-            "verona-telemetry-dir-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = tempfile::tempdir().expect("temp dir");
         let config = LogConfig {
-            file: Some(FileSink::json(&dir)),
+            file: Some(FileSink::json(dir.path())),
             ..LogConfig::default()
         };
         let err = config
             .build_with_writer(Capture::default(), None)
             .expect_err("a directory is not a log file");
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(matches!(err, InitError::OpenFile { .. }), "{err}");
     }
 }

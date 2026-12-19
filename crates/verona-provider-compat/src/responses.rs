@@ -26,23 +26,25 @@ pub use compact::{CompactRequest, Compaction};
 use std::collections::BTreeMap;
 
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 use verona_content::{
     block::{ContentBlock, MediaSource},
     item::Role,
 };
 use verona_provider::{
     adapter::{
-        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+        WireDialect,
     },
     error::LowerError,
     http::{HttpClient, HttpConfig},
-    request::{CanonicalRequest, ModelId, ReasoningEffort, ToolSpec},
+    request::{CanonicalRequest, ToolSpec},
 };
 use verona_provider_openai::{
     client::{ClientError, ResponsesTransport},
     lower,
 };
+use verona_types::{ModelId, ReasoningEffort};
 
 /// Deployment setup errors. No model is contacted during setup.
 #[derive(Debug, Error)]
@@ -166,6 +168,10 @@ impl ProviderAdapter for OpenResponsesClient {
         self.models.get(model).copied().unwrap_or_default().caps
     }
 
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Responses
+    }
+
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
         let caps = self.capabilities(&request.model);
         if matches!(
@@ -195,8 +201,8 @@ impl ProviderAdapter for OpenResponsesClient {
                 match block {
                     ContentBlock::ToolCall(call) => {
                         if call.toolset.is_some()
-                            || call.id.is_empty()
-                            || call.id.chars().count() > 64
+                            || call.id.as_str().is_empty()
+                            || call.id.as_str().chars().count() > 64
                         {
                             return Err(unsupported("function namespace or call identifier"));
                         }
@@ -218,7 +224,7 @@ impl ProviderAdapter for OpenResponsesClient {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         self.transport.stream(&request, credentials, cancel)
     }

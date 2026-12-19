@@ -12,9 +12,10 @@ use verona_provider::adapter::SourceMap;
 use verona_store::{
     catalog::ModelIndexer,
     layout::{OBJECTS_DIR, ProjectStore},
-    objects::{FsObjectStore, MediaType, ObjectError, ObjectStore},
+    objects::{FsObjectStore, ObjectError, ObjectStore},
     schema::StoreOptions,
 };
+use verona_types::MediaType;
 
 #[tokio::test]
 async fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {
@@ -125,6 +126,7 @@ fn prepared_input(bytes: &[u8], map: Option<&[u8]>) -> (SessionEnv, Session, Inv
         control_revision_ref: epoch.defined_by,
         adapter_id: "fixture".into(),
         adapter_version: "1".into(),
+        wire_dialect: None,
         model_config_ref: writer
             .put_json(&json!({"model":"fixture"}))
             .expect("store fixture config"),

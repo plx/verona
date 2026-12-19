@@ -1,45 +1,44 @@
 //! Layer precedence, value inspection and offline validation through the CLI (#193).
 
 #![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process, with the parent's PATH"
+)]
 
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
-use verona_model::id::{IdGen, SessionId, SystemIdGen};
 
-struct Project(PathBuf);
+/// A temporary directory for one test, removed on drop.
+struct Project {
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
 
 impl Project {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "verona-config-cli-{}",
-            SystemIdGen.next_id::<SessionId>()
-        ));
+        let dir = tempfile::tempdir().expect("create temporary directory");
+        let root = dir.path().to_path_buf();
         fs::create_dir_all(root.join("work/.verona")).expect("create project");
         fs::create_dir_all(root.join("home/config")).expect("create user config");
-        Self(root)
+        Self { root, _dir: dir }
     }
 
     fn run(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
         cmd.env_clear()
-            .env("HOME", &self.0)
-            .env("VERONA_HOME", self.0.join("home"))
+            .env("HOME", &self.root)
+            .env("VERONA_HOME", self.root.join("home"))
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .arg("config")
             .arg("-C")
-            .arg(self.0.join("work"))
+            .arg(self.root.join("work"))
             .args(args);
         cmd
     }
 
     fn write(&self, file: &str, text: &str) {
-        fs::write(self.0.join(file), text).expect("write fixture");
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        fs::write(self.root.join(file), text).expect("write fixture");
     }
 }
 
@@ -191,6 +190,52 @@ fn overrides_and_explain_accept_quoted_key_segments() {
 }
 
 #[test]
+fn overrides_accept_equals_in_quoted_key_segments() {
+    let p = Project::new();
+    p.write(
+        "work/.verona/config.toml",
+        "[roles.\"a=b\"]\nmodel = \"file\"\n",
+    );
+    let key = r#"roles."a=b".model"#;
+    let flag = r#"roles."a=b".model=x"#;
+    let data = report(&mut p.run(&["explain", key, "-c", flag]), 0);
+    assert_eq!(data["key"], key);
+    let leaves = data["values"].as_array().unwrap();
+    assert_eq!(leaves.len(), 1);
+    assert_eq!(leaves[0]["key"], key);
+    assert_eq!(leaves[0]["value"], "x");
+    assert_eq!(leaves[0]["effective"]["layer"], "flags");
+    assert_eq!(leaves[0]["overridden"][0]["layer"], "project");
+
+    // The value is everything after the `=` that ends the key.
+    let shown = report(&mut p.run(&["show", "-c", "a.b=c=d", "-c", flag]), 0);
+    assert_eq!(shown["a"]["b"], "c=d");
+    assert_eq!(shown["roles"]["a=b"]["model"], "x");
+
+    // `config explain` names an override that it rejects by the override's
+    // text as written, which quotes the segment differently from the key.
+    let flag = "profiles.'a=b'=1";
+    let rejected = report(&mut p.run(&["explain", key, "-c", flag]), 1);
+    let error = rejected["error"].as_str().unwrap();
+    assert!(
+        error.contains(&format!(
+            "command-line override `{flag}` (flags layer): key `profiles.\"a=b\"`"
+        )),
+        "{error}"
+    );
+
+    // A quoted `=` with no `=` after the key is still a usage error.
+    let out = p
+        .run(&["show", "-c", r#""a=b""#])
+        .output()
+        .expect("execute CLI");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(out.stdout, b"");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains(r#"invalid key `"a`"#), "{stderr}");
+}
+
+#[test]
 fn merged_toml_and_json_preserve_arrays_dates_special_floats_and_empty_tables() {
     let p = Project::new();
     p.write(
@@ -236,6 +281,7 @@ fn offline_validation_reports_warnings_and_rejects_runtime_configuration_errors(
         "checks.after_edit=0",
         "credentials.anthropic.env=4",
         "permissions.rules=42",
+        "permissions.approval_timeout_ms=0",
     ] {
         let bad = report(&mut p.run(&["validate", "-c", setting]), 1);
         assert!(bad["error"].is_string(), "{setting}");
@@ -280,17 +326,69 @@ fn host_only_sections_validate_without_unknown_key_warnings() {
 }
 
 #[test]
+fn validation_warns_when_a_checkout_file_sets_a_host_only_section() {
+    let p = Project::new();
+    p.write("home/config/config.toml", "[sandbox]\nenabled = false\n");
+    p.write(
+        "work/.verona/config.toml",
+        "[roles]\n\n[sandbox]\nenabled = true\n\n[budgets.session]\ntokens = 5\n",
+    );
+    p.write(
+        "work/.verona/config.local.toml",
+        "web_search.hosted = true\n",
+    );
+    let warnings = report(&mut p.run(&["validate"]), 0)["warnings"].clone();
+    let warnings: Vec<&str> = warnings
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .map(|w| w.as_str().expect("text"))
+        .collect();
+    // Each file warns in section name order.
+    let expected = [
+        "/.verona/config.toml:6:2 (project layer): host-only section [budgets] is ignored \
+         in the project file; set it in the user or personal configuration file",
+        "/.verona/config.toml:3:2 (project layer): host-only section [sandbox] is ignored \
+         in the project file; set it in the user or personal configuration file",
+        "/.verona/config.local.toml:1:1 (local layer): host-only section [web_search] is \
+         ignored in the checkout-local file; set it in the user or personal configuration file",
+    ];
+    assert_eq!(warnings.len(), expected.len(), "{warnings:?}");
+    for (warning, expected) in warnings.iter().zip(expected) {
+        assert!(warning.ends_with(expected), "{warning}");
+    }
+
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert_eq!(text.matches("Warning: ").count(), 3, "{text}");
+    assert!(
+        text.contains("host-only section [sandbox] is ignored in the project file"),
+        "{text}"
+    );
+    assert!(text.ends_with("Configuration is valid.\n"), "{text}");
+
+    // The user file's [sandbox] alone does not warn.
+    fs::remove_file(p.root.join("work/.verona/config.toml")).expect("remove project file");
+    fs::remove_file(p.root.join("work/.verona/config.local.toml")).expect("remove local file");
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["warnings"], json!([]));
+}
+
+#[test]
 fn home_anchored_permission_validation_uses_the_headless_runtime_home() {
     let project = Project::new();
     project.write("home/config/config.toml", "[[permissions.rules]]\neffect='deny'\ntool={name='read'}\nargs=[{path={anchor='home',glob='private/**'}}]\n");
-    let missing = report(project.run(&["validate"]).env_remove("HOME"), 1);
-    assert_eq!(missing["valid"], false);
+    // A relative HOME gives no home directory, so the rule cannot be checked.
+    let relative = report(project.run(&["validate"]).env("HOME", "relative/home"), 1);
+    assert_eq!(relative["valid"], false);
     assert!(
-        missing["error"]
+        relative["error"]
             .as_str()
             .unwrap()
             .contains("home directory")
     );
+    // Without HOME, validation and runs both fall back to the account's home
+    // directory, as the storage roots do.
+    let unset = report(project.run(&["validate"]).env_remove("HOME"), 0);
+    assert_eq!(unset["valid"], true);
     let present = report(&mut project.run(&["validate"]), 0);
     assert_eq!(present["valid"], true);
 }
@@ -511,7 +609,7 @@ fn validation_warns_about_session_end_hooks_the_cli_never_runs() {
     assert!(text.ends_with("Configuration is valid.\n"), "{text}");
 
     p.write("home/config/config.toml", "");
-    fs::create_dir_all(p.0.join(".claude")).expect("create Claude home");
+    fs::create_dir_all(p.root.join(".claude")).expect("create Claude home");
     let claude = json!({"hooks":{
         "SessionEnd":[{"hooks":[{"type":"command","command":"echo done"}]}],
         "Stop":[{"hooks":[{"type":"command","command":"echo stopped"}]}]

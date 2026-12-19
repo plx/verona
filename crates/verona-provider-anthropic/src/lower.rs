@@ -42,8 +42,10 @@
 //! [`Rejection::Violations`], each a typed [`Violation`].
 //!
 //! Some rules depend on the model. [`ModelRules`] holds them; [`lower`] takes
-//! them from a built-in table of current models, and [`lower_with`] takes
-//! them from the caller.
+//! them from the catalog's table of models, and [`lower_with`] takes them
+//! from the caller. Which images and documents a model accepts, and how
+//! many, comes from a model catalog: [`lower_with_catalog`] takes it from
+//! the caller, and the other entry points read the bundled catalog.
 //!
 //! ```
 //! use serde_json::json;
@@ -69,12 +71,14 @@
 pub(crate) mod media;
 mod reasoning;
 
-use verona_catalog::anthropic::{Reasoning, ThinkingModes, base_model_id};
+use verona_catalog::anthropic::{ModelCapabilities, Reasoning, ThinkingModes, base_model_id};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::{Arc, LazyLock};
 
 use serde_json::{Map, Value};
+use verona_catalog::model::Catalog;
 use verona_content::block::{
     Citation, ContentBlock, OpaqueBlock, ProviderBinding, ReasoningBlock, ServerToolCallBlock,
     ServerToolResultBlock, TextBlock, ToolCallBlock, ToolCaller, ToolResultBlock,
@@ -83,9 +87,10 @@ use verona_content::item::Role as ItemRole;
 use verona_provider::adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation};
 use verona_provider::error::{LowerError, ProtocolError};
 use verona_provider::request::{
-    CacheBreakpoint, CacheTtl, CanonicalRequest, Provenance, ReasoningControls, ReasoningEffort,
-    ReasoningSummary, RequestItem, SourceRef, ToolChoice, ToolSpec,
+    CacheBreakpoint, CacheTtl, CanonicalRequest, Provenance, ReasoningControls, ReasoningSummary,
+    RequestItem, RequestSourceRef, ToolChoice, ToolSpec,
 };
+use verona_types::{ReasoningEffort, ToolCallId};
 
 use crate::wire::{
     API_VERSION, CacheControl, Caller, ContentBlockParam, CustomToolParam, Effort, MessageParam,
@@ -123,10 +128,11 @@ pub fn adapter_info() -> AdapterInfo {
 
 /// Messages API rules that differ by model.
 ///
-/// [`ModelRules::for_model`] knows the current models. An unknown model gets
-/// the most restrictive rules, so a request this adapter accepts is never one
-/// such a model is likely to reject. Thinking and effort use the catalog’s
-/// separate [reasoning capabilities](verona_catalog::anthropic::Reasoning).
+/// [`ModelRules::for_model`] reads them from the catalog's
+/// [model capabilities](ModelCapabilities). A model the catalog does not
+/// name gets the most restrictive rules, so a request this adapter accepts is
+/// never one such a model is likely to reject. Thinking and effort use the
+/// same entry's [reasoning capabilities](verona_catalog::anthropic::Reasoning).
 ///
 /// ```
 /// use verona_provider_anthropic::lower::ModelRules;
@@ -149,29 +155,16 @@ pub struct ModelRules {
 }
 
 impl ModelRules {
-    /// The rules for `model`, matched on its base id: a cloud prefix such as
-    /// `us.anthropic.`, a `@` or `:` version, a `-v1` suffix and a date
-    /// suffix are ignored.
+    /// The rules for `model` from its catalog entry, matched on its base id:
+    /// a cloud prefix such as `us.anthropic.`, a `@` or `:` version, a `-v1`
+    /// suffix and a date suffix are ignored.
     #[must_use]
     pub fn for_model(model: &str) -> Self {
-        let (assistant_prefill, forced_tool_choice, system_messages) = match base_model_id(model) {
-            "claude-fable-5-2" | "claude-mythos-5-2" | "claude-fable-5-1" | "claude-mythos-5-1"
-            | "claude-opus-5-5" | "claude-sonnet-5-5" => (false, false, true),
-            "claude-fable-5" | "claude-mythos-5" | "claude-opus-5" | "claude-haiku-5-5"
-            | "claude-opus-4-8" => (false, true, true),
-            "claude-sonnet-5"
-            | "claude-opus-4-7"
-            | "claude-opus-4-6"
-            | "claude-sonnet-4-6"
-            | "claude-mythos-preview" => (false, true, false),
-            "claude-opus-4-5" | "claude-sonnet-4-5" | "claude-haiku-4-5" => (true, true, false),
-            _ => (false, false, false),
-        };
-        Self {
-            assistant_prefill,
-            forced_tool_choice,
-            system_messages,
-        }
+        ModelCapabilities::for_model(model).map_or_else(Self::default, |model| Self {
+            assistant_prefill: model.assistant_prefill,
+            forced_tool_choice: model.forced_tool_choice,
+            system_messages: model.system_messages,
+        })
     }
 }
 
@@ -195,7 +188,7 @@ pub enum Violation {
     #[error("{model} does not accept a conversation that ends with an assistant turn ({at})")]
     AssistantPrefill {
         /// The last item.
-        at: SourceRef,
+        at: RequestSourceRef,
         /// The model.
         model: String,
     },
@@ -204,18 +197,18 @@ pub enum Violation {
     #[error("tool result for {call_id} in {at} follows other content in its message")]
     ToolResultNotFirst {
         /// The call the result answers.
-        call_id: String,
+        call_id: ToolCallId,
         /// The item with the result.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// A tool call id has characters the API rejects. It accepts ASCII
     /// letters, digits, `_` and `-`.
-    #[error("tool call id {call_id:?} in {at} has characters the API rejects")]
+    #[error("tool call id {:?} in {at} has characters the API rejects", .call_id.as_str())]
     InvalidToolCallId {
         /// The id.
-        call_id: String,
+        call_id: ToolCallId,
         /// The item with the call.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// A tool's name is not 1 to 128 ASCII letters, digits, `_` or `-`.
     #[error("tool name {name:?} in {at} is not 1 to 128 ASCII letters, digits, _ or -")]
@@ -223,7 +216,7 @@ pub enum Violation {
         /// The name.
         name: String,
         /// The tool definition.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// A native tool definition is not a JSON object.
     #[error("native tool {name} in {at} is not a JSON object")]
@@ -231,13 +224,13 @@ pub enum Violation {
         /// The tool's name.
         name: String,
         /// The tool definition.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// A media input cannot be included at this source.
     #[error("block {block} of {at}: {reason}")]
     Media {
         /// Canonical source of the input.
-        at: SourceRef,
+        at: RequestSourceRef,
         /// Canonical block position, including the containing tool result for nested media.
         block: usize,
         /// The media-specific problem.
@@ -255,7 +248,7 @@ pub enum Violation {
     #[error("block {block} of {at} is {kind}, which this adapter cannot send there")]
     UnsupportedBlock {
         /// The item.
-        at: SourceRef,
+        at: RequestSourceRef,
         /// The block's position in the item.
         block: usize,
         /// The block's kind, as [`ContentBlock::kind`] names it.
@@ -362,13 +355,18 @@ impl<T: fmt::Display> fmt::Display for Listed<'_, T> {
     }
 }
 
-/// Lower `request` with the rules [`ModelRules::for_model`] gives its model.
+/// Lower `request` with the rules [`ModelRules::for_model`] gives its model,
+/// checking media input against the bundled model catalog. See
+/// [`lower_with_catalog`] for another catalog.
 ///
-/// User messages and tool results accept images and documents supported by the
-/// bundled model catalog. Inline image bytes, dimensions, request-wide image
-/// count, inline PDF page totals and the complete encoded request size are
-/// checked locally. The provider resolves URL and Files API sources and checks
-/// the referenced content. Verona keeps those references in the wire request.
+/// User messages and tool results accept images and documents when the
+/// catalog lists the model with image or PDF input. Inline image bytes,
+/// dimensions, request-wide image count, inline PDF page totals and the
+/// complete encoded request size are checked locally. The image count and
+/// PDF page limit is 600 for a model whose catalog context window is at least
+/// 1,000,000 tokens, and 100 otherwise. The provider resolves URL and Files
+/// API sources and checks the referenced content. Verona keeps those
+/// references in the wire request.
 ///
 /// Reasoning controls map as follows:
 ///
@@ -391,23 +389,50 @@ impl<T: fmt::Display> fmt::Display for Listed<'_, T> {
 ///
 /// A [`Rejection`] when no valid request can be produced.
 pub fn lower(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
-    lower_with(request, ModelRules::for_model(request.model.as_str()))
+    lower_with_catalog(request, &bundled_catalog())
+}
+
+/// Lower `request` as [`lower`] does, but decide which media the model
+/// accepts, and the image count and PDF page limit, from `catalog`, such as
+/// a session's effective catalog after a refresh. [`lower`] is this
+/// function with the bundled catalog.
+///
+/// # Errors
+///
+/// As for [`lower`].
+pub fn lower_with_catalog(
+    request: &CanonicalRequest,
+    catalog: &Catalog,
+) -> Result<LoweredRequest, Rejection> {
+    request.validate().map_err(Rejection::Protocol)?;
+    Lowering::new(
+        request,
+        ModelRules::for_model(request.model.as_str()),
+        catalog,
+    )
+    .run()
 }
 
 /// Lower for a deployment without inline tool definitions (#223). Keep
 /// loaded tools in their portable manual form without disabling ordinary
-/// mid-conversation system messages on models that support them.
+/// mid-conversation system messages on models that support them. Media
+/// input is checked against the bundled model catalog.
 ///
 /// # Errors
 /// As for [`lower`].
 pub fn lower_with_manual_tools(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
     request.validate().map_err(Rejection::Protocol)?;
-    let mut lowering = Lowering::new(request, ModelRules::for_model(request.model.as_str()));
+    let mut lowering = Lowering::new(
+        request,
+        ModelRules::for_model(request.model.as_str()),
+        &bundled_catalog(),
+    );
     lowering.inline_tools = false;
     lowering.run()
 }
 
-/// Lower `request` with the given model rules. See [`lower`].
+/// Lower `request` with the given model rules. Media input is checked
+/// against the bundled model catalog. See [`lower`].
 ///
 /// # Errors
 ///
@@ -417,7 +442,16 @@ pub fn lower_with(
     rules: ModelRules,
 ) -> Result<LoweredRequest, Rejection> {
     request.validate().map_err(Rejection::Protocol)?;
-    Lowering::new(request, rules).run()
+    Lowering::new(request, rules, &bundled_catalog()).run()
+}
+
+/// The bundled model catalog, loaded once. If it cannot be loaded, which the
+/// catalog crate's tests rule out, the catalog is empty and no model accepts
+/// media.
+pub(crate) fn bundled_catalog() -> Arc<Catalog> {
+    static BUNDLED: LazyLock<Arc<Catalog>> =
+        LazyLock::new(|| Arc::new(verona_catalog::snapshot::bundled().unwrap_or_default()));
+    Arc::clone(&BUNDLED)
 }
 
 /// Where a cache breakpoint lands in the body, in the order the API renders
@@ -434,7 +468,7 @@ enum Slot {
 
 /// A cache breakpoint waiting to be placed.
 struct Mark<'a> {
-    source: &'a SourceRef,
+    source: &'a RequestSourceRef,
     ttl: CacheTtl,
     slot: Slot,
 }
@@ -460,11 +494,11 @@ struct Lowering<'a> {
     media: media::MediaInput,
     /// The toolset of every toolset member call in the request, by call id,
     /// for its result to echo.
-    toolsets: HashMap<&'a str, &'a str>,
+    toolsets: HashMap<&'a ToolCallId, &'a str>,
 }
 
 impl<'a> Lowering<'a> {
-    fn new(request: &'a CanonicalRequest, rules: ModelRules) -> Self {
+    fn new(request: &'a CanonicalRequest, rules: ModelRules, catalog: &Catalog) -> Self {
         Self {
             request,
             rules,
@@ -474,16 +508,15 @@ impl<'a> Lowering<'a> {
             protocol: Vec::new(),
             violations: Vec::new(),
             marks: Vec::new(),
-            media: media::MediaInput::new(request),
+            media: media::MediaInput::new(request, catalog),
             toolsets: request
                 .items
                 .iter()
                 .flat_map(|item| &item.item.content)
                 .filter_map(|block| match block {
-                    ContentBlock::ToolCall(call) => call
-                        .toolset
-                        .as_deref()
-                        .map(|toolset| (call.id.as_str(), toolset)),
+                    ContentBlock::ToolCall(call) => {
+                        call.toolset.as_deref().map(|toolset| (&call.id, toolset))
+                    }
                     _ => None,
                 })
                 .collect(),
@@ -581,7 +614,7 @@ impl<'a> Lowering<'a> {
                 limit: media::MAX_REQUEST_BYTES,
             }]));
         }
-        let order: HashMap<&SourceRef, usize> = request
+        let order: HashMap<&RequestSourceRef, usize> = request
             .sources()
             .enumerate()
             .map(|(position, source)| (source, position))
@@ -601,7 +634,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Record a material change to `source` (block `block` of it, if given).
-    fn record(&mut self, source: &SourceRef, block: Option<usize>, change: Change) {
+    fn record(&mut self, source: &RequestSourceRef, block: Option<usize>, change: Change) {
         self.transformations.push(Transformation {
             source: source.clone(),
             block,
@@ -609,7 +642,7 @@ impl<'a> Lowering<'a> {
         });
     }
 
-    fn omit(&mut self, source: &SourceRef, block: Option<usize>, reason: impl Into<String>) {
+    fn omit(&mut self, source: &RequestSourceRef, block: Option<usize>, reason: impl Into<String>) {
         self.record(
             source,
             block,
@@ -990,7 +1023,7 @@ impl<'a> Lowering<'a> {
 
     fn lower_text(
         &mut self,
-        source: &SourceRef,
+        source: &RequestSourceRef,
         position: usize,
         text: &TextBlock,
         role: Role,
@@ -1060,11 +1093,11 @@ impl<'a> Lowering<'a> {
 
     fn lower_tool_call(
         &mut self,
-        source: &SourceRef,
+        source: &RequestSourceRef,
         position: usize,
         call: &ToolCallBlock,
     ) -> ContentBlockParam {
-        if !is_valid_tool_call_id(&call.id) {
+        if !is_valid_tool_call_id(call.id.as_str()) {
             self.violations.push(Violation::InvalidToolCallId {
                 call_id: call.id.clone(),
                 at: source.clone(),
@@ -1083,7 +1116,7 @@ impl<'a> Lowering<'a> {
             Value::Object(Map::new())
         };
         ContentBlockParam::ToolUse(ToolUseParam {
-            id: call.id.clone(),
+            id: call.id.to_string(),
             name: call.name.clone(),
             input,
             caller: call.caller.as_ref().map(wire_caller),
@@ -1132,12 +1165,12 @@ impl<'a> Lowering<'a> {
             }
         }
         ContentBlockParam::ToolResult(ToolResultParam {
-            tool_use_id: result.call_id.clone(),
+            tool_use_id: result.call_id.to_string(),
             content,
             is_error: result.is_error,
             toolset_name: self
                 .toolsets
-                .get(result.call_id.as_str())
+                .get(&result.call_id)
                 .map(|toolset| (*toolset).to_owned()),
             cache_control: None,
         })
@@ -1145,7 +1178,7 @@ impl<'a> Lowering<'a> {
 
     fn lower_server_call(
         &mut self,
-        source: &SourceRef,
+        source: &RequestSourceRef,
         position: usize,
         call: &ServerToolCallBlock,
     ) -> Option<ContentBlockParam> {
@@ -1161,7 +1194,7 @@ impl<'a> Lowering<'a> {
             return None;
         }
         Some(ContentBlockParam::ServerToolUse(ServerToolUseParam {
-            id: call.id.clone(),
+            id: call.id.to_string(),
             name: call.name.clone(),
             input: call.input.clone(),
             caller: call.caller.as_ref().map(wire_caller),
@@ -1171,7 +1204,7 @@ impl<'a> Lowering<'a> {
 
     fn lower_server_result(
         &mut self,
-        source: &SourceRef,
+        source: &RequestSourceRef,
         position: usize,
         result: &ServerToolResultBlock,
     ) -> Option<ContentBlockParam> {
@@ -1188,12 +1221,15 @@ impl<'a> Lowering<'a> {
         }
         let mut raw = Map::new();
         raw.insert("type".into(), Value::String(result.result_type.clone()));
-        raw.insert("tool_use_id".into(), Value::String(result.call_id.clone()));
+        raw.insert(
+            "tool_use_id".into(),
+            Value::String(result.call_id.to_string()),
+        );
         raw.insert("content".into(), result.content.clone());
         if let Some(caller) = &result.caller {
             let mut wire = Map::new();
             wire.insert("type".into(), Value::String(caller.tool_type.clone()));
-            wire.insert("tool_id".into(), Value::String(caller.call_id.clone()));
+            wire.insert("tool_id".into(), Value::String(caller.call_id.to_string()));
             raw.insert("caller".into(), Value::Object(wire));
         }
         Some(ContentBlockParam::Raw(Value::Object(raw)))
@@ -1238,7 +1274,7 @@ impl<'a> Lowering<'a> {
                     for (call_id, origin) in tool_uses(draft) {
                         if !answered.contains(call_id) {
                             self.protocol.push(ProtocolError::ToolCallWithoutResult {
-                                call_id: call_id.to_owned(),
+                                call_id: ToolCallId::from(call_id),
                                 at: source(origin),
                             });
                         }
@@ -1256,8 +1292,8 @@ impl<'a> Lowering<'a> {
                             after_other_content = true;
                             continue;
                         };
-                        let call_id = result.tool_use_id.clone();
-                        if !called.contains(call_id.as_str()) {
+                        let call_id = ToolCallId::from(result.tool_use_id.as_str());
+                        if !called.contains(result.tool_use_id.as_str()) {
                             self.protocol.push(ProtocolError::OrphanToolResult {
                                 call_id,
                                 at: source(*origin),
@@ -1347,7 +1383,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Queue a cache breakpoint at `slot`.
-    fn mark(&mut self, source: &'a SourceRef, breakpoint: CacheBreakpoint, slot: Slot) {
+    fn mark(&mut self, source: &'a RequestSourceRef, breakpoint: CacheBreakpoint, slot: Slot) {
         self.marks.push(Mark {
             source,
             ttl: breakpoint.ttl,
@@ -1356,7 +1392,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Record a breakpoint that had no block to sit on.
-    fn drop_unplaced(&mut self, source: &SourceRef, breakpoint: Option<CacheBreakpoint>) {
+    fn drop_unplaced(&mut self, source: &RequestSourceRef, breakpoint: Option<CacheBreakpoint>) {
         if breakpoint.is_some() {
             self.drop_breakpoint(
                 source,
@@ -1366,7 +1402,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Record a requested cache breakpoint that is not sent.
-    fn drop_breakpoint(&mut self, source: &SourceRef, reason: impl Into<String>) {
+    fn drop_breakpoint(&mut self, source: &RequestSourceRef, reason: impl Into<String>) {
         self.record(
             source,
             None,
@@ -1565,7 +1601,7 @@ mod tests {
 
     const MODEL: &str = "claude-opus-5-5";
 
-    fn function_tool(source: &str, name: &str) -> ToolDefinition {
+    fn function_tool(source: impl Into<RequestSourceRef>, name: &str) -> ToolDefinition {
         ToolDefinition::function(
             source,
             name,
@@ -1750,7 +1786,7 @@ mod tests {
         }
         assert_eq!(
             lowered.unaccounted_sources(request),
-            Vec::<&SourceRef>::new()
+            Vec::<&RequestSourceRef>::new()
         );
         lowered
     }
@@ -2319,6 +2355,10 @@ mod tests {
                     at: "e2".into(),
                 },
             ]
+        );
+        assert_eq!(
+            violations(&request)[1].to_string(),
+            r#"tool call id "call.1" in e2 has characters the API rejects"#
         );
         assert!(is_valid_tool_name(&"x".repeat(128)));
         assert!(!is_valid_tool_name(&"x".repeat(129)));

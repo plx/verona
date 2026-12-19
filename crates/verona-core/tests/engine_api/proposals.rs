@@ -133,7 +133,7 @@ async fn a_rejected_finish_is_still_discoverable_after_success_and_cold_replay()
         .permissions(scheduler)
         .interactive_approvals()
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle.submit(message(&handle)).await.unwrap();
     approve_lifecycle(
         &handle,
@@ -153,7 +153,7 @@ async fn a_rejected_finish_is_still_discoverable_after_success_and_cold_replay()
     check_history(&handle.reader(), end);
     drop((handle, engine));
 
-    let project = fixture.0.join("data");
+    let project = fixture.root.join("data");
     let db = project.join(session_file(&id));
     let env = SessionEnv::new(
         Arc::new(SqliteJournal::open_read_only(&db, &StoreOptions::default()).unwrap()),

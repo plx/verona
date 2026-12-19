@@ -14,10 +14,11 @@ use verona_model::{
     refs::ActorRef,
     transition::{self, Append},
 };
-use verona_provider::request::{RequestItem, SystemBlock, ToolLoad};
-use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
+use verona_provider::request::{PreambleSource, RequestItem, SystemBlock, ToolLoad};
+use verona_store::objects::{ObjectError, ObjectStore};
+use verona_types::MediaType;
 
-const INDEX_SOURCE: &str = "preamble:capability-index";
+const INDEX_SOURCE: PreambleSource<'static> = PreambleSource::Block("capability-index");
 
 /// Invalid definitions or failures recording a manual or its load.
 #[derive(Debug, Error)]
@@ -51,14 +52,14 @@ pub fn store_manual(
     manual.validate()?;
     let bytes = serde_json::to_vec(manual)?;
     let object = store.put(&MediaType::JSON, &bytes)?;
-    Ok(ObjectRef::from_digest(*object.meta.digest.as_bytes()))
+    Ok(object.meta.object_ref())
 }
 
 fn read_manual(
     store: &dyn ObjectStore,
     reference: ObjectRef,
 ) -> Result<Manual, CapabilityRecordError> {
-    let object = store.get(&Digest::from_bytes(*reference.digest()))?;
+    let object = store.get(reference.as_digest())?;
     let manual: Manual = serde_json::from_slice(&object.bytes)?;
     manual.validate()?;
     Ok(manual)
@@ -116,7 +117,7 @@ impl RequestPreamble {
             },
         )?;
         let object = store.put(&MediaType::JSON, &serde_json::to_vec(&snapshot)?)?;
-        let reference = ObjectRef::from_digest(*object.meta.digest.as_bytes());
+        let reference = object.meta.object_ref();
         self.set_index(next);
         self.skill_catalog_ref = Some(reference);
         Ok(reference)
@@ -130,7 +131,7 @@ impl RequestPreamble {
                 .base
                 .system
                 .iter_mut()
-                .find(|b| b.source.as_str() == INDEX_SOURCE)
+                .find(|b| b.source.as_preamble() == Some(INDEX_SOURCE))
             {
                 *old = block;
             } else {
@@ -211,7 +212,7 @@ pub(crate) fn materialize(
     reference: ObjectRef,
 ) -> Result<RequestItem, MaterializeError> {
     let object = store
-        .get(&Digest::from_bytes(*reference.digest()))
+        .get(reference.as_digest())
         .map_err(|e| MaterializeError(e.to_string()))?;
     decode_document(&object.bytes, entry, action)
 }

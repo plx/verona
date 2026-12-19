@@ -15,6 +15,7 @@ use verona_permissions::{
     matcher::Decision,
     rule::Effect,
 };
+use verona_types::ModelId;
 
 use super::super::{Disposition as Use, Record, Request, ResultRecord, Subject, hash, records};
 use super::{ConsultationError, Session, Settings, Skip};
@@ -248,7 +249,7 @@ impl Group {
             revision: settings.revision.clone(),
             model: self.dataset.model.clone(),
             split: Split::Development,
-            policies: vec![settings.policy()?],
+            policies: vec![settings.policy()],
             cases: vec![],
         };
         let mut observations = BTreeMap::new();
@@ -258,7 +259,7 @@ impl Group {
                 || job.identity.rendered_hash != request.state_hash.to_string()
                 || job.identity.builder_version != request.builder_version
                 || job.policy.questions() != [request.question]
-                || request.model != plan.model
+                || plan_model(request.model.as_ref()) != plan.model
             {
                 return Err(mismatch());
             }
@@ -273,6 +274,12 @@ impl Group {
         });
         Ok(self.dataset)
     }
+}
+
+/// The model as an evaluation plan names it, which is empty when no provider
+/// could serve the role.
+fn plan_model(model: Option<&ModelId>) -> &str {
+    model.map_or("", ModelId::as_str)
 }
 
 /// Export private observations up to the applied session head. A cold reopen
@@ -302,11 +309,12 @@ pub fn export(session: &Session) -> Result<Vec<Dataset>, ConsultationError> {
     for (event, mut request) in prepared {
         let capture = request.capture.take().ok_or_else(mismatch)?;
         let operation = request.subject.operation().ok_or_else(mismatch)?;
-        let key = hash(&(&capture.settings, &request.model, &request.config))?;
+        let model = plan_model(request.model.as_ref());
+        let key = hash(&(&capture.settings, model, &request.config))?;
         let group = groups.entry(key).or_insert_with(|| Group {
             dataset: Dataset {
                 settings: capture.settings.clone(),
-                model: request.model.clone(),
+                model: model.to_owned(),
                 sampling: vec![],
                 evaluation: None,
             },

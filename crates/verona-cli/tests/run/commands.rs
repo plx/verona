@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[tokio::test]
 async fn command_argument_reaches_the_provider_as_a_plain_expansion() {
     let f = Fixture::new();
-    let dir = f.0.join(".verona/commands");
+    let dir = f.root.join(".verona/commands");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("greet.md"),
@@ -56,11 +56,11 @@ async fn the_headless_contract_needs_a_valid_result_and_an_authorized_finish() {
         (true, true, false),
     ] {
         let f = Fixture::new();
-        let dir = f.0.join(".verona/commands");
+        let dir = f.root.join(".verona/commands");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("review.md"),"---\ndescription: Review\ntool_grants: [scope_finish]\nresult_contract: {type: boolean}\n---\nReview the branch.").unwrap();
         if denied {
-            let config = f.0.join("home/config");
+            let config = f.root.join("home/config");
             std::fs::create_dir_all(&config).unwrap();
             std::fs::write(
                 config.join("config.toml"),

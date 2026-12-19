@@ -924,7 +924,7 @@ async fn fold_trace_records_the_complete_selected_group_and_elision_counts() {
     assert_eq!(
         sent.iter()
             .flat_map(|item| item.item.tool_results())
-            .filter(|result| result.call_id == "scope")
+            .filter(|result| result.call_id.as_str() == "scope")
             .count(),
         1
     );

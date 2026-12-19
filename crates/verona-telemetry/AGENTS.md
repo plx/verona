@@ -7,8 +7,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns log setup and the redaction hook
   (`crates/verona-telemetry/src/init.rs`), span names and fields, the OTLP
   export and the usage report.
-- Reads `VERONA_LOG`, `RUST_LOG` and `NO_COLOR`; nothing else does. Today
-  the CLI's `install_logging` also checks the two log variables (#752).
+- Reads `VERONA_LOG`, `RUST_LOG` and `NO_COLOR`; nothing else does. A
+  host asks `env_directives` for the log filter.
 - `SecretList` is one of three secret scrubbers. #755 keeps one.
 
 ## Rules
@@ -39,7 +39,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `Outcome` (`crates/verona-telemetry/src/span.rs`) is a span's outcome,
   not `verona_model::outcome::Outcome`.
 - `SecretList` holds its values as `String` until #755. `UsageReport` keys
-  projects, roles, providers and models by `String` (#784, #759).
+  roles, providers and models by `verona_types::{RoleId, ProviderId,
+  ModelId}`, and projects by `String` until #784.
 
 ## Tests
 

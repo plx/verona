@@ -48,35 +48,19 @@ use verona_model::epoch::{Epoch, EpochReason};
 use verona_model::event::{Attribution, DecodeError, JournalEvent, RawEvent, SessionEvent};
 use verona_model::id::{EventId, Id, IdGen, MessageId, ObjectRef, Seq, SessionId};
 use verona_model::message::MessageReceived;
-use verona_model::refs::{ActorRef, EventRef, SourceRef, Timestamp};
+use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::session::SessionCreated;
 use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::command::CommandId as ClientCommandId;
-use verona_store::journal::{Journal, JournalError, UnixMillis};
-use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
+use verona_store::journal::{Journal, JournalError};
+use verona_store::layout::ProjectStore;
+use verona_store::objects::{ObjectError, ObjectStore};
 use verona_telemetry::export::{Batch, Writer};
+use verona_types::MediaType;
+use verona_types::time::{Clock, SystemClock};
 
 use crate::prepare::RequestPreamble;
-
-/// A source of the time an event is recorded at.
-///
-/// Event order never depends on it (spec 2): the journal's sequence numbers
-/// order events. It is a trait so that tests can fix the times they record.
-pub trait Clock: Send + Sync + fmt::Debug {
-    /// The current time.
-    fn now(&self) -> Timestamp;
-}
-
-/// The system's wall clock.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(UnixMillis::now().0)
-    }
-}
 
 /// What a session needs from the world: where its events and objects go,
 /// where fresh ids come from, and the time.
@@ -101,6 +85,20 @@ impl SessionEnv {
             store,
             ids: Arc::new(verona_model::id::SystemIdGen),
             clock: Arc::new(SystemClock),
+        }
+    }
+
+    /// An environment over one project's sessions and objects that shares
+    /// the project store's id source and clock, so that the events a session
+    /// commits and the lifecycle events the store commits itself
+    /// (`verona_store::sessions`) take ids and times from one place.
+    #[must_use]
+    pub fn for_project(project: &Arc<ProjectStore>) -> Self {
+        Self {
+            journal: project.clone(),
+            store: project.objects().clone(),
+            ids: project.ids().clone(),
+            clock: project.clock().clone(),
         }
     }
 
@@ -272,6 +270,9 @@ pub struct Session {
     epoch: Option<Epoch>,
     pub(crate) notices: tokio::sync::broadcast::Sender<crate::api::Notice>,
     command: Option<(verona_model::id::CommandId, ClientCommandId)>,
+    /// Set once an engine owns this writer. Its commits then run only on
+    /// blocking threads, and debug builds check each one (#793).
+    pub(crate) off_workers: bool,
 }
 
 impl fmt::Debug for Session {
@@ -314,6 +315,7 @@ impl Session {
             archive: None,
             plan_cache: (Seq::ZERO, verona_tools_session::plan::Plan::default()),
             notices: tokio::sync::broadcast::channel(256).0,
+            off_workers: false,
         }
     }
 
@@ -413,6 +415,9 @@ impl Session {
         &mut self,
         drafts: Vec<EventDraft>,
     ) -> Result<Vec<RawEvent>, SessionError> {
+        if self.off_workers {
+            crate::api::assert_blocking_allowed();
+        }
         let expected = self.head();
         let mut spans = Batch::default();
         if self.trace.is_some() {
@@ -435,11 +440,7 @@ impl Session {
         self.epoch = epoch;
         if let Some(trace) = &mut self.trace {
             trace.commit(spans, |key| {
-                self.env
-                    .store
-                    .get(&Digest::from_bytes(*key.digest()))
-                    .ok()
-                    .map(|o| o.bytes)
+                self.env.store.get(key.as_digest()).ok().map(|o| o.bytes)
             });
         }
         let _ = self
@@ -805,7 +806,7 @@ impl Session {
     /// When the store fails.
     pub fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<ObjectRef, SessionError> {
         let outcome = self.env.store.put(media_type, bytes)?;
-        Ok(ObjectRef::from_digest(*outcome.meta.digest.as_bytes()))
+        Ok(outcome.meta.object_ref())
     }
 
     /// Stores the JSON of `value` and returns its reference.
@@ -1023,6 +1024,46 @@ mod tests {
             session.commit(pending).unwrap();
             assert_eq!(writes.load(Ordering::SeqCst), 1);
         });
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn an_engine_session_commits_only_where_blocking_is_allowed() {
+        fn rename(session: &mut Session, title: &str) {
+            session
+                .commit(vec![EventDraft::new(
+                    session.next_id(),
+                    ActorRef::User,
+                    Payload::SessionRenamed(SessionRenamed {
+                        title: title.into(),
+                    }),
+                )])
+                .unwrap();
+        }
+        let session = Session::create(env()).unwrap();
+        // The check skips a session no engine owns.
+        let mut session = tokio::spawn(async move {
+            let mut session = session;
+            rename(&mut session, "On a worker");
+            session
+        })
+        .await
+        .unwrap();
+        session.off_workers = true;
+        let mut session = tokio::task::spawn_blocking(move || {
+            rename(&mut session, "On a blocking thread");
+            session
+        })
+        .await
+        .unwrap();
+        let panic = tokio::spawn(async move { rename(&mut session, "On a worker again") })
+            .await
+            .unwrap_err()
+            .into_panic();
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"blocking store work ran on an async worker; run it in spawn_blocking")
+        );
     }
 
     #[test]

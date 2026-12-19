@@ -1,6 +1,10 @@
 //! The real decision-import CLI against synthetic public hook examples (#550).
 
 #![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process"
+)]
 
 use serde_json::{Value, json};
 use std::{

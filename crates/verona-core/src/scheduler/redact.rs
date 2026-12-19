@@ -6,11 +6,14 @@ use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde_json::Value;
 use verona_telemetry::init::{REDACTED, Redact, SecretList};
 use verona_tools::result::{ClientRendering, ToolContent, ToolResult};
+use verona_types::MediaType;
 
 pub(super) fn result(secrets: &SecretList, mut output: ToolResult) -> ToolResult {
     if secrets.is_empty() {
         return output;
     }
+    // These matches name every variant, so a new content type or rendering
+    // fails to compile here until it has its own credential scan.
     for part in &mut output.content {
         match part {
             ToolContent::Text { text } => redact_string(secrets, text),
@@ -30,8 +33,6 @@ pub(super) fn result(secrets: &SecretList, mut output: ToolResult) -> ToolResult
                     redact_string(secrets, title);
                 }
             }
-            // A new content type needs its own credential scan before it can leave the process.
-            _ => *part = ToolContent::text(REDACTED),
         }
     }
     if let Some(value) = &mut output.structured {
@@ -47,7 +48,6 @@ pub(super) fn result(secrets: &SecretList, mut output: ToolResult) -> ToolResult
                 redact_string(secrets, &mut file.unified);
             }
         }
-        Some(_) => output.rendering = None,
         None => {}
     }
     output
@@ -61,8 +61,9 @@ fn attachment_matches(secrets: &SecretList, media_type: &str, data: &str) -> boo
     let Ok(bytes) = BASE64_STANDARD.decode(data) else {
         return true;
     };
-    let mime = media_type.split(';').next().unwrap_or(media_type).trim();
-    let pdf = mime.eq_ignore_ascii_case("application/pdf") || bytes.starts_with(b"%PDF-");
+    let pdf = MediaType::new(media_type)
+        .is_ok_and(|media_type| media_type.is(&MediaType::APPLICATION_PDF))
+        || bytes.starts_with(b"%PDF-");
     secrets.contains_bytes(&bytes)
         || (pdf
             && verona_tools_fs::documents::pdf_text_matches(&bytes, |page| {
@@ -201,5 +202,41 @@ mod tests {
                 .unwrap()
                 .contains("fake_token")
         );
+    }
+
+    #[test]
+    fn every_content_and_rendering_variant_keeps_its_redaction() {
+        use crate::r#loop::{FIXTURE_SECRET, every_tool_output};
+
+        let secrets = SecretList::new();
+        secrets.add_credential(FIXTURE_SECRET);
+        let content = vec![
+            ToolContent::text("text [REDACTED]"),
+            // The image's decoded bytes hold the credential, so it is withheld.
+            ToolContent::text(REDACTED),
+            ToolContent::Document {
+                media_type: "text/plain".into(),
+                data: BASE64_STANDARD.encode("plain document"),
+                title: "[REDACTED].txt".into(),
+            },
+        ];
+        let renderings = [
+            ClientRendering::Text {
+                text: "text [REDACTED]".into(),
+            },
+            ClientRendering::Markdown {
+                text: "*[REDACTED]*".into(),
+            },
+            ClientRendering::Diff {
+                files: vec![FileDiff::new("[REDACTED].rs", "+[REDACTED]\n")],
+            },
+        ];
+        let results = every_tool_output();
+        assert_eq!(results.len(), renderings.len());
+        for (output, rendering) in results.into_iter().zip(renderings) {
+            let clean = result(&secrets, output);
+            assert_eq!(clean.content, content);
+            assert_eq!(clean.rendering, Some(rendering));
+        }
     }
 }

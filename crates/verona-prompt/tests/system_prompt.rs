@@ -11,8 +11,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use verona_prompt::system::{
-    EnvironmentFacts, GitState, ModelFamily, SystemPrompt, SystemPromptInput, ToolGuidance,
-    assemble, system_registry,
+    EnvironmentFacts, GitFacts, GitState, ModelFamily, SystemPrompt, SystemPromptInput,
+    ToolGuidance, assemble, system_registry,
 };
 
 fn input(family: &str) -> SystemPromptInput {
@@ -43,7 +43,7 @@ fn input(family: &str) -> SystemPromptInput {
             working_directory: PathBuf::from("/home/dev/project"),
             platform: "linux".to_owned(),
             date: "2026-12-10".to_owned(),
-            git: Some(GitState {
+            git: GitFacts::Repository(GitState {
                 branch: Some("main".to_owned()),
                 commit: Some("4f2a9c1".to_owned()),
                 uncommitted_changes: false,
@@ -77,7 +77,7 @@ fn check_snapshot(family: &str) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/snapshots")
         .join(format!("system_prompt_{family}.txt"));
-    if std::env::var_os("VERONA_UPDATE_SNAPSHOTS").is_some() {
+    if verona_testkit::env::flag("VERONA_UPDATE_SNAPSHOTS") {
         fs::write(&path, &actual).expect("write snapshot");
         return;
     }

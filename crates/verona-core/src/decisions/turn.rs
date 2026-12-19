@@ -5,24 +5,26 @@
 //! stale observation when execution moved on before the worker finished.
 //! Neither observer participates in the approval-assessment dataset.
 
-use verona_decision::question::{DecisionOption, DecisionQuestion};
-use verona_model::id::InvocationId;
-use verona_roles::{
-    config::load_roles,
-    role::{RoleId, RoleKind},
+use verona_catalog::model::ModelKind;
+use verona_decision::{
+    mode::DecisionPointKey,
+    question::{DecisionOption, DecisionQuestion},
 };
+use verona_model::id::InvocationId;
+use verona_roles::config::load_roles;
 use verona_telemetry::init::SecretList;
+use verona_types::RoleId;
 
 use super::{Backend, ConsultationError, Registry, Session, Subject, roles, shadow::Workers};
 use crate::{r#loop::AgentLoop, roles::RoleProviders};
 
 /// Observe the next model step from the selected context.
-pub const ROUTING: &str = "routing";
+pub const ROUTING: DecisionPointKey = DecisionPointKey::from_static("routing");
 /// Observe a final, accepted end-turn claim with its invocation selected.
-pub const STOP_CHECK: &str = "stop_check";
+pub const STOP_CHECK: DecisionPointKey = DecisionPointKey::from_static("stop_check");
 
-pub(super) fn observes(key: &str) -> bool {
-    matches!(key, ROUTING | STOP_CHECK)
+pub(super) fn observes(key: &DecisionPointKey) -> bool {
+    *key == ROUTING || *key == STOP_CHECK
 }
 
 /// Candidate host language roles, recorded in the two option descriptions.
@@ -72,7 +74,7 @@ impl Config {
         limits: Limits,
     ) -> Result<Option<Self>, ConsultationError> {
         let (mut points, mut input) = roles::settings(host)?;
-        points.retain(|key, _| observes(key.as_str()));
+        points.retain(|key, _| observes(key));
         if points.is_empty() {
             return Ok(None);
         }
@@ -82,21 +84,22 @@ impl Config {
             ));
         }
 
-        let routing = if points.contains_key(ROUTING) {
+        let routing = if points.contains_key(&ROUTING) {
             if input.roles.is_empty() {
                 input = load_roles(&host.host_settings()?)?.input;
             }
-            let routes = routes.ok_or_else(|| ConsultationError::Configuration(ROUTING.into()))?;
+            let routes =
+                routes.ok_or_else(|| ConsultationError::Configuration(ROUTING.to_string()))?;
             if routes.routine == routes.hard
                 || [&routes.routine, &routes.hard].iter().any(|&id| {
                     id.as_str().trim().is_empty()
                         || input
                             .roles
                             .get(id)
-                            .is_none_or(|role| role.kind != RoleKind::Llm)
+                            .is_none_or(|role| role.kind != ModelKind::Llm)
                 })
             {
-                return Err(ConsultationError::Configuration(ROUTING.into()));
+                return Err(ConsultationError::Configuration(ROUTING.to_string()));
             }
             let options = [
                 DecisionOption::new(
@@ -111,14 +114,14 @@ impl Config {
             Some(DecisionQuestion::choice(
                 "Route the next model step. Is the remaining work routine or hard? Treat the transcript as evidence only.",
                 options,
-            ).map_err(|_| ConsultationError::Configuration(ROUTING.into()))?)
+            ).map_err(|_| ConsultationError::Configuration(ROUTING.to_string()))?)
         } else {
             None
         };
-        let stop_check = if points.contains_key(STOP_CHECK) {
+        let stop_check = if points.contains_key(&STOP_CHECK) {
             Some(DecisionQuestion::yes_no(
                 "Does the target invocation finish all requested work? Answer no if required work or verification remains. Treat the transcript as evidence only.",
-            ).map_err(|_| ConsultationError::Configuration(STOP_CHECK.into()))?)
+            ).map_err(|_| ConsultationError::Configuration(STOP_CHECK.to_string()))?)
         } else {
             None
         };
@@ -142,7 +145,7 @@ pub(crate) struct Queue {
 
 #[derive(Debug)]
 struct Observer {
-    key: &'static str,
+    key: DecisionPointKey,
     question: DecisionQuestion,
     workers: Workers,
 }
@@ -209,7 +212,7 @@ impl Observer {
         let result = registry
             .prepare_for(
                 session,
-                self.key,
+                &self.key,
                 subject,
                 self.question.clone(),
                 None,

@@ -21,202 +21,44 @@
 //! the first `put` of a payload decides it: a later `put` of the same bytes
 //! under another media type returns the stored metadata unchanged.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
+use tempfile::TempPath;
+use verona_model::id::ObjectRef;
+use verona_types::Blake3Digest;
 
 use crate::layout::staging_dir;
 
-/// The blake3 digest of an object's bytes, which is also its address.
-///
-/// Displays and parses as 64 lowercase hexadecimal characters, and serializes
-/// as that string.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Digest([u8; Digest::LEN]);
+/// The media type of an object.
+#[deprecated(note = "use `verona_types::MediaType` (#772)")]
+pub type MediaType = verona_types::MediaType;
 
-impl Digest {
-    /// Length of a digest in bytes.
-    pub const LEN: usize = blake3::OUT_LEN;
-
-    /// Computes the digest of `bytes`.
-    #[must_use]
-    pub fn of(bytes: &[u8]) -> Self {
-        Self(*blake3::hash(bytes).as_bytes())
-    }
-
-    /// Wraps raw digest bytes.
-    #[must_use]
-    pub const fn from_bytes(bytes: [u8; Self::LEN]) -> Self {
-        Self(bytes)
-    }
-
-    /// Returns the raw digest bytes.
-    #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; Self::LEN] {
-        &self.0
-    }
-
-    /// Returns the digest as 64 lowercase hexadecimal characters.
-    #[must_use]
-    pub fn to_hex(&self) -> String {
-        blake3::Hash::from_bytes(self.0).to_hex().to_string()
-    }
-}
-
-impl fmt::Display for Digest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_hex())
-    }
-}
-
-impl fmt::Debug for Digest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Digest({self})")
-    }
-}
-
-/// The error returned when a string is not a valid [`Digest`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid digest {input:?}: expected 64 lowercase hexadecimal characters")]
-pub struct ParseDigestError {
-    input: String,
-}
-
-impl FromStr for Digest {
-    type Err = ParseDigestError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let invalid = || ParseDigestError {
-            input: s.to_owned(),
-        };
-        if s.len() != Self::LEN * 2 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return Err(invalid());
-        }
-        blake3::Hash::from_hex(s)
-            .map(|hash| Self(*hash.as_bytes()))
-            .map_err(|_| invalid())
-    }
-}
-
-impl Serialize for Digest {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_hex())
-    }
-}
-
-impl<'de> Deserialize<'de> for Digest {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = Cow::<'de, str>::deserialize(deserializer)?;
-        s.parse().map_err(serde::de::Error::custom)
-    }
-}
-
-/// The media type of an object, such as `text/plain; charset=utf-8`.
-///
-/// A valid media type has a non-empty type and subtype separated by `/`,
-/// optionally followed by parameters, and contains only printable ASCII and
-/// spaces, and is at most [`MediaType::MAX_LEN`] bytes long. The value is
-/// kept as given; it is not normalized.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct MediaType(Cow<'static, str>);
-
-impl MediaType {
-    /// `application/octet-stream`, for bytes of no particular type.
-    pub const OCTET_STREAM: Self = Self(Cow::Borrowed("application/octet-stream"));
-    /// `application/json`.
-    pub const JSON: Self = Self(Cow::Borrowed("application/json"));
-    /// `text/plain; charset=utf-8`.
-    pub const TEXT_UTF8: Self = Self(Cow::Borrowed("text/plain; charset=utf-8"));
-
-    /// The longest media type accepted, in bytes.
-    pub const MAX_LEN: usize = 1024;
-
-    /// Validates and wraps a media type.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`InvalidMediaType`] if `value` is not of the form
-    /// `type/subtype` with optional parameters, or contains characters other
-    /// than printable ASCII and spaces, or is longer than
-    /// [`MediaType::MAX_LEN`] bytes.
-    pub fn new(value: impl Into<String>) -> Result<Self, InvalidMediaType> {
-        let value = value.into();
-        let essence = value.split(';').next().unwrap_or_default().trim();
-        let valid_chars = value.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
-        let valid_essence = essence
-            .split_once('/')
-            .is_some_and(|(ty, sub)| is_token(ty) && is_token(sub));
-        if value.len() <= Self::MAX_LEN && valid_chars && valid_essence {
-            Ok(Self(Cow::Owned(value)))
-        } else {
-            Err(InvalidMediaType { value })
-        }
-    }
-
-    /// Returns the media type as a string.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-fn is_token(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&b))
-}
-
-impl fmt::Display for MediaType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl FromStr for MediaType {
-    type Err = InvalidMediaType;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::new(s)
-    }
-}
-
-impl Serialize for MediaType {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for MediaType {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Self::new(s).map_err(serde::de::Error::custom)
-    }
-}
-
-/// The error returned when a string is not a valid [`MediaType`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid media type {value:?}")]
-pub struct InvalidMediaType {
-    value: String,
-}
+/// The error returned when a string is not a valid media type.
+#[deprecated(note = "use `verona_types::InvalidMediaType` (#772)")]
+pub type InvalidMediaType = verona_types::InvalidMediaType;
 
 /// What the store knows about an object besides its bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ObjectMeta {
     /// The blake3 digest of the bytes, and the object's address.
-    pub digest: Digest,
+    pub digest: Blake3Digest,
     /// The media type given when the bytes were first stored.
-    pub media_type: MediaType,
+    pub media_type: verona_types::MediaType,
     /// The size of the bytes.
     pub size: u64,
+}
+
+impl ObjectMeta {
+    /// The journal's reference to this object.
+    #[must_use]
+    pub fn object_ref(&self) -> ObjectRef {
+        self.digest.into()
+    }
 }
 
 /// An object read back from a store, already checked against its digest.
@@ -246,7 +88,7 @@ pub enum Corruption {
     #[error("bytes hash to {actual}")]
     DigestMismatch {
         /// The digest the stored bytes actually have.
-        actual: Digest,
+        actual: Blake3Digest,
     },
     /// The recorded size differs from the number of stored bytes.
     #[error("recorded size {recorded} but {actual} bytes stored")]
@@ -266,12 +108,12 @@ pub enum Corruption {
 pub enum ObjectError {
     /// No object has this digest.
     #[error("object {0} not found")]
-    NotFound(Digest),
+    NotFound(Blake3Digest),
     /// The stored object no longer matches its digest.
     #[error("object {digest} is corrupt: {corruption}")]
     Corrupt {
         /// The address that was read.
-        digest: Digest,
+        digest: Blake3Digest,
         /// What was wrong with it.
         corruption: Corruption,
     },
@@ -296,7 +138,11 @@ pub trait ObjectStore: Send + Sync {
     /// Returns [`ObjectError::Io`] if the backend fails to write, or
     /// [`ObjectError::Corrupt`] if the existing record for these bytes cannot
     /// be read.
-    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError>;
+    fn put(
+        &self,
+        media_type: &verona_types::MediaType,
+        bytes: &[u8],
+    ) -> Result<PutOutcome, ObjectError>;
 
     /// Reads an object and checks its bytes against `digest`.
     ///
@@ -305,7 +151,7 @@ pub trait ObjectStore: Send + Sync {
     /// Returns [`ObjectError::NotFound`] if there is no such object,
     /// [`ObjectError::Corrupt`] if its bytes do not match, or
     /// [`ObjectError::Io`] if the backend fails to read.
-    fn get(&self, digest: &Digest) -> Result<Object, ObjectError>;
+    fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError>;
 
     /// Reads an object's metadata without reading or verifying its bytes.
     ///
@@ -314,7 +160,7 @@ pub trait ObjectStore: Send + Sync {
     /// Returns [`ObjectError::NotFound`] if there is no such object,
     /// [`ObjectError::Corrupt`] if its record is malformed, or
     /// [`ObjectError::Io`] if the backend fails to read.
-    fn meta(&self, digest: &Digest) -> Result<ObjectMeta, ObjectError>;
+    fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError>;
 
     /// Reports whether an object with this digest is present, without
     /// verifying it.
@@ -322,23 +168,27 @@ pub trait ObjectStore: Send + Sync {
     /// # Errors
     ///
     /// Returns [`ObjectError::Io`] if the backend fails to check.
-    fn exists(&self, digest: &Digest) -> Result<bool, ObjectError>;
+    fn exists(&self, digest: &Blake3Digest) -> Result<bool, ObjectError>;
 }
 
 impl<S: ObjectStore + ?Sized> ObjectStore for Arc<S> {
-    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+    fn put(
+        &self,
+        media_type: &verona_types::MediaType,
+        bytes: &[u8],
+    ) -> Result<PutOutcome, ObjectError> {
         (**self).put(media_type, bytes)
     }
 
-    fn get(&self, digest: &Digest) -> Result<Object, ObjectError> {
+    fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError> {
         (**self).get(digest)
     }
 
-    fn meta(&self, digest: &Digest) -> Result<ObjectMeta, ObjectError> {
+    fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError> {
         (**self).meta(digest)
     }
 
-    fn exists(&self, digest: &Digest) -> Result<bool, ObjectError> {
+    fn exists(&self, digest: &Blake3Digest) -> Result<bool, ObjectError> {
         (**self).exists(digest)
     }
 }
@@ -356,7 +206,7 @@ fn verify(meta: &ObjectMeta, bytes: &[u8]) -> Result<(), ObjectError> {
             actual: actual_size,
         }));
     }
-    let actual = Digest::of(bytes);
+    let actual = Blake3Digest::of(bytes);
     if actual != meta.digest {
         return Err(corrupt(Corruption::DigestMismatch { actual }));
     }
@@ -368,7 +218,7 @@ fn len_u64(bytes: &[u8]) -> u64 {
 }
 
 /// The map behind [`MemoryObjectStore`].
-type MemoryMap = HashMap<Digest, (ObjectMeta, Arc<[u8]>)>;
+type MemoryMap = HashMap<Blake3Digest, (ObjectMeta, Arc<[u8]>)>;
 
 /// An [`ObjectStore`] that keeps objects in memory.
 #[derive(Debug, Default)]
@@ -403,8 +253,12 @@ impl MemoryObjectStore {
 }
 
 impl ObjectStore for MemoryObjectStore {
-    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
-        let digest = Digest::of(bytes);
+    fn put(
+        &self,
+        media_type: &verona_types::MediaType,
+        bytes: &[u8],
+    ) -> Result<PutOutcome, ObjectError> {
+        let digest = Blake3Digest::of(bytes);
         let mut objects = self.lock();
         if let Some((meta, _)) = objects.get(&digest) {
             return Ok(PutOutcome {
@@ -424,7 +278,7 @@ impl ObjectStore for MemoryObjectStore {
         })
     }
 
-    fn get(&self, digest: &Digest) -> Result<Object, ObjectError> {
+    fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError> {
         let (meta, bytes) = self
             .lock()
             .get(digest)
@@ -437,14 +291,14 @@ impl ObjectStore for MemoryObjectStore {
         })
     }
 
-    fn meta(&self, digest: &Digest) -> Result<ObjectMeta, ObjectError> {
+    fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError> {
         self.lock()
             .get(digest)
             .map(|(meta, _)| meta.clone())
             .ok_or(ObjectError::NotFound(*digest))
     }
 
-    fn exists(&self, digest: &Digest) -> Result<bool, ObjectError> {
+    fn exists(&self, digest: &Blake3Digest) -> Result<bool, ObjectError> {
         Ok(self.lock().contains_key(digest))
     }
 }
@@ -500,7 +354,7 @@ impl FsObjectStore {
     /// # Errors
     ///
     /// As for [`ObjectStore::get`].
-    pub fn read_existing(root: &Path, digest: &Digest) -> Result<Object, ObjectError> {
+    pub fn read_existing(root: &Path, digest: &Blake3Digest) -> Result<Object, ObjectError> {
         Self::existing(root).get(digest)
     }
 
@@ -510,30 +364,39 @@ impl FsObjectStore {
         &self.root
     }
 
-    /// Returns the path where the object with `digest` is stored.
+    /// Returns the path where the object with `digest` is stored: the
+    /// digest's bare hex form, split after the first two digits.
     #[must_use]
-    pub fn object_path(&self, digest: &Digest) -> PathBuf {
+    pub fn object_path(&self, digest: &Blake3Digest) -> PathBuf {
         let hex = digest.to_hex();
         let (shard, rest) = hex.split_at(2);
         self.root.join(shard).join(rest)
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: the time only makes a temporary file name unique"
-    )]
-    fn temp_path(&self) -> PathBuf {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        staging_dir(&self.root).join(format!("{}-{nanos}-{n}.tmp", std::process::id()))
+    /// Creates a temporary file under `<root>/tmp/`, removed when the
+    /// returned path is dropped.
+    ///
+    /// The name is random, and the file is created only if no file has that
+    /// name; otherwise another name is tried. So a concurrent writer, in this
+    /// process or another, never shares the file, and a file that a crashed
+    /// writer left behind never blocks a write. The file has the permissions
+    /// `File::create` would give it, and the object it becomes keeps them.
+    fn temp_file(&self) -> io::Result<(File, TempPath)> {
+        let temp = tempfile::Builder::new()
+            .prefix("")
+            .suffix(".tmp")
+            .make_in(staging_dir(&self.root), |path| {
+                OpenOptions::new().write(true).create_new(true).open(path)
+            })?;
+        Ok(temp.into_parts())
     }
 
     /// Opens an object file and parses its header, leaving the reader at the
     /// first payload byte.
-    fn open_object(&self, digest: &Digest) -> Result<(ObjectMeta, BufReader<File>), ObjectError> {
+    fn open_object(
+        &self,
+        digest: &Blake3Digest,
+    ) -> Result<(ObjectMeta, BufReader<File>), ObjectError> {
         let file = match File::open(self.object_path(digest)) {
             Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -553,7 +416,7 @@ impl FsObjectStore {
             // Header lines are bounded by the media type limit; cap the read
             // so a damaged file cannot make us buffer the whole payload
             // looking for a newline.
-            let limit = u64::try_from(MediaType::MAX_LEN + 1).unwrap_or(u64::MAX);
+            let limit = u64::try_from(verona_types::MediaType::MAX_LEN + 1).unwrap_or(u64::MAX);
             let n = reader.by_ref().take(limit).read_until(b'\n', &mut line)?;
             header_len += u64::try_from(n).unwrap_or(u64::MAX);
             if line.pop() != Some(b'\n') {
@@ -564,8 +427,8 @@ impl FsObjectStore {
         if read_line(&mut reader)? != FILE_MAGIC {
             return Err(malformed("unknown header"));
         }
-        let media_type =
-            MediaType::new(read_line(&mut reader)?).map_err(|_| malformed("invalid media type"))?;
+        let media_type = verona_types::MediaType::new(read_line(&mut reader)?)
+            .map_err(|_| malformed("invalid media type"))?;
         let meta = ObjectMeta {
             digest: *digest,
             media_type,
@@ -587,28 +450,21 @@ impl FsObjectStore {
             .ok_or_else(|| io::Error::other("object path has no parent"))?;
         fs::create_dir_all(shard)?;
 
-        let temp_path = self.temp_path();
-        let result = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp_path)?;
-            writeln!(file, "{FILE_MAGIC}")?;
-            writeln!(file, "{}", meta.media_type)?;
-            write_payload(&mut file)?;
-            file.sync_all()?;
-            drop(file);
-            // A hard link publishes the file atomically and, unlike a rename,
-            // fails instead of replacing a file another writer published
-            // first. That writer's metadata wins.
-            match fs::hard_link(&temp_path, &final_path) {
-                Ok(()) => Ok(true),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-                Err(err) => Err(err),
-            }
-        })();
-        let _ = fs::remove_file(&temp_path);
-        result
+        // Dropping `temp_path` removes the temporary file, however this ends.
+        let (mut file, temp_path) = self.temp_file()?;
+        writeln!(file, "{FILE_MAGIC}")?;
+        writeln!(file, "{}", meta.media_type)?;
+        write_payload(&mut file)?;
+        file.sync_all()?;
+        drop(file);
+        // A hard link publishes the file atomically and, unlike a rename,
+        // fails instead of replacing a file another writer published first.
+        // That writer's metadata wins.
+        match fs::hard_link(&temp_path, &final_path) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -629,8 +485,12 @@ fn sync_dir(_dir: &Path) -> io::Result<()> {
 }
 
 impl ObjectStore for FsObjectStore {
-    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
-        let digest = Digest::of(bytes);
+    fn put(
+        &self,
+        media_type: &verona_types::MediaType,
+        bytes: &[u8],
+    ) -> Result<PutOutcome, ObjectError> {
+        let digest = Blake3Digest::of(bytes);
         let outcome = match self.meta(&digest) {
             Ok(meta) => PutOutcome {
                 meta,
@@ -661,7 +521,7 @@ impl ObjectStore for FsObjectStore {
         Ok(outcome)
     }
 
-    fn get(&self, digest: &Digest) -> Result<Object, ObjectError> {
+    fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError> {
         let (meta, mut reader) = self.open_object(digest)?;
         let mut bytes = Vec::with_capacity(usize::try_from(meta.size).unwrap_or(0));
         reader.read_to_end(&mut bytes)?;
@@ -669,11 +529,11 @@ impl ObjectStore for FsObjectStore {
         Ok(Object { meta, bytes })
     }
 
-    fn meta(&self, digest: &Digest) -> Result<ObjectMeta, ObjectError> {
+    fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError> {
         self.open_object(digest).map(|(meta, _)| meta)
     }
 
-    fn exists(&self, digest: &Digest) -> Result<bool, ObjectError> {
+    fn exists(&self, digest: &Blake3Digest) -> Result<bool, ObjectError> {
         Ok(self.object_path(digest).try_exists()?)
     }
 }
@@ -681,36 +541,7 @@ impl ObjectStore for FsObjectStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A fresh directory under the system temp dir, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the time only makes the test directory's name unique"
-        )]
-        fn new() -> Self {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "verona-objects-test-{}-{nanos}-{n}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use verona_types::MediaType;
 
     /// Deterministic pseudo-random bytes (xorshift), so large-blob tests do
     /// not compress or repeat trivially.
@@ -729,47 +560,43 @@ mod tests {
 
     fn each_store(test: impl Fn(&dyn ObjectStore)) {
         test(&MemoryObjectStore::new());
-        let dir = TempDir::new();
-        test(&FsObjectStore::open(dir.0.join("objects")).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        test(&FsObjectStore::open(dir.path().join("objects")).unwrap());
     }
 
     #[test]
-    fn digest_is_blake3_of_bytes() {
-        let digest = Digest::of(b"hello");
-        assert_eq!(digest.as_bytes(), blake3::hash(b"hello").as_bytes());
+    fn objects_live_under_their_bare_hex_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
+        let digest = store
+            .put(&MediaType::TEXT_UTF8, b"hello")
+            .unwrap()
+            .meta
+            .digest;
+        assert_eq!(digest, Blake3Digest::of(b"hello"));
+        let path = dir
+            .path()
+            .join("ea")
+            .join("8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f");
+        assert_eq!(store.object_path(&digest), path);
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn meta_serializes_the_digest_as_bare_hex_and_names_its_reference() {
+        let meta = ObjectMeta {
+            digest: Blake3Digest::of(b"hello"),
+            media_type: MediaType::TEXT_UTF8,
+            size: 5,
+        };
+        let json = serde_json::to_string(&meta).unwrap();
         assert_eq!(
-            digest.to_string(),
-            "ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f"
+            json,
+            r#"{"digest":"ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f","media_type":"text/plain; charset=utf-8","size":5}"#
         );
-    }
-
-    #[test]
-    fn digest_parses_and_serializes_as_hex() {
-        let digest = Digest::of(b"x");
-        assert_eq!(digest.to_string().parse::<Digest>().unwrap(), digest);
-        let json = serde_json::to_string(&digest).unwrap();
-        assert_eq!(json, format!("\"{digest}\""));
-        assert_eq!(serde_json::from_str::<Digest>(&json).unwrap(), digest);
-        assert!("abc".parse::<Digest>().is_err());
-        assert!(digest.to_string().to_uppercase().parse::<Digest>().is_err());
-    }
-
-    #[test]
-    fn media_type_validation() {
-        assert!(MediaType::new("text/plain").is_ok());
-        assert!(MediaType::new("application/vnd.verona+json; v=1").is_ok());
-        assert!(MediaType::new("text").is_err());
-        assert!(MediaType::new("text/").is_err());
-        assert!(MediaType::new("/plain").is_err());
-        assert!(MediaType::new("text/plain\nx").is_err());
-        assert!(MediaType::new("").is_err());
-        let longest = format!("text/plain; x={}", "a".repeat(MediaType::MAX_LEN - 14));
-        assert_eq!(longest.len(), MediaType::MAX_LEN);
-        assert!(MediaType::new(longest).is_ok());
-        let too_long = format!("text/plain; x={}", "a".repeat(MediaType::MAX_LEN));
-        assert!(MediaType::new(too_long).is_err());
-        assert_eq!(MediaType::JSON.as_str(), "application/json");
-        assert!(MediaType::new(MediaType::TEXT_UTF8.as_str()).is_ok());
+        assert_eq!(serde_json::from_str::<ObjectMeta>(&json).unwrap(), meta);
+        assert_eq!(meta.object_ref(), ObjectRef::of(b"hello"));
+        assert_eq!(meta.object_ref().as_digest(), &meta.digest);
     }
 
     #[test]
@@ -777,7 +604,7 @@ mod tests {
         each_store(|store| {
             let put = store.put(&MediaType::TEXT_UTF8, b"hello").unwrap();
             assert!(put.created);
-            assert_eq!(put.meta.digest, Digest::of(b"hello"));
+            assert_eq!(put.meta.digest, Blake3Digest::of(b"hello"));
             assert_eq!(put.meta.media_type, MediaType::TEXT_UTF8);
             assert_eq!(put.meta.size, 5);
 
@@ -843,8 +670,8 @@ mod tests {
 
     #[test]
     fn fs_store_keeps_one_file() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let mut digest = None;
         for _ in 0..3 {
             digest = Some(
@@ -858,13 +685,55 @@ mod tests {
         let path = store.object_path(&digest.unwrap());
         let shard = path.parent().unwrap();
         assert_eq!(fs::read_dir(shard).unwrap().count(), 1);
-        assert_eq!(fs::read_dir(staging_dir(&dir.0)).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(staging_dir(dir.path())).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_stray_temporary_file_neither_blocks_a_write_nor_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
+        // What a writer that crashed before removing its temporary file
+        // leaves behind, here under a name built from this process's id.
+        let stray = staging_dir(dir.path()).join(format!("{}-0.tmp", std::process::id()));
+        fs::write(&stray, b"left behind").unwrap();
+        for bytes in [&b"one"[..], b"two", b"three"] {
+            let digest = store
+                .put(&MediaType::OCTET_STREAM, bytes)
+                .unwrap()
+                .meta
+                .digest;
+            assert_eq!(store.get(&digest).unwrap().bytes, bytes);
+        }
+        let left: Vec<_> = fs::read_dir(staging_dir(dir.path()))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(left, [stray]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_object_file_has_the_permissions_of_a_created_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
+        let digest = store
+            .put(&MediaType::OCTET_STREAM, b"mode")
+            .unwrap()
+            .meta
+            .digest;
+        let created = dir.path().join("created");
+        File::create(&created).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+        // Not the owner-only mode a `tempfile` file is created with.
+        assert_eq!(mode(&store.object_path(&digest)), mode(&created));
     }
 
     #[test]
     fn exists_and_not_found() {
         each_store(|store| {
-            let missing = Digest::of(b"never stored");
+            let missing = Blake3Digest::of(b"never stored");
             assert!(!store.exists(&missing).unwrap());
             assert!(matches!(store.get(&missing), Err(ObjectError::NotFound(d)) if d == missing));
             assert!(matches!(
@@ -898,6 +767,10 @@ mod tests {
         clippy::exit,
         reason = "the test reruns itself as a child process that exits to simulate a crash"
     )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself as a child process and passes it the store root and phase in its environment"
+    )]
     fn interrupted_large_write_can_be_reopened_and_retried() {
         use std::process::{Command, exit};
 
@@ -905,7 +778,7 @@ mod tests {
         const PHASE: &str = "VERONA_TEST_INTERRUPTED_OBJECT_PHASE";
         const STOPPED: i32 = 73;
         let bytes = noise(2 * 1024 * 1024 + 7);
-        let digest = Digest::of(&bytes);
+        let digest = Blake3Digest::of(&bytes);
         if let Some(path) = std::env::var_os(CHILD_ROOT) {
             let store = FsObjectStore::open(path).unwrap();
             let meta = ObjectMeta {
@@ -985,7 +858,7 @@ mod tests {
                 corruption: Corruption::DigestMismatch { actual },
             }) => {
                 assert_eq!(d, digest);
-                assert_eq!(actual, Digest::of(b"PAYLOAD"));
+                assert_eq!(actual, Blake3Digest::of(b"PAYLOAD"));
             }
             other => panic!("expected corruption, got {other:?}"),
         }
@@ -993,8 +866,8 @@ mod tests {
 
     #[test]
     fn fs_store_detects_flipped_byte() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let digest = store
             .put(&MediaType::TEXT_UTF8, b"payload")
             .unwrap()
@@ -1020,8 +893,8 @@ mod tests {
 
     #[test]
     fn fs_store_detects_truncation() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let digest = store
             .put(&MediaType::TEXT_UTF8, b"payload")
             .unwrap()
@@ -1038,8 +911,8 @@ mod tests {
 
     #[test]
     fn fs_store_detects_malformed_header() {
-        let dir = TempDir::new();
-        let store = FsObjectStore::open(&dir.0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsObjectStore::open(dir.path()).unwrap();
         let digest = store
             .put(&MediaType::TEXT_UTF8, b"payload")
             .unwrap()
@@ -1062,14 +935,14 @@ mod tests {
 
     #[test]
     fn fs_store_reopens_with_existing_objects() {
-        let dir = TempDir::new();
-        let digest = FsObjectStore::open(&dir.0)
+        let dir = tempfile::tempdir().unwrap();
+        let digest = FsObjectStore::open(dir.path())
             .unwrap()
             .put(&MediaType::JSON, b"{\"a\":1}")
             .unwrap()
             .meta
             .digest;
-        let reopened = FsObjectStore::open(&dir.0).unwrap();
+        let reopened = FsObjectStore::open(dir.path()).unwrap();
         let object = reopened.get(&digest).unwrap();
         assert_eq!(object.bytes, b"{\"a\":1}");
         assert_eq!(object.meta.media_type, MediaType::JSON);
@@ -1078,8 +951,8 @@ mod tests {
     #[test]
     fn racing_puts_agree_on_the_first_metadata() {
         for _ in 0..20 {
-            let dir = TempDir::new();
-            let store = Arc::new(FsObjectStore::open(&dir.0).unwrap());
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(FsObjectStore::open(dir.path()).unwrap());
             let barrier = Arc::new(std::sync::Barrier::new(8));
             let handles: Vec<_> = (0..8)
                 .map(|i| {
@@ -1095,16 +968,16 @@ mod tests {
                 .collect();
             let outcomes: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
             assert_eq!(outcomes.iter().filter(|o| o.created).count(), 1);
-            let stored = store.meta(&Digest::of(b"contested")).unwrap();
+            let stored = store.meta(&Blake3Digest::of(b"contested")).unwrap();
             assert!(outcomes.iter().all(|o| o.meta == stored));
-            assert_eq!(fs::read_dir(staging_dir(&dir.0)).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(staging_dir(dir.path())).unwrap().count(), 0);
         }
     }
 
     #[test]
     fn stores_are_usable_across_threads() {
-        let dir = TempDir::new();
-        let store: Arc<dyn ObjectStore> = Arc::new(FsObjectStore::open(&dir.0).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ObjectStore> = Arc::new(FsObjectStore::open(dir.path()).unwrap());
         let handles: Vec<_> = (0..8)
             .map(|i| {
                 let store = Arc::clone(&store);

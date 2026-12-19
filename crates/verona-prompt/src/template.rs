@@ -29,9 +29,7 @@ use minijinja::syntax::SyntaxConfig;
 use minijinja::value::{Kwargs, StringInput};
 use minijinja::{AutoEscape, Environment, ErrorKind, UndefinedBehavior, Value};
 use serde::{Deserialize, Serialize};
-
-/// The prefix of a digest's text form, naming the hash function.
-const DIGEST_PREFIX: &str = "blake3:";
+use verona_types::{Blake3Digest, ParseDigestError};
 
 /// The marker `truncate_middle` uses when none is given.
 pub const DEFAULT_TRUNCATION_MARKER: &str = "…";
@@ -39,32 +37,48 @@ pub const DEFAULT_TRUNCATION_MARKER: &str = "…";
 /// The BLAKE3 digest of a template's exact source text.
 ///
 /// Its text form, used for serialization, is `blake3:` followed by 64
-/// lowercase hex digits.
+/// lowercase hex digits: the prefixed form of the [`Blake3Digest`] it wraps.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(into = "String", try_from = "String")]
-pub struct TemplateDigest([u8; 32]);
+#[serde(transparent)]
+pub struct TemplateDigest(#[serde(with = "verona_types::digest::prefixed")] Blake3Digest);
 
 impl TemplateDigest {
     /// Computes the digest of a template's source text.
     #[must_use]
     pub fn of(source: &str) -> Self {
-        Self(*blake3::hash(source.as_bytes()).as_bytes())
+        Self(Blake3Digest::of(source.as_bytes()))
+    }
+
+    /// The digest of the source text.
+    #[must_use]
+    pub const fn as_digest(&self) -> &Blake3Digest {
+        &self.0
     }
 
     /// Returns the raw 32 digest bytes.
     #[must_use]
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        self.0.as_bytes()
+    }
+}
+
+impl From<Blake3Digest> for TemplateDigest {
+    fn from(digest: Blake3Digest) -> Self {
+        Self(digest)
+    }
+}
+
+impl From<TemplateDigest> for Blake3Digest {
+    fn from(digest: TemplateDigest) -> Self {
+        digest.0
     }
 }
 
 impl fmt::Display for TemplateDigest {
+    /// Writes the prefixed form, `blake3:` followed by 64 lowercase hex
+    /// digits.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(DIGEST_PREFIX)?;
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
+        f.write_str(&self.0.to_prefixed())
     }
 }
 
@@ -75,46 +89,19 @@ impl fmt::Debug for TemplateDigest {
 }
 
 impl FromStr for TemplateDigest {
-    type Err = DigestParseError;
+    type Err = ParseDigestError;
 
+    /// Parses the prefixed form, as
+    /// [`Blake3Digest::parse_prefixed`] does.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let invalid = || DigestParseError(text.to_owned());
-        let hex = text.strip_prefix(DIGEST_PREFIX).ok_or_else(invalid)?;
-        if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return Err(invalid());
-        }
-        // Every byte is a lowercase hex digit, checked above.
-        let nibble = |digit: u8| match digit {
-            b'0'..=b'9' => digit - b'0',
-            _ => digit - b'a' + 10,
-        };
-        let mut bytes = [0_u8; 32];
-        let (pairs, _) = hex.as_bytes().as_chunks::<2>();
-        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-            *byte = (nibble(*high) << 4) | nibble(*low);
-        }
-        Ok(Self(bytes))
+        Blake3Digest::parse_prefixed(text).map(Self)
     }
 }
 
-impl From<TemplateDigest> for String {
-    fn from(digest: TemplateDigest) -> Self {
-        digest.to_string()
-    }
-}
-
-impl TryFrom<String> for TemplateDigest {
-    type Error = DigestParseError;
-
-    fn try_from(text: String) -> Result<Self, Self::Error> {
-        text.parse()
-    }
-}
-
-/// A string that is not the text form of a [`TemplateDigest`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid template digest {0:?}: expected `blake3:` and 64 lowercase hex digits")]
-pub struct DigestParseError(String);
+/// A string that is not the text form of a [`TemplateDigest`], at its name
+/// before #760 replaced it with the shared [`ParseDigestError`].
+#[deprecated(note = "use `verona_types::ParseDigestError` (#760)")]
+pub type DigestParseError = ParseDigestError;
 
 /// The identity of a template, as recorded in the journal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -151,7 +138,6 @@ pub struct Rendered {
 
 /// An error from registering or rendering a template.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum TemplateError {
     /// The id is empty, absolute, or has an empty, `.`, or `..` segment.
     #[error("invalid template id {id:?}: {reason}")]
@@ -377,6 +363,7 @@ mod tests {
 
     #[test]
     fn digest_rejects_malformed_text() {
+        let hex = "0".repeat(64);
         for bad in [
             "",
             "blake3:",
@@ -384,8 +371,17 @@ mod tests {
             &format!("blake3:{}", "0".repeat(63)),
             &format!("blake3:{}", "A".repeat(64)),
             &format!("blake3:{}g", "0".repeat(63)),
+            // The bare form is the shared digest's, not a template digest's.
+            &hex,
+            &format!("blake3:{hex}0"),
+            &format!(" blake3:{hex}"),
         ] {
             assert!(bad.parse::<TemplateDigest>().is_err(), "{bad:?} parsed");
+            let json = serde_json::json!({"id": "a", "digest": bad});
+            assert!(
+                serde_json::from_value::<TemplateRef>(json).is_err(),
+                "{bad:?} deserialized"
+            );
         }
     }
 
@@ -400,6 +396,30 @@ mod tests {
         assert_eq!(json["digest"], TemplateDigest::of("x").to_string());
         let back: TemplateRef = serde_json::from_value(json).expect("deserialize");
         assert_eq!(back, template);
+    }
+
+    #[test]
+    fn a_template_ref_is_written_as_before() {
+        // The JSON main wrote for the digest of `hello`.
+        let hex = "ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f";
+        let json = format!(r#"{{"id":"system/base.md","digest":"blake3:{hex}"}}"#);
+        let template = TemplateRef {
+            id: "system/base.md".to_owned(),
+            digest: TemplateDigest::of("hello"),
+        };
+        assert_eq!(serde_json::to_string(&template).expect("serialize"), json);
+        assert_eq!(
+            serde_json::from_str::<TemplateRef>(&json).expect("deserialize"),
+            template
+        );
+        assert_eq!(
+            format!("{:?}", template.digest),
+            format!("TemplateDigest(blake3:{hex})")
+        );
+        let digest = Blake3Digest::of(b"hello");
+        assert_eq!(template.digest.as_digest(), &digest);
+        assert_eq!(TemplateDigest::from(digest), template.digest);
+        assert_eq!(Blake3Digest::from(template.digest), digest);
     }
 
     #[test]

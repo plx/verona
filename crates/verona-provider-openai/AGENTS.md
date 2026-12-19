@@ -8,7 +8,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `client::ResponsesTransport`, `stream::StreamDecoder` and
   `error::classify`. Azure and Open Responses go through them.
 - Owns `cuts::ResponsesRules`, the cut rules of every Responses adapter.
-  Today `verona-core` picks them only for the adapter id `openai` (#731).
 - Model facts come from the catalog. Today `lower::lower` reads the bundled
   snapshot, and nothing calls `OpenAiClient::with_catalog` (#799).
 
@@ -24,15 +23,16 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   and `stream::MALFORMED_STREAM` are this crate's own (#748).
 - The decoder assigns block indices; never use `output_index` or
   `content_index` as one.
-- Compare media types ignoring case. Today
-  `crates/verona-provider-openai/src/lower.rs` does not (#772).
+- Compare media types through `verona_types::MediaType`, ignoring case and
+  parameters, and send the recorded text.
 - Adapter id and binding namespace are separate values. Today
   `lower::PROVIDER` is both, and `stream` keeps a private copy (#785).
 
 ## Types
 
-- `Usage`, `StopReason` and `ReasoningEffort` come from `verona-provider`;
-  `wire::sdk` is the `async-openai` wire form.
+- `Usage` and `StopReason` come from `verona-provider`, and
+  `ReasoningEffort` from `verona-types`; `wire::sdk` is the `async-openai`
+  wire form.
 
 ## Tests
 

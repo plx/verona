@@ -4,11 +4,14 @@
 //! so they can be shared without including prompt text or tool arguments.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
+use verona_catalog::anthropic;
 use verona_model::id::ObjectRef;
 use verona_provider::{event::Usage, request::CacheTtl};
+use verona_types::{ReasoningEffort, time::Timestamp};
 
 /// Parse a configured Messages cache lifetime.
 #[must_use]
@@ -62,14 +65,14 @@ struct Block {
     pointer: String,
     digest: ObjectRef,
     position: usize,
-    lifetime_ms: Option<i64>,
+    lifetime: Option<Duration>,
     eligible: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Entry {
-    expires: i64,
-    lifetime: i64,
+    expires: Timestamp,
+    lifetime: Duration,
 }
 
 #[derive(Debug, Default)]
@@ -90,13 +93,14 @@ pub struct CacheHistory {
 impl CacheHistory {
     /// Observe one successfully answered Messages request in dispatch order.
     /// `namespace` identifies the configured transport, including its cache-relevant headers.
-    /// Times are Unix milliseconds. Expired entries cannot explain a later miss.
+    /// `at` is when the request was sent. Entries that expired by then cannot
+    /// explain a later miss.
     pub fn observe(
         &mut self,
         namespace: &str,
         body: &Value,
         usage: &Usage,
-        at: i64,
+        at: Timestamp,
     ) -> CacheReport {
         let previous = self
             .models
@@ -111,7 +115,7 @@ impl CacheHistory {
         let marks = blocks
             .iter()
             .enumerate()
-            .filter(|(_, b)| b.lifetime_ms.is_some())
+            .filter(|(_, b)| b.lifetime.is_some())
             .collect::<Vec<_>>();
         let live = |i: &usize| {
             previous
@@ -174,12 +178,12 @@ impl CacheHistory {
             || (status == CacheStatus::Hit && expected.is_none())
         {
             for (i, b) in marks {
-                if let Some(ms) = b.lifetime_ms {
+                if let Some(lifetime) = b.lifetime {
                     entries.insert(
                         i,
                         Entry {
-                            expires: at.saturating_add(ms),
-                            lifetime: ms,
+                            expires: at.saturating_add(lifetime),
+                            lifetime,
                         },
                     );
                 }
@@ -223,13 +227,10 @@ impl Settings {
             }
         }
         let choice = &body["tool_choice"];
-        let model =
-            verona_catalog::anthropic::base_model_id(body["model"].as_str().unwrap_or_default());
-        let default_effort = match model {
-            "claude-opus-5-5" | "claude-haiku-5-5" => Some("medium"),
-            name if name.starts_with("claude-") => Some("high"),
-            _ => None,
-        };
+        // An unset effort is the model's default, so naming the default
+        // changes nothing.
+        let default_effort = anthropic::default_effort(body["model"].as_str().unwrap_or_default())
+            .map(ReasoningEffort::as_str);
         let effort = body["output_config"]["effort"].as_str().or(default_effort);
         let mut thinking = body["thinking"].clone();
         if let Some(settings) = thinking.as_object_mut() {
@@ -299,13 +300,13 @@ impl Previous {
     }
 }
 
-fn lifetime(control: &Value) -> Option<i64> {
+fn lifetime(control: &Value) -> Option<Duration> {
     if control["type"] != "ephemeral" {
         return None;
     }
     match control.get("ttl").and_then(Value::as_str) {
-        None | Some("5m") => Some(300_000),
-        Some("1h") => Some(3_600_000),
+        None | Some("5m") => Some(Duration::from_secs(300)),
+        Some("1h") => Some(Duration::from_secs(3_600)),
         _ => None,
     }
 }
@@ -345,7 +346,7 @@ fn blocks(body: &Value) -> Vec<Block> {
             pointer,
             digest,
             position,
-            lifetime_ms: ttl,
+            lifetime: ttl,
             eligible,
         });
     };
@@ -378,7 +379,7 @@ fn blocks(body: &Value) -> Vec<Block> {
     if let Some(ttl) = lifetime(&body["cache_control"])
         && let Some(last) = blocks.iter_mut().rev().find(|b| b.eligible)
     {
-        last.lifetime_ms.get_or_insert(ttl);
+        last.lifetime.get_or_insert(ttl);
     }
     blocks
 }
@@ -388,6 +389,10 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use serde_json::json;
+
+    fn ms(millis: i64) -> Timestamp {
+        Timestamp::from_millis(millis)
+    }
 
     fn usage(read: Option<u64>, write: Option<u64>) -> Usage {
         Usage {
@@ -408,33 +413,35 @@ mod tests {
         let second = body("after", "5m");
         assert_eq!(
             history
-                .observe("p", &first, &usage(Some(0), Some(5500)), 0)
+                .observe("p", &first, &usage(Some(0), Some(5500)), ms(0))
                 .status,
             CacheStatus::NoKnownPrefix
         );
-        let changed = history.observe("p", &second, &usage(Some(0), Some(5600)), 1);
+        let changed = history.observe("p", &second, &usage(Some(0), Some(5600)), ms(1));
         assert_eq!(changed.first_difference.as_deref(), Some("/system/0"));
         assert_eq!(changed.status, CacheStatus::PrefixChanged);
         assert_eq!(changed.expected_through, None);
-        let miss = history.observe("p", &second, &usage(Some(0), Some(5600)), 2);
+        let miss = history.observe("p", &second, &usage(Some(0), Some(5600)), ms(2));
         assert_eq!(miss.status, CacheStatus::ExpectedMiss);
         assert_eq!(miss.expected_through.as_deref(), Some("/system/0"));
         assert!(!miss.possible_silent_invalidator);
         assert!(
             history
-                .observe("p", &second, &usage(Some(0), Some(5600)), 3)
+                .observe("p", &second, &usage(Some(0), Some(5600)), ms(3))
                 .possible_silent_invalidator
         );
-        let hit = history.observe("p", &second, &usage(Some(5595), Some(5)), 4);
+        let hit = history.observe("p", &second, &usage(Some(5595), Some(5)), ms(4));
         assert_eq!(hit.status, CacheStatus::Hit);
         assert_eq!(hit.consecutive_misses, 0);
         assert_eq!(
-            history.observe("p", &second, &usage(None, None), 5).status,
+            history
+                .observe("p", &second, &usage(None, None), ms(5))
+                .status,
             CacheStatus::Unreported
         );
         assert_eq!(
             history
-                .observe("different", &second, &usage(Some(0), Some(5600)), 6)
+                .observe("different", &second, &usage(Some(0), Some(5600)), ms(6))
                 .status,
             CacheStatus::NoKnownPrefix
         );
@@ -445,17 +452,29 @@ mod tests {
         let mut history = CacheHistory::default();
         let body = body("externally cached", "5m");
         for at in [0, 300_000] {
-            let hit = history.observe("p", &body, &usage(Some(4096), Some(0)), at);
+            let hit = history.observe("p", &body, &usage(Some(4096), Some(0)), ms(at));
             assert_eq!(hit.status, CacheStatus::Hit);
             assert_eq!(hit.expected_through, None);
-            let first = history.observe("p", &body, &usage(Some(0), Some(0)), at + 1);
+            let first = history.observe("p", &body, &usage(Some(0), Some(0)), ms(at + 1));
             assert_eq!(first.expected_through.as_deref(), Some("/system/0"));
             assert_eq!(first.consecutive_misses, 1);
             assert!(
                 history
-                    .observe("p", &body, &usage(Some(0), Some(0)), at + 2)
+                    .observe("p", &body, &usage(Some(0), Some(0)), ms(at + 2))
                     .possible_silent_invalidator
             );
+        }
+    }
+
+    #[test]
+    fn lifetimes_hold_before_the_epoch_and_saturate_at_the_end_of_time() {
+        for start in [ms(-400_000), ms(i64::MAX - 1_000)] {
+            let mut history = CacheHistory::default();
+            let body = body("edge", "5m");
+            history.observe("p", &body, &usage(Some(0), Some(4096)), start);
+            let later = start.saturating_add(Duration::from_millis(500));
+            let next = history.observe("p", &body, &usage(Some(0), Some(0)), later);
+            assert_eq!(next.status, CacheStatus::ExpectedMiss, "{start:?}");
         }
     }
 
@@ -464,7 +483,7 @@ mod tests {
         let mut history = CacheHistory::default();
         let body = body("tiny", "5m");
         for at in 0..4 {
-            let report = history.observe("p", &body, &usage(Some(0), Some(0)), at);
+            let report = history.observe("p", &body, &usage(Some(0), Some(0)), ms(at));
             assert_eq!(report.expected_through, None);
             assert_eq!(report.status, CacheStatus::NoKnownPrefix);
         }
@@ -476,10 +495,10 @@ mod tests {
         let mut body = body("static", "1h");
         body["model"] = serde_json::json!("claude-opus-5-5");
         body["thinking"] = serde_json::json!({"type":"adaptive","display":"omitted"});
-        history.observe("p", &body, &usage(Some(0), Some(4096)), 0);
+        history.observe("p", &body, &usage(Some(0), Some(4096)), ms(0));
         body["thinking"]["display"] = serde_json::json!("summarized");
         body["output_config"] = serde_json::json!({"effort":"medium"});
-        let next = history.observe("p", &body, &usage(Some(4096), Some(0)), 1);
+        let next = history.observe("p", &body, &usage(Some(4096), Some(0)), ms(1));
         assert_eq!(next.expected_through.as_deref(), Some("/system/0"));
         assert_eq!(next.first_difference, None);
     }
@@ -489,9 +508,9 @@ mod tests {
         let mut history = CacheHistory::default();
         let mut initial = body("static", "1h");
         initial["cache_control"] = serde_json::json!({"type":"ephemeral"});
-        history.observe("p", &initial, &usage(Some(0), Some(4500)), 1);
+        history.observe("p", &initial, &usage(Some(0), Some(4500)), ms(1));
         initial["tool_choice"] = serde_json::json!({"type":"any"});
-        let report = history.observe("p", &initial, &usage(Some(4200), Some(200)), 2);
+        let report = history.observe("p", &initial, &usage(Some(4200), Some(200)), ms(2));
         assert_eq!(report.first_difference.as_deref(), Some("/tool_choice"));
         assert_eq!(report.expected_through.as_deref(), Some("/system/0"));
     }
@@ -501,14 +520,14 @@ mod tests {
         let mut initial = serde_json::json!({"model":"claude-test","cache_control":{"type":"ephemeral"},
             "messages":[{"role":"user","content":"stable"},{"role":"assistant","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":""}]}]});
         let mut history = CacheHistory::default();
-        history.observe("p", &initial, &usage(Some(0), Some(4096)), 0);
+        history.observe("p", &initial, &usage(Some(0), Some(4096)), ms(0));
         initial["messages"]
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!({"role":"user","content":"new"}));
-        let hit = history.observe("p", &initial, &usage(Some(4096), Some(0)), 290_000);
+        let hit = history.observe("p", &initial, &usage(Some(4096), Some(0)), ms(290_000));
         assert_eq!(hit.expected_through.as_deref(), Some("/messages/0/content"));
-        let later = history.observe("p", &initial, &usage(Some(0), Some(0)), 500_000);
+        let later = history.observe("p", &initial, &usage(Some(0), Some(0)), ms(500_000));
         assert_eq!(later.expected_through, hit.expected_through);
     }
 
@@ -518,7 +537,7 @@ mod tests {
             let initial = serde_json::json!({"model":"claude-test","cache_control":{"type":"ephemeral"},
                 "messages":[{"role":"user","content":"start"}]});
             let mut history = CacheHistory::default();
-            history.observe("p", &initial, &usage(Some(0), Some(4096)), 0);
+            history.observe("p", &initial, &usage(Some(0), Some(4096)), ms(0));
             let mut growing = initial;
             let mut parallel = (0..40).map(|n| serde_json::json!({"type":"tool_use","id":n.to_string(),"name":"count","input":{}})).collect::<Vec<_>>();
             parallel.extend((0..count).map(|_| serde_json::json!({"type":"text","text":"next"})));
@@ -526,7 +545,7 @@ mod tests {
                 .as_array_mut()
                 .unwrap()
                 .push(serde_json::json!({"role":"assistant","content":parallel}));
-            let report = history.observe("p", &growing, &usage(Some(0), Some(4096)), 1);
+            let report = history.observe("p", &growing, &usage(Some(0), Some(4096)), ms(1));
             assert_eq!(report.expected_through.is_some(), expect);
         }
     }
@@ -539,8 +558,8 @@ mod tests {
             let lifetime=if extended {3_600_000} else {300_000};
             let original=body(&source,if extended {"1h"} else {"5m"});
             let mut history=CacheHistory::default();
-            history.observe("p",&original,&usage(Some(0),Some(4096)),0);
-            let next=history.observe("p",&original,&usage(Some(read),Some(0)),delta);
+            history.observe("p",&original,&usage(Some(0),Some(4096)), ms(0));
+            let next=history.observe("p",&original,&usage(Some(read),Some(0)), ms(delta));
             prop_assert_eq!(next.expected_through.is_some(),delta<lifetime);
             prop_assert_eq!(next.status,if read>0 {CacheStatus::Hit} else if delta<lifetime {CacheStatus::ExpectedMiss} else {CacheStatus::NoKnownPrefix});
         }

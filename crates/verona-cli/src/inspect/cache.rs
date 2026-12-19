@@ -14,6 +14,7 @@ use verona_model::{
 };
 use verona_provider::event::Usage;
 use verona_provider_anthropic::cache::CacheHistory;
+use verona_types::time::Timestamp;
 
 #[derive(Deserialize)]
 struct Output {
@@ -32,7 +33,7 @@ pub(super) fn show(
         &StoreOptions::default(),
     )?;
     let events = session_events(&conn, &session)?;
-    let mut requests = BTreeMap::<InvocationId, (InvocationInput, i64)>::new();
+    let mut requests = BTreeMap::<InvocationId, (InvocationInput, Timestamp)>::new();
     let mut history = CacheHistory::default();
     let mut reports = Vec::new();
     for raw in events {
@@ -43,13 +44,13 @@ pub(super) fn show(
             Payload::InvocationPrepared(input)
                 if input.adapter_id == verona_provider_anthropic::lower::PROVIDER =>
             {
-                requests.insert(input.invocation_id, (input, event.recorded_at.as_millis()));
+                requests.insert(input.invocation_id, (input, event.recorded_at));
             }
             Payload::InvocationDispatched(step)
                 if matches!(step.progress, InvocationProgress::DispatchIntended) =>
             {
                 if let Some((_, sent)) = requests.get_mut(&step.invocation_id) {
-                    *sent = event.recorded_at.as_millis();
+                    *sent = event.recorded_at;
                 }
             }
             Payload::InvocationCompleted(step) => {
@@ -67,9 +68,9 @@ pub(super) fn show(
                 let provider = if let Some(reference) = frozen.role_resolution_ref {
                     let resolved: verona_core::roles::RecordedResolution =
                         serde_json::from_slice(&object(objects, reference)?.bytes)?;
-                    resolved.provider.to_string()
+                    resolved.provider
                 } else {
-                    input.adapter_id
+                    verona_core::roles::primary_provider(&input.adapter_id)
                 };
                 let namespace = serde_json::to_string(&(provider, &frozen.headers))?;
                 let report = history.observe(&namespace, &body, &response.usage, sent);

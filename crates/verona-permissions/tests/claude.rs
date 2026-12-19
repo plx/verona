@@ -10,9 +10,9 @@ use verona_permissions::{
         import_rules, rule_tools, skill_allowances,
     },
     matcher::{Matcher, PathBases, ToolInfo},
-    mode::Mode,
     rule::{ArgPattern, Effect, Layer, Rule, RuleSet, ToolSelector},
 };
+use verona_types::PermissionMode;
 
 fn matcher(rules: Vec<Rule>) -> Matcher {
     let mut set = RuleSet::new();
@@ -95,7 +95,9 @@ fn path_anchors_directories_and_depth_reach_the_matcher() {
         for tool in ["write", "edit", "multi_edit"] {
             let info = ToolInfo::new(tool).path_arg("path");
             assert_eq!(
-                m.decide(&info, &json!({"path":path}), Mode::Default).effect == Effect::Allow,
+                m.decide(&info, &json!({"path":path}), PermissionMode::Default)
+                    .effect
+                    == Effect::Allow,
                 applies,
                 "{rule} {tool} {path}"
             );
@@ -108,7 +110,7 @@ fn path_anchors_directories_and_depth_reach_the_matcher() {
             m.decide(
                 &tool,
                 &json!({"path":"nested/notes/sub/file"}),
-                Mode::Default
+                PermissionMode::Default
             )
             .effect,
             Effect::Ask
@@ -143,7 +145,7 @@ fn assert_covers(effect: Effect, rule: &str, path: &str, covered: &[&str]) {
         matcher(import_rules(effect, SettingsSource::Workspace, [rule]).expect("supported rule"));
     let args = json!({"path": path, "paths": [path]});
     for tool in FILE_TOOLS {
-        let decision = m.decide(&file_tool(tool), &args, Mode::Default);
+        let decision = m.decide(&file_tool(tool), &args, PermissionMode::Default);
         let applies = decision.matched_rule().is_some();
         assert_eq!(applies, covered.contains(&tool), "{effect} {rule} {tool}");
         if applies {
@@ -241,7 +243,7 @@ fn skill_tokens_preserve_shell_quoting_and_filename_punctuation() {
         ("printf 'two,' 'words (here)'", Effect::Ask),
     ] {
         assert_eq!(
-            m.decide(&shell, &json!({"command":cmd}), Mode::Default)
+            m.decide(&shell, &json!({"command":cmd}), PermissionMode::Default)
                 .effect,
             expected
         );
@@ -269,7 +271,7 @@ fn restrictions_win_regardless_of_the_order_of_native_and_imported_rules() {
             ("gitlog", Ask),
         ] {
             assert_eq!(
-                m.decide(&shell, &json!({"command":cmd}), Mode::Default)
+                m.decide(&shell, &json!({"command":cmd}), PermissionMode::Default)
                     .effect,
                 effect
             );
@@ -322,7 +324,7 @@ proptest! {
         let m = matcher(skill_allowances(&spec).unwrap());
         let shell = ToolInfo::new("shell").command_arg("command");
         for (cmd, expected) in [(program.clone(), Effect::Allow), (format!("{program} {arg}"),Effect::Allow), (format!("{program}{arg}"),Effect::Ask)] {
-            prop_assert_eq!(m.decide(&shell, &json!({"command":cmd}), Mode::Default).effect, expected);
+            prop_assert_eq!(m.decide(&shell, &json!({"command":cmd}), PermissionMode::Default).effect, expected);
         }
     }
 }

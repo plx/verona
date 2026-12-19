@@ -13,7 +13,7 @@ use verona_tools::context::EnvironmentHandle;
 use super::{
     ActorRef, AgentLoop, ApprovalOutcome, ApprovalRequest, ArgumentCheck, Authorization, End,
     EventDraft, EventRef, ExecutionResult, Grant, GrantScope, InvocationId, LoopError, OperationId,
-    Payload, Pending, ResultContext, Spiller, ToolContent, ToolContext, Value,
+    Payload, Pending, Refusal, ResultContext, Spiller, ToolContent, ToolContext, Value,
 };
 use crate::session::Session;
 
@@ -96,7 +96,7 @@ impl AgentLoop {
         let Some(answer) = self.review_retry(op, invocation, id, grant).await else {
             return Ok(None);
         };
-        let Some(binding) = sandbox.approved_retry(original, mode, &id.to_string(), &answer) else {
+        let Some(binding) = sandbox.approved_retry(original, mode, id, &answer) else {
             if !answer.source.is_fallback() {
                 outcome
                     .0
@@ -128,8 +128,7 @@ impl AgentLoop {
         op.id = id;
         op.attribution.operation_id = Some(id);
         op.approval = Some(answer);
-        op.context =
-            ToolContext::new(id.to_string()).with_environment(EnvironmentHandle::new(binding));
+        op.context = ToolContext::new(id).with_environment(EnvironmentHandle::new(binding));
         op.at = self.record_authorization(
             op.call,
             id,
@@ -148,7 +147,9 @@ impl AgentLoop {
 
         let interrupted = self.check_before_dispatch(std::slice::from_mut(op), invocation)?;
         if !self.retry_current(op) {
-            op.denied = Some("Session controls changed before sandbox retry.".into());
+            op.denied = Some(Refusal::permission(
+                "Session controls changed before sandbox retry.",
+            ));
         }
         if !interrupted && op.denied.is_none() {
             self.grant_retry(op, original, grant)?;
