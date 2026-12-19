@@ -166,6 +166,7 @@ verona_types::validated_string! {
 
 /// Immutable request recorded before invoking the handler.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RecordedHookRequest")]
 pub struct Request {
     /// The host-provided registration name.
     pub handler: HandlerName,
@@ -175,6 +176,41 @@ pub struct Request {
     pub source: Option<EventRef>,
     /// Input visible to this handler.
     pub event: Event,
+}
+
+/// The input of a recorded hook operation, before validating its handler name.
+///
+/// Older records could contain a blank name. Decode the complete record first
+/// so replay can distinguish that case from malformed fields, including
+/// duplicates. Only a successful conversion to [`Request`] can reach a handler.
+#[derive(Deserialize)]
+#[serde(rename = "Request")]
+pub struct RecordedHookRequest {
+    handler: String,
+    session_id: SessionId,
+    source: Option<EventRef>,
+    event: Event,
+}
+
+impl std::fmt::Debug for RecordedHookRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordedHookRequest")
+            .field("session_id", &self.session_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TryFrom<RecordedHookRequest> for Request {
+    type Error = HandlerNameError;
+
+    fn try_from(record: RecordedHookRequest) -> Result<Self, Self::Error> {
+        Ok(Self {
+            handler: HandlerName::new(record.handler)?,
+            session_id: record.session_id,
+            source: record.source,
+            event: record.event,
+        })
+    }
 }
 
 /// One handler's decision. Handlers cannot approve tool execution.
