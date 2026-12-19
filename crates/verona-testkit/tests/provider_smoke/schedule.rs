@@ -165,7 +165,8 @@ impl Grant {
 async fn live() -> Check {
     let grant = Grant::read(|k| env::var(k).ok())?;
     // The grant's deadline is a real time, so the live run reads the system
-    // clock. A time before the epoch reads as 0, which fails the grant check.
+    // clock. A time before the epoch reads as 0, as before, which puts any
+    // real deadline more than VALIDITY away, so the grant check fails.
     let clock: &dyn Clock = &SystemClock;
     let now = || u64::try_from(clock.now().as_unix_secs()).unwrap_or(0);
     let bytes = grant.probe(grant.origin(), now, TIMEOUT).await?;
