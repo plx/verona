@@ -39,7 +39,7 @@ use azure_identity::DeveloperToolsCredential;
 use futures::{StreamExt, TryStreamExt, stream};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
-use url::{Host, Url};
+use url::Host;
 use verona_provider::{
     adapter::{
         AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
@@ -53,16 +53,22 @@ use verona_provider_openai::{
     client::{ClientError, ResponsesTransport},
     lower,
 };
-use verona_types::ModelId;
+use verona_types::{
+    HttpEndpoint, InvalidEndpoint, ModelId,
+    endpoint::{ApiRoot, IntoEndpoint, TlsOrLoopback},
+};
 
 const SCOPE: &str = "https://ai.azure.com/.default";
 
 /// Failure to configure an Azure deployment, before any model request.
 #[derive(Debug, Error)]
 pub enum AzureError {
+    /// The configured URL violates the shared endpoint policy.
+    #[error("invalid Azure resource URL")]
+    Endpoint(#[from] InvalidEndpoint),
     /// Expected a resource origin in the public Azure cloud.
     #[error("expected an Azure OpenAI or Foundry resource origin")]
-    Endpoint,
+    Resource,
     /// Deployment names are identifiers, independent of model names.
     #[error("use a deployment name with ASCII letters, digits, underscores, periods or hyphens")]
     Deployment,
@@ -85,7 +91,7 @@ pub enum AzureError {
 /// accepted for isolated replay with synthetic credentials.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ResourceOrigin {
-    url: Url,
+    url: HttpEndpoint<TlsOrLoopback>,
     namespace: String,
 }
 
@@ -93,10 +99,11 @@ impl ResourceOrigin {
     /// Check a resource origin.
     ///
     /// # Errors
-    /// Returns [`AzureError::Endpoint`] for anything else. The error does not
+    /// Returns [`AzureError::Endpoint`] for a bad URL or [`AzureError::Resource`]
+    /// for a URL outside Azure's resource grammar. The error does not
     /// repeat the input, which could hold credentials.
-    pub fn new(origin: &str) -> Result<Self, AzureError> {
-        let url = Url::parse(origin).map_err(|_| AzureError::Endpoint)?;
+    pub fn new(origin: impl IntoEndpoint<TlsOrLoopback>) -> Result<Self, AzureError> {
+        let url = origin.into_endpoint()?;
         let namespace = resource(&url)?;
         Ok(Self { url, namespace })
     }
@@ -216,8 +223,8 @@ impl Azure {
         deployment: DeploymentName,
         http: HttpClient,
     ) -> Result<Self, AzureError> {
-        let ResourceOrigin { mut url, namespace } = origin;
-        url.set_path("/openai/v1");
+        let ResourceOrigin { url, namespace } = origin;
+        let base = HttpEndpoint::<ApiRoot>::from(url).append(["openai", "v1"])?;
         // Native Responses blocks are bound to a provider. Distinct Azure
         // resources or deployments cannot reuse each other's opaque state.
         let adapter = AdapterInfo::new(
@@ -225,7 +232,7 @@ impl Azure {
             format!("1-responses-{}", lower::adapter_info().version),
         );
         Ok(Self {
-            transport: ResponsesTransport::new(http, url.as_str(), adapter)?,
+            transport: ResponsesTransport::new(http, base, adapter)?,
             deployment: deployment.into(),
             identity: None,
             reasoning: false,
@@ -312,35 +319,28 @@ struct Target<'a> {
     store: bool,
 }
 
-fn resource(url: &Url) -> Result<String, AzureError> {
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.path() != "/"
-    {
-        return Err(AzureError::Endpoint);
+fn resource(endpoint: &HttpEndpoint<TlsOrLoopback>) -> Result<String, AzureError> {
+    let url = endpoint.as_url();
+    if url.path() != "/" {
+        return Err(AzureError::Resource);
     }
     match (url.scheme(), url.host()) {
         ("https", Some(Host::Domain(host))) if url.port().is_none() => {
-            let (label, suffix) = host.split_once('.').ok_or(AzureError::Endpoint)?;
+            let (label, suffix) = host.split_once('.').ok_or(AzureError::Resource)?;
             if !matches!(suffix, "openai.azure.com" | "services.ai.azure.com")
                 || label.is_empty()
                 || !label
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
             {
-                return Err(AzureError::Endpoint);
+                return Err(AzureError::Resource);
             }
             Ok(format!("resource.{host}"))
         }
-        ("http", Some(Host::Ipv4(ip))) if ip.is_loopback() => {
-            Ok(format!("loopback-{ip}-{}", url.port().unwrap_or(80)))
-        }
-        ("http", Some(Host::Ipv6(ip))) if ip.is_loopback() => {
-            Ok(format!("loopback-ipv6-{}", url.port().unwrap_or(80)))
-        }
-        _ => Err(AzureError::Endpoint),
+        // TlsOrLoopback has checked HTTP. The namespace additionally needs an IP literal.
+        ("http", Some(Host::Ipv4(ip))) => Ok(format!("loopback-{ip}-{}", url.port().unwrap_or(80))),
+        ("http", Some(Host::Ipv6(_))) => Ok(format!("loopback-ipv6-{}", url.port().unwrap_or(80))),
+        _ => Err(AzureError::Resource),
     }
 }
 

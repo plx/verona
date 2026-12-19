@@ -9,8 +9,8 @@ Words common to all adapters, such as lowering and extras key, are in the
 ## Terms
 
 - **Deployment selector**: what picks the deployed model, which differs per
-  cloud. All are plain strings checked in constructors or at lowering; #789
-  types the Vertex and Azure ones. `claude`
+  cloud. Vertex uses `GcpProject` and `Location`. Azure uses `ResourceOrigin`
+  and `DeploymentName`. `claude`
   (`crates/verona-catalog/src/bedrock.rs`) reads the Bedrock model id with
   `ModelIdParts`.
 - **Bedrock model id**: `CanonicalRequest.model` for `Bedrock`
@@ -31,8 +31,10 @@ Words common to all adapters, such as lowering and extras key, are in the
   wire dialects. The quota scope is `vertex/{project}`.
 - **Azure resource and deployment**: `Azure::new(endpoint, deployment)`
   (`crates/verona-provider-cloud/src/azure.rs`) takes the resource origin
-  only. The deployment name is the canonical model id, whatever model it
-  serves, and `with_reasoning` says whether that model reasons. The adapter id
+  as a checked `HttpEndpoint<TlsOrLoopback>` inside `ResourceOrigin`. Only
+  loopback IP literals can use HTTP. The deployment name is the canonical
+  model id, whatever model it serves, and `with_reasoning` says whether that
+  model reasons. The adapter id
   is `azure.<namespace>.<deployment>`, where the namespace is
   `resource.<host>` or a loopback form, so each resource and deployment binds
   its own native content.

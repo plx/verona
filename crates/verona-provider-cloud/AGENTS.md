@@ -31,8 +31,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Vertex project and location, and Azure resource and deployment, are
-  plain `&str`s, so a swapped `Vertex::new` call compiles (#789).
+- Use `GcpProject` and `Location` for Vertex, `ResourceOrigin` and
+  `DeploymentName` for Azure. Keep Azure's resource grammar on top of
+  `HttpEndpoint<TlsOrLoopback>` in `crates/verona-provider-cloud/src/azure.rs`.
 
 ## Tests
 

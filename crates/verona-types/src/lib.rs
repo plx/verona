@@ -88,6 +88,9 @@ pub use duration::{DurationError, Millis, Secs};
 mod effort;
 pub use effort::ReasoningEffort;
 
+pub mod endpoint;
+pub use endpoint::{HttpEndpoint, InvalidEndpoint};
+
 pub mod error;
 
 pub mod fingerprint;

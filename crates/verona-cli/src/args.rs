@@ -22,7 +22,7 @@ use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use verona_commands::command::CommandName;
 use verona_config::layer::Override;
 use verona_telemetry::export::OtlpEndpoint;
-use verona_types::{ModelId, RoleId};
+use verona_types::{InvalidEndpoint, ModelId, RoleId, error::ErrorChain};
 
 /// Top-level arguments for the `verona` binary.
 #[derive(Debug, Parser)]
@@ -177,9 +177,13 @@ impl TypedValueParser for OtlpEndpointParser {
     ) -> Result<OtlpEndpoint, clap::Error> {
         value
             .to_str()
-            .ok_or(verona_telemetry::export::ExporterError::Endpoint)
+            .ok_or(InvalidEndpoint::Encoding)
             .and_then(str::parse)
             .map_err(|rule| {
+                let rule = format!(
+                    "expected an HTTP(S) traces endpoint: {}",
+                    ErrorChain::new(&rule)
+                );
                 let message = match arg {
                     Some(arg) => format!("invalid value for '{arg}': {rule}"),
                     None => format!("invalid value: {rule}"),

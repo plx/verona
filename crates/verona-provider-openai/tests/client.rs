@@ -203,7 +203,22 @@ fn speaks_responses_and_reads_request_settings_under_its_own_id() {
 #[test]
 fn endpoint_headers_and_frozen_request_validation() {
     let client = OpenAiClient::new().unwrap();
+    let root = verona_types::HttpEndpoint::<verona_types::endpoint::ApiRoot>::new(
+        "http://proxy.example.test/base/v1",
+    )
+    .unwrap();
+    let proxy = client.clone().with_base_url(root).unwrap();
+    let request = proxy.lower(&question("fixture-model")).unwrap();
+    assert_eq!(
+        proxy
+            .build_request(&request, &Credentials::None)
+            .unwrap()
+            .url()
+            .as_str(),
+        "http://proxy.example.test/base/v1/responses"
+    );
     for base in [
+        "http:///x",
         "relative",
         "file:///var",
         "https://account@example.test/v1",

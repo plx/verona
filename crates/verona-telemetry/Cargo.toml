@@ -14,7 +14,6 @@ opentelemetry_sdk = { workspace = true }
 opentelemetry-otlp = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-url = { workspace = true }
 verona-catalog = { workspace = true }
 verona-model = { workspace = true }
 verona-provider = { workspace = true }

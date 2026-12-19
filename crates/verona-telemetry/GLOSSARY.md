@@ -42,9 +42,9 @@ words.
   lifecycle changes of the events being appended, and `Writer::commit`
   applies them once the append succeeds. It is not the session's writer
   ([core glossary](../verona-core/GLOSSARY.md)).
-- **Exporter**: `Exporter` sends spans as OTLP/HTTP to one endpoint. It checks
-  the URL by hand when built (`Exporter::otlp`); #736 validates the CLI flag
-  when parsed and #768 replaces the check.
+- **Exporter** behavior is configured by `Exporter::otlp`. It sends spans to
+  one `OtlpEndpoint`, an alias for `HttpEndpoint<Otlp>` checked when the
+  host or CLI parses the URL.
 - **Trace parent**: `Writer::traceparent`, the W3C `traceparent` of one live
   operation's exported span, which the scheduler hands to the tool
   (`crates/verona-core/src/scheduler.rs`).

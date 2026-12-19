@@ -103,6 +103,20 @@ The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifec
 
 Set `lsp.tools = true` in host settings to enable [symbol queries](../crates/verona-lsp/README.md#symbol-queries) in new sessions. This is independent of diagnostic mode and defaults to false. Project settings cannot enable it.
 
+### Provider endpoints
+
+Anthropic Messages, OpenAI Responses, Open Responses, Chat Completions,
+Gemini, local model discovery and OTLP trace export require a URL with an
+explicit host after `http://` or `https://`. Omit user names, passwords,
+queries and fragments. A missing host, as in `http:///x`, is rejected.
+
+Gemini requires HTTPS except on loopback. A **loopback** host is an IPv4
+address in `127.0.0.0/8` (including `127.0.0.2`), IPv6 `[::1]`, or the
+name `localhost` in any ASCII letter case. Verona checks the host without
+resolving DNS. [Local model profiles](roles.md#chat-completions-providers)
+require loopback even for HTTPS and connect to `127.0.0.1` for `localhost`.
+The Azure adapter accepts HTTP only on a loopback IP literal.
+
 ### Host-only sections
 
 Verona reads a host-only section from host settings only: the built-in defaults, the user file, your personal configuration for the project, `VERONA_*` variables and command-line overrides. The tracked project file and the checkout-local file cannot set these sections, even in a trusted checkout. If either file sets one, Verona ignores it there and warns once for each file and section, naming the file. `verona config validate` and `verona doctor` show the warning. Move the section to your user or personal configuration file.

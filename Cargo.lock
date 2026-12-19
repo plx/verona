@@ -8165,7 +8165,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
- "url",
  "verona-catalog",
  "verona-model",
  "verona-provider",
@@ -8339,6 +8338,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml",
+ "url",
 ]
 
 [[package]]

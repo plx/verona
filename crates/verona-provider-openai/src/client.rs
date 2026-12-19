@@ -24,6 +24,10 @@ use verona_provider::{
 };
 use verona_types::ModelId;
 // jscpd:ignore-end
+use verona_types::{
+    InvalidEndpoint,
+    endpoint::{ApiRoot, IntoEndpoint},
+};
 
 use crate::{error::map_http_error, lower, stream::StreamDecoder};
 
@@ -38,7 +42,7 @@ pub enum ClientError {
     Catalog(String),
     /// Expected an HTTP(S) API root without credentials, query, or fragment.
     #[error("invalid OpenAI API base URL")]
-    InvalidBaseUrl,
+    InvalidBaseUrl(#[from] InvalidEndpoint),
     /// An organization or project identifier was empty or invalid for HTTP.
     #[error("invalid OpenAI {0} identifier")]
     InvalidIdentifier(&'static str),
@@ -101,7 +105,7 @@ impl OpenAiClient {
     /// # Errors
     ///
     /// Rejects non-HTTP(S) URLs, embedded credentials, queries and fragments.
-    pub fn with_base_url(mut self, base: &str) -> Result<Self, ClientError> {
+    pub fn with_base_url(mut self, base: impl IntoEndpoint<ApiRoot>) -> Result<Self, ClientError> {
         self.transport.endpoint = endpoint(base)?;
         Ok(self)
     }
@@ -146,7 +150,11 @@ impl ResponsesTransport {
     ///
     /// # Errors
     /// Rejects invalid API roots, embedded credentials, queries and fragments.
-    pub fn new(http: HttpClient, base: &str, adapter: AdapterInfo) -> Result<Self, ClientError> {
+    pub fn new(
+        http: HttpClient,
+        base: impl IntoEndpoint<ApiRoot>,
+        adapter: AdapterInfo,
+    ) -> Result<Self, ClientError> {
         Ok(Self {
             http,
             adapter,
@@ -256,22 +264,8 @@ impl ResponsesTransport {
     }
 }
 
-fn endpoint(base: &str) -> Result<Url, ClientError> {
-    let mut url = Url::parse(base).map_err(|_| ClientError::InvalidBaseUrl)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(ClientError::InvalidBaseUrl);
-    }
-    url.path_segments_mut()
-        .map_err(|()| ClientError::InvalidBaseUrl)?
-        .pop_if_empty()
-        .push("responses");
-    Ok(url)
+fn endpoint(base: impl IntoEndpoint<ApiRoot>) -> Result<Url, ClientError> {
+    Ok(base.into_endpoint()?.append(["responses"])?.into_url())
 }
 
 fn identifier(value: &str, field: &'static str) -> Result<HeaderValue, ClientError> {

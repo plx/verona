@@ -53,7 +53,7 @@ tracks the build, and each task issue names the crate and files it owns.
 
 - `verona-types` depends on nothing in the workspace and uses only the
   dependencies on its allow-list: `blake3`, `serde`, `serde_json`,
-  `thiserror` and `toml`. Every crate may depend on it. `serde_json` and
+  `thiserror`, `toml` and `url`. Every crate may depend on it. `serde_json` and
   `toml` are dev-dependencies, for the JSON and TOML round-trip tests. Its
   one I/O is `SystemClock`, the only sanctioned reader of the wall clock for
   a timestamp.

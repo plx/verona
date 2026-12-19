@@ -44,7 +44,10 @@ use verona_provider_openai::{
     client::{ClientError, ResponsesTransport},
     lower,
 };
-use verona_types::{ModelId, ReasoningEffort};
+use verona_types::{
+    ModelId, ReasoningEffort,
+    endpoint::{ApiRoot, IntoEndpoint},
+};
 
 /// Deployment setup errors. No model is contacted during setup.
 #[derive(Debug, Error)]
@@ -100,7 +103,10 @@ impl OpenResponsesClient {
     ///
     /// # Errors
     /// Rejects invalid provider names, roots and HTTP configuration.
-    pub fn new(provider: &str, base_url: &str) -> Result<Self, OpenResponsesError> {
+    pub fn new(
+        provider: &str,
+        base_url: impl IntoEndpoint<ApiRoot>,
+    ) -> Result<Self, OpenResponsesError> {
         let http = HttpClient::new(HttpConfig::default()).map_err(ClientError::Http)?;
         Self::with_http(provider, base_url, http)
     }
@@ -112,7 +118,7 @@ impl OpenResponsesClient {
     /// invalid roots, including embedded credentials, queries or fragments.
     pub fn with_http(
         provider: &str,
-        base_url: &str,
+        base_url: impl IntoEndpoint<ApiRoot>,
         http: HttpClient,
     ) -> Result<Self, OpenResponsesError> {
         if provider.is_empty()
