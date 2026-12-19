@@ -448,11 +448,9 @@ digest types into it and keeps stored forms byte-identical.
   (`crates/verona-exec/src/shell_tool.rs`). Not every name carries its unit:
   the Claude hook setting `timeout` holds fractional seconds as an `f64` in
   Claude's own format (`crates/verona-hooks/src/config/claude.rs`). Some
-  durations stay plain integers: a wire mirror such as
-  `ApprovalSource::TimedOut.after_ms` (`crates/verona-protocol/src/event.rs`),
-  a server's hint such as the MCP `Snapshot.ttl_ms`
-  (`crates/verona-mcp/src/catalog.rs`), and budget amounts such as
-  `Quota.elapsed_ms` (`crates/verona-core/src/budgets.rs`).
+  durations stay plain integers: a server's hint such as the MCP
+  `Snapshot.ttl_ms` (`crates/verona-mcp/src/catalog.rs`), and budget
+  amounts such as `Quota.elapsed_ms` (`crates/verona-core/src/budgets.rs`).
 - Timestamps never decide order; `Seq` does (spec 2).
 - **Elapsed time**: a deadline or a measured span is monotonic, not a
   `Timestamp`. Code that runs on a tokio runtime, including its blocking
