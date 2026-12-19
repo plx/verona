@@ -17,7 +17,7 @@ use crate::{Event, Stop};
 
 fn request(event: Event) -> Request {
     Request {
-        handler: "fixture".into(),
+        handler: "fixture".parse().unwrap(),
         session_id: SequentialIdGen::default().next_id(),
         source: None,
         event,

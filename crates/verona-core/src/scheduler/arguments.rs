@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::Serialize;
+use verona_hooks::HandlerName;
 use verona_provider::request::{CanonicalRequest, ToolSpec};
 use verona_tools::validate::{ArgumentErrors, Checked, CompiledSchema, RepairKind};
 
@@ -154,7 +155,7 @@ impl Checks {
     pub(super) fn recheck(
         &self,
         calls: &[ToolCallBlock],
-        edited: &BTreeMap<usize, String>,
+        edited: &BTreeMap<usize, HandlerName>,
         refusals: &mut BTreeMap<usize, Refusal>,
     ) {
         for (&index, hook) in edited {

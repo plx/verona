@@ -8,6 +8,12 @@ user input. The CLI builds this registry from
 [authorized settings](../../docs/configuration.md#lifecycle-hooks).
 Library hosts opt in explicitly.
 
+Each `verona_hooks::HandlerName` must contain at least one non-whitespace
+character and be unique at its hook point. `Registry::register` accepts a
+string and checks both rules. `Request.handler` holds the validated name.
+In JSON the name is the original string, including any spaces and colons.
+The journal records the external actor as `hook:<name>`.
+
 ```rust
 use std::sync::Arc;
 use async_trait::async_trait;

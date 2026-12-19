@@ -35,6 +35,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
+- Keep the exact `HandlerName` from registration through `Request`. Check
+  uniqueness only within one `Point` in `Registry::register_when`
+  (`crates/verona-hooks/src/handler.rs`).
 - A handler's `timeout_secs` is `Secs<1>` (`verona_types::Secs`), so a
   zero fails at load. Hook URLs are `String` until #768.
 

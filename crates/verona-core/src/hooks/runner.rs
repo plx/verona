@@ -5,11 +5,11 @@ use std::{collections::BTreeSet, panic::AssertUnwindSafe};
 use futures::FutureExt;
 use serde_json::{Value, json};
 use verona_content::item::{Item, Role};
-use verona_hooks::{Event, FailurePolicy, Handler, Outcome, Point, Request, Stop};
+use verona_hooks::{Event, FailurePolicy, Handler, HandlerName, Outcome, Point, Request, Stop};
 use verona_model::{
     apply::Payload,
     operation::{OperationRecord, OperationSettled, OperationStarted},
-    refs::{ActorRef, EventRef},
+    refs::EventRef,
 };
 use verona_telemetry::init::Redact;
 
@@ -42,7 +42,7 @@ impl AgentLoop {
         &mut self,
         source: Option<EventRef>,
         event: &mut Event,
-        editor: &mut Option<String>,
+        editor: &mut Option<HandlerName>,
     ) -> Result<Directive, LoopError> {
         let Some(registry) = self.hooks.registry.clone() else {
             return Ok(Directive::Proceed);
@@ -63,7 +63,7 @@ impl AgentLoop {
                 continue;
             }
             let request = Request {
-                handler: name.into(),
+                handler: name.clone(),
                 session_id: self.session.id(),
                 source,
                 event: event.clone(),
@@ -81,7 +81,7 @@ impl AgentLoop {
                         let input = Value::Object(input);
                         if call.arguments != input {
                             call.arguments = input;
-                            *editor = Some(name.to_owned());
+                            *editor = Some(request.handler);
                         }
                     }
                 }
@@ -106,9 +106,7 @@ impl AgentLoop {
         request: &Request,
         handler: &dyn Handler,
     ) -> Result<Option<Outcome>, LoopError> {
-        let actor = ActorRef::External {
-            name: format!("hook:{}", request.handler),
-        };
+        let actor = super::hook_actor(&request.handler);
         let id = self.session.next_id();
         // Keep hooks distinct from tool calls during crash recovery. Their
         // originating model call, if any, is evidence in the request.

@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::Error;
 use crate::{
-    Event, FailurePolicy, Registry,
+    Event, FailurePolicy, HandlerName, Registry,
     command::{CommandEvent, CommandHook},
 };
 
@@ -131,7 +131,8 @@ impl Settings {
                         .map_err(|_| "invalid command or unsupported condition or option")?;
                     registry.register_when(
                         event.point(),
-                        format!("claude.{layer}.{key}.{i}.{j}"),
+                        HandlerName::new(format!("claude.{layer}.{key}.{i}.{j}"))
+                            .map_err(|_| "invalid generated hook name")?,
                         Arc::new(command.build(cwd, event)?),
                         Some(filter),
                     )?;

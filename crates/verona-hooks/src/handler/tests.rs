@@ -22,7 +22,7 @@ fn subscriptions_are_named_and_ordered_per_point() {
     ] {
         registry.register(point, name, Arc::new(Observer)).unwrap();
     }
-    for name in ["first", "  "] {
+    for name in ["first", "", "  ", "\t\u{2003}"] {
         assert!(
             registry
                 .register(Point::BeforeTool, name, Arc::new(Observer))
@@ -32,10 +32,21 @@ fn subscriptions_are_named_and_ordered_per_point() {
     assert_eq!(
         registry
             .matching(Point::BeforeTool)
-            .map(|(name, _)| name)
+            .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
         ["first", "second"]
     );
+}
+
+#[test]
+fn recorded_request_preserves_the_exact_handler_name() {
+    let json = r#"{"handler":"  終了:a:b ","session_id":"ses_019b0a1c2d3e7f408000000000000001","source":null,"event":{"point":"session_end"}}"#;
+    let request: Request = serde_json::from_str(json).unwrap();
+    assert_eq!(request.handler.as_str(), "  終了:a:b ");
+    assert_eq!(serde_json::to_string(&request).unwrap(), json);
+    for blank in ["", "  ", "\u{2003}"] {
+        assert!(serde_json::from_str::<Request>(&json.replace("  終了:a:b ", blank)).is_err());
+    }
 }
 
 #[test]

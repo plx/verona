@@ -189,8 +189,13 @@ Embedders can call `Config::execution_settings` for the hook and server configur
 
 ### Lifecycle hooks
 
-Configure an ordered array of handlers. Each name must be unique at its
-point. Higher layers replace the whole array. With `args` present, even
+Configure an ordered array of handlers. Each name must contain at least
+one non-whitespace character and be unique at its hook point. Verona
+preserves the exact name, including colons and leading or trailing spaces.
+Keep the same name when resuming a session so Verona can recognize a
+previously completed end handler.
+
+Higher layers replace the whole array. With `args` present, even
 an empty array, Verona runs the executable directly. Without `args`, it
 sends the command to the system shell. Use a positive integer timeout in
 seconds. The engine's own handler deadline also applies.

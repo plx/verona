@@ -42,6 +42,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
+- Record and recognize `verona_hooks::HandlerName` with `hook_actor` and
+  `actor_handler` in `crates/verona-core/src/hooks.rs`. Other external
+  actors keep arbitrary names.
 - `Clock`, `SystemClock` and `ManualClock` come from `verona_types::time`.
   An engine session's `SessionEnv` shares its `ProjectStore`'s clock and
   ids (`SessionEnv::for_project`).
