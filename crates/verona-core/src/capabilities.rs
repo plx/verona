@@ -15,8 +15,8 @@ use verona_model::{
     transition::{self, Append},
 };
 use verona_provider::request::{PreambleSource, RequestItem, SystemBlock, ToolLoad};
-use verona_store::objects::{MediaType, ObjectError, ObjectStore};
-use verona_types::error::ErrorChain;
+use verona_store::objects::{ObjectError, ObjectStore};
+use verona_types::{MediaType, error::ErrorChain};
 
 const INDEX_SOURCE: PreambleSource<'static> = PreambleSource::Block("capability-index");
 

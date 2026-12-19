@@ -86,7 +86,7 @@ pub(crate) fn notice(
         return Ok(None);
     }
     let reference = session.put_json(&inputs)?;
-    let marker = session.put(&verona_store::objects::MediaType::TEXT_UTF8, NOTICE_SOURCE)?;
+    let marker = session.put(&verona_types::MediaType::TEXT_UTF8, NOTICE_SOURCE)?;
     let mut sources = vec![
         SourceRef::Object { object: marker },
         SourceRef::Object { object: reference },
@@ -132,10 +132,7 @@ pub(crate) fn commit_inputs(
 ) -> Result<(), LoopError> {
     let mut drafts = Vec::from_iter(notice);
     if let Some(measured) = pressure {
-        let marker = session.put(
-            &verona_store::objects::MediaType::TEXT_UTF8,
-            PRESSURE_SOURCE,
-        )?;
+        let marker = session.put(&verona_types::MediaType::TEXT_UTF8, PRESSURE_SOURCE)?;
         let id = session.next_id();
         drafts.push(EventDraft::new(
             id,

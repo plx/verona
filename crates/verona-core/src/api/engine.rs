@@ -1090,6 +1090,10 @@ impl SessionHandle {
                         crate::commands::EnterError::Session(error) => storage(error),
                         error => invalid(ErrorChain::new(&error).to_string()),
                     })?;
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the let-else above returned unless the writer was present, and its lock is still held"
+                )]
                 self.launch(writer.take().expect("writer checked above"));
             }
             Action::Message(input) => {
@@ -1104,6 +1108,10 @@ impl SessionHandle {
                     .session_mut()
                     .with_command(id, |s| s.receive_input(input))
                     .map_err(storage)?;
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the let-else above returned unless the writer was present, and its lock is still held"
+                )]
                 self.launch(writer.take().expect("writer checked above"));
             }
             Action::Control(control) => {

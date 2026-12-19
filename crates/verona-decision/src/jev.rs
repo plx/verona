@@ -131,7 +131,7 @@ impl JevBackend {
             return Ok(None);
         };
         let key = credentials
-            .resolve("openrouter")
+            .resolve(&"openrouter".into())
             .map_err(|_| JevError::Credential)?
             .key;
         Self::new(settings, key).map(Some)

@@ -28,6 +28,7 @@
 //!   `allow_attributes` enforces this for compiled outer attributes, and a
 //!   test here covers the rest: inner attributes and `cfg_attr`.
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the tests run cargo metadata with the CARGO that runs them"

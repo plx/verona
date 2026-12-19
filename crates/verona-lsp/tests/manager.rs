@@ -1,5 +1,7 @@
 //! End-to-end language detection, per-root isolation and crash recovery (#182).
 
+#![cfg(test)]
+
 mod common;
 
 use std::fs;

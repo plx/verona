@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use verona_content::item::{Item, Role};
 use verona_core::session::{Session, SessionEnv};
-use verona_store::objects::MediaType;
 use verona_tokens::estimator::{EstimatorRegistry, TokenizerFamily};
+use verona_types::MediaType;
 
 const GOAL: &str = "Check the local greeting report.";
 const EVIDENCE: &str = "GREETING fixture-729";

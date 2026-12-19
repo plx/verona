@@ -64,6 +64,10 @@ impl TokenEstimator for TiktokenEstimator {
         &self.family
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the vocabulary is compiled into the binary, and the tests load every encoding"
+    )]
     fn count_text(&self, text: &str) -> TokenEstimate {
         let bpe =
             tiktoken_rs::bpe_for_tokenizer(self.encoding).expect("embedded tiktoken vocabulary");

@@ -1,5 +1,7 @@
 //! Claude Code rule import through the public Verona permission APIs (#186, #744).
 
+#![cfg(test)]
+
 use proptest::prelude::*;
 use serde_json::json;
 use verona_permissions::{

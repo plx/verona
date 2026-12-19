@@ -1,5 +1,6 @@
 //! Layer precedence, value inspection and offline validation through the CLI (#193).
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "the tests run the verona binary as a child process, with the parent's PATH"

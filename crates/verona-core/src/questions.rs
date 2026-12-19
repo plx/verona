@@ -168,6 +168,10 @@ impl Broker {
             if let Some(check) = &entry.check {
                 check(&answer).map_err(invalid)?;
             }
+            #[expect(
+                clippy::expect_used,
+                reason = "the lock has been held since the lookup above found this question"
+            )]
             let entry = pending
                 .remove(&operation)
                 .expect("validated pending question");

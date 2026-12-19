@@ -53,7 +53,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mode: Mode::Off,
-            limit: NonZeroUsize::new(10).expect("nonzero"),
+            limit: const { NonZeroUsize::new(10).expect("nonzero") },
             quiet_ms: const { Millis::new(100).expect("in range") },
             timeout_ms: const { Millis::new(5000).expect("in range") },
         }

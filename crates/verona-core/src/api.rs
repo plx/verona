@@ -483,6 +483,10 @@ pub(crate) fn assert_blocking_allowed() {
     {
         // Dropping a runtime panics where blocking is not allowed. reqwest's
         // blocking client checks the same way.
+        #[expect(
+            clippy::expect_used,
+            reason = "a current-thread runtime with no I/O or time driver opens no OS resources, so building it does not fail"
+        )]
         let probe = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("build a runtime to probe the current thread");

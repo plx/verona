@@ -98,6 +98,7 @@ mod line;
 pub use line::{LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};
 
 mod media_type;
+pub use media_type::{InvalidMediaType, MediaType};
 
 mod model_id;
 pub use model_id::{ClaudeParts, ModelIdParts};

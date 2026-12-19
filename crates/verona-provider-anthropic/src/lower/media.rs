@@ -10,9 +10,36 @@ use imagesize::{ImageSize, ImageType};
 use verona_catalog::model::{Catalog, Modality};
 use verona_content::block::{ContentBlock, MediaSource};
 use verona_provider::request::{CanonicalRequest, RequestSourceRef};
+use verona_types::MediaType;
 
 pub(crate) const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// The image media types the Messages API accepts, each with the header its
+/// bytes must have. The API reference lists them as lowercase literals, so
+/// lowering sends the accepted type's text, whatever case and parameters the
+/// recorded type has.
+static IMAGE_TYPES: [(MediaType, ImageType); 4] = [
+    (MediaType::IMAGE_PNG, ImageType::Png),
+    (MediaType::IMAGE_JPEG, ImageType::Jpeg),
+    (MediaType::IMAGE_WEBP, ImageType::Webp),
+    (MediaType::IMAGE_GIF, ImageType::Gif),
+];
+
+/// The accepted image type that `media_type` names, ignoring case and
+/// parameters. A media type that does not validate names none.
+fn accepted_image(media_type: &str) -> Option<&'static (MediaType, ImageType)> {
+    let media_type = MediaType::new(media_type).ok()?;
+    IMAGE_TYPES
+        .iter()
+        .find(|(accepted, _)| media_type.is(accepted))
+}
+
+/// Whether `media_type` validates and names `expected`, ignoring case and
+/// parameters.
+fn names(media_type: &str, expected: &MediaType) -> bool {
+    MediaType::new(media_type).is_ok_and(|media_type| media_type.is(expected))
+}
 
 pub(crate) struct Support {
     pub(crate) images: bool,
@@ -103,19 +130,19 @@ impl MediaInput {
     ) -> Result<MediaSourceParam, MediaError> {
         match source {
             MediaSource::Base64 { media_type, data } => {
-                if image {
+                let wire_type = if image {
                     check_limit("base64 image bytes", data.len(), MAX_IMAGE_BYTES)?;
-                    if !matches!(
-                        media_type.as_str(),
-                        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-                    ) {
+                    let Some((accepted, _)) = accepted_image(media_type) else {
                         return Err(MediaError::Invalid("unsupported image MIME type"));
-                    }
-                } else if media_type != "application/pdf" {
+                    };
+                    accepted.as_str().to_owned()
+                } else if names(media_type, &MediaType::APPLICATION_PDF) {
+                    MediaType::APPLICATION_PDF.as_str().to_owned()
+                } else {
                     return Err(MediaError::Invalid(
                         "inline binary documents require application/pdf",
                     ));
-                }
+                };
                 self.add_inline(data.len())?;
                 if !image {
                     let bytes = BASE64_STANDARD
@@ -132,14 +159,16 @@ impl MediaInput {
                     check_limit("PDF pages", self.pdf_pages, self.support.count_limit)?;
                 }
                 Ok(MediaSourceParam::Base64 {
-                    media_type: media_type.clone(),
+                    media_type: wire_type,
                     data: data.clone(),
                 })
             }
-            MediaSource::Text { media_type, text } if !image && media_type == "text/plain" => {
+            MediaSource::Text { media_type, text }
+                if !image && names(media_type, &MediaType::TEXT_PLAIN) =>
+            {
                 self.add_inline(text.len())?;
                 Ok(MediaSourceParam::Text {
-                    media_type: media_type.clone(),
+                    media_type: MediaType::TEXT_PLAIN.as_str().to_owned(),
                     data: text.clone(),
                 })
             }
@@ -248,19 +277,13 @@ fn record(
     });
 }
 
-fn image_size(mime: &str, data: &str, max_side: usize) -> Result<(), MediaError> {
+fn image_size(media_type: &str, data: &str, max_side: usize) -> Result<(), MediaError> {
     let bytes = BASE64_STANDARD
         .decode(data)
         .map_err(|_| MediaError::Invalid("invalid image base64"))?;
     let kind =
         imagesize::image_type(&bytes).map_err(|_| MediaError::Invalid("invalid image header"))?;
-    if !matches!(
-        (kind, mime),
-        (ImageType::Png, "image/png")
-            | (ImageType::Gif, "image/gif")
-            | (ImageType::Jpeg, "image/jpeg")
-            | (ImageType::Webp, "image/webp")
-    ) {
+    if accepted_image(media_type).is_none_or(|&(_, header)| header != kind) {
         return Err(MediaError::Invalid(
             "image MIME type differs from its header",
         ));
@@ -410,6 +433,132 @@ mod tests {
                 },
             }])
         );
+    }
+
+    /// A 1x1 PNG.
+    const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmz8AAAAASUVORK5CYII=";
+
+    /// `block` with its inline source's media type replaced by `media_type`.
+    fn typed(mut block: ContentBlock, media_type: &str) -> ContentBlock {
+        let source = match &mut block {
+            ContentBlock::Image(image) => &mut image.source,
+            ContentBlock::Document(doc) => &mut doc.source,
+            other => panic!("{other:?} has no media source"),
+        };
+        match source {
+            MediaSource::Base64 { media_type: t, .. } | MediaSource::Text { media_type: t, .. } => {
+                *t = media_type.into();
+            }
+            other => panic!("{other:?} has no media type"),
+        }
+        block
+    }
+
+    fn png(media_type: &str) -> ContentBlock {
+        image(MediaSource::Base64 {
+            media_type: media_type.into(),
+            data: ONE_PIXEL_PNG.into(),
+        })
+    }
+
+    fn text_document(media_type: &str) -> ContentBlock {
+        ContentBlock::Document(DocumentBlock {
+            source: MediaSource::Text {
+                media_type: media_type.into(),
+                text: "Supplement".into(),
+            },
+            title: None,
+            context: None,
+            enable_citations: false,
+        })
+    }
+
+    #[test]
+    fn media_types_match_ignoring_case_and_parameters_and_lower_in_lowercase() {
+        let mut req = request(
+            "claude-opus-5-5",
+            vec![
+                typed(pdf(1), "application/PDF"),
+                typed(pdf(1), " Application/Pdf ; name=a.pdf"),
+                text_document("Text/Plain; charset=utf-8"),
+                png("Image/Png; x=y"),
+            ],
+        );
+        req.items.push(RequestItem::new(
+            "call",
+            Item::assistant(vec![
+                ToolCallBlock::new("read1", "read", serde_json::json!({})).into(),
+            ]),
+        ));
+        req.items.push(RequestItem::new(
+            "result",
+            Item::user(vec![
+                ToolResultBlock::new("read1", vec![png("image/PNG")]).into(),
+            ]),
+        ));
+        let lowered = lower(&req).expect("case and parameters do not stop lowering");
+        let body: serde_json::Value = serde_json::from_slice(&lowered.body).unwrap();
+        let user = &body["messages"][0]["content"];
+        assert_eq!(user[0]["source"]["media_type"], "application/pdf");
+        assert_eq!(user[1]["source"]["media_type"], "application/pdf");
+        assert_eq!(user[2]["source"]["media_type"], "text/plain");
+        assert_eq!(user[3]["source"]["media_type"], "image/png");
+        let result = &body["messages"][2]["content"][0]["content"][0];
+        assert_eq!(result["source"]["media_type"], "image/png");
+        assert_eq!(result["source"]["data"], ONE_PIXEL_PNG);
+    }
+
+    #[test]
+    fn accepted_media_types_lower_unchanged() {
+        let req = request(
+            "claude-opus-5-5",
+            vec![
+                pdf(1),
+                text_document("text/plain"),
+                png("image/png"),
+                inline_image(1, 1),
+            ],
+        );
+        let body: serde_json::Value = serde_json::from_slice(&lower(&req).unwrap().body).unwrap();
+        let types: Vec<_> = (0..4)
+            .map(|i| body["messages"][0]["content"][i]["source"]["media_type"].clone())
+            .collect();
+        assert_eq!(
+            types,
+            ["application/pdf", "text/plain", "image/png", "image/gif"]
+        );
+    }
+
+    #[test]
+    fn a_media_type_that_does_not_validate_or_differs_from_the_header_is_rejected() {
+        let cases = [
+            (png("png"), "unsupported image MIME type"),
+            (png("image/png\n"), "unsupported image MIME type"),
+            (png("image/pngx"), "unsupported image MIME type"),
+            (png("Image/JPEG"), "image MIME type differs from its header"),
+            (
+                typed(pdf(1), "application/x-pdf"),
+                "inline binary documents require application/pdf",
+            ),
+            (
+                typed(pdf(1), "pdf"),
+                "inline binary documents require application/pdf",
+            ),
+        ];
+        for (block, reason) in cases {
+            assert_eq!(
+                reasons(&request("claude-opus-5-5", vec![block])),
+                [MediaError::Invalid(reason)]
+            );
+        }
+        assert!(matches!(
+            reasons(&request(
+                "claude-opus-5-5",
+                vec![text_document("text/markdown")]
+            ))
+            .as_slice(),
+            [MediaError::Invalid(_)]
+        ));
     }
 
     #[test]

@@ -105,12 +105,10 @@ impl AgentLoop {
                 .all(|args| matcher.decide(&read, args, mode).effect == Effect::Allow)
                 .then(|| checked.canonical().to_path_buf())
         };
-        let changes = self
-            .file_watch
-            .as_mut()
-            .expect("active watcher")
-            .changes(env.as_ref(), allowed)
-            .await;
+        let Some(watch) = self.file_watch.as_mut() else {
+            return Ok(());
+        };
+        let changes = watch.changes(env.as_ref(), allowed).await;
         for (path, change) in changes {
             let notice = Notice::FileChanged {
                 path: env.roots().display(&path),

@@ -487,6 +487,10 @@ impl Bucket {
         Ok(wait)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the caller reserves under the same lock right after wait admitted this cost, so it is at most the u32 burst size"
+    )]
     fn reserve(&mut self, cost: u64) -> u128 {
         if let Some(q) = self.quota {
             self.credit -=
@@ -524,9 +528,10 @@ impl Bucket {
                     u128::from(old.burst_size().get())
                         - self.credit.as_nanos() / old.replenish_interval().as_nanos()
                 });
-                let cells = u128::from(quota.burst_size().get()).saturating_sub(debt);
-                self.credit =
-                    quota.replenish_interval() * u32::try_from(cells).expect("bounded cells");
+                // A debt beyond u32::MAX already exceeds any burst size.
+                let debt = u32::try_from(debt).unwrap_or(u32::MAX);
+                let cells = quota.burst_size().get().saturating_sub(debt);
+                self.credit = quota.replenish_interval() * cells;
                 self.quota = Some(quota);
             }
         }

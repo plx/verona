@@ -538,7 +538,8 @@ mod tests {
 
     use super::*;
     use crate::catalog::{CatalogFact, IndexError, LinkKind, SessionLink};
-    use crate::objects::{MediaType, ObjectStore};
+    use crate::objects::ObjectStore;
+    use verona_types::MediaType;
 
     /// The project directory in `tmp`.
     fn project(tmp: &tempfile::TempDir) -> PathBuf {

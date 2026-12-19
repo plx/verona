@@ -30,6 +30,7 @@ use verona_model::state::SessionState;
 use verona_protocol::command::{Control, Effort, PermissionMode};
 use verona_roles::config::{RolesConfigError, load_roles};
 use verona_store::objects::{ObjectError, ObjectStore};
+use verona_types::{ModelId, ProviderId, RoleId};
 
 use crate::r#loop::LoopConfig;
 use crate::session::{EventDraft, Session, SessionError};
@@ -84,7 +85,7 @@ pub enum SettingsError {
 #[serde(tag = "verona_settings", rename_all = "snake_case")]
 enum Values {
     Loop {
-        provider: String,
+        provider: ProviderId,
         config: LoopConfig,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         catalog_ref: Option<ObjectRef>,
@@ -103,8 +104,8 @@ enum Values {
         control: Control,
     },
     ChildRole {
-        role: String,
-        overrides: BTreeMap<String, ModelOverride>,
+        role: RoleId,
+        overrides: BTreeMap<RoleId, ModelOverride>,
     },
 }
 
@@ -126,9 +127,9 @@ pub(crate) fn loop_catalog_ref(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOverride {
     /// The registration key of the required provider.
-    pub provider: String,
+    pub provider: ProviderId,
     /// The selected model id on that provider.
-    pub model: String,
+    pub model: ModelId,
     /// A reasoning effort explicitly chosen by the client.
     pub effort: Option<Effort>,
 }
@@ -162,12 +163,12 @@ pub fn anthropic_cache_ttl(
 /// Session settings materialized from the reducer's configuration projection.
 #[derive(Debug)]
 pub struct SessionSettings {
-    pub(crate) role: String,
-    pub(crate) overrides: BTreeMap<String, ModelOverride>,
+    pub(crate) role: RoleId,
+    pub(crate) overrides: BTreeMap<RoleId, ModelOverride>,
     pub(crate) permission_mode: PermissionMode,
     pub(crate) ambient: toml::Table,
     pub(crate) catalog_ref: Option<ObjectRef>,
-    startup: Option<(String, LoopConfig)>,
+    startup: Option<(ProviderId, LoopConfig)>,
     mode_from_user: bool,
     has_config_snapshot: bool,
     pub(crate) workspace_trusted: bool,
@@ -177,7 +178,7 @@ pub struct SessionSettings {
 impl Default for SessionSettings {
     fn default() -> Self {
         Self {
-            role: "main".into(),
+            role: RoleId::new("main"),
             overrides: BTreeMap::new(),
             permission_mode: PermissionMode::default(),
             ambient: toml::Table::new(),
@@ -305,13 +306,13 @@ impl SessionSettings {
 
     /// The role selected for the main loop.
     #[must_use]
-    pub fn role(&self) -> &str {
+    pub fn role(&self) -> &RoleId {
         &self.role
     }
 
     /// Model pins, by role.
     #[must_use]
-    pub fn overrides(&self) -> &BTreeMap<String, ModelOverride> {
+    pub fn overrides(&self) -> &BTreeMap<RoleId, ModelOverride> {
         &self.overrides
     }
 
@@ -346,10 +347,10 @@ impl SessionSettings {
             .ok_or(SettingsError::MissingLoop)
     }
 
-    pub(crate) fn startup_provider(&self) -> Result<&str, SettingsError> {
+    pub(crate) fn startup_provider(&self) -> Result<&ProviderId, SettingsError> {
         self.startup
             .as_ref()
-            .map(|(provider, _)| provider.as_str())
+            .map(|(provider, _)| provider)
             .ok_or(SettingsError::MissingLoop)
     }
 }
@@ -384,6 +385,10 @@ pub(crate) fn read_stored_object<T: DeserializeOwned>(
 /// selection, so their approval and signal decisions still use these IDs.
 /// Approval modes and grants are separate from these policy identities.
 pub(crate) fn session_policies(state: &SessionState) -> &PolicySet {
+    #[expect(
+        clippy::expect_used,
+        reason = "each literal policy name uses only a-z, '.', '-' and '_'"
+    )]
     static DEFAULTS: LazyLock<PolicySet> = LazyLock::new(|| {
         let v1 = |name| PolicyId::new(name, 1).expect("valid built-in policy name");
         PolicySet {
@@ -434,7 +439,7 @@ impl Session {
 
     pub(crate) fn initialize_settings(
         &mut self,
-        provider: String,
+        provider: ProviderId,
         config: &LoopConfig,
         ambient: Option<&Config>,
         catalog_ref: Option<ObjectRef>,
@@ -510,10 +515,10 @@ impl Session {
     pub(crate) fn inherit_child_role(
         &mut self,
         selection: &crate::api::ChildRole,
-        inherited: &BTreeMap<String, ModelOverride>,
+        inherited: &BTreeMap<RoleId, ModelOverride>,
         cause: EventRef,
     ) -> Result<(), SettingsError> {
-        let role = selection.role.to_string();
+        let role = selection.role.clone();
         let mut overrides = inherited.clone();
         if let Some(pin) = &selection.model {
             overrides.insert(role.clone(), pin.clone());
@@ -1071,8 +1076,8 @@ mod tests {
             })
             .expect("pin model");
         let settings = agent.session().settings().expect("settings");
-        assert_eq!(settings.role, "main");
-        assert_eq!(settings.overrides["reviewer"].model, "alternate");
+        assert_eq!(settings.role.as_str(), "main");
+        assert_eq!(settings.overrides["reviewer"].model.as_str(), "alternate");
         let change = agent
             .session_mut()
             .set_control(Control::Role {
@@ -1128,7 +1133,7 @@ mod tests {
         let replayed =
             Session::open(agent.session().env().clone(), agent.session().id()).expect("reopen");
         let settings = replayed.settings().expect("load controls");
-        assert_eq!(settings.role, "reviewer");
+        assert_eq!(settings.role.as_str(), "reviewer");
         assert!(settings.overrides.is_empty());
         assert_eq!(
             settings.loop_config().expect("config").model.model.as_str(),
@@ -1268,7 +1273,7 @@ mod tests {
             )
             .expect("start");
             let settings = agent.session().settings().expect("settings");
-            assert_eq!(settings.role, "reviewer");
+            assert_eq!(settings.role.as_str(), "reviewer");
             assert_eq!(
                 settings.permission_mode,
                 starting_mode.unwrap_or(PermissionMode::Bypass)

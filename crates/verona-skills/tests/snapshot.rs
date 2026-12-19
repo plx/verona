@@ -1,4 +1,7 @@
 //! Bounded metadata listing and deterministic collision handling (#207).
+
+#![cfg(test)]
+
 use proptest::prelude::*;
 use verona_model::{capability::Index, id::ObjectRef};
 use verona_skills::{

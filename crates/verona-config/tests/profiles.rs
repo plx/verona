@@ -1,5 +1,7 @@
 //! Profile authority, load order, and effective change notifications (#192).
 
+#![cfg(test)]
+
 use std::fs;
 
 use proptest::prelude::*;

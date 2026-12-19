@@ -296,6 +296,10 @@ impl Prepared {
 }
 
 /// The policy under which a user's command enters its scope.
+#[expect(
+    clippy::expect_used,
+    reason = "the literal policy name uses only a-z, '.' and '_'"
+)]
 fn command_policy() -> PolicyId {
     PolicyId::new("scope.command", 1).expect("built-in command policy ID")
 }

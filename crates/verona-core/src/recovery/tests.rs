@@ -212,8 +212,8 @@ fn usage_survives_the_gap_between_observing_a_response_and_settling_it() {
     let before = reader.usage().unwrap();
     assert!(!before.invocations.contains_key(&unsent));
     assert_eq!(before.invocations[&sent].usage, counts);
-    assert_eq!(before.invocations[&sent].role, "main");
-    assert_eq!(before.invocations[&sent].model, "fixture");
+    assert_eq!(before.invocations[&sent].role.as_str(), "main");
+    assert_eq!(before.invocations[&sent].model.as_str(), "fixture");
     reconcile(&mut s).unwrap();
     assert_eq!(reader.usage().unwrap(), before);
 }

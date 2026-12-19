@@ -28,6 +28,10 @@ pub const ROLE: &str = "compaction";
 /// The policy identity recorded on measurements and replacement transitions.
 #[must_use]
 pub fn policy() -> PolicyId {
+    #[expect(
+        clippy::expect_used,
+        reason = "the literal policy name uses only a-z, '.' and '_'"
+    )]
     static ID: std::sync::LazyLock<PolicyId> = std::sync::LazyLock::new(|| {
         PolicyId::new("context.pressure_handoff", 1).expect("valid static policy")
     });

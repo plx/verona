@@ -12,15 +12,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use verona_types::{ReasoningEffort, RoleId};
-
-/// Moved to [`verona_types::ProviderId`].
-#[deprecated(note = "use verona_types::ProviderId (#759)")]
-pub type ProviderId = verona_types::ProviderId;
-
-/// Moved to [`verona_types::ModelId`].
-#[deprecated(note = "use verona_types::ModelId (#759)")]
-pub type ModelId = verona_types::ModelId;
+use verona_types::{ModelId, ProviderId, ReasoningEffort, RoleId};
 
 /// Moved to [`verona_types::ReasoningEffort`].
 #[deprecated(note = "use verona_types::ReasoningEffort (#777)")]
@@ -70,7 +62,7 @@ pub struct Settings {
 #[serde(deny_unknown_fields)]
 pub struct RolePreference {
     /// The model that serves the role on this provider.
-    pub model: verona_types::ModelId,
+    pub model: ModelId,
     /// The reasoning effort to request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ReasoningEffort>,
@@ -81,7 +73,7 @@ pub struct RolePreference {
 
 impl RolePreference {
     /// Creates a preference for a model with no effort or parameters.
-    pub fn new(model: impl Into<verona_types::ModelId>) -> Self {
+    pub fn new(model: impl Into<ModelId>) -> Self {
         Self {
             model: model.into(),
             effort: None,
@@ -168,16 +160,16 @@ impl fmt::Display for PrioritySource {
 #[serde(default, deny_unknown_fields)]
 pub struct ProviderPriority {
     /// The order for roles without their own.
-    pub global: Vec<verona_types::ProviderId>,
+    pub global: Vec<ProviderId>,
     /// Orders that replace the global one for particular roles.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub roles: BTreeMap<RoleId, Vec<verona_types::ProviderId>>,
+    pub roles: BTreeMap<RoleId, Vec<ProviderId>>,
 }
 
 impl ProviderPriority {
     /// Returns the order to use for a role and where it came from.
     #[must_use]
-    pub fn for_role(&self, role: &RoleId) -> (&[verona_types::ProviderId], PrioritySource) {
+    pub fn for_role(&self, role: &RoleId) -> (&[ProviderId], PrioritySource) {
         match self.roles.get(role) {
             Some(order) => (order, PrioritySource::Role),
             None => (&self.global, PrioritySource::Global),
@@ -194,9 +186,9 @@ impl ProviderPriority {
 #[serde(deny_unknown_fields)]
 pub struct SessionOverride {
     /// The provider to use.
-    pub provider: verona_types::ProviderId,
+    pub provider: ProviderId,
     /// The model to use.
-    pub model: verona_types::ModelId,
+    pub model: ModelId,
     /// The reasoning effort, replacing any from preferences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ReasoningEffort>,
@@ -207,10 +199,7 @@ pub struct SessionOverride {
 
 impl SessionOverride {
     /// Pins a role to a provider and model with no other settings.
-    pub fn new(
-        provider: impl Into<verona_types::ProviderId>,
-        model: impl Into<verona_types::ModelId>,
-    ) -> Self {
+    pub fn new(provider: impl Into<ProviderId>, model: impl Into<ModelId>) -> Self {
         Self {
             provider: provider.into(),
             model: model.into(),
@@ -222,8 +211,6 @@ impl SessionOverride {
 
 #[cfg(test)]
 mod tests {
-    use verona_types::{ModelId, ProviderId};
-
     use super::*;
 
     #[test]

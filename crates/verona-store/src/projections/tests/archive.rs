@@ -18,13 +18,14 @@ use verona_model::{
     refs::{ActorRef, ExportRef},
     session::{ProjectBasis, SessionProjectAssigned},
 };
+use verona_types::MediaType;
 
 use super::Builder;
 use crate::{
     catalog::ModelIndexer,
     journal::Journal,
     layout::ProjectStore,
-    objects::{MediaType, ObjectStore},
+    objects::ObjectStore,
     projections::{Projector, open_read_only},
     schema::StoreOptions,
     search::{ArchiveQuery, ArchiveRecordKind, ArchiveResults},
@@ -200,6 +201,66 @@ fn project_and_session_filters_use_identity_and_preserve_global_limit() {
             .hits,
         Vec::new()
     );
+}
+
+#[test]
+fn note_text_is_found_whatever_the_case_or_parameters_of_its_media_type() {
+    let dir = TempDir::new().expect("create temp dir");
+    let store = open(&dir);
+    let mut b = Builder::new();
+    for (media_type, text) in [
+        ("Text/Markdown; charset=UTF-8", "Markdown pumice"),
+        ("Application/JSON ; v=1", r#""Plain json granite""#),
+        ("application/LD+JSON", r#""Suffixed json basalt""#),
+        ("image/png", "Binary obsidian"),
+    ] {
+        let media_type = MediaType::new(media_type).unwrap();
+        note(&mut b, put(&store, &media_type, text.as_bytes()), None);
+    }
+    Projector::new()
+        .append_events(&store, &b.session, Seq::ZERO, &b.events)
+        .unwrap();
+    for word in ["pumice", "granite", "basalt"] {
+        assert_eq!(
+            kinds(&store.search(&ArchiveQuery::new(word)).unwrap()),
+            ["note"],
+            "{word}"
+        );
+    }
+    assert_eq!(
+        kinds(&store.search(&ArchiveQuery::new("obsidian")).unwrap()),
+        Vec::<&str>::new()
+    );
+}
+
+#[test]
+fn an_archive_indexed_at_version_2_is_rebuilt_with_case_insensitive_media_types() {
+    let dir = TempDir::new().expect("create temp dir");
+    let store = open(&dir);
+    let mut b = Builder::new();
+    let media_type = MediaType::new("Text/Markdown").unwrap();
+    note(&mut b, put(&store, &media_type, b"Markdown pumice"), None);
+    Projector::new()
+        .append_events(&store, &b.session, Seq::ZERO, &b.events)
+        .unwrap();
+    let q = ArchiveQuery::new("pumice");
+    assert_eq!(kinds(&store.search(&q).unwrap()), ["note"]);
+
+    // Version 2 compared media types case-sensitively and indexed this note
+    // with no text. At the current version its frontier stays current.
+    let conn = rusqlite::Connection::open(store.session_path(&b.session)).unwrap();
+    conn.execute("UPDATE archive_text SET body = ''", [])
+        .unwrap();
+    assert_eq!(kinds(&store.search(&q).unwrap()), Vec::<&str>::new());
+
+    conn.execute(
+        "UPDATE projection_meta SET value = 2 WHERE key = 'version'",
+        [],
+    )
+    .unwrap();
+    let rebuilt = store.search(&q).unwrap();
+    assert_eq!(kinds(&rebuilt), ["note"]);
+    assert_eq!(rebuilt.incomplete_events, 0);
 }
 
 #[test]

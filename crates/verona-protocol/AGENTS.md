@@ -44,8 +44,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   not `verona_model::id::CommandId`. #780 renames it `ClientCommandId` and
   merges this crate's `ApprovalId` with `verona-permissions`'.
 - `DurableEvent.recorded_at_ms` is a `Timestamp` that the schema and the
-  bindings describe as `i64`. Role, provider and model fields are `String`
-  until #759.
+  bindings describe as `i64`.
+- Role, provider and model fields use `verona_types::{RoleId, ProviderId,
+  ModelId}` with `#[schemars(with = "String")]` and
+  `#[cfg_attr(test, ts(as = "String"))]`, so the schema and bindings keep
+  a plain string.
 
 ## Tests
 
