@@ -14,7 +14,8 @@ use verona_model::proposal::{
 use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::scope::{ClosureDisposition, Declaration, Scope, ScopeDraft};
 use verona_model::transition::{
-    ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, Succeed, enter, finish, succeed,
+    ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, Succeed, TransitionError, enter,
+    finish, succeed,
 };
 use verona_permissions::approval::{ApprovalOutcome, ApprovalRequest};
 use verona_permissions::matcher::Reason;
@@ -63,8 +64,8 @@ impl From<crate::controls::SettingsError> for DraftError {
     }
 }
 
-impl From<verona_model::transition::TransitionError> for DraftError {
-    fn from(e: verona_model::transition::TransitionError) -> Self {
+impl From<TransitionError> for DraftError {
+    fn from(e: TransitionError) -> Self {
         Self::Refuse(e.to_string())
     }
 }
@@ -167,7 +168,9 @@ impl ScopeCall<'_> {
                 Err(DraftError::Engine(e)) => return Err(*e),
             }
         }
-        if refusal.is_none() {
+        let reason = if let Some(reason) = refusal {
+            reason
+        } else {
             let decision = LifecycleDecision::Embedded {
                 proposal: Box::new(proposal.clone()),
                 verdict: Box::new(verdict.clone()),
@@ -176,11 +179,10 @@ impl ScopeCall<'_> {
                 Ok((transition, result)) => {
                     return accepted(session, at, mode, transition, result);
                 }
-                Err(DraftError::Refuse(message)) => refusal = Some(message),
+                Err(DraftError::Refuse(message)) => message,
                 Err(DraftError::Engine(e)) => return Err(*e),
             }
-        }
-        let reason = refusal.expect("declined or failed scope proposal");
+        };
         verdict.decision = Decision::Reject;
         verdict.reason_ref = Some(session.put_json(&reason)?);
         Ok(ScopeAction {
@@ -223,6 +225,10 @@ impl ScopeCall<'_> {
         if self.skill.is_some() {
             extend_schema(&mut schema);
         }
+        #[expect(
+            clippy::expect_used,
+            reason = "the built-in scope tool schemas are fixed and valid"
+        )]
         let checked =
             CompiledSchema::compile(&schema).expect("built-in scope tool schema is valid");
         if let Err(error) = checked.validate(&self.call.arguments) {
@@ -276,8 +282,15 @@ impl ScopeCall<'_> {
                     DraftError::Refuse("There is no open scope to revise.".into())
                 })?;
                 let state = s.state();
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the reducer puts only recorded attempts on the stack"
+                )]
                 let attempt = state.attempts.get(id).expect("open attempt");
-                let prior = state.scopes.get(attempt.scope_id).expect("open scope");
+                let prior = state
+                    .scopes
+                    .get(attempt.scope_id)
+                    .ok_or(TransitionError::UnknownScope(attempt.scope_id))?;
                 if !matches!(prior.goal_authority(), ActorRef::Model { .. }) {
                     return Err(DraftError::Refuse(
                         "Only a model-created goal can be revised with scope_succeed.".into(),
@@ -307,7 +320,9 @@ impl ScopeCall<'_> {
         decision: LifecycleDecision,
     ) -> Result<(ContextTransition, ToolResult), DraftError> {
         let args = &self.call.arguments;
-        let goal = args["goal"].as_str().expect("validated goal");
+        let goal = args["goal"]
+            .as_str()
+            .ok_or_else(|| DraftError::Refuse("Supply the goal as a string.".into()))?;
         let brief = args.get("brief").and_then(Value::as_str);
         if let Some(schema) = args.get("outcome_contract") {
             CompiledSchema::compile(schema)
@@ -431,6 +446,10 @@ impl ScopeCall<'_> {
         decision: LifecycleDecision,
     ) -> Result<(ContextTransition, ToolResult), DraftError> {
         let args = &self.call.arguments;
+        #[expect(
+            clippy::expect_used,
+            reason = "the reducer puts only recorded attempts on the stack"
+        )]
         let attempt = s
             .state()
             .attempts
@@ -440,7 +459,7 @@ impl ScopeCall<'_> {
             .state()
             .scopes
             .get(attempt.scope_id)
-            .expect("attempt scope is recorded");
+            .ok_or(TransitionError::UnknownScope(attempt.scope_id))?;
         if crate::checks::contract(s, scope)?.is_some() {
             return Err(DraftError::Refuse(
                 "This repair scope closes when its recorded check passes after an edit.".into(),

@@ -384,8 +384,8 @@ impl Writer {
                                 conversation(self.id),
                                 KeyValue::new("verona.invocation.id", id.to_string()),
                                 KeyValue::new("gen_ai.operation.name", "chat"),
-                                KeyValue::new("gen_ai.provider.name", provider),
-                                KeyValue::new("gen_ai.request.model", model),
+                                KeyValue::new("gen_ai.provider.name", provider.to_string()),
+                                KeyValue::new("gen_ai.request.model", model.to_string()),
                             ],
                         )
                     });

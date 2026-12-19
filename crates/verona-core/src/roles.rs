@@ -36,6 +36,18 @@ use crate::controls::{SessionSettings, SettingsError};
 use crate::prepare::ModelConfig;
 use crate::session::{Session, SessionError};
 
+/// The registration key of the adapter a loop is started with.
+///
+/// The loop's caller gives it one adapter and no registration key for it, so
+/// the loop registers that adapter under its adapter id. This is the one place
+/// an adapter id becomes a registration key. An invocation without a
+/// [`RecordedResolution`] was served by that adapter, so readers name its
+/// provider the same way.
+#[must_use]
+pub fn primary_provider(adapter_id: &str) -> ProviderId {
+    ProviderId::new(adapter_id)
+}
+
 /// The immutable record of why an invocation used this provider and model.
 /// The invocation's `model_config_ref` points to a configuration that names
 /// this record. The trace is its own content-addressed object.
@@ -275,7 +287,7 @@ impl RoleProviders {
         resolver: &CredentialResolver<E>,
     ) -> Result<bool, CredentialError> {
         let id = id.into();
-        match resolver.resolve(id.as_str()) {
+        match resolver.resolve(&id) {
             Ok(key) => {
                 self.register_resolved(id, adapter, key);
                 Ok(true)
@@ -455,16 +467,14 @@ fn resolver_input(settings: &SessionSettings) -> Result<ResolverInput, RoleError
         // Journals from the single-adapter API record one default model
         // and allow the client to choose a role. Express that as a normal
         // preference so these invocations go through the same resolver.
-        let provider = ProviderId::from(settings.startup_provider()?);
-        let model = settings.loop_config()?.model.model.as_str();
-        input.roles.insert("main".into(), RoleDef::default());
+        let provider = settings.startup_provider()?.clone();
+        let model = settings.loop_config()?.model.model.clone();
+        input.roles.insert(RoleId::new("main"), RoleDef::default());
         input
             .roles
-            .insert(settings.role.as_str().into(), RoleDef::default());
+            .insert(settings.role.clone(), RoleDef::default());
         for pinned in settings.overrides.keys() {
-            input
-                .roles
-                .insert(pinned.as_str().into(), RoleDef::default());
+            input.roles.insert(pinned.clone(), RoleDef::default());
         }
         input.priority.global.push(provider.clone());
         input.providers.insert(
@@ -476,9 +486,9 @@ fn resolver_input(settings: &SessionSettings) -> Result<ResolverInput, RoleError
         );
     }
     for (id, pin) in &settings.overrides {
-        let mut selection = SessionOverride::new(pin.provider.as_str(), pin.model.as_str());
+        let mut selection = SessionOverride::new(pin.provider.clone(), pin.model.clone());
         selection.effort = pin.effort.map(ReasoningEffort::from);
-        input.overrides.insert(RoleId::from(id.as_str()), selection);
+        input.overrides.insert(id.clone(), selection);
     }
     Ok(input)
 }
@@ -790,7 +800,7 @@ mod tests {
         let mut providers = RoleProviders::new(Catalog::default());
         let adapter = scripted("keyed");
         let config = CredentialsConfig::default();
-        let [name] = default_env_vars("anthropic") else {
+        let [name] = default_env_vars(&"anthropic".into()) else {
             panic!("anthropic has one default key variable");
         };
         let available = CredentialResolver::with_env(
@@ -976,7 +986,7 @@ mod tests {
         assert_eq!(original.role.as_str(), "summary");
         assert_eq!(original.served_by.as_str(), "main");
         assert!(
-            matches!(events.try_recv().expect("start"), ClientEvent::Durable(event) if matches!(&event.event, Durable::InvocationStarted { role, provider, .. } if role == "summary" && provider == "alpha"))
+            matches!(events.try_recv().expect("start"), ClientEvent::Durable(event) if matches!(&event.event, Durable::InvocationStarted { role, provider, .. } if role.as_str() == "summary" && provider.as_str() == "alpha"))
         );
 
         h.agent
@@ -1024,8 +1034,8 @@ mod tests {
         assert_eq!(
             starts,
             [
-                ("summary".to_owned(), "alpha".to_owned(), "one".to_owned()),
-                ("summary".to_owned(), "beta".to_owned(), "pinned".to_owned()),
+                ("summary".into(), "alpha".into(), "one".into()),
+                ("summary".into(), "beta".into(), "pinned".into()),
             ]
         );
     }

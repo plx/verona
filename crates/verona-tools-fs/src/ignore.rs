@@ -595,6 +595,10 @@ fn agent_refusal(
 }
 
 /// Builds the matcher for a builder's single root.
+#[expect(
+    clippy::expect_used,
+    reason = "both callers build from WalkBuilder::new with one root and add no other"
+)]
 fn first_matcher(builder: &WalkBuilder) -> IncrementalIgnore {
     builder
         .build_matchers()

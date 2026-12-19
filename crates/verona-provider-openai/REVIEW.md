@@ -28,9 +28,9 @@ also use.
 - The decoder assigns block indices itself: a Responses `output_index` or
   `content_index` is never used as one. An event it does not map passes
   through as `ProviderEvent::Passthrough`. ([GLOSSARY.md](GLOSSARY.md))
-- Media types are compared without regard to case or parameters. Today
-  `src/lower.rs` tests `starts_with("image/")` and picks a file name by exact
-  match (#772).
+- Media types are compared through `verona_types::MediaType`, without regard
+  to case or parameters, and the request carries the recorded text. A
+  recorded type that does not validate matches nothing.
 - The request's output cap reaches its 32-bit wire field only through
   `max_output_tokens` (`src/lower.rs`), which returns
   `Rejection::TokensOutOfRange` for a count that does not fit. No `as` cast

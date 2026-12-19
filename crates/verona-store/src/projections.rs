@@ -78,7 +78,7 @@ use crate::schema::StoreOptions;
 /// The version of the projection tables and of what the reducer writes into
 /// them. Raise it when either changes: databases projected under another
 /// version are rebuilt from their journals (spec 16.1).
-pub const PROJECTION_VERSION: u32 = 2;
+pub const PROJECTION_VERSION: u32 = 3;
 
 /// How many times [`Projector::rebuild`] and [`Projector::catch_up`] retry
 /// when another writer moves the head between reading it and locking it.

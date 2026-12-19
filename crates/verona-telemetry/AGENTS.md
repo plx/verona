@@ -39,7 +39,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `Outcome` (`crates/verona-telemetry/src/span.rs`) is a span's outcome,
   not `verona_model::outcome::Outcome`.
 - `SecretList` holds its values as `String` until #755. `UsageReport` keys
-  projects, roles, providers and models by `String` (#784, #759).
+  roles, providers and models by `verona_types::{RoleId, ProviderId,
+  ModelId}`, and projects by `String` until #784.
 
 ## Tests
 

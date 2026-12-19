@@ -1,6 +1,7 @@
 //! Full-engine scripted scenarios (#119). Each runs through the normal
 //! loop, checks its effects, and reopens the journal and objects from disk.
 
+#![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
     reason = "VERONA_SIM_SEED replays one interleaving seed"

@@ -99,7 +99,7 @@ use verona_provider::adapter::{
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
 use verona_provider::request::CanonicalRequest;
-use verona_types::ModelId;
+use verona_types::{ModelId, ProviderId};
 
 use crate::error::map_http_error;
 use crate::lower::{self, MAX_CACHE_BREAKPOINTS, PROVIDER};
@@ -154,10 +154,19 @@ impl AnthropicClient {
 
     /// A client for [`DEFAULT_BASE_URL`] over `http`, which may be shared
     /// with other adapters. It reads the bundled model catalog.
+    ///
+    /// # Panics
+    ///
+    /// Only if [`DEFAULT_BASE_URL`] stopped being a valid URL that can have a
+    /// path.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "DEFAULT_BASE_URL is a fixed https URL, so it parses and can have a path"
+    )]
     pub fn with_http(http: HttpClient) -> Self {
-        let base_url = Url::parse(DEFAULT_BASE_URL).unwrap_or_else(|_| unreachable!());
-        let messages_url = messages_url(&base_url).unwrap_or_else(|_| unreachable!());
+        let base_url = Url::parse(DEFAULT_BASE_URL).expect("DEFAULT_BASE_URL parses");
+        let messages_url = messages_url(&base_url).expect("DEFAULT_BASE_URL can have a path");
         Self {
             http,
             base_url,
@@ -414,7 +423,8 @@ impl ProviderAdapter for AnthropicClient {
 pub fn resolve_credentials<E: EnvSource>(
     resolver: &CredentialResolver<E>,
 ) -> Result<Credentials, CredentialError> {
-    let key = resolver.resolve(PROVIDER)?;
+    // The registration key, not `PROVIDER`, which names the binding namespace.
+    let key = resolver.resolve(&ProviderId::new("anthropic"))?;
     if matches!(key.source, verona_credentials::resolve::KeySource::OAuth(_)) {
         Ok(Credentials::BearerToken(Secret::new(
             key.key.expose_secret(),

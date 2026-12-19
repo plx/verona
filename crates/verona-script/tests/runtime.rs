@@ -1,5 +1,7 @@
 //! Interpreter-independent continuation, snapshot and resource contracts (#181).
 
+#![cfg(test)]
+
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::time::Duration;

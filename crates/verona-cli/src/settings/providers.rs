@@ -17,7 +17,7 @@ use verona_roles::{
     prefs::SessionOverride,
     resolve::{Availability, ModelCatalog, ProviderAvailability, Resolution, Resolver},
 };
-use verona_types::{ProviderId, RoleId};
+use verona_types::{ModelId, ProviderId, RoleId};
 
 /// A provider whose transport is built into this binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +212,7 @@ impl HeadlessProviders {
         let mut unavailable = BTreeMap::new();
         let mut rebuilds = Vec::new();
         for provider in SUPPORTED.into_iter().chain(chat.names()) {
+            let id = ProviderId::new(provider);
             let transport: Arc<dyn ProviderAdapter> = if let Some(client) = chat.client(provider) {
                 client
             } else if let Some(builtin) = BuiltinProvider::from_id(provider)
@@ -220,28 +221,21 @@ impl HeadlessProviders {
                 rebuilds.extend(rebuild.map(|rebuild| (provider, rebuild)));
                 transport
             } else {
-                unavailable.insert(
-                    provider.into(),
-                    format!("invalid {provider} transport settings"),
-                );
+                unavailable.insert(id, format!("invalid {provider} transport settings"));
                 continue;
             };
             if chat.anonymous(provider) {
-                registry.register(
-                    provider,
-                    transport,
-                    verona_provider::adapter::Credentials::None,
-                );
+                registry.register(id, transport, verona_provider::adapter::Credentials::None);
                 continue;
             }
-            let key = match resolver.resolve(provider) {
+            let key = match resolver.resolve(&id) {
                 Ok(key) => key,
                 Err(error) => {
-                    unavailable.insert(provider.into(), error.to_string());
+                    unavailable.insert(id, error.to_string());
                     continue;
                 }
             };
-            registry.register_resolved(provider, transport, key);
+            registry.register_resolved(id, transport, key);
         }
         // A server builds these transports once. A session it resumes swaps
         // in the catalog it recorded, and the Anthropic and OpenAI clients
@@ -261,21 +255,20 @@ impl HeadlessProviders {
         &self,
         config: &Config,
         role: &RoleId,
-        model: Option<&str>,
+        model: Option<&ModelId>,
     ) -> Result<Resolution> {
         let mut input = verona_roles::config::load_roles(config)?.input;
         let resolve = |input: &_| Resolver::new(input, self, &self.registry).resolve(role);
         let result = if let Some(model) = model {
-            let model = model.into();
             let (order, _) = input.priority.for_role(role);
             // When an ID is cataloged, only its providers can serve it. A custom
             // deployment can still serve an uncataloged ID under normal role checks.
             let known = order
                 .iter()
-                .any(|p| self.registry.model_info(p, &model).is_some());
+                .any(|p| self.registry.model_info(p, model).is_some());
             let candidates: Vec<_> = order
                 .iter()
-                .filter(|p| !known || self.registry.model_info(p, &model).is_some())
+                .filter(|p| !known || self.registry.model_info(p, model).is_some())
                 .cloned()
                 .collect();
             let mut last_error = None;

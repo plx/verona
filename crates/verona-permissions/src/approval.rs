@@ -198,7 +198,7 @@ impl ApprovalRequest {
                 summary.insert_str(0, "MCP description changed. Re-approval required. ");
             }
             // Escape newlines and control characters in server-controlled text.
-            write!(summary, "\n{:?}", description.text).expect("write to string");
+            let _ = write!(summary, "\n{:?}", description.text);
         }
         ApprovalRequest {
             id: id.into(),

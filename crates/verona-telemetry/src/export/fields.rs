@@ -5,16 +5,17 @@ use opentelemetry::{KeyValue, trace::TraceContextExt};
 use serde::{Deserialize, de::DeserializeOwned};
 use verona_model::id::ObjectRef;
 use verona_provider::event::Usage;
+use verona_types::{ModelId, ProviderId};
 
 #[derive(Deserialize)]
 struct Config {
-    model: String,
+    model: ModelId,
     role_resolution_ref: Option<ObjectRef>,
 }
 
 #[derive(Deserialize)]
 struct Resolution {
-    provider: String,
+    provider: ProviderId,
 }
 
 #[derive(Deserialize)]
@@ -34,10 +35,12 @@ fn read<T: DeserializeOwned>(
     serde_json::from_slice(&get(key)?).ok()
 }
 
+/// The invocation's model id and the registration key of its provider. Each
+/// is `unknown` when the frozen objects do not name it.
 pub(super) fn model(
     get: &impl Fn(ObjectRef) -> Option<Vec<u8>>,
     config: ObjectRef,
-) -> (String, String) {
+) -> (ModelId, ProviderId) {
     let Some(config) = read::<Config>(get, config) else {
         return ("unknown".into(), "unknown".into());
     };

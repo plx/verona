@@ -14,7 +14,7 @@ use verona_provider::request::{
     CanonicalRequest, Provenance, ReasoningSummary, RequestItem, RequestSourceRef, ToolChoice,
     ToolSpec,
 };
-use verona_types::{BilledTokens, ReasoningEffort};
+use verona_types::{BilledTokens, MediaType, ReasoningEffort};
 
 use crate::wire::{Body, sdk};
 
@@ -673,7 +673,7 @@ fn content_part(
                 MediaSource::File { provider, file_id } if provider == &sources.provider => {
                     part["file_id"] = json!(file_id);
                 }
-                MediaSource::Base64 { media_type, data } if media_type.starts_with("image/") => {
+                MediaSource::Base64 { media_type, data } if is_image(media_type) => {
                     part["image_url"] = json!(format!("data:{media_type};base64,{data}"));
                 }
                 _ => return Err(invalid(at, Some(n), "unsupported image source")),
@@ -686,6 +686,26 @@ fn content_part(
             Some(n),
             "tool outputs can contain only text, images and documents",
         )),
+    }
+}
+
+/// Whether `media_type` validates and its type name is `image`, in any case.
+/// The data URL keeps the recorded text.
+fn is_image(media_type: &str) -> bool {
+    MediaType::new(media_type)
+        .is_ok_and(|media_type| media_type.type_name().eq_ignore_ascii_case("image"))
+}
+
+/// The file name an untitled inline document gets, from its media type
+/// ignoring case and parameters. The API needs a name for inline file data.
+fn default_file_name(media_type: &str) -> Option<&'static str> {
+    let media_type = MediaType::new(media_type).ok()?;
+    if media_type.is(&MediaType::APPLICATION_PDF) {
+        Some("document.pdf")
+    } else if media_type.is(&MediaType::TEXT_PLAIN) {
+        Some("document.txt")
+    } else {
+        None
     }
 }
 
@@ -713,11 +733,7 @@ fn document(
             let name = doc
                 .title
                 .as_deref()
-                .or(match media_type.as_str() {
-                    "application/pdf" => Some("document.pdf"),
-                    "text/plain" => Some("document.txt"),
-                    _ => None,
-                })
+                .or_else(|| default_file_name(media_type))
                 .ok_or_else(|| invalid(&item.source, Some(n), "inline file needs a filename"))?;
             part["filename"] = json!(name);
         }

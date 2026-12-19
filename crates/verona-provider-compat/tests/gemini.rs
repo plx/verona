@@ -1,6 +1,8 @@
 //! Replay two native Gemini streams through the production adapter (#158).
 //! Synthetic tool exchange. No remote account, captured user data or live key.
 
+#![cfg(test)]
+
 use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;

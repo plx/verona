@@ -16,7 +16,7 @@ pub(crate) struct RequestCounter(CountCache);
 impl Default for RequestCounter {
     fn default() -> Self {
         Self(CountCache::new(
-            NonZeroUsize::new(4096).expect("nonzero capacity"),
+            const { NonZeroUsize::new(4096).expect("nonzero capacity") },
         ))
     }
 }

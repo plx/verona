@@ -47,6 +47,7 @@ use std::fmt::Display;
 use tracing::field::Empty;
 use tracing::subscriber::NoSubscriber;
 use tracing::{Dispatch, Span};
+use verona_types::{ModelId, ProviderId};
 
 /// Span names.
 pub mod names {
@@ -153,13 +154,18 @@ pub fn attempt_span(attempt_id: impl Display, scope_id: impl Display) -> Span {
     tracing::info_span!("attempt", attempt_id = %attempt_id, scope_id = %scope_id)
 }
 
-/// Opens the `invocation` span.
-pub fn invocation_span(invocation_id: impl Display, provider: &str, model: &str) -> Span {
+/// Opens the `invocation` span. `provider` is the provider's registration
+/// key, not an adapter id.
+pub fn invocation_span(
+    invocation_id: impl Display,
+    provider: &ProviderId,
+    model: &ModelId,
+) -> Span {
     tracing::info_span!(
         "invocation",
         invocation_id = %invocation_id,
-        provider,
-        model,
+        provider = provider.as_str(),
+        model = model.as_str(),
         outcome = Empty,
         input_tokens = Empty,
         output_tokens = Empty,
@@ -242,7 +248,7 @@ mod tests {
                     vec![fields::ATTEMPT_ID, fields::SCOPE_ID],
                 ),
                 (
-                    invocation_span("i1", "anthropic", "claude"),
+                    invocation_span("i1", &"anthropic".into(), &"claude".into()),
                     names::INVOCATION,
                     vec![
                         fields::INVOCATION_ID,
@@ -279,7 +285,8 @@ mod tests {
             let _s = session.enter();
             let attempt = attempt_span("att-2", "scope-3");
             let _a = attempt.enter();
-            let invocation = invocation_span("inv-4", "anthropic", "claude-opus-5-5");
+            let invocation =
+                invocation_span("inv-4", &"anthropic".into(), &"claude-opus-5-5".into());
             let _i = invocation.enter();
             record_counts(&invocation, Some(1200), Some(34));
             record_outcome(&invocation, Outcome::Ok);
@@ -304,7 +311,7 @@ mod tests {
     #[test]
     fn unreported_counts_stay_empty() {
         let out = capture(&json(), None, || {
-            let invocation = invocation_span("inv-5", "openai", "gpt-6.2");
+            let invocation = invocation_span("inv-5", &"openai".into(), &"gpt-6.2".into());
             let _i = invocation.enter();
             record_counts(&invocation, None, Some(34));
             tracing::info!("response complete");

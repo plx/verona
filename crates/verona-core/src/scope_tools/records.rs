@@ -25,6 +25,7 @@ impl ScopeCall<'_> {
     ) -> Result<ScopeAction, LoopError> {
         #[expect(
             clippy::unwrap_in_result,
+            clippy::expect_used,
             reason = "the built-in scope tool schemas are fixed and valid"
         )]
         let schema = CompiledSchema::compile(&self.command.input_schema())
@@ -57,6 +58,10 @@ impl ScopeCall<'_> {
                         let message = format!("Recorded note {}.", note.id);
                         (Payload::NoteRecorded(note), message)
                     } else {
+                        #[expect(
+                            clippy::expect_used,
+                            reason = "the arguments passed the schema above, which requires a string kind"
+                        )]
                         let export = ExportRef {
                             id: s.next_id(),
                             kind: args["kind"].as_str().expect("validated kind").into(),

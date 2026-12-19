@@ -265,6 +265,10 @@ impl Round {
                     s.put_json(call)?,
                 );
                 let requested = s.next_id();
+                #[expect(
+                    clippy::expect_used,
+                    reason = "operation_outcome always drafts a cancellation for a requested operation"
+                )]
                 let cancel = operation_outcome(s, &op)?.expect("requested call is cancelled");
                 evidence.push(s.event_ref(cancel.id));
                 let attribution = owner(&op);

@@ -187,7 +187,9 @@ impl ScopeCall<'_> {
     }
 
     fn selected(&self, s: &Session) -> Result<Offer, DraftError> {
-        let sought = self.call.arguments["cut"].as_str().expect("validated cut");
+        let sought = self.call.arguments["cut"]
+            .as_str()
+            .ok_or_else(|| DraftError::Refuse("Supply the cut to select.".into()))?;
         let current = self
             .offers(s)
             .map_err(|e| DraftError::Engine(Box::new(e)))?;

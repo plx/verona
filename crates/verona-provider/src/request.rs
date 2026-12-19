@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use verona_content::block::ContentBlock;
 use verona_content::item::{Item, Role};
-use verona_types::{BilledTokens, ToolCallId};
+use verona_types::{BilledTokens, ModelId, ToolCallId};
 
 use crate::error::ProtocolError;
 
@@ -196,10 +196,6 @@ impl fmt::Display for PreambleSource<'_> {
     }
 }
 
-/// Moved to [`verona_types::ModelId`].
-#[deprecated(note = "use verona_types::ModelId (#759)")]
-pub type ModelId = verona_types::ModelId;
-
 /// Everything needed to prepare one model invocation, in provider-neutral form.
 ///
 /// ```
@@ -214,7 +210,7 @@ pub type ModelId = verona_types::ModelId;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanonicalRequest {
     /// The model to invoke.
-    pub model: verona_types::ModelId,
+    pub model: ModelId,
     /// System instructions and tool definitions, fixed for an epoch.
     pub preamble: Preamble,
     /// The sequence, in order.
@@ -254,7 +250,7 @@ impl CanonicalRequest {
     /// An empty request for `model`, with provider defaults for everything
     /// else.
     #[must_use]
-    pub fn new(model: impl Into<verona_types::ModelId>) -> Self {
+    pub fn new(model: impl Into<ModelId>) -> Self {
         Self {
             model: model.into(),
             preamble: Preamble::default(),

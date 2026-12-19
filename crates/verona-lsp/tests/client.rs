@@ -1,5 +1,7 @@
 //! Stdio integration with an independent peer and a real language server (#148).
 
+#![cfg(test)]
+
 mod common;
 
 use std::time::Duration;
