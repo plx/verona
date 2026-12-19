@@ -313,16 +313,11 @@ impl Policy {
         reasons: &mut Vec<Reason>,
     ) -> Option<Route> {
         answer.check_fits(&definition.question()).ok()?;
-        let top = answer.probability(answer.top())?;
+        let top = answer.top_probability();
         let &(_, _, constraint) = definition.options.iter().find(|o| o.0 == answer.top())?;
         let axis = definition.axis;
         reasons.push(Reason::Choice(axis, answer.top().into()));
-        // Match DecisionAnswer's documented tie tolerance, even in sweeps
-        // with a probability threshold at or below one half.
-        let tie = answer
-            .probabilities()
-            .iter()
-            .any(|p| p.option != answer.top() && top - p.probability <= 1e-9);
+        let tie = answer.has_top_tie();
         let low_probability = !self.cutoffs.probability.admits(top);
         let low_confidence = !self.cutoffs.confidence.admits(answer.confidence());
         if tie {

@@ -325,10 +325,26 @@ fn independent_inclusive_cutoffs_and_ties_survive_threshold_sweeps() {
     let low = score(DIRECT, 1.0, 0.8_f64.next_down());
     assert_eq!(low.route, Some(ASK));
     assert!(low.reasons.contains(&Reason::LowConfidence(Axis::Direct)));
-    for p in [0.5, 0.5 + 1e-10] {
-        let tied = score(with(DIRECT, 0.0, 0.0).unwrap(), p, 1.0);
-        assert_eq!(tied.route, Some(ASK));
-        assert!(tied.reasons.contains(&Reason::Tie(Axis::Direct)));
+    // Adjacent scores straddle a gap of 1e-9. The first two choices
+    // would give different routes if neither were tied.
+    let outside = 0.500_000_000_5_f64;
+    let inside = outside.next_down();
+    for cutoff in [0.0, 0.5] {
+        let policy = with(DIRECT, cutoff, 0.0).unwrap();
+        for (p, expected) in [
+            (0.5, ASK),
+            (inside, ASK),
+            (1.0 - inside, ASK),
+            (outside, ELIGIBLE),
+            (1.0 - outside, REVIEW),
+        ] {
+            let result = score(policy, p, 1.0);
+            assert_eq!(result.route, Some(expected), "{p}");
+            assert_eq!(
+                result.reasons.contains(&Reason::Tie(Axis::Direct)),
+                expected == ASK
+            );
+        }
     }
     let mut replies = answers(AXES, &[]);
     replies[0] = replies[0].clone().with_confidence(0.79).unwrap();

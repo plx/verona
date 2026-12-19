@@ -181,10 +181,8 @@ impl Prepared {
         let Ok(probabilities) = serde_json::from_str::<Vec<f64>>(&text.text) else {
             return result;
         };
-        if (probabilities.iter().sum::<f64>() - 1.0).abs() > 1e-9 {
-            return result;
-        }
-        if let Ok(answer) = DecisionAnswer::for_question(question, probabilities.iter().copied()) {
+        if let Ok(answer) = DecisionAnswer::from_normalized_probabilities(question, &probabilities)
+        {
             result.status = Status::Answered;
             result.wire = Some(serde_json::json!(probabilities));
             result.response = Some(DecisionResponse {
