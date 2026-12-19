@@ -199,8 +199,8 @@ fn an_invalid_override_cannot_train_the_main_request_after_reopen() {
     attempt["input_reconciliation"]["preamble_override"] = serde_json::Value::Null;
     let response = DecodedResponse {
         usage: Usage {
-            input_tokens: Some(100),
-            output_tokens: Some(3),
+            input_tokens: Some(BilledTokens::new(100)),
+            output_tokens: Some(BilledTokens::new(3)),
             ..Usage::default()
         },
         ..DecodedResponse::default()
