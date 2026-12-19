@@ -8,10 +8,9 @@ Words common to all adapters, such as lowering and extras key, are in the
 
 ## Terms
 
-- **`PROVIDER`**: `"openai"` (`crates/verona-provider-openai/src/lower.rs`),
-  the adapter id of the built-in OpenAI client. Every other Responses
-  deployment lowers through `lower_for` under its own adapter id, which
-  becomes its extras key and the namespace its native data is bound to. Only
+- **OpenAI namespace** is `OPENAI_NAMESPACE` for `OPENAI_ADAPTER`.
+  `BindingNamespace::for_adapter` (`crates/verona-types/src/provider.rs`)
+  names each Responses deployment's extras and native data after its id. Only
   the built-in adapter uses native client tool search
   (`crates/verona-provider-openai/src/lower/search.rs`), and only for GPT-5.4
   and later; every other case sends the tool load's manual.

@@ -12,7 +12,7 @@
 //!
 //! - **Preamble.** System blocks become the top-level `system` array and tool
 //!   definitions become `tools`. Native tools whose provider is
-//!   [`PROVIDER`] are sent verbatim.
+//!   [`ANTHROPIC_NAMESPACE`] are sent verbatim.
 //! - **Messages.** Items become messages, and consecutive items that lower to
 //!   the same role share one message, so all the results for one assistant
 //!   turn's tool calls go in a single user message. System items become
@@ -90,7 +90,9 @@ use verona_provider::request::{
     CacheBreakpoint, CacheTtl, CanonicalRequest, Provenance, ReasoningControls, ReasoningSummary,
     RequestItem, RequestSourceRef, ToolChoice, ToolSpec,
 };
-use verona_types::{BilledTokens, ReasoningEffort, ToolCallId};
+use verona_types::{
+    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, BilledTokens, ReasoningEffort, ToolCallId,
+};
 
 use crate::wire::{
     API_VERSION, CacheControl, Caller, ContentBlockParam, CustomToolParam, Effort, MessageParam,
@@ -101,9 +103,9 @@ use crate::wire::{
 
 pub use media::MediaError;
 
-/// The provider name this adapter reads and writes: in
-/// [`ProviderBinding`]s, native payloads, and the request's extras.
-pub const PROVIDER: &str = "anthropic";
+/// Original spelling shared by the built-in adapter and its namespace.
+#[deprecated(note = "use verona_types::ANTHROPIC_ADAPTER or ANTHROPIC_NAMESPACE (#785)")]
+pub const PROVIDER: &str = verona_types::ProviderId::ANTHROPIC;
 
 /// The lowering version recorded in [`AdapterInfo`]. It changes whenever the
 /// same canonical request would lower to a different body.
@@ -123,7 +125,7 @@ pub const MIN_THINKING_BUDGET: u32 = 1024;
 /// The adapter identity recorded with every request this module lowers.
 #[must_use]
 pub fn adapter_info() -> AdapterInfo {
-    AdapterInfo::new(PROVIDER, ADAPTER_VERSION)
+    AdapterInfo::new(ANTHROPIC_ADAPTER.clone(), ADAPTER_VERSION)
 }
 
 /// Messages API rules that differ by model.
@@ -709,7 +711,7 @@ impl<'a> Lowering<'a> {
                     name,
                     definition,
                 } => {
-                    if provider != PROVIDER {
+                    if provider != &*ANTHROPIC_NAMESPACE {
                         self.omit(
                             &tool.source,
                             None,
@@ -1091,7 +1093,8 @@ impl<'a> Lowering<'a> {
     /// Whether `item` may replay a block with `binding` to this model.
     fn may_replay(&self, item: &RequestItem, binding: Option<&ProviderBinding>) -> bool {
         binding.is_none_or(|binding| {
-            item.provenance == Provenance::Original && binding.readable_by(PROVIDER, self.model())
+            item.provenance == Provenance::Original
+                && binding.readable_by(&ANTHROPIC_NAMESPACE, self.model())
         })
     }
 
@@ -1210,7 +1213,7 @@ impl<'a> Lowering<'a> {
         position: usize,
         call: &ServerToolCallBlock,
     ) -> Option<ContentBlockParam> {
-        if call.provider != PROVIDER {
+        if call.provider != *ANTHROPIC_NAMESPACE {
             self.omit(
                 source,
                 Some(position),
@@ -1236,7 +1239,7 @@ impl<'a> Lowering<'a> {
         position: usize,
         result: &ServerToolResultBlock,
     ) -> Option<ContentBlockParam> {
-        if result.provider != PROVIDER {
+        if result.provider != *ANTHROPIC_NAMESPACE {
             self.omit(
                 source,
                 Some(position),
@@ -1269,7 +1272,7 @@ impl<'a> Lowering<'a> {
         position: usize,
         opaque: &OpaqueBlock,
     ) -> Option<ContentBlockParam> {
-        if opaque.provider != PROVIDER {
+        if opaque.provider != *ANTHROPIC_NAMESPACE {
             self.omit(
                 &item.source,
                 Some(position),
@@ -1354,7 +1357,7 @@ impl<'a> Lowering<'a> {
     /// merged, everything else as top-level fields. Returns the headers.
     fn apply_extras(&mut self, body: &mut MessagesRequest) -> Vec<(String, String)> {
         let mut headers = vec![("anthropic-version".to_owned(), API_VERSION.to_owned())];
-        let Some(extras) = self.request.extras.get(PROVIDER) else {
+        let Some(extras) = self.request.extras.get(&*ANTHROPIC_NAMESPACE) else {
             return headers;
         };
         let typed = match serde_json::to_value(&*body) {
@@ -1593,7 +1596,7 @@ fn native_citations(citations: &[Citation]) -> Vec<Value> {
     citations
         .iter()
         .filter_map(|citation| citation.native.as_ref())
-        .filter(|native| native.provider == PROVIDER)
+        .filter(|native| native.provider == *ANTHROPIC_NAMESPACE)
         .map(|native| native.value.clone())
         .collect()
 }
@@ -1715,7 +1718,7 @@ mod tests {
             .tools
             .push(function_tool(ToolLoad::SEARCH_SOURCE, ToolLoad::SEARCH));
         request.extras.insert(
-            PROVIDER.to_owned(),
+            ANTHROPIC_NAMESPACE.clone(),
             Map::from_iter([("betas".into(), json!(["existing-beta"]))]),
         );
         let native = checked(&request);
@@ -1959,7 +1962,7 @@ mod tests {
         request.preamble.tools.push(ToolDefinition {
             source: "tool-search".into(),
             spec: ToolSpec::Native {
-                provider: PROVIDER.into(),
+                provider: ANTHROPIC_NAMESPACE.clone(),
                 name: "web_search".into(),
                 definition: json!({"type": "web_search_20260318", "name": "web_search", "max_uses": 3}),
             },
@@ -1985,7 +1988,11 @@ mod tests {
             assistant(
                 "e2",
                 vec![
-                    signed("", "EqA1", ProviderBinding::model(PROVIDER, MODEL)),
+                    signed(
+                        "",
+                        "EqA1",
+                        ProviderBinding::model(ANTHROPIC_NAMESPACE.clone(), MODEL),
+                    ),
                     ContentBlock::text("Reading both."),
                     call("toolu_1", "a.rs"),
                     call("toolu_2", "b.rs"),
@@ -2022,7 +2029,7 @@ mod tests {
                 "e2",
                 vec![
                     ServerToolCallBlock {
-                        provider: PROVIDER.into(),
+                        provider: ANTHROPIC_NAMESPACE.clone(),
                         id: "srvtoolu_1".into(),
                         name: "code_execution".into(),
                         input: json!({"code": "print(await read(path='a.rs'))"}),
@@ -2049,7 +2056,7 @@ mod tests {
                 "e4",
                 vec![
                     ServerToolCallBlock {
-                        provider: PROVIDER.into(),
+                        provider: ANTHROPIC_NAMESPACE.clone(),
                         id: "srvtoolu_2".into(),
                         name: "web_search".into(),
                         input: json!({"query": "sales"}),
@@ -2057,7 +2064,7 @@ mod tests {
                     }
                     .into(),
                     ServerToolResultBlock {
-                        provider: PROVIDER.into(),
+                        provider: ANTHROPIC_NAMESPACE.clone(),
                         call_id: "srvtoolu_2".into(),
                         result_type: "web_search_tool_result".into(),
                         content: json!([]),
@@ -2118,11 +2125,15 @@ mod tests {
             assistant(
                 "e2",
                 vec![
-                    signed("", "EqA1", ProviderBinding::model(PROVIDER, MODEL)),
+                    signed(
+                        "",
+                        "EqA1",
+                        ProviderBinding::model(ANTHROPIC_NAMESPACE.clone(), MODEL),
+                    ),
                     OpaqueBlock {
-                        provider: PROVIDER.into(),
+                        provider: ANTHROPIC_NAMESPACE.clone(),
                         raw: json!({"type": "redacted_thinking", "data": "EmwK"}),
-                        binding: Some(ProviderBinding::provider(PROVIDER)),
+                        binding: Some(ProviderBinding::provider(ANTHROPIC_NAMESPACE.clone())),
                     }
                     .into(),
                     call("toolu_1", "a.rs"),
@@ -2135,7 +2146,7 @@ mod tests {
                     signed(
                         "Plan the change.",
                         "EqC0",
-                        ProviderBinding::model(PROVIDER, MODEL),
+                        ProviderBinding::model(ANTHROPIC_NAMESPACE.clone(), MODEL),
                     ),
                     ContentBlock::text("Copied answer."),
                 ]),
@@ -2147,7 +2158,7 @@ mod tests {
                     signed(
                         "Check callers.",
                         "EqS5",
-                        ProviderBinding::model(PROVIDER, "claude-sonnet-5-5"),
+                        ProviderBinding::model(ANTHROPIC_NAMESPACE.clone(), "claude-sonnet-5-5"),
                     ),
                     ReasoningBlock {
                         summary: vec!["Thought about it.".into()],
@@ -2160,7 +2171,7 @@ mod tests {
                     signed(
                         "Summarized thought.",
                         "EqA2",
-                        ProviderBinding::model(PROVIDER, MODEL),
+                        ProviderBinding::model(ANTHROPIC_NAMESPACE.clone(), MODEL),
                     ),
                     ContentBlock::text("Done."),
                 ],
@@ -2329,7 +2340,7 @@ mod tests {
                 "e2",
                 vec![
                     ServerToolCallBlock {
-                        provider: PROVIDER.into(),
+                        provider: ANTHROPIC_NAMESPACE.clone(),
                         id: "srvtoolu_1".into(),
                         name: "web_search".into(),
                         input: json!({"query": "serde"}),
@@ -2337,7 +2348,7 @@ mod tests {
                     }
                     .into(),
                     ServerToolResultBlock {
-                        provider: PROVIDER.into(),
+                        provider: ANTHROPIC_NAMESPACE.clone(),
                         call_id: "srvtoolu_1".into(),
                         result_type: "web_search_tool_result".into(),
                         content: json!([{"type": "web_search_result", "url": "https://serde.rs/"}]),
@@ -2404,7 +2415,7 @@ mod tests {
         });
         let pdf = ContentBlock::Document(DocumentBlock {
             source: MediaSource::File {
-                provider: PROVIDER.into(),
+                provider: ANTHROPIC_NAMESPACE.clone(),
                 file_id: "file_pdf".into(),
             },
             title: Some("Design".into()),
@@ -2413,7 +2424,7 @@ mod tests {
         });
         let uploaded = ContentBlock::Image(ImageBlock {
             source: MediaSource::File {
-                provider: PROVIDER.into(),
+                provider: ANTHROPIC_NAMESPACE.clone(),
                 file_id: "file_image".into(),
             },
         });
@@ -2767,7 +2778,7 @@ mod tests {
     fn with_extras(extras: &Value) -> CanonicalRequest {
         let mut request = request(vec![user("e1", "Hi.")]);
         request.extras.insert(
-            PROVIDER.into(),
+            ANTHROPIC_NAMESPACE.clone(),
             extras.as_object().cloned().expect("an object"),
         );
         request
@@ -2882,7 +2893,7 @@ mod tests {
                 "e1",
                 Item::user(vec![
                     OpaqueBlock::new(
-                        PROVIDER,
+                        ANTHROPIC_NAMESPACE.clone(),
                         json!({"type": "search_result", "source": "s", "title": "t",
                                "content": [], "cache_control": {"type": "ephemeral"}}),
                     )
@@ -2897,7 +2908,7 @@ mod tests {
                         "toolu_1",
                         vec![
                             OpaqueBlock::new(
-                                PROVIDER,
+                                ANTHROPIC_NAMESPACE.clone(),
                                 json!({"type": "tool_reference", "tool_name": "read",
                                        "cache_control": {"type": "ephemeral"}}),
                             )
@@ -2912,7 +2923,7 @@ mod tests {
         request.preamble.tools.push(ToolDefinition {
             source: "tool-search".into(),
             spec: ToolSpec::Native {
-                provider: PROVIDER.into(),
+                provider: ANTHROPIC_NAMESPACE.clone(),
                 name: "web_search".into(),
                 definition: json!({"type": "web_search_20260318", "name": "web_search",
                                    "cache_control": {"type": "ephemeral"}}),
@@ -2942,7 +2953,7 @@ mod tests {
 
         // Verbatim content alone over the limit cannot be fixed by dropping.
         request.extras.insert(
-            PROVIDER.into(),
+            ANTHROPIC_NAMESPACE.clone(),
             json!({"cache_control": {"type": "ephemeral"}})
                 .as_object()
                 .cloned()
@@ -2951,7 +2962,7 @@ mod tests {
         request.preamble.tools.push(ToolDefinition {
             source: "tool-fetch".into(),
             spec: ToolSpec::Native {
-                provider: PROVIDER.into(),
+                provider: ANTHROPIC_NAMESPACE.clone(),
                 name: "web_fetch".into(),
                 definition: json!({"type": "web_fetch_20260318", "name": "web_fetch",
                                    "cache_control": {"type": "ephemeral"}}),
@@ -2999,7 +3010,7 @@ mod tests {
                 Item::assistant(vec![signed(
                     "",
                     "EqA1",
-                    ProviderBinding::model(PROVIDER, MODEL),
+                    ProviderBinding::model(ANTHROPIC_NAMESPACE.clone(), MODEL),
                 )]),
             )
             .with_cache_breakpoint(CacheBreakpoint::default()),
@@ -3086,7 +3097,7 @@ mod tests {
                     cited_text: None,
                     title: None,
                     native: Some(NativePayload {
-                        provider: PROVIDER.into(),
+                        provider: ANTHROPIC_NAMESPACE.clone(),
                         value: json!({"type": "web_search_result_location", "encrypted_index": "Eo8B"}),
                     }),
                 },

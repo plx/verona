@@ -139,12 +139,9 @@ use verona_provider::adapter::ProviderStream;
 use verona_provider::error::{ErrorDetail, EventSequenceError, ProviderError};
 use verona_provider::event::{Delta, ProviderEvent, RawEvent, StopReason, Usage};
 use verona_provider::sse::{SseDecoder, SseEvent, decoded_stream};
-use verona_types::{BilledTokens, BlockIndex, ServerToolCallId};
+use verona_types::{ANTHROPIC_NAMESPACE, BilledTokens, BlockIndex, ServerToolCallId};
 
 use crate::error::{AnthropicErrorType, classify, error_code};
-
-/// The provider name on passthrough events, bindings and native payloads.
-const PROVIDER: &str = "anthropic";
 
 /// The [`ErrorDetail::code`] of a failure caused by a stream that breaks the
 /// Messages protocol, such as a delta for a block that never started.
@@ -705,7 +702,7 @@ impl SseDecoder for StreamDecoder {
 /// A stream event kept verbatim.
 fn raw(event: &SseEvent, data: Value) -> ProviderEvent {
     ProviderEvent::Passthrough(RawEvent {
-        provider: PROVIDER.to_owned(),
+        provider: ANTHROPIC_NAMESPACE.clone(),
         event_type: Some(event.event.clone()),
         data,
     })
@@ -880,7 +877,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                 block: ReasoningBlock {
                     text: thinking.thinking,
                     signature: thinking.signature.filter(|signature| !signature.is_empty()),
-                    binding: Some(ProviderBinding::provider(PROVIDER)),
+                    binding: Some(ProviderBinding::provider(ANTHROPIC_NAMESPACE.clone())),
                     ..ReasoningBlock::default()
                 }
                 .into(),
@@ -890,16 +887,16 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
         }
         "redacted_thinking" => DecodedBlock {
             block: OpaqueBlock {
-                provider: PROVIDER.to_owned(),
+                provider: ANTHROPIC_NAMESPACE.clone(),
                 raw: raw.clone(),
-                binding: Some(ProviderBinding::provider(PROVIDER)),
+                binding: Some(ProviderBinding::provider(ANTHROPIC_NAMESPACE.clone())),
             }
             .into(),
             accepts: Accepts::Nothing,
             lossless: true,
         },
         "container_upload" | "fallback" => DecodedBlock {
-            block: OpaqueBlock::new(PROVIDER, raw.clone()).into(),
+            block: OpaqueBlock::new(ANTHROPIC_NAMESPACE.clone(), raw.clone()).into(),
             accepts: Accepts::Nothing,
             lossless: true,
         },
@@ -927,7 +924,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                     && call.toolset_name.is_none()
                     && only_known(&call.extra, &["type"]),
                 block: ServerToolCallBlock {
-                    provider: PROVIDER.to_owned(),
+                    provider: ANTHROPIC_NAMESPACE.clone(),
                     id: ServerToolCallId::new(call.id),
                     name: call.name,
                     input: call.input,
@@ -943,7 +940,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
             DecodedBlock {
                 lossless: known && only_known(&result.extra, &["type"]),
                 block: ServerToolResultBlock {
-                    provider: PROVIDER.to_owned(),
+                    provider: ANTHROPIC_NAMESPACE.clone(),
                     call_id: ServerToolCallId::new(result.tool_use_id),
                     result_type: kind.to_owned(),
                     content: result.content,
@@ -998,7 +995,7 @@ fn citation(native: Value) -> Citation {
         cited_text: text("cited_text"),
         title,
         native: Some(NativePayload {
-            provider: PROVIDER.to_owned(),
+            provider: ANTHROPIC_NAMESPACE.clone(),
             value: native,
         }),
     }
@@ -1438,7 +1435,7 @@ mod tests {
             .iter()
             .filter_map(|event| match event {
                 ProviderEvent::Passthrough(raw) => {
-                    assert_eq!(raw.provider, "anthropic");
+                    assert_eq!(raw.provider, *ANTHROPIC_NAMESPACE);
                     Some((raw.event_type.as_deref().expect("event type"), &raw.data))
                 }
                 _ => None,
@@ -1536,7 +1533,7 @@ mod tests {
                 }
                 .into(),
                 &ServerToolCallBlock {
-                    provider: PROVIDER.into(),
+                    provider: ANTHROPIC_NAMESPACE.clone(),
                     id: "srvtoolu_2".into(),
                     name: "web_search".into(),
                     input: json!({}),
@@ -1544,7 +1541,7 @@ mod tests {
                 }
                 .into(),
                 &ServerToolResultBlock {
-                    provider: PROVIDER.into(),
+                    provider: ANTHROPIC_NAMESPACE.clone(),
                     call_id: "srvtoolu_2".into(),
                     result_type: "web_search_tool_result".into(),
                     content: json!([]),

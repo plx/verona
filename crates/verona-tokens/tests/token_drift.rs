@@ -160,7 +160,8 @@ async fn measure(client: &AnthropicClient, credentials: &Credentials, ids: &[Str
         ..Report::default()
     };
     for name in ids {
-        let Some(offline) = ClaudeEstimator::for_model("anthropic", name) else {
+        let Some(offline) = ClaudeEstimator::for_model(&verona_types::ANTHROPIC_ADAPTER, name)
+        else {
             report.record(name, "all", None, None);
             continue;
         };
@@ -245,7 +246,8 @@ async fn fixture(ids: &[String], response: impl Fn(u64, usize) -> ResponseTempla
         .expect("mock endpoint");
     let mut expected = 0;
     for name in ids {
-        let Some(offline) = ClaudeEstimator::for_model("anthropic", name) else {
+        let Some(offline) = ClaudeEstimator::for_model(&verona_types::ANTHROPIC_ADAPTER, name)
+        else {
             continue;
         };
         for (i, (_, text)) in CORPUS.iter().enumerate() {

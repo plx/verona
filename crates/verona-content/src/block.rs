@@ -34,7 +34,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use verona_types::{MediaType, ServerToolCallId, ToolCallId};
+use verona_types::{BindingNamespace, MediaType, ServerToolCallId, ToolCallId};
 
 /// One unit of canonical content.
 ///
@@ -177,7 +177,7 @@ impl From<OpaqueBlock> for ContentBlock {
 pub struct ProviderBinding {
     /// The provider that produced the block, such as `"anthropic"`: a
     /// binding namespace, not a provider's registration key.
-    pub provider: String,
+    pub provider: BindingNamespace,
     /// The model that produced the block, when only that model can read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -186,7 +186,7 @@ pub struct ProviderBinding {
 impl ProviderBinding {
     /// A binding to `provider`, readable by any of its models.
     #[must_use]
-    pub fn provider(provider: impl Into<String>) -> Self {
+    pub fn provider(provider: impl Into<BindingNamespace>) -> Self {
         Self {
             provider: provider.into(),
             model: None,
@@ -195,7 +195,7 @@ impl ProviderBinding {
 
     /// A binding to one model of `provider`.
     #[must_use]
-    pub fn model(provider: impl Into<String>, model: impl Into<String>) -> Self {
+    pub fn model(provider: impl Into<BindingNamespace>, model: impl Into<String>) -> Self {
         Self {
             provider: provider.into(),
             model: Some(model.into()),
@@ -207,8 +207,8 @@ impl ProviderBinding {
     /// This checks only the reader. Whether the block is still in its original
     /// entry and epoch is the caller's half of the rule.
     #[must_use]
-    pub fn readable_by(&self, provider: &str, model: &str) -> bool {
-        self.provider == provider && self.model.as_deref().is_none_or(|bound| bound == model)
+    pub fn readable_by(&self, provider: &BindingNamespace, model: &str) -> bool {
+        &self.provider == provider && self.model.as_deref().is_none_or(|bound| bound == model)
     }
 }
 
@@ -217,7 +217,7 @@ impl ProviderBinding {
 pub struct NativePayload {
     /// The provider whose format `value` is in, such as `"openai"`: a
     /// binding namespace, not a provider's registration key.
-    pub provider: String,
+    pub provider: BindingNamespace,
     /// The provider's JSON, exactly as received.
     pub value: Value,
 }
@@ -493,7 +493,7 @@ pub enum MediaSource {
     File {
         /// The provider holding the file: a binding namespace, not a
         /// provider's registration key.
-        provider: String,
+        provider: BindingNamespace,
         /// The provider's file id.
         file_id: String,
     },
@@ -504,7 +504,7 @@ pub enum MediaSource {
 pub struct ServerToolCallBlock {
     /// The provider that ran the tool: a binding namespace, not a
     /// provider's registration key.
-    pub provider: String,
+    pub provider: BindingNamespace,
     /// The provider's call id. The matching result refers to it.
     pub id: ServerToolCallId,
     /// The tool's name, such as `"web_search"`.
@@ -522,7 +522,7 @@ pub struct ServerToolCallBlock {
 pub struct ServerToolResultBlock {
     /// The provider that ran the tool: a binding namespace, not a
     /// provider's registration key.
-    pub provider: String,
+    pub provider: BindingNamespace,
     /// The id of the [`ServerToolCallBlock`] this answers.
     pub call_id: ServerToolCallId,
     /// The provider's type name for this result, such as
@@ -553,7 +553,7 @@ pub struct ServerToolResultBlock {
 pub struct OpaqueBlock {
     /// The provider whose format `raw` is in: a binding namespace, not a
     /// provider's registration key.
-    pub provider: String,
+    pub provider: BindingNamespace,
     /// The provider's JSON for the block, exactly as received.
     pub raw: Value,
     /// Where this block may be replayed, if it is provider-bound.
@@ -564,7 +564,7 @@ pub struct OpaqueBlock {
 impl OpaqueBlock {
     /// An unbound opaque block.
     #[must_use]
-    pub fn new(provider: impl Into<String>, raw: Value) -> Self {
+    pub fn new(provider: impl Into<BindingNamespace>, raw: Value) -> Self {
         Self {
             provider: provider.into(),
             raw,
@@ -804,7 +804,7 @@ mod tests {
             panic!("expected an opaque block");
         };
         assert_eq!(opaque.raw, raw);
-        assert_eq!(opaque.provider, "acme");
+        assert_eq!(opaque.provider.as_str(), "acme");
     }
 
     #[test]
@@ -966,11 +966,11 @@ mod tests {
     #[test]
     fn binding_readers() {
         let any_model = ProviderBinding::provider("anthropic");
-        assert!(any_model.readable_by("anthropic", "claude-opus-5-5"));
-        assert!(!any_model.readable_by("openai", "claude-opus-5-5"));
+        assert!(any_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, "claude-opus-5-5"));
+        assert!(!any_model.readable_by(&verona_types::OPENAI_NAMESPACE, "claude-opus-5-5"));
 
         let one_model = ProviderBinding::model("anthropic", "claude-opus-5-5");
-        assert!(one_model.readable_by("anthropic", "claude-opus-5-5"));
-        assert!(!one_model.readable_by("anthropic", "claude-sonnet-5-5"));
+        assert!(one_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, "claude-opus-5-5"));
+        assert!(!one_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, "claude-sonnet-5-5"));
     }
 }

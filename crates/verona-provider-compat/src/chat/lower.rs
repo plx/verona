@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_provider::{
-    adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation},
+    adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation, WireDialect},
     error::LowerError,
     request::{CanonicalRequest, RequestItem, RequestSourceRef, ToolChoice, ToolSpec},
 };
@@ -266,7 +266,10 @@ pub(super) fn request(
     if !input.output.stop_sequences.is_empty() {
         body["stop"] = json!(input.output.stop_sequences);
     }
-    if let Some(extras) = input.extras.get(&adapter.id) {
+    if let Some(extras) = input
+        .extras
+        .get(&WireDialect::ChatCompletions.extras_key(&adapter.id))
+    {
         for (key, value) in extras {
             if !matches!(
                 key.as_str(),

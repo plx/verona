@@ -357,7 +357,7 @@ impl Binding {
             } else {
                 language::prepare(provider, session, &choice, context, question)
             };
-            (provider.adapter.info().id, language, call)
+            (provider.adapter.info().id.to_string(), language, call)
         };
         let record = RoleResolution::Selected {
             served_by: choice.served_by,

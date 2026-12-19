@@ -79,24 +79,34 @@ fn only_supported_adapters_with_a_surviving_approved_tool_offer_native_search() 
             Some("web_search_20250305"),
         ),
         ("openai", "claude-sonnet-4-5", None),
+        ("bedrock", "claude-sonnet-4-5", None),
+        ("vertex", "claude-sonnet-4-5", None),
+        ("azure.r.d", "gpt-5.4", None),
         ("chat", "gpt-5.4", None),
         ("anthropic", "unknown", None),
     ] {
+        let adapter = AdapterId::new(provider);
         let mut request = CanonicalRequest::new(model);
-        registration.select(&mut request, provider, true);
+        registration.select(&mut request, &adapter, true);
         assert_eq!(request.preamble.tools, Vec::<ToolDefinition>::new());
         let function = ToolDefinition::function("original", WEB_SEARCH, "Search", json!({}));
         request.preamble.tools.push(function.clone());
-        registration.select(&mut request, provider, false);
+        registration.select(&mut request, &adapter, false);
         assert_eq!(request.preamble.tools, std::slice::from_ref(&function));
-        registration.select(&mut request, provider, true);
+        registration.select(&mut request, &adapter, true);
         assert_eq!(request.preamble.tools.len(), 1);
         let selected = &request.preamble.tools[0];
         assert_eq!(selected.source, function.source);
         if let Some(expected) = expected {
-            let ToolSpec::Native { definition, .. } = &selected.spec else {
+            let ToolSpec::Native {
+                provider,
+                definition,
+                ..
+            } = &selected.spec
+            else {
                 panic!("native search")
             };
+            assert_eq!(provider.as_str(), adapter.as_str());
             assert_eq!(definition["type"], expected);
         } else {
             assert_eq!(*selected, function);
@@ -127,7 +137,7 @@ async fn only_the_host_selects_a_destination() {
     ));
     native
         .registration()
-        .select(&mut request, "anthropic", true);
+        .select(&mut request, &ANTHROPIC_ADAPTER, true);
     assert_eq!(request.preamble.tools, Vec::<ToolDefinition>::new());
     assert!(
         native

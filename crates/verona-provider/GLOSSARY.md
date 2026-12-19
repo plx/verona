@@ -35,9 +35,9 @@ are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-provider/src/adapter.rs`). It changes whenever the same
   canonical request would lower to a different body (`ADAPTER_VERSION`,
   `crates/verona-provider-anthropic/src/lower.rs`).
-- **Extras key**: the key of `CanonicalRequest.extras` a lowerer reads. The
-  Messages lowerer reads `"anthropic"`, also for Bedrock and Vertex; the
-  Responses and Chat Completions lowerers read the adapter id. The Messages
+- **Extras key** is the `BindingNamespace` a lowerer reads from
+  `CanonicalRequest.extras`. Messages uses `"anthropic"`, including on
+  Bedrock and Vertex. Other dialects use the adapter's own name. The Messages
   and Responses lowerers send a `ToolSpec::Native` only when its `provider` is
   that key. `WireDialect::extras_key` names it.
 - **Wire dialect**: the format an adapter speaks for a model: Messages,

@@ -128,7 +128,10 @@ fn completed_reasoning_and_tool_arguments_are_replayable_and_usage_is_not_double
     assert_eq!(r.provider_id.as_deref(), Some("rs_fixture"));
     assert_eq!(r.encrypted.as_deref(), Some("encrypted-fixture"));
     assert_eq!(r.summary, ["Checked the inputs.", "Ready."]);
-    assert_eq!(r.binding.as_ref().expect("bound replay").provider, "openai");
+    assert_eq!(
+        r.binding.as_ref().expect("bound replay").provider,
+        *verona_types::OPENAI_NAMESPACE
+    );
 }
 
 #[test]

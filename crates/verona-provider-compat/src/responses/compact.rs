@@ -144,7 +144,7 @@ impl CompactRequest<'_> {
                 .http
                 .execute_model(
                     post,
-                    &lowered.adapter.id,
+                    lowered.adapter.id.as_str(),
                     conversation.credentials.clone(),
                     budget,
                 )

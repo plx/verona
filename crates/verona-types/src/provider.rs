@@ -1,8 +1,15 @@
-//! The names that pick a provider and a model: [`ProviderId`] and
-//! [`ModelId`].
+//! Provider registration and model names (#759), adapter identities and
+//! binding namespaces (#785).
 //!
-//! Owned by #759: Move `ProviderId`, `ModelId` and `RoleId` into `verona-types`
-//! and delete the duplicates.
+//! # Rules
+//!
+//! All four names stay bare strings in recorded requests. A [`ProviderId`]
+//! selects a registration, a [`ModelId`] selects one of its models, and an
+//! [`AdapterId`] identifies the adapter that lowered a request. Only a
+//! [`BindingNamespace`] identifies a reader of provider-native content.
+//! The built-in clients use the same spelling for all three provider names.
+
+use std::sync::LazyLock;
 
 crate::string_id! {
     /// A provider's registration key: the name a provider is registered and
@@ -18,6 +25,61 @@ crate::string_id! {
     pub struct ProviderId(String);
 }
 
+impl ProviderId {
+    /// Registration key of the built-in Anthropic client.
+    pub const ANTHROPIC: &str = "anthropic";
+    /// Registration key of the built-in OpenAI client.
+    pub const OPENAI: &str = "openai";
+    /// Registration key of the built-in Gemini client.
+    pub const GOOGLE: &str = "google";
+}
+
+crate::string_id! {
+    /// The adapter instance that lowered a request, recorded in
+    /// `InvocationInput` (spec 13.1). Its [`ProviderId`] can differ.
+    /// An adapter may speak several wire formats, and its name alone
+    /// does not grant access to provider-bound content.
+    pub struct AdapterId(String);
+}
+
+crate::string_id! {
+    /// The name a decoder stamps on native content, or a lowerer reads
+    /// request extras under. A namespace can span multiple adapters.
+    /// For example, Bedrock and Vertex share the Anthropic namespace for
+    /// Claude content despite their distinct [`AdapterId`]s and registrations.
+    pub struct BindingNamespace(String);
+}
+
+impl BindingNamespace {
+    /// Use an adapter's own name when each deployment has its own namespace.
+    /// This binds Responses content to one deployment and names request
+    /// extras for every dialect except Messages.
+    #[must_use]
+    pub fn for_adapter(adapter: &AdapterId) -> Self {
+        Self::new(adapter.as_str())
+    }
+}
+
+/// The built-in Anthropic adapter.
+pub static ANTHROPIC_ADAPTER: LazyLock<AdapterId> =
+    LazyLock::new(|| AdapterId::new(ProviderId::ANTHROPIC));
+/// The built-in OpenAI adapter.
+pub static OPENAI_ADAPTER: LazyLock<AdapterId> =
+    LazyLock::new(|| AdapterId::new(ProviderId::OPENAI));
+/// The Gemini Developer API adapter.
+pub static GOOGLE_ADAPTER: LazyLock<AdapterId> =
+    LazyLock::new(|| AdapterId::new(ProviderId::GOOGLE));
+
+/// Messages content and extras, including Claude on Bedrock and Vertex.
+pub static ANTHROPIC_NAMESPACE: LazyLock<BindingNamespace> =
+    LazyLock::new(|| BindingNamespace::new(ProviderId::ANTHROPIC));
+/// Content and extras specific to the built-in OpenAI adapter.
+pub static OPENAI_NAMESPACE: LazyLock<BindingNamespace> =
+    LazyLock::new(|| BindingNamespace::for_adapter(&OPENAI_ADAPTER));
+/// Content from the Gemini decoder, including Gemini on Vertex.
+pub static GOOGLE_NAMESPACE: LazyLock<BindingNamespace> =
+    LazyLock::new(|| BindingNamespace::new(ProviderId::GOOGLE));
+
 crate::string_id! {
     /// A model id as the provider's API names it, such as `claude-opus-5-5`
     /// or `gpt-6.2-sol`.
@@ -31,7 +93,17 @@ crate::string_id! {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{ModelId, ProviderId};
+    use super::{AdapterId, BindingNamespace, ModelId, ProviderId};
+
+    #[test]
+    fn adapter_and_namespace_preserve_the_recorded_spelling() {
+        let old = r#"["bedrock","anthropic","azure.r.d","azure.r.d"]"#;
+        let names: (AdapterId, BindingNamespace, AdapterId, BindingNamespace) =
+            serde_json::from_str(old).unwrap();
+        assert_eq!(names.1, *super::ANTHROPIC_NAMESPACE);
+        assert_eq!(names.3, BindingNamespace::for_adapter(&names.2));
+        assert_eq!(serde_json::to_string(&names).unwrap(), old);
+    }
 
     #[test]
     fn the_ids_keep_the_bare_string_form() {

@@ -22,7 +22,10 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-use verona_types::{Blake3Digest, ByteSize, ReasoningEffort};
+use verona_types::{
+    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, Blake3Digest, ByteSize, OPENAI_ADAPTER, OPENAI_NAMESPACE,
+    ReasoningEffort,
+};
 
 /// The shared name for native and harness web search.
 pub const WEB_SEARCH: &str = "web_search";
@@ -92,9 +95,9 @@ impl Registration {
     /// Select only from a declaration that survived the session's tool
     /// restrictions. The caller checks the effective policy before permitting
     /// provider-side execution, which cannot pause for a per-call approval.
-    pub fn select(self, request: &mut CanonicalRequest, provider: &str, permitted: bool) {
+    pub fn select(self, request: &mut CanonicalRequest, adapter: &AdapterId, permitted: bool) {
         let native = (self.hosted && permitted)
-            .then(|| hosted_tool(provider, request))
+            .then(|| hosted_tool(adapter, request))
             .flatten();
         request.preamble.tools.retain_mut(|tool| {
             if tool.spec.name() != WEB_SEARCH {
@@ -110,21 +113,24 @@ impl Registration {
     }
 }
 
-fn hosted_tool(provider: &str, request: &CanonicalRequest) -> Option<ToolSpec> {
+fn hosted_tool(adapter: &AdapterId, request: &CanonicalRequest) -> Option<ToolSpec> {
     let model = request.model.as_str();
-    let definition = match provider {
+    let (provider, definition) = if adapter == &*ANTHROPIC_ADAPTER && claude_search(model) {
         // Use basic search. The dynamic-filtering version would also enable
         // provider-side code execution.
-        "anthropic" if claude_search(model) => {
-            json!({"type":"web_search_20250305","name":WEB_SEARCH,"max_uses":3})
-        }
-        "openai" if responses_search(model, request.reasoning.and_then(|r| r.effort)) => {
-            json!({"type":"web_search"})
-        }
-        _ => return None,
+        (
+            ANTHROPIC_NAMESPACE.clone(),
+            json!({"type":"web_search_20250305","name":WEB_SEARCH,"max_uses":3}),
+        )
+    } else if adapter == &*OPENAI_ADAPTER
+        && responses_search(model, request.reasoning.and_then(|r| r.effort))
+    {
+        (OPENAI_NAMESPACE.clone(), json!({"type":"web_search"}))
+    } else {
+        return None;
     };
     Some(ToolSpec::Native {
-        provider: provider.to_owned(),
+        provider,
         name: WEB_SEARCH.to_owned(),
         definition,
     })

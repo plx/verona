@@ -64,7 +64,7 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
 use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
-use verona_types::{McpDescriptionId, PermissionMode, ToolCallId};
+use verona_types::{AdapterId, McpDescriptionId, PermissionMode, ToolCallId};
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
@@ -486,7 +486,7 @@ impl AgentLoop {
     pub(crate) fn select_web_search(
         &self,
         request: &mut CanonicalRequest,
-        adapter: &str,
+        adapter: &AdapterId,
     ) -> Result<(), LoopError> {
         let Some(search) = self.setup.preamble.web_search else {
             return Ok(());

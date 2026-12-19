@@ -25,10 +25,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   read; `verona-core` drops calibration it cannot parse.
 - Every estimator counts `""` as zero, and `HeuristicEstimator` over-counts
   and never shrinks as text grows. `Precision` stays ordered by trust.
-- Pick a tokenizer from a typed provider and the model, never by comparing
-  with `"anthropic"` or `"openai"`. Today `EstimatorRegistry::family_for`
-  does, and `verona-core` passes the adapter id, so Bedrock, Vertex and
-  Azure get the heuristic (#785).
+- Pick a tokenizer from the `AdapterId` and model. Bedrock, Vertex and
+  Azure use the heuristic even when they share a wire dialect with a
+  built-in adapter.
 
 ## Types
 

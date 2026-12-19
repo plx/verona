@@ -134,7 +134,7 @@ impl Conversation {
             .client
             .transport
             .build_request(input, &self.credentials)?;
-        let key = RateLimitKey::new(&input.adapter.id, request.url(), &self.credentials);
+        let key = RateLimitKey::new(input.adapter.id.as_str(), request.url(), &self.credentials);
         let budget = TokenBudget::for_request(input);
         let reservation = cancellable(&cancel, async {
             self.http

@@ -36,7 +36,7 @@ use verona_provider::{
     sse::decoded_stream,
 };
 use verona_types::{
-    InvalidEndpoint, ModelId,
+    AdapterId, InvalidEndpoint, ModelId,
     endpoint::{ApiRoot, IntoEndpoint},
 };
 
@@ -60,7 +60,7 @@ pub enum ClientError {
 /// A configured Chat Completions endpoint. Clones share the connection pool.
 #[derive(Debug, Clone)]
 pub struct ChatClient {
-    provider: String,
+    provider: AdapterId,
     http: HttpClient,
     endpoint: Url,
     headers: HeaderMap,
@@ -72,7 +72,10 @@ impl ChatClient {
     ///
     /// # Errors
     /// Rejects invalid provider IDs or URLs and HTTP initialization errors.
-    pub fn new(provider: &str, base_url: impl IntoEndpoint<ApiRoot>) -> Result<Self, ClientError> {
+    pub fn new(
+        provider: impl Into<AdapterId>,
+        base_url: impl IntoEndpoint<ApiRoot>,
+    ) -> Result<Self, ClientError> {
         let http = HttpClient::new(HttpConfig::default()).map_err(ClientError::Http)?;
         Self::with_http(provider, base_url, http)
     }
@@ -83,12 +86,14 @@ impl ChatClient {
     /// Rejects empty or malformed provider names and non-HTTP(S) API roots,
     /// including those with embedded credentials, a query or a fragment.
     pub fn with_http(
-        provider: &str,
+        provider: impl Into<AdapterId>,
         base_url: impl IntoEndpoint<ApiRoot>,
         http: HttpClient,
     ) -> Result<Self, ClientError> {
-        if provider.is_empty()
+        let provider = provider.into();
+        if provider.as_str().is_empty()
             || !provider
+                .as_str()
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         {
@@ -99,7 +104,7 @@ impl ChatClient {
             .append(["chat", "completions"])?
             .into_url();
         Ok(Self {
-            provider: provider.to_owned(),
+            provider,
             http,
             endpoint,
             headers: HeaderMap::new(),
@@ -183,7 +188,7 @@ impl ChatClient {
 impl ProviderAdapter for ChatClient {
     fn info(&self) -> AdapterInfo {
         AdapterInfo::new(
-            &self.provider,
+            self.provider.clone(),
             self.local
                 .map_or("chat-completions-v1", local::LocalServer::version),
         )
@@ -219,7 +224,8 @@ impl ProviderAdapter for ChatClient {
         let http = self.http.clone();
         let open = async move {
             let response = {
-                let pending = pin!(http.execute_model(prepared?, &provider, credentials, budget));
+                let pending =
+                    pin!(http.execute_model(prepared?, provider.as_str(), credentials, budget));
                 match future::select(pin!(cancel.cancelled()), pending).await {
                     Either::Left(_) => return Err(ProviderError::Cancelled),
                     Either::Right((result, _)) => result.map_err(http_error)?,

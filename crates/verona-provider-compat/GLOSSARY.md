@@ -8,7 +8,7 @@ Words common to all adapters, such as lowering and extras key, are in the
 
 ## Terms
 
-- **Provider name**: the `provider: &str` argument of `ChatClient::new`
+- **Provider name** is the `AdapterId` passed to `ChatClient::new`
   (`crates/verona-provider-compat/src/chat.rs`) and `OpenResponsesClient::new`
   (`crates/verona-provider-compat/src/responses.rs`). The host chooses it from
   ASCII letters, digits, `-`, `_` and `.`. It becomes the adapter id, so it is
@@ -44,8 +44,8 @@ Words common to all adapters, such as lowering and extras key, are in the
   (`crates/verona-provider-compat/src/responses/compact.rs`), the opaque
   window a server returns from `POST /responses/compact`. It is not the
   engine's context compaction (`crates/verona-context/src/compaction.rs`).
-- **`PROVIDER` for Gemini**: `"google"`
-  (`crates/verona-provider-compat/src/gemini.rs`). Gemini thought signatures
-  are bound to it, also when Vertex serves the model. When the model sends a
+- **Gemini namespace** is `GOOGLE_NAMESPACE` in
+  `crates/verona-types/src/provider.rs`. Gemini thought signatures are
+  bound to it for both `GOOGLE_ADAPTER` and Vertex. When the model sends a
   call without an id, Verona pairs it with its result by a local
   `verona-gemini:` key that it omits on replay.

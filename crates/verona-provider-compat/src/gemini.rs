@@ -32,12 +32,13 @@ use verona_provider::{
     sse::decoded_stream,
 };
 use verona_types::{
-    HttpEndpoint, InvalidEndpoint, ModelId,
+    GOOGLE_ADAPTER, HttpEndpoint, InvalidEndpoint, ModelId,
     endpoint::{IntoEndpoint, TlsOrLoopback},
 };
 
-/// Verona provider ID for the Gemini Developer API.
-pub const PROVIDER: &str = "google";
+/// Original spelling shared by the built-in adapter and its namespace.
+#[deprecated(note = "use verona_types::GOOGLE_ADAPTER or GOOGLE_NAMESPACE (#785)")]
+pub const PROVIDER: &str = verona_types::ProviderId::GOOGLE;
 
 // Earlier models may omit a call ID. Keep the deterministic pairing key
 // local to Verona and omit it on both sides of the replayed exchange.
@@ -233,7 +234,7 @@ pub fn budget(request: &LoweredRequest) -> TokenBudget {
 
 impl ProviderAdapter for GeminiClient {
     fn info(&self) -> AdapterInfo {
-        AdapterInfo::new(PROVIDER, ADAPTER_VERSION)
+        AdapterInfo::new(GOOGLE_ADAPTER.clone(), ADAPTER_VERSION)
     }
 
     fn deployment_scope(&self) -> Option<Vec<&[u8]>> {
@@ -265,8 +266,12 @@ impl ProviderAdapter for GeminiClient {
                 return Err(ProviderError::Cancelled);
             }
             let response = {
-                let send =
-                    pin!(http.execute_model(prepared?, PROVIDER, credentials, budget(&request)));
+                let send = pin!(http.execute_model(
+                    prepared?,
+                    GOOGLE_ADAPTER.as_str(),
+                    credentials,
+                    budget(&request)
+                ));
                 match future::select(pin!(cancel.cancelled()), send).await {
                     Either::Left(_) => return Err(ProviderError::Cancelled),
                     Either::Right((response, _)) => response.map_err(error::http)?,

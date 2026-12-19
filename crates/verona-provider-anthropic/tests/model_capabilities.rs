@@ -22,7 +22,7 @@ use verona_content::item::{Item, Role};
 use verona_provider::event::Usage;
 use verona_provider::request::{CanonicalRequest, RequestItem, ToolChoice, ToolDefinition};
 use verona_provider_anthropic::cache::CacheHistory;
-use verona_provider_anthropic::lower::{ModelRules, PROVIDER, Rejection, Violation, lower};
+use verona_provider_anthropic::lower::{ModelRules, Rejection, Violation, lower};
 use verona_types::time::Timestamp;
 
 /// Every model any of the five lookups named, then the edge cases.
@@ -196,7 +196,7 @@ fn capped(model: &str) -> Vec<String> {
 fn refusals(model: &str, extras: &Value) -> Vec<&'static str> {
     let mut request = request(model);
     request.extras.insert(
-        PROVIDER.into(),
+        verona_types::ANTHROPIC_NAMESPACE.clone(),
         extras.as_object().cloned().expect("an object"),
     );
     violations(&request)

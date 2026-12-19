@@ -428,6 +428,8 @@ pub(super) fn frozen_identity(
         let resolution: RecordedResolution = read_object(store, reference)?;
         (resolution.role, resolution.provider)
     } else {
+        // Only records without a role resolution use the primary adapter's
+        // id as the provider registration key.
         (
             RoleId::new("main"),
             crate::roles::primary_provider(&input.adapter_id),

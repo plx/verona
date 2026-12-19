@@ -95,9 +95,9 @@ impl Clients {
                             CHAT_COMPLETIONS.key([name.as_str(), "base_url"])
                         )
                     })?;
-                    server.client(&name, root)?
+                    server.client(name.as_str(), root)?
                 }
-                None => ChatClient::new(&name, d.base_url)?,
+                None => ChatClient::new(name.as_str(), d.base_url)?,
             }
             .with_headers(&d.headers)?;
             for (id, limits) in d.models {

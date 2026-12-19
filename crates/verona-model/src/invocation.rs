@@ -13,6 +13,7 @@
 //! dispatch.
 
 use serde::{Deserialize, Serialize};
+use verona_types::AdapterId;
 
 use crate::id::{EpochId, InvocationId, ObjectRef, RevisionId, Seq};
 use crate::refs::{EntryRef, EventRef, SourceRef};
@@ -67,8 +68,8 @@ pub struct InvocationInput {
     /// The control revision the input was prepared under (12.1).
     pub control_revision_ref: EventRef,
 
-    /// The provider adapter that lowered the request.
-    pub adapter_id: String,
+    /// The adapter that lowered the request, stored as a string (13.1).
+    pub adapter_id: AdapterId,
     /// The adapter's version. A changed adapter can produce a different
     /// request from the same working context.
     pub adapter_version: String,

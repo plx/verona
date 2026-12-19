@@ -1100,7 +1100,7 @@ mod tests {
                 })
                 .collect(),
             control_revision_ref: defined_by(),
-            adapter_id: "anthropic".to_owned(),
+            adapter_id: "anthropic".into(),
             adapter_version: "1".to_owned(),
             wire_dialect: None,
             model_config_ref: obj("model"),

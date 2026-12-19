@@ -200,7 +200,10 @@ fn speaks_responses_and_reads_request_settings_under_its_own_id() {
     let client = OpenAiClient::new().unwrap();
     let dialect = client.dialect(&"gpt-5.4".into());
     assert_eq!(dialect, WireDialect::Responses);
-    assert_eq!(dialect.extras_key(&client.info().id), "openai");
+    assert_eq!(
+        dialect.extras_key(&client.info().id),
+        *verona_types::OPENAI_NAMESPACE
+    );
 }
 
 #[test]

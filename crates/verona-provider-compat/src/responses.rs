@@ -45,7 +45,7 @@ use verona_provider_openai::{
     lower,
 };
 use verona_types::{
-    ModelId, ReasoningEffort,
+    AdapterId, ModelId, OPENAI_ADAPTER, ReasoningEffort,
     endpoint::{ApiRoot, IntoEndpoint},
 };
 
@@ -104,7 +104,7 @@ impl OpenResponsesClient {
     /// # Errors
     /// Rejects invalid provider names, roots and HTTP configuration.
     pub fn new(
-        provider: &str,
+        provider: impl Into<AdapterId>,
         base_url: impl IntoEndpoint<ApiRoot>,
     ) -> Result<Self, OpenResponsesError> {
         let http = HttpClient::new(HttpConfig::default()).map_err(ClientError::Http)?;
@@ -117,13 +117,17 @@ impl OpenResponsesClient {
     /// Rejects invalid provider names, the built-in OpenAI identity, and
     /// invalid roots, including embedded credentials, queries or fragments.
     pub fn with_http(
-        provider: &str,
+        provider: impl Into<AdapterId>,
         base_url: impl IntoEndpoint<ApiRoot>,
         http: HttpClient,
     ) -> Result<Self, OpenResponsesError> {
-        if provider.is_empty()
-            || provider.eq_ignore_ascii_case(lower::PROVIDER)
+        let provider = provider.into();
+        if provider.as_str().is_empty()
+            || provider
+                .as_str()
+                .eq_ignore_ascii_case(OPENAI_ADAPTER.as_str())
             || !provider
+                .as_str()
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         {
@@ -191,7 +195,7 @@ impl ProviderAdapter for OpenResponsesClient {
         }
         if request
             .extras
-            .get(&self.transport.info().id)
+            .get(&WireDialect::Responses.extras_key(&self.transport.info().id))
             .is_some_and(|fields| fields.contains_key("prompt_cache_retention"))
         {
             return Err(unsupported("prompt_cache_retention"));

@@ -2,7 +2,6 @@
 
 mod content;
 
-use super::PROVIDER;
 use serde_json::{Value, json};
 use verona_provider::{
     adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation},
@@ -12,6 +11,7 @@ use verona_provider::{
         ToolSpec,
     },
 };
+use verona_types::GOOGLE_NAMESPACE;
 use verona_types::{BilledTokens, ReasoningEffort};
 
 fn unsupported(what: &'static str) -> LowerError {
@@ -171,7 +171,7 @@ pub(super) fn lower(
     }
     if request
         .extras
-        .get(PROVIDER)
+        .get(&*GOOGLE_NAMESPACE)
         .is_some_and(|fields| !fields.is_empty())
     {
         return Err(unsupported("extra Gemini request fields"));
