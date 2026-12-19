@@ -23,8 +23,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A change in lowered bytes bumps that adapter's version, including
   `open-responses-v1` when OpenAI's `lower_for` changes.
 - The host's provider name is the [adapter id](../../GLOSSARY.md#provider)
-  (a `&str` until #785), extras key and quota scope. `with_http` validates
-  it, and Open Responses refuses `openai`.
+  (`AdapterId`), extras key and quota scope. `with_http` validates it, and
+  Open Responses refuses `openai`.
 - A `Conversation`'s response id and compacted window never enter the
   journal (`crates/verona-provider-compat/src/responses/chain.rs`).
 - Send every request through `verona_provider::http::HttpClient`.

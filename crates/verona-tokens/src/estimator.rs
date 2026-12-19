@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use verona_types::BaselineTokens;
+use verona_types::{AdapterId, BaselineTokens};
 
 use crate::heuristic::HeuristicEstimator;
 
@@ -280,17 +280,15 @@ impl EstimatorRegistry {
         self
     }
 
-    /// The registered tokenizer family for `provider` and `model`, if any.
-    ///
-    /// `provider` is the adapter id of the adapter that lowers the request,
-    /// such as `anthropic`, not a provider's registration key.
+    /// The registered tokenizer family for `adapter` and `model`, if any.
     #[must_use]
-    pub fn family_for(&self, provider: &str, model: &str) -> Option<&TokenizerFamily> {
-        let family = match provider {
-            "anthropic" => crate::ctok::ClaudeEstimator::for_model(provider, model)?.family(),
-            "openai" => crate::tiktoken::TiktokenEstimator::for_model(provider, model)?.family(),
-            _ => return None,
-        };
+    pub fn family_for(&self, adapter: &AdapterId, model: &str) -> Option<&TokenizerFamily> {
+        let family = crate::ctok::ClaudeEstimator::for_model(adapter, model)
+            .map(TokenEstimator::family)
+            .or_else(|| {
+                crate::tiktoken::TiktokenEstimator::for_model(adapter, model)
+                    .map(TokenEstimator::family)
+            })?;
         self.estimators
             .get_key_value(family)
             .map(|(registered, _)| registered)
@@ -302,13 +300,11 @@ impl EstimatorRegistry {
         self.estimators.get(family).cloned()
     }
 
-    /// The estimator to use for `provider` and `model`, falling back when
+    /// The estimator to use for `adapter` and `model`, falling back when
     /// no registered family matches.
-    ///
-    /// `provider` is an adapter id, as for [`Self::family_for`].
     #[must_use]
-    pub fn estimator_for(&self, provider: &str, model: &str) -> Arc<dyn TokenEstimator> {
-        self.family_for(provider, model)
+    pub fn estimator_for(&self, adapter: &AdapterId, model: &str) -> Arc<dyn TokenEstimator> {
+        self.family_for(adapter, model)
             .and_then(|family| self.estimator(family))
             .unwrap_or_else(|| Arc::clone(&self.fallback))
     }
@@ -384,9 +380,17 @@ mod tests {
     #[test]
     fn registry_falls_back_to_heuristic() {
         let registry = EstimatorRegistry::default();
-        let est = registry.estimator_for("anthropic", "claude-unknown");
-        assert_eq!(est.family(), &TokenizerFamily::HEURISTIC);
-        assert_eq!(registry.family_for("anthropic", "claude-unknown"), None);
+        for (adapter, model) in [
+            ("anthropic", "claude-unknown"),
+            ("bedrock", "claude-opus-4-7"),
+            ("vertex", "claude-opus-4-7"),
+            ("azure.r.d", "gpt-4o"),
+        ] {
+            let adapter = AdapterId::new(adapter);
+            assert_eq!(registry.family_for(&adapter, model), None);
+            let est = registry.estimator_for(&adapter, model);
+            assert_eq!(est.family(), &TokenizerFamily::HEURISTIC);
+        }
     }
 
     #[test]

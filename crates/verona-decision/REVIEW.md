@@ -20,8 +20,8 @@ to `verona-decision`.
 - Remote replies are bounded and untrusted. Bodies are capped
   (`RESPONSE_LIMIT`, `MAX_RESPONSE_BYTES`), an error names the HTTP status but
   never copies the provider's text, and the local backend escalates on a
-  missing option score instead of inventing a probability. Today each backend
-  writes its own capped read loop (#749).
+  missing option score instead of inventing a probability. Check that local,
+  SubQ and Jev each pass their cap to `HttpResponse::bytes_limited`.
 - Probabilities and confidence round-trip exactly when stored: `serde_json`
   keeps its `float_roundtrip` feature (`Cargo.toml`), so a stored answer
   stays on the same side of its threshold.

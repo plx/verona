@@ -8,15 +8,11 @@ Words common to all adapters, such as lowering and extras key, are in the
 
 ## Terms
 
-- **`PROVIDER`**: `"anthropic"`
-  (`crates/verona-provider-anthropic/src/lower.rs`, with a private copy in
-  `crates/verona-provider-anthropic/src/stream.rs`). The one string is this
-  client's adapter id, its extras key, the binding namespace of its thinking
-  blocks, the provider of the native tools it sends, and its credentials key
-  (`resolve_credentials` in `crates/verona-provider-anthropic/src/client.rs`).
-  Bedrock and Vertex reuse this lowerer and stream decoder, so their thinking
-  is bound to `anthropic` too. `AnthropicClient` refuses a lowered request
-  whose adapter id is not `anthropic`.
+- **Anthropic namespace** is `ANTHROPIC_NAMESPACE` in
+  `crates/verona-types/src/provider.rs`. The Messages lowerer and decoder
+  use it for extras, native tools and thinking blocks, including on Bedrock
+  and Vertex. `AnthropicClient` sends only requests lowered by
+  `ANTHROPIC_ADAPTER`. It looks up credentials under `ProviderId::ANTHROPIC`.
 - **Model rules**: `ModelRules`
   (`crates/verona-provider-anthropic/src/lower.rs`), the Messages API rules
   that differ by model: assistant prefill, forced tool choice and system

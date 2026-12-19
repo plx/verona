@@ -14,9 +14,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   whether hosted search is on, and an optional `SearchEndpointDigest`.
   This BLAKE3 digest covers the parsed SearXNG URL bytes. Only its 32
   integers enter the epoch. `Registration::select` swaps in the hosted tool. Its
-  `provider: &str` parameter receives the adapter id, and only `anthropic` and
+  `adapter` parameter takes an `AdapterId`. Only `anthropic` and
   `openai`, for some models, get hosted search, so a `bedrock` or `vertex`
-  request uses SearXNG or drops the tool. #785 types adapter ids.
+  request uses SearXNG or drops the tool.
 - **Search settings**: `Settings` in `search.rs`, the `[web_search]` section
   (`hosted`, `searxng_url`). The URL must use HTTPS or a loopback IP literal,
   with no credentials, query or fragment. #768 replaces this check with a

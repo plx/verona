@@ -1354,7 +1354,7 @@ mod tests {
         let provider = ScriptedProvider::new(Script::new());
         let request = request();
         let lowered = provider.lower(&request).expect("lowers");
-        assert_eq!(lowered.adapter.id, ADAPTER_ID);
+        assert_eq!(lowered.adapter.id.as_str(), ADAPTER_ID);
         assert_eq!(lowered.model, request.model);
         assert_eq!(lowered.unaccounted_sources(&request).len(), 0);
         let body: Value = serde_json::from_slice(&lowered.body).expect("json");

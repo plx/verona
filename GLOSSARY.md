@@ -48,10 +48,9 @@ session model; this file points to it instead of repeating it.
 
 ### Provider
 
-"Provider" means four things. Only the registration key has a type. The
-adapter id and the binding namespace are `String` fields still named
-`provider`, and #785 gives them types of their own. The quota scope is a
-`&str` named `quota`.
+"Provider" means four things. Registration keys, adapter ids and binding
+namespaces each have a type in `crates/verona-types/src/provider.rs`. The
+quota scope is a `&str` named `quota`.
 
 - **Registration key**: the name a provider is registered and configured
   under, shared by the catalog, the credentials configuration and role
@@ -63,9 +62,9 @@ adapter id and the binding namespace are `String` fields still named
   registers the adapter it was started with under its adapter id, and
   readers name the provider of an invocation without a recorded resolution
   the same way.
-- **Adapter id**: an adapter's own name, `AdapterInfo.id: String`
+- **Adapter id**: an adapter's own name, `AdapterInfo.id: AdapterId`
   (`crates/verona-provider/src/adapter.rs`), journaled as
-  `InvocationInput.adapter_id: String`
+  `InvocationInput.adapter_id: AdapterId`
   (`crates/verona-model/src/invocation.rs`). It names an adapter instance, not
   a wire format: `bedrock` lowers requests through the Anthropic lowerer, and
   `azure.<namespace>.<deployment>`
@@ -79,16 +78,17 @@ adapter id and the binding namespace are `String` fields still named
   adapters the CLI registers, the adapter id and the registration key are the
   same text (`SUPPORTED` in `crates/verona-cli/src/settings/providers.rs`).
   `EstimatorRegistry::family_for` (`crates/verona-tokens/src/estimator.rs`)
-  takes one as `provider`. Replay takes a recorded invocation's format from
+  takes an `AdapterId`. Replay takes a recorded invocation's format from
   `InvocationInput.wire_dialect` and falls back to this id only for an
   input recorded without one (`recorded_dialect` in
-  `crates/verona-core/src/scope_tools/materialize.rs`). #785 gives the id
-  a type.
+  `crates/verona-core/src/scope_tools/materialize.rs`).
 - **Binding namespace**: who may read provider-bound content (spec 4.5),
-  `ProviderBinding.provider: String` (`crates/verona-content/src/block.rs`).
-  A stream decoder fills it with its own provider name, as the OpenAI one
-  does (`crates/verona-provider-openai/src/stream.rs`), and writes the same
-  name to `RawEvent.provider` (`crates/verona-provider/src/event.rs`). The
+  `ProviderBinding.provider: BindingNamespace`
+  (`crates/verona-content/src/block.rs`).
+  Responses uses `BindingNamespace::for_adapter` to isolate each deployment.
+  All Messages decoders use `ANTHROPIC_NAMESPACE` and all Gemini decoders
+  use `GOOGLE_NAMESPACE`. A decoder writes the same name to
+  `RawEvent.provider` (`crates/verona-provider/src/event.rs`). The
   same name, in the `provider` field of `NativePayload`, `OpaqueBlock`, the
   server tool blocks and `MediaSource::File`, says whose format the value is
   in, and a lowerer omits such a block when the name is not its own ("Format
@@ -768,14 +768,14 @@ defined once, in its module docs.
   provenance, adapter version, extras key, wire dialect, block index,
   response and request ids, retry attempt, admission, capabilities.
 - [`verona-provider-anthropic`](crates/verona-provider-anthropic/GLOSSARY.md):
-  `PROVIDER`, model rules, violation and rejection, protocol groups, signed
+  Anthropic namespace, model rules, violation and rejection, protocol groups, signed
   thinking, wire types, prompt too long, cache report, count endpoint.
 - [`verona-provider-openai`](crates/verona-provider-openai/GLOSSARY.md):
-  `PROVIDER`, Responses transport, wire index, stateless reasoning replay,
+  OpenAI namespace, Responses transport, wire index, stateless reasoning replay,
   Responses rules, rejection.
 - [`verona-provider-compat`](crates/verona-provider-compat/GLOSSARY.md):
   provider name, Open Responses, feature, local server, serving window,
-  conversation, Responses compaction, Gemini's `PROVIDER`.
+  conversation, Responses compaction, Gemini namespace.
 - [`verona-provider-cloud`](crates/verona-provider-cloud/GLOSSARY.md):
   deployment selector, Bedrock model id, Vertex publisher, Azure deployment,
   SDK credentials.
@@ -926,8 +926,8 @@ by line, so every row keeps this format:
 | Model family for prompt and tool variants | `ModelFamily` | `crates/verona-catalog/src/family.rs` |  | lowercase ASCII letters, digits, `-` and `_`, such as `claude` |  |
 | Parts of a model id: prefixes, base id and suffix | `ModelIdParts` | `crates/verona-types/src/model_id.rs` |  |  |  |
 | Model line, version and date of a Claude model id | `ClaudeParts` | `crates/verona-types/src/model_id.rs` |  |  |  |
-| Adapter id | `String` | `crates/verona-provider/src/adapter.rs` |  | such as `anthropic` or `azure.<namespace>.<deployment>` | #785 |
-| Binding namespace of provider-bound content | `String` | `crates/verona-content/src/block.rs` |  | such as `openai` | #785 |
+| Adapter id | `AdapterId` | `crates/verona-types/src/provider.rs` |  | any string, such as `anthropic` or `azure.<namespace>.<deployment>` |  |
+| Binding namespace of provider-bound content | `BindingNamespace` | `crates/verona-types/src/provider.rs` |  | any string, such as `openai` |  |
 | Quota scope for rate limits | `&str` | `crates/verona-provider/src/http.rs` |  | such as `anthropic/count_tokens` |  |
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Tool name, as a tool gives it | `&str` | `crates/verona-tools/src/tool.rs` |  | ASCII letters, digits, `_` and `-` | #767 |

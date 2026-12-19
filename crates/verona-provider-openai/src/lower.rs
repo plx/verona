@@ -14,20 +14,20 @@ use verona_provider::request::{
     CanonicalRequest, Provenance, ReasoningSummary, RequestItem, RequestSourceRef, ToolChoice,
     ToolSpec,
 };
-use verona_types::{BilledTokens, MediaType, ReasoningEffort};
+use verona_types::{
+    BilledTokens, BindingNamespace, MediaType, OPENAI_ADAPTER, OPENAI_NAMESPACE, ProviderId,
+    ReasoningEffort,
+};
 
 use crate::wire::{Body, sdk};
 use verona_types::error::ErrorChain;
 
 mod search;
 
-/// Provider identity used for binding checks and request extras.
-pub const PROVIDER: &str = "openai";
-
 /// Stable identity recorded with frozen Responses bodies.
 #[must_use]
 pub fn adapter_info() -> AdapterInfo {
-    AdapterInfo::new(PROVIDER, "1")
+    AdapterInfo::new(OPENAI_ADAPTER.clone(), "1")
 }
 
 /// A canonical request could not be represented faithfully on the wire.
@@ -77,9 +77,8 @@ impl From<Rejection> for LowerError {
     }
 }
 
-#[derive(Default)]
 struct Sources {
-    provider: String,
+    provider: BindingNamespace,
     map: SourceMap,
     changes: Vec<Transformation>,
 }
@@ -139,7 +138,7 @@ pub(crate) fn bundled_catalog() -> Result<Arc<Catalog>, String> {
 
 pub(crate) fn supports_reasoning(catalog: &Catalog, model: &str) -> bool {
     catalog
-        .get(PROVIDER, model)
+        .get(ProviderId::OPENAI, model)
         .is_none_or(|m| m.features.reasoning)
 }
 
@@ -172,7 +171,7 @@ pub fn lower_for(
     adapter: AdapterInfo,
     supports_reasoning: bool,
 ) -> Result<LoweredRequest, Rejection> {
-    let native = adapter.id == PROVIDER;
+    let native = adapter.id == *OPENAI_ADAPTER;
     request.validate().map_err(Rejection::Protocol)?;
     if request.model.as_str().is_empty() {
         return Err(Rejection::Setting("empty model".into()));
@@ -181,8 +180,9 @@ pub fn lower_for(
         return Err(Rejection::Setting("stop_sequences".into()));
     }
     let mut sources = Sources {
-        provider: adapter.id.clone(),
-        ..Sources::default()
+        provider: BindingNamespace::for_adapter(&adapter.id),
+        map: SourceMap::default(),
+        changes: Vec::new(),
     };
     let mut body = Body {
         model: request.model.as_str(),
@@ -199,7 +199,7 @@ pub fn lower_for(
         parallel_tool_calls: request.parallel_tool_calls,
         max_output_tokens: max_output_tokens(request)?,
         reasoning: reasoning_controls(request, supports_reasoning)?,
-        extras: extras(request, &adapter.id)?,
+        extras: extras(request, &sources.provider)?,
         tool_choice: tool_choice(request)?,
     };
     if let Some(schema) = request.output_schema.as_ref().and_then(|schema| {
@@ -426,7 +426,10 @@ fn lower_tools(
     Ok(())
 }
 
-fn extras(request: &CanonicalRequest, provider: &str) -> Result<Map<String, Value>, Rejection> {
+fn extras(
+    request: &CanonicalRequest,
+    provider: &BindingNamespace,
+) -> Result<Map<String, Value>, Rejection> {
     let Some(fields) = request.extras.get(provider) else {
         return Ok(Map::new());
     };
@@ -502,7 +505,7 @@ fn lower_item(
         let wire = match block {
             ContentBlock::Text(_) | ContentBlock::Image(_) | ContentBlock::Document(_) => {
                 let mut part = content_part(block, item, n, sources)?;
-                if sources.provider != PROVIDER
+                if sources.provider != *OPENAI_NAMESPACE
                     && item.item.role == verona_content::item::Role::Assistant
                 {
                     // Open Responses distinguishes prior model output from
@@ -590,11 +593,11 @@ fn reasoning_item(
     reasoning: &ReasoningBlock,
     at: &RequestSourceRef,
     block: usize,
-    provider: &str,
+    provider: &BindingNamespace,
 ) -> Result<Value, Rejection> {
     if let Some(payload) = &reasoning.native {
         let value = &payload.value;
-        if payload.provider != provider
+        if &payload.provider != provider
             || value["type"] != "reasoning"
             || value["encrypted_content"].as_str() != reasoning.encrypted.as_deref()
             || value["id"].as_str() != reasoning.provider_id.as_deref()

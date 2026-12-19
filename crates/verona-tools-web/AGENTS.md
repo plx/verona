@@ -9,7 +9,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   (`Registration::select`, `crates/verona-tools-web/src/search.rs`).
 - Calls, never copies: `verona_permissions::domain::destination` parses
   every URL, and `verona_provider::http::HttpClient::single_request` sends
-  it. Today the capped body loops are hand-written (#749).
+  it. Both tools pass `MAX_BODY` to `HttpResponse::bytes_limited`
+  (`crates/verona-provider/src/http.rs`).
 
 ## Rules
 
@@ -38,7 +39,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Adapter ids are `&str` until #785. `WebFetch` reads `Content-Type` as a
+- Use `AdapterId` in `hosted_tool`. `WebFetch` reads `Content-Type` as a
   `verona_types::MediaType`. `WEB_SEARCH` is here but `WEB_FETCH` is in
   `crates/verona-permissions/src/domain.rs` until #765.
 

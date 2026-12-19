@@ -30,7 +30,7 @@ use verona_roles::resolve::{
     Resolver, ResolverInput,
 };
 use verona_roles::role::RoleDef;
-use verona_types::{BilledTokens, ModelId, ProviderId, ReasoningEffort, RoleId};
+use verona_types::{AdapterId, BilledTokens, ModelId, ProviderId, ReasoningEffort, RoleId};
 
 use crate::controls::{SessionSettings, SettingsError};
 use crate::prepare::ModelConfig;
@@ -44,8 +44,8 @@ use crate::session::{Session, SessionError};
 /// [`RecordedResolution`] was served by that adapter, so readers name its
 /// provider the same way.
 #[must_use]
-pub fn primary_provider(adapter_id: &str) -> ProviderId {
-    ProviderId::new(adapter_id)
+pub fn primary_provider(adapter_id: &AdapterId) -> ProviderId {
+    ProviderId::new(adapter_id.as_str())
 }
 
 /// The immutable record of why an invocation used this provider and model.
@@ -553,7 +553,7 @@ pub(crate) fn model_config(
                 }
                 model
                     .extras
-                    .entry(extras_key.to_owned())
+                    .entry(extras_key.clone())
                     .or_default()
                     .insert(name.clone(), value);
             }
@@ -753,7 +753,7 @@ mod tests {
                 model_config(&ModelConfig::new("base"), &choice, &adapter).expect("settings");
             assert_eq!(config.model.as_str(), "two");
             assert_eq!(config.output.max_output_tokens, Some(BilledTokens::new(42)));
-            assert_eq!(config.extras.keys().collect::<Vec<_>>(), [key], "{id}");
+            assert_eq!(config.extras.len(), 1, "{id}");
             assert_eq!(config.extras[key]["temperature"], 0.25, "{id}");
         }
     }

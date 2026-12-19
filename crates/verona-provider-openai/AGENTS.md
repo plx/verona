@@ -25,8 +25,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `content_index` as one.
 - Compare media types through `verona_types::MediaType`, ignoring case and
   parameters, and send the recorded text.
-- Adapter id and binding namespace are separate values. Today
-  `lower::PROVIDER` is both, and `stream` keeps a private copy (#785).
+- Match the built-in adapter against `OPENAI_ADAPTER` and its native
+  content against `OPENAI_NAMESPACE` from `verona-types`.
 
 ## Types
 

@@ -111,7 +111,7 @@ impl fmt::Display for LinkKind {
 /// The error from parsing an unknown [`LinkKind`] name.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown session link kind {0:?}")]
-pub struct UnknownLinkKind(pub String);
+pub struct UnknownLinkKind(String);
 
 impl FromStr for LinkKind {
     type Err = UnknownLinkKind;
@@ -974,7 +974,11 @@ mod tests {
         for kind in LinkKind::ALL {
             assert_eq!(kind.as_str().parse::<LinkKind>(), Ok(kind));
         }
-        assert!("sibling_of".parse::<LinkKind>().is_err());
+        let unknown = "sibling_of".parse::<LinkKind>().expect_err("unknown kind");
+        assert_eq!(
+            unknown.to_string(),
+            r#"unknown session link kind "sibling_of""#
+        );
     }
 
     #[test]
@@ -1140,7 +1144,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_with_an_unreadable_event_id_is_corrupt() {
+    fn a_link_with_an_unreadable_event_id_or_kind_is_corrupt() {
         let ids = SequentialIdGen::new();
         let (a, b): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
         let journal = SqliteJournal::open_in_memory().expect("journal");
@@ -1161,22 +1165,28 @@ mod tests {
             .expect("link row");
         assert_eq!(stored, (a.to_string(), evt(1).to_string(), b.to_string()));
 
-        catalog
-            .conn()
-            .execute("UPDATE links SET event_id = 'e1'", [])
-            .expect("damage the link");
-        for read in [
-            catalog.links(),
-            catalog.links_from(&a),
-            catalog.links_to(&b),
+        for (id, kind, field, invalid) in [
+            ("e1", "continued_from", "event ID", "e1"),
+            (stored.1.as_str(), "sibling_of", "link kind", "sibling_of"),
         ] {
-            assert!(
-                matches!(
-                    read,
-                    Err(CatalogError::Corrupt { what: "event ID", ref value }) if value == "e1"
-                ),
-                "{read:?}"
-            );
+            catalog
+                .conn()
+                .execute("UPDATE links SET event_id = ?1, kind = ?2", [id, kind])
+                .expect("damage the link");
+            for read in [
+                catalog.links(),
+                catalog.links_from(&a),
+                catalog.links_to(&b),
+            ] {
+                assert!(
+                    matches!(
+                        read,
+                        Err(CatalogError::Corrupt { what, ref value })
+                            if what == field && value == invalid
+                    ),
+                    "{read:?}"
+                );
+            }
         }
     }
 

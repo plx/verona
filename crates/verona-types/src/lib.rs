@@ -122,7 +122,10 @@ mod permission;
 pub use permission::{ParsePermissionModeError, PermissionMode};
 
 mod provider;
-pub use provider::{ModelId, ProviderId};
+pub use provider::{
+    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, BindingNamespace, GOOGLE_ADAPTER,
+    GOOGLE_NAMESPACE, ModelId, OPENAI_ADAPTER, OPENAI_NAMESPACE, ProviderId,
+};
 
 mod role;
 pub use role::RoleId;

@@ -208,10 +208,10 @@ fn request_settings_stay_under_the_provider_name() {
     let mut input = request();
     let dialect = chat.dialect(&input.model);
     assert_eq!(dialect, WireDialect::ChatCompletions);
-    let key = dialect.extras_key("custom");
-    assert_eq!(key, chat.info().id);
+    let key = dialect.extras_key(&chat.info().id);
+    assert_eq!(key.as_str(), "custom");
     input.extras.insert(
-        key.to_owned(),
+        key,
         serde_json::Map::from_iter([("temperature".to_owned(), json!(0.25))]),
     );
     let body: Value = serde_json::from_slice(&chat.lower(&input).unwrap().body).unwrap();

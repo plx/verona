@@ -35,8 +35,8 @@ to `verona-tools-web`.
   bytes of the parsed URL's `as_str()` for resume checks. Keep its 32-integer
   array, `null` for absence and the original field order.
 - `hosted_tool` offers provider search by adapter id (`anthropic`, `openai`)
-  and by model tables (`claude_search`, `responses_search`). Hosted search is a
-  per-provider feature, so #731 keeps this id match, and #785 types the id. A
-  model added to a table gets a case in
+  and by model tables (`claude_search`, `responses_search`). The native tool
+  carries the corresponding `BindingNamespace`. A model added to a table
+  gets a case in
   `only_supported_adapters_with_a_surviving_approved_tool_offer_native_search`.
   ([GLOSSARY.md](GLOSSARY.md))

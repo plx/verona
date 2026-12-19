@@ -33,9 +33,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- Unit tests share `crates/verona-model/src/fold/harness.rs`, because this
-  crate cannot use `verona-testkit`. Today test modules copy `round_trip`
-  (#756). Property tests live in `crates/verona-model/tests/`.
+- Reuse `crates/verona-model/src/fold/harness.rs` and `round_trip` in
+  `crates/verona-model/src/testing.rs`. This crate cannot use
+  `verona-testkit`. Property tests live in `crates/verona-model/tests/`.
 - `cargo test -p verona-model`
 - `cargo clippy -p verona-model --all-targets -- -D warnings`
 

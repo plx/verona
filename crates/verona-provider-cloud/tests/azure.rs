@@ -386,7 +386,7 @@ fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resourc
             }),
             document(MediaSource::Url { url: pdf.into() }),
             document(MediaSource::File {
-                provider: client.info().id,
+                provider: verona_types::BindingNamespace::for_adapter(&client.info().id),
                 file_id: "file-fixture".into(),
             }),
         ]),
@@ -406,16 +406,16 @@ fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resourc
 fn azure_speaks_responses_and_reads_request_settings_under_its_own_id() {
     let client = azure("https://first.openai.azure.com", DEPLOYMENT);
     let id = client.info().id;
-    assert!(id.starts_with("azure."), "{id}");
+    assert!(id.as_str().starts_with("azure."), "{id}");
     let dialect = client.dialect(&DEPLOYMENT.into());
     assert_eq!(dialect, WireDialect::Responses);
     let key = dialect.extras_key(&id);
-    assert_eq!(key, id);
+    assert_eq!(key.as_str(), id.as_str());
 
     let mut request = question();
     request
         .extras
-        .entry(key.to_owned())
+        .entry(key)
         .or_default()
         .insert("temperature".into(), json!(0.25));
     let prepared = client.lower(&request).expect("lower");
@@ -496,7 +496,11 @@ fn the_adapter_id_names_the_resource_and_deployment() {
         ),
         ("http://[::1]:8080", "azure.loopback-ipv6-8080.team-chat"),
     ] {
-        assert_eq!(azure(resource, DEPLOYMENT).info().id, id, "{resource}");
+        assert_eq!(
+            azure(resource, DEPLOYMENT).info().id.as_str(),
+            id,
+            "{resource}"
+        );
     }
     let origin = origin("https://first.openai.azure.com");
     assert_eq!(origin.as_str(), "https://first.openai.azure.com/");

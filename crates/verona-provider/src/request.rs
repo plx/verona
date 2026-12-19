@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use verona_content::block::ContentBlock;
 use verona_content::item::{Item, Role};
-use verona_types::{BilledTokens, ModelId, ToolCallId};
+use verona_types::{BilledTokens, BindingNamespace, ModelId, ToolCallId};
 
 use crate::error::ProtocolError;
 
@@ -239,7 +239,7 @@ pub struct CanonicalRequest {
     /// [`AdapterInfo::id`]: crate::adapter::AdapterInfo::id
     /// [`WireDialect::extras_key`]: crate::adapter::WireDialect::extras_key
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub extras: BTreeMap<String, Map<String, Value>>,
+    pub extras: BTreeMap<BindingNamespace, Map<String, Value>>,
 }
 
 impl CanonicalRequest {
@@ -505,7 +505,7 @@ pub enum ToolSpec {
     /// provider runs. Only that provider's adapter sends it.
     Native {
         /// The provider whose format `definition` is in.
-        provider: String,
+        provider: BindingNamespace,
         /// The name the model calls it by.
         name: String,
         /// The provider's tool definition, sent verbatim.
@@ -884,6 +884,18 @@ mod tests {
                 ProtocolError::EmptyItem { at: "e1".into() },
             ]
         );
+    }
+
+    #[test]
+    fn recorded_native_tool_and_extras_keep_their_bytes() {
+        let old = concat!(
+            r#"{"model":"m","preamble":{"tools":[{"source":"search","spec":{"kind":"native","#,
+            r#""provider":"anthropic","name":"search","definition":{"type":"web_search"}}}]},"#,
+            r#""items":[],"output":{},"tool_choice":{"mode":"auto"},"#,
+            r#""extras":{"anthropic":{"temperature":0.25},"azure.r.d":{"other":true}}}"#,
+        );
+        let request: CanonicalRequest = serde_json::from_str(old).unwrap();
+        assert_eq!(serde_json::to_string(&request).unwrap(), old);
     }
 
     #[test]

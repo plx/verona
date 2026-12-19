@@ -15,8 +15,9 @@ use verona_provider::{
 };
 use verona_types::ToolCallId;
 
-use super::{Evidence, PROVIDER, unsupported};
+use super::{Evidence, unsupported};
 use crate::gemini::{GENERATED_ID, valid_function};
+use verona_types::GOOGLE_NAMESPACE;
 
 #[derive(Serialize)]
 struct Row {
@@ -159,7 +160,7 @@ impl History {
         let native = block
             .native
             .as_ref()
-            .filter(|n| n.provider == PROVIDER)
+            .filter(|n| n.provider == *GOOGLE_NAMESPACE)
             .ok_or_else(|| unsupported("unknown Gemini thought metadata"))?;
         let kind = native.value["kind"].as_str().unwrap_or_default();
         if kind == "thought" {
@@ -220,7 +221,8 @@ impl History {
         for (index, block) in item.item.content.iter().enumerate() {
             let at = Some(index);
             if block.binding().is_some_and(|binding| {
-                item.provenance != Provenance::Original || !binding.readable_by(PROVIDER, model)
+                item.provenance != Provenance::Original
+                    || !binding.readable_by(&GOOGLE_NAMESPACE, model)
             }) {
                 evidence.note(source, at, Change::OmittedBound);
                 previous = None;

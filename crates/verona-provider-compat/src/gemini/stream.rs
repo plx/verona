@@ -1,6 +1,6 @@
 //! Decode native streaming `GenerateContent` responses, one candidate at a time (#158).
 
-use super::{GENERATED_ID, PROVIDER, error, valid_function};
+use super::{GENERATED_ID, error, valid_function};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -13,7 +13,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent},
 };
-use verona_types::{BilledTokens, BlockIndex};
+use verona_types::{BilledTokens, BlockIndex, GOOGLE_NAMESPACE};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -175,10 +175,13 @@ impl Decoder {
             text,
             signature,
             native: Some(NativePayload {
-                provider: PROVIDER.into(),
+                provider: GOOGLE_NAMESPACE.clone(),
                 value: metadata,
             }),
-            binding: Some(ProviderBinding::model(PROVIDER, &self.model)),
+            binding: Some(ProviderBinding::model(
+                GOOGLE_NAMESPACE.clone(),
+                &self.model,
+            )),
             ..ReasoningBlock::default()
         };
         let index = self.start(block.into(), events)?;
@@ -225,7 +228,7 @@ impl Decoder {
     fn part(&mut self, part: Part, events: &mut Vec<ProviderEvent>) -> Result<(), ProviderError> {
         if let Some(data) = part.metadata {
             events.push(ProviderEvent::Passthrough(RawEvent {
-                provider: PROVIDER.into(),
+                provider: GOOGLE_NAMESPACE.clone(),
                 event_type: Some("partMetadata".into()),
                 data,
             }));
@@ -360,7 +363,7 @@ impl SseDecoder for Decoder {
             finish = Some("SAFETY".into());
         } else if chunk.usage_metadata.is_none() {
             events.push(ProviderEvent::Passthrough(RawEvent {
-                provider: PROVIDER.into(),
+                provider: GOOGLE_NAMESPACE.clone(),
                 event_type: Some(frame.event.clone()),
                 data: serde_json::from_str(&frame.data)
                     .map_err(|_| self.broken("invalid Gemini event"))?,
@@ -411,7 +414,7 @@ mod tests {
     #[test]
     fn a_block_past_the_last_block_index_fails_the_stream() {
         let frozen = LoweredRequest::new(
-            AdapterInfo::new(PROVIDER, "test"),
+            AdapterInfo::new(verona_types::GOOGLE_ADAPTER.clone(), "test"),
             ModelId::new("gemini-4-carbon"),
             b"{}".as_slice(),
             SourceMap::new(),

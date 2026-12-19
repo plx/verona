@@ -27,7 +27,6 @@ token estimators, the count cache and calibration.
   assumes. `HeuristicEstimator` over-counts and never counts a longer text
   as fewer tokens. `Precision` stays ordered from least to most trusted,
   as its derived `Ord` promises.
-- A tokenizer is chosen from a typed provider value and the model, not by
-  comparing a string with `"anthropic"` or `"openai"`. Today
-  `EstimatorRegistry::family_for` does, and verona-core passes the adapter id,
-  so Bedrock, Vertex and Azure fall back to the heuristic (#785).
+- `EstimatorRegistry::family_for` takes an `AdapterId` and a model.
+  `ClaudeEstimator` and `TiktokenEstimator` check their adapter ids before
+  looking up the model. Cloud deployments retain the heuristic fallback.

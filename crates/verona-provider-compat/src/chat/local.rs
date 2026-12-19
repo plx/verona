@@ -129,7 +129,7 @@ impl LocalServer {
     /// Returns a client error for invalid provider names, URLs or transports.
     pub fn client(
         self,
-        provider: &str,
+        provider: impl Into<verona_types::AdapterId>,
         base_url: impl IntoEndpoint<LocalApiRoot>,
     ) -> Result<ChatClient, ClientError> {
         let mut client = ChatClient::with_http(provider, root(base_url)?, transport()?)?;

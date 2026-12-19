@@ -23,9 +23,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A new `ToolContent` or `ClientRendering` variant also updates the
   protocol mirror and the `verona-core` conversions. The conversions name
   every variant, so the build fails until each handles the new one.
-- A tool parses its own arguments. Today nothing on the call path runs
-  `CompiledSchema::validate_or_repair`, although
-  `crates/verona-tools/src/validate.rs` says so (#796).
+- Parse the tool's own arguments. The scheduler calls
+  `CompiledSchema::validate_or_repair` for presented schemas it can
+  compile (`crates/verona-core/src/scheduler/arguments.rs`). Scope
+  tools check their own proposals.
 - What `verona-core` must know about a tool goes in `ToolMeta`. Today
   `tool_info` (`crates/verona-core/src/scheduler.rs`) matches tool names
   to find file edits and path arguments (#766).

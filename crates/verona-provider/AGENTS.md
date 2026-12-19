@@ -11,8 +11,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   recognize. Today each adapter has its own table (#748).
 - Owns `HttpClient` and `BlockingHttpClient`
   (`crates/verona-provider/src/http.rs`), which build every `reqwest` client
-  but the sandbox proxy's. Today `HttpResponse::bytes` and `text` read
-  without a byte limit (#749).
+  but the sandbox proxy's. Use `HttpResponse::bytes_limited` or
+  `text_limited` with a byte cap for whole response bodies.
 
 ## Rules
 
@@ -32,9 +32,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - Use `verona_types::ModelId`, and `Usage`, `verona_types::ReasoningEffort`
-  and `Secret` (a plain `String` until #755). Adapter ids stay `String`
-  until #785. The `quota` of `HttpClient::execute_model` is a quota scope,
-  not a registration key.
+  and `Secret` (a plain `String` until #755).
+- Use `AdapterId` for the adapter instance and `BindingNamespace` for
+  request extras, native tools and raw events. Pass a quota scope as
+  `quota` to `HttpClient::execute_model`.
 - Number stream blocks with `BlockIndex` and summary parts with
   `SummaryPartIndex` (`verona-types`). A provider's own index is a wire
   index: an integer named `wire_index`, never a `BlockIndex`.

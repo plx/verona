@@ -3,13 +3,14 @@
 //! [PDF](https://platform.claude.com/docs/en/build-with-claude/pdf-support) and
 //! [Files API](https://platform.claude.com/docs/en/build-with-claude/files) references.
 
-use super::{Draft, PROVIDER, Violation, base_model_id};
+use super::{Draft, Violation, base_model_id};
 use crate::wire::{CitationConfig, ContentBlockParam, DocumentParam, ImageParam, MediaSourceParam};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use imagesize::{ImageSize, ImageType};
 use verona_catalog::model::{Catalog, Modality};
 use verona_content::block::{ContentBlock, MediaSource};
 use verona_provider::request::{CanonicalRequest, RequestSourceRef};
+use verona_types::{ANTHROPIC_NAMESPACE, ProviderId};
 use verona_types::{BilledTokens, MediaType};
 
 pub(crate) const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
@@ -45,8 +46,8 @@ pub(crate) struct Support {
 /// media and gets the smaller count limit.
 pub(crate) fn support(catalog: &Catalog, model: &str) -> Support {
     let model = catalog
-        .get(PROVIDER, model)
-        .or_else(|| catalog.get(PROVIDER, base_model_id(model)));
+        .get(ProviderId::ANTHROPIC, model)
+        .or_else(|| catalog.get(ProviderId::ANTHROPIC, base_model_id(model)));
     Support {
         images: model.is_some_and(|m| m.modalities.accepts(&Modality::Image)),
         documents: model.is_some_and(|m| m.modalities.accepts(&Modality::Pdf)),
@@ -166,7 +167,7 @@ impl MediaInput {
                 })
             }
             MediaSource::File { provider, file_id }
-                if provider == PROVIDER && !file_id.trim().is_empty() =>
+                if provider == &*ANTHROPIC_NAMESPACE && !file_id.trim().is_empty() =>
             {
                 Ok(MediaSourceParam::File {
                     file_id: file_id.clone(),
@@ -622,7 +623,7 @@ mod tests {
         let bundled = bundled_catalog();
         let model = "claude-haiku-4-5";
         let models = bundled.models().cloned().map(|mut m| {
-            if m.provider.as_str() == PROVIDER && m.id.as_str() == model {
+            if m.provider.as_str() == ProviderId::ANTHROPIC && m.id.as_str() == model {
                 m.context_window = BilledTokens::new(1_000_000);
             }
             m
@@ -654,7 +655,7 @@ mod tests {
             }])
         );
         let file = image(MediaSource::File {
-            provider: PROVIDER.into(),
+            provider: ANTHROPIC_NAMESPACE.clone(),
             file_id: "file-image".into(),
         });
         let images = request(model, vec![file; 101]);
@@ -684,7 +685,7 @@ mod tests {
             let model=if long_context {"claude-opus-5-5"} else {"claude-haiku-4-5"};
             let image_limit=if long_context {600} else {100};
             let mut req=request(model,vec![inline_image(max_side,1)]);
-            let reference=image(MediaSource::File {provider:PROVIDER.into(),file_id:"file-image".into()});
+            let reference=image(MediaSource::File {provider:ANTHROPIC_NAMESPACE.clone(),file_id:"file-image".into()});
             let directly=first.min(n);
             req.items[0].item.content.extend(vec![reference.clone();directly]);
             req.items.push(RequestItem::new("call",Item::assistant(vec![ToolCallBlock::new("read1","read",serde_json::json!({})).into()])));

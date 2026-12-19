@@ -98,9 +98,7 @@ use verona_model::cut::{LegalCut, ProtocolRules, protocol_group};
 use verona_model::entry::ContextEntry;
 use verona_model::id::{EntryId, EpochId, ProtocolGroupId};
 use verona_provider::request::Provenance;
-use verona_types::ToolCallId;
-
-use crate::lower::PROVIDER;
+use verona_types::{ANTHROPIC_NAMESPACE, ToolCallId};
 
 /// What each context entry lowers to: the item it contributes to a request.
 ///
@@ -299,7 +297,7 @@ pub fn holds_bound_thinking(item: &Item) -> bool {
             ContentBlock::Opaque(opaque) => opaque.binding.as_ref(),
             _ => None,
         };
-        binding.is_some_and(|binding| binding.provider == PROVIDER)
+        binding.is_some_and(|binding| binding.provider == *ANTHROPIC_NAMESPACE)
     })
 }
 
@@ -554,7 +552,7 @@ mod tests {
             signature: Some("sig".to_owned()),
             encrypted: None,
             provider_id: None,
-            binding: Some(ProviderBinding::provider(PROVIDER)),
+            binding: Some(ProviderBinding::provider(ANTHROPIC_NAMESPACE.clone())),
         }
         .into()
     }

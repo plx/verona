@@ -46,7 +46,8 @@ impl Authority {
             // stands for both the call and its results. Verona keeps that
             // item opaque.
             ContentBlock::Opaque(item)
-                if item.provider == "openai" && item.raw["type"] == "web_search_call" =>
+                if item.provider == *verona_types::OPENAI_NAMESPACE
+                    && item.raw["type"] == "web_search_call" =>
             {
                 Self::Untrusted(Source::ProviderTool)
             }

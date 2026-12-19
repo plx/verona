@@ -14,7 +14,7 @@ use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_provider::adapter::ProviderAdapter;
 use verona_provider_anthropic::client::AnthropicClient;
-use verona_provider_compat::gemini::{self, GeminiClient};
+use verona_provider_compat::gemini::GeminiClient;
 use verona_provider_openai::client::OpenAiClient;
 use verona_roles::{
     prefs::SessionOverride,
@@ -36,7 +36,7 @@ pub(crate) enum BuiltinProvider {
 
 /// One row of the built-in provider table.
 struct Spec {
-    /// The provider id, as the adapter crate names it.
+    /// Registration key in configuration, credentials and the catalog.
     id: &'static str,
     /// The environment variable that overrides the API root.
     base_url_var: &'static str,
@@ -52,17 +52,17 @@ impl BuiltinProvider {
     const fn spec(self) -> Spec {
         match self {
             Self::Anthropic => Spec {
-                id: verona_provider_anthropic::lower::PROVIDER,
+                id: ProviderId::ANTHROPIC,
                 base_url_var: "ANTHROPIC_BASE_URL",
                 prompt_family: "claude",
             },
             Self::OpenAi => Spec {
-                id: verona_provider_openai::lower::PROVIDER,
+                id: ProviderId::OPENAI,
                 base_url_var: "OPENAI_BASE_URL",
                 prompt_family: "gpt",
             },
             Self::Google => Spec {
-                id: gemini::PROVIDER,
+                id: ProviderId::GOOGLE,
                 base_url_var: "GEMINI_BASE_URL",
                 prompt_family: "generic",
             },
@@ -350,9 +350,9 @@ mod tests {
         assert_eq!(
             SUPPORTED,
             [
-                verona_provider_anthropic::lower::PROVIDER,
-                verona_provider_openai::lower::PROVIDER,
-                gemini::PROVIDER,
+                verona_types::ANTHROPIC_ADAPTER.as_str(),
+                verona_types::OPENAI_ADAPTER.as_str(),
+                verona_types::GOOGLE_ADAPTER.as_str(),
             ]
         );
         let rows: Vec<_> = BuiltinProvider::ALL
