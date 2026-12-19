@@ -529,6 +529,12 @@ fn catalog_media_checks_apply_to_messages_and_tool_results_before_freezing() {
     };
     let image = image("IMAGE/png; x=y");
     let pdf = document(inline("Application/PDF; x=y"));
+    let image_file = ContentBlock::Document(DocumentBlock {
+        source: inline("Image/PNG; x=y"),
+        title: Some("private.png".into()),
+        context: None,
+        enable_citations: false,
+    });
     for (input, allowed, rejected, reason, kind) in [
         (Modality::Image, &image, &pdf, "PDF", "input_image"),
         (Modality::Pdf, &pdf, &image, "image", "input_file"),
@@ -541,6 +547,23 @@ fn catalog_media_checks_apply_to_messages_and_tool_results_before_freezing() {
             (caps.images, caps.documents),
             (kind == "input_image", kind == "input_file")
         );
+        // A filename makes an image representable as input_file. Both
+        // ordinary messages and function outputs still carry image bytes.
+        let image_files = [false, true].map(|nested| {
+            let file = request(image_file.clone(), nested);
+            let compatible = lower_for(&file, AdapterInfo::new("lab", "1"), false).unwrap();
+            let body: Value = serde_json::from_slice(&compatible.body).unwrap();
+            assert!(body.to_string().contains("data:Image/PNG; x=y;base64,AA=="));
+            match adapter.lower(&file) {
+                Ok(_) => true,
+                Err(error) => {
+                    assert!(error.to_string().contains("image input"), "{error}");
+                    assert!(!error.to_string().contains("private.png"));
+                    false
+                }
+            }
+        });
+        assert_eq!(image_files, [caps.images; 2]);
         for nested in [false, true] {
             let canonical = request(allowed.clone(), nested);
             let frozen = adapter.lower(&canonical).unwrap();

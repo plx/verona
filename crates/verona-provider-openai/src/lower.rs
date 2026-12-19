@@ -87,6 +87,17 @@ struct Sources {
 }
 
 impl Sources {
+    fn check_image(&self, at: &RequestSourceRef, n: usize) -> Result<(), Rejection> {
+        if self.capabilities.images {
+            return Ok(());
+        }
+        Err(invalid(
+            at,
+            Some(n),
+            "target model does not support image input",
+        ))
+    }
+
     fn changed(&mut self, source: &RequestSourceRef, block: Option<usize>, change: Change) {
         self.changes.push(Transformation {
             source: source.clone(),
@@ -693,13 +704,7 @@ fn content_part(
             Ok(json!({"type":"input_text","text":text.text}))
         }
         ContentBlock::Image(image) => {
-            if !sources.capabilities.images {
-                return Err(invalid(
-                    at,
-                    Some(n),
-                    "target model does not support image input",
-                ));
-            }
+            sources.check_image(at, n)?;
             let mut part = json!({"type":"input_image","detail":"auto"});
             match &image.source {
                 MediaSource::Url { url } => part["image_url"] = json!(url),
@@ -754,7 +759,10 @@ fn document(
             part["file_id"] = json!(file_id);
         }
         MediaSource::Base64 { media_type, data } => {
-            if !sources.capabilities.documents && media_type.is(&MediaType::APPLICATION_PDF) {
+            if media_type.is_image() {
+                sources.check_image(&item.source, n)?;
+            } else if !sources.capabilities.documents && media_type.is(&MediaType::APPLICATION_PDF)
+            {
                 return Err(invalid(
                     &item.source,
                     Some(n),
