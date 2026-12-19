@@ -3,6 +3,8 @@ Closes #
 <!--
 Write "Part of #N" instead if this PR lands an earlier slice of the issue.
 Then say what changed and why.
+For new or moved shared behavior, cite the owner and paired regression
+test or explain the intentional difference.
 -->
 
 ## Moves outside the issue's files

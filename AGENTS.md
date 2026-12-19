@@ -72,8 +72,9 @@ dependencies for `verona-types` and for the two pure crates.
 ## Types and shared definitions
 
 - One concept has one definition. Check [the glossary](GLOSSARY.md) for the
-  concept's name and type, and search the workspace, before you add a type
-  or helper.
+  concept's name and type. Before adding a type or helper, follow the
+  [owner search](.agents/skills/verona-coherence/SKILL.md) with
+  `just owners <term>` and search by behavior too.
 - A PR that adds, moves, renames or retires a type in the glossary's Types
   table updates its row in the same PR.
 - Never copy a definition from another crate. Move it down instead.
