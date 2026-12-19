@@ -11,11 +11,11 @@ use std::{
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use tokio::sync::watch;
 use verona_config::{
-    layer::{Layer, Origin},
+    layer::{KeyPath, Layer, Origin},
     load::Config,
     schema::MCP,
 };
@@ -28,6 +28,8 @@ use verona_tools::{
     tool::ToolDefinition,
 };
 use verona_types::ByteSize;
+
+use verona_types::{HttpEndpoint, InvalidEndpoint, endpoint::McpServerUrl};
 
 use crate::{Endpoint, Lifecycle, McpSource};
 
@@ -166,10 +168,22 @@ impl Servers {
         )?;
         let mut servers = BTreeMap::new();
         for (name, entry) in entries {
-            if let Some(server) = entry?
-                .resolve(&name, secrets)
-                .with_context(|| format!("invalid MCP server {name}"))?
-            {
+            let entry = entry?;
+            let result = entry.resolve(&name, secrets);
+            let url_error = matches!(result, Err(ServerError::Endpoint(_)));
+            if let Some(server) = result.with_context(|| {
+                if url_error {
+                    let key = match entry.source {
+                        ServerSource::Native => MCP.key(["servers", &name, "url"]),
+                        ServerSource::Project | ServerSource::ClaudeState => {
+                            KeyPath::new(["mcpServers", &name, "url"])
+                        }
+                    };
+                    format!("invalid MCP server setting {key}")
+                } else {
+                    format!("invalid MCP server {name}")
+                }
+            })? {
                 servers.insert(name, server);
             }
         }
@@ -398,6 +412,7 @@ impl Entry {
             ServerError::Filter(key) if self.overrides.contains(*key) => ServerSource::Native,
             ServerError::InvalidOverride(_)
             | ServerError::Namespace(_)
+            | ServerError::Endpoint(_)
             | ServerError::Enablement
             | ServerError::Filter(_)
             | ServerError::Declaration(_) => self.source,
@@ -634,11 +649,26 @@ struct Declaration {
     #[serde(rename = "type")]
     transport: Option<String>,
     command: Option<String>,
-    url: Option<String>,
+    #[serde(default, deserialize_with = "server_url")]
+    url: Option<Result<HttpEndpoint<McpServerUrl>, InvalidEndpoint>>,
     #[serde(default)]
     args: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+}
+
+// Keep the typed rule separate from other serde errors, which can contain
+// private declaration values. Only the selected HTTP transport reports it.
+fn server_url<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Result<HttpEndpoint<McpServerUrl>, InvalidEndpoint>>, D::Error> {
+    let raw = Option::<Value>::deserialize(input)?;
+    Ok(raw.map(|value| {
+        value
+            .as_str()
+            .ok_or(InvalidEndpoint::ExpectedString)
+            .and_then(HttpEndpoint::new)
+    }))
 }
 
 /// A discovery error that never quotes a declaration's values.
@@ -652,6 +682,8 @@ pub enum ServerError {
     Enablement,
     /// The named tool filter is invalid.
     Filter(&'static str),
+    /// The configured HTTP URL violates an endpoint rule.
+    Endpoint(InvalidEndpoint),
     /// The declaration or transport is invalid.
     Declaration(&'static str),
 }
@@ -666,6 +698,7 @@ impl std::fmt::Display for ServerError {
             ),
             Self::Enablement => f.write_str("enablement must be a boolean"),
             Self::Filter(_) => f.write_str("tool filters must be lists of names"),
+            Self::Endpoint(error) => std::fmt::Display::fmt(error, f),
             Self::Declaration(message) => f.write_str(message),
         }
     }
@@ -675,6 +708,7 @@ impl std::error::Error for ServerError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Namespace(error) => std::error::Error::source(error),
+            Self::Endpoint(error) => std::error::Error::source(error),
             Self::Enablement
             | Self::Filter(_)
             | Self::Declaration(_)
@@ -708,18 +742,7 @@ fn server(
             secrets: secrets.clone(),
         },
         (None, Some(url), None | Some("http")) if decl.env.is_empty() && decl.args.is_empty() => {
-            let url: url::Url = url
-                .parse()
-                .map_err(|_| ServerError::Declaration("invalid MCP URL"))?;
-            if !matches!(url.scheme(), "http" | "https")
-                || !url.username().is_empty()
-                || url.password().is_some()
-            {
-                return Err(ServerError::Declaration(
-                    "expected an HTTP endpoint without embedded credentials",
-                ));
-            }
-            Endpoint::Http(url)
+            Endpoint::Http(url.map_err(ServerError::Endpoint)?)
         }
         _ => {
             return Err(ServerError::Declaration(
@@ -819,6 +842,64 @@ mod tests {
         };
         assert_eq!(program, Path::new("project-program"));
         assert_eq!(cwd, &root);
+    }
+
+    #[test]
+    fn active_http_declarations_name_the_url_key_and_never_its_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let user = root.join("user.toml");
+        let config = |url: &str, enabled: bool| {
+            std::fs::write(
+                &user,
+                format!("[mcp.servers.docs]\nurl='{url}'\nenabled={enabled}\n"),
+            )
+            .unwrap();
+            Loader::new()
+                .user_file(&user)
+                .project_root(root)
+                .load()
+                .unwrap()
+        };
+        let discover = |config: &Config| {
+            Servers::discover(
+                config,
+                root,
+                root,
+                false,
+                None,
+                &SecretEnvironment::default(),
+            )
+        };
+        let secret = "https://user:private@example.invalid/mcp";
+        assert_eq!(discover(&config(secret, false)).unwrap().names().count(), 0);
+        let bad = config(secret, true);
+        let failure = format!("{:#}", discover(&bad).unwrap_err());
+        assert!(failure.contains("mcp.servers.docs.url"), "{failure}");
+        assert!(failure.contains("user name or password"), "{failure}");
+        assert!(!failure.contains("private"), "{failure}");
+        let inspection = Servers::inspect(&bad, root, root, false, None).unwrap();
+        let (source, error) = inspection.servers["docs"].enabled.as_ref().unwrap_err();
+        assert_eq!(*source, ServerSource::Native);
+        assert!(failure.contains(&error.to_string()));
+        assert!(!format!("{inspection:?}").contains("private"));
+        std::fs::write(&user, "[mcp.servers.docs]\nurl=['private']\n").unwrap();
+        let malformed = Loader::new()
+            .user_file(&user)
+            .project_root(root)
+            .load()
+            .unwrap();
+        let failure = format!("{:#}", discover(&malformed).unwrap_err());
+        assert!(failure.contains("mcp.servers.docs.url"), "{failure}");
+        assert!(failure.contains("URL string"), "{failure}");
+        assert!(!failure.contains("private"), "{failure}");
+        let url = "http://example.invalid/mcp?private=1#private";
+        let servers = discover(&config(url, true)).unwrap();
+        let Endpoint::Http(endpoint) = &servers.0["docs"].endpoint else {
+            panic!("HTTP endpoint");
+        };
+        assert_eq!(endpoint.as_str(), url);
+        assert!(!format!("{:?}", servers.0["docs"].endpoint).contains("private"));
     }
 
     #[test]

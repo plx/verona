@@ -18,7 +18,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `consult` never fails: a backend error or a contract-breaking answer
   escalates to the LLM.
 - `[decision.local]`, `[decision.subq]` and `[decision.jev]` come from host
-  settings only. Only the `replay` feature points a backend at loopback.
+  settings only. Only the `replay` feature points SubQ or Jev at loopback.
+  Keep the full local request URL in `LocalConfig.endpoint` as an
+  `HttpEndpoint<ApiRoot>` (`crates/verona-decision/src/local.rs`).
 - A new `[decision]` key is added to `DecisionSection`
   (`crates/verona-decision/src/local.rs`), which denies unknown fields, or
   every backend fails to load.

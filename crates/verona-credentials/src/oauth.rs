@@ -25,7 +25,11 @@ use oauth2::{
 use secrecy::zeroize::Zeroize;
 use serde::{Deserialize, Serialize};
 use url::Url;
-use verona_types::time::{Clock, SystemClock, Timestamp};
+use verona_types::{
+    HttpEndpoint, InvalidEndpoint,
+    endpoint::{IntoEndpoint, OAuthUrl},
+    time::{Clock, SystemClock, Timestamp},
+};
 
 use crate::{
     keychain::{CredentialName, CredentialStore, StoreError},
@@ -36,8 +40,8 @@ use crate::{
 #[derive(Debug, thiserror::Error)]
 pub enum OAuthError {
     /// The configured endpoint is malformed or permits a non-loopback plaintext connection.
-    #[error("OAuth endpoints require HTTPS or a literal loopback HTTP address")]
-    Endpoint,
+    #[error("invalid OAuth endpoint")]
+    Endpoint(#[from] InvalidEndpoint),
     /// A required public-client setting is absent.
     #[error("the OAuth client id and requested flow endpoint are required")]
     Configuration,
@@ -91,7 +95,7 @@ type PublicClient = BasicClient<
 #[derive(Debug, Clone)]
 pub struct OAuthClient {
     client_id: String,
-    token_url: Url,
+    token_url: HttpEndpoint<OAuthUrl>,
     scopes: Vec<String>,
     resource: Option<String>,
     response_issuer: Option<(String, bool)>,
@@ -102,14 +106,17 @@ impl OAuthClient {
     ///
     /// # Errors
     /// Rejects an empty client ID or an unsafe endpoint URL.
-    pub fn new(client_id: impl Into<String>, token_url: &str) -> Result<Self, OAuthError> {
+    pub fn new(
+        client_id: impl Into<String>,
+        token_url: impl IntoEndpoint<OAuthUrl>,
+    ) -> Result<Self, OAuthError> {
         let client_id = client_id.into();
         if client_id.trim().is_empty() {
             return Err(OAuthError::Configuration);
         }
         Ok(Self {
             client_id,
-            token_url: http::endpoint(token_url)?,
+            token_url: token_url.into_endpoint()?,
             scopes: Vec::new(),
             resource: None,
             response_issuer: None,
@@ -132,16 +139,21 @@ impl OAuthClient {
     pub fn sign_in_browser(
         &self,
         account: &OAuthAccount,
-        authorization_url: &str,
+        authorization_url: impl IntoEndpoint<OAuthUrl>,
         present: impl FnOnce(&Url) -> Result<(), OAuthError>,
     ) -> Result<(), OAuthError> {
-        self.sign_in_browser_while(account, authorization_url, || true, present)
+        self.sign_in_browser_while(
+            account,
+            authorization_url.into_endpoint()?,
+            || true,
+            present,
+        )
     }
 
     fn sign_in_browser_while(
         &self,
         account: &OAuthAccount,
-        authorization_url: &str,
+        authorization_url: HttpEndpoint<OAuthUrl>,
         active: impl Fn() -> bool,
         present: impl FnOnce(&Url) -> Result<(), OAuthError>,
     ) -> Result<(), OAuthError> {
@@ -160,10 +172,10 @@ impl OAuthClient {
     pub fn sign_in_device(
         &self,
         account: &OAuthAccount,
-        device_url: &str,
+        device_url: impl IntoEndpoint<OAuthUrl>,
         present: impl FnOnce(&Url, &str) -> Result<(), OAuthError>,
     ) -> Result<(), OAuthError> {
-        let endpoint = DeviceAuthorizationUrl::from_url(http::endpoint(device_url)?);
+        let endpoint = DeviceAuthorizationUrl::from_url(device_url.into_endpoint()?.into_url());
         let client = self.base().set_device_authorization_url(endpoint);
         let http = http::Http::new()?;
         let mut request = client.exchange_device_code();
@@ -172,8 +184,8 @@ impl OAuthClient {
         }
         let grant: StandardDeviceAuthorizationResponse =
             request.request(&http).map_err(|_| OAuthError::Exchange)?;
-        let verification = http::endpoint(grant.verification_uri().as_str())?;
-        present(&verification, grant.user_code().secret())?;
+        let verification = HttpEndpoint::<OAuthUrl>::new(grant.verification_uri().as_str())?;
+        present(verification.as_url(), grant.user_code().secret())?;
         let tokens = client
             .exchange_device_access_token(&grant)
             .request(&http, thread::sleep, None)
@@ -184,7 +196,7 @@ impl OAuthClient {
     fn base(&self) -> PublicClient {
         BasicClient::new(ClientId::new(self.client_id.clone()))
             .set_auth_type(AuthType::RequestBody)
-            .set_token_uri(TokenUrl::from_url(self.token_url.clone()))
+            .set_token_uri(TokenUrl::from_url(self.token_url.as_url().clone()))
     }
 }
 
@@ -393,7 +405,7 @@ impl Record {
         let ttl = response.expires_in().map(|d| d.as_secs());
         Ok(Self {
             client_id: client.client_id.clone(),
-            token_url: client.token_url.to_string(),
+            token_url: client.token_url.as_str().to_owned(),
             resource: client.resource.clone(),
             scopes: response.scopes().map_or_else(
                 || client.scopes.clone(),

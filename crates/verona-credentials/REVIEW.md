@@ -35,8 +35,8 @@ to `verona-credentials`.
   `crates/verona-core/src/loop.rs` and `crates/verona-mcp/src/authorization.rs`
   do. Today `OAuthAccount::access_token` refreshes on a scoped thread, so
   on a worker it stalls instead of panicking.
-- OAuth endpoints pass `http::endpoint`: HTTPS, or HTTP to a loopback address
-  only, with no user info or fragment. Requests go through
+- OAuth endpoints use `HttpEndpoint<OAuthUrl>`. Require HTTPS off loopback,
+  permit a query and reject user info and fragments. Requests go through
   `BlockingHttpClient`'s shared policy, follow no redirects, time out after
   20 s and read at most 1 MiB, and errors copy no response text. A helper
   runs without a shell through `verona_process::run`, in its own process

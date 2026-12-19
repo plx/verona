@@ -10,7 +10,7 @@ async fn frozen_search_route_only_resumes_with_the_same_endpoint() {
     let setup = |endpoint: &str| {
         let search = WebSearch::configured(Settings {
             hosted: true,
-            searxng_url: Some(endpoint.to_owned()),
+            searxng_url: Some(endpoint.parse().unwrap()),
         })
         .unwrap()
         .unwrap();

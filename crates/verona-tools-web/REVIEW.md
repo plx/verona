@@ -26,10 +26,10 @@ to `verona-tools-web`.
   each limit from its constant, a byte limit through `ByteSize`, never as a
   literal.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))
-- Only the host's `[web_search]` settings choose the SearXNG endpoint: HTTPS or
-  a loopback IP, with no credentials, query or fragment. Tool arguments carry
-  only the query, and `Settings`' `Debug` hides the URL. Today
-  `WebSearch::build` checks the URL by hand (#768).
+- Only the host's `[web_search]` settings choose the SearXNG endpoint.
+  `SearchEndpoint` in `src/search.rs` checks the web tools' URL length,
+  control characters and host syntax. Require HTTPS off loopback and
+  reject credentials, queries and fragments. Tool arguments carry only the query.
 - `Registration` is frozen in each epoch (`RequestPreamble.web_search`,
   `crates/verona-core/src/prepare.rs`). `SearchEndpointDigest` covers the
   bytes of the parsed URL's `as_str()` for resume checks. Keep its 32-integer

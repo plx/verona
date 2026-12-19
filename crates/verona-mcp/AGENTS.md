@@ -12,6 +12,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `kill_on_drop`, which kills the server but not its children (#750).
 - HTTP clients come from `verona_provider::http::HttpClient`, with a
   connect timeout and no total timeout, since SSE responses stay open.
+- Use `HttpEndpoint<McpServerUrl>` for `Endpoint::Http` in
+  `crates/verona-mcp/src/lib.rs`. Check active URLs after enablement and
+  preserve queries and fragments without printing them.
 
 ## Rules
 

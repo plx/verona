@@ -295,6 +295,8 @@ fn endpoints_reject_plaintext_credentials_in_urls_and_fragments() {
     }
     for url in [
         "http://127.0.0.1:9080/token",
+        "http://127.0.0.2/token",
+        "http://LOCALHOST/token?tenant=1",
         "http://[::1]/token",
         "https://issuer.example/token",
     ] {
@@ -454,7 +456,7 @@ proptest::proptest! {
 
 #[test]
 fn records_keep_whole_seconds_and_freshness_compares_milliseconds() {
-    let client = OAuthClient::new("id", "https://issuer.example/token").unwrap();
+    let client = OAuthClient::new("id", "https://ISSUER.example:443/token?tenant=1").unwrap();
     let response = |refresh: bool| -> BasicTokenResponse {
         let mut body = json!({"access_token": "sample", "token_type": "bearer", "expires_in": 100});
         if refresh {
@@ -476,6 +478,14 @@ fn records_keep_whole_seconds_and_freshness_compares_milliseconds() {
         (Some(1_100), Some(1_090))
     );
     let stored = serde_json::to_value(&record).unwrap();
+    let frozen = concat!(
+        r#"{"client_id":"id","token_url":"https://issuer.example/token?tenant=1","#,
+        r#""access_token":"sample","refresh_token":"refresh","expires_at":1100,"refresh_at":1090}"#
+    );
+    assert_eq!(serde_json::to_string(&record).unwrap(), frozen);
+    let reopened: Record = serde_json::from_str(frozen).unwrap();
+    let registration = OAuthClient::new(&reopened.client_id, &reopened.token_url).unwrap();
+    assert_eq!(registration.token_url, client.token_url);
     assert_eq!(
         (&stored["expires_at"], &stored["refresh_at"]),
         (&json!(1_100), &json!(1_090))

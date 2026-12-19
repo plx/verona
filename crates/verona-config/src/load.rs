@@ -137,6 +137,23 @@ pub enum ConfigError {
     },
 }
 
+impl ConfigError {
+    /// Keep a section error's key and source without printing a `-c` value
+    /// that may contain credentials. Callers must also ensure their serde
+    /// diagnostic is safe to display.
+    #[must_use]
+    pub fn without_override_value(mut self) -> Self {
+        if let Self::Invalid {
+            at: Some(source), ..
+        } = &mut self
+            && let Origin::Flag { text } = &mut source.origin
+        {
+            text.clear();
+        }
+        self
+    }
+}
+
 /// A problem that does not stop configuration loading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warning {

@@ -14,7 +14,7 @@ pub const WEB_FETCH: &str = "web_fetch";
 #[must_use]
 pub fn destination(args: &Value) -> Option<Url> {
     let value = args.get("url")?.as_str()?;
-    if value.chars().count() > 8192 || value.chars().any(char::is_control) {
+    if !valid_url_text(value) {
         return None;
     }
     let mut url = Url::parse(value).ok()?;
@@ -29,7 +29,16 @@ pub fn destination(args: &Value) -> Option<Url> {
     Some(url)
 }
 
-fn valid_host(name: &str) -> bool {
+/// Check raw web URL length and controls before parsing normalizes the text.
+/// Both fetch arguments and configured search endpoints use these limits.
+#[must_use]
+pub fn valid_url_text(value: &str) -> bool {
+    value.chars().count() <= 8192 && !value.chars().any(char::is_control)
+}
+
+/// Check a normalized web host for wildcards and empty labels.
+#[must_use]
+pub fn valid_host(name: &str) -> bool {
     let name = name.trim_end_matches('.');
     !name.is_empty() && !name.contains('*') && !name.starts_with('.') && !name.contains("..")
 }

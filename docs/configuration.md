@@ -27,6 +27,12 @@ the next part of the browser's request within that deadline.
 
 Register Verona as a public client with your service. For browser sign-in, use a registration that accepts a loopback redirect on a dynamic port and the path `/oauth/callback`. Supply the endpoints published by your service and any requested scopes.
 
+Use HTTPS for OAuth endpoints. HTTP is accepted only on
+[loopback](#provider-endpoints), including `localhost`. URLs may include
+a query but cannot carry a user name, password or fragment. Invalid
+`--authorization-url`, `--device-url` and `--token-url` values exit with
+code 2. The error names the flag and omits the URL.
+
 ```sh
 verona credentials login SERVICE --client-id CLIENT_ID --authorization-url AUTHORIZATION_URL --token-url TOKEN_URL --scope SCOPE
 verona credentials login SERVICE --client-id CLIENT_ID --device-url DEVICE_AUTHORIZATION_URL --token-url TOKEN_URL
@@ -137,6 +143,11 @@ Other sections can still take individual keys from host settings only, without a
 ## Workspace trust
 
 ### MCP servers
+
+Verona checks `mcp.servers.<name>.url` when it loads an enabled HTTP
+server. Supply an HTTP or HTTPS URL without a user name or password.
+Queries and fragments are allowed. A rejected URL reports the setting
+and the failed rule without printing the value.
 
 Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. Use `url` for a Streamable HTTP endpoint. Verona allows 10 seconds to connect to a Streamable HTTP server, identifies itself with a `verona/<version>` user agent and does not follow redirects.
 
@@ -263,7 +274,9 @@ visible in the journal. See [bounded continuation](../crates/verona-hooks/README
 
 For a [native HTTP handler](../crates/verona-hooks/README.md#http-handlers),
 set `type = "http"` and `url = "https://example.org/hook"` in place of
-the command and its arguments. Use the same name, point and timeout
+the command and its arguments. Verona checks `hooks.handlers.url` when
+loading handlers. HTTP and HTTPS URLs may include a query but cannot
+include credentials or a fragment. Use the same name, point and timeout
 fields. HTTP also supports `scope_enter` and `scope_close`. The endpoint
 receives the full selected event, including any message or tool arguments.
 Choose a destination authorized to handle that content. For a native
@@ -461,8 +474,10 @@ When hosted search is off or unavailable for the selected model or policy,
 Verona can offer the ordinary `web_search` tool. It sends one GET request
 with `q` and `format=json` to the configured [SearXNG API](https://docs.searxng.org/dev/search_api.html).
 Enable JSON output on that service. Use an HTTPS endpoint without
-credentials, a query or a fragment. For a local service, HTTP on a
-loopback IP also works. Redirects are refused. Queries are limited to
+credentials, a query or a fragment. HTTP also works on
+[loopback](#provider-endpoints), including `localhost`. Verona checks
+`web_search.searxng_url` when it reads the host settings and names the
+key in validation errors. Redirects are refused. Queries are limited to
 512 characters, downloads to 1 MiB and requests to 15 seconds. The tool
 returns up to eight untrusted titles, URLs and snippets. In default mode
 it requires approval or a matching allow rule. Plan mode denies the call.
@@ -786,6 +801,10 @@ In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imp
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
 
 ## Local decision models
+
+Verona checks `decision.local.endpoint` when it reads the host settings.
+Supply the full HTTP or HTTPS request URL, including its path. Omit
+credentials, queries and fragments.
 
 A host can score typed questions with a model served by vLLM or llama.cpp's OpenAI-compatible chat endpoint. Each option is assigned a single letter in the prompt. The backend requests the first position's token log probabilities and normalizes the available scores over the offered options. If any option is missing or the question exceeds the endpoint's 20-alternative limit, the decision escalates. This path uses no provider key or bundled model weights.
 

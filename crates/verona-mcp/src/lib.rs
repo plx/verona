@@ -46,7 +46,6 @@ use rmcp::{
 };
 use serde_json::Value;
 use tokio::sync::{Mutex, watch};
-use url::Url;
 use verona_credentials::environment::SecretEnvironment;
 use verona_tools::{
     context::ToolContext,
@@ -54,7 +53,7 @@ use verona_tools::{
     source::{SourceListing, ToolSource},
     tool::ToolDefinition,
 };
-use verona_types::MediaType;
+use verona_types::{HttpEndpoint, MediaType, endpoint::McpServerUrl};
 
 /// A host-approved MCP endpoint. Program arguments pass directly to the child.
 #[derive(Clone)]
@@ -71,11 +70,12 @@ pub enum Endpoint {
         secrets: SecretEnvironment,
     },
     /// Connect to a Streamable HTTP server.
-    Http(Url),
+    Http(HttpEndpoint<McpServerUrl>),
     /// Connect to an approved OAuth-protected Streamable HTTP server.
     AuthorizedHttp(authorization::AuthorizedEndpoint),
 }
 
+// A derived implementation would also print stdio arguments.
 impl fmt::Debug for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -84,10 +84,7 @@ impl fmt::Debug for Endpoint {
                 .field("program", program)
                 .finish_non_exhaustive(),
             Self::AuthorizedHttp(endpoint) => fmt::Debug::fmt(endpoint, f),
-            Self::Http(url) => f
-                .debug_tuple("Http")
-                .field(&url.origin().ascii_serialization())
-                .finish(),
+            Self::Http(url) => f.debug_tuple("Http").field(url).finish(),
         }
     }
 }

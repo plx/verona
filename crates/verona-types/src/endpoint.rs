@@ -32,6 +32,16 @@ pub trait EndpointPolicy: Clone {
     /// Whether a fragment is permitted.
     const FRAGMENT: bool = false;
 
+    /// Check spelling restrictions before URL parsing can discard input,
+    /// such as control characters. A policy applied to an already parsed
+    /// root receives its normalized spelling.
+    ///
+    /// # Errors
+    /// Returns the rule the endpoint violates.
+    fn check_text(_input: &str) -> Result<(), InvalidEndpoint> {
+        Ok(())
+    }
+
     /// Check restrictions specific to this service.
     ///
     /// # Errors
@@ -41,12 +51,31 @@ pub trait EndpointPolicy: Clone {
     }
 }
 
-/// Anthropic, Responses and Chat API roots, including host-chosen HTTP proxies.
+/// Anthropic, Responses and Chat APIs, including local decision backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ApiRoot;
 
 impl EndpointPolicy for ApiRoot {
     const HTTP: PlainHttp = PlainHttp::Always;
+}
+
+/// HTTP hooks allow a query but never a fragment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HookUrl;
+
+impl EndpointPolicy for HookUrl {
+    const HTTP: PlainHttp = PlainHttp::Always;
+    const QUERY: bool = true;
+}
+
+/// MCP server declarations historically permit both queries and fragments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct McpServerUrl;
+
+impl EndpointPolicy for McpServerUrl {
+    const HTTP: PlainHttp = PlainHttp::Always;
+    const QUERY: bool = true;
+    const FRAGMENT: bool = true;
 }
 
 /// Gemini and Azure roots. Azure also validates its resource host grammar.
@@ -55,6 +84,15 @@ pub struct TlsOrLoopback;
 
 impl EndpointPolicy for TlsOrLoopback {
     const HTTP: PlainHttp = PlainHttp::Loopback;
+}
+
+/// OAuth endpoints may include a provider's query parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OAuthUrl;
+
+impl EndpointPolicy for OAuthUrl {
+    const HTTP: PlainHttp = TlsOrLoopback::HTTP;
+    const QUERY: bool = true;
 }
 
 /// A local model server's versioned API root. HTTPS must also stay local.
@@ -98,6 +136,9 @@ pub fn is_loopback(url: &Url) -> bool {
 /// Why an endpoint failed validation. No variant stores the supplied URL.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidEndpoint {
+    /// A configuration field supplied another type in place of URL text.
+    #[error("expected an endpoint URL string")]
+    ExpectedString,
     /// An argument did not contain UTF-8 text.
     #[error("endpoint must be valid UTF-8")]
     Encoding,
@@ -131,6 +172,12 @@ pub enum InvalidEndpoint {
     /// Local servers use the versioned API root.
     #[error("expected a local API root ending in /v1")]
     LocalPath,
+    /// A search endpoint must obey the web tools' URL limits.
+    #[error("expected a web URL within the length limit and without control characters")]
+    WebText,
+    /// A web destination must have a concrete host.
+    #[error("expected a web host without wildcards or empty labels")]
+    WebHost,
 }
 
 /// An HTTP(S) endpoint validated for the service named by `P`.
@@ -150,6 +197,7 @@ impl<P: EndpointPolicy> HttpEndpoint<P> {
     /// # Errors
     /// Returns the first failed endpoint rule without quoting the input.
     pub fn new(input: &str) -> Result<Self, InvalidEndpoint> {
+        P::check_text(input)?;
         let url = Url::parse(input)?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(InvalidEndpoint::Scheme);
@@ -218,6 +266,7 @@ impl HttpEndpoint<ApiRoot> {
     /// # Errors
     /// Returns the first policy violation without quoting the URL.
     pub fn for_policy<P: EndpointPolicy>(self) -> Result<HttpEndpoint<P>, InvalidEndpoint> {
+        P::check_text(self.url.as_str())?;
         HttpEndpoint::check_policy(self.url)
     }
 
@@ -307,7 +356,7 @@ impl<P: EndpointPolicy> From<HttpEndpoint<P>> for String {
     }
 }
 
-/// A provider constructor accepts either an already checked endpoint or
+/// A constructor accepts either an already checked endpoint or
 /// borrowed text that it validates under exactly the same policy.
 pub trait IntoEndpoint<P: EndpointPolicy> {
     /// Return the checked endpoint.

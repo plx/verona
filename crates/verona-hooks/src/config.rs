@@ -7,10 +7,13 @@ mod claude;
 
 use std::{path::Path, sync::Arc, time::Duration};
 
-use serde::Deserialize;
-use verona_config::{load::Config, schema::HOOKS};
+use serde::{Deserialize, Deserializer};
+use verona_config::{
+    load::{Config, ConfigError},
+    schema::HOOKS,
+};
 use verona_exec::process::CommandSpec;
-use verona_types::Secs;
+use verona_types::{HttpEndpoint, Secs, endpoint::HookUrl};
 
 use crate::{
     FailurePolicy, HandlerName, Point, Registry, VerifyUntilGreen, command::CommandHook,
@@ -23,6 +26,9 @@ pub(crate) use claude::Selector;
 #[derive(Debug, thiserror::Error)]
 #[expect(clippy::error_impl_error, reason = "renamed by #790")]
 pub enum Error {
+    /// An invalid HTTP endpoint, with its setting and source location.
+    #[error(transparent)]
+    Endpoint(Box<ConfigError>),
     /// An invalid or unavailable trusted layer.
     #[error("invalid hook settings: {0}")]
     Settings(&'static str),
@@ -48,6 +54,14 @@ struct Settings {
 /// long for the platform's clock.
 type Timeout = Secs<1>;
 
+// Internally tagged enums lose the field path in TOML errors. The one
+// diagnostic we forward must identify the field and contain no input.
+const INVALID_URL: &str = "invalid hooks.handlers.url";
+
+fn handler_url<'de, D: Deserializer<'de>>(input: D) -> Result<HttpEndpoint<HookUrl>, D::Error> {
+    HttpEndpoint::deserialize(input).map_err(|_| serde::de::Error::custom(INVALID_URL))
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Definition {
@@ -62,7 +76,8 @@ enum Definition {
     Http {
         name: HandlerName,
         point: Point,
-        url: String,
+        #[serde(deserialize_with = "handler_url")]
+        url: HttpEndpoint<HookUrl>,
         timeout_secs: Timeout,
         failure_policy: Option<FailurePolicy>,
     },
@@ -100,11 +115,8 @@ impl Definition {
                 timeout_secs,
                 failure_policy,
             } => {
-                let hook = HttpHook::new(
-                    &url,
-                    timeout_secs.duration(),
-                    policy(point, failure_policy)?,
-                )?;
+                let hook =
+                    HttpHook::new(url, timeout_secs.duration(), policy(point, failure_policy)?)?;
                 registry.register_when(point, name, Arc::new(hook), None)
             }
             Self::VerifyUntilGreen {
@@ -170,7 +182,13 @@ pub fn load(
         .execution_settings()
         .map_err(|_| Error::Settings("cannot select trusted layers"))?
         .section::<Settings>(&HOOKS)
-        .map_err(|_| Error::Settings("check [hooks] and [[hooks.handlers]] fields"))?
+        .map_err(|error| {
+            if matches!(&error, ConfigError::Invalid {message, ..} if message == INVALID_URL) {
+                Error::Endpoint(Box::new(error.without_override_value()))
+            } else {
+                Error::Settings("check [hooks] and [[hooks.handlers]] fields")
+            }
+        })?
         .unwrap_or_default();
     let mut registry = Registry::default();
     if let Some(maximum) = settings.max_continuations {

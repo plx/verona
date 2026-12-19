@@ -9,10 +9,10 @@ use std::sync::OnceLock;
 use verona_config::{
     env_snapshot::EnvSnapshot,
     layer::Layer,
-    load::{Config, Loader},
+    load::{Config, ConfigError, Loader},
     paths::StorageLayout,
     personal::ProjectIdentity,
-    schema::{INSTRUCTIONS, PERMISSIONS, default_permission_mode_key},
+    schema::{INSTRUCTIONS, PERMISSIONS, WEB_SEARCH, default_permission_mode_key},
 };
 use verona_instructions::{find_git_root, layouts::HarnessHomes};
 use verona_permissions::approval::ApprovalConfig;
@@ -21,6 +21,13 @@ use verona_permissions::matcher::{Matcher, PathBases};
 use verona_permissions::rule::{Effect, Layer as RuleLayer, Rule, RuleSet};
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
 use verona_protocol::command::PermissionMode;
+
+pub(crate) fn web_search(host: &Config) -> Result<verona_tools_web::search::Settings> {
+    Ok(host
+        .section(&WEB_SEARCH)
+        .map_err(ConfigError::without_override_value)?
+        .unwrap_or_default())
+}
 
 pub(crate) fn instruction_settings(
     config: &Config,

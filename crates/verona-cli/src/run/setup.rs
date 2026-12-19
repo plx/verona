@@ -14,7 +14,7 @@ use verona_commands::agent::ModelPin;
 use verona_config::{
     paths::{ProjectDataPaths, ProjectSource, StorageLayout},
     personal::ProjectIdentity,
-    schema::{EDITING, SANDBOX, WEB_SEARCH},
+    schema::{EDITING, SANDBOX},
 };
 use verona_core::{
     api::{Engine, EngineBuilder},
@@ -402,7 +402,7 @@ fn register_search(
     tools: &mut ToolRegistry,
     host: &verona_config::load::Config,
 ) -> Result<Option<verona_tools_web::search::Registration>> {
-    let settings = host.section(&WEB_SEARCH)?.unwrap_or_default();
+    let settings = settings::web_search(host)?;
     let Some(search) = verona_tools_web::search::WebSearch::configured(settings)? else {
         return Ok(None);
     };

@@ -7731,7 +7731,6 @@ dependencies = [
  "futures",
  "proptest",
  "regex",
- "reqwest",
  "serde",
  "serde_json",
  "tempfile",

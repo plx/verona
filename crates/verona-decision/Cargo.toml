@@ -17,7 +17,6 @@ test-support = []
 [dependencies]
 futures = { workspace = true }
 minijinja = { workspace = true }
-reqwest = { workspace = true }
 verona-provider = { workspace = true }
 regex = { workspace = true }
 verona-config = { workspace = true }
@@ -32,6 +31,7 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+reqwest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 verona-testkit = { workspace = true }
 wiremock = { workspace = true }

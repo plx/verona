@@ -1,11 +1,14 @@
 //! Host-supplied HTTP handlers using the native hook protocol (#277).
 
-use std::{fmt, time::Duration};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use reqwest::Url;
 use tokio::time::Instant;
 use verona_provider::http::{BodyError, HttpClient, HttpConfig, ProxyConfig};
+use verona_types::{
+    HttpEndpoint,
+    endpoint::{HookUrl, IntoEndpoint},
+};
 
 use crate::{FailurePolicy, Handler, Outcome, Request};
 
@@ -18,21 +21,12 @@ const MAX_REPLY_BYTES: usize = 64 * 1024;
 /// The client never retries, follows redirects or uses proxy settings from
 /// the environment. A timeout cancels the local exchange. The remote server
 /// may have received the event even when the run failed.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct HttpHook {
     client: HttpClient,
-    endpoint: Url,
+    endpoint: HttpEndpoint<HookUrl>,
     timeout: Duration,
     policy: FailurePolicy,
-}
-
-impl fmt::Debug for HttpHook {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HttpHook")
-            .field("timeout", &self.timeout)
-            .field("policy", &self.policy)
-            .finish_non_exhaustive()
-    }
 }
 
 impl HttpHook {
@@ -43,22 +37,16 @@ impl HttpHook {
     /// Rejects zero or unrepresentable timeouts, invalid URLs, URL
     /// credentials and fragments, and HTTP client configuration failures.
     pub fn new(
-        endpoint: &str,
+        endpoint: impl IntoEndpoint<HookUrl>,
         timeout: Duration,
         policy: FailurePolicy,
     ) -> Result<Self, &'static str> {
         if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
             return Err("invalid HTTP hook timeout");
         }
-        let endpoint = Url::parse(endpoint).map_err(|_| "invalid HTTP hook URL")?;
-        if !matches!(endpoint.scheme(), "http" | "https")
-            || !endpoint.has_host()
-            || !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-            || endpoint.fragment().is_some()
-        {
-            return Err("expected an HTTP(S) hook URL without credentials or fragment");
-        }
+        let endpoint = endpoint
+            .into_endpoint()
+            .map_err(|_| "invalid HTTP hook URL")?;
         let client = HttpClient::single_request(HttpConfig {
             connect_timeout: timeout,
             first_byte_timeout: None,
@@ -77,7 +65,10 @@ impl HttpHook {
     }
 
     async fn exchange(&self, request: &Request) -> Result<Outcome, String> {
-        let post = self.client.post(self.endpoint.clone()).json(request);
+        let post = self
+            .client
+            .post(self.endpoint.as_url().clone())
+            .json(request);
         let response = self
             .client
             .send(post)

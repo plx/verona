@@ -27,13 +27,29 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use url::Url;
-use verona_types::time::{Clock, SystemClock};
+use verona_types::{
+    HttpEndpoint,
+    endpoint::OAuthUrl,
+    time::{Clock, SystemClock},
+};
 
 use super::{OAuthAccount, OAuthClient, OAuthError, http};
 use crate::{
     keychain::{CredentialName, CredentialStore, StoreError},
     secret::ApiKey,
 };
+
+// Issuers and resource indicators are grant identifiers. Unlike the
+// request endpoints, their HTTP spelling must stay an IP literal.
+fn identifier(raw: &str) -> Result<Url, McpError> {
+    let url = HttpEndpoint::<OAuthUrl>::new(raw)
+        .map_err(OAuthError::from)?
+        .into_url();
+    if url.scheme() == "http" && url.domain().is_some() {
+        return Err(McpError::Identifier);
+    }
+    Ok(url)
+}
 
 /// The authorization server and audience of one MCP grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,12 +64,12 @@ impl Target {
     /// # Errors
     /// Rejects insecure or malformed endpoints, fragments, userinfo and issuer queries.
     pub fn new(issuer: &str, resource: &str) -> Result<Self, McpError> {
-        if http::endpoint(issuer)?.query().is_some() {
+        if identifier(issuer)?.query().is_some() {
             return Err(McpError::Issuer);
         }
         Ok(Self {
             issuer: issuer.to_owned(),
-            resource: http::endpoint(resource)?.to_string(),
+            resource: identifier(resource)?.into(),
         })
     }
 
@@ -72,22 +88,33 @@ impl Target {
 
 /// The client-registration and authorization fields from discovered server metadata.
 /// Discovery and verification of the document against the selected issuer belong to the host.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ServerMetadata {
     /// RFC 8414 issuer identifier, compared as an exact string.
     pub issuer: String,
     /// PKCE authorization endpoint advertised by this issuer.
-    pub authorization_endpoint: String,
+    pub authorization_endpoint: HttpEndpoint<OAuthUrl>,
     /// Code exchange and refresh endpoint advertised by this issuer.
-    pub token_endpoint: String,
+    pub token_endpoint: HttpEndpoint<OAuthUrl>,
     /// Whether the server accepts HTTPS Client ID Metadata Document URLs.
     #[serde(default)]
     pub client_id_metadata_document_supported: bool,
     /// Whether the authorization response must carry the issuer per RFC 9207.
     #[serde(default)]
     pub authorization_response_iss_parameter_supported: bool,
-    /// Optional RFC 7591 registration endpoint used by older issuers.
+    /// Optional RFC 7591 endpoint. Check only when dynamic registration
+    /// is needed, so a disabled fallback cannot block a registered client.
     pub registration_endpoint: Option<String>,
+}
+
+impl std::fmt::Debug for ServerMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The issuer and optional registration URL are still raw strings.
+        f.debug_struct("ServerMetadata")
+            .field("authorization_endpoint", &self.authorization_endpoint)
+            .field("token_endpoint", &self.token_endpoint)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Issuer, registration, storage or OAuth errors. Messages exclude token and response bodies.
@@ -102,6 +129,9 @@ pub enum McpError {
     /// The discovered authorization server does not match the selected issuer.
     #[error("MCP authorization server issuer is invalid or does not match the selected issuer")]
     Issuer,
+    /// Plain HTTP grant identifiers require an explicit loopback address.
+    #[error("MCP grant identifiers require HTTPS or a loopback IP literal")]
+    Identifier,
     /// The client metadata document URL or name was unsuitable.
     #[error("MCP client metadata needs a name and an HTTPS document URL with a path")]
     Metadata,
@@ -200,10 +230,8 @@ impl TokenStore {
         if server.issuer != target.issuer {
             return Err(McpError::Issuer);
         }
-        http::endpoint(&server.authorization_endpoint)?;
-        http::endpoint(&server.token_endpoint)?;
         let id = metadata.client_id(&self.registrations, server)?;
-        let mut client = OAuthClient::new(id, &server.token_endpoint)?;
+        let mut client = OAuthClient::new(id, server.token_endpoint.clone())?;
         client.resource = Some(target.resource.clone());
         client.response_issuer = Some((
             target.issuer.clone(),
@@ -212,7 +240,7 @@ impl TokenStore {
         client.scopes = scopes.to_vec();
         Ok(client.sign_in_browser_while(
             &self.account(target),
-            &server.authorization_endpoint,
+            server.authorization_endpoint.clone(),
             active,
             present,
         )?)

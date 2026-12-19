@@ -13,17 +13,18 @@ use oauth2::{
     basic::BasicTokenResponse,
 };
 use url::Url;
+use verona_types::{HttpEndpoint, endpoint::OAuthUrl};
 
 pub(super) const CALLBACK: &str = "/oauth/callback";
 const MAX_HEADERS: usize = 16 * 1024;
 
 pub(super) fn authorize(
     client: &OAuthClient,
-    authorization_url: &str,
+    authorization_url: HttpEndpoint<OAuthUrl>,
     active: &impl Fn() -> bool,
     present: impl FnOnce(&Url) -> Result<(), OAuthError>,
 ) -> Result<BasicTokenResponse, OAuthError> {
-    let endpoint = AuthUrl::from_url(http::endpoint(authorization_url)?);
+    let endpoint = AuthUrl::from_url(authorization_url.into_url());
     let listener =
         TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|_| OAuthError::Callback)?;
     listener

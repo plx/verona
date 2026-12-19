@@ -29,6 +29,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   a runtime worker blocks that worker instead of panicking.
 - Stored names (keychain service, `backend` markers, `key.<hex>`, vault
   names, the OAuth `Record` JSON) never change, or stored keys are lost.
+- Use `HttpEndpoint<OAuthUrl>` in `crates/verona-credentials/src/oauth.rs`.
+  Write `as_str()` into `Record.token_url`. Keep the issuer spelling in
+  `Target` (`crates/verona-credentials/src/oauth/mcp.rs`) exact.
 - A keyring error keeps its kind. Today every kind but "no entry" becomes
   `StoreError::Keychain`, and a failed probe picks the file backend (#791).
 - Test helpers (`CredentialStore::simulated`, the memory keychain) stay

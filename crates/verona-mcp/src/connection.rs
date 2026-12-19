@@ -74,11 +74,6 @@ impl Kind {
                 Self::Child(transport)
             }
             Endpoint::Http(url) => {
-                if !matches!(url.scheme(), "https" | "http") {
-                    return Err(ToolError::invalid_arguments(
-                        "MCP HTTP endpoint requires an http or https URL",
-                    ));
-                }
                 let transport = StreamableHttpClientTransport::with_client(
                     http_client()?.reqwest().clone(),
                     StreamableHttpClientTransportConfig::with_uri(url.as_str()),

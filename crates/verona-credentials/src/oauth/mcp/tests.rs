@@ -310,6 +310,42 @@ async fn issuer_mismatch_or_missing_required_issuer_prevents_code_exchange() {
 }
 
 #[test]
+fn metadata_checks_endpoints_without_changing_grant_identifiers() {
+    let issuer = "https://ISSUER.example:443/";
+    let target = Target::new(issuer, "https://SERVICE.example:443/projects").unwrap();
+    assert_eq!(target.issuer(), issuer);
+    assert_eq!(target.resource(), AUDIENCE);
+    assert!(Target::new("http://localhost", AUDIENCE).is_err());
+    assert!(Target::new(issuer, "http://localhost/projects").is_err());
+    let mut document = json!({
+        "issuer":issuer,
+        "token_endpoint":"http://LOCALHOST/token?private=1",
+        "registration_endpoint":"https://user:private@example.org/",
+        "authorization_endpoint":"https://issuer.example/authorize?private=1"
+    });
+    let server: ServerMetadata = serde_json::from_value(document.clone()).unwrap();
+    assert_eq!(
+        server.token_endpoint.as_str(),
+        "http://localhost/token?private=1"
+    );
+    assert!(!format!("{server:?}").contains("private"));
+    let (_home, _, store, client) = fixture();
+    assert!(client.client_id(&store.registrations, &server).is_err());
+    let registered = client.with_registration(issuer, "registered").unwrap();
+    assert_eq!(
+        registered.client_id(&store.registrations, &server).unwrap(),
+        "registered"
+    );
+    for field in ["token_endpoint", "authorization_endpoint"] {
+        let saved = document[field].take();
+        document[field] = json!("https://user:private@example.org/");
+        let error = serde_json::from_value::<ServerMetadata>(document.clone()).unwrap_err();
+        assert!(!error.to_string().contains("private"));
+        document[field] = saved;
+    }
+}
+
+#[test]
 fn registration_without_advertised_support_stays_explicit_and_metadata_urls_are_https() {
     for url in [
         "https://example.com/",
