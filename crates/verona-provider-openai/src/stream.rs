@@ -587,7 +587,7 @@ impl StreamDecoder {
                     wire_index,
                     BlockKind::Reasoning,
                     ReasoningBlock {
-                        provider_id: id.map(str::to_owned),
+                        item_id: id.map(Into::into),
                         binding: Some(ProviderBinding::provider(self.provider())),
                         ..Default::default()
                     }

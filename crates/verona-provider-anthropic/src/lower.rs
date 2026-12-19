@@ -2159,7 +2159,7 @@ mod tests {
                     ReasoningBlock {
                         summary: vec!["Thought about it.".into()],
                         encrypted: Some("gAAAA".into()),
-                        provider_id: Some("rs_1".into()),
+                        item_id: Some("rs_1".into()),
                         binding: Some(ProviderBinding::provider("openai")),
                         ..ReasoningBlock::default()
                     }

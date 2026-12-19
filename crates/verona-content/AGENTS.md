@@ -31,6 +31,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   result and a `ToolCaller` hold a `ServerToolCallId` (both from
   `verona-types`). Never convert one into the other.
 - Use `verona_types::BindingNamespace` for every `provider` field.
+- Keep `ReasoningBlock.item_id` as a `ReasoningItemId` under the recorded
+  key `provider_id`. Use `ProviderFileId` for media and citation file ids.
 - `MediaSource`'s `media_type` is a `verona_types::MediaType` read with
   `MediaType::deserialize_recorded`. Compare it with `MediaType::is`.
 

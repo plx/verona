@@ -738,7 +738,7 @@ fn block_events(index: BlockIndex, block: ContentBlock, chunking: Chunking) -> V
             let start = ReasoningBlock {
                 signature: reasoning.signature.clone().filter(String::is_empty),
                 encrypted: reasoning.encrypted.clone().filter(String::is_empty),
-                provider_id: reasoning.provider_id,
+                item_id: reasoning.item_id,
                 binding: reasoning.binding,
                 ..ReasoningBlock::default()
             };
@@ -1467,7 +1467,7 @@ mod tests {
             summary: vec!["Shape".into(), String::new(), "Then the answer".into()],
             signature: Some("c2lnbmF0dXJlLWJ5dGVz".into()),
             encrypted: Some("ZW5jcnlwdGVk".into()),
-            provider_id: Some("rs_1".into()),
+            item_id: Some("rs_1".into()),
             binding: Some(ProviderBinding::provider("scripted")),
         };
         let provider = one(Turn::new().block(block.clone()).text("Answer."));

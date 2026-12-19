@@ -186,7 +186,7 @@ fn reasoning() -> ReasoningBlock {
             "Next step available.".into(),
         ],
         encrypted: Some("AA+/fixture==".into()),
-        provider_id: Some("rs_fixture".into()),
+        item_id: Some("rs_fixture".into()),
         binding: Some(ProviderBinding::model(
             OPENAI_NAMESPACE.clone(),
             "fixture-model",
@@ -376,6 +376,36 @@ fn a_token_count_too_wide_for_the_api_is_rejected_not_truncated() {
     );
     r.output.max_output_tokens = Some(BilledTokens::ZERO);
     assert!(matches!(lower(&r), Err(Rejection::Setting(..))));
+}
+
+#[test]
+fn image_and_document_preserve_opaque_file_ids() {
+    let id = " Ω:/7 ";
+    let source = MediaSource::File {
+        provider: OPENAI_NAMESPACE.clone(),
+        file_id: id.into(),
+    };
+    let mut req = base();
+    req.items.push(RequestItem::new(
+        "media",
+        Item::user(vec![
+            ImageBlock {
+                source: source.clone(),
+            }
+            .into(),
+            DocumentBlock {
+                source,
+                title: None,
+                context: None,
+                enable_citations: false,
+            }
+            .into(),
+        ]),
+    ));
+    let (_, body) = checked(&req);
+    let parts = &body["input"][0]["content"];
+    assert_eq!(parts[0]["file_id"], id);
+    assert_eq!(parts[1]["file_id"], id);
 }
 
 #[test]
@@ -634,10 +664,14 @@ fn authoritative_native_item_must_belong_to_the_bound_reasoning() {
             OPENAI_NAMESPACE.as_str(),
             json!({"type":"reasoning","encrypted_content":"cipher","id":"other"}),
         ),
+        (
+            OPENAI_NAMESPACE.as_str(),
+            json!({"type":"reasoning","encrypted_content":"cipher"}),
+        ),
     ] {
         let block = ReasoningBlock {
             encrypted: Some("cipher".into()),
-            provider_id: Some("rs".into()),
+            item_id: Some("rs".into()),
             native: Some(verona_content::block::NativePayload {
                 provider: provider.into(),
                 value: raw,
@@ -658,7 +692,7 @@ proptest! {
     ) {
         let raw = json!({"type":"reasoning","id":"rs","summary":[],"encrypted_content":ciphertext,"metadata":extension});
         let reasoning = ReasoningBlock {
-            provider_id: Some("rs".into()),
+            item_id: Some("rs".into()),
             encrypted: Some(ciphertext),
             binding: Some(ProviderBinding::provider(OPENAI_NAMESPACE.clone())),
             native: Some(verona_content::block::NativePayload {provider: OPENAI_NAMESPACE.clone(), value: raw.clone()}),

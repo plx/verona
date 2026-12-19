@@ -928,6 +928,8 @@ by line, so every row keeps this format:
 | Model line, version and date of a Claude model id | `ClaudeParts` | `crates/verona-types/src/model_id.rs` |  |  |  |
 | Adapter id | `AdapterId` | `crates/verona-types/src/provider.rs` |  | any string, such as `anthropic` or `azure.<namespace>.<deployment>` |  |
 | Binding namespace of provider-bound content | `BindingNamespace` | `crates/verona-types/src/provider.rs` |  | any string, such as `openai` |  |
+| Id of a provider's reasoning item | `ReasoningItemId` | `crates/verona-types/src/provider.rs` |  | any string, such as `rs_1` |  |
+| Id of a file in a provider's store | `ProviderFileId` | `crates/verona-types/src/provider.rs` |  | any string, such as `file_1` |  |
 | Quota scope for rate limits | `&str` | `crates/verona-provider/src/http.rs` |  | such as `anthropic/count_tokens` |  |
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Tool name, as a tool gives it | `&str` | `crates/verona-tools/src/tool.rs` |  | ASCII letters, digits, `_` and `-` | #767 |

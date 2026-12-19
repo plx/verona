@@ -10,7 +10,6 @@ R1.id	crates/verona-catalog/src/model.rs	enum CatalogError::InvalidModel.provide
 R1.id	crates/verona-content/src/block.rs	impl ProviderBinding::fn model.model	1
 R1.id	crates/verona-content/src/block.rs	impl ProviderBinding::fn readable_by.model	1
 R1.id	crates/verona-content/src/block.rs	struct ProviderBinding.model	1
-R1.id	crates/verona-content/src/block.rs	struct ReasoningBlock.provider_id	1
 R1.id	crates/verona-core/src/decisions/shadow/export.rs	struct Dataset.model	1
 R1.id	crates/verona-decision/src/eval/input.rs	struct Input.session_id	1
 R1.id	crates/verona-decision/src/eval/run.rs	struct Identity.model	1
