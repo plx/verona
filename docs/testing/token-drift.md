@@ -25,10 +25,12 @@ VERONA_TOKEN_DRIFT_LIVE=1 cargo test --locked -p verona-tokens \
   --test token_drift -- --ignored --exact scheduled_token_drift --nocapture
 ```
 
-The test uses the default Anthropic endpoint with no proxy, redirects or
-retries. It makes one request at a time with a ten-second deadline. A
-catalog over 20 eligible IDs fails before dispatch. That caps each run at
-80 requests. Verify the current account limits and terms before enabling it.
+The test sends requests only when `VERONA_TOKEN_DRIFT_LIVE` is on, as in
+`VERONA_TOKEN_DRIFT_LIVE=1`. Otherwise it fails without sending any. It
+uses the default Anthropic endpoint with no proxy, redirects or retries.
+It makes one request at a time with a ten-second deadline. A catalog over
+20 eligible IDs fails before dispatch. That caps each run at 80 requests.
+Verify the current account limits and terms before enabling it.
 
 ## Schedule and interpretation
 

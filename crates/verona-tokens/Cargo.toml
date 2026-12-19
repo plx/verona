@@ -28,6 +28,7 @@ tokio = { workspace = true }
 verona-catalog = { workspace = true }
 verona-provider = { workspace = true }
 verona-provider-anthropic = { workspace = true }
+verona-testkit = { workspace = true }
 wiremock = { workspace = true }
 
 [lints]
