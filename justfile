@@ -10,6 +10,11 @@ jscpd_version := "5.4.3"
 default:
     @just --list
 
+# Find a term in glossaries and Rust, with crate notes and tests. Append all for every hit.
+[positional-arguments]
+owners term *options:
+    @python3 .github/scripts/owners.py "$@"
+
 # Build every crate in the workspace.
 build *args:
     cargo build --workspace --all-targets {{ args }}
