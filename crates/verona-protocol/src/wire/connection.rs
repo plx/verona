@@ -14,9 +14,11 @@ use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 use verona_model::id::SessionId;
 
 use super::{
-    FeedItem, Initialized, MAX_FRAME_LEN, Subscribe, WireEngine, WireSession,
+    EVENT, FeedItem, Initialized, LIVE_PREVIEWS, MAX_FRAME_LEN, SUBSCRIPTION_CLOSED,
+    SUBSCRIPTION_ERROR, Subscribe, WireEngine, WireSession,
     rpc::{self, Opened, Step},
 };
+use crate::command::Interaction;
 
 pub(super) struct Connection<'a, E: WireEngine> {
     pub(super) engine: &'a E,
@@ -87,19 +89,19 @@ impl<E: WireEngine> Connection<'_, E> {
                 .as_ref()
                 .is_some_and(|h| h.capabilities.iter().any(|name| name == cap))
         };
-        let previews = negotiated("live_previews");
+        let previews = negotiated(LIVE_PREVIEWS);
+        let approvals = negotiated(Interaction::Approvals.capability());
+        let questions = negotiated(Interaction::Questions.capability());
         let mut subscription = self
             .engine
-            .subscribe(sub, negotiated("pending_approvals"))
+            .subscribe(sub, approvals)
             .map_err(|e| ErrorObjectOwned::owned(-32004, &e.message, Some(&e)))?;
         let session = sub.session;
         if let Some(handle) = subscription.active {
-            if negotiated("structured_questions")
-                && let Some(questions) = handle.questions()
-            {
+            if questions && let Some(updates) = handle.questions() {
                 subscription.feed = stream::select(
                     subscription.feed,
-                    questions.map(|updates| Ok(FeedItem::Questions(updates))),
+                    updates.map(|snapshot| Ok(FeedItem::Questions(snapshot))),
                 )
                 .boxed();
             }
@@ -117,13 +119,17 @@ impl<E: WireEngine> Connection<'_, E> {
             .filter_map(move |item| {
                 let frame = match item {
                     Ok(FeedItem::Event(event)) if event.is_durable() || previews => {
-                        Some(note("session/event", event))
+                        Some(note(EVENT, event))
                     }
                     Ok(FeedItem::Event(_) | FeedItem::PreviewGap) => None,
-                    Ok(FeedItem::Questions(snapshot)) => Some(note("session/questions", snapshot)),
-                    Ok(FeedItem::Approvals(snapshot)) => Some(note("session/approvals", snapshot)),
+                    Ok(FeedItem::Questions(snapshot)) => {
+                        questions.then(|| note(Interaction::Questions.notification(), snapshot))
+                    }
+                    Ok(FeedItem::Approvals(snapshot)) => {
+                        approvals.then(|| note(Interaction::Approvals.notification(), snapshot))
+                    }
                     Err(error) => Some(note(
-                        "session/subscription_error",
+                        SUBSCRIPTION_ERROR,
                         json!({ "session":session, "error":error }),
                     )),
                 };
@@ -213,7 +219,7 @@ pub async fn serve<E: WireEngine>(
                 Some((_, Some(frame))) => Some(frame),
                 Some((session, None)) => {
                     connection.subscriptions.remove(&session);
-                    Some(note("session/subscription_closed", json!({ "session":session })))
+                    Some(note(SUBSCRIPTION_CLOSED, json!({ "session":session })))
                 }
                 None => None,
             }

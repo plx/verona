@@ -61,7 +61,7 @@ use serde::{Deserialize, Serialize};
 use verona_model::id::{OperationId, Seq, SessionId};
 
 use crate::{
-    command::ClientCommand,
+    command::{COMMANDS, ClientCommand, CommandMethod, Interaction},
     event::{
         ApprovalId, ClientEvent, ErrorInfo, Rejection,
         model_schema::{OperationIdSchema, SeqSchema, SessionIdSchema},
@@ -76,16 +76,42 @@ pub use connection::{serve, serve_stdio};
 #[cfg(unix)]
 pub use local::LocalListener;
 
-pub(crate) const COMMANDS: &[&str] = &[
-    "session/start_session",
-    "session/resume_session",
-    "session/send_message",
-    "session/invoke_command",
-    "session/set_control",
-    "session/interrupt",
-];
-pub(crate) const ANSWER: &str = "session/answer_approval";
-pub(crate) const ANSWER_QUESTION: &str = "session/answer_question";
+pub(crate) const INITIALIZE: &str = "initialize";
+pub(crate) const SUBSCRIBE: &str = "session/subscribe";
+pub(crate) const UNSUBSCRIBE: &str = "session/unsubscribe";
+pub(crate) const EVENT: &str = "session/event";
+pub(crate) const SUBSCRIPTION_CLOSED: &str = "session/subscription_closed";
+pub(crate) const SUBSCRIPTION_ERROR: &str = "session/subscription_error";
+
+const LIVE_PREVIEWS: &str = "live_previews";
+const ATTACHMENT_PATHS: &str = "attachment_paths";
+
+impl Interaction {
+    const fn capability(self) -> &'static str {
+        match self {
+            Self::Approvals => "pending_approvals",
+            Self::Questions => "structured_questions",
+        }
+    }
+
+    pub(crate) const fn notification(self) -> &'static str {
+        match self {
+            Self::Approvals => "session/approvals",
+            Self::Questions => "session/questions",
+        }
+    }
+}
+
+// Dispatch accepts exactly the commands in this connection's advertisement.
+pub(crate) fn available_commands(
+    capabilities: &[String],
+) -> impl Iterator<Item = &'static CommandMethod> {
+    COMMANDS.iter().filter(move |method| {
+        method
+            .requires
+            .is_none_or(|feature| capabilities.iter().any(|cap| cap == feature.capability()))
+    })
+}
 
 /// The Verona protocol version, independent of JSON-RPC's `"2.0"`.
 pub const VERSION: u32 = 1;

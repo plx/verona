@@ -340,7 +340,7 @@ back here. A crate with no specific risks says so in one line.
   no evaluation and no deep recursion, parser fuzzing, refused structural
   rewrites, feature builds.
 - [`verona-protocol`](crates/verona-protocol/REVIEW.md): version-1
-  compatibility, hand-listed schema methods and bindings, model schema
+  compatibility, command coverage and generated bindings, model schema
   markers, wire mirrors, connection loop and steering permits, same-user
   socket, error codes.
 - [`verona-telemetry`](crates/verona-telemetry/REVIEW.md): content target,

@@ -63,15 +63,16 @@ Shared terms, including the two command ids, and the Types table are in the
   their effect on each tool call ([protocol docs](../../docs/protocol.md)).
 - **Capability**: an optional feature named as a string in `initialize`
   (`crates/verona-protocol/src/wire/rpc.rs`): `live_previews` (ephemeral
-  events), `pending_approvals` (adds `session/answer_approval`) or
-  `structured_questions` (adds `session/answer_question`). The last two need
+  events), `attachment_paths` (literal attachment paths), `pending_approvals`
+  (adds `session/answer_approval`) or `structured_questions`
+  (adds `session/answer_question`). The last two need
   host support (`WireEngine`). Unknown names are ignored.
 - **Feed**: `Subscription.feed` (`crates/verona-protocol/src/wire.rs`)
   yields `FeedItem`s. `PreviewGap` says live previews were dropped; durable
   events still follow in order. Without an active writer the feed replays
   the journal and ends.
-- **Session end**: no wire method sends `Command::Shutdown` (`COMMANDS`,
-  `crates/verona-protocol/src/wire.rs`), the engine rejects it as "durable
+- **Session end**: no wire method sends `Command::Shutdown` (`command_methods!`,
+  `crates/verona-protocol/src/command.rs`), the engine rejects it as "durable
   shutdown is not supported" (`crates/verona-core/src/api/engine.rs`), and
   nothing emits `Durable::SessionEnded`. #399 tracks shutdown.
 - **Bindings**: `bindings/protocol.schema.json` and `bindings/protocol.ts`
