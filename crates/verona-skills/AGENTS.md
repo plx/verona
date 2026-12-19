@@ -9,9 +9,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Front matter splitting has one home, shared with `verona-commands`. Today
   `Skill::parse` (`crates/verona-skills/src/skill.rs`) copies `frontmatter`
   (`crates/verona-commands/src/command.rs`) (#757).
-- Production skill roots come from `crates/verona-cli/src/skills.rs`, built
-  on `verona-instructions`' layouts. `standard_roots` has only test callers
-  and a different root order: do not treat it as production.
+- Keep root planning in `crates/verona-cli/src/skills.rs` using
+  `SearchPlan::harness_layouts` from `crates/verona-instructions/src/layouts.rs`.
+  Preserve the host's root order. The first valid skill of each name wins.
 
 ## Rules
 

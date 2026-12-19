@@ -7,7 +7,6 @@ use std::{
 };
 
 use thiserror::Error;
-use verona_config::{load::PROJECT_DIR, paths::StorageLayout};
 
 use crate::skill::Skill;
 use verona_types::error::ErrorChain;
@@ -19,49 +18,6 @@ pub struct Root {
     pub directory: PathBuf,
     /// Host-selected directory that must contain each resolved source file.
     pub boundary: PathBuf,
-}
-
-/// Standard roots, ordered from the working directory up to the project root,
-/// then Verona's user configuration and conventional per-user layouts.
-///
-/// # Errors
-/// The working directory and project must exist, and the working directory must be in the project.
-pub fn standard_roots(
-    layout: &StorageLayout,
-    project: &Path,
-    cwd: &Path,
-    home: Option<&Path>,
-) -> io::Result<Vec<Root>> {
-    let project = project.canonicalize()?;
-    let cwd = cwd.canonicalize()?;
-    if !cwd.starts_with(&project) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "working directory outside the skill discovery project",
-        ));
-    }
-    let mut roots = Vec::new();
-    for dir in cwd.ancestors().take_while(|p| p.starts_with(&project)) {
-        for name in [PROJECT_DIR, ".agents", ".claude", ".codex"] {
-            roots.push(Root {
-                directory: dir.join(name).join("skills"),
-                boundary: project.clone(),
-            });
-        }
-    }
-    roots.push(Root {
-        directory: layout.config_dir().join("skills"),
-        boundary: layout.config_dir().to_owned(),
-    });
-    if let Some(home) = home {
-        for name in [".agents", ".claude", ".codex"] {
-            roots.push(Root {
-                directory: home.join(name).join("skills"),
-                boundary: home.to_owned(),
-            });
-        }
-    }
-    Ok(roots)
 }
 
 /// An installed skill with its discovery path and origin.
