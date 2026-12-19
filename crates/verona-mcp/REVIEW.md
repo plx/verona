@@ -8,7 +8,9 @@ to `verona-mcp`.
   only when `config.workspace_trusted()`, and the execution settings.
   `validate_namespace` runs before any launch. Manifest parsing and the
   enablement rule (`enabled = false` or `disabled = true`; any other type is an
-  error) live only here. Today `verona doctor` parses manifests itself (#733).
+  error) live only here. `Servers::inspect` uses the same import precedence,
+  native overrides and validation as discovery. A candidate awaiting checkout
+  approval can appear in diagnostics but cannot hide an approved declaration.
 - An error about a declaration names the file and the server, never a
   value: `manifest` and `server` replace serde's message, because `env`
   values can be secrets.

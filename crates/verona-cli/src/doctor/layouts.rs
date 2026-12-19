@@ -8,7 +8,9 @@ use verona_instructions::{
     InstructionScope, InstructionSnapshot,
     layouts::{Harness, LayoutKind, LayoutPath, LayoutReport},
 };
-use verona_mcp::config::{Enablement, MAX_MANIFEST_BYTES, ManifestError};
+use verona_mcp::config::{
+    Inspection, MAX_MANIFEST_BYTES, ManifestError, ServerError, ServerSource, Servers,
+};
 use verona_skills::discover;
 
 pub(super) fn check(
@@ -19,18 +21,28 @@ pub(super) fn check(
     host: &Config,
 ) -> anyhow::Result<()> {
     let settings = settings::instruction_settings(config, host)?;
-    let claude = settings.sources.claude;
+    let claude = settings::claude_execution(config, host)?;
     let homes = settings::harness_homes();
     let loader = settings::instruction_loader(cwd, layout, settings, homes.clone());
     let plan = loader.plan()?;
+    let inspection = Servers::inspect(
+        config,
+        &plan.root,
+        layout.config_dir(),
+        claude,
+        homes.claude_state.as_deref().filter(|_| claude),
+    )?;
+    super::check_servers(report, &inspection);
     if claude {
-        super::check_manifest(
-            report,
-            &plan.root.join(".mcp.json"),
-            config.workspace_trusted(),
-        );
+        super::check_manifest(report, &plan.root.join(".mcp.json"), &inspection.project);
     }
-    let paths = loader.harness_layouts()?;
+    let mut paths = loader.harness_layouts()?;
+    // A checkout can enable instructions while the host still forbids execution.
+    for item in &mut paths.paths {
+        if item.source == Harness::Claude && item.kind == LayoutKind::McpConfig {
+            item.enabled = claude;
+        }
+    }
     let skills = crate::skills::discover(layout, &plan, &homes, &paths);
     for skill in skills.skills {
         report.add(
@@ -53,7 +65,7 @@ pub(super) fn check(
             None,
         );
     }
-    describe(report, paths, &loader.load()?, &plan.root);
+    describe(report, paths, &loader.load()?, &inspection);
     Ok(())
 }
 
@@ -61,7 +73,7 @@ fn describe(
     report: &mut Report,
     layouts: LayoutReport,
     snapshot: &InstructionSnapshot,
-    project: &Path,
+    inspection: &Inspection,
 ) {
     for item in layouts.paths {
         let source = match item.source {
@@ -75,7 +87,7 @@ fn describe(
             LayoutKind::McpConfig => "mcp",
         };
         let name = format!("layouts.{source}.{kind}");
-        let (status, state) = match usage(&item, snapshot, project) {
+        let (status, state) = match usage(&item, snapshot, inspection) {
             Ok(state) => (Status::Ok, state),
             Err(detail) => (Status::Warning, detail),
         };
@@ -91,7 +103,7 @@ fn describe(
 fn usage(
     item: &LayoutPath,
     snapshot: &InstructionSnapshot,
-    project: &Path,
+    inspection: &Inspection,
 ) -> Result<String, String> {
     if !item.enabled {
         return Ok("disabled by configuration".into());
@@ -121,7 +133,7 @@ fn usage(
             Ok("Checked by the project MCP diagnostic".into())
         }
         LayoutKind::McpConfig => {
-            let names = mcp_names(item, project)?;
+            let names = mcp_names(item, inspection)?;
             Ok(if names.is_empty() {
                 "no MCP servers declared for this project".into()
             } else {
@@ -136,12 +148,11 @@ fn usage(
 
 // A foreign config can contain provider credentials or commands. Inspect only
 // server names at the applicable scopes and omit parser input from diagnostics.
-fn mcp_names(item: &LayoutPath, project: &Path) -> Result<BTreeSet<String>, &'static str> {
+fn mcp_names(item: &LayoutPath, inspection: &Inspection) -> Result<BTreeSet<String>, &'static str> {
     if item.source == Harness::Codex {
         return codex_mcp_names(&item.path);
     }
-    // Read Claude's state file with the rules session startup applies.
-    let servers = match verona_mcp::config::inspect_claude_state(&item.path, project) {
+    let servers = match &inspection.claude_state {
         Ok(Some(servers)) => servers,
         Ok(None)
         | Err(
@@ -161,10 +172,15 @@ fn mcp_names(item: &LayoutPath, project: &Path) -> Result<BTreeSet<String>, &'st
             return Err("an MCP server declaration is not an object");
         }
     };
-    if servers.iter().any(|s| s.enablement == Enablement::Invalid) {
+    if inspection.servers.values().any(|s| {
+        matches!(
+            s.enabled,
+            Err((ServerSource::ClaudeState, ServerError::Enablement))
+        )
+    }) {
         return Err("an MCP server's enabled or disabled flag is not a boolean");
     }
-    Ok(servers.into_iter().map(|server| server.name).collect())
+    Ok(servers.iter().cloned().collect())
 }
 
 // Verona does not load Codex MCP servers, so only their names are listed.

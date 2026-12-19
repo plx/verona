@@ -299,6 +299,149 @@ fn project_helpers_and_servers_are_diagnosed_without_execution() {
 }
 
 #[test]
+fn mcp_merged_native_disabled_flag_turns_the_server_off() {
+    let setup = Setup::new();
+    setup.user_file("[mcp.servers.x]\ncommand='a'\ndisabled=true\n");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let server = check(&checks, "server.x");
+    assert_eq!(server["status"], "ok");
+    assert_eq!(server["message"], "Disabled in configuration.");
+}
+
+#[test]
+fn mcp_merged_native_flag_must_be_boolean() {
+    let setup = Setup::new();
+    setup.user_file("[mcp.servers.x]\ncommand='private-command'\nenabled='no'\n");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    let server = check(&checks, "server.x");
+    assert_eq!(server["status"], "failed");
+    assert_eq!(
+        server["message"],
+        "The enabled or disabled flag is not a boolean."
+    );
+    assert!(
+        !serde_json::to_string(&checks)
+            .unwrap()
+            .contains("private-command")
+    );
+}
+
+#[test]
+fn mcp_merged_project_override_reports_one_disabled_server() {
+    let setup = Setup::new();
+    let marker = setup.root.join("did-run");
+    fs::write(
+        setup.root.join("project/.mcp.json"),
+        serde_json::json!({"mcpServers":{"x":{"command":"touch","args":[marker]}}}).to_string(),
+    )
+    .unwrap();
+    setup.user_file("[mcp.servers.x]\nenabled=false\n");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let servers: Vec<_> = checks.iter().filter(|c| c["name"] == "server.x").collect();
+    assert_eq!(servers.len(), 1, "{servers:?}");
+    assert_eq!(servers[0]["status"], "ok");
+    assert_eq!(servers[0]["message"], "Disabled in configuration.");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn mcp_merged_invalid_override_replaces_the_imported_status_only_for_its_name() {
+    let setup = Setup::new();
+    fs::create_dir_all(setup.root.join("home")).unwrap();
+    fs::write(
+        setup.root.join("home/.claude.json"),
+        r#"{"mcpServers":{"x":{"command":"private-command"}}}"#,
+    )
+    .unwrap();
+    setup.user_file("[mcp.servers.x]\nargs=['private-arg']\n[mcp.servers.y]\ncommand='y'\n");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    assert_eq!(checks.iter().filter(|c| c["name"] == "server.x").count(), 1);
+    assert_eq!(check(&checks, "server.x")["status"], "failed");
+    assert_eq!(check(&checks, "server.y")["status"], "ok");
+    assert!(!serde_json::to_string(&checks).unwrap().contains("private-"));
+}
+
+#[test]
+fn mcp_merged_flags_replace_imported_flags_without_masking_active_servers() {
+    let setup = Setup::new();
+    fs::create_dir_all(setup.root.join("home")).unwrap();
+    fs::write(
+        setup.root.join("home/.claude.json"),
+        r#"{"mcpServers":{"x":{"command":"a","enabled":"private-value"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        setup.root.join("project/.mcp.json"),
+        r#"{"mcpServers":{"host":{"command":"project","disabled":true}}}"#,
+    )
+    .unwrap();
+    setup.user_file("[mcp.servers.x]\ndisabled=false\n[mcp.servers.host]\ncommand='host'\n");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    for name in ["server.x", "server.host"] {
+        assert_eq!(checks.iter().filter(|c| c["name"] == name).count(), 1);
+        assert_eq!(
+            check(&checks, name)["message"],
+            "Enabled. Connectivity is checked at session startup."
+        );
+    }
+    assert_eq!(check(&checks, "layouts.claude.mcp")["status"], "ok");
+    assert!(
+        !serde_json::to_string(&checks)
+            .unwrap()
+            .contains("private-value")
+    );
+}
+
+#[test]
+fn mcp_merged_errors_follow_the_source_of_the_invalid_field() {
+    let setup = Setup::new();
+    fs::create_dir_all(setup.root.join("home")).unwrap();
+    fs::write(
+        setup.root.join("home/.claude.json"),
+        r#"{"mcpServers":{"transport":{"url":"private-value"},"filter":{"command":"a"},"state":{"command":"a","disabled_tools":"private-value"}}}"#,
+    ).unwrap();
+    setup.user_file("[mcp.servers.transport]\nenabled=true\n[mcp.servers.filter]\nenabled_tools='private-value'\n[mcp.servers.state]\nenabled_tools=['name']\n");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    assert_eq!(check(&checks, "server.filter")["status"], "failed");
+    assert_eq!(check(&checks, "server.transport")["status"], "warning");
+    assert_eq!(check(&checks, "server.state")["status"], "warning");
+    assert!(
+        !serde_json::to_string(&checks)
+            .unwrap()
+            .contains("private-value")
+    );
+}
+
+#[test]
+fn mcp_merged_layouts_follow_the_host_execution_switch() {
+    let setup = Setup::new();
+    setup.user_file("[instructions.sources]\nclaude=false\n");
+    fs::write(
+        setup.root.join("project/.verona/config.toml"),
+        "[instructions.sources]\nclaude=true\n",
+    )
+    .unwrap();
+    fs::create_dir_all(setup.root.join("home")).unwrap();
+    for file in ["project/.mcp.json", "home/.claude.json"] {
+        fs::write(
+            setup.root.join(file),
+            r#"{"mcpServers":{"x":{"command":"private-command"}}}"#,
+        )
+        .unwrap();
+    }
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    assert!(!checks.iter().any(|c| c["name"] == "server.x"));
+    let mut layouts = checks.iter().filter(|c| c["name"] == "layouts.claude.mcp");
+    assert_eq!(layouts.clone().count(), 2);
+    assert!(layouts.all(|c| {
+        c["message"]
+            .as_str()
+            .unwrap()
+            .contains("disabled by configuration")
+    }));
+}
+
+#[test]
 fn project_manifest_enablement_follows_the_session_startup_rule() {
     let setup = Setup::new();
     let manifest = setup.root.join("project/.mcp.json");

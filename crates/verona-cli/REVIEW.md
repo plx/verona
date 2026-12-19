@@ -34,11 +34,11 @@ settings, and what it runs and serves.
 - An argument with a rule parses into its type through clap (`FromStr` or a
   `value_parser`, as `ConfigOverride` in `src/args.rs` does), so a bad value
   exits with code 2 before any work starts.
-- `verona doctor` checks through the parsers and tables the commands use, not
-  copies of them. Today `check_manifest` (`src/doctor.rs`) and `mcp_names`
-  (`src/doctor/layouts.rs`) parse MCP manifests with their own 1 MiB limits,
-  and `check_credentials` names `GOOGLE_BASE_URL` where
-  `src/settings/providers.rs` reads `GEMINI_BASE_URL` (#733).
+- `verona doctor` uses the same parsers and tables as startup.
+  `check_credentials` takes the variable name from `BuiltinProvider::base_url_var`.
+  `layouts::check` (`src/doctor/layouts.rs`) calls `Servers::inspect` once.
+  The report has one `server.<name>` check per merged declaration, preserves
+  checkout approval warnings and never starts a server or prints its values.
 - A command builds at most one Tokio runtime, and nothing inside it blocks on
   async work with `block_in_place` or `Handle::block_on`. Today six sites build
   their own (`src/commands.rs`, `decision_eval`, `src/models.rs` twice,
