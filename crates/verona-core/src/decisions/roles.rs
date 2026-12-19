@@ -316,15 +316,11 @@ impl Binding {
         subject: &Subject,
         context: &Context,
         question: &DecisionQuestion,
-    ) -> Result<(String, Option<RoleResolution>, Call), ConsultationError> {
+    ) -> Result<(Option<ModelId>, Option<RoleResolution>, Call), ConsultationError> {
         let (role, registrations) = match self {
             Self::Role(role, registrations) => (role, registrations),
             Self::Direct(backend) => {
-                return Ok((
-                    backend.model().to_owned(),
-                    None,
-                    Call::Decision(backend.clone()),
-                ));
+                return Ok((Some(backend.model()), None, Call::Decision(backend.clone())));
             }
         };
         let available = Available {
@@ -338,7 +334,7 @@ impl Binding {
             Ok(choice) => choice,
             Err(err) => {
                 return Ok((
-                    String::new(),
+                    None,
                     Some(RoleResolution::Unavailable {
                         trace: err.trace().clone(),
                     }),
@@ -346,7 +342,6 @@ impl Binding {
                 ));
             }
         };
-        let model = choice.model.as_str().to_owned();
         let (backend, language, call) = if let Some(bound) = registrations
             .decisions
             .get(&(choice.provider.clone(), choice.model.clone()))
@@ -371,6 +366,6 @@ impl Binding {
             trace: choice.trace,
             language,
         };
-        Ok((model, Some(record), call))
+        Ok((Some(choice.model), Some(record), call))
     }
 }

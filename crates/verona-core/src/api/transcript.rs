@@ -28,6 +28,7 @@ use verona_protocol::{
 use verona_provider::event::DecodedResponse;
 use verona_store::objects::ObjectStore;
 use verona_tools::result::{ClientRendering, ToolContent as ResultContent, ToolResult};
+use verona_types::{ProviderId, RoleId};
 
 use super::ApiError;
 use crate::{r#loop::FailureRecord, prepare::FrozenModelConfig, roles::RecordedResolution, stream};
@@ -439,13 +440,16 @@ fn scope_change(
 pub(super) fn frozen_identity(
     store: &dyn ObjectStore,
     input: &InvocationInput,
-) -> Result<(FrozenModelConfig, String, String), ApiError> {
+) -> Result<(FrozenModelConfig, RoleId, ProviderId), ApiError> {
     let frozen: FrozenModelConfig = read_object(store, input.model_config_ref)?;
     let (role, provider) = if let Some(reference) = frozen.role_resolution_ref {
         let resolution: RecordedResolution = read_object(store, reference)?;
-        (resolution.role.to_string(), resolution.provider.to_string())
+        (resolution.role, resolution.provider)
     } else {
-        ("main".to_owned(), input.adapter_id.clone())
+        (
+            RoleId::new("main"),
+            crate::roles::primary_provider(&input.adapter_id),
+        )
     };
     Ok((frozen, role, provider))
 }
@@ -466,7 +470,7 @@ fn invocation_started(
         attempt,
         role,
         provider,
-        model: frozen.config.model.to_string(),
+        model: frozen.config.model,
         effort,
     })
 }

@@ -99,7 +99,7 @@ use verona_provider::adapter::{
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
 use verona_provider::request::CanonicalRequest;
-use verona_types::ModelId;
+use verona_types::{ModelId, ProviderId};
 
 use crate::error::map_http_error;
 use crate::lower::{self, MAX_CACHE_BREAKPOINTS, PROVIDER};
@@ -423,7 +423,8 @@ impl ProviderAdapter for AnthropicClient {
 pub fn resolve_credentials<E: EnvSource>(
     resolver: &CredentialResolver<E>,
 ) -> Result<Credentials, CredentialError> {
-    let key = resolver.resolve(PROVIDER)?;
+    // The registration key, not `PROVIDER`, which names the binding namespace.
+    let key = resolver.resolve(&ProviderId::new("anthropic"))?;
     if matches!(key.source, verona_credentials::resolve::KeySource::OAuth(_)) {
         Ok(Credentials::BearerToken(Secret::new(
             key.key.expose_secret(),

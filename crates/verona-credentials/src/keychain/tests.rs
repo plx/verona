@@ -162,12 +162,12 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
     let by_file = CredentialResolver::with_env(config.clone(), BTreeMap::new(), None)
         .with_store(store.clone());
     assert!(matches!(
-        by_file.resolve("openai").unwrap().source,
+        by_file.resolve(&"openai".into()).unwrap().source,
         KeySource::File(_)
     ));
     fs::write(file, "").unwrap();
     assert!(matches!(
-        by_file.resolve("openai").unwrap().source,
+        by_file.resolve(&"openai".into()).unwrap().source,
         KeySource::Helper(_)
     ));
     let by_env = CredentialResolver::with_env(
@@ -177,13 +177,13 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
     )
     .with_store(store.clone());
     assert!(matches!(
-        by_env.resolve("openai").unwrap().source,
+        by_env.resolve(&"openai".into()).unwrap().source,
         KeySource::Env(_)
     ));
     assert_eq!(
         by_env
             .with_override("openai", ApiKey::new("override"))
-            .resolve("openai")
+            .resolve(&"openai".into())
             .unwrap()
             .source,
         KeySource::Override
@@ -192,7 +192,7 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
     let by_store =
         CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
             .with_store(store);
-    let result = by_store.resolve("openai").unwrap();
+    let result = by_store.resolve(&"openai".into()).unwrap();
     assert_eq!(result.source, KeySource::Stored);
     assert_eq!(result.key.expose_secret(), "stored");
 }
@@ -335,15 +335,15 @@ fn a_provider_id_that_is_not_a_credential_name_skips_the_store_and_oauth_steps()
         CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
             .with_store(store);
     assert!(matches!(
-        resolver.resolve("openai"),
+        resolver.resolve(&"openai".into()),
         Err(crate::resolve::CredentialError::Store(StoreError::Files(_)))
     ));
-    let error = resolver.resolve("openai/compat").unwrap_err();
+    let error = resolver.resolve(&"openai/compat".into()).unwrap_err();
     assert!(
         matches!(
             &error,
             crate::resolve::CredentialError::NotFound { provider, checked }
-                if provider == "openai/compat" && checked.is_empty()
+                if provider.as_str() == "openai/compat" && checked.is_empty()
         ),
         "{error:?}"
     );

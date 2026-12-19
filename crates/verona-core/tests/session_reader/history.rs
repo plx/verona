@@ -309,7 +309,7 @@ proptest::proptest! {
             if message {
                 writer.receive_user_message(&Item::text(Role::User, format!("message {i}"))).unwrap();
             } else {
-                writer.set_control(Control::Role { role: format!("role-{i}") }).unwrap();
+                writer.set_control(Control::Role { role: format!("role-{i}").into() }).unwrap();
             }
             saved.push((writer.head(), writer.state().clone()));
         }

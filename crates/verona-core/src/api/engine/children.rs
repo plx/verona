@@ -176,7 +176,7 @@ pub(super) struct InitialTask {
     #[serde(default)]
     pub(super) selection: Option<ChildRole>,
     #[serde(default)]
-    pub(super) overrides: BTreeMap<String, ModelOverride>,
+    pub(super) overrides: BTreeMap<RoleId, ModelOverride>,
     #[serde(default)]
     verona_child_tools: Policy,
     parent_attempt: Option<verona_model::id::AttemptId>,

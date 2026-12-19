@@ -123,7 +123,7 @@ async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() 
     let resolver =
         CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
             .with_store(store.clone());
-    let credential = resolver.resolve("service").unwrap();
+    let credential = resolver.resolve(&"service".into()).unwrap();
     assert_eq!(credential.key.expose_secret(), "synthetic-access");
     assert_eq!(credential.source, KeySource::OAuth(account.clone()));
     assert_eq!(
@@ -133,7 +133,7 @@ async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() 
     assert_eq!(store.list().unwrap(), Vec::<CredentialName>::new());
     assert!(!format!("{account:?} {credential:?}").contains("synthetic-"));
     assert!(account.remove().unwrap());
-    assert!(resolver.resolve("service").is_err());
+    assert!(resolver.resolve(&"service".into()).is_err());
 }
 
 #[tokio::test]

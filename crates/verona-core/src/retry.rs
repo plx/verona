@@ -349,28 +349,27 @@ impl AgentLoop {
         Ok(if compaction {
             RoleId::from(verona_context::compaction::ROLE)
         } else {
-            crate::commands::scope_role(&self.session)?
-                .unwrap_or_else(|| RoleId::from(settings.role.as_str()))
+            crate::commands::scope_role(&self.session)?.unwrap_or_else(|| settings.role.clone())
         })
     }
 
     pub(crate) fn input_estimate(
         &self,
         request: &CanonicalRequest,
-        provider: &str,
+        provider: &ProviderId,
         adapter: &AdapterInfo,
         epoch_preamble: ObjectRef,
         auxiliary: bool,
     ) -> Result<InputEstimate, LoopError> {
-        let model = request.model.as_str();
-        let estimator = EstimatorRegistry::default().estimator_for(&adapter.id, model);
+        let estimator =
+            EstimatorRegistry::default().estimator_for(&adapter.id, request.model.as_str());
         let baseline = self
             .request_counts
             .measure(request, estimator.as_ref())
             .total_tokens();
         let mut estimate = InputEstimate {
-            provider: provider.to_owned(),
-            model: model.to_owned(),
+            provider: provider.clone(),
+            model: request.model.clone(),
             family: estimator.family().clone(),
             preamble_override: if auxiliary {
                 Some(self.session.put_json(&request.preamble)?.to_string())

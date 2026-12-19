@@ -68,9 +68,9 @@ pub(super) fn show(
                 let provider = if let Some(reference) = frozen.role_resolution_ref {
                     let resolved: verona_core::roles::RecordedResolution =
                         serde_json::from_slice(&object(objects, reference)?.bytes)?;
-                    resolved.provider.to_string()
+                    resolved.provider
                 } else {
-                    input.adapter_id
+                    verona_core::roles::primary_provider(&input.adapter_id)
                 };
                 let namespace = serde_json::to_string(&(provider, &frozen.headers))?;
                 let report = history.observe(&namespace, &body, &response.usage, sent);
