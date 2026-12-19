@@ -104,6 +104,72 @@ fn old_ledger_replays_both_request_hash_forms_and_resumes_without_repeating() {
     }
 }
 
+// Preserve the original field order. A JSON map would sort the keys and
+// exercise only the checksum check.
+fn resealed(log: &str, index: usize, pointer: &str, replacement: &Value) -> String {
+    let line = log.lines().nth(index).unwrap();
+    let (_, event) = line
+        .strip_suffix('}')
+        .unwrap()
+        .split_once(",\"event\":")
+        .unwrap();
+    let parsed: Value = serde_json::from_str(event).unwrap();
+    let field = pointer.rsplit('/').next().unwrap();
+    let before = format!(r#""{field}":{}"#, parsed.pointer(pointer).unwrap());
+    assert_eq!(event.matches(&before).count(), 1, "{pointer}");
+    let edited = event.replacen(&before, &format!(r#""{field}":{replacement}"#), 1);
+    let checksum = Blake3Digest::of(edited.as_bytes());
+    let revised = format!(r#"{{"checksum":"{checksum}","event":{edited}}}"#);
+    log.replacen(line, &revised, 1)
+}
+
+#[test]
+fn reservations_must_belong_to_their_run_even_with_a_valid_header_checksum() {
+    let run = Run::new();
+    let old = include_str!("ledger-v1.jsonl");
+    let path = run.0.path().join("run.jsonl");
+    for (pointer, replacement) in [
+        ("/plan/revision", json!("other-revision")),
+        ("/plan/model", json!("another-model")),
+        ("/plan/split", json!("calibration")),
+        ("/plan/policies/0/min_confidence", json!("0.7")),
+        ("/plan/cases/0/case_id", json!("c2")),
+        ("/plan/cases/0/trial", json!(1)),
+        ("/plan/cases/0/builder_version", json!("other-builder")),
+        ("/plan/cases/0/max_chars", json!(42)),
+        ("/plan/cases/0/rendered_hash", json!("0".repeat(64))),
+    ] {
+        let bytes = resealed(old, 0, pointer, &replacement);
+        fs::write(&path, &bytes).unwrap();
+        run.rejects("replay", &[], "inconsistent reserved experiment");
+        assert_eq!(run.log(), bytes);
+    }
+}
+
+#[test]
+fn a_log_can_resume_each_of_two_corpora_without_repeating_completed_work() {
+    let run = Run::new();
+    let old = include_str!("ledger-v1.jsonl");
+    fs::write(run.0.path().join("run.jsonl"), old).unwrap();
+    let header: Value = serde_json::from_str(old.lines().next().unwrap()).unwrap();
+    run.configure(|plan| *plan = header["event"]["plan"].clone());
+    let original = run.ok("replay", &[]);
+    let path = run.0.path().join("corpus");
+    let seed = fs::read(&path).unwrap();
+    let mut updated: Value = serde_json::from_slice(&seed).unwrap();
+    updated["manifest"]["corpus_version"] = json!("seed-v2");
+    fs::write(&path, serde_json::to_vec(&updated).unwrap()).unwrap();
+    let next = run.ok("scripted", &[]);
+    assert_ne!(next["cases"][0]["id"], original["cases"][0]["id"]);
+    let mixed = run.log();
+    assert!(mixed.starts_with(old));
+    assert_eq!(mixed.lines().count(), 9);
+    assert_eq!(run.ok("scripted", &[]), next);
+    fs::write(path, seed).unwrap();
+    assert_eq!(run.ok("scripted", &[]), original);
+    assert_eq!(run.log(), mixed);
+}
+
 #[test]
 fn ledger_rechecks_the_event_after_its_checksum_passes() {
     let run = Run::new();
@@ -125,21 +191,7 @@ fn ledger_rechecks_the_event_after_its_checksum_passes() {
         (4, "/request_hash", &invalid, malformed),
         (5, "/observation/id", &invalid, malformed),
     ] {
-        // Preserve the original field order when changing the event. A JSON
-        // map would sort the keys and exercise only the checksum check.
-        let line = old.lines().nth(index).unwrap();
-        let (_, event) = line
-            .strip_suffix('}')
-            .unwrap()
-            .split_once(",\"event\":")
-            .unwrap();
-        let parsed: Value = serde_json::from_str(event).unwrap();
-        let before = parsed.pointer(pointer).unwrap().as_str().unwrap();
-        assert_eq!(event.matches(before).count(), 1, "{pointer}");
-        let edited = event.replacen(before, replace, 1);
-        let checksum = Blake3Digest::of(edited.as_bytes());
-        let revised = format!(r#"{{"checksum":"{checksum}","event":{edited}}}"#);
-        let bytes = old.replacen(line, &revised, 1);
+        let bytes = resealed(old, index, pointer, &json!(replace));
         fs::write(&path, &bytes).unwrap();
         run.rejects("replay", &[], error);
         assert_eq!(run.log(), bytes);

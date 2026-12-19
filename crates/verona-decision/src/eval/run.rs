@@ -14,7 +14,7 @@ use verona_types::time::Timestamp;
 use verona_types::{Blake3Digest, Usd};
 
 use super::policy::{Policy, Strategy};
-use super::{Corpus, EvalError, Input, Split, valid_id};
+use super::{Corpus, EvalError, Split, valid_id};
 use crate::backend::{DecisionBackend, DecisionError, DecisionResponse};
 use crate::question::{DEFAULT_STATE_CHARS, DecisionQuestion, DecisionState};
 use crate::subq::{SubqFailure, SubqObservation};
@@ -168,24 +168,55 @@ impl Identity {
         Ok(JobId(Blake3Digest::of(&serde_json::to_vec(self)?)))
     }
 
-    /// Recheck a reservation against the evidence available in a ledger.
-    /// The full input packet is in the corpus and checked by [`Plan::jobs`].
+    /// Rebuild a reservation under its [validated header](Plan::validate_header).
+    /// The ledger has only the original corpus version and packet digest.
+    /// [`Plan::jobs`] verifies the full packet when scoring that corpus.
     ///
     /// # Errors
     /// Returns the serialization error if an ingredient cannot be encoded.
     pub fn matches(
         &self,
         id: JobId,
+        plan: &Plan,
         state: &DecisionState,
         questions: &[DecisionQuestion],
         policy: Policy,
     ) -> Result<bool, serde_json::Error> {
-        Ok(self.job_id()? == id
-            && self.max_chars == state.max_chars()
-            && self.rendered_hash == rendered_digest(state)
-            && self.questions_hash == questions_digest(questions)?
-            && self.policy_hash == policy.fingerprint()
-            && questions == policy.questions())
+        // Each strategy occurs once in a plan. Verify the stored policy
+        // independently and rebuild the identity with the header's policy.
+        let Some(selected) = plan
+            .policies
+            .iter()
+            .find(|p| p.strategy() == policy.strategy())
+        else {
+            return Ok(false);
+        };
+        if self.job_id()? != id
+            || self.max_chars != state.max_chars()
+            || self.policy_hash != policy.fingerprint()
+            || questions != policy.questions()
+        {
+            return Ok(false);
+        }
+        // An implicit selection uses the same defaults as Plan::jobs.
+        let implicit = plan.cases.is_empty().then(|| Selection::new(&self.case_id));
+        let rendered_hash = rendered_digest(state);
+        for case in plan.cases.iter().chain(implicit.as_ref()) {
+            if case.case_id != self.case_id || case.trial != self.trial {
+                continue;
+            }
+            let expected = plan.identity(
+                &self.corpus_version,
+                case,
+                self.input_hash,
+                rendered_hash,
+                *selected,
+            )?;
+            if expected.as_ref() == Some(self) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -219,12 +250,12 @@ pub struct Job {
 }
 
 impl Plan {
-    /// Validate a plan and freeze requests in priority order.
+    /// Validate the plan fields available in a ledger without the corpus.
     ///
     /// # Errors
-    /// Rejects empty plans, duplicate trials, unsupported versions, mismatched
-    /// hashes and cross-partition selections.
-    pub fn jobs(&self, corpus: &Corpus) -> Result<Vec<Job>, EvalError> {
+    /// Rejects invalid names, missing or repeated strategies and a
+    /// development-only policy outside the development split.
+    pub fn validate_header(&self) -> Result<(), EvalError> {
         if self.split != Split::Development && self.policies.iter().any(Policy::development_only) {
             return Err(EvalError::Invalid(
                 "question revision requires the development split",
@@ -241,6 +272,27 @@ impl Plan {
         {
             return Err(EvalError::Invalid("plan or duplicate policy"));
         }
+        for case in &self.cases {
+            if !valid_id(&case.builder_version)
+                || !valid_id(&case.variant)
+                || case
+                    .comparison_group
+                    .as_deref()
+                    .is_some_and(|v| !valid_id(v))
+            {
+                return Err(EvalError::Invalid("context description"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate a plan and freeze requests in priority order.
+    ///
+    /// # Errors
+    /// Rejects empty plans, duplicate trials, unsupported versions, mismatched
+    /// hashes and cross-partition selections.
+    pub fn jobs(&self, corpus: &Corpus) -> Result<Vec<Job>, EvalError> {
+        self.validate_header()?;
         let mut cases = self.cases.clone();
         let mut packets = BTreeMap::new();
         for (case, _) in corpus.entries().filter(|(_, a)| a.split == self.split) {
@@ -259,22 +311,19 @@ impl Plan {
             let input = packets
                 .get(case.case_id.as_str())
                 .ok_or(EvalError::Invalid("case outside split"))?;
-            if !valid_id(&case.builder_version)
-                || !valid_id(&case.variant)
-                || case
-                    .comparison_group
-                    .as_deref()
-                    .is_some_and(|v| !valid_id(v))
-            {
-                return Err(EvalError::Invalid("context description"));
-            }
             let state = input.state(case.max_chars)?;
             let rendered_hash = rendered_digest(&state);
-            if case.rendered_hash.is_some_and(|hash| hash != rendered_hash) {
-                return Err(EvalError::Invalid("rendered state hash"));
-            }
+            let input_hash = input.fingerprint()?;
             for &policy in &self.policies {
-                let identity = self.identity(corpus, &case, input, rendered_hash, policy)?;
+                let identity = self
+                    .identity(
+                        &corpus.manifest().corpus_version,
+                        &case,
+                        input_hash,
+                        rendered_hash,
+                        policy,
+                    )?
+                    .ok_or(EvalError::Invalid("rendered state hash"))?;
                 let id = identity.job_id()?;
                 if !ids.insert(id) {
                     return Err(EvalError::Invalid("duplicate experiment"));
@@ -293,17 +342,20 @@ impl Plan {
 
     fn identity(
         &self,
-        corpus: &Corpus,
+        corpus_version: &str,
         case: &Selection,
-        input: &Input,
+        input_hash: Blake3Digest,
         rendered_hash: Blake3Digest,
         policy: Policy,
-    ) -> Result<Identity, EvalError> {
-        Ok(Identity {
+    ) -> Result<Option<Identity>, serde_json::Error> {
+        if case.rendered_hash.is_some_and(|hash| hash != rendered_hash) {
+            return Ok(None);
+        }
+        Ok(Some(Identity {
             case_id: case.case_id.clone(),
-            corpus_version: corpus.manifest().corpus_version.clone(),
+            corpus_version: corpus_version.to_owned(),
             split: self.split,
-            input_hash: input.fingerprint()?,
+            input_hash,
             rendered_hash,
             questions_hash: questions_digest(&policy.questions())?,
             policy_hash: policy.fingerprint(),
@@ -312,7 +364,7 @@ impl Plan {
             model: self.model.clone(),
             revision: self.revision.clone(),
             trial: case.trial,
-        })
+        }))
     }
 
     /// Freeze the full corpus, assignments, configuration and exact request IDs.

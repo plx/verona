@@ -107,7 +107,7 @@ struct Line {
 pub(super) struct Ledger {
     file: File,
     spent: Credit,
-    current_freeze: Option<Blake3Digest>,
+    current_run: Option<(Blake3Digest, Plan)>,
     pending: BTreeMap<JobId, Credit>,
     freezes: BTreeMap<JobId, Blake3Digest>,
     pub(super) records: BTreeMap<JobId, Observation<JobId>>,
@@ -133,7 +133,7 @@ impl Ledger {
         let mut ledger = Self {
             file,
             spent: Credit::default(),
-            current_freeze: None,
+            current_run: None,
             pending: BTreeMap::new(),
             freezes: BTreeMap::new(),
             records: BTreeMap::new(),
@@ -175,7 +175,10 @@ impl Ledger {
 
     fn apply(&mut self, event: Event) -> Result<()> {
         match event {
-            Event::Run { freeze, .. } => self.current_freeze = Some(freeze),
+            Event::Run { freeze, plan, .. } => {
+                plan.validate_header()?;
+                self.current_run = Some((freeze, plan));
+            }
             Event::Reserved {
                 id,
                 freeze,
@@ -187,9 +190,11 @@ impl Ledger {
                 policy,
                 request_hash,
             } => {
+                let (current_freeze, plan) =
+                    self.current_run.as_ref().context("missing run header")?;
                 ensure!(
-                    self.current_freeze == Some(freeze)
-                        && identity.matches(id, &state, &questions, policy)?
+                    *current_freeze == freeze
+                        && identity.matches(id, plan, &state, &questions, policy)?
                         && request_hash.is_none_or(|expected| {
                             request_digest(&state, &questions) == Some(expected)
                         }),
@@ -313,6 +318,29 @@ impl Ledger {
 mod tests {
     use super::*;
     use verona_decision::eval::Corpus;
+
+    #[test]
+    fn a_resealed_run_cannot_repeat_a_strategy() -> Result<()> {
+        let old = include_str!("../../../verona-testkit/tests/decision-evaluation/ledger-v1.jsonl");
+        let first = old.lines().next().unwrap();
+        let mut header: Line = serde_json::from_str(first)?;
+        let Event::Run { plan, .. } = &mut header.event else {
+            panic!("missing run header");
+        };
+        plan.policies.push(plan.policies[0]);
+        header.checksum = header.event.checksum()?;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("log");
+        std::fs::write(
+            &path,
+            old.replacen(first, &serde_json::to_string(&header)?, 1),
+        )?;
+        let Err(error) = Ledger::open(&path, false) else {
+            panic!("accepted duplicate strategy");
+        };
+        assert!(error.to_string().contains("duplicate policy"), "{error}");
+        Ok(())
+    }
 
     // Captured with the string-based writer at d6a3e3ed before #1002.
     // Rebuild from the seed to pin identity field order and every checksum.

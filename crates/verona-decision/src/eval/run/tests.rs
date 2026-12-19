@@ -139,6 +139,34 @@ async fn a_query_is_timed_by_the_tokio_clock() {
 }
 
 #[test]
+fn replay_requires_a_selected_trial_and_honors_implicit_defaults() {
+    let corpus = corpus();
+    let mut plan = plan();
+    let matches = |job: &Job, plan: &Plan| {
+        job.identity
+            .matches(
+                job.id,
+                plan,
+                &job.state,
+                &job.policy.questions(),
+                job.policy,
+            )
+            .unwrap()
+    };
+    let original = &plan.jobs(&corpus).unwrap()[0];
+    assert!(matches(original, &plan));
+    let mut repeat = original.selection.clone();
+    repeat.trial = 1;
+    plan.cases = vec![original.selection.clone(), repeat];
+    let jobs = plan.jobs(&corpus).unwrap();
+    let repeated = jobs.iter().find(|job| job.identity.trial == 1).unwrap();
+    assert!(matches(repeated, &plan));
+    plan.cases.clear();
+    assert!(!matches(repeated, &plan));
+    assert!(matches(original, &plan));
+}
+
+#[test]
 fn revised_questions_change_only_the_decomposed_jobs_and_stay_in_development() {
     let corpus = corpus();
     let mut plan = plan();
