@@ -1910,8 +1910,10 @@ mod tests {
     fn recorded_usage_keeps_the_version_one_json() {
         let json = r#"{"input_tokens":18446744073709551615,"output_tokens":7,"cache_read_tokens":3,"cache_write_tokens":0,"reasoning_tokens":5}"#;
         let usage: Usage = serde_json::from_str(json).unwrap();
-        assert_eq!(usage.total_input_tokens(), BilledTokens::new(u64::MAX));
-        assert_eq!(serde_json::to_string(&usage).unwrap(), json);
+        assert_eq!(usage.cache_write_tokens, Some(BilledTokens::ZERO));
+        assert_eq!(serde_json::to_vec(&usage).unwrap(), json.as_bytes());
+        let schema = serde_json::to_value(schemars::schema_for!(Usage)).unwrap();
+        assert_valid_and_round_trips(&schema, &[usage, Usage::default()]);
     }
 
     #[test]
@@ -1923,6 +1925,11 @@ mod tests {
             ..Usage::default()
         };
         assert_eq!(usage.total_input_tokens(), BilledTokens::new(240));
+        let full = Usage {
+            input_tokens: Some(BilledTokens::new(u64::MAX)),
+            ..usage
+        };
+        assert_eq!(full.total_input_tokens(), BilledTokens::new(u64::MAX));
         assert_eq!(Usage::default().total_input_tokens(), BilledTokens::ZERO);
         assert_eq!(
             serde_json::to_value(Usage::default()).expect("serializes"),
