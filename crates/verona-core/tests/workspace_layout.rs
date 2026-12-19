@@ -23,7 +23,8 @@
 //!   enable a test feature through a normal or build dependency, or depend on
 //!   `verona-testkit` that way.
 //! - Every crate has an `AGENTS.md` under 3 KiB, a `REVIEW.md`, and a
-//!   `CLAUDE.md` that holds only `@AGENTS.md`.
+//!   `CLAUDE.md` that holds only `@AGENTS.md`. Each root index links to
+//!   the corresponding crate files exactly once, including any glossary.
 //! - A lint exception is an `expect` attribute, never `allow`. Clippy's
 //!   `allow_attributes` checks only outer attributes in code it compiles,
 //!   and CI runs clippy only on Unix, so it never sees an item under
@@ -733,4 +734,125 @@ fn every_crate_has_agent_and_review_notes() {
             "{n}'s CLAUDE.md must hold only `@AGENTS.md`, as the root CLAUDE.md does"
         );
     }
+}
+
+/// Check the first cell of each crate-map row or the leading link of each
+/// list item (#1037). Links in prose, including the rest of a row, are not
+/// index entries. The caller supplies only crates with the applicable file.
+fn check_index(
+    text: &str,
+    heading: &str,
+    file: &str,
+    mut missing: BTreeSet<&str>,
+) -> Result<(), String> {
+    let mut in_index = false;
+    let mut found = false;
+    for line in text.lines().map(str::trim) {
+        if line == heading {
+            if found {
+                return Err(format!("duplicate heading {heading}"));
+            }
+            found = true;
+            in_index = true;
+        } else if line.starts_with("## ") || line.starts_with("# ") {
+            in_index = false;
+        }
+        if !in_index {
+            continue;
+        }
+        let Some(entry) = line.strip_prefix('|').or_else(|| {
+            line.strip_prefix(['-', '*', '+'])
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+        }) else {
+            continue;
+        };
+        let Some(link) = entry.trim_start().strip_prefix('[') else {
+            continue;
+        };
+        let broken = || format!("broken crate link in {line}");
+        let (label, rest) = link.split_once("](").ok_or_else(broken)?;
+        let (target, _) = rest.split_once(')').ok_or_else(broken)?;
+        let member = label.trim_matches('`');
+        if !missing.remove(member) {
+            return Err(format!("duplicate or unexpected entry for {member}"));
+        }
+        let expected = format!("crates/{member}/{file}");
+        if target != expected {
+            return Err(format!("{member} links to {target}, expected {expected}"));
+        }
+    }
+    if !found {
+        return Err(format!("missing {heading}"));
+    }
+    if !missing.is_empty() {
+        return Err(format!("add links to {file} for {missing:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn crate_indexes_link_to_the_workspace_files() {
+    let meta = metadata();
+    for (file, heading) in [
+        ("AGENTS.md", "## Crate map"),
+        ("REVIEW.md", "## Crate review notes"),
+        ("GLOSSARY.md", "## Crate glossaries"),
+    ] {
+        let members = packages(&meta)
+            .iter()
+            .filter(|pkg| crate_dir(pkg).join(file).is_file())
+            .map(name)
+            .collect();
+        let text = std::fs::read_to_string(workspace_root().join(file)).expect("read root index");
+        check_index(&text, heading, file, members)
+            .unwrap_or_else(|error| panic!("{file} {heading}: {error}"));
+    }
+}
+
+#[test]
+fn crate_index_checks_only_entries_in_the_named_section() {
+    let heading = "## Crate review notes";
+    let link = "[`verona-one`](crates/verona-one/REVIEW.md)";
+    let check = |rows: &str| {
+        let text = format!("- {link}\n{heading}\nSee {link}.\n{rows}\n## More\n- {link}");
+        check_index(&text, heading, "REVIEW.md", BTreeSet::from(["verona-one"]))
+    };
+    assert_eq!(check(&format!("- {link}: see {link}.")), Ok(()));
+    assert_eq!(check(&format!("| {link} | See {link}. |")), Ok(()));
+    for (rows, cause) in [
+        (String::new(), "add links"),
+        (format!("- {link}\n* {link}"), "duplicate"),
+        (format!("- {link}\n+ {link}"), "duplicate"),
+        (format!("|{link}|\n|  {link} |"), "duplicate"),
+        (format!("- {link}\n{heading}"), "duplicate heading"),
+        (
+            format!("- {}", link.trim_end_matches(')')),
+            "broken crate link",
+        ),
+        (
+            format!("- {link}").replace("REVIEW", "AGENTS"),
+            "expected crates/verona-one/REVIEW.md",
+        ),
+        (
+            format!("- {link}\n- [`gone`](crates/gone/REVIEW.md)"),
+            "gone",
+        ),
+    ] {
+        let error = check(&rows).expect_err("bad index");
+        assert!(error.contains(cause), "{error}");
+    }
+
+    // A crate without a glossary needs no link. A link to the absent file
+    // is a broken target even when the crate itself exists.
+    let glossary = "## Crate glossaries";
+    assert_eq!(
+        check_index(glossary, glossary, "GLOSSARY.md", BTreeSet::new()),
+        Ok(())
+    );
+    let stale = format!("{glossary}\n- [`verona-one`](crates/verona-one/GLOSSARY.md)");
+    assert!(
+        check_index(&stale, glossary, "GLOSSARY.md", BTreeSet::new())
+            .expect_err("missing optional file")
+            .contains("verona-one")
+    );
 }
