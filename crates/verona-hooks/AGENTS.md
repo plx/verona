@@ -13,10 +13,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- No outcome grants permission: edited input still meets the permission
-  rules. Name a new `Outcome` or `Point` variant in `Outcome::validate`
-  (`crates/verona-hooks/src/handler.rs`): its `_ => Ok(())` arm makes an
-  unlisted variant valid at every point.
+- Check edited input under the ordinary schema and permission rules.
+  Keep `Outcome::validate`, `message_mut` and `context` exhaustive in
+  `crates/verona-hooks/src/handler.rs`. Handle each decision explicitly
+  in `crates/verona-core/src/hooks/runner.rs`.
 - `Request`, `Event` and `Outcome` are recorded as the hook operation's
   input and output and sent to HTTP hooks: keep their tags and snake_case
   names, and change `README.md` with them.

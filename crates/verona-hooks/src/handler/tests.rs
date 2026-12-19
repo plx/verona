@@ -71,6 +71,129 @@ fn older_stop_requests_remain_observations() {
     assert_eq!(Registry::default().remaining_continuations(0, 50), 1);
 }
 
+#[test]
+fn every_decision_at_every_point_preserves_error_precedence() {
+    let ok = Ok(());
+    let stop = Err("continuation requires a stop event");
+    let proposal = Err("only a proposed tool can be blocked or edited");
+    let ending = Err("cannot add context while ending a session");
+    let decisions = [
+        Outcome::Continue {},
+        Outcome::RequireContinuation {
+            reason: "retry".into(),
+        },
+        Outcome::Block {
+            reason: "blocked".into(),
+        },
+        Outcome::ModifyInput { input: Map::new() },
+        Outcome::ModifyInputAndAddContext {
+            input: Map::new(),
+            text: "note".into(),
+        },
+        Outcome::AddContext {
+            text: "note".into(),
+        },
+    ];
+    let observed = [ok, stop, proposal, proposal, proposal, ok];
+    for (point, expected) in [
+        (Point::SessionStart, observed),
+        (
+            Point::SessionEnd,
+            [ok, stop, proposal, proposal, proposal, ending],
+        ),
+        (Point::BeforeTool, [ok, stop, ok, ok, ok, ok]),
+        (Point::AfterTool, observed),
+        (Point::UserMessage, observed),
+        (Point::Stop, [ok, ok, proposal, proposal, proposal, ok]),
+        (Point::ScopeEnter, observed),
+        (Point::ScopeClose, observed),
+    ] {
+        assert_eq!(
+            decisions
+                .each_ref()
+                .map(|decision| decision.validate(point)),
+            expected,
+            "{point:?}"
+        );
+        let blank = || " \t\n".to_owned();
+        assert_eq!(
+            Outcome::Block { reason: blank() }.validate(point),
+            Err("empty hook block reason")
+        );
+        assert_eq!(
+            Outcome::AddContext { text: blank() }.validate(point),
+            Err("empty hook context")
+        );
+        assert_eq!(
+            Outcome::RequireContinuation { reason: blank() }.validate(point),
+            if point == Point::Stop {
+                Err("empty continuation reason")
+            } else {
+                stop
+            }
+        );
+        assert_eq!(
+            Outcome::ModifyInputAndAddContext {
+                input: Map::new(),
+                text: blank()
+            }
+            .validate(point),
+            if point == Point::BeforeTool {
+                Err("empty hook context")
+            } else {
+                proposal
+            }
+        );
+    }
+}
+
+#[test]
+fn only_messages_are_redacted_and_only_effective_continuations_add_input() {
+    let mut decisions = [
+        Outcome::Continue {},
+        Outcome::RequireContinuation {
+            reason: "retry".into(),
+        },
+        Outcome::Block {
+            reason: "blocked".into(),
+        },
+        Outcome::ModifyInput { input: Map::new() },
+        Outcome::ModifyInputAndAddContext {
+            input: Map::from_iter([("key".to_owned(), Value::String("note".into()))]),
+            text: "note".into(),
+        },
+        Outcome::AddContext {
+            text: "note".into(),
+        },
+    ];
+    for (decision, message) in decisions.iter_mut().zip([
+        None,
+        Some("retry"),
+        Some("blocked"),
+        None,
+        Some("note"),
+        Some("note"),
+    ]) {
+        let field = decision.message_mut();
+        assert_eq!(field.as_deref().map(String::as_str), message);
+        if let Some(text) = field {
+            *text = "masked".into();
+        }
+    }
+    let stop = |remaining| Event::Stop {
+        reason: Stop::EndTurn,
+        continuations: 0,
+        remaining,
+    };
+    assert_eq!(decisions[1].context(&stop(0)), None);
+    assert_eq!(decisions[1].context(&stop(1)), Some("masked"));
+    assert_eq!(decisions[5].context(&stop(0)), Some("masked"));
+    let Outcome::ModifyInputAndAddContext { input, .. } = &decisions[4] else {
+        panic!("combined response")
+    };
+    assert_eq!(input["key"], "note");
+}
+
 proptest! {
     #[test]
     fn continuations_never_exceed_either_allowance(max in any::<u32>(), used in any::<u32>(), left in any::<usize>()) {

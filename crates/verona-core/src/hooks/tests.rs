@@ -75,6 +75,17 @@ impl Handler for Trace {
             "edit" => Ok(Outcome::ModifyInput {
                 input: serde_json::Map::from_iter([("label".to_owned(), json!("revised"))]),
             }),
+            "combined" | "bad_edit" => {
+                let label = if request.handler.as_str() == "combined" {
+                    json!("revised")
+                } else {
+                    json!(42)
+                };
+                Ok(Outcome::ModifyInputAndAddContext {
+                    input: serde_json::Map::from_iter([("label".to_owned(), label)]),
+                    text: "context: fixture-private".into(),
+                })
+            }
             "context" => Ok(Outcome::AddContext {
                 text: "Fixture note from the hook.".into(),
             }),
@@ -98,7 +109,7 @@ impl Tool for Trace {
         "Record a fixture call."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object"})
+        json!({"type":"object","properties":{"label":{"type":"string"}}})
     }
     fn meta(&self) -> ToolMeta {
         ToolMeta::read_only()
@@ -542,6 +553,47 @@ async fn stale_writer_cannot_deliver_hooks_or_mark_another_writers_input_observe
     agent.session_mut().catch_up().unwrap();
     agent.run().await.unwrap();
     assert_eq!(trace.points(), [Point::UserMessage, Point::UserMessage]);
+}
+
+#[tokio::test]
+async fn combined_context_is_redacted_and_the_last_edit_is_checked_before_dispatch() {
+    for (handler, expected) in [
+        ("combined", "probe completed"),
+        ("bad_edit", "Hook bad_edit changed the tool arguments."),
+    ] {
+        let trace = Arc::new(Trace::default());
+        let script = Script::new().turn(call()).turn(
+            Turn::new()
+                .expect(Matcher::tool_result("one"))
+                .expect(Matcher::contains_text("context: [REDACTED]"))
+                .expect(Matcher::contains_text(expected))
+                .text("done"),
+        );
+        let mut agent = agent(&trace, script, &[(Point::BeforeTool, handler)]).await;
+        assert!(agent.scheduler.secrets.add_credential("fixture-private"));
+        let run = agent.run().await.unwrap();
+        assert_eq!(run.stop, LoopStop::EndTurn);
+        let session = agent.session();
+        let cold = Session::open(session.env().clone(), session.id()).unwrap();
+        let outcome = cold
+            .state()
+            .operations
+            .records()
+            .find_map(|operation| read_object::<Outcome>(&cold, operation.result_ref?).ok())
+            .expect("recorded hook");
+        let Outcome::ModifyInputAndAddContext { input, text } = outcome else {
+            panic!("lost the combined hook response");
+        };
+        assert_eq!(text, "context: [REDACTED]");
+        let calls = trace.calls.lock().unwrap();
+        if handler == "combined" {
+            assert_eq!(input["label"], "revised");
+            assert_eq!(*calls, [json!({"label":"revised"})]);
+        } else {
+            assert_eq!(input["label"], 42);
+            assert!(calls.is_empty());
+        }
+    }
 }
 
 #[tokio::test]
