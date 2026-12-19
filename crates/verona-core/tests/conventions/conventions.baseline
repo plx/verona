@@ -38,7 +38,6 @@ R1.id	crates/verona-provider-compat/src/gemini/lower.rs	fn thinking.model	1
 R1.id	crates/verona-provider-compat/src/gemini/lower/content.rs	impl History::fn item.model	1
 R1.id	crates/verona-provider-compat/src/gemini/stream.rs	struct Decoder.model	1
 R1.id	crates/verona-provider-openai/src/lower.rs	fn lower_item.model	1
-R1.id	crates/verona-provider-openai/src/lower.rs	fn supports_reasoning.model	1
 R1.id	crates/verona-provider-openai/src/lower/search.rs	fn supported.model	1
 R1.id	crates/verona-provider-openai/src/wire.rs	struct Body.model	1
 R1.id	crates/verona-provider/src/event.rs	enum ProviderEvent::ResponseStart.model	1

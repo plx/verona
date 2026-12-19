@@ -8,8 +8,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `client::ResponsesTransport`, `stream::StreamDecoder` and
   `error::classify`. Azure and Open Responses go through them.
 - Owns `cuts::ResponsesRules`, the cut rules of every Responses adapter.
-- Model facts come from the catalog. Today `lower::lower` reads the bundled
-  snapshot, and nothing calls `OpenAiClient::with_catalog` (#799).
+- Read reasoning, image and PDF support through `model_capabilities` in
+  `crates/verona-provider-openai/src/lower.rs`. The CLI installs the session
+  catalog with `OpenAiClient::with_catalog`. Azure and Open Responses pass
+  their own deployment settings to `lower_for`.
 
 ## Rules
 
@@ -24,7 +26,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - The decoder assigns block indices; never use `output_index` or
   `content_index` as one.
 - Compare media types through `verona_types::MediaType`, ignoring case and
-  parameters, and send the recorded text.
+  parameters, and send the recorded text. Keep
+  `OpenAiClient::uses_inline_media_types` enabled so preparation checks
+  a named tool image against the same image policy as lowering.
 - Match the built-in adapter against `OPENAI_ADAPTER` and its native
   content against `OPENAI_NAMESPACE` from `verona-types`.
 

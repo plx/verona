@@ -408,33 +408,38 @@ fn image_and_document_preserve_opaque_file_ids() {
     assert_eq!(parts[1]["file_id"], id);
 }
 
-#[test]
-fn inline_media_types_match_ignoring_case_and_parameters_and_keep_their_text() {
+fn inline(media_type: &str) -> MediaSource {
     // Read as recorded, so text that does not validate is kept.
-    let inline = |media_type: &str| MediaSource::Base64 {
+    MediaSource::Base64 {
         media_type: MediaType::deserialize_recorded(Value::from(media_type)).unwrap(),
         data: "AA==".into(),
-    };
-    let image = |media_type: &str| {
-        ContentBlock::Image(ImageBlock {
-            source: inline(media_type),
-        })
-    };
-    let document = |media_type: &str| {
-        ContentBlock::Document(DocumentBlock {
-            source: inline(media_type),
-            title: None,
-            context: None,
-            enable_citations: false,
-        })
-    };
+    }
+}
+
+fn image(media_type: &str) -> ContentBlock {
+    ContentBlock::Image(ImageBlock {
+        source: inline(media_type),
+    })
+}
+
+fn document(source: MediaSource) -> ContentBlock {
+    ContentBlock::Document(DocumentBlock {
+        source,
+        title: None,
+        context: None,
+        enable_citations: false,
+    })
+}
+
+#[test]
+fn inline_media_types_match_ignoring_case_and_parameters_and_keep_their_text() {
     let mut r = base();
     r.items.push(RequestItem::new(
         "media",
         Item::user(vec![
             image("Image/PNG; x=y"),
-            document("application/PDF"),
-            document("Text/Plain; charset=utf-8"),
+            document(inline("application/PDF")),
+            document(inline("Text/Plain; charset=utf-8")),
         ]),
     ));
     let (_, body) = checked(&r);
@@ -447,7 +452,7 @@ fn inline_media_types_match_ignoring_case_and_parameters_and_keep_their_text() {
     for block in [
         image("png"),
         image("text/plain"),
-        document("application/x-pdf"),
+        document(inline("application/x-pdf")),
     ] {
         let mut r = base();
         r.items
@@ -456,6 +461,145 @@ fn inline_media_types_match_ignoring_case_and_parameters_and_keep_their_text() {
             matches!(lower(&r), Err(Rejection::Element { at, block: Some(0), .. }) if at.as_str() == "media")
         );
     }
+}
+
+#[test]
+fn bundled_media_inputs_match_the_client_and_keep_unknown_models_permissive() {
+    use crate::client::OpenAiClient;
+    use verona_provider::adapter::ProviderAdapter;
+    let client = OpenAiClient::new().unwrap();
+    for (id, pdf, reasoning) in [
+        ("gpt-5", false, true),
+        ("gpt-4o-mini", true, false),
+        ("fixture-model", true, true),
+    ] {
+        let mut request = CanonicalRequest::new(id);
+        let caps = client.capabilities(&request.model);
+        assert_eq!(
+            (caps.images, caps.documents, caps.reasoning),
+            (true, pdf, reasoning),
+            "{id}"
+        );
+        request.items.push(RequestItem::new(
+            "media",
+            Item::user(vec![
+                image("image/png"),
+                document(inline("application/pdf")),
+            ]),
+        ));
+        if pdf {
+            assert_eq!(
+                client.lower(&request).unwrap().body,
+                checked(&request).0.body
+            );
+        } else {
+            let err = lower(&request).unwrap_err();
+            assert!(
+                matches!(err, Rejection::Element { ref at, block: Some(1), reason }
+                if at.as_str() == "media" && reason.contains("PDF")),
+                "{err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn catalog_media_checks_apply_to_messages_and_tool_results_before_freezing() {
+    use crate::client::OpenAiClient;
+    use verona_catalog::model::Modality;
+    use verona_provider::adapter::{Credentials, ProviderAdapter};
+
+    let client = OpenAiClient::new().unwrap();
+    let catalog = bundled_catalog().unwrap();
+    let mut model = catalog.get(ProviderId::OPENAI, "gpt-5").unwrap().clone();
+    let request = |block, nested| {
+        let mut req = CanonicalRequest::new("gpt-5");
+        let input = if nested {
+            req.items.push(RequestItem::new(
+                "call",
+                Item::assistant(vec![call("a", "manual")]),
+            ));
+            ToolResultBlock::new("a", vec![block]).into()
+        } else {
+            block
+        };
+        req.items
+            .push(RequestItem::new("answer", Item::user(vec![input])));
+        req
+    };
+    let image = image("IMAGE/png; x=y");
+    let pdf = document(inline("Application/PDF; x=y"));
+    for (input, allowed, rejected, reason, kind) in [
+        (Modality::Image, &image, &pdf, "PDF", "input_image"),
+        (Modality::Pdf, &pdf, &image, "image", "input_file"),
+    ] {
+        model.modalities.input = vec![Modality::Text, input];
+        let replacement = Arc::new(Catalog::new(None, [model.clone()]).unwrap());
+        let adapter = client.clone().with_catalog(Arc::clone(&replacement));
+        let caps = adapter.capabilities(&"gpt-5".into());
+        assert_eq!(
+            (caps.images, caps.documents),
+            (kind == "input_image", kind == "input_file")
+        );
+        for nested in [false, true] {
+            let canonical = request(allowed.clone(), nested);
+            let frozen = adapter.lower(&canonical).unwrap();
+            assert_eq!(
+                frozen,
+                lower_with_catalog(&canonical, &replacement).unwrap()
+            );
+            let wire: Value = serde_json::from_slice(&frozen.body).unwrap();
+            let part = if nested {
+                &wire["input"][1]["output"][0]
+            } else {
+                &wire["input"][0]["content"][0]
+            };
+            assert_eq!(part["type"], kind);
+            let error = adapter
+                .lower(&request(rejected.clone(), nested))
+                .unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+            let text = document(MediaSource::Text {
+                media_type: MediaType::TEXT_PLAIN,
+                text: "the plain text".into(),
+            });
+            let text_wire = adapter.lower(&request(text, nested)).unwrap();
+            let body: Value = serde_json::from_slice(&text_wire.body).unwrap();
+            assert!(body.to_string().contains("the plain text"));
+            assert!(!body.to_string().contains("input_file"));
+
+            if kind == "input_file" {
+                // The bundled gpt-5 does not accept new PDF inputs. Its
+                // transport must still build the exact previously frozen body.
+                assert!(client.lower(&canonical).is_err());
+                let http = client.build_request(&frozen, &Credentials::None).unwrap();
+                assert_eq!(http.body().unwrap().as_bytes(), Some(frozen.body.as_ref()));
+            }
+        }
+    }
+}
+
+#[test]
+fn omitting_pdf_input_does_not_exclude_other_or_untyped_files() {
+    let mut request = CanonicalRequest::new("gpt-5");
+    request.items.push(RequestItem::new(
+        "files",
+        Item::user(vec![
+            document(inline("text/plain")),
+            document(MediaSource::Url {
+                url: "https://example.org/report.pdf".into(),
+            }),
+            document(MediaSource::File {
+                provider: OPENAI_NAMESPACE.clone(),
+                file_id: "file-report".into(),
+            }),
+        ]),
+    ));
+    let (_, body) = checked(&request);
+    let parts = &body["input"][0]["content"];
+    assert_eq!(parts[0]["filename"], "document.txt");
+    assert_eq!(parts[1]["file_url"], "https://example.org/report.pdf");
+    assert_eq!(parts[2]["file_id"], "file-report");
 }
 
 #[test]

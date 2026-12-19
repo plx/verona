@@ -44,5 +44,6 @@ Words common to all adapters, such as lowering and extras key, are in the
   id `openai`.
 - **Rejection**: `Rejection` (`crates/verona-provider-openai/src/lower.rs`),
   why `lower` refused a request. It converts into `LowerError`. `lower` reads
-  reasoning support from the bundled catalog under `openai`; a model the
-  catalog does not know is treated as reasoning.
+  reasoning, image and PDF support from the bundled catalog under `openai`.
+  `lower_with_catalog` reads the supplied catalog. Both keep all three
+  capabilities for an unknown model.

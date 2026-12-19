@@ -295,13 +295,10 @@ impl ProviderAdapter for OpenAiClient {
         WireDialect::Responses
     }
     fn capabilities(&self, model: &ModelId) -> Capabilities {
-        Capabilities {
-            reasoning: lower::supports_reasoning(&self.catalog, model.as_str()),
-            images: true,
-            documents: true,
-            parallel_tool_calls: true,
-            ..Default::default()
-        }
+        lower::model_capabilities(&self.catalog, model)
+    }
+    fn uses_inline_media_types(&self) -> bool {
+        true
     }
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
         lower::lower_with_catalog(request, &self.catalog).map_err(Into::into)

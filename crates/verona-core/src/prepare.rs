@@ -2075,6 +2075,37 @@ mod tests {
     }
 
     #[test]
+    fn responses_adapts_the_same_tool_pdf_to_each_deployment() {
+        use verona_provider_compat::responses::{Feature, OpenResponsesClient};
+        let native = verona_provider_openai::client::OpenAiClient::new().unwrap();
+        let compatible = OpenResponsesClient::new("lab", "http://127.0.0.1:8080/v1")
+            .unwrap()
+            .with_model("gpt-5", [Feature::Documents]);
+        let (fixture, document) = tool_pdf_fixture();
+        let deployments: [(&dyn ProviderAdapter, _, _); 3] = [
+            (&native, "gpt-5", false),
+            (&native, "gpt-4o-mini", true),
+            (&compatible, "gpt-5", true),
+        ];
+        for (adapter, model, pdf) in deployments {
+            let prepared = fixture.prepare_for(model, &NoHooks, adapter).unwrap();
+            let body: Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
+            let output = &body["input"][2]["output"];
+            if pdf {
+                let ContentBlock::ToolResult(result) = &prepared.request.items[2].item.content[0]
+                else {
+                    panic!("expected tool result")
+                };
+                assert_eq!(result.content[1], document);
+                assert_eq!(output[1]["filename"], "fixture.pdf");
+            } else {
+                assert!(output.to_string().contains("second page text"));
+                assert!(!output.to_string().contains("file_data"));
+            }
+        }
+    }
+
+    #[test]
     fn pdf_tool_receipts_adapt_to_each_invocation_from_the_same_frozen_path() {
         let (fixture, document) = tool_pdf_fixture();
         for documents in [true, false, true] {
