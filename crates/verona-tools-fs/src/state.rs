@@ -13,48 +13,17 @@
 //! environment and hand it a [`FileSnapshot`] of what they read.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-/// A BLAKE3 digest of a file's contents, the same hash the object store
-/// uses.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ContentDigest([u8; 32]);
+use verona_types::Blake3Digest;
 
-impl ContentDigest {
-    /// Hashes `bytes`.
-    #[must_use]
-    pub fn of(bytes: &[u8]) -> Self {
-        Self(*blake3::hash(bytes).as_bytes())
-    }
-
-    /// Wraps a digest computed elsewhere.
-    #[must_use]
-    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// The raw digest.
-    #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl fmt::Display for ContentDigest {
-    /// Formats the digest as 64 lowercase hex digits.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
-    }
-}
-
-impl fmt::Debug for ContentDigest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ContentDigest({self})")
-    }
-}
+/// The digest of a file's contents, at its name before #760 folded it into
+/// [`Blake3Digest`], which keeps its `of`, `from_bytes`, `as_bytes` and
+/// bare-hex `Display`.
+#[deprecated(note = "use `verona_types::Blake3Digest` (#760)")]
+pub type ContentDigest = Blake3Digest;
 
 /// What a file looked like at one moment.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -63,8 +32,9 @@ pub struct FileSnapshot {
     pub modified: Option<SystemTime>,
     /// The size in bytes.
     pub len: u64,
-    /// A digest of the whole contents.
-    pub digest: ContentDigest,
+    /// The BLAKE3 digest of the whole contents, the hash the object store
+    /// names objects by.
+    pub digest: Blake3Digest,
 }
 
 impl FileSnapshot {
@@ -75,7 +45,7 @@ impl FileSnapshot {
         Self {
             modified,
             len: contents.len() as u64,
-            digest: ContentDigest::of(contents),
+            digest: Blake3Digest::of(contents),
         }
     }
 
@@ -363,10 +333,13 @@ mod tests {
     #[test]
     fn digests_are_blake3() {
         assert_eq!(
-            ContentDigest::of(b"").to_string(),
+            FileSnapshot::new(b"", None).digest.to_string(),
             "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
         );
-        assert_ne!(ContentDigest::of(b"a"), ContentDigest::of(b"b"));
+        assert_ne!(
+            FileSnapshot::new(b"a", None).digest,
+            FileSnapshot::new(b"b", None).digest
+        );
     }
 
     #[test]

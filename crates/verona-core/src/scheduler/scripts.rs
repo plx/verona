@@ -11,6 +11,7 @@ use verona_script::{
     tools::{self, BROWSE, Batch, RUN},
 };
 use verona_tools::registry::{RegistryError, ToolOrigin};
+use verona_types::ToolCallId;
 
 use super::{
     AgentLoop, Authorizer, End, ExecutionResult, InvocationId, LoopError, Observations,
@@ -19,6 +20,17 @@ use super::{
     scope_tools, tool_outcome,
 };
 use crate::{r#loop::LoopSetup, prepare::RequestPreamble};
+
+/// The id of the call at `index` among the tool calls that the script of
+/// operation `parent` makes, counted across all its batches.
+///
+/// A script, not a model, makes these calls, so the harness mints their ids
+/// here, for `AgentLoop::script_calls`: `script:`, the parent operation's
+/// id, `:` and the index. The calls and their results stay out of the
+/// provider's call and result pairs.
+fn script_call_id(parent: OperationId, index: usize) -> ToolCallId {
+    ToolCallId::new(format!("script:{parent}:{index}"))
+}
 
 // The script tools and stub fingerprint an epoch recorded, read from the
 // source of its `run_script` definition.
@@ -199,11 +211,7 @@ impl AgentLoop {
             .into_iter()
             .enumerate()
             .map(|(index, (name, args))| {
-                ToolCallBlock::new(
-                    format!("script:{}:{}", parent.id, offset + index),
-                    name,
-                    args,
-                )
+                ToolCallBlock::new(script_call_id(parent.id, offset + index), name, args)
             })
             .collect();
         let mut resolved = Cow::Borrowed(calls.as_slice());

@@ -10,8 +10,8 @@
 //!    whole in the [object store](verona_store::objects) as a UTF-8 text
 //!    object.
 //! 3. The model sees the head and the tail of the text, with a marker in
-//!    place of the elided middle. The marker names a [`SpillHandle`] and the
-//!    elided line range.
+//!    place of the elided middle. The marker names a
+//!    [`SpillHandle`](verona_types::SpillHandle) and the elided line range.
 //! 4. The caller gets a [`TruncationRecord`] with the original, kept,
 //!    elided and output sizes, so the truncation is never silent.
 //!
@@ -52,14 +52,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::str::FromStr;
 use std::sync::Arc;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use verona_store::objects::{MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::{TokenEstimator, fit_to_budget};
 use verona_tools::result::{ToolContent, ToolResult};
-use verona_types::{BaselineTokens, Blake3Digest, LineNumber, ZeroLineNumber};
+use verona_types::{BaselineTokens, LineNumber, ZeroLineNumber};
 
 /// When a tool's text output is truncated, and how the kept part is split.
 ///
@@ -168,75 +167,15 @@ impl SpillPolicy {
     }
 }
 
-/// The handle the model uses to read spilled output: the digest of the full
-/// text in the object store.
-///
-/// Displays as `spill:` followed by the digest's 64 hexadecimal characters,
-/// and serializes as that string. Parsing also accepts the bare digest.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SpillHandle(Blake3Digest);
+/// The handle the model reads spilled output with, at its path before #760
+/// moved it to `verona_types`.
+#[deprecated(note = "use `verona_types::SpillHandle` (#760)")]
+pub type SpillHandle = verona_types::SpillHandle;
 
-impl SpillHandle {
-    /// The prefix of a handle's text form.
-    pub const PREFIX: &'static str = "spill:";
-
-    /// The handle for the object with this digest.
-    #[must_use]
-    pub const fn from_digest(digest: Blake3Digest) -> Self {
-        Self(digest)
-    }
-
-    /// The digest of the full output in the object store.
-    #[must_use]
-    pub const fn digest(&self) -> Blake3Digest {
-        self.0
-    }
-}
-
-impl fmt::Display for SpillHandle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", Self::PREFIX, self.0)
-    }
-}
-
-impl fmt::Debug for SpillHandle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "SpillHandle({self})")
-    }
-}
-
-/// The error returned when a string is not a valid [`SpillHandle`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "invalid spill handle {input:?}: expected `spill:` and 64 lowercase hexadecimal characters"
-)]
-pub struct ParseSpillHandleError {
-    input: String,
-}
-
-impl FromStr for SpillHandle {
-    type Err = ParseSpillHandleError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let hex = s.trim().strip_prefix(Self::PREFIX).unwrap_or(s.trim());
-        hex.parse().map(Self).map_err(|_| ParseSpillHandleError {
-            input: s.to_owned(),
-        })
-    }
-}
-
-impl Serialize for SpillHandle {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for SpillHandle {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
-        s.parse().map_err(serde::de::Error::custom)
-    }
-}
+/// The error returned when a string is not a valid spill handle, at its path
+/// before #760 moved it to `verona_types`.
+#[deprecated(note = "use `verona_types::ParseSpillHandleError` (#760)")]
+pub type ParseSpillHandleError = verona_types::ParseSpillHandleError;
 
 /// The size of a piece of text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -272,7 +211,7 @@ pub struct TruncationRecord {
     /// The tool whose output was truncated.
     pub tool: String,
     /// Where the full output is stored.
-    pub handle: SpillHandle,
+    pub handle: verona_types::SpillHandle,
     /// The limits that applied.
     pub limits: SpillLimits,
     /// The full output.
@@ -338,7 +277,7 @@ pub enum ReadWindow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpillPage {
     /// The output this page comes from.
-    pub handle: SpillHandle,
+    pub handle: verona_types::SpillHandle,
     /// The page's text.
     pub text: String,
     /// The byte offset of `text` in the full output.
@@ -402,7 +341,7 @@ pub enum SpillError {
     Store(#[from] ObjectError),
     /// The object behind the handle is not UTF-8 text.
     #[error("{0} is not UTF-8 text")]
-    NotText(SpillHandle),
+    NotText(verona_types::SpillHandle),
 }
 
 /// Truncates large tool output and spills the full text to the object
@@ -465,7 +404,7 @@ impl Spiller {
             .put(&MediaType::TEXT_UTF8, text.as_bytes())?
             .meta
             .digest;
-        let handle = SpillHandle(digest);
+        let handle = verona_types::SpillHandle::from_digest(digest);
         Ok(Some(self.truncate(tool, text, handle, limits, original)))
     }
 
@@ -514,8 +453,8 @@ impl Spiller {
     /// Returns [`SpillError::Store`] if the store has no such object or
     /// fails to read it, or [`SpillError::NotText`] if the object is not
     /// UTF-8 text.
-    pub fn resolve(&self, handle: &SpillHandle) -> Result<String, SpillError> {
-        let object = self.store.get(&handle.0)?;
+    pub fn resolve(&self, handle: &verona_types::SpillHandle) -> Result<String, SpillError> {
+        let object = self.store.get(&handle.digest())?;
         String::from_utf8(object.bytes).map_err(|_| SpillError::NotText(*handle))
     }
 
@@ -529,7 +468,11 @@ impl Spiller {
     /// # Errors
     ///
     /// As for [`resolve`](Self::resolve).
-    pub fn read(&self, handle: &SpillHandle, window: ReadWindow) -> Result<SpillPage, SpillError> {
+    pub fn read(
+        &self,
+        handle: &verona_types::SpillHandle,
+        window: ReadWindow,
+    ) -> Result<SpillPage, SpillError> {
         let full = self.resolve(handle)?;
         let total = TextSize::measure(&full, &*self.estimator);
         let (start, wanted_end) = window_bounds(&full, window);
@@ -567,7 +510,7 @@ impl Spiller {
         &self,
         tool: &str,
         text: &str,
-        handle: SpillHandle,
+        handle: verona_types::SpillHandle,
         limits: SpillLimits,
         original: TextSize,
     ) -> Spilled {
@@ -670,7 +613,7 @@ impl Spiller {
 /// newline before it (dropped when the head already ends a line) and one
 /// after it.
 fn framed_marker(
-    handle: &SpillHandle,
+    handle: &verona_types::SpillHandle,
     elided: TextSize,
     first_line: u64,
     last_line: u64,
@@ -780,6 +723,7 @@ mod tests {
     use serde_json::json;
     use verona_store::objects::MemoryObjectStore;
     use verona_tokens::heuristic::HeuristicEstimator;
+    use verona_types::{Blake3Digest, SpillHandle};
 
     use super::*;
 
@@ -1190,22 +1134,6 @@ mod tests {
         assert_eq!(page.offset, 2, "an offset inside a character moves back");
         assert_eq!(page.text, "é".repeat(7));
         assert!(page.cut_short);
-    }
-
-    #[test]
-    fn handles_display_parse_and_serialize() {
-        let handle = SpillHandle::from_digest(Blake3Digest::of(b"output"));
-        let text = handle.to_string();
-        assert_eq!(text, format!("spill:{}", Blake3Digest::of(b"output")));
-        assert_eq!(text.parse::<SpillHandle>(), Ok(handle));
-        assert_eq!(handle.digest().to_hex().parse::<SpillHandle>(), Ok(handle));
-        assert!("spill:nope".parse::<SpillHandle>().is_err());
-        assert_eq!(
-            serde_json::to_value(handle).expect("serializes"),
-            json!(text)
-        );
-        let back: SpillHandle = serde_json::from_value(json!(text)).expect("deserializes");
-        assert_eq!(back, handle);
     }
 
     #[test]

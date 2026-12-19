@@ -173,7 +173,7 @@ impl External {
                 let requested = session.commit(vec![event]).map_err(failed)?[0];
                 let waiting = Waiting { id, requested };
                 broker.awaiting().insert(parent, waiting);
-                Ok((waiting, Duration::from_millis(settings.timeout_ms)))
+                Ok((waiting, settings.timeout_ms.duration()))
             })
             .await
             .map_err(failed)?

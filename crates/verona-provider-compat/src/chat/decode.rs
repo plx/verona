@@ -194,7 +194,10 @@ impl Decoder {
             if slot_index != self.calls.len() || self.calls.iter().any(|s| s.id == id) {
                 return Err(invalid());
             }
-            let block = self.block(events, ToolCallBlock::new(&id, &name, json!({})).into());
+            let block = self.block(
+                events,
+                ToolCallBlock::new(id.as_str(), &name, json!({})).into(),
+            );
             let implicit_stop =
                 matches!(self.local, Some(LocalServer::LmStudio | LocalServer::Vllm))
                     .then(String::new);

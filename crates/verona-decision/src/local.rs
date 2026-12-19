@@ -4,7 +4,6 @@
 use std::{collections::BTreeMap, fmt::Write};
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use minijinja::{Environment, UndefinedBehavior};
 use reqwest::Url;
 use serde::Deserialize;
@@ -14,7 +13,7 @@ use tokio::time::Instant;
 use verona_config::{load::Config, schema::DECISION};
 use verona_provider::{
     adapter::Credentials,
-    http::{HttpClient, HttpConfig, HttpError},
+    http::{BodyError, HttpClient, HttpConfig, HttpError},
     ratelimit::TokenBudget,
 };
 
@@ -220,15 +219,14 @@ impl LocalBackend {
             .execute_model(request, "local-decision", Credentials::None, budget)
             .await
             .map_err(transport)?;
-        let mut stream = response.into_byte_stream();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(transport)?;
-            if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-                return Err(invalid("oversized one-token response"));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes =
+            response
+                .bytes_limited(MAX_RESPONSE_BYTES)
+                .await
+                .map_err(|error| match error {
+                    BodyError::TooLarge { .. } => invalid("oversized one-token response"),
+                    BodyError::Read(error) => transport(error),
+                })?;
         let wire: Completion = serde_json::from_slice(&bytes)
             .map_err(|_| invalid("expected chat completion with token log probabilities"))?;
         let [choice] = wire.choices.as_slice() else {
