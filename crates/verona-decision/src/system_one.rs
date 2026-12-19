@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use verona_types::ByteSize;
 
 use crate::{
-    answer::DecisionAnswer,
+    answer::{DecisionAnswer, PROBABILITY_TOLERANCE},
     question::{DecisionOption, DecisionQuestion, DecisionState, QuestionKind},
 };
 
@@ -117,11 +117,13 @@ pub(super) fn choice(
         return None;
     };
     let selected = probabilities.get(winner)?;
-    // Permit rounding of float32 scores only. DecisionAnswer::new
-    // normalizes arbitrary nonzero mass, so check before calling it.
+    // Sum raw float32 scores in label order before normalizing in question
+    // order. Compare the reported winner at the rounded upper bound.
     if probabilities.len() != options.len()
         || (probabilities.values().sum::<f64>() - 1.0).abs() > 1e-5
-        || probabilities.values().any(|p| *p > selected + 1e-9)
+        || probabilities
+            .values()
+            .any(|p| *p > selected + PROBABILITY_TOLERANCE)
     {
         return None;
     }
@@ -130,4 +132,57 @@ pub(super) fn choice(
         .map(|o| probabilities.get(&o.label).copied())
         .collect::<Option<Vec<_>>>()?;
     DecisionAnswer::for_question(question, scores).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_scores_keep_their_rounding_and_label_order() {
+        let options = |labels: &[&str]| {
+            DecisionQuestion::choice(
+                "Which?",
+                labels
+                    .iter()
+                    .map(|label| DecisionOption::new(*label, "Option.")),
+            )
+            .unwrap()
+        };
+        let question = options(&["b", "a"]);
+        for (total, accepted) in [
+            (0.999_99_f64.next_down(), false),
+            (0.999_99, true),
+            (1.000_01_f64.next_down(), true),
+            (1.000_01, false),
+        ] {
+            let scores = BTreeMap::from([("a".into(), total / 2.0), ("b".into(), total / 2.0)]);
+            let answer = choice(&question, "a", &scores);
+            assert_eq!(answer.is_some(), accepted, "{total}");
+            if let Some(answer) = answer {
+                assert_eq!(answer.top(), "b");
+                assert_eq!(answer.probability("b"), Some(0.5));
+            }
+        }
+        // Summing in question order would exceed the raw tolerance.
+        let scores = BTreeMap::from([
+            ("a".into(), 0.57),
+            ("b".into(), 0.06),
+            ("c".into(), 0.370_01),
+        ]);
+        assert!(choice(&options(&["c", "b", "a"]), "a", &scores).is_some());
+
+        // Raw winner comparison permits equality at the rounded upper bound.
+        let question = options(&["a", "b"]);
+        let upper = 0.500_000_000_5_f64;
+        for (other, accepted) in [(upper, true), (upper.next_up(), false)] {
+            let scores = BTreeMap::from([("a".into(), 0.499_999_999_5), ("b".into(), other)]);
+            let answer = choice(&question, "a", &scores);
+            assert_eq!(answer.is_some(), accepted);
+            if let Some(answer) = answer {
+                assert_eq!(answer.top(), "b");
+                assert!(!answer.has_top_tie());
+            }
+        }
+    }
 }

@@ -7,16 +7,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::question::{DecisionQuestion, NO, YES};
 
-/// How far apart two probabilities may be and still count as tied, and how
-/// far a stored answer's probabilities may sum from one.
-const TOLERANCE: f64 = 1e-9;
+/// Allowed gap from the maximum and allowed deviation of a normalized
+/// total from one.
+pub(super) const PROBABILITY_TOLERANCE: f64 = 1e-9;
 
 /// A decision model's answer to one [`DecisionQuestion`].
 ///
 /// Probabilities are listed per option in the question's order and sum to
 /// one. The top option is the most probable one, the first in order on a
-/// tie (probabilities within `1e-9` count as tied). Its confidence defaults to its probability, and a backend that
-/// reports a calibrated confidence of its own can set it with
+/// tie (probabilities within `1e-9` of the maximum count as tied). Its
+/// confidence defaults to its probability. A backend that reports a
+/// calibrated confidence of its own can set it with
 /// [`with_confidence`](Self::with_confidence).
 ///
 /// Construction and deserialization both validate, so every value of this
@@ -74,7 +75,7 @@ pub enum AnswerError {
     /// Every probability was zero, so there is nothing to normalize.
     #[error("the probabilities sum to zero")]
     ZeroMass,
-    /// Stored probabilities did not sum to one.
+    /// Probabilities supplied as normalized did not sum to one.
     #[error("the probabilities sum to {sum}, not 1")]
     NotNormalized {
         /// The sum found.
@@ -133,7 +134,9 @@ impl DecisionAnswer {
         for p in &mut probabilities {
             p.probability /= sum;
         }
-        let top = most_probable(&probabilities).ok_or(AnswerError::NoOptions)?;
+        let top = leaders(&probabilities)
+            .next()
+            .ok_or(AnswerError::NoOptions)?;
         Ok(Self {
             top: top.option.clone(),
             confidence: top.probability,
@@ -166,6 +169,22 @@ impl DecisionAnswer {
                 .zip(probabilities)
                 .map(|(label, p)| OptionProbability::new(label, p)),
         )
+    }
+
+    /// Checks a distribution supplied in question order. The total must
+    /// already be within `1e-9` of one. As with [`Self::for_question`], the
+    /// resulting answer divides the scores by their actual total.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AnswerError::NotNormalized`] for a bad total, or an error
+    /// from [`Self::for_question`] for invalid scores or a wrong count.
+    pub fn from_normalized_probabilities(
+        question: &DecisionQuestion,
+        probabilities: &[f64],
+    ) -> Result<Self, AnswerError> {
+        check_total(probabilities.iter().copied())?;
+        Self::for_question(question, probabilities.iter().copied())
     }
 
     /// Builds an answer to a yes/no question from the probability of yes.
@@ -219,6 +238,28 @@ impl DecisionAnswer {
     #[must_use]
     pub fn top(&self) -> &str {
         &self.top
+    }
+
+    /// The selected option's probability. In a near tie this can be
+    /// slightly below the maximum, independently of [`Self::confidence`].
+    ///
+    /// # Panics
+    ///
+    /// Only if the answer's private top label ceases to name an option.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "construction selects a listed option and deserialization checks the same invariant"
+    )]
+    pub fn top_probability(&self) -> f64 {
+        self.probability(self.top())
+            .expect("a validated answer names one of its options")
+    }
+
+    /// Whether more than one option is within tolerance of the maximum.
+    #[must_use]
+    pub fn has_top_tie(&self) -> bool {
+        leaders(&self.probabilities).nth(1).is_some()
     }
 
     /// The confidence in the top option, from zero to one.
@@ -283,17 +324,24 @@ fn check_options(probabilities: &[OptionProbability]) -> Result<(), AnswerError>
     Ok(())
 }
 
-/// The top option: the first whose probability is within [`TOLERANCE`] of
-/// the highest. Construction and deserialization both use this, so an answer
-/// names the same top option however it was made.
-fn most_probable(probabilities: &[OptionProbability]) -> Option<&OptionProbability> {
+fn check_total(scores: impl Iterator<Item = f64>) -> Result<(), AnswerError> {
+    let sum: f64 = scores.sum();
+    if (sum - 1.0).abs() > PROBABILITY_TOLERANCE {
+        return Err(AnswerError::NotNormalized { sum });
+    }
+    Ok(())
+}
+
+/// Compare each option with the maximum in question order. A chain of
+/// pairwise near ties can extend beyond the tolerance of the maximum.
+fn leaders(probabilities: &[OptionProbability]) -> impl Iterator<Item = &OptionProbability> {
     let max = probabilities
         .iter()
         .map(|p| p.probability)
         .fold(f64::NEG_INFINITY, f64::max);
     probabilities
         .iter()
-        .find(|p| max - p.probability <= TOLERANCE)
+        .filter(move |p| max - p.probability <= PROBABILITY_TOLERANCE)
 }
 
 #[derive(Deserialize)]
@@ -308,11 +356,11 @@ impl TryFrom<RawAnswer> for DecisionAnswer {
 
     fn try_from(raw: RawAnswer) -> Result<Self, Self::Error> {
         check_options(&raw.probabilities)?;
-        let sum: f64 = raw.probabilities.iter().map(|p| p.probability).sum();
-        if (sum - 1.0).abs() > TOLERANCE {
-            return Err(AnswerError::NotNormalized { sum });
-        }
-        let top = most_probable(&raw.probabilities).map(|p| p.option.as_str());
+        // Keep the stored scores bit-for-bit, even within rounding tolerance.
+        check_total(raw.probabilities.iter().map(|p| p.probability))?;
+        let top = leaders(&raw.probabilities)
+            .next()
+            .map(|p| p.option.as_str());
         if top != Some(raw.top.as_str()) {
             return Err(AnswerError::BadTop { top: raw.top });
         }
@@ -364,6 +412,62 @@ mod tests {
     fn ties_go_to_the_first_option() {
         let answer = DecisionAnswer::for_question(&tools(), [0.4, 0.4, 0.2]).unwrap();
         assert_eq!(answer.top(), "read");
+    }
+
+    #[test]
+    fn ordered_near_ties_survive_storage_and_separate_confidence() {
+        let outside = 0.500_000_000_5_f64;
+        let inside = outside.next_down();
+        let third = 1.0 / 3.0;
+        for (scores, expected, tied) in [
+            ([0.5, 0.5, 0.0], "read", true),
+            ([inside, 1.0 - inside, 0.0], "read", true),
+            ([1.0 - inside, inside, 0.0], "read", true),
+            ([outside, 1.0 - outside, 0.0], "read", false),
+            ([1.0 - outside, outside, 0.0], "edit", false),
+            // Only the second and third are within tolerance of the maximum.
+            ([third - 7e-10, third, third + 7e-10], "edit", true),
+        ] {
+            let answer = DecisionAnswer::for_question(&tools(), scores)
+                .unwrap()
+                .with_confidence(0.91)
+                .unwrap();
+            assert_eq!(answer.top(), expected, "{scores:?}");
+            assert_eq!(answer.has_top_tie(), tied, "{scores:?}");
+            assert_eq!(Some(answer.top_probability()), answer.probability(expected));
+            assert_eq!(answer.confidence().to_bits(), 0.91_f64.to_bits());
+            let frozen = serde_json::to_vec(&answer).unwrap();
+            let reopened: DecisionAnswer = serde_json::from_slice(&frozen).unwrap();
+            assert_eq!(reopened, answer);
+        }
+    }
+
+    #[test]
+    fn stored_answers_check_unit_mass_without_rescaling_it() {
+        let question = DecisionQuestion::yes_no("Done?").unwrap();
+        for (total, accepted) in [
+            (0.999_999_999_f64.next_down(), false),
+            (0.999_999_999, true),
+            (1.000_000_001_f64.next_down(), true),
+            (1.000_000_001, false),
+        ] {
+            let half = total / 2.0;
+            let normalized =
+                DecisionAnswer::from_normalized_probabilities(&question, &[half, half]);
+            assert_eq!(normalized.is_ok(), accepted, "{total}");
+            if let Ok(answer) = normalized {
+                assert_eq!(answer.probability("yes"), Some(0.5));
+            }
+            let raw = serde_json::json!({
+                "probabilities":[{"option":"yes","probability":half},{"option":"no","probability":half}],
+                "top":"yes","confidence":0.8,
+            });
+            let stored = serde_json::from_value::<DecisionAnswer>(raw.clone());
+            assert_eq!(stored.is_ok(), accepted, "{total}");
+            if let Ok(stored) = stored {
+                assert_eq!(serde_json::to_value(stored).unwrap(), raw);
+            }
+        }
     }
 
     #[test]

@@ -26,6 +26,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   never the provider's text.
 - Keep `serde_json`'s `float_roundtrip` feature: stored probabilities must
   stay on the same side of their threshold.
+- Check normalized probabilities and ties through `DecisionAnswer` in
+  `crates/verona-decision/src/answer.rs`. Keep the raw backend scores'
+  label-order sum and `1e-5` tolerance in
+  `crates/verona-decision/src/system_one.rs`.
 - Build a backend that resolves a credential outside async code. Never copy
   a key into a `String`. Today `crates/verona-decision/src/subq.rs` and
   `jev.rs` copy the `ApiKey` into a provider `Secret` (#755).

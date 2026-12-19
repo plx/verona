@@ -25,8 +25,11 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   records its `Truncation`.
 - **Answer and confidence**: a `DecisionAnswer`
   (`crates/verona-decision/src/answer.rs`) gives a probability per option,
-  in question order and summing to one, and the `top` option. Its
-  confidence is the top probability unless the backend reports its own.
+  in question order. The `top` option is the first within `1e-9` of the
+  maximum. Confidence defaults to that option's probability unless the
+  backend reports its own. Weighted answers divide scores by their sum.
+  Normalized inputs and stored answers must sum to one within `1e-9`.
+  Reading a stored answer preserves the scores exactly.
 - **Mode, threshold and policy**: a `DecisionPolicy` pairs a `DecisionMode`
   (`replace`, `cascade`, `assist`, `guard` or `trigger`) with a
   `Threshold`, a cutoff from 0 to 1. Every mode except `replace` uses an
