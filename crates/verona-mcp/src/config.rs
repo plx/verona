@@ -393,7 +393,11 @@ impl Entry {
                 ServerSource::Native
             }
             ServerError::Filter(key) if self.overrides.contains(*key) => ServerSource::Native,
-            _ => self.source,
+            ServerError::InvalidOverride(_)
+            | ServerError::Namespace(_)
+            | ServerError::Enablement
+            | ServerError::Filter(_)
+            | ServerError::Declaration(_) => self.source,
         }
     }
 
