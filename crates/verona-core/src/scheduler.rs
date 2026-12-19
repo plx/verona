@@ -64,7 +64,7 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
 use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
-use verona_types::PermissionMode;
+use verona_types::{PermissionMode, ToolCallId};
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
@@ -712,7 +712,7 @@ impl AgentLoop {
         spiller: &Spiller,
     ) -> Result<OperationId, LoopError> {
         let call = ToolCallBlock::new(
-            "after_edit_check",
+            after_edit_check_call_id(),
             "shell",
             serde_json::json!({"command": check.command}),
         );
@@ -1822,6 +1822,16 @@ impl<'a> RequestSource<'a> {
             Self::Check => None,
         }
     }
+}
+
+/// The id of the shell call that runs an after-edit check.
+///
+/// No model makes that call, so the harness mints its id here, for
+/// `AgentLoop::run_check`. Every check call has this id. It is journaled
+/// with the operation's request, and no tool result in the context answers
+/// it, because the check's own events take the place of the result.
+fn after_edit_check_call_id() -> ToolCallId {
+    ToolCallId::new("after_edit_check")
 }
 
 /// Structured-only results are rendered as JSON text when entering model

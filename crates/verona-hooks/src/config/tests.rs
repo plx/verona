@@ -297,6 +297,47 @@ fn http_settings_validate_policy_and_endpoints_without_network_or_echoing_the_ur
     }
 }
 
+#[test]
+fn a_zero_timeout_is_refused_when_the_settings_are_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let handlers = [
+        native("command"),
+        r#"
+        [[hooks.handlers]]
+        type = "http"
+        name = "endpoint"
+        point = "before_tool"
+        url = "https://example.invalid/private"
+        timeout_secs = 1
+        "#
+        .to_owned(),
+        r#"
+        [[hooks.handlers]]
+        type = "verify_until_green"
+        name = "verify"
+        command = "private-command"
+        timeout_secs = 1
+        "#
+        .to_owned(),
+    ];
+    for handler in handlers {
+        let handler = handler.replace("timeout_secs = 3", "timeout_secs = 1");
+        put(root, "user.toml", &handler);
+        assert!(discover(root, false).is_ok(), "{handler}");
+        put(
+            root,
+            "user.toml",
+            handler.replace("timeout_secs = 1", "timeout_secs = 0"),
+        );
+        let error = discover(root, false).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "invalid hook settings: check [hooks] and [[hooks.handlers]] fields"
+        );
+    }
+}
+
 proptest! {
     #[test]
     fn exact_lists_never_match_a_substring(name in "[a-z_][a-z_0-9-]{0,24}", sep in "[,|]") {

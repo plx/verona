@@ -23,6 +23,7 @@ use verona_provider::adapter::WireDialect;
 use verona_provider_anthropic::cuts as messages;
 use verona_provider_openai::cuts as responses;
 use verona_store::objects::ObjectStore;
+use verona_types::ToolCallId;
 
 use crate::prepare::{
     Materialize, MaterializeError, MaterializedItem, ResultLowering, ScopeResultRef, load_item,
@@ -165,7 +166,7 @@ impl<'a> StoreMaterializer<'a> {
                 .map(|(id, _)| id)
         };
         if projection.rung == Rung::TRACE {
-            return self.trace(entry, outcome, projection, answer.as_deref(), disposition);
+            return self.trace(entry, outcome, projection, answer.as_ref(), disposition);
         }
         let item = match projection.content_ref {
             Some(reference) => load_item(self.store, &reference)?,
@@ -218,7 +219,7 @@ impl<'a> StoreMaterializer<'a> {
     pub(crate) fn opening_answer(
         self,
         mut id: AttemptId,
-    ) -> Result<Option<(String, ProtocolGroupId)>, MaterializeError> {
+    ) -> Result<Option<(ToolCallId, ProtocolGroupId)>, MaterializeError> {
         let state = self.state()?;
         loop {
             let attempt = state
@@ -548,12 +549,12 @@ impl ProtocolRules for ScopeCutRules<'_> {
             let mut unanswered = std::collections::BTreeSet::new();
             for it in prefix.items.iter().filter(|it| it.group == Some(group)) {
                 let item = &it.request.item;
-                unanswered.extend(item.tool_calls().map(|call| call.id.as_str()));
+                unanswered.extend(item.tool_calls().map(|call| &call.id));
                 for answer in item.tool_results() {
-                    unanswered.remove(answer.call_id.as_str());
+                    unanswered.remove(&answer.call_id);
                 }
             }
-            if unanswered != std::collections::BTreeSet::from([call_id.as_str()]) {
+            if unanswered != std::collections::BTreeSet::from([&call_id]) {
                 return Err(invalid(
                     "the entering call and its sibling results must precede the rebuilt marker"
                         .into(),

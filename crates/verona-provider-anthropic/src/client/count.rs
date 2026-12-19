@@ -11,13 +11,16 @@ use verona_tokens::estimator::{
     TokenizerFamily,
 };
 
-use futures::StreamExt;
 use verona_provider::adapter::Credentials;
+use verona_provider::http::BodyError;
 use verona_types::ModelId;
 
 use super::AnthropicClient;
 use crate::error::map_http_error;
 use crate::lower::PROVIDER;
+
+/// The most bytes of a count response read before it is refused.
+const MAX_COUNT_RESPONSE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug)]
 struct AnthropicEstimator<'a> {
@@ -118,17 +121,15 @@ impl TokenEstimator for AnthropicEstimator<'_> {
             .await
             .map_err(map_http_error)
             .map_err(backend_error)?;
-        let mut chunks = response.into_byte_stream();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = chunks.next().await {
-            let chunk = chunk.map_err(map_http_error).map_err(backend_error)?;
-            if bytes.len().saturating_add(chunk.len()) > 64 * 1024 {
-                return Err(backend_error(std::io::Error::other(
-                    "count response exceeds 64 KiB",
-                )));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = response
+            .bytes_limited(MAX_COUNT_RESPONSE_BYTES)
+            .await
+            .map_err(|error| match error {
+                BodyError::TooLarge { .. } => {
+                    backend_error(std::io::Error::other("count response exceeds 64 KiB"))
+                }
+                BodyError::Read(error) => backend_error(map_http_error(error)),
+            })?;
         let count: Count = serde_json::from_slice(&bytes).map_err(backend_error)?;
         Ok(Some(TokenEstimate::new(
             count.input_tokens,

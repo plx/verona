@@ -324,7 +324,7 @@ mod tests {
             requests: 6,
             concurrency: 2,
             attempts: 3,
-            timeout_ms: 1000,
+            timeout_ms: verona_decision::subq::SubqTimeout::new(1000).unwrap(),
             stop_unix: Some(Timestamp::from_unix_secs(1)),
         };
         let now = Timestamp::from_millis(500);

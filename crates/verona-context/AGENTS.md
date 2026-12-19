@@ -14,7 +14,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Rules
 
 - Never lose spilled output: store it whole before the model sees head and
-  tail, and keep `SpillHandle`'s `spill:<64 hex>` form byte-identical.
+  tail. The model reads it back with `verona_types::SpillHandle`.
 - Enforce a model-visible limit in the unit its schema advertises.
 - `place` depends only on the request and the previous plan. Changing its
   element order or mark priorities re-bills every cached prefix: say so in
@@ -28,8 +28,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Use `SpillHandle`, `ObjectRef`, and `verona-tokens`' `ContentDigest` until
-  #760. The archive tools' project is a `String` until #784.
+- Use `verona_types::SpillHandle` and `Blake3Digest`, and `ObjectRef`;
+  convert between them with `From`, never by copying bytes. The archive
+  tools' project is a `String` until #784.
 - Line numbers are `LineNumber`. Keep the spill JSON: an empty `SpillPage`
   has `None` lines and writes 0, and a `ReadWindow` start of 0 reads as
   line 1.

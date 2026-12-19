@@ -43,7 +43,7 @@ use crate::{
 };
 use verona_config::paths::{PathsError, StorageLayout, home_dir};
 use verona_config::schema::{CREDENTIALS, Section, SectionSpec};
-use verona_types::ProviderId;
+use verona_types::{ProviderId, Secs};
 
 /// Default environment variable names, by provider registration key.
 ///
@@ -127,10 +127,10 @@ pub struct ProviderCredentials {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<Vec<String>>,
 
-    /// Seconds the helper may run before it is killed. Defaults to
-    /// [`DEFAULT_HELPER_TIMEOUT`].
+    /// Seconds the helper may run before it is killed, any whole number.
+    /// Defaults to [`DEFAULT_HELPER_TIMEOUT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub helper_timeout_secs: Option<u64>,
+    pub helper_timeout_secs: Option<Secs>,
 }
 
 impl ProviderCredentials {
@@ -138,7 +138,7 @@ impl ProviderCredentials {
     #[must_use]
     pub fn helper_timeout(&self) -> Duration {
         self.helper_timeout_secs
-            .map_or(DEFAULT_HELPER_TIMEOUT, Duration::from_secs)
+            .map_or(DEFAULT_HELPER_TIMEOUT, Secs::duration)
     }
 }
 
@@ -1051,7 +1051,7 @@ mod tests {
     fn helper_timeout_kills_the_helper() {
         let settings = ProviderCredentials {
             helper: Some(sh("sleep 5")),
-            helper_timeout_secs: Some(0),
+            helper_timeout_secs: Some(Secs::new(0).unwrap()),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
@@ -1075,7 +1075,7 @@ mod tests {
         let script = format!("(sleep 2; touch '{}') & wait", marker.display());
         let settings = ProviderCredentials {
             helper: Some(sh(&script)),
-            helper_timeout_secs: Some(1),
+            helper_timeout_secs: Some(Secs::new(1).unwrap()),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
@@ -1120,7 +1120,7 @@ mod tests {
         );
         let settings = ProviderCredentials {
             helper: Some(sh(&script)),
-            helper_timeout_secs: Some(1),
+            helper_timeout_secs: Some(Secs::new(1).unwrap()),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
@@ -1210,6 +1210,18 @@ mod tests {
         assert_eq!(anthropic.helper_timeout(), DEFAULT_HELPER_TIMEOUT);
         let openrouter = config.provider(&"openrouter".into()).expect("openrouter");
         assert_eq!(openrouter.helper_timeout(), Duration::from_secs(60));
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("helper_timeout_secs = 60\n"), "{text}");
+        for invalid in ["-1", "1.5", "\"60\""] {
+            let text = format!("[openrouter]\nhelper_timeout_secs = {invalid}\n");
+            let error = toml::from_str::<CredentialsConfig>(&text).unwrap_err();
+            assert!(
+                error
+                    .message()
+                    .contains("expected a whole number of seconds"),
+                "{error}"
+            );
+        }
 
         assert!(toml::from_str::<CredentialsConfig>("[anthropic]\nkey = \"x\"\n").is_err());
     }

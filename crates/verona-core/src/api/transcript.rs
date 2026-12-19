@@ -225,7 +225,7 @@ pub(super) fn project(
             Durable::ToolCallStarted {
                 operation: op.id,
                 invocation,
-                call: call.id.into(),
+                call: call.id,
                 tool: call.name,
                 arguments: call.arguments,
             }

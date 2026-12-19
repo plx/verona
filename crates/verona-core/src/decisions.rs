@@ -18,7 +18,7 @@ pub mod shadow;
 mod tests;
 pub mod turn;
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -35,7 +35,7 @@ use verona_model::{
     id::{PolicyId, Seq},
     refs::EventRef,
 };
-use verona_types::{Blake3Digest, ModelId, RoleId, time::Clock};
+use verona_types::{Blake3Digest, Millis, ModelId, RoleId, time::Clock};
 
 use crate::{
     roles::RoleProviders,
@@ -129,8 +129,9 @@ pub struct Point {
     /// Total body characters, defaulting to 12,000.
     #[serde(default = "default_chars")]
     pub max_chars: usize,
-    /// Upper bound on queue and service time together.
-    pub timeout_ms: u32,
+    /// Upper bound on queue and service time together, from 1 ms to
+    /// `u32::MAX` ms. Journals store it as a bare number.
+    pub timeout_ms: Millis<1, { u32::MAX as u64 }>,
     /// Record the candidate without releasing its answer.
     #[serde(default)]
     pub shadow: bool,
@@ -414,8 +415,7 @@ impl Prepared {
     /// Only encoding transport evidence can fail. No answer is released here.
     pub async fn run(self, cancel: &CancellationToken) -> Result<Completed, ConsultationError> {
         let id = self.event.event_id.to_string();
-        let deadline =
-            self.queued + Duration::from_millis(u64::from(self.request.config.timeout_ms));
+        let deadline = self.queued + self.request.config.timeout_ms.duration();
         let start = Instant::now();
         let started = self.clock.now();
         let mut observation = if self.cancelled || cancel.is_cancelled() {

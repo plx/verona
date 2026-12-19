@@ -7,7 +7,6 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
@@ -18,11 +17,11 @@ use verona_credentials::{
 };
 use verona_provider::{
     adapter::{Credentials, Secret},
-    http::{HttpClient, HttpConfig, HttpError},
+    http::{BodyError, HttpClient, HttpConfig, HttpError},
     ratelimit::TokenBudget,
     retry::{RetryPolicy, Retryable},
 };
-use verona_types::{Usd, UsdPerMTok};
+use verona_types::{Millis, Usd, UsdPerMTok};
 
 use crate::{
     backend::{DecisionBackend, DecisionError, DecisionResponse, DecisionUsage},
@@ -39,12 +38,16 @@ pub const MODEL: &str = "subq-snap-1.3";
 const ENDPOINT: &str = "https://api.subq.ai/v1/systemone";
 const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 
+/// The range of [`SubqConfig::timeout_ms`]: 1 to 60,000 ms. `verona
+/// decision-eval --timeout-ms` reads the same type.
+pub type SubqTimeout = Millis<1, 60_000>;
+
 /// Host-owned settings under `[decision.subq]`. The origin and model are fixed.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SubqConfig {
     /// Whole-call deadline including admission, all attempts and backoff (1–60,000 ms).
-    pub timeout_ms: u64,
+    pub timeout_ms: SubqTimeout,
     /// Total attempts including the first (1–3). The default never retries.
     pub max_attempts: u32,
 }
@@ -52,7 +55,7 @@ pub struct SubqConfig {
 impl Default for SubqConfig {
     fn default() -> Self {
         Self {
-            timeout_ms: 15_000,
+            timeout_ms: const { SubqTimeout::new(15_000).expect("15 seconds is in range") },
             max_attempts: 1,
         }
     }
@@ -64,8 +67,8 @@ pub enum SubqError {
     /// Malformed host settings.
     #[error(transparent)]
     Config(#[from] verona_config::load::ConfigError),
-    /// Invalid attempt or deadline limits.
-    #[error("expected 1–3 attempts and a 1–60000 ms SubQ deadline")]
+    /// An attempt limit outside 1–3.
+    #[error("expected 1–3 SubQ attempts")]
     Limits,
     /// No usable credential was resolved.
     #[error("SubQ credential unavailable")]
@@ -200,9 +203,10 @@ impl SubqBackend {
     /// Configure a pinned Snap client with a host-resolved key.
     ///
     /// # Errors
-    /// Rejects invalid limits, a blank key or a client initialization failure.
+    /// Rejects an invalid attempt limit, a blank key or a client
+    /// initialization failure.
     pub fn new(config: SubqConfig, key: ApiKey) -> Result<Self, SubqError> {
-        if !(1..=60_000).contains(&config.timeout_ms) || !(1..=3).contains(&config.max_attempts) {
+        if !(1..=3).contains(&config.max_attempts) {
             return Err(SubqError::Limits);
         }
         if key.is_blank() {
@@ -292,7 +296,7 @@ impl SubqBackend {
         } else if questions.is_empty() {
             evidence.result = Ok(DecisionResponse::free(vec![]));
         } else if let Ok(body) = Self::request_body(state, questions) {
-            let deadline = start + Duration::from_millis(self.config.timeout_ms);
+            let deadline = start + self.config.timeout_ms.duration();
             evidence.result = self
                 .run(&body, questions, cancel, deadline, &mut evidence)
                 .await;
@@ -402,16 +406,14 @@ impl SubqBackend {
             .await?;
         attempt.status = Some(response.status().as_u16());
         attempt.request_id = response.request_id().and_then(|id| self.safe_id(id));
-        let mut stream = response.into_byte_stream();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            if bytes.len() + chunk.len() > RESPONSE_LIMIT {
-                return Err(Failed::Invalid);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+        let bytes = response
+            .bytes_limited(RESPONSE_LIMIT)
+            .await
+            .map_err(|error| match error {
+                BodyError::TooLarge { .. } => Failed::Invalid,
+                BodyError::Read(error) => Failed::Send(error),
+            })?;
+        Ok(bytes.into())
     }
 }
 
@@ -468,7 +470,7 @@ impl DecisionBackend for SubqBackend {
                         DecisionError::InvalidResponse { message }
                     }
                     SubqFailure::Timeout => DecisionError::Timeout {
-                        after: Duration::from_millis(self.config.timeout_ms),
+                        after: self.config.timeout_ms.duration(),
                     },
                     _ => DecisionError::Unavailable { message },
                 }

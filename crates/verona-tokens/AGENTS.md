@@ -32,10 +32,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `ContentDigest` (`crates/verona-tokens/src/cache.rs`) is one of five
-  digest types until #760. `TokenizerFamily` is not the catalog's
-  `ModelFamily`. `InputEstimate.provider` is a registration key,
-  `verona_types::ProviderId`.
+- `CountCache` keys counts by `verona_types::Blake3Digest`; pass a stored
+  object's digest to `count_with_digest` rather than hashing the text
+  again. `TokenizerFamily` is not the catalog's `ModelFamily`.
+  `InputEstimate.provider` is a registration key, `verona_types::ProviderId`.
 
 ## Tests
 

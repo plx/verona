@@ -7561,6 +7561,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "toml_edit 0.25.21+spec-1.1.0",
+ "verona-testkit",
 ]
 
 [[package]]
@@ -7569,6 +7570,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "verona-types",
 ]
 
 [[package]]
@@ -7717,6 +7719,7 @@ dependencies = [
  "verona-model",
  "verona-process",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7739,6 +7742,7 @@ dependencies = [
  "verona-model",
  "verona-provider",
  "verona-tools",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7750,8 +7754,10 @@ dependencies = [
  "proptest",
  "pulldown-cmark",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "verona-types",
 ]
 
 [[package]]
@@ -7774,6 +7780,7 @@ dependencies = [
  "verona-exec",
  "verona-permissions",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7871,6 +7878,7 @@ dependencies = [
  "verona-exec",
  "verona-model",
  "verona-provider",
+ "verona-testkit",
  "verona-tools-fs",
  "verona-types",
  "wiremock",
@@ -7896,6 +7904,7 @@ dependencies = [
  "tokio-util",
  "ts-rs",
  "verona-model",
+ "verona-testkit",
  "verona-types",
 ]
 
@@ -7952,6 +7961,7 @@ dependencies = [
  "verona-credentials",
  "verona-model",
  "verona-provider",
+ "verona-testkit",
  "verona-tokens",
  "verona-types",
  "wiremock",
@@ -8199,7 +8209,6 @@ name = "verona-tokens"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "blake3",
  "ctok-rs",
  "futures",
  "proptest",
@@ -8239,7 +8248,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
- "blake3",
  "chardetng",
  "encoding_rs",
  "globset",
@@ -8325,6 +8333,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]

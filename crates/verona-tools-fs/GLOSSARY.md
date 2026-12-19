@@ -16,7 +16,7 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   Replacing a whole file needs a whole-file record; a
   `ReadRange::DocumentView` (PDF pages, notebook cells) never counts as one.
 - **File snapshot**: `FileSnapshot`, a file's modification time, length and
-  `ContentDigest` as a tool saw it. It is not a file checkpoint; see
+  [content digest](../../GLOSSARY.md#digests) as a tool saw it. It is not a file checkpoint; see
   [snapshot](../../GLOSSARY.md#other-words-with-more-than-one-meaning).
 - **Text format**: `TextFormat` (`crates/verona-tools-fs/src/text.rs`), the
   encoding, byte order mark and `LineEnding` that `decode` found, so that

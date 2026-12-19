@@ -31,7 +31,7 @@ use verona_decision::{
         score::report,
     },
     mode::Threshold,
-    subq::MODEL,
+    subq::{MODEL, SubqTimeout},
 };
 use verona_types::time::{Clock, SystemClock, Timestamp};
 
@@ -92,8 +92,8 @@ pub(crate) struct Args {
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=3))]
     attempts: u32,
     /// Deadline per live batch including backoff.
-    #[arg(long, default_value_t = 15000, value_parser = clap::value_parser!(u64).range(1..=60000))]
-    timeout_ms: u64,
+    #[arg(long, default_value = "15000")]
+    timeout_ms: SubqTimeout,
     /// Offline development or calibration sweep, together with --min-confidence.
     #[arg(long, requires = "min_confidence")]
     min_probability: Option<Threshold>,
@@ -110,7 +110,7 @@ struct Limits {
     tokens: u64,
     concurrency: u16,
     attempts: u32,
-    timeout_ms: u64,
+    timeout_ms: SubqTimeout,
     /// When live execution stops. The log's run header keeps it as
     /// `--stop-unix` gave it, in whole seconds since the Unix epoch.
     #[serde(default, with = "unix_secs")]
@@ -421,6 +421,22 @@ mod tests {
     }
 
     #[test]
+    fn the_timeout_takes_the_subq_range() -> Result<()> {
+        let timeout = |value| parse(&["--timeout-ms", value]);
+        assert_eq!(parse(&[])?.timeout_ms.get(), 15_000);
+        assert_eq!(timeout("1")?.timeout_ms.get(), 1);
+        assert_eq!(timeout("60000")?.timeout_ms.get(), 60_000);
+        for value in ["0", "60001", "1.5"] {
+            let error = timeout(value).unwrap_err().to_string();
+            assert!(
+                error.contains("expected a whole number of milliseconds from 1 to 60000"),
+                "{value}: {error}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn stop_unix_is_read_once_and_logged_as_whole_seconds() -> Result<()> {
         let stop = Timestamp::from_unix_secs(1_797_072_600);
         assert_eq!(parse(&["--stop-unix", "1797072600"])?.stop_unix, Some(stop));
@@ -434,7 +450,7 @@ mod tests {
             tokens: 1,
             concurrency: 1,
             attempts: 1,
-            timeout_ms: 1,
+            timeout_ms: SubqTimeout::new(1).expect("in range"),
             stop_unix: Some(stop),
         };
         let header = serde_json::to_value(limits)?;
