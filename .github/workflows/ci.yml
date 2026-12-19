@@ -69,16 +69,7 @@ jobs:
       # of the clippy.toml check.
       - name: Lint the grammar and script feature subsets
         if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          for features in "" bash python rust structural; do
-            echo "::group::verona-syntax with ${features:-no} features"
-            cargo clippy -p verona-syntax --no-default-features ${features:+--features "$features"} --all-targets --locked -- -D warnings
-            echo "::endgroup::"
-          done
-          echo "::group::verona-script with no features"
-          cargo clippy -p verona-script --no-default-features --all-targets --locked -- -D warnings
-          echo "::endgroup::"
+        run: bash .github/scripts/clippy-feature-subsets.sh
       # A clippy.toml path that no longer resolves is only a warning, even
       # under -D warnings, and would quietly lift its ban.
       - name: Fail if a clippy.toml path no longer resolves
