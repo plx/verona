@@ -26,9 +26,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Take times and ids from a `Clock` and `IdGen` the caller chose. The
   store's own lifecycle events use the `ProjectStore`'s
   (`ProjectStore::with_clock`, `ProjectStore::with_ids`).
-- Every call can block, on fsync or up to `DEFAULT_BUSY_TIMEOUT` on a
-  lock, so async code calls it on a blocking thread. Today the session
-  writer does not (#793).
+- Run store calls on a blocking thread. A call can wait on fsync or up to
+  `DEFAULT_BUSY_TIMEOUT` for a lock. Engine writer turns use `off_workers`
+  in `crates/verona-core/src/api/engine/blocking.rs`.
 
 ## Types
 

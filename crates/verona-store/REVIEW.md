@@ -41,6 +41,8 @@ to `verona-store`.
   events (`commit_lifecycle`, `src/sessions.rs`) take the `ProjectStore`'s
   clock and ids, never `SystemClock` or `SystemIdGen` directly. Today the
   `Journal` trait takes `session: &str` (#763).
-- Every store call can block: it fsyncs, and SQLite waits up to
-  `DEFAULT_BUSY_TIMEOUT` (5 s) for a lock. Async code makes the call on a
-  blocking thread. Today the session writer does not (#793).
+- Store calls run on a blocking thread, including engine writer turns
+  through [`off_workers`](../verona-core/src/api/engine/blocking.rs).
+  A call can wait on fsync or up to `DEFAULT_BUSY_TIMEOUT` (5 s) for
+  a SQLite lock. Check [the remaining lock scope](../verona-core/REVIEW.md)
+  separately (#793).
