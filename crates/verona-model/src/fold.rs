@@ -49,7 +49,7 @@
 use crate::cut::{LegalCut, ProtocolRules};
 use crate::entry::{ContextEntry, EntryBody};
 use crate::id::{AttemptId, CheckpointId, EntryId, IdGen, ObjectRef, ProjectionId, RevisionId};
-use crate::outcome::{ContractResult, Outcome, Projection, Rung};
+use crate::outcome::{Outcome, Projection, Rung};
 use crate::policy::TransitionCost;
 use crate::refs::{EntryRef, EventRef};
 use crate::revision::Trigger;
@@ -60,7 +60,7 @@ use crate::scope::{
 use crate::state::SessionState;
 use crate::transition::{
     ContextTransition, LifecycleDecision, NewEntry, TransitionDraft, TransitionError,
-    TransitionOperation, derive_context,
+    TransitionOperation, check_contract, derive_context,
 };
 
 /// A request to fold a range of the live context into a retroactive scope's
@@ -320,13 +320,7 @@ pub(crate) fn check(
             "must close as completed, failed, or abandoned",
         ));
     }
-    if outcome
-        .contract_check
-        .as_ref()
-        .is_some_and(|check| check.result == ContractResult::Unmet)
-    {
-        return Err(TransitionError::ContractUnmet(outcome.id));
-    }
+    check_contract(outcome)?;
 
     // The result first, then carried copies from the covered range, then a
     // copy of each entry after it, in order.
