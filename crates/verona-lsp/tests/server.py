@@ -46,7 +46,8 @@ while (msg := receive()) is not None:
         notifications.append([method, params])
     elif "--eof-diagnostic" in sys.argv and method == "textDocument/didOpen":
         doc = params["textDocument"]
-        lines = doc["text"].splitlines()
+        # LSP recognizes only CR, LF and CRLF. Keep the final line even when empty.
+        lines = doc["text"].replace("\r\n", "\n").replace("\r", "\n").split("\n")
         end = {"line": len(lines) - 1, "character": len(lines[-1].encode("utf-16-le")) // 2}
         point = {"range": {"start": end, "end": end}, "message": "at EOF", "severity": 1}
         send(method="textDocument/publishDiagnostics",

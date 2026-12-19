@@ -173,11 +173,20 @@ async fn a_server_that_never_publishes_fails_instead_of_reporting_nothing() {
 async fn a_diagnostic_at_eof_displays_the_same_end_as_a_symbol_preview() {
     let (_dir, root) = workspace();
     let mut feedback = feedback(&root, "python3", &[SERVER, "--eof-diagnostic"], 5000);
-    let file = root.join("end.diag");
-    let baseline = feedback.before(file.clone()).await.unwrap().unwrap();
-    fs::write(file, "🚩 def greet\r\nbody\rheading\n🍵 target").unwrap();
-    let report = feedback.after(baseline).await.unwrap().unwrap();
-    assert_eq!(report.messages, ["4:10 error: at EOF"]);
+    for (name, text, end) in [
+        ("mixed", "🚩 def greet\r\nbody\rheading\n🍵 target", "4:10"),
+        ("crlf", "end\r\n", "2:1"),
+        ("cr", "end\r", "2:1"),
+        ("lf", "end\n", "2:1"),
+        ("empty", "", "1:1"),
+        ("separator", "x\u{2028}🍵", "1:5"),
+    ] {
+        let file = root.join(format!("{name}.diag"));
+        let baseline = feedback.before(file.clone()).await.unwrap().unwrap();
+        fs::write(file, text).unwrap();
+        let report = feedback.after(baseline).await.unwrap().unwrap();
+        assert_eq!(report.messages, [format!("{end} error: at EOF")], "{name}");
+    }
 }
 
 #[tokio::test]
