@@ -20,7 +20,7 @@ use verona_provider::{
     request::{CanonicalRequest, RequestItem},
 };
 use verona_provider_cloud::bedrock::Bedrock;
-use verona_types::ModelId;
+use verona_types::{BlockIndex, ModelId};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
 const PROFILE: &str = "us.anthropic.claude-sonnet-4-6";
@@ -323,7 +323,7 @@ async fn stream_exception_after_a_partial_reply_preserves_the_service_error_clas
     let mut frames = stream(&client(&server.uri()), CancellationToken::new());
     while let Some(frame) = frames.next().await {
         if let Err(ProviderError::StreamInterrupted { cause, decoded }) = frame {
-            assert_eq!(decoded.incomplete, [0]);
+            assert_eq!(decoded.incomplete, [BlockIndex::FIRST]);
             assert!(!format!("{cause:?}").contains("fixture-private"));
             assert!(
                 matches!(*cause, ProviderError::RateLimited { .. }),
@@ -359,7 +359,7 @@ async fn interruption_keeps_only_the_events_already_decoded() {
             panic!("expected a partial result");
         };
         assert_eq!(*decoded, observed.snapshot());
-        assert_eq!(decoded.incomplete, [0]);
+        assert_eq!(decoded.incomplete, [BlockIndex::FIRST]);
         assert_eq!(matches!(*cause, ProviderError::Cancelled), cancelled);
         assert!(frames.next().await.is_none());
     }

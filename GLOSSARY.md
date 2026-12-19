@@ -932,6 +932,8 @@ by line, so every row keeps this format:
 | Baseline token count, from an offline estimator before calibration | `BaselineTokens` | `crates/verona-types/src/tokens.rs` |  | a decimal number |  |
 | Billed token count, in the provider's units: usage, bills and limits | `BilledTokens` | `crates/verona-types/src/tokens.rs` |  | a decimal number |  |
 | Billed token counts for one response | `Usage` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) |  |  |
+| Index of a content block in one streamed response, and its position in the finished output, in provider events and client events alike | `BlockIndex` | `crates/verona-types/src/index.rs` |  | a plain integer from 0, at most `u32::MAX` |  |
+| Index of a summary part in a reasoning block | `SummaryPartIndex` | `crates/verona-types/src/index.rs` |  | a plain integer from 0, at most `u32::MAX` |  |
 | An amount of US dollars, finite and not negative | `Usd` | `crates/verona-types/src/money.rs` |  | a bare number, such as `0.75` |  |
 | A price in US dollars per million tokens, finite and not negative | `UsdPerMTok` | `crates/verona-types/src/money.rs` |  | a bare number, such as `3.0` |  |
 | Whole millionths of a US dollar, the unit of cost budgets | `MicroUsd` | `crates/verona-types/src/money.rs` |  | a bare integer, such as `500000` |  |

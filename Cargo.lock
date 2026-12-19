@@ -7433,6 +7433,7 @@ dependencies = [
  "verona-model",
  "verona-protocol",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]

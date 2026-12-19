@@ -114,7 +114,7 @@ use verona_provider::event::{
     DecodedResponse, Delta, ProviderEvent, ResponseAccumulator, StopReason, Usage,
 };
 use verona_provider::request::CanonicalRequest;
-use verona_types::{ModelId, ToolCallId};
+use verona_types::{BlockIndex, ModelId, SummaryPartIndex, ToolCallId};
 
 /// The adapter id a [`ScriptedProvider`] reports by default.
 pub const ADAPTER_ID: &str = "scripted";
@@ -620,7 +620,7 @@ impl Turn {
             model: Some(self.model.unwrap_or_else(|| model.as_str().to_owned())),
         }));
 
-        let mut next_index = 0;
+        let mut next_index = BlockIndex::FIRST;
         let mut called_tool = false;
         let mut failed = false;
         for step in steps {
@@ -629,7 +629,7 @@ impl Turn {
                     called_tool |= matches!(block, ContentBlock::ToolCall(_));
                     let events = block_events(next_index, block, chunking);
                     plan.extend(events.into_iter().map(Planned::Event));
-                    next_index += 1;
+                    next_index = after(next_index);
                 }
                 Step::RawToolCall {
                     id,
@@ -644,13 +644,13 @@ impl Turn {
                         argument_deltas(&arguments, chunking),
                     );
                     plan.extend(events.into_iter().map(Planned::Event));
-                    next_index += 1;
+                    next_index = after(next_index);
                 }
                 Step::Usage(usage) => plan.push_back(Planned::Event(ProviderEvent::Usage(usage))),
                 Step::Delay(delay) => plan.push_back(Planned::Delay(delay)),
                 Step::Event(event) => {
                     if let ProviderEvent::BlockStart { index, .. } = &event {
-                        next_index = index + 1;
+                        next_index = after(*index);
                     }
                     plan.push_back(Planned::Event(event));
                 }
@@ -704,8 +704,20 @@ fn cut_after(plan: &mut VecDeque<Planned>, events: usize, error: ProviderError) 
     plan.push_back(Planned::Fail(error));
 }
 
+/// The block index after `index`. Scripts are written by hand and never come
+/// near the last block index.
+#[expect(
+    clippy::expect_used,
+    reason = "a script is test data written by hand, so one that runs past the last block index fails the test"
+)]
+fn after(index: BlockIndex) -> BlockIndex {
+    index
+        .checked_next()
+        .expect("a script stays below the last block index")
+}
+
 /// The events that stream `block` as block `index`.
-fn block_events(index: usize, block: ContentBlock, chunking: Chunking) -> Vec<ProviderEvent> {
+fn block_events(index: BlockIndex, block: ContentBlock, chunking: Chunking) -> Vec<ProviderEvent> {
     match block {
         ContentBlock::Text(text) => {
             let mut deltas: Vec<Delta> = chunking
@@ -735,7 +747,7 @@ fn block_events(index: usize, block: ContentBlock, chunking: Chunking) -> Vec<Pr
                 .into_iter()
                 .map(|text| Delta::Reasoning { text })
                 .collect();
-            for (part, summary) in reasoning.summary.iter().enumerate() {
+            for (part, summary) in SummaryPartIndex::all().zip(&reasoning.summary) {
                 let mut pieces = chunking.split(summary);
                 if pieces.is_empty() {
                     // An empty part still has to exist.
@@ -784,7 +796,7 @@ fn argument_deltas(text: &str, chunking: Chunking) -> Vec<Delta> {
         .collect()
 }
 
-fn streamed(index: usize, start: ContentBlock, deltas: Vec<Delta>) -> Vec<ProviderEvent> {
+fn streamed(index: BlockIndex, start: ContentBlock, deltas: Vec<Delta>) -> Vec<ProviderEvent> {
     let mut events = Vec::with_capacity(deltas.len() + 2);
     events.push(ProviderEvent::BlockStart {
         index,
@@ -1384,7 +1396,7 @@ mod tests {
             .map(|event| event.expect("ok"))
             .collect();
         let text = |text: &str| ProviderEvent::BlockDelta {
-            index: 0,
+            index: BlockIndex::FIRST,
             delta: Delta::Text { text: text.into() },
         };
         assert_eq!(
@@ -1395,13 +1407,15 @@ mod tests {
                     model: Some("scripted-model".into()),
                 },
                 ProviderEvent::BlockStart {
-                    index: 0,
+                    index: BlockIndex::FIRST,
                     block: ContentBlock::text(""),
                 },
                 text("Hell"),
                 text("o, w"),
                 text("orld"),
-                ProviderEvent::BlockStop { index: 0 },
+                ProviderEvent::BlockStop {
+                    index: BlockIndex::FIRST
+                },
                 ProviderEvent::Stop {
                     reason: StopReason::EndTurn,
                 },
@@ -1493,7 +1507,7 @@ mod tests {
                 matches!(
                     event,
                     Ok(ProviderEvent::BlockDelta {
-                        index: 0,
+                        index: BlockIndex::FIRST,
                         delta: Delta::ToolArguments { .. }
                     })
                 )
@@ -1540,11 +1554,16 @@ mod tests {
         assert_eq!(
             events[1],
             Ok(ProviderEvent::BlockStart {
-                index: 0,
+                index: BlockIndex::FIRST,
                 block: block.into(),
             })
         );
-        assert_eq!(events[2], Ok(ProviderEvent::BlockStop { index: 0 }));
+        assert_eq!(
+            events[2],
+            Ok(ProviderEvent::BlockStop {
+                index: BlockIndex::FIRST
+            })
+        );
     }
 
     #[tokio::test]
@@ -1636,7 +1655,7 @@ mod tests {
         };
         assert_eq!(**cause, network());
         assert_eq!(decoded.blocks, [ContentBlock::text("abcdef")]);
-        assert_eq!(decoded.incomplete, [0]);
+        assert_eq!(decoded.incomplete, [BlockIndex::FIRST]);
 
         // Interrupting before any event is a plain failure.
         let provider = one(Turn::new().text("x").interrupt_after(0, network()));
@@ -1709,12 +1728,14 @@ mod tests {
     #[tokio::test]
     async fn raw_events_pass_through_and_move_the_index() {
         let raw = ProviderEvent::BlockStart {
-            index: 0,
+            index: BlockIndex::FIRST,
             block: ContentBlock::text("whole"),
         };
         let provider = one(Turn::new()
             .event(raw)
-            .event(ProviderEvent::BlockStop { index: 0 })
+            .event(ProviderEvent::BlockStop {
+                index: BlockIndex::FIRST,
+            })
             .text("next"));
         let response = respond(&provider, &request()).await.expect("ok");
         assert_eq!(

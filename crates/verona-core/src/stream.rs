@@ -91,15 +91,15 @@ fn live_update(
     Some(match event {
         ProviderEvent::BlockStart { index, block } => Ephemeral::BlockStarted {
             invocation,
-            index: (*index).try_into().ok()?,
+            index: *index,
             part: output_part(block),
         },
         ProviderEvent::BlockStop { index } => Ephemeral::BlockStopped {
             invocation,
-            index: (*index).try_into().ok()?,
+            index: *index,
         },
         ProviderEvent::BlockDelta { index, delta } => {
-            let index = (*index).try_into().ok()?;
+            let index = *index;
             match delta {
                 Delta::Text { text } => Ephemeral::TextDelta {
                     invocation,

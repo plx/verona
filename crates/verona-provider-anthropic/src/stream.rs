@@ -139,7 +139,7 @@ use verona_provider::adapter::ProviderStream;
 use verona_provider::error::{ErrorDetail, EventSequenceError, ProviderError};
 use verona_provider::event::{Delta, ProviderEvent, RawEvent, StopReason, Usage};
 use verona_provider::sse::{SseDecoder, SseEvent, decoded_stream};
-use verona_types::ServerToolCallId;
+use verona_types::{BlockIndex, ServerToolCallId};
 
 use crate::error::{AnthropicErrorType, classify, error_code};
 
@@ -165,10 +165,11 @@ pub struct StreamDecoder {
     /// The request id from the response headers, for errors.
     request_id: Option<String>,
     phase: Phase,
-    /// The blocks started so far, by the API's index.
+    /// The blocks started so far, by the API's own index: the wire index,
+    /// which counts unknown blocks too and is never a block index.
     blocks: HashMap<u64, Slot>,
-    /// The canonical index of the next mapped block.
-    next_index: usize,
+    /// The block index of the next mapped block.
+    next_index: BlockIndex,
     /// The latest stop reason the API reported.
     stop: Option<StopReason>,
 }
@@ -199,8 +200,8 @@ struct Slot {
 enum Target {
     /// A canonical block.
     Block {
-        /// Its canonical index.
-        index: usize,
+        /// Its block index.
+        index: BlockIndex,
         /// The deltas it takes.
         accepts: Accepts,
     },
@@ -433,17 +434,26 @@ impl StreamDecoder {
     ) -> Result<bool, ProviderError> {
         self.require_open("content_block_start")?;
         let start: WireBlockStart = self.parse(data, "content_block_start")?;
-        if self.blocks.contains_key(&start.index) {
-            return Err(self.malformed(format_args!("block {} started twice", start.index)));
+        if self.blocks.contains_key(&start.wire_index) {
+            return Err(self.malformed(format_args!("block {} started twice", start.wire_index)));
         }
         let decoded = decode_block(&start.content_block).map_err(|error| {
-            self.malformed(format_args!("block {} is not valid: {error}", start.index))
+            self.malformed(format_args!(
+                "block {} is not valid: {error}",
+                start.wire_index
+            ))
         })?;
         let mut lossless = only_known(&start.extra, &["type"]);
         let target = if let Some(decoded) = decoded {
             lossless &= decoded.lossless;
             let index = self.next_index;
-            self.next_index += 1;
+            let Some(next) = index.checked_next() else {
+                return Err(self.malformed(format_args!(
+                    "too many blocks: no block index is left for block {}",
+                    start.wire_index
+                )));
+            };
+            self.next_index = next;
             events.push(ProviderEvent::BlockStart {
                 index,
                 block: decoded.block,
@@ -458,7 +468,7 @@ impl StreamDecoder {
             Target::Raw
         };
         self.blocks.insert(
-            start.index,
+            start.wire_index,
             Slot {
                 target,
                 stopped: false,
@@ -475,7 +485,7 @@ impl StreamDecoder {
         self.require_open("content_block_delta")?;
         let event: WireBlockDelta = self.parse(data, "content_block_delta")?;
         let Target::Block { index, accepts } =
-            self.open_block(event.index, "content_block_delta", false)?
+            self.open_block(event.wire_index, "content_block_delta", false)?
         else {
             return Ok(false);
         };
@@ -492,7 +502,7 @@ impl StreamDecoder {
             return Err(self.malformed(format_args!(
                 "a {kind} arrived for {} block {}",
                 accepts.block(),
-                event.index
+                event.wire_index
             )));
         }
         let mut wire: WireDelta = self.parse(&event.delta, kind)?;
@@ -514,7 +524,7 @@ impl StreamDecoder {
         let Some(delta) = delta else {
             return Err(self.malformed(format_args!(
                 "a {kind} for block {} has no content",
-                event.index
+                event.wire_index
             )));
         };
         events.push(ProviderEvent::BlockDelta { index, delta });
@@ -529,7 +539,7 @@ impl StreamDecoder {
         self.require_open("content_block_stop")?;
         let stop: WireBlockStop = self.parse(data, "content_block_stop")?;
         let Target::Block { index, .. } =
-            self.open_block(stop.index, "content_block_stop", true)?
+            self.open_block(stop.wire_index, "content_block_stop", true)?
         else {
             return Ok(false);
         };
@@ -565,7 +575,7 @@ impl StreamDecoder {
             .blocks
             .iter()
             .filter(|(_, slot)| matches!(slot.target, Target::Block { .. }) && !slot.stopped)
-            .map(|(index, _)| *index)
+            .map(|(wire_index, _)| *wire_index)
             .collect();
         if !open.is_empty() {
             open.sort_unstable();
@@ -609,8 +619,13 @@ impl StreamDecoder {
 
     /// The target of a started block that has not stopped, stopping it if
     /// `stop` is set.
-    fn open_block(&mut self, index: u64, event: &str, stop: bool) -> Result<Target, ProviderError> {
-        let problem = match self.blocks.get_mut(&index) {
+    fn open_block(
+        &mut self,
+        wire_index: u64,
+        event: &str,
+        stop: bool,
+    ) -> Result<Target, ProviderError> {
+        let problem = match self.blocks.get_mut(&wire_index) {
             Some(slot) if !slot.stopped => {
                 slot.stopped |= stop;
                 return Ok(slot.target);
@@ -619,7 +634,7 @@ impl StreamDecoder {
             None => "never started",
         };
         Err(self.malformed(format_args!(
-            "{event} arrived for block {index}, which {problem}"
+            "{event} arrived for block {wire_index}, which {problem}"
         )))
     }
 
@@ -1050,7 +1065,9 @@ struct WireOutputDetails {
 
 #[derive(Debug, Deserialize)]
 struct WireBlockStart {
-    index: u64,
+    /// The API's index of the block, a wire index.
+    #[serde(rename = "index")]
+    wire_index: u64,
     content_block: Value,
     #[serde(flatten)]
     extra: Extra,
@@ -1058,7 +1075,9 @@ struct WireBlockStart {
 
 #[derive(Debug, Deserialize)]
 struct WireBlockDelta {
-    index: u64,
+    /// The API's index of the block, a wire index.
+    #[serde(rename = "index")]
+    wire_index: u64,
     delta: Value,
     #[serde(flatten)]
     extra: Extra,
@@ -1066,7 +1085,9 @@ struct WireBlockDelta {
 
 #[derive(Debug, Deserialize)]
 struct WireBlockStop {
-    index: u64,
+    /// The API's index of the block, a wire index.
+    #[serde(rename = "index")]
+    wire_index: u64,
     #[serde(flatten)]
     extra: Extra,
 }
@@ -1561,7 +1582,7 @@ mod tests {
         assert_eq!(raws[3].data["delta"]["stop_details"]["category"], "cyber");
         // The canonical events still carry what they can.
         assert!(events.contains(&ProviderEvent::BlockStart {
-            index: 0,
+            index: BlockIndex::FIRST,
             block: ToolCallBlock::new("toolu_1", "read", json!({})).into(),
         }));
         assert!(events.iter().any(|event| matches!(
@@ -1814,8 +1835,31 @@ mod tests {
             };
             assert!(expected(&cause), "{kind}: {cause:?}");
             assert_eq!(decoded.blocks, [ContentBlock::text("Hi")]);
-            assert_eq!(decoded.incomplete, [0]);
+            assert_eq!(decoded.incomplete, [BlockIndex::FIRST]);
         }
+    }
+
+    #[test]
+    fn a_block_past_the_last_block_index_is_malformed() {
+        let mut decoder = StreamDecoder::new();
+        decoder.decode(&message_start()).expect("a valid start");
+        decoder.next_index = BlockIndex::new(u32::MAX - 1);
+        let text = json!({"type": "text", "text": ""});
+        assert_eq!(
+            decoder
+                .decode(&block_start(0, &text))
+                .expect("a valid block"),
+            [ProviderEvent::BlockStart {
+                index: BlockIndex::new(u32::MAX - 1),
+                block: ContentBlock::text(""),
+            }]
+        );
+        let error = decoder
+            .decode(&block_start(1, &text))
+            .expect_err("no block index is left");
+        let detail = error.detail().expect("a detail");
+        assert_eq!(detail.code.as_deref(), Some(MALFORMED_STREAM));
+        assert!(detail.message.contains("too many blocks"), "{detail:?}");
     }
 
     #[test]
@@ -1950,24 +1994,24 @@ mod tests {
         )
     }
 
-    fn block_start(index: u64, block: &Value) -> SseEvent {
+    fn block_start(wire_index: u64, block: &Value) -> SseEvent {
         sse(
             "content_block_start",
-            &json!({"type": "content_block_start", "index": index, "content_block": block}),
+            &json!({"type": "content_block_start", "index": wire_index, "content_block": block}),
         )
     }
 
-    fn block_delta(index: u64, delta: &Value) -> SseEvent {
+    fn block_delta(wire_index: u64, delta: &Value) -> SseEvent {
         sse(
             "content_block_delta",
-            &json!({"type": "content_block_delta", "index": index, "delta": delta}),
+            &json!({"type": "content_block_delta", "index": wire_index, "delta": delta}),
         )
     }
 
-    fn block_stop(index: u64) -> SseEvent {
+    fn block_stop(wire_index: u64) -> SseEvent {
         sse(
             "content_block_stop",
-            &json!({"type": "content_block_stop", "index": index}),
+            &json!({"type": "content_block_stop", "index": wire_index}),
         )
     }
 

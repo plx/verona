@@ -43,6 +43,7 @@
 //! use serde_json::json;
 //! use verona_model::id::{IdGen, InvocationId, SequentialIdGen, Seq, SessionId};
 //! use verona_protocol::event::{ClientEvent, Durable, DurableEvent, Ephemeral, EphemeralEvent};
+//! use verona_types::BlockIndex;
 //! use verona_types::time::Timestamp;
 //!
 //! let ids = SequentialIdGen::new();
@@ -51,7 +52,7 @@
 //!
 //! let delta = ClientEvent::from(EphemeralEvent::new(
 //!     session,
-//!     Ephemeral::TextDelta { invocation, index: 0, text: "Hi".into() },
+//!     Ephemeral::TextDelta { invocation, index: BlockIndex::FIRST, text: "Hi".into() },
 //! ));
 //! assert_eq!(delta.seq(), None);
 //! assert_eq!(
@@ -88,7 +89,7 @@ use verona_model::id::{
     AttemptId, EventId, InvocationId, MessageId, OperationId, OutcomeId, ScopeId, Seq, SessionId,
 };
 use verona_model::scope::ClosureDisposition;
-use verona_types::{ModelId, ProviderId, RoleId, time::Timestamp};
+use verona_types::{BlockIndex, ModelId, ProviderId, RoleId, SummaryPartIndex, time::Timestamp};
 
 use crate::command::{CommandId, Control, Effort, InputPart};
 
@@ -649,7 +650,9 @@ pub enum Ephemeral {
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The block's position in the finished output.
-        index: u32,
+        #[cfg_attr(test, ts(as = "u32"))]
+        #[schemars(with = "u32")]
+        index: BlockIndex,
         /// The block as it arrived.
         part: OutputPart,
     },
@@ -660,7 +663,9 @@ pub enum Ephemeral {
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The block's position in the finished output.
-        index: u32,
+        #[cfg_attr(test, ts(as = "u32"))]
+        #[schemars(with = "u32")]
+        index: BlockIndex,
     },
     /// A fragment of the JSON arguments for a tool call.
     ToolArgumentsDelta {
@@ -669,7 +674,9 @@ pub enum Ephemeral {
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The tool call's block.
-        index: u32,
+        #[cfg_attr(test, ts(as = "u32"))]
+        #[schemars(with = "u32")]
+        index: BlockIndex,
         /// The fragment, which can end in the middle of a JSON token.
         json: String,
     },
@@ -680,9 +687,13 @@ pub enum Ephemeral {
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The reasoning block.
-        index: u32,
+        #[cfg_attr(test, ts(as = "u32"))]
+        #[schemars(with = "u32")]
+        index: BlockIndex,
         /// The summary part in that block.
-        part: usize,
+        #[cfg_attr(test, ts(as = "usize"))]
+        #[schemars(with = "usize")]
+        part: SummaryPartIndex,
         /// The new text.
         text: String,
     },
@@ -694,7 +705,9 @@ pub enum Ephemeral {
         invocation: InvocationId,
         /// The output part the text extends: its index in the finished
         /// event's `output`.
-        index: u32,
+        #[cfg_attr(test, ts(as = "u32"))]
+        #[schemars(with = "u32")]
+        index: BlockIndex,
         /// The new text.
         text: String,
     },
@@ -706,7 +719,9 @@ pub enum Ephemeral {
         invocation: InvocationId,
         /// The output part the text extends: its index in the finished
         /// event's `output`.
-        index: u32,
+        #[cfg_attr(test, ts(as = "u32"))]
+        #[schemars(with = "u32")]
+        index: BlockIndex,
         /// The new text.
         text: String,
     },
@@ -1419,7 +1434,7 @@ mod tests {
             ),
             ids.ephemeral(Ephemeral::BlockStarted {
                 invocation: ids.invocation,
-                index: 0,
+                index: BlockIndex::new(0),
                 part: OutputPart::Reasoning {
                     text: String::new(),
                     redacted: false,
@@ -1427,27 +1442,27 @@ mod tests {
             }),
             ids.ephemeral(Ephemeral::ReasoningSummaryDelta {
                 invocation: ids.invocation,
-                index: 0,
-                part: 0,
+                index: BlockIndex::new(0),
+                part: SummaryPartIndex::new(0),
                 text: "Planning the check.".into(),
             }),
             ids.ephemeral(Ephemeral::ReasoningDelta {
                 invocation: ids.invocation,
-                index: 0,
+                index: BlockIndex::new(0),
                 text: "The user wants".into(),
             }),
             ids.ephemeral(Ephemeral::BlockStopped {
                 invocation: ids.invocation,
-                index: 0,
+                index: BlockIndex::new(0),
             }),
             ids.ephemeral(Ephemeral::TextDelta {
                 invocation: ids.invocation,
-                index: 1,
+                index: BlockIndex::new(1),
                 text: "Running".into(),
             }),
             ids.ephemeral(Ephemeral::ToolArgumentsDelta {
                 invocation: ids.invocation,
-                index: 2,
+                index: BlockIndex::new(2),
                 json: "{".into(),
             }),
             ids.ephemeral(Ephemeral::UsageUpdated {
@@ -1947,7 +1962,7 @@ mod tests {
 
         let delta = ids.ephemeral(Ephemeral::TextDelta {
             invocation: ids.invocation,
-            index: 0,
+            index: BlockIndex::FIRST,
             text: "x".into(),
         });
         assert!(cursor.observe(&delta));

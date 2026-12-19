@@ -13,6 +13,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent},
 };
+use verona_types::BlockIndex;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,8 +114,8 @@ pub(super) struct Decoder {
     request_hash: blake3::Hash,
     calls: BTreeSet<String>,
     tokens: Tokens,
-    next: usize,
-    text: Option<usize>,
+    next: BlockIndex,
+    text: Option<BlockIndex>,
     visible: bool,
     started: bool,
     done: bool,
@@ -128,7 +129,7 @@ impl Decoder {
             request_hash: blake3::hash(&request.body),
             calls: BTreeSet::new(),
             tokens: Tokens::default(),
-            next: 0,
+            next: BlockIndex::FIRST,
             text: None,
             visible: false,
             started: false,
@@ -143,11 +144,17 @@ impl Decoder {
         })
     }
 
-    fn start(&mut self, block: ContentBlock, events: &mut Vec<ProviderEvent>) -> usize {
+    fn start(
+        &mut self,
+        block: ContentBlock,
+        events: &mut Vec<ProviderEvent>,
+    ) -> Result<BlockIndex, ProviderError> {
         let index = self.next;
-        self.next += 1;
+        self.next = index
+            .checked_next()
+            .ok_or_else(|| self.broken("too many Gemini blocks"))?;
         events.push(ProviderEvent::BlockStart { index, block });
-        index
+        Ok(index)
     }
 
     fn close_text(&mut self, events: &mut Vec<ProviderEvent>) {
@@ -162,7 +169,7 @@ impl Decoder {
         signature: Option<String>,
         metadata: Value,
         events: &mut Vec<ProviderEvent>,
-    ) {
+    ) -> Result<(), ProviderError> {
         let block = ReasoningBlock {
             text,
             signature,
@@ -173,8 +180,9 @@ impl Decoder {
             binding: Some(ProviderBinding::model(PROVIDER, &self.model)),
             ..ReasoningBlock::default()
         };
-        let index = self.start(block.into(), events);
+        let index = self.start(block.into(), events)?;
         events.push(ProviderEvent::BlockStop { index });
+        Ok(())
     }
 
     fn call(
@@ -205,10 +213,10 @@ impl Decoder {
         let metadata = signature
             .as_ref()
             .map(|_| super::signed_part(super::function_call(&call)));
-        let index = self.start(call.into(), events);
+        let index = self.start(call.into(), events)?;
         events.push(ProviderEvent::BlockStop { index });
         if let Some(metadata) = metadata {
-            self.thought(String::new(), signature, metadata, events);
+            self.thought(String::new(), signature, metadata, events)?;
         }
         Ok(())
     }
@@ -234,8 +242,7 @@ impl Decoder {
                 } else {
                     json!({"kind":"thought"})
                 };
-                self.thought(text, signature, metadata, events);
-                Ok(())
+                self.thought(text, signature, metadata, events)
             }
             (Some(text), None, false) => {
                 // Unsigned SSE fragments form one visible block. A signed
@@ -253,9 +260,10 @@ impl Decoder {
                 });
                 if !empty {
                     self.visible = true;
-                    let index = self
-                        .text
-                        .unwrap_or_else(|| self.start(ContentBlock::text(""), events));
+                    let index = match self.text {
+                        Some(index) => index,
+                        None => self.start(ContentBlock::text(""), events)?,
+                    };
                     self.text = Some(index);
                     events.push(ProviderEvent::BlockDelta {
                         index,
@@ -264,7 +272,7 @@ impl Decoder {
                 }
                 if let Some(metadata) = metadata {
                     self.close_text(events);
-                    self.thought(String::new(), signature, metadata, events);
+                    self.thought(String::new(), signature, metadata, events)?;
                 }
                 Ok(())
             }
@@ -380,5 +388,46 @@ impl SseDecoder for Decoder {
 
     fn sequence_error(&self, _: EventSequenceError) -> ProviderError {
         self.broken("invalid Gemini event sequence")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use verona_provider::adapter::{AdapterInfo, SourceMap};
+    use verona_types::ModelId;
+
+    fn thought(text: &str) -> SseEvent {
+        let part = json!({"text": text, "thought": true});
+        SseEvent {
+            event: "message".into(),
+            data: json!({"candidates": [{"content": {"role": "model", "parts": [part]}}]})
+                .to_string(),
+            id: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_block_past_the_last_block_index_fails_the_stream() {
+        let frozen = LoweredRequest::new(
+            AdapterInfo::new(PROVIDER, "test"),
+            ModelId::new("gemini-4-carbon"),
+            b"{}".as_slice(),
+            SourceMap::new(),
+        );
+        let mut decoder = Decoder::new(&frozen, None);
+        decoder.next = BlockIndex::new(u32::MAX - 1);
+        let events = decoder.decode(&thought("a")).expect("a valid chunk");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ProviderEvent::BlockStart { index, .. } if *index == BlockIndex::new(u32::MAX - 1)
+        )));
+        let error = decoder
+            .decode(&thought("b"))
+            .expect_err("no block index is left");
+        assert_eq!(
+            error.detail().map(|detail| detail.message.as_str()),
+            Some("too many Gemini blocks")
+        );
     }
 }
