@@ -275,7 +275,7 @@ impl ProviderAdapter for Vertex {
             format!(
                 "v1-messages-{}-{}",
                 lower::ADAPTER_VERSION,
-                gemini::ADAPTER_VERSION
+                gemini::LOWER_REQUEST_VERSION
             ),
         )
     }

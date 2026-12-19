@@ -21,7 +21,7 @@ use verona_provider::{
         ToolDefinition,
     },
 };
-use verona_provider_compat::gemini::GeminiClient;
+use verona_provider_compat::gemini::{self, GeminiClient};
 use verona_types::{BilledTokens, MediaType, ReasoningEffort};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -467,17 +467,35 @@ async fn a_catalog_change_keeps_frozen_gemini_bytes_dispatchable() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(ANSWER, "text/event-stream"))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     let adapter = client(&server).with_catalog(catalog_with(Modality::Pdf));
     let request = with_part(pdf(None), false);
     let (frozen, _) = lower(&adapter, &request);
+    assert_eq!(frozen.adapter.version, "gemini-generate-content-v2");
+    // The transport profile still writes the original untitled PDF bytes.
+    let mut original = frozen.adapter.clone();
+    original.version = "gemini-generate-content-v1".into();
+    let old = gemini::lower_request(original, &request).unwrap();
+    assert_eq!(old.body, frozen.body);
     let changed = adapter.with_catalog(catalog_with(Modality::Image));
     assert!(changed.lower(&request).is_err());
     answer(&changed, frozen.clone()).await.unwrap();
+    answer(&changed, old.clone()).await.unwrap();
+    let mut unknown = old.clone();
+    unknown.adapter.version = "gemini-generate-content-v99".into();
+    let mut foreign = old;
+    foreign.adapter.id = "other".into();
+    for invalid in [unknown, foreign] {
+        assert!(matches!(
+            answer(&changed, invalid).await,
+            Err(ProviderError::InvalidRequest(_))
+        ));
+    }
     let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests[0].body, frozen.body);
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|sent| sent.body == frozen.body));
 }
 
 #[test]

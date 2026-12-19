@@ -25,7 +25,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Status fallbacks come from `verona-provider`. Today `chat::http_error` and
   `gemini::error::response` keep their own tables (#748).
 - A change in lowered bytes bumps that adapter's version, including
-  `open-responses-v1` when OpenAI's `lower_for` changes.
+  `open-responses-v1` when OpenAI's `lower_for` changes. Bump
+  `gemini::ADAPTER_VERSION` for native Google and
+  `gemini::LOWER_REQUEST_VERSION` for `gemini::lower_request`.
 - The host's provider name is the [adapter id](../../GLOSSARY.md#provider)
   (`AdapterId`), extras key and quota scope. `with_http` validates it, and
   Open Responses refuses `openai`.

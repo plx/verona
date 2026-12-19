@@ -154,7 +154,13 @@ impl GeminiClient {
         request: &LoweredRequest,
         credentials: &Credentials,
     ) -> Result<reqwest::Request, ProviderError> {
-        if request.adapter != self.info()
+        // Version 1 bodies are already frozen. Send them verbatim, even if
+        // the current catalog would reject the corresponding input.
+        if request.adapter.id != *GOOGLE_ADAPTER
+            || !matches!(
+                request.adapter.version.as_str(),
+                ORIGINAL_VERSION | ADAPTER_VERSION
+            )
             || !request.headers.is_empty()
             || !valid_model(request.model.as_str())
         {
@@ -200,8 +206,14 @@ fn valid_model(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-/// Protocol revision shared with transports using the same Gemini wire format.
-pub const ADAPTER_VERSION: &str = "gemini-generate-content-v1";
+const ORIGINAL_VERSION: &str = "gemini-generate-content-v1";
+
+/// Native Google lowering with catalog media checks and titled tool files.
+pub const ADAPTER_VERSION: &str = "gemini-generate-content-v2";
+
+/// Revision of [`lower_request`] embedded by Vertex. This profile keeps the
+/// original inline media rules independently of the native Google catalog.
+pub const LOWER_REQUEST_VERSION: &str = ORIGINAL_VERSION;
 
 /// The `GenerateContent` profile for transports such as Vertex. Native
 /// Google additionally checks the session catalog for image and PDF input.

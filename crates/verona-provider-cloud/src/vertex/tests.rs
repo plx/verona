@@ -823,6 +823,13 @@ async fn google_managed_claude_loads_manuals_and_keeps_ordinary_system_messages(
 async fn vertex_gemini_keeps_its_own_inline_media_support() {
     let server = MockServer::start().await;
     let client = local(&server, Rotating::default());
+    assert_eq!(
+        client.info().version,
+        format!(
+            "v1-messages-{}-gemini-generate-content-v1",
+            lower::ADAPTER_VERSION
+        )
+    );
     let mut request = question(GEMINI);
     let capabilities = client.capabilities(&request.model);
     assert!(capabilities.images && capabilities.documents);
