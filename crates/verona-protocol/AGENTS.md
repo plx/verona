@@ -46,12 +46,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `DurableEvent.recorded_at_ms` is a `Timestamp` that the schema and the
   bindings describe as `i64`.
 - Role, provider and model fields use `verona_types::{RoleId, ProviderId,
-  ModelId}` with `#[schemars(with = "String")]` and
-  `#[cfg_attr(test, ts(as = "String"))]`, so the schema and bindings keep
-  a plain string.
-- Block and summary-part indices are `verona-types`' `BlockIndex` and
-  `SummaryPartIndex`. Their fields keep `schemars(with = ...)` and
-  `ts(as = ...)`, so the schema formats stay `uint32` and `uint`.
+  ModelId}`, and block and summary-part indices `BlockIndex` and
+  `SummaryPartIndex`. Each keeps `#[schemars(with = ...)]` and
+  `#[cfg_attr(test, ts(as = ...))]`, so the schema and bindings keep a
+  plain string, `uint32` or `uint`.
 
 ## Tests
 
