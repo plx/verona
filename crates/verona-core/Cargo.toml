@@ -53,6 +53,7 @@ toml = { workspace = true }
 
 [dev-dependencies]
 verona-decision = { workspace = true, features = ["replay", "test-support"] }
+verona-provider-compat = { workspace = true }
 verona-script = { workspace = true, features = ["monty"] }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }

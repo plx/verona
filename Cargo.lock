@@ -7632,6 +7632,7 @@ dependencies = [
  "verona-protocol",
  "verona-provider",
  "verona-provider-anthropic",
+ "verona-provider-compat",
  "verona-provider-openai",
  "verona-roles",
  "verona-sandbox",

@@ -2110,23 +2110,102 @@ mod tests {
         assert!(rendered.contains("second page text") && !rendered.contains("base64"));
     }
 
+    // A 1x1 PNG.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmz8AAAAASUVORK5CYII=";
+
+    fn png_image(media_type: MediaType) -> ContentBlock {
+        ContentBlock::Image(verona_content::block::ImageBlock {
+            source: MediaSource::Base64 {
+                media_type,
+                data: PNG.into(),
+            },
+        })
+    }
+
+    #[test]
+    fn chat_gets_a_notice_but_a_later_capable_invocation_gets_the_original_tool_image() {
+        use verona_content::block::ToolResultBlock;
+        use verona_permissions::provenance::TOOL_NOTICE;
+        use verona_provider::adapter::Transformation;
+        use verona_provider_compat::chat::ChatClient;
+
+        let mut fixture = Fixture::new();
+        fixture.add(&Item::text(Role::User, "Check the chart."));
+        fixture.add(&enter_call());
+        let image = png_image(MediaType::IMAGE_PNG);
+        let result = ToolResultBlock::error(
+            "call_enter",
+            vec![
+                ContentBlock::text("Before"),
+                image.clone(),
+                ContentBlock::text("After"),
+            ],
+        );
+        let receipt = fixture.add(&Item::user(vec![result.into()]));
+        let chat = ChatClient::new("lab", "https://example.invalid/v1").unwrap();
+        let prepared = fixture
+            .prepare_with(&NoHooks, &chat)
+            .expect("Chat can continue");
+        let body: Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
+        let sent = &body["messages"][3];
+        assert_eq!(sent["role"], "tool");
+        assert_eq!(sent["tool_call_id"], "call_enter");
+        assert_eq!(
+            sent["content"],
+            format!(
+                "Tool execution failed.\n{TOOL_NOTICE}\nBefore\n[Tool image omitted because this model does not support image input]\nAfter"
+            )
+        );
+        assert_eq!(prepared.entry_at("/messages/3"), Some(receipt));
+        let changes: Vec<Transformation> = serde_json::from_slice(&load_object(
+            &fixture.store,
+            &prepared.input.reported_transformations_ref.unwrap(),
+        ))
+        .unwrap();
+        assert!(changes.contains(&Transformation {
+            source: entry_source(receipt),
+            block: Some(0),
+            change: Change::Converted {
+                reason: "Replaced tool image for a model without image input (part 2)".into(),
+            },
+        }));
+
+        let capable = ScriptedProvider::new(Script::new().capabilities(Capabilities {
+            images: true,
+            ..Capabilities::default()
+        }));
+        let prepared = fixture.prepare_with(&NoHooks, &capable).unwrap();
+        let ContentBlock::ToolResult(result) = &prepared.request.items[2].item.content[0] else {
+            panic!("expected tool result")
+        };
+        assert_eq!(result.content[2], image);
+        assert!(result.is_error);
+    }
+
+    #[test]
+    fn chat_still_rejects_a_direct_user_image() {
+        let mut fixture = Fixture::new();
+        fixture.add(&Item::user(vec![png_image(MediaType::IMAGE_PNG)]));
+        let chat =
+            verona_provider_compat::chat::ChatClient::new("lab", "https://example.invalid/v1")
+                .unwrap();
+        assert!(matches!(
+            fixture.prepare_with(&NoHooks, &chat),
+            Err(PrepareError::Lower(LowerError::Unsupported { what }))
+                if what == "Chat Completions content block image"
+        ));
+    }
+
     #[test]
     fn a_tool_image_typed_image_png_in_uppercase_prepares_for_an_anthropic_model() {
-        use verona_content::block::{ImageBlock, ToolResultBlock};
-        // A 1x1 PNG.
-        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmz8AAAAASUVORK5CYII=";
+        use verona_content::block::ToolResultBlock;
         let mut fixture = Fixture::new();
         fixture.add(&Item::user(vec![ContentBlock::text("Show the chart.")]));
         fixture.add(&Item::assistant(vec![
             ToolCallBlock::new("chart", "enter", json!({})).into(),
         ]));
         // As an MCP server may type it.
-        let image = ContentBlock::Image(ImageBlock {
-            source: MediaSource::Base64 {
-                media_type: MediaType::new("image/PNG").unwrap(),
-                data: PNG.into(),
-            },
-        });
+        let image = png_image(MediaType::new("image/PNG").unwrap());
         fixture.add(&Item::user(vec![
             ToolResultBlock::new("chart", vec![image.clone()]).into(),
         ]));
