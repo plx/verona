@@ -14,6 +14,29 @@ use wiremock::{
     matchers::{method, path},
 };
 
+#[test]
+fn endpoints_are_checked_before_building_a_client() {
+    let configured = |endpoint: &str| {
+        serde_json::from_value::<LocalConfig>(json!({
+            "endpoint": endpoint, "model": "classifier"
+        }))
+    };
+    for url in [
+        "http://private.example/chat",
+        "https://example.org/proxy/chat",
+    ] {
+        assert_eq!(configured(url).unwrap().endpoint.as_str(), url);
+    }
+    for url in [
+        "file:///private",
+        "https://user:private@example.org/",
+        "https://example.org/?private",
+        "http://localhost/chat#private",
+    ] {
+        assert!(!configured(url).unwrap_err().to_string().contains("private"));
+    }
+}
+
 fn backend(server: &MockServer) -> LocalBackend {
     let config: LocalConfig = serde_json::from_value(json!({
         "endpoint": format!("{}/private/v1/chat/completions", server.uri()), "model":"fixture-classifier",

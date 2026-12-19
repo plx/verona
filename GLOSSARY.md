@@ -111,12 +111,13 @@ also reject queries and fragments.
 
 | Policy | Use | Plain HTTP |
 | --- | --- | --- |
-| `ApiRoot` | Anthropic Messages, OpenAI and Open Responses, Chat Completions | Any host, including a configured proxy |
+| `ApiRoot` | Anthropic Messages, OpenAI and Open Responses, Chat Completions and local decisions | Any host, including a configured proxy |
 | `TlsOrLoopback` | Gemini, Azure `ResourceOrigin` | Loopback only. Azure further requires an IP literal for HTTP and an Azure resource host for HTTPS |
 | `LocalApiRoot` | Local discovery and local Chat Completions | Loopback only, including HTTPS. Both require a `/v1` root |
 | `Otlp` | `OtlpEndpoint` for trace export | Any host |
 | `SearchEndpoint` | SearXNG in `verona-tools-web`, with the web tools' text and host checks | Loopback only |
 | `OAuthUrl` | OAuth authorization, device, token, verification and registration endpoints. Queries allowed | Loopback only |
+| `HookUrl` | Native HTTP handlers. Queries allowed | Any host |
 
 `EnvSnapshot::base_url` (`crates/verona-config/src/env_snapshot.rs`) returns
 the provider's checked root or a `BaseUrlError` naming its variable.

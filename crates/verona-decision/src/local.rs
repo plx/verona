@@ -5,17 +5,20 @@ use std::{collections::BTreeMap, fmt::Write};
 
 use async_trait::async_trait;
 use minijinja::{Environment, UndefinedBehavior};
-use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::time::Instant;
-use verona_config::{load::Config, schema::DECISION};
+use verona_config::{
+    load::{Config, ConfigError},
+    schema::DECISION,
+};
 use verona_provider::{
     adapter::Credentials,
     http::{BodyError, HttpClient, HttpConfig, HttpError},
     ratelimit::TokenBudget,
 };
+use verona_types::{HttpEndpoint, endpoint::ApiRoot};
 
 use crate::{
     answer::DecisionAnswer,
@@ -49,7 +52,7 @@ pub(super) struct DecisionSection<L, S = serde::de::IgnoredAny, J = serde::de::I
 #[serde(deny_unknown_fields)]
 pub struct LocalConfig {
     /// Full HTTP(S) chat-completions endpoint, including the API mount path.
-    pub endpoint: String,
+    pub endpoint: HttpEndpoint<ApiRoot>,
     /// Model ID as advertised by the server.
     pub model: String,
     /// Optional system instruction replacing the default single-letter contract.
@@ -75,8 +78,8 @@ fn unit_temperature() -> f64 {
 pub enum LocalError {
     /// Layered configuration was malformed.
     #[error(transparent)]
-    Config(#[from] verona_config::load::ConfigError),
-    /// An invalid endpoint, model, template or temperature.
+    Config(#[from] ConfigError),
+    /// An invalid model, template or temperature.
     #[error("invalid local decision configuration: {0}")]
     Invalid(&'static str),
     /// The HTTP client could not be initialized.
@@ -89,7 +92,6 @@ pub enum LocalError {
 #[derive(Debug)]
 pub struct LocalBackend {
     http: HttpClient,
-    endpoint: Url,
     config: LocalConfig,
     templates: Environment<'static>,
     name: String,
@@ -101,18 +103,6 @@ impl LocalBackend {
     /// # Errors
     /// Rejects invalid configuration and malformed prompt templates.
     pub fn new(config: LocalConfig, http: HttpClient) -> Result<Self, LocalError> {
-        let endpoint = Url::parse(&config.endpoint).map_err(|_| LocalError::Invalid("endpoint"))?;
-        if !matches!(endpoint.scheme(), "http" | "https")
-            || endpoint.host().is_none()
-            || !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-            || endpoint.query().is_some()
-            || endpoint.fragment().is_some()
-        {
-            return Err(LocalError::Invalid(
-                "expected an HTTP(S) endpoint without credentials, query or fragment",
-            ));
-        }
         if config.model.trim().is_empty() {
             return Err(LocalError::Invalid("empty model ID"));
         }
@@ -135,7 +125,6 @@ impl LocalBackend {
         let name = format!("local/{}", config.model);
         Ok(Self {
             http,
-            endpoint,
             config,
             templates,
             name,
@@ -150,7 +139,8 @@ impl LocalBackend {
     pub fn from_config(config: &Config) -> Result<Option<Self>, LocalError> {
         let host = config.host_settings()?;
         let local = host
-            .section::<DecisionSection<LocalConfig>>(&DECISION)?
+            .section::<DecisionSection<LocalConfig>>(&DECISION)
+            .map_err(ConfigError::without_override_value)?
             .and_then(|s| s.local);
         local
             .map(|settings| Self::new(settings, HttpClient::new(HttpConfig::default())?))
@@ -205,7 +195,7 @@ impl LocalBackend {
         let budget = TokenBudget::for_body(&body, Some(1));
         let request = self
             .http
-            .post(self.endpoint.clone())
+            .post(self.config.endpoint.as_url().clone())
             .header("Content-Type", "application/json")
             .body(body)
             .build()

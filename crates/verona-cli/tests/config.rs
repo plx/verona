@@ -152,6 +152,7 @@ fn rejected_urls_keep_the_key_and_location_without_the_override_value() {
     for key in [
         r#"chat_completions."local.dev".base_url"#,
         "web_search.searxng_url",
+        "decision.local.endpoint",
     ] {
         check_rejected_url(key);
     }

@@ -30,8 +30,9 @@ to `verona-hooks`.
   blocks the call by default; imported `PreToolUse` defaults to
   `continue`.
 - An error never includes a command, its arguments or a settings file's
-  contents (`config::Error`). Today `load` replaces the `Config::section` error
-  with a fixed message, losing key, file and line (#791), and `Handler::run`
+  contents (`config::Error`). Today `load` replaces `Config::section` errors
+  other than a bad URL with a fixed message, losing key, file and line
+  (#791), and `Handler::run`
   and `Registry::register` return `String` and `&'static str` (#790).
 - Every point and stop reason the README lists comes from a production path.
   Today only tests call `AgentLoop::end_session`, so `session_end` never fires

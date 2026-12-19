@@ -49,6 +49,32 @@ fn discover(root: &Path, trust: bool) -> Result<Registry, Error> {
     load(&config, root, root, true, Some(&root.join("user")))
 }
 
+#[test]
+fn http_urls_are_checked_during_hook_discovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let declaration = |url: &str| {
+        put(
+            root,
+            "user.toml",
+            format!(
+                "[[hooks.handlers]]\nname='test'\ntype='http'\nurl='{url}'\npoint='before_tool'\ntimeout_secs=5\n"
+            ),
+        );
+        discover(root, false)
+    };
+    assert!(declaration("http://example.invalid/hook?private=1").is_ok());
+    for invalid in [
+        "https://user:private@example.invalid/hook",
+        "https://example.invalid/hook#private",
+    ] {
+        let error = declaration(invalid).unwrap_err().to_string();
+        assert!(error.contains("hooks.handlers.url"), "{error}");
+        assert!(error.contains("user.toml:"), "{error}");
+        assert!(!error.contains("private"), "{error}");
+    }
+}
+
 fn names<'a>(r: &'a Registry, event: &Event) -> Vec<&'a str> {
     r.for_event(event)
         .into_iter()

@@ -51,12 +51,21 @@ pub trait EndpointPolicy: Clone {
     }
 }
 
-/// Anthropic, Responses and Chat API roots, including host-chosen HTTP proxies.
+/// Anthropic, Responses and Chat APIs, including local decision backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ApiRoot;
 
 impl EndpointPolicy for ApiRoot {
     const HTTP: PlainHttp = PlainHttp::Always;
+}
+
+/// HTTP hooks allow a query but never a fragment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HookUrl;
+
+impl EndpointPolicy for HookUrl {
+    const HTTP: PlainHttp = PlainHttp::Always;
+    const QUERY: bool = true;
 }
 
 /// Gemini and Azure roots. Azure also validates its resource host grammar.

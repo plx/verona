@@ -28,7 +28,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - An error never shows a command, its arguments or a settings file's text.
   Today `Handler::run` returns `String` and `Definition::register`
   `&'static str` (#790), and `load` drops the section error's key, file and
-  line (#791).
+  line for fields other than the HTTP URL (#791).
 - Every point and stop reason in `README.md` comes from a production path.
   Today only a library host fires `session_end`, as `README.md` says: the
   CLI cannot end a session (#399).
@@ -39,7 +39,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   uniqueness only within one `Point` in `Registry::register_when`
   (`crates/verona-hooks/src/handler.rs`).
 - A handler's `timeout_secs` is `Secs<1>` (`verona_types::Secs`), so a
-  zero fails at load. Hook URLs are `String` until #768.
+  zero fails at load. Read hook URLs as `HttpEndpoint<HookUrl>` in
+  `crates/verona-hooks/src/config.rs`.
 
 ## Tests
 

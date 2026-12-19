@@ -269,7 +269,9 @@ visible in the journal. See [bounded continuation](../crates/verona-hooks/README
 
 For a [native HTTP handler](../crates/verona-hooks/README.md#http-handlers),
 set `type = "http"` and `url = "https://example.org/hook"` in place of
-the command and its arguments. Use the same name, point and timeout
+the command and its arguments. Verona checks `hooks.handlers.url` when
+loading handlers. HTTP and HTTPS URLs may include a query but cannot
+include credentials or a fragment. Use the same name, point and timeout
 fields. HTTP also supports `scope_enter` and `scope_close`. The endpoint
 receives the full selected event, including any message or tool arguments.
 Choose a destination authorized to handle that content. For a native
@@ -794,6 +796,10 @@ In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imp
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
 
 ## Local decision models
+
+Verona checks `decision.local.endpoint` when it reads the host settings.
+Supply the full HTTP or HTTPS request URL, including its path. Omit
+credentials, queries and fragments.
 
 A host can score typed questions with a model served by vLLM or llama.cpp's OpenAI-compatible chat endpoint. Each option is assigned a single letter in the prompt. The backend requests the first position's token log probabilities and normalizes the available scores over the offered options. If any option is missing or the question exceeds the endpoint's 20-alternative limit, the decision escalates. This path uses no provider key or bundled model weights.
 
