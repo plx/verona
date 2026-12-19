@@ -15,7 +15,6 @@ test-support = []
 [dependencies]
 verona-types = { workspace = true }
 async-trait = { workspace = true }
-blake3 = { workspace = true }
 ctok-rs = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

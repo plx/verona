@@ -80,7 +80,7 @@ mod byte_size;
 pub use byte_size::{ApproximateByteSize, ByteSize};
 
 pub mod digest;
-pub use digest::{Blake3Digest, ParseDigestError};
+pub use digest::{Blake3Digest, ParseDigestError, ParseSpillHandleError, SpillHandle};
 
 mod duration;
 
