@@ -8,7 +8,7 @@ use verona_model::{
     invocation::{DispatchStatus, InvocationInput, InvocationProgress, InvocationProgressed},
     refs::ActorRef,
 };
-use verona_provider::adapter::SourceMap;
+use verona_provider::adapter::{AdapterInfo, SourceMap};
 use verona_store::{
     catalog::ModelIndexer,
     layout::{OBJECTS_DIR, ProjectStore},
@@ -24,7 +24,9 @@ async fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {
     let writer = Session::create(SessionEnv::new(store.clone(), store.objects().clone())).unwrap();
     let db = store.session_path(&writer.id());
     let provider = Arc::new(ScriptedProvider::new(
-        Script::new().turn(Turn::new().text("Recorded output.")),
+        Script::new()
+            .adapter_info(AdapterInfo::new("archived-adapter", "1"))
+            .turn(Turn::new().text("Recorded output.")),
     ));
     let mut agent = AgentLoop::start(
         writer,
@@ -96,6 +98,11 @@ async fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {
     let cold = SessionReader::open(&env, session_id).unwrap();
     assert_eq!(cold.invocation_at(id, prepared).unwrap().unwrap(), first);
     assert_eq!(cold.invocation_at(id, answered).unwrap().unwrap(), last);
+    // A standalone loop freezes no role resolution, like the oldest records.
+    // Only this case uses the adapter spelling for the provider registration.
+    let usage = cold.usage().unwrap();
+    assert_eq!(usage.invocations[&id].role.as_str(), "main");
+    assert_eq!(usage.invocations[&id].provider.as_str(), "archived-adapter");
     assert_eq!(cold.head().unwrap(), end);
     assert_eq!(provider.requests().len(), 1);
 }
