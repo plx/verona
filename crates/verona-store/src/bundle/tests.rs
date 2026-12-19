@@ -16,8 +16,12 @@ fn store(dir: &tempfile::TempDir, name: &str) -> ProjectStore {
 }
 
 fn put(store: &ProjectStore, media_type: &MediaType, bytes: &[u8]) -> ObjectRef {
-    let meta = store.objects().put(media_type, bytes).unwrap().meta;
-    ObjectRef::from_digest(*meta.digest.as_bytes())
+    store
+        .objects()
+        .put(media_type, bytes)
+        .unwrap()
+        .meta
+        .object_ref()
 }
 
 fn create(store: &ProjectStore, config: ObjectRef, title: String) -> SessionId {
@@ -76,8 +80,8 @@ proptest! {
         prop_assert_eq!(target.read_events(&id, Seq::ZERO).unwrap(), events);
         prop_assert_eq!(export(&target, id), bytes);
         prop_assert!(target.read_events(&other, Seq::ZERO).unwrap().is_empty());
-        prop_assert!(!target.objects().exists(&digest(private)).unwrap());
-        prop_assert_eq!(target.objects().get(&digest(catalog_ref)).unwrap(), source.objects().get(&digest(catalog_ref)).unwrap());
+        prop_assert!(!target.objects().exists(private.as_digest()).unwrap());
+        prop_assert_eq!(target.objects().get(catalog_ref.as_digest()).unwrap(), source.objects().get(catalog_ref.as_digest()).unwrap());
     }
 }
 
@@ -132,8 +136,8 @@ fn damaged_or_excess_records_never_publish_a_session_or_unrelated_object() {
         }
         assert!(target.import_session(&bytes[..]).is_err());
         assert_eq!(target.read_events(&id, Seq::ZERO).unwrap(), []);
-        assert!(!target.objects().exists(&digest(config)).unwrap());
-        assert!(!target.objects().exists(&digest(other_ref)).unwrap());
+        assert!(!target.objects().exists(config.as_digest()).unwrap());
+        assert!(!target.objects().exists(other_ref.as_digest()).unwrap());
     };
     for i in 0..records.len() {
         rejects(&records[..i]);
@@ -230,7 +234,7 @@ fn nested_runtime_receipts_include_their_typed_dependencies() {
     let retry = json_ref(&json!({"outcome":{"type":"retry_scheduled","error_ref":error}}));
     let spill = json_ref(&json!({
         "content": [], "decision": {}, "structured":{"trace_ref":foreign},
-        "truncation": {"handle":format!("spill:{}", digest(blob))}
+        "truncation": {"handle":format!("spill:{}", blob.as_digest())}
     }));
     // The same bytes also appear in an ordinary opaque field. The graph
     // must still traverse the edges from the richer typed positions.
@@ -264,7 +268,7 @@ fn corrupt_existing_bytes_prevent_publication_even_with_matching_metadata() {
     let id = create(&source, reference, "source".into());
     let bundle = export(&source, id);
     put(&target, &MediaType::JSON, b"{}");
-    let path = target.objects().object_path(&digest(reference));
+    let path = target.objects().object_path(reference.as_digest());
     let mut stored = std::fs::read(&path).unwrap();
     *stored.last_mut().unwrap() ^= 1;
     std::fs::write(path, stored).unwrap();
@@ -321,7 +325,7 @@ fn revoking_commands_carry_their_templates_and_unknown_actors_block_export() {
         source.load_session(id).unwrap()
     );
     assert_eq!(
-        target.objects().get(&digest(template)).unwrap().bytes,
+        target.objects().get(template.as_digest()).unwrap().bytes,
         b"revoke permission"
     );
     append_pair(serde_json::from_value(json!({"type":"future_host"})).unwrap());

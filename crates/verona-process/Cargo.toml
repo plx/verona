@@ -15,7 +15,9 @@ process-wrap = { workspace = true }
 tokio = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true }
+# `event` for `poll`, so that output capture can stop waiting on a pipe that
+# stays silent (#916).
+rustix = { workspace = true, features = ["event"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

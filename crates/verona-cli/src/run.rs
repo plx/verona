@@ -4,6 +4,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures::StreamExt;
 use serde_json::json;
 use std::io::{Read, Write};
+use verona_commands::command::CommandName;
 use verona_core::{
     api::{Engine, SessionReader},
     r#loop::{LoopStop, RunOutcome},
@@ -27,7 +28,7 @@ pub(crate) use setup::server_engine;
 enum RunInput {
     Message(Vec<InputPart>),
     Command {
-        name: String,
+        name: CommandName,
         arguments: Vec<String>,
         grants: Vec<String>,
     },
@@ -43,7 +44,7 @@ impl RunInput {
                 grants,
             } => Command::InvokeCommand {
                 session,
-                name,
+                name: name.into(),
                 arguments,
                 input: None,
                 grants,
@@ -466,11 +467,8 @@ mod tests {
         format: OutputFormat,
         limit: usize,
     ) -> (Exit, Vec<u8>) {
-        let root = std::env::temp_dir().join(format!(
-            "verona-run-scripted-{}",
-            SystemIdGen.next_id::<SessionId>()
-        ));
-        let store = Arc::new(ProjectStore::open(&root, Arc::new(ModelIndexer)).unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(ProjectStore::open(root.path(), Arc::new(ModelIndexer)).unwrap());
         let provider = Arc::new(ScriptedProvider::new(script));
         let project = SessionProjectAssigned {
             project_id: "test".into(),
@@ -502,7 +500,7 @@ mod tests {
         .unwrap();
         provider.assert_finished();
         drop(engine);
-        std::fs::remove_dir_all(root).unwrap();
+        root.close().unwrap();
         (exit, bytes)
     }
 

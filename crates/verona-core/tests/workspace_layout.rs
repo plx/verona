@@ -73,9 +73,9 @@ const TYPES_CRATE: &str = "verona-types";
 
 /// Dependencies of any kind that `verona-types` may use. None of them does
 /// I/O, and none is in the workspace. A later issue that needs another
-/// no-I/O dependency here (for example `blake3`, `url` or `secrecy`) adds it
-/// to this list in its own PR.
-const TYPES_ALLOWED: &[&str] = &["serde", "serde_json", "thiserror"];
+/// no-I/O dependency here (for example `url` or `secrecy`) adds it to this
+/// list in its own PR.
+const TYPES_ALLOWED: &[&str] = &["blake3", "serde", "serde_json", "thiserror"];
 
 /// `[workspace.dependencies]` entries that no member uses, each with the
 /// reason it stays. Cargo's `unused_workspace_dependencies` lint cannot exempt

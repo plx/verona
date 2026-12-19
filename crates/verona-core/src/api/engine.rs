@@ -79,7 +79,8 @@ pub struct EngineBuilder {
     commands: Arc<verona_commands::registry::Registry>,
     hooks: verona_hooks::Registry,
     child_limits: ChildLimits,
-    child_profiles: Option<BTreeMap<String, verona_commands::agent::Agent>>,
+    child_profiles:
+        Option<BTreeMap<verona_commands::agent::AgentName, verona_commands::agent::Agent>>,
     store: Arc<ProjectStore>,
     project: SessionProjectAssigned,
     setup: LoopSetup,
@@ -879,12 +880,15 @@ impl SessionHandle {
                 grants,
                 ..
             } => {
-                let template = self.inner.commands.template(&name).ok_or_else(|| {
-                    invalid(format!(
-                        "unknown local command /{}",
-                        name.trim_start_matches('/')
-                    ))
-                })?;
+                // The protocol carries the name as the user typed it, so it
+                // is parsed here, at the engine's edge.
+                let name = verona_commands::command::CommandName::from_typed(&name)
+                    .map_err(|error| invalid(format!("invalid command name {name:?}: {error}")))?;
+                let template = self
+                    .inner
+                    .commands
+                    .template(name.as_str())
+                    .ok_or_else(|| invalid(format!("unknown local command /{name}")))?;
                 let call =
                     crate::commands::Prepared::new(template, &arguments, input.as_deref(), grants)
                         .map_err(invalid)?;

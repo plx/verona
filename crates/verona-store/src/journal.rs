@@ -677,40 +677,14 @@ impl<T: fmt::Display> ToSql for SqlText<T> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Barrier};
     use std::thread;
 
-    use verona_types::time::{Clock as _, SystemClock};
-
     use super::*;
 
-    /// A directory under the system temp dir, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let unique = format!(
-                "verona-store-journal-{}-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed),
-                SystemClock.now().as_millis(),
-            );
-            let path = std::env::temp_dir().join(unique);
-            std::fs::create_dir_all(&path).expect("create temp dir");
-            Self(path)
-        }
-
-        fn db(&self) -> PathBuf {
-            self.0.join("journal.sqlite")
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    /// The journal database in `dir`.
+    fn db(dir: &tempfile::TempDir) -> PathBuf {
+        dir.path().join("journal.sqlite")
     }
 
     /// The test session numbered `n`.
@@ -986,9 +960,9 @@ mod tests {
 
     #[test]
     fn dropped_transaction_on_a_shared_file_leaves_nothing_behind() {
-        let dir = TempDir::new();
-        let writer = SqliteJournal::open(&dir.db()).expect("open writer");
-        let reader = SqliteJournal::open(&dir.db()).expect("open reader");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let writer = SqliteJournal::open(&db(&dir)).expect("open writer");
+        let reader = SqliteJournal::open(&db(&dir)).expect("open reader");
         let s = session(1);
 
         let _ = writer.append_with(&s, Seq::ZERO, &[event(1)], &mut |_, _| {
@@ -998,7 +972,7 @@ mod tests {
         });
         drop(writer);
 
-        let reopened = SqliteJournal::open(&dir.db()).expect("reopen");
+        let reopened = SqliteJournal::open(&db(&dir)).expect("reopen");
         assert_eq!(reopened.head(&s).expect("head"), Seq::ZERO);
         assert_eq!(reopened.read(&s, Seq::ZERO).expect("read"), Vec::new());
     }
@@ -1033,15 +1007,15 @@ mod tests {
 
     #[test]
     fn events_survive_reopening_the_file() {
-        let dir = TempDir::new();
+        let dir = tempfile::tempdir().expect("create temp dir");
         let s = session(1);
         {
-            let journal = SqliteJournal::open(&dir.db()).expect("open");
+            let journal = SqliteJournal::open(&db(&dir)).expect("open");
             journal
                 .append(&s, Seq::ZERO, &[event(1), event(2)])
                 .expect("append");
         }
-        let journal = SqliteJournal::open(&dir.db()).expect("reopen");
+        let journal = SqliteJournal::open(&db(&dir)).expect("reopen");
         assert_eq!(journal.head(&s).expect("head"), Seq::new(2));
         assert_eq!(
             ids(&journal.read(&s, Seq::ZERO).expect("read")),
@@ -1101,9 +1075,9 @@ mod tests {
 
     #[test]
     fn concurrent_writers_on_one_file_exactly_one_wins() {
-        let dir = TempDir::new();
+        let dir = tempfile::tempdir().expect("create temp dir");
         let journals: Vec<_> = (0..4)
-            .map(|_| Arc::new(SqliteJournal::open(&dir.db()).expect("open")))
+            .map(|_| Arc::new(SqliteJournal::open(&db(&dir)).expect("open")))
             .collect();
         let winners = race(&journals, 25);
         assert!(winners.iter().all(|&count| count == 1), "{winners:?}");

@@ -276,7 +276,8 @@ mod tests {
 
     #[test]
     fn blocking_watch_waits_for_the_completed_in_place_edit() {
-        let path = std::env::temp_dir().join(format!("verona-watch-{}.toml", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
         fs::write(&path, "[profiles.fast.sample]\nlimit=10").unwrap();
         let mut watcher =
             ConfigWatcher::new(Loader::new().user_file(&path).profile("fast")).unwrap();

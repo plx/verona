@@ -231,9 +231,10 @@ mod env_tests {
 
     #[test]
     fn harness_homes_follow_the_snapshot_home_and_its_absolute_overrides() {
-        let home = std::env::temp_dir().join("home");
-        let claude = std::env::temp_dir().join("claude");
-        let codex = std::env::temp_dir().join("codex");
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let home = dir.path().join("home");
+        let claude = dir.path().join("claude");
+        let codex = dir.path().join("codex");
         let snapshot =
             |pairs: &[(&str, &OsStr)]| EnvSnapshot::from_pairs(pairs.iter().copied(), &[]);
         assert_eq!(

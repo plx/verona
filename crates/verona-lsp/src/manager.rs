@@ -341,11 +341,16 @@ async fn executable(
     if let Some((installer, args)) = def.install.split_first().filter(|_| allow_install) {
         let program = locate(Path::new(installer), search)
             .ok_or_else(|| RegistryError::Missing(installer.into()))?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a host's installer runs in the system temporary directory, outside any checkout"
+        )]
+        let outside = std::env::temp_dir();
         // On timeout the process manager kills the installer's whole tree.
         // It removes only the built-in credential names, so also remove the
         // registry's, which include configured aliases.
         let mut spec = CommandSpec::program(program, args)
-            .cwd(std::env::temp_dir())
+            .cwd(outside)
             .timeout(limit);
         for name in secret_env.names() {
             spec = spec.env_remove(name);

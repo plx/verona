@@ -91,7 +91,7 @@ async fn native_assessments_preserve_workspace_provenance_on_reopen() {
         else {
             panic!("expected one recorded assessment");
         };
-        assert_eq!(request.point.as_str(), APPROVAL_ASSESSMENT);
+        assert_eq!(request.point, APPROVAL_ASSESSMENT);
         assert_eq!(request.config.purpose, Purpose::ApprovalAssessment);
         assert!(request.config.shadow);
         let input = request.capture.as_ref().unwrap().input.as_ref().unwrap();
@@ -280,12 +280,10 @@ async fn plan_mode_prohibition_survives_export_even_when_the_backend_suggests_el
 #[tokio::test]
 async fn a_protected_path_overrides_allow_and_explicit_review_in_the_frozen_packet() {
     use verona_decision::eval::Restriction;
-    use verona_model::id::{IdGen, SessionId, SystemIdGen};
     use verona_tools_fs::{read::ReadTool, state::FileStateTracker};
 
-    let id: SessionId = SystemIdGen.next_id();
-    let root = std::env::temp_dir().join(format!("shadow-path-{id}"));
-    std::fs::create_dir(&root).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
     std::fs::write(root.join("private.key"), "fixture").unwrap();
     for (rule, matcher) in [
         (
@@ -297,7 +295,7 @@ async fn a_protected_path_overrides_allow_and_explicit_review_in_the_frozen_pack
             Disposition::Escalated,
         ),
     ] {
-        let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&root).unwrap());
+        let env: SharedEnvironment = Arc::new(LocalEnvironment::new(root).unwrap());
         let turn = Turn::new().tool_call("r", "read", json!({"path": "private.key"}));
         let mut agent = agent(
             two_turns(turn, "r"),
@@ -322,7 +320,7 @@ async fn a_protected_path_overrides_allow_and_explicit_review_in_the_frozen_pack
         assert_eq!(report["cases"][0]["assessment"]["route"], "deny");
         assert_eq!(case.input.restriction, Restriction::Deny);
     }
-    std::fs::remove_dir_all(root).unwrap();
+    tmp.close().unwrap();
 }
 
 #[tokio::test]

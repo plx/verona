@@ -50,16 +50,17 @@ Shared terms, including the two command ids, and the Types table are in the
   - `StopReason`, `Usage` and `ErrorKind` from the provider's `StopReason`,
     `Usage` and `ProviderError` (`crates/verona-core/src/stream.rs`),
     dropping a refusal's category and explanation.
-  - `ToolContent`, `Rendering` and `Disposition` from the tools and model
-    types (`crates/verona-core/src/api/transcript.rs`). `Disposition` goes
-    through a serde JSON round trip, so a new variant fails at run time; no
-    issue in the epic changes that.
+  - `ToolContent` and `Rendering` from the tools types
+    (`crates/verona-core/src/api/transcript.rs`), through matches that name
+    every variant.
+  - `Disposition` from the model's `ClosureDisposition`, through a `From`
+    impl beside it (`crates/verona-protocol/src/event.rs`) that names every
+    variant, so a new one fails to compile.
 - **Approval shapes**: only `PendingApproval`
   (`crates/verona-protocol/src/wire.rs`) is built in production, from
   permissions' `ApprovalRequest` (`crates/verona-core/src/api/engine/wire.rs`).
-  `Durable::ApprovalRequested` and `ApprovalResolved`, and the types they
-  carry, are in the schema but built only in this crate's tests. No issue
-  in the epic changes this.
+  The durable event stream has no approval events, so a replay shows only
+  their effect on each tool call ([protocol docs](../../docs/protocol.md)).
 - **Capability**: an optional feature named as a string in `initialize`
   (`crates/verona-protocol/src/wire/rpc.rs`): `live_previews` (ephemeral
   events), `pending_approvals` (adds `session/answer_approval`) or
