@@ -28,7 +28,7 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::glob::{
-    environment, limit_arg, parse_args, refuse_agent_ignored, resolve_dir, run_blocking,
+    WalkLimit, environment, parse_args, refuse_agent_ignored, resolve_dir, run_blocking,
     walk_errors_notice, walk_options,
 };
 use crate::ignore::IgnoreOptions;
@@ -43,11 +43,11 @@ pub struct ListConfig {
     pub ignore: IgnoreOptions,
     /// How many levels a call lists when it does not set `depth`.
     pub default_depth: usize,
-    /// The most levels a call may ask for. Deeper requests are lowered to it.
+    /// The most levels a call visits. Deeper requests are lowered to it.
     pub max_depth: usize,
     /// How many entries a call returns when it does not set `limit`.
     pub default_limit: usize,
-    /// The most entries a call may ask for. Larger requests are lowered to
+    /// The most entries a call returns. Larger requests are lowered to
     /// it.
     pub max_limit: usize,
     /// The most directory entries one call visits. A walk that reaches it
@@ -73,9 +73,17 @@ impl Default for ListConfig {
 /// The call context must carry an `Arc<dyn Environment>` with host files
 /// because the walk reads the local file system directly to
 /// apply ignore rules as it goes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ListTool {
     config: ListConfig,
+    depth: WalkLimit,
+    limit: WalkLimit,
+}
+
+impl Default for ListTool {
+    fn default() -> Self {
+        Self::with_config(ListConfig::default())
+    }
 }
 
 impl ListTool {
@@ -86,9 +94,18 @@ impl ListTool {
     }
 
     /// A list tool with these settings.
+    ///
+    /// # Panics
+    /// A host must supply positive defaults and maxima for depth and entry count.
     #[must_use]
     pub const fn with_config(config: ListConfig) -> Self {
-        Self { config }
+        let depth = WalkLimit::new(config.default_depth, config.max_depth);
+        let limit = WalkLimit::new(config.default_limit, config.max_limit);
+        Self {
+            config,
+            depth,
+            limit,
+        }
     }
 
     /// The tool's settings.
@@ -104,9 +121,9 @@ impl ListTool {
 struct ListArgs {
     #[serde(default)]
     path: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "WalkLimit::argument")]
     depth: Option<usize>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "WalkLimit::argument")]
     limit: Option<usize>,
     #[serde(default)]
     include_ignored: bool,
@@ -144,24 +161,8 @@ impl Tool for ListTool {
                     "type": "string",
                     "description": "The directory to list, absolute or relative to the workspace root. Defaults to the workspace root.",
                 },
-                "depth": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": self.config.max_depth,
-                    "description": format!(
-                        "How many levels to list; 1 lists only the directory's own entries. Defaults to {}.",
-                        self.config.default_depth
-                    ),
-                },
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": self.config.max_limit,
-                    "description": format!(
-                        "The most entries to return. Defaults to {}.",
-                        self.config.default_limit
-                    ),
-                },
+                "depth": self.depth.schema("How many levels to list. A depth of 1 lists only the directory's own entries."),
+                "limit": self.limit.schema("The most entries to return."),
                 "include_ignored": {
                     "type": "boolean",
                     "description": "Also list hidden entries and entries excluded by .gitignore or .ignore files. Defaults to false.",
@@ -212,12 +213,8 @@ impl Tool for ListTool {
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let args: ListArgs = parse_args(args)?;
-        let depth = match args.depth {
-            Some(0) => return Err(ToolError::invalid_arguments("`depth` must be at least 1")),
-            Some(depth) => depth.min(self.config.max_depth),
-            None => self.config.default_depth.min(self.config.max_depth),
-        };
-        let limit = limit_arg(args.limit, self.config.default_limit, self.config.max_limit)?;
+        let depth = self.depth.resolve("depth", args.depth)?;
+        let limit = self.limit.resolve("limit", args.limit)?;
 
         let env = environment(ctx)?;
         let path_arg = args.path.as_deref().unwrap_or(".");
@@ -673,14 +670,100 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "walk defaults and ceilings must be positive")]
+    fn walk_limits_reject_a_zero_host_default_before_registration() {
+        let _ = ListTool::with_config(ListConfig {
+            default_depth: 0,
+            ..ListConfig::default()
+        });
+    }
+
+    #[test]
     fn definition_is_read_only_and_schema_matches_config() {
         let definition = tool().definition();
         assert_eq!(definition.name, "list");
         assert_eq!(definition.meta, ToolMeta::read_only());
         assert_eq!(
             definition.input_schema["properties"]["depth"]["maximum"],
-            10
+            usize::MAX
         );
         assert!(definition.output_schema.is_some());
+    }
+
+    #[tokio::test]
+    async fn walk_limits_agree_with_the_compiled_schema_and_bound_the_results() {
+        use crate::glob::{GlobConfig, GlobTool};
+        use verona_tools::validate::CompiledSchema;
+
+        let repo = Workspace::new();
+        for file in [
+            "a.txt",
+            "b.txt",
+            "c.txt",
+            "dir/inner.txt",
+            "dir/sub/deep.txt",
+        ] {
+            repo.write(file, "");
+        }
+        let ctx = context(repo.path());
+        let glob = GlobTool::with_config(GlobConfig {
+            ignore: hermetic(),
+            max_limit: 2,
+            ..GlobConfig::default()
+        });
+        let list = ListTool::with_config(ListConfig {
+            ignore: hermetic(),
+            max_limit: 2,
+            default_depth: 5,
+            max_depth: 2,
+            ..ListConfig::default()
+        });
+        let cases: [(&dyn Tool, _, _, _); 3] = [
+            (&glob, "limit", json!({"pattern":"*.txt"}), "paths"),
+            (&list, "limit", json!({}), "entries"),
+            (&list, "depth", json!({}), "depth"),
+        ];
+        for (tool, field, base, output) in cases {
+            let schema = tool.input_schema();
+            let compiled = CompiledSchema::compile(&schema).unwrap();
+            for (value, expected) in [
+                (None, Some(2)),
+                (Some(json!(0)), None),
+                (Some(json!(1)), Some(1)),
+                (Some(json!(2)), Some(2)),
+                (Some(json!(3)), Some(2)),
+                (Some(json!(usize::MAX)), Some(2)),
+                (Some(json!(1.0)), Some(1)),
+                (Some(json!(0.0)), None),
+                (Some(json!(5e1)), Some(2)),
+                (Some(json!(1.5)), None),
+                (Some(json!(-1)), None),
+                (Some(json!("1")), None),
+                (Some(Value::Null), None),
+                (Some(json!(2.0_f64.powi(64))), None),
+                (Some(json!(1e30)), None),
+            ] {
+                let mut args = base.clone();
+                if let Some(value) = value {
+                    args[field] = value;
+                }
+                let valid = compiled.validate(&args).is_ok();
+                let result = tool.call(&ctx, args.clone()).await;
+                assert_eq!(valid, result.is_ok(), "{} {args}: {result:?}", tool.name());
+                assert_eq!(valid, expected.is_some(), "{} {args}", tool.name());
+                if let Some(n) = expected {
+                    let data = result.unwrap().structured.unwrap();
+                    if field == "depth" {
+                        assert_eq!(data[output], n);
+                        assert_eq!(data["total"], if n == 1 { 4 } else { 6 });
+                    } else {
+                        assert_eq!(data[output].as_array().unwrap().len(), n);
+                    }
+                }
+            }
+            let description = schema["properties"][field]["description"].as_str().unwrap();
+            assert!(description.contains("Defaults to 2."), "{description}");
+            assert!(description.contains("above 2 are clamped"), "{description}");
+        }
     }
 }

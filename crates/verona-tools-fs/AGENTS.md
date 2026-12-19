@@ -24,6 +24,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `TextFormat::encode`, and refuse a `lossy` decode.
 - Never read or change a path marked `IgnoreStatus::AgentIgnored`. Today
   only `glob`, `list` and `grep` check it (#745).
+- Use `WalkLimit` (`crates/verona-tools-fs/src/glob.rs`) for glob and list
+  result counts and list depth. Accept positive counts that fit `usize` in
+  new schemas and enforce the host ceiling when walking.
 - A new or renamed tool joins each `verona-core` name list that REVIEW.md
   names, or silently loses that check (#765, #766).
 - Model-facing text is stable: the read tool's line prefix and

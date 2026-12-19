@@ -30,7 +30,7 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use globset::{GlobBuilder, GlobMatcher};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use verona_exec::env::{EnvError, Environment, FileKind};
@@ -80,7 +80,7 @@ pub struct GlobConfig {
     pub ignore: IgnoreOptions,
     /// How many paths a call returns when it does not set `limit`.
     pub default_limit: usize,
-    /// The most paths a call may ask for. Larger requests are lowered to it.
+    /// The most paths a call returns. Larger requests are lowered to it.
     pub max_limit: usize,
     /// The most directory entries one call visits. A walk that reaches it
     /// stops, and the result says it may be incomplete.
@@ -103,9 +103,16 @@ impl Default for GlobConfig {
 /// The call context must carry an `Arc<dyn Environment>` with host files
 /// because the walk reads the local file system directly to
 /// apply ignore rules as it goes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct GlobTool {
     config: GlobConfig,
+    limit: WalkLimit,
+}
+
+impl Default for GlobTool {
+    fn default() -> Self {
+        Self::with_config(GlobConfig::default())
+    }
 }
 
 impl GlobTool {
@@ -116,9 +123,13 @@ impl GlobTool {
     }
 
     /// A glob tool with these settings.
+    ///
+    /// # Panics
+    /// A host must supply a positive default and maximum result count.
     #[must_use]
     pub const fn with_config(config: GlobConfig) -> Self {
-        Self { config }
+        let limit = WalkLimit::new(config.default_limit, config.max_limit);
+        Self { config, limit }
     }
 
     /// The tool's settings.
@@ -135,7 +146,7 @@ struct GlobArgs {
     pattern: String,
     #[serde(default)]
     path: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "WalkLimit::argument")]
     limit: Option<usize>,
     #[serde(default)]
     sort: GlobSort,
@@ -181,15 +192,7 @@ impl Tool for GlobTool {
                     "type": "string",
                     "description": "The directory to search, absolute or relative to the workspace root. Defaults to the workspace root.",
                 },
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": self.config.max_limit,
-                    "description": format!(
-                        "The most paths to return. Defaults to {}.",
-                        self.config.default_limit
-                    ),
-                },
+                "limit": self.limit.schema("The most paths to return."),
                 "sort": {
                     "type": "string",
                     "enum": ["path", "modified"],
@@ -248,7 +251,7 @@ impl Tool for GlobTool {
                 ToolError::invalid_arguments(format!("`pattern` is not a valid glob: {err}"))
             })?
             .compile_matcher();
-        let limit = limit_arg(args.limit, self.config.default_limit, self.config.max_limit)?;
+        let limit = self.limit.resolve("limit", args.limit)?;
 
         let env = environment(ctx)?;
         let path_arg = args.path.as_deref().unwrap_or(".");
@@ -467,17 +470,67 @@ pub(crate) fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T,
     serde_json::from_value(args).map_err(|err| ToolError::invalid_arguments(err.to_string()))
 }
 
-/// Applies a call's `limit` argument: the default when absent, lowered to
-/// the maximum when larger, and an error when zero.
-pub(crate) fn limit_arg(
-    requested: Option<usize>,
+/// A host ceiling bounds the walk. The schema accepts any positive count
+/// that fits the argument type, even when the walk will stop earlier (#1016).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WalkLimit {
     default: usize,
-    max: usize,
-) -> Result<usize, ToolError> {
-    match requested {
-        Some(0) => Err(ToolError::invalid_arguments("`limit` must be at least 1")),
-        Some(limit) => Ok(limit.min(max)),
-        None => Ok(default.min(max)),
+    cap: usize,
+}
+
+impl WalkLimit {
+    pub(crate) const fn new(default: usize, cap: usize) -> Self {
+        assert!(
+            default > 0 && cap > 0,
+            "walk defaults and ceilings must be positive"
+        );
+        Self {
+            default: if default < cap { default } else { cap },
+            cap,
+        }
+    }
+
+    pub(crate) fn schema(self, purpose: &str) -> Value {
+        json!({
+            "type": "integer",
+            "minimum": 1,
+            "maximum": usize::MAX,
+            "description": format!("{purpose} Defaults to {}. Requests above {} are clamped to that limit.", self.default, self.cap),
+        })
+    }
+
+    /// JSON Schema treats `1.0` as an integer. Preserve the full unsigned
+    /// range without rounding integer inputs through a floating-point value.
+    /// Only omission uses the default, so an explicit null fails here.
+    pub(crate) fn argument<'de, D: Deserializer<'de>>(de: D) -> Result<Option<usize>, D::Error> {
+        let number = serde_json::Number::deserialize(de)?;
+        let value = number.as_u64().or_else(|| {
+            let n = number.as_f64()?;
+            if !(0.0..2.0_f64.powi(64)).contains(&n) || n.fract() != 0.0 {
+                return None;
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the range and fraction checks prove an exact integer in [0, 2^64)"
+            )]
+            let count = n as u64;
+            Some(count)
+        });
+        value
+            .and_then(|n| usize::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| de::Error::custom("expected an integer in the supported range"))
+    }
+
+    pub(crate) fn resolve(self, field: &str, requested: Option<usize>) -> Result<usize, ToolError> {
+        match requested {
+            None => Ok(self.default),
+            Some(0) => Err(ToolError::invalid_arguments(format!(
+                "`{field}` must be at least 1"
+            ))),
+            Some(count) => Ok(count.min(self.cap)),
+        }
     }
 }
 
@@ -960,13 +1013,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "walk defaults and ceilings must be positive")]
+    fn walk_limits_reject_a_zero_host_ceiling_before_registration() {
+        let _ = GlobTool::with_config(GlobConfig {
+            max_limit: 0,
+            ..GlobConfig::default()
+        });
+    }
+
+    #[test]
     fn definition_is_read_only_and_schema_matches_config() {
         let definition = tool().definition();
         assert_eq!(definition.name, "glob");
         assert_eq!(definition.meta, ToolMeta::read_only());
         assert_eq!(
             definition.input_schema["properties"]["limit"]["maximum"],
-            1000
+            usize::MAX
         );
         assert!(definition.output_schema.is_some());
     }
