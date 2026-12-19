@@ -34,10 +34,13 @@ tracks the build, and each task issue names the crate and files it owns.
 - Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
   and the `REVIEW.md` of each crate the PR changes. Check both before you
   ask for review.
-- CI fails a PR that adds a copy of 50 or more tokens of code that another
-  crate already has. The fix is to move the code to one home, and `just dupes`
-  runs the same check locally. A copy that has to stay is wrapped in
-  `// jscpd:ignore-start <reason, #issue>` and `// jscpd:ignore-end`.
+- Fetch the base and run `just dupes origin/main`. CI rejects new exact
+  cross-crate copies of at least 50 tokens and five lines under `src`.
+  Move copied code to one home. For a necessary copy, pair
+  `// jscpd:ignore-start <reason, #issue>` with `// jscpd:ignore-end` in
+  one file. Never nest ranges. `just dupes-markers` checks the comments
+  offline. [`just dupes-report`](README.md#duplicate-code) also shows
+  same-crate and integration-test copies for review.
 - Add dependencies through `[workspace.dependencies]` in the root
   `Cargo.toml`, at the versions the epics name unless there is a reason, and
   say why in the PR. Crate manifests refer to them with `workspace = true`.

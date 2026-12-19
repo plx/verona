@@ -334,16 +334,14 @@ jobs:
     name: Duplicate code
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
-    env:
-      # Keep in step with jscpd_version in the justfile.
-      JSCPD_VERSION: "5.4.3"
-      # The tree new copies are measured against: the pull request's base
-      # branch, or the commit a merge-queue group builds on.
-      BASELINE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || format('origin/{0}', github.base_ref) }}
     steps:
       - uses: actions/checkout@v6
         with:
           # --baseline-from-ref scans the baseline's tree, so fetch it.
           fetch-depth: 0
-      - name: Fail on new copies of code across crates
-        run: npm exec --yes --package="jscpd@${JSCPD_VERSION}" -- jscpd crates/*/src --config .jscpd.json --baseline-from-ref "$BASELINE" --fail-on-new-clones
+      - name: Exercise duplicate checks on a scratch history
+        run: python3 .github/scripts/test-dupes.py
+      - name: Check suppressions and new copies across crates
+        env:
+          BASE_SHA: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+        run: python3 .github/scripts/dupes.py check "$BASE_SHA"
