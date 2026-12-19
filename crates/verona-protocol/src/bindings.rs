@@ -132,10 +132,6 @@ impl TypeVisitor for Declarations {
 mod typescript;
 
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "VERONA_UPDATE_PROTOCOL_BINDINGS rewrites the checked-in bindings"
-)]
 fn checked_in_client_bindings_match_the_protocol() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("bindings");
     let generated = [
@@ -147,7 +143,7 @@ fn checked_in_client_bindings_match_the_protocol() {
     ];
     for (name, content) in generated {
         let path = manifest.join(name);
-        if std::env::var_os("VERONA_UPDATE_PROTOCOL_BINDINGS").is_some() {
+        if verona_testkit::env::flag("VERONA_UPDATE_PROTOCOL_BINDINGS") {
             std::fs::write(&path, &content).unwrap();
         }
         let checked_in = std::fs::read_to_string(&path).unwrap_or_default();

@@ -40,9 +40,9 @@ Shared terms and the Types table are in the
 - **Instruction snapshot**: `InstructionSnapshot`
   (`crates/verona-instructions/src/snapshot.rs`), the record of which files
   were loaded or skipped and the text they produced. It is not a file
-  checkpoint. Each file's `digest` and the snapshot's `digest` are `String`s,
-  `blake3:` followed by 64 lowercase hex digits (`DIGEST_PREFIX`); #760 gives
-  them a type.
+  checkpoint. Each file's `digest` and the snapshot's `digest` are
+  `Blake3Digest`s, serialized as `blake3:` followed by 64 lowercase hex
+  digits.
 - **Provenance header**: `<!-- source: PATH (SCOPE) -->`, written before
   each file's text in `InstructionSnapshot.text`. A file the cap cut is
   followed by `<!-- truncated: included N of M bytes -->`.

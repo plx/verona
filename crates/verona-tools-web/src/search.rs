@@ -7,14 +7,13 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use http::{Method, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::{Host, Url};
 use verona_permissions::domain::destination;
 use verona_provider::{
-    http::{HttpClient, HttpConfig},
+    http::{BodyError, HttpClient, HttpConfig},
     request::{CanonicalRequest, ToolSpec},
 };
 use verona_tools::{
@@ -241,18 +240,16 @@ impl WebSearch {
             Some(code) => ToolError::failed(format!("Search API returned HTTP {}.", code.as_u16())),
             None => ToolError::failed("Could not reach the search API."),
         })?;
-        let mut body = Vec::new();
-        let mut stream = response.into_byte_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| ToolError::failed("Search response was interrupted."))?;
-            if chunk.len() > MAX_BODY - body.len() {
-                return Err(ToolError::failed(format!(
+        let body = response
+            .bytes_limited(MAX_BODY)
+            .await
+            .map_err(|error| match error {
+                BodyError::TooLarge { .. } => ToolError::failed(format!(
                     "Search response exceeds {}.",
                     ByteSize::from_len(MAX_BODY)
-                )));
-            }
-            body.extend_from_slice(&chunk);
-        }
+                )),
+                BodyError::Read(_) => ToolError::failed("Search response was interrupted."),
+            })?;
         results(&body)
     }
 }

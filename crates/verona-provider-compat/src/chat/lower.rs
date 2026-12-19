@@ -8,7 +8,7 @@ use verona_provider::{
     error::LowerError,
     request::{CanonicalRequest, RequestItem, RequestSourceRef, ToolChoice, ToolSpec},
 };
-use verona_types::BilledTokens;
+use verona_types::{BilledTokens, ToolCallId};
 
 fn unsupported(what: impl Into<String>) -> LowerError {
     LowerError::Unsupported { what: what.into() }
@@ -19,7 +19,7 @@ struct Messages {
     rows: Vec<Value>,
     map: SourceMap,
     changes: Vec<Transformation>,
-    pending: BTreeSet<String>,
+    pending: BTreeSet<ToolCallId>,
 }
 
 impl Messages {
@@ -129,7 +129,7 @@ impl Messages {
                     }
                     if call.caller.is_some()
                         || call.toolset.is_some()
-                        || call.id.trim().is_empty()
+                        || call.id.as_str().trim().is_empty()
                         || call.name.trim().is_empty()
                     {
                         return Err(unsupported("invalid or provider-specific function call"));

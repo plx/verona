@@ -21,10 +21,20 @@ use verona_permissions::{
 use verona_protocol::command::InputPart;
 use verona_sandbox::NetworkRule;
 use verona_telemetry::init::{Redact, SecretList};
+use verona_types::ToolCallId;
 
 use super::super::{Subject, hash};
 use super::{ConsultationError, DEFAULT_STATE_CHARS, Session, Skip};
 use crate::{controls::read_object, scheduler::ToolGrant};
+
+/// The id of the call that stands in for the proposed one when the packet
+/// cannot be recorded, because it is invalid or holds a registered secret.
+///
+/// The real call is left out with the rest of the packet, so the harness
+/// mints this id here, for `Proposal::freeze`.
+fn omitted_call_id() -> ToolCallId {
+    ToolCallId::new("omitted")
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Proposal<'a> {
@@ -52,7 +62,7 @@ impl Proposal<'_> {
         let unavailable = |reason| {
             (
                 subject(
-                    ToolCallBlock::new("omitted", "omitted", json!({})),
+                    ToolCallBlock::new(omitted_call_id(), "omitted", json!({})),
                     "unknown".into(),
                 ),
                 None,

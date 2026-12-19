@@ -47,6 +47,7 @@ use verona_tools::context::{Progress, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::Millis;
 
 use crate::env::{EnvError, Environment, Roots};
 use crate::output::{CaptureMode, CapturedOutput, CapturedStreams, OutputLimit};
@@ -120,7 +121,7 @@ struct ShellArgs {
     #[serde(default)]
     cwd: Option<String>,
     #[serde(default)]
-    timeout_ms: Option<u64>,
+    timeout_ms: Option<Millis<1>>,
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]
@@ -264,9 +265,10 @@ impl ShellTool {
         if args.command.trim().is_empty() {
             return Err(ToolError::invalid_arguments("`command` must not be empty"));
         }
+        // The type refuses 0. The maximum is this tool's own setting.
         if let Some(timeout_ms) = args.timeout_ms {
             let max_ms = millis(self.max_timeout);
-            if timeout_ms == 0 || timeout_ms > max_ms {
+            if timeout_ms.get() > max_ms {
                 return Err(ToolError::invalid_arguments(format!(
                     "`timeout_ms` must be between 1 and {max_ms}"
                 )));
@@ -425,9 +427,7 @@ impl Tool for ShellTool {
                 (env, spec)
             };
 
-        let timeout = args
-            .timeout_ms
-            .map_or(self.default_timeout, Duration::from_millis);
+        let timeout = args.timeout_ms.map_or(self.default_timeout, Duration::from);
         spec = spec
             .timeout(timeout)
             .kill_grace(self.kill_grace)
@@ -775,7 +775,11 @@ mod tests {
             (json!({"command": "  "}), "`command` must not be empty"),
             (
                 json!({"command": "ls", "timeout_ms": 0}),
-                "between 1 and 600000",
+                "invalid value: integer `0`, expected a whole number of milliseconds, at least 1",
+            ),
+            (
+                json!({"command": "ls", "timeout_ms": 1.5}),
+                "expected a whole number of milliseconds, at least 1",
             ),
             (
                 json!({"command": "ls", "timeout_ms": 600_001}),

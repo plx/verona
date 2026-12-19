@@ -232,7 +232,6 @@ fn the_snapshot_digest_is_stable() {
     let second = loader.load().expect("load");
     assert_eq!(first, second);
     assert_eq!(first.digest, first.compute_digest());
-    assert!(first.digest.starts_with("blake3:"));
 
     tmp.write("a/CLAUDE.md", "changed\n");
     let changed = loader.load().expect("load");
@@ -262,11 +261,35 @@ fn the_snapshot_digest_encoding_does_not_drift() {
         text: "<!-- source: /repo/AGENTS.md (project) -->\na\n".to_owned(),
         cap_bytes: 32 * 1024,
         truncation: None,
-        digest: String::new(),
+        // `compute_digest` reads every field but this one.
+        digest: digest_bytes(b""),
     };
 
     // A golden value: if this changes, bump the digest domain version.
-    assert_eq!(snapshot.compute_digest(), GOLDEN_DIGEST);
+    assert_eq!(snapshot.compute_digest().to_prefixed(), GOLDEN_DIGEST);
+}
+
+#[test]
+fn digests_serialize_with_the_blake3_prefix() {
+    let tmp = TempRoot::new();
+    tmp.mkdir(".git");
+    tmp.write("AGENTS.md", "a\n");
+    let snapshot = InstructionLoader::new(tmp.path()).load().expect("load");
+
+    // The text written before the digests had a type: `blake3:` and the
+    // digest of `a\n`.
+    let file_digest = "blake3:81c4b7f7e0549f1514e9cae97cf40cf133920418d3dc71bedbf60ec9bd6148cb";
+    let json = serde_json::to_value(&snapshot).expect("serialize");
+    assert_eq!(json["files"][0]["digest"], file_digest);
+    assert_eq!(json["digest"], snapshot.compute_digest().to_prefixed());
+    assert_eq!(
+        serde_json::from_value::<InstructionSnapshot>(json.clone()).expect("deserialize"),
+        snapshot
+    );
+
+    let mut bare = json;
+    bare["files"][0]["digest"] = file_digest.trim_start_matches("blake3:").into();
+    assert!(serde_json::from_value::<InstructionSnapshot>(bare).is_err());
 }
 
 const GOLDEN_DIGEST: &str =

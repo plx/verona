@@ -8,10 +8,9 @@ use std::{
     time::Duration,
 };
 
-use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use verona_model::id::{IdGen, ObjectRef, SessionId, SystemIdGen};
-use verona_provider::http::{HttpClient, HttpError};
+use verona_provider::http::{BodyError, HttpClient, HttpError};
 use verona_types::{
     BilledTokens,
     time::{Clock, SystemClock, Timestamp},
@@ -216,18 +215,15 @@ impl CatalogCache {
                 source: Source::Cached,
             });
         }
-        let mut body = client
+        let bytes = client
             .send(client.reqwest().get(url))
             .await?
-            .into_byte_stream();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk?;
-            if chunk.len() > MAX_BYTES - bytes.len() {
-                return Err(RefreshError::TooLarge);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+            .bytes_limited(MAX_BYTES)
+            .await
+            .map_err(|error| match error {
+                BodyError::TooLarge { .. } => RefreshError::TooLarge,
+                BodyError::Read(error) => RefreshError::Http(error),
+            })?;
         let catalog = validate(&bytes)?;
         let temporary = self
             .dir

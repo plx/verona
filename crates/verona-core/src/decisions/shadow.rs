@@ -24,6 +24,7 @@ use verona_decision::{
     rules::RulesBackend,
 };
 use verona_model::id::PolicyId;
+use verona_types::Millis;
 
 use super::{
     Backend, Completed, ConsultationError, Context, Disposition, Point, Prepared, Registry,
@@ -53,7 +54,7 @@ pub struct Settings {
     /// Maximum submissions. Skips consume no backend budget.
     pub max_requests: u32,
     /// Deadline per consultation, from 1 to 60,000 milliseconds.
-    pub timeout_ms: u32,
+    pub timeout_ms: Millis<1, 60_000>,
     /// Minimum top-option probability for offline analysis.
     pub min_probability: Threshold,
     /// Separate confidence threshold for offline analysis.
@@ -85,7 +86,6 @@ impl Config {
     /// Refuses invalid budgets, empty revisions and invalid backend names.
     pub fn new(settings: Settings, backend: Backend) -> Result<Self, ConsultationError> {
         if !(1..=16).contains(&settings.concurrency)
-            || !(1..=60_000).contains(&settings.timeout_ms)
             || settings.max_requests == 0
             || settings.revision.trim().is_empty()
             || settings.revision.trim() != settings.revision
@@ -102,7 +102,7 @@ impl Config {
             role: None,
             prompt_version: QUESTION_VERSION.into(),
             max_chars: DEFAULT_STATE_CHARS,
-            timeout_ms: settings.timeout_ms,
+            timeout_ms: settings.timeout_ms.widen(),
             shadow: true,
         };
         let registry = Registry::new(BTreeMap::from([(KEY, point)]), [backend])?;

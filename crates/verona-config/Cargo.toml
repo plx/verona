@@ -19,6 +19,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 proptest = { workspace = true }
 tempfile = { workspace = true }
+verona-testkit = { workspace = true }
 
 [lints]
 workspace = true

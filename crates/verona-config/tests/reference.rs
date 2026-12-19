@@ -1,11 +1,6 @@
 //! The configuration reference lists the built-in names, owners, scopes and
 //! descriptions from the same registry used by the loader (#147).
 
-#![expect(
-    clippy::disallowed_methods,
-    reason = "VERONA_UPDATE_CONFIG_REFERENCE rewrites the checked-in reference"
-)]
-
 use std::fmt::Write;
 use std::path::Path;
 
@@ -35,7 +30,7 @@ fn reference_matches_the_registered_sections() {
         .unwrap();
     }
     let expected = format!("{before}{begin}\n\n{table}\n{end}{after}");
-    if std::env::var("VERONA_UPDATE_CONFIG_REFERENCE").as_deref() == Ok("1") {
+    if verona_testkit::env::flag("VERONA_UPDATE_CONFIG_REFERENCE") {
         std::fs::write(path, expected).unwrap();
     } else {
         assert_eq!(
