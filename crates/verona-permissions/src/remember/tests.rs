@@ -250,8 +250,8 @@ fn mcp_grant(scope: RememberScope) -> RememberedRule {
 #[test]
 fn stored_mcp_grants_load_unchanged_and_still_allow_their_description() {
     use crate::matcher::{Matcher, McpDescription, PathBases, ToolInfo};
-    use crate::mode::Mode;
     use crate::rule::Effect;
+    use verona_types::PermissionMode;
 
     let grant = mcp_grant(RememberScope::User);
     // The settings files: the same text is written, read back as the same
@@ -295,13 +295,13 @@ fn stored_mcp_grants_load_unchanged_and_still_allow_their_description() {
     let args = serde_json::json!({});
     assert_eq!(
         matcher
-            .decide(&tool(b"archive"), &args, Mode::Default)
+            .decide(&tool(b"archive"), &args, PermissionMode::Default)
             .effect,
         Effect::Allow
     );
     assert_eq!(
         matcher
-            .decide(&tool(b"changed"), &args, Mode::Default)
+            .decide(&tool(b"changed"), &args, PermissionMode::Default)
             .effect,
         Effect::Ask
     );

@@ -287,9 +287,14 @@ tool = { name = "mcp__notes__archive" }
 mcp_description_id = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b"
 "#;
 
-    fn read(text: &str) -> Result<RuleSet> {
+    /// A configuration whose user layer is `text`.
+    fn config(text: &str) -> Config {
         let layer = LayerData::from_toml(Layer::User, "config.toml", text).unwrap();
-        rules(&Config::from_layers(Schema::builtin(), vec![layer]).unwrap())
+        Config::from_layers(Schema::builtin(), vec![layer]).unwrap()
+    }
+
+    fn read(text: &str) -> Result<RuleSet> {
+        rules(&config(text))
     }
 
     #[test]

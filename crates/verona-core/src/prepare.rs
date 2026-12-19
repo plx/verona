@@ -94,7 +94,9 @@ use verona_tools::{
     tool::ToolVariant,
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
-use verona_types::{BaselineTokens, BilledTokens, McpDescriptionId, ModelId, ProviderId, ToolCallId};
+use verona_types::{
+    BaselineTokens, BilledTokens, McpDescriptionId, ModelId, ProviderId, ToolCallId,
+};
 
 mod counts;
 mod pdf;
