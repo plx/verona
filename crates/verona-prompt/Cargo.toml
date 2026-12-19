@@ -18,13 +18,13 @@ verona-tools-fs = { workspace = true }
 verona-types = { workspace = true }
 base64 = { workspace = true }
 reqwest = { workspace = true }
-blake3 = { workspace = true }
 minijinja = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+blake3 = { workspace = true }
 proptest = { workspace = true }
 tokio = { workspace = true }
 wiremock = { workspace = true }

@@ -281,7 +281,8 @@ async fn a_new_session_observes_a_changed_profile_but_missing_private_data_never
     let LoginSnapshot::Captured { digest, .. } = &snapshots(&f, first)[1] else {
         panic!("expected a captured login");
     };
-    fs::remove_file(paths.dir().join("login").join(digest)).expect("simulate unavailable copy");
+    fs::remove_file(paths.dir().join("login").join(digest.as_digest().to_hex()))
+        .expect("simulate unavailable copy");
     resume(&f, url, first).await;
     assert!(last_result(&model).await.contains("missing"));
     assert_eq!(

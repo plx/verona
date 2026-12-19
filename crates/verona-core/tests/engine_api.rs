@@ -1209,7 +1209,7 @@ async fn attachments_and_idle_notices_replay_without_reading_the_original_file()
         .unwrap();
     assert_eq!(
         attachment.source_digest.unwrap(),
-        verona_types::Blake3Digest::of(b"original bytes").to_string()
+        verona_types::Blake3Digest::of(b"original bytes")
     );
     assert_eq!(attachment.mention, "readme".parse().unwrap());
 }

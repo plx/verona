@@ -407,7 +407,16 @@ converts with `as_digest` and `From`, never by copying bytes.
 - **Content digest**: the `Blake3Digest` of some text or file contents. It
   keys `CountCache` (`crates/verona-tokens/src/cache.rs`) and records what a
   file tool saw (`FileSnapshot.digest`, `crates/verona-tools-fs/src/state.rs`).
-  Neither is serialized.
+  Neither use is serialized. A frozen attachment stores
+  `Attachment.source_digest` (`crates/verona-prompt/src/attachments.rs`) as
+  bare hex for a complete file or HTTP response. It covers the original
+  bytes before decoding, selection or preview limits. A clipped source or
+  directory listing has a null digest.
+- **Login capture digest**: `LoginCaptureDigest`
+  (`crates/verona-exec/src/login.rs`) wraps the `Blake3Digest` of the
+  version prefix, session id text, encoded working directory and private
+  capture bytes, separated by NULs. `LoginSnapshot::Captured` stores it
+  as bare hex. The same digits name the owner-only file.
 - **MCP description id**: `McpDescriptionId`
   (`crates/verona-types/src/fingerprint.rs`), the `Blake3Digest` of an MCP
   tool's original description and schemas, written as the bare hex. A
@@ -422,12 +431,10 @@ converts with `as_digest` and `From`, never by copying bytes.
   and a session bundle's trailer (`content_digest`,
   `crates/verona-store/src/bundle.rs`), a hash of the bundle rather than the
   address of an object.
-- Some digests are a `String`. These hold bare hex, and #761 types them:
-  `Attachment.source_digest` (`crates/verona-prompt/src/attachments.rs`), the
-  `LoginSnapshot` digest (`crates/verona-exec/src/login.rs`), the
-  decision-evaluation hashes (`crates/verona-decision/src/eval/run.rs`) and the
+- The decision-evaluation hashes (`crates/verona-decision/src/eval/run.rs`)
+  use bare hex strings (#1002), as does the
   script stub fingerprint (`ToolStubs::fingerprint`,
-  `crates/verona-script/src/stubs.rs`).
+  `crates/verona-script/src/stubs.rs`, #1001).
 
 ### Time
 
@@ -913,7 +920,8 @@ by line, so every row keeps this format:
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
 | Captured workspace state | `WorkspaceRef` | `crates/verona-model/src/workspace.rs` |  |  |  |
 | Path that the permission policy allowed | `CheckedPath` | `crates/verona-permissions/src/paths.rs` |  |  |  |
-| BLAKE3 digest: the address of a stored object, and the content digest that keys cached counts and file state | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits; by name, `blake3:` followed by them |  |
+| BLAKE3 digest of a stored object, cached input, file state or complete attachment source | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits, optionally prefixed with `blake3:` by name |  |
+| Private login capture for a session and working directory | `LoginCaptureDigest` | `crates/verona-exec/src/login.rs` |  | 64 lowercase hex digits |  |
 | Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
 | Spill handle | `SpillHandle` | `crates/verona-types/src/digest.rs` |  | `spill:` followed by 64 lowercase hex digits |  |

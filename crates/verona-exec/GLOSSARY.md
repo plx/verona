@@ -48,7 +48,8 @@ the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Login environment**: on Unix, the toolchain variables that a host-approved
   login probe captures once per session (`crates/verona-exec/src/login.rs`,
   the `[login_environment]` section). The journal keeps a `LoginSnapshot`,
-  whose `digest` is a hex `String`; #761 types it.
+  whose `Captured` variant holds a [login capture digest](../../GLOSSARY.md#digests).
+  The private file name and the journal use the same bare hex.
 - **Mounted environment**: `MountedEnvironment`
   (`crates/verona-exec/src/mounted.rs`), on Unix: file operations run on the
   host, and each command runs in a fresh guest with the workspace mounted at

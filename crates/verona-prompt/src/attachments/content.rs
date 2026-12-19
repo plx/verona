@@ -7,12 +7,12 @@ use verona_tools_fs::{
     detect::{self, BinaryCategory, Classification},
     list, text,
 };
-use verona_types::MediaType;
+use verona_types::{Blake3Digest, MediaType};
 
 use super::{AttachmentError, AttachmentLimits, Mention};
 
 pub(super) struct Body {
-    pub(super) digest: Option<String>,
+    pub(super) digest: Option<Blake3Digest>,
     pub(super) content: Option<ContentBlock>,
     pub(super) truncation: Option<String>,
 }
@@ -85,8 +85,8 @@ pub(super) fn body(
     limits: AttachmentLimits,
 ) -> Result<Body, AttachmentError> {
     let clipped = bytes.len() > limits.source_bytes;
+    let digest = (!clipped).then(|| Blake3Digest::of(&bytes));
     bytes.truncate(limits.source_bytes);
-    let digest = (!clipped).then(|| blake3::hash(&bytes).to_hex().to_string());
     let magic = detect::BinaryInfo::identify(&bytes);
     let classification = if media_block(magic.category).is_some() {
         Classification::Binary(magic)

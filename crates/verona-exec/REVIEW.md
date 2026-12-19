@@ -37,10 +37,12 @@ to `verona-exec`.
   test that only CI's Linux job runs:
   `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`.
   No CI job runs the `microsandbox` test.
-- `LoginSnapshot` is journaled and holds only variable names and a digest.
-  Values stay in the owner-only store of `src/login/private.rs`, keyed by a
-  hash of the session id and primary root; a change to that key orphans
-  recorded captures. `Started` is journaled before the probe runs, and a
+- `LoginSnapshot` is journaled and holds only variable names and a
+  `LoginCaptureDigest`. The owner-only store in `src/login/private.rs`
+  verifies the digest over the version prefix, session id, primary root
+  and capture bytes on every read. Keep the journal and file name in bare
+  hex so that old sessions still reopen their captures.
+  `Started` is journaled before the probe runs, and a
   resumed session that finds it records `Failed` instead of probing again.
   Today a failure records `Failed` or `Unavailable` without its cause (#791
   files a follow-up).

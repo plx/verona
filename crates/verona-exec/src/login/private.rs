@@ -11,8 +11,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use verona_model::id::SessionId;
+use verona_types::Blake3Digest;
 
-use super::LIMIT;
+use super::{LIMIT, LoginCaptureDigest};
 
 pub(super) struct Store {
     path: PathBuf,
@@ -36,8 +37,9 @@ impl Store {
         }
     }
 
-    fn digest(&self, bytes: &[u8]) -> blake3::Hash {
-        self.identity.clone().update(bytes).finalize()
+    fn digest(&self, bytes: &[u8]) -> LoginCaptureDigest {
+        let hash = self.identity.clone().update(bytes).finalize();
+        LoginCaptureDigest::from(Blake3Digest::from(hash))
     }
 
     fn directory(&self) -> Option<File> {
@@ -52,7 +54,7 @@ impl Store {
 
     // Commit the digest only after a complete, durable, create-only write.
     // Interrupted writes can never be activated through a journal reference.
-    pub(super) async fn write(self, bytes: Vec<u8>) -> Option<(String, Vec<u8>)> {
+    pub(super) async fn write(self, bytes: Vec<u8>) -> Option<(LoginCaptureDigest, Vec<u8>)> {
         tokio::task::spawn_blocking(move || {
             DirBuilder::new()
                 .mode(0o700)
@@ -60,10 +62,11 @@ impl Store {
                 .create(&self.path)
                 .ok()?;
             let dir = self.directory()?;
-            let digest = self.digest(&bytes).to_string();
+            let digest = self.digest(&bytes);
+            let key = digest.as_digest().to_hex();
             let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
             let mut file =
-                File::from(fs::openat(&dir, digest.as_str(), flags, Mode::RUSR | Mode::WUSR).ok()?);
+                File::from(fs::openat(&dir, key.as_str(), flags, Mode::RUSR | Mode::WUSR).ok()?);
             file.write_all(&bytes).ok()?;
             file.sync_all().ok()?;
             dir.sync_all().ok()?;
@@ -73,11 +76,12 @@ impl Store {
         .ok()?
     }
 
-    pub(super) async fn read(self, digest: String) -> Option<(String, Vec<u8>)> {
+    pub(super) async fn read(
+        self,
+        digest: LoginCaptureDigest,
+    ) -> Option<(LoginCaptureDigest, Vec<u8>)> {
         tokio::task::spawn_blocking(move || {
-            // Never treat a string from an imported session as a path.
-            let expected = blake3::Hash::from_hex(&digest).ok()?;
-            let key = expected.to_string();
+            let key = digest.as_digest().to_hex();
             let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
             let file =
                 File::from(fs::openat(self.directory()?, key.as_str(), flags, Mode::empty()).ok()?);
@@ -91,7 +95,7 @@ impl Store {
             }
             let mut bytes = Vec::new();
             file.take((LIMIT + 1) as u64).read_to_end(&mut bytes).ok()?;
-            (bytes.len() <= LIMIT && self.digest(&bytes) == expected).then_some((key, bytes))
+            (bytes.len() <= LIMIT && self.digest(&bytes) == digest).then_some((digest, bytes))
         })
         .await
         .ok()?

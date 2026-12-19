@@ -17,7 +17,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use verona_credentials::environment::SecretEnvironment;
 use verona_model::id::SessionId;
-use verona_types::Millis;
+use verona_types::{Blake3Digest, Millis};
 
 use crate::{
     env::{Environment, never_cancel},
@@ -53,6 +53,35 @@ impl Default for LoginSettings {
     }
 }
 
+/// Identifies one private login capture for a session and working directory.
+///
+/// BLAKE3 covers the version prefix, session id text, encoded directory and
+/// capture payload, separated by NUL bytes. The journal and the private file
+/// name use the same bare form, 64 lowercase hex digits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LoginCaptureDigest(Blake3Digest);
+
+impl LoginCaptureDigest {
+    /// The digest that names the private file.
+    #[must_use]
+    pub const fn as_digest(&self) -> &Blake3Digest {
+        &self.0
+    }
+}
+
+impl From<Blake3Digest> for LoginCaptureDigest {
+    fn from(digest: Blake3Digest) -> Self {
+        Self(digest)
+    }
+}
+
+impl From<LoginCaptureDigest> for Blake3Digest {
+    fn from(capture: LoginCaptureDigest) -> Self {
+        capture.0
+    }
+}
+
 /// Replayable login observation. No values or startup output are serialized.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -62,7 +91,7 @@ pub enum LoginSnapshot {
     /// A usable private capture is available on this host.
     Captured {
         /// BLAKE3 of the capture bound to this session and working directory.
-        digest: String,
+        digest: LoginCaptureDigest,
         /// Toolchain variable names present in the capture.
         names: Vec<String>,
     },
@@ -174,7 +203,7 @@ impl Login {
 }
 
 fn bind_capture(
-    capture: Option<(String, Vec<u8>)>,
+    capture: Option<(LoginCaptureDigest, Vec<u8>)>,
     secrets: &SecretEnvironment,
 ) -> (LoginSnapshot, Variables) {
     if let Some((digest, bytes)) = capture

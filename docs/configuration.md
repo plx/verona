@@ -535,6 +535,8 @@ Local commands inherit the captured `PATH` and toolchain paths for Rust, Go, Jav
 
 The session records the probe status and, on success, the variable names and a digest. The values stay in owner-only files under the project's private `login/` data directory, outside session exports. Commands can still print their own environment. If the probe fails, times out or produces more than 128 KiB of standard output, commands keep their original environment. Reopening a session reuses verified paths without running startup files again. Revoking trust or disabling capture, changing checkout, or moving a session without its private data prevents reuse. Start a new session to pick up a changed profile.
 
+The login snapshot and the private file name use the same 64 lowercase hex digits. Verona checks that format when it reads the snapshot and verifies the file contents against the session ID and working directory before reuse.
+
 ## Environment and storage
 
 A double underscore separates nested configuration keys. For example, `VERONA_PROVIDERS__ANTHROPIC__ROLES__MAIN__EFFORT=high` sets `providers.anthropic.roles.main.effort`.

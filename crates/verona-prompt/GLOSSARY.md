@@ -53,4 +53,6 @@ words.
   blocks. `AttachmentLimits` caps source bytes and model-facing text, 5 MiB
   and 100 KiB by default. A literal path that contains `#L` and a digit
   parses as a selection; #734 carries literal paths apart.
-  `Attachment.source_digest` is BLAKE3 as a hex `String`; #761 types it.
+  `Attachment.source_digest` holds the `Blake3Digest` of a complete file or
+  HTTP response before decoding and selection. The receipt uses bare hex,
+  or null for a clipped source or directory listing.
