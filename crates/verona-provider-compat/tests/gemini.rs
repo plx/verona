@@ -392,6 +392,16 @@ fn catalog_with(input: Modality) -> std::sync::Arc<Catalog> {
 }
 
 #[test]
+fn gemini_debug_summarizes_the_session_catalog() {
+    let client = GeminiClient::new()
+        .unwrap()
+        .with_catalog(catalog_with(Modality::Image));
+    let summary = format!("{client:?}");
+    assert!(!summary.contains(MODEL));
+    assert!(summary.contains("catalog_models: 1"));
+}
+
+#[test]
 fn native_media_policy_covers_user_parts_and_function_results() {
     let client = GeminiClient::new().unwrap();
     let image: ContentBlock = ImageBlock {

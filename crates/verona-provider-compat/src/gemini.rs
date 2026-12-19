@@ -83,11 +83,20 @@ pub enum ClientError {
 
 /// A Gemini streaming client. Static API keys are supplied per invocation.
 /// Clones share the HTTP pool. Redirects and transport-level retries are off.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GeminiClient {
     http: HttpClient,
     root: HttpEndpoint<TlsOrLoopback>,
     catalog: Arc<Catalog>,
+}
+
+impl std::fmt::Debug for GeminiClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeminiClient")
+            .field("root", &self.root)
+            .field("catalog_models", &self.catalog.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl GeminiClient {
