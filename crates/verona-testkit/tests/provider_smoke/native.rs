@@ -21,7 +21,7 @@ use verona_provider::{
 use verona_provider_anthropic::client::AnthropicClient;
 use verona_provider_compat::gemini::GeminiClient;
 use verona_provider_openai::client::OpenAiClient;
-use verona_types::ReasoningEffort;
+use verona_types::{BilledTokens, ReasoningEffort};
 
 use super::{Anthropic, Check, Failure, Gemini, INPUT, Jev, OUTPUT, OpenAi, Provider, Subq};
 
@@ -57,7 +57,7 @@ pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Chec
         "probe",
         Item::text(Role::User, PROMPTS[case]),
     ));
-    request.output.max_output_tokens = Some(OUTPUT);
+    request.output.max_output_tokens = Some(BilledTokens::new(OUTPUT.into()));
     if provider == OpenAi {
         request.reasoning = Some(ReasoningControls {
             effort: Some(ReasoningEffort::None),

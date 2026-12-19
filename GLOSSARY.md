@@ -271,9 +271,18 @@ The spec defines these. Their ids are in `verona_model::id`.
   (`crates/verona-core/src/prepare.rs`), and the budget of `fit_to_budget`.
 - **Billed tokens**: `BilledTokens` (`crates/verona-types/src/tokens.rs`), in
   the provider's own units: what it reports in usage, what it bills, and what
-  its limits are stated in, such as the catalog's `context_window` and
-  `output_limit` and the pressure thresholds built from them. A count the
-  provider did not report is `None`, not zero.
+  its limits are stated in, such as the catalog's `context_window`,
+  `input_limit` and `output_limit` (`crates/verona-catalog/src/model.rs`),
+  the pressure thresholds built from them, and the request caps
+  `OutputLimits.max_output_tokens` and `ReasoningControls.budget_tokens`
+  (`crates/verona-provider/src/request.rs`). A count the provider did not
+  report is `None`, not zero.
+- **Request caps on the wire**: the Anthropic and OpenAI APIs take the
+  request caps as 32-bit numbers. Each lowerer narrows a cap once and refuses
+  a count that does not fit (`Violation::TokensOutOfRange` and
+  `Rejection::TokensOutOfRange`) rather than truncate it. A role's
+  `max_output_tokens` above `u32::MAX` is already a configuration error
+  (`crates/verona-core/src/roles.rs`).
 - **Estimated tokens**: `InputEstimate.estimated`, a billed count. It
   predicts what the provider will bill: the baseline plus the overhead
   observed on a compatible earlier request, which is that request's reported
@@ -286,12 +295,13 @@ The spec defines these. Their ids are in `verona_model::id`.
   `BilledTokens::as_marginal_baseline` for a difference, such as one added
   item or the room left under a budget. PR #518 fixed two bugs that mixed
   the kinds; with the types, both fail to compile.
-- Still integers until #773's later slices: the request caps
-  (`OutputLimits.max_output_tokens`, `ReasoningControls.budget_tokens`), the
-  catalog limits, `Usage` and `Quota.tokens`. `verona-model`'s `TokenCosts`,
-  `Measurement`, `PressureThresholds` and `TransitionCost.tokens_billed_again`
-  stay `u64`, because spec 10.1 and 17 give them as numbers and do not say
-  which kind they hold; `verona-core` converts with `get()`.
+- Still integers until #773's last slice: `Usage` and `Quota.tokens`.
+  `verona-model`'s `TokenCosts`, `Measurement`, `PressureThresholds` and
+  `TransitionCost.tokens_billed_again` stay `u64`, because spec 10.1 and 17
+  give them as numbers and do not say which kind they hold; `verona-core`
+  converts with `get()`. `verona-roles` reads the context window as a `u64`
+  (`ModelInfo.context_window`, `crates/verona-roles/src/resolve.rs`), which
+  `verona-core` fills with `get()`.
 
 ### Bytes, characters and lines
 

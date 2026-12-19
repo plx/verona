@@ -12,7 +12,7 @@ use verona_provider::{
         ToolSpec,
     },
 };
-use verona_types::ReasoningEffort;
+use verona_types::{BilledTokens, ReasoningEffort};
 
 fn unsupported(what: &'static str) -> LowerError {
     LowerError::Unsupported {
@@ -42,7 +42,7 @@ fn thinking(model: &str, controls: &ReasoningControls) -> Result<Value, LowerErr
                 "Gemini thinking budget requires a 2.5 model without a level",
             ));
         }
-        config["thinkingBudget"] = budget.into();
+        config["thinkingBudget"] = json!(budget);
     }
     if let Some(level) = controls.effort {
         if model.starts_with("gemini-2.5-") {
@@ -66,10 +66,10 @@ fn thinking(model: &str, controls: &ReasoningControls) -> Result<Value, LowerErr
 fn generation(request: &CanonicalRequest) -> Result<Value, LowerError> {
     let mut options = json!({});
     if let Some(max) = request.output.max_output_tokens {
-        if max == 0 {
+        if max == BilledTokens::ZERO {
             return Err(unsupported("zero Gemini output token limit"));
         }
-        options["maxOutputTokens"] = max.into();
+        options["maxOutputTokens"] = json!(max);
     }
     if !request.output.stop_sequences.is_empty() {
         options["stopSequences"] = json!(request.output.stop_sequences);

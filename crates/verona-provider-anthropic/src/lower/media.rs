@@ -10,7 +10,7 @@ use imagesize::{ImageSize, ImageType};
 use verona_catalog::model::{Catalog, Modality};
 use verona_content::block::{ContentBlock, MediaSource};
 use verona_provider::request::{CanonicalRequest, RequestSourceRef};
-use verona_types::MediaType;
+use verona_types::{BilledTokens, MediaType};
 
 pub(crate) const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -50,7 +50,7 @@ pub(crate) fn support(catalog: &Catalog, model: &str) -> Support {
     Support {
         images: model.is_some_and(|m| m.modalities.accepts(&Modality::Image)),
         documents: model.is_some_and(|m| m.modalities.accepts(&Modality::Pdf)),
-        count_limit: if model.is_some_and(|m| m.context_window >= 1_000_000) {
+        count_limit: if model.is_some_and(|m| m.context_window >= BilledTokens::new(1_000_000)) {
             600
         } else {
             100
@@ -623,7 +623,7 @@ mod tests {
         let model = "claude-haiku-4-5";
         let models = bundled.models().cloned().map(|mut m| {
             if m.provider.as_str() == PROVIDER && m.id.as_str() == model {
-                m.context_window = 1_000_000;
+                m.context_window = BilledTokens::new(1_000_000);
             }
             m
         });

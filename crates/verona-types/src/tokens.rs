@@ -164,8 +164,8 @@ token_count! {
 token_count! {
     /// A billed token count, in the provider's own units: what it reports in
     /// usage, what it bills, and what its limits are stated in, such as the
-    /// catalog's context window and output limit and the pressure
-    /// thresholds built from them.
+    /// catalog's context window and output limit, the pressure thresholds
+    /// built from them, and a request's output and reasoning caps.
     ///
     /// `InputEstimate.estimated`, the prediction after calibration, is a
     /// billed count, as are the reported input, absolute error and margin

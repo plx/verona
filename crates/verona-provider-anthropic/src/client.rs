@@ -467,6 +467,8 @@ fn invalid_request(message: String) -> ProviderError {
 
 #[cfg(test)]
 mod tests {
+    use verona_types::BilledTokens;
+
     use super::*;
 
     #[test]
@@ -615,7 +617,7 @@ mod tests {
             .cloned()
             .map(|mut m| {
                 if m.provider.as_str() == PROVIDER && m.id.as_str() == model.as_str() {
-                    m.context_window = 1_000_000;
+                    m.context_window = BilledTokens::new(1_000_000);
                 }
                 m
             })

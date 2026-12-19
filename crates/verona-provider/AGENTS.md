@@ -41,6 +41,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Build and read a `preamble:` source only with `RequestSourceRef::preamble`
   and `as_preamble` (`crates/verona-provider/src/request.rs`). An adapter
   reads no source but `ToolLoad::SEARCH_SOURCE`.
+- The request caps (`OutputLimits.max_output_tokens`,
+  `ReasoningControls.budget_tokens`) are `BilledTokens`. An adapter whose
+  API field is narrower narrows a cap once and refuses a count that does not
+  fit, never truncating it.
 
 ## Tests
 

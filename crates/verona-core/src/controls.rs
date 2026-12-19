@@ -86,7 +86,8 @@ pub enum SettingsError {
 enum Values {
     Loop {
         provider: ProviderId,
-        config: LoopConfig,
+        // Boxed to keep the enum small; serde writes the same JSON.
+        config: Box<LoopConfig>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         catalog_ref: Option<ObjectRef>,
     },
@@ -228,7 +229,7 @@ impl SessionSettings {
                 config,
                 catalog_ref,
             } => {
-                self.startup = Some((provider, config));
+                self.startup = Some((provider, *config));
                 self.catalog_ref = catalog_ref;
             }
             Values::Layer {
@@ -453,7 +454,7 @@ impl Session {
             drafts.push(self.settings_draft(
                 &Values::Loop {
                     provider,
-                    config: config.clone(),
+                    config: Box::new(config.clone()),
                     catalog_ref,
                 },
                 ConfigLayer::Invocation,
@@ -805,7 +806,7 @@ mod tests {
             .settings_draft(
                 &Values::Loop {
                     provider: ADAPTER_ID.into(),
-                    config: setup.config.clone(),
+                    config: Box::new(setup.config.clone()),
                     catalog_ref: None,
                 },
                 ConfigLayer::Invocation,

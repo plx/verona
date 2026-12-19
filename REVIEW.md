@@ -210,10 +210,10 @@ back here. A crate with no specific risks says so in one line.
 - [`verona-provider-anthropic`](crates/verona-provider-anthropic/REVIEW.md):
   adapter version, lowering records and thinking replay, error classes,
   model capability tables, media types, stream passthrough and goldens,
-  credentials in logs.
+  credentials in logs, 32-bit request caps.
 - [`verona-provider-openai`](crates/verona-provider-openai/REVIEW.md):
   adapter version, stateless bodies, OpenAI-only features, error
-  classifier, wire indices, media types.
+  classifier, wire indices, media types, 32-bit request caps.
 - [`verona-provider-compat`](crates/verona-provider-compat/REVIEW.md):
   error redaction, Chat Completions stream errors, adapter versions,
   provider names, conversation state, loopback local servers, Open

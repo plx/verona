@@ -14,6 +14,7 @@ use verona_provider::{
     request::ToolChoice,
 };
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
+use verona_types::BilledTokens;
 
 const SETTINGS: &str = r#"
 [decision.points.route]
@@ -140,7 +141,7 @@ async fn missing_decision_providers_use_the_configured_language_role_and_freeze_
     let sent = &model.canonical_requests()[0];
     assert_eq!(sent.preamble.tools.len(), 0);
     assert_eq!(sent.tool_choice, ToolChoice::None);
-    assert_eq!(sent.output.max_output_tokens, Some(64));
+    assert_eq!(sent.output.max_output_tokens, Some(BilledTokens::new(64)));
     let body = String::from_utf8(frozen.body).unwrap();
     assert!(body.contains("Compare the two drawings"));
     assert!(body.contains("first drawing complete"));

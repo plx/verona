@@ -14,7 +14,7 @@ use verona_provider::request::{
     CanonicalRequest, Provenance, ReasoningSummary, RequestItem, RequestSourceRef, ToolChoice,
     ToolSpec,
 };
-use verona_types::{MediaType, ReasoningEffort};
+use verona_types::{BilledTokens, MediaType, ReasoningEffort};
 
 use crate::wire::{Body, sdk};
 use verona_types::error::ErrorChain;
@@ -49,6 +49,15 @@ pub enum Rejection {
     /// A top-level parameter was invalid or conflicted with the frozen request.
     #[error("unsupported Responses setting: {0}")]
     Setting(String),
+    /// A token count the request sets does not fit the API's 32-bit field.
+    /// The adapter reports it rather than truncate it.
+    #[error("{field} is {tokens} tokens, above the API's limit of {}", u32::MAX)]
+    TokensOutOfRange {
+        /// The field, such as `max_output_tokens`.
+        field: &'static str,
+        /// The count the request set.
+        tokens: BilledTokens,
+    },
     /// JSON could not be encoded.
     #[error(transparent)]
     Encode(#[from] serde_json::Error),
@@ -171,9 +180,6 @@ pub fn lower_for(
     if !request.output.stop_sequences.is_empty() {
         return Err(Rejection::Setting("stop_sequences".into()));
     }
-    if request.output.max_output_tokens == Some(0) {
-        return Err(Rejection::Setting("zero max_output_tokens".into()));
-    }
     let mut sources = Sources {
         provider: adapter.id.clone(),
         ..Sources::default()
@@ -191,7 +197,7 @@ pub fn lower_for(
         input: Vec::new(),
         tools: Vec::new(),
         parallel_tool_calls: request.parallel_tool_calls,
-        max_output_tokens: request.output.max_output_tokens,
+        max_output_tokens: max_output_tokens(request)?,
         reasoning: reasoning_controls(request, supports_reasoning)?,
         extras: extras(request, &adapter.id)?,
         tool_choice: tool_choice(request)?,
@@ -265,6 +271,26 @@ pub fn lower_for(
     );
     lowered.transformations = sources.changes;
     Ok(lowered)
+}
+
+/// The request's output cap for the body, narrowed once to the API's 32-bit
+/// field. Zero is refused, and a count that does not fit is a
+/// [`Rejection::TokensOutOfRange`], never truncated.
+fn max_output_tokens(request: &CanonicalRequest) -> Result<Option<u32>, Rejection> {
+    let Some(tokens) = request.output.max_output_tokens else {
+        return Ok(None);
+    };
+    if tokens == BilledTokens::ZERO {
+        return Err(Rejection::Setting("zero max_output_tokens".into()));
+    }
+    u32::try_from(tokens.get())
+        .map(Some)
+        // The conversion error says only that the count does not fit, which
+        // the rejection says with the count and the field.
+        .map_err(|_| Rejection::TokensOutOfRange {
+            field: "max_output_tokens",
+            tokens,
+        })
 }
 
 fn reasoning_controls(

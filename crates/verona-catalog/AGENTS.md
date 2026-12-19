@@ -37,6 +37,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `ModelKind` is also the kind of model a role needs; `verona-roles`'
   `RoleKind` is a deprecated alias of it. `ModelFamily` is not the
   tokenizer's `TokenizerFamily`.
+- `Model`'s `context_window`, `input_limit` and `output_limit` are
+  `BilledTokens`. The models.dev mirror `RawLimit` stays `u64` and converts
+  once.
 
 ## Tests
 

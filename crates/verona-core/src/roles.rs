@@ -30,7 +30,7 @@ use verona_roles::resolve::{
     Resolver, ResolverInput,
 };
 use verona_roles::role::RoleDef;
-use verona_types::{ModelId, ProviderId, ReasoningEffort, RoleId};
+use verona_types::{BilledTokens, ModelId, ProviderId, ReasoningEffort, RoleId};
 
 use crate::controls::{SessionSettings, SettingsError};
 use crate::prepare::ModelConfig;
@@ -452,7 +452,7 @@ impl ModelCatalog for RoleProviders {
             tools: found.features.tools,
             reasoning: found.features.reasoning,
             vision: found.modalities.accepts(&Modality::Image),
-            context_window: Some(found.context_window),
+            context_window: Some(found.context_window.get()),
         })
     }
 }
@@ -519,11 +519,12 @@ pub(crate) fn model_config(
         };
         match (name.as_str(), value) {
             ("max_output_tokens", ParamValue::Integer(max)) => {
-                model.output.max_output_tokens = Some(
-                    (*max)
-                        .try_into()
-                        .map_err(|_| invalid("expected a nonnegative 32-bit integer"))?,
-                );
+                // The request cap is wider, but the Anthropic and OpenAI APIs
+                // take 32 bits, so a larger value is refused here, as a
+                // configuration error, rather than when a request lowers.
+                let max = u32::try_from(*max)
+                    .map_err(|_| invalid("expected a nonnegative 32-bit integer"))?;
+                model.output.max_output_tokens = Some(BilledTokens::new(max.into()));
             }
             ("max_output_tokens", _) => {
                 return Err(invalid("expected a nonnegative 32-bit integer"));
@@ -589,6 +590,38 @@ mod tests {
     use crate::r#loop::{AgentLoop, LoopConfig, LoopError, LoopSetup};
     use crate::prepare::{FrozenModelConfig, RequestPreamble};
     use crate::session::SessionEnv;
+
+    #[test]
+    fn a_role_output_cap_must_fit_the_32_bit_api_fields() {
+        let resolution = |max: i64| Resolution {
+            role: RoleId::from("main"),
+            served_by: RoleId::from("main"),
+            provider: ProviderId::from("alpha"),
+            model: ModelId::from("one"),
+            settings: Settings {
+                effort: None,
+                params: [("max_output_tokens".to_owned(), ParamValue::Integer(max))].into(),
+            },
+            trace: Trace::default(),
+        };
+        let base = ModelConfig::new("one");
+        let adapter = scripted("adapter-a");
+        let largest = model_config(&base, &resolution(u32::MAX.into()), adapter.as_ref())
+            .expect("the largest 32-bit cap");
+        assert_eq!(
+            largest.output.max_output_tokens,
+            Some(BilledTokens::new(u32::MAX.into()))
+        );
+        for max in [i64::from(u32::MAX) + 1, i64::MAX, -1] {
+            let error = model_config(&base, &resolution(max), adapter.as_ref())
+                .expect_err("does not fit 32 bits");
+            assert_eq!(
+                error.to_string(),
+                "invalid parameter max_output_tokens for role main: \
+                 expected a nonnegative 32-bit integer"
+            );
+        }
+    }
 
     fn configured(order: &[&str]) -> Config {
         let config = toml::toml! {
@@ -719,7 +752,7 @@ mod tests {
             let config =
                 model_config(&ModelConfig::new("base"), &choice, &adapter).expect("settings");
             assert_eq!(config.model.as_str(), "two");
-            assert_eq!(config.output.max_output_tokens, Some(42));
+            assert_eq!(config.output.max_output_tokens, Some(BilledTokens::new(42)));
             assert_eq!(config.extras.keys().collect::<Vec<_>>(), [key], "{id}");
             assert_eq!(config.extras[key]["temperature"], 0.25, "{id}");
         }
@@ -913,7 +946,10 @@ mod tests {
         let requests = h.beta.canonical_requests();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].model.as_str(), "two");
-        assert_eq!(requests[0].output.max_output_tokens, Some(42));
+        assert_eq!(
+            requests[0].output.max_output_tokens,
+            Some(BilledTokens::new(42))
+        );
         assert_eq!(requests[0].parallel_tool_calls, Some(false));
         // Scripted adapters speak Messages unless told otherwise, so the
         // parameter goes where every Messages adapter reads it.

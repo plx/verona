@@ -15,7 +15,7 @@ use verona_provider::{
     http::HttpStatusError,
     request::{RequestItem, SystemBlock, ToolChoice, ToolDefinition},
 };
-use verona_types::BlockIndex;
+use verona_types::{BilledTokens, BlockIndex};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
@@ -88,7 +88,7 @@ async fn streams_parallel_tool_calls_and_trailing_usage_over_the_shared_transpor
     input.tool_choice = ToolChoice::Tool {
         name: "probe".into(),
     };
-    input.output.max_output_tokens = Some(100);
+    input.output.max_output_tokens = Some(BilledTokens::new(100));
     input.parallel_tool_calls = Some(false);
     let wire = chat.lower(&input).unwrap();
     assert_eq!(TokenBudget::for_request(&wire).output, 100);

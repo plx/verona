@@ -31,3 +31,7 @@ also use.
 - Media types are compared through `verona_types::MediaType`, without regard
   to case or parameters, and the request carries the recorded text. A
   recorded type that does not validate matches nothing.
+- The request's output cap reaches its 32-bit wire field only through
+  `max_output_tokens` (`src/lower.rs`), which returns
+  `Rejection::TokensOutOfRange` for a count that does not fit. No `as` cast
+  truncates it. (#773, [GLOSSARY.md](../../GLOSSARY.md#tokens))

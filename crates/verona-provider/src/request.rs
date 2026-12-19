@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use verona_content::block::ContentBlock;
 use verona_content::item::{Item, Role};
-use verona_types::{ModelId, ToolCallId};
+use verona_types::{BilledTokens, ModelId, ToolCallId};
 
 use crate::error::ProtocolError;
 
@@ -658,9 +658,10 @@ pub struct ReasoningControls {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<verona_types::ReasoningEffort>,
     /// A token budget for reasoning, for models that take one instead of an
-    /// effort level.
+    /// effort level, in the provider's billed tokens. An adapter whose API
+    /// takes a narrower number rejects a budget that does not fit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget_tokens: Option<u32>,
+    pub budget_tokens: Option<BilledTokens>,
     /// How much of the reasoning to return.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<ReasoningSummary>,
@@ -687,10 +688,12 @@ pub enum ReasoningSummary {
 /// Limits on the response.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct OutputLimits {
-    /// The most tokens the model may generate, reasoning included. `None`
-    /// leaves the adapter's default.
+    /// The most tokens the model may generate, reasoning included, in the
+    /// provider's billed tokens. `None` leaves the adapter's default. An
+    /// adapter whose API takes a narrower number rejects a cap that does not
+    /// fit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<u32>,
+    pub max_output_tokens: Option<BilledTokens>,
     /// Strings that end the response when generated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop_sequences: Vec<String>,
@@ -920,7 +923,7 @@ mod tests {
             summary: Some(ReasoningSummary::Auto),
         });
         request.output = OutputLimits {
-            max_output_tokens: Some(64_000),
+            max_output_tokens: Some(BilledTokens::new(64_000)),
             stop_sequences: vec!["END".into()],
         };
         request.tool_choice = ToolChoice::Required;
@@ -941,6 +944,36 @@ mod tests {
         assert_eq!(
             back.item(&"e2".into()).map(|item| item.provenance),
             Some(Provenance::Copy)
+        );
+    }
+
+    #[test]
+    fn token_caps_keep_their_json_and_read_values_written_as_u32() {
+        // Before #773 both caps were `u32`, so every recorded value fits.
+        let recorded = r#"{"max_output_tokens":4294967295,"stop_sequences":["END"]}"#;
+        let output: OutputLimits = serde_json::from_str(recorded).expect("recorded limits");
+        assert_eq!(
+            output.max_output_tokens,
+            Some(BilledTokens::new(u32::MAX.into()))
+        );
+        assert_eq!(serde_json::to_string(&output).expect("encode"), recorded);
+
+        let recorded = r#"{"effort":"low","budget_tokens":2048}"#;
+        let reasoning: ReasoningControls = serde_json::from_str(recorded).expect("recorded");
+        assert_eq!(reasoning.budget_tokens, Some(BilledTokens::new(2048)));
+        assert_eq!(serde_json::to_string(&reasoning).expect("encode"), recorded);
+
+        // The canonical request holds any count; an adapter whose API takes
+        // fewer bits refuses one that does not fit when it lowers.
+        let wide: OutputLimits =
+            serde_json::from_str(r#"{"max_output_tokens":4294967296}"#).expect("wide cap");
+        assert_eq!(
+            wide.max_output_tokens.map(BilledTokens::get),
+            Some(u64::from(u32::MAX) + 1)
+        );
+        assert_eq!(
+            serde_json::to_string(&OutputLimits::default()).expect("encode"),
+            "{}"
         );
     }
 

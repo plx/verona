@@ -22,7 +22,7 @@ use verona_provider::{
     http::ProxyConfig,
     request::{Provenance, RequestItem, ToolDefinition, ToolLoad},
 };
-use verona_types::MediaType;
+use verona_types::{BilledTokens, MediaType};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
@@ -101,7 +101,7 @@ fn to_loopback(client: &mut Vertex, origin: &str) {
 
 fn question(model: &str) -> CanonicalRequest {
     let mut request = CanonicalRequest::new(model);
-    request.output.max_output_tokens = Some(1024);
+    request.output.max_output_tokens = Some(BilledTokens::new(1024));
     request.preamble.tools.push(ToolDefinition::function(
         "declaration",
         "read",

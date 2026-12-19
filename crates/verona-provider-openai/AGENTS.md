@@ -33,6 +33,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `Usage` and `StopReason` come from `verona-provider`, and
   `ReasoningEffort` from `verona-types`; `wire::sdk` is the `async-openai`
   wire form.
+- `OutputLimits.max_output_tokens` is a `BilledTokens`; `Body` keeps the
+  API's `u32`. Fill it only through `max_output_tokens` in
+  `crates/verona-provider-openai/src/lower.rs`, which returns
+  `Rejection::TokensOutOfRange` for a count that does not fit.
 
 ## Tests
 

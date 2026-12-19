@@ -27,7 +27,7 @@ async fn replay(server: LocalServer, name: &str) -> DecodedResponse {
     let base = format!("{}/v1", endpoint.uri());
     let chat = server.client("local", &base).unwrap();
     let mut input = request();
-    input.output.max_output_tokens = Some(64);
+    input.output.max_output_tokens = Some(BilledTokens::new(64));
     let wire = chat.lower(&input).unwrap();
     let body: Value = serde_json::from_slice(&wire.body).unwrap();
     let (expected, absent) = if server == Vllm {

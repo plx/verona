@@ -149,7 +149,7 @@ fn plain() -> CanonicalRequest {
         "q2",
         Item::text(Role::User, "Now inspect its tests."),
     ));
-    r.output.max_output_tokens = Some(120);
+    r.output.max_output_tokens = Some(BilledTokens::new(120));
     r
 }
 
@@ -346,6 +346,33 @@ fn provider_native_items_and_multimodal_tool_failures_preserve_payloads() {
         frozen.transformations[0].change,
         Change::Converted { .. }
     ));
+}
+
+#[test]
+fn a_token_count_too_wide_for_the_api_is_rejected_not_truncated() {
+    let mut r = plain();
+    r.output.max_output_tokens = Some(BilledTokens::new(u32::MAX.into()));
+    assert_eq!(checked(&r).1["max_output_tokens"], u32::MAX);
+    for tokens in [u64::from(u32::MAX) + 1, u64::MAX].map(BilledTokens::new) {
+        r.output.max_output_tokens = Some(tokens);
+        let rejection = lower(&r).expect_err("does not fit the field");
+        assert!(
+            matches!(
+                rejection,
+                Rejection::TokensOutOfRange {
+                    field: "max_output_tokens",
+                    tokens: found,
+                } if found == tokens
+            ),
+            "{rejection:?}"
+        );
+    }
+    assert_eq!(
+        lower(&r).expect_err("does not fit").to_string(),
+        "max_output_tokens is 18446744073709551615 tokens, above the API's limit of 4294967295"
+    );
+    r.output.max_output_tokens = Some(BilledTokens::ZERO);
+    assert!(matches!(lower(&r), Err(Rejection::Setting(..))));
 }
 
 #[test]

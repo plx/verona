@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::Value;
-use verona_types::{ModelId, ProviderId};
+use verona_types::{BilledTokens, ModelId, ProviderId};
 
 use crate::model::{
     Catalog, CatalogError, Features, Modalities, Modality, Model, ModelKind, ModelStatus, Pricing,
@@ -154,6 +154,8 @@ struct RawModalities {
     output: Vec<Modality>,
 }
 
+/// The `limit` object of models.dev, in the provider's billed tokens.
+/// [`RawModel::into_model`] converts each count once.
 #[derive(Deserialize)]
 struct RawLimit {
     context: u64,
@@ -179,9 +181,9 @@ impl RawModel {
             id: ModelId::new(id),
             aliases: self.aliases,
             kind,
-            context_window: self.limit.context,
-            input_limit: self.limit.input,
-            output_limit: self.limit.output,
+            context_window: BilledTokens::new(self.limit.context),
+            input_limit: self.limit.input.map(BilledTokens::new),
+            output_limit: BilledTokens::new(self.limit.output),
             pricing: self.cost,
             modalities: self
                 .modalities
@@ -221,8 +223,8 @@ mod tests {
             ["anthropic", "google", "openai"]
         );
         for model in catalog.models() {
-            assert!(model.context_window > 0, "{}", model.id);
-            assert!(model.output_limit > 0, "{}", model.id);
+            assert!(model.context_window > BilledTokens::ZERO, "{}", model.id);
+            assert!(model.output_limit > BilledTokens::ZERO, "{}", model.id);
             assert!(model.output_limit <= model.context_window, "{}", model.id);
             assert_eq!(model.kind, ModelKind::Llm, "{}", model.id);
             assert!(model.pricing.is_some(), "{}", model.id);
@@ -246,8 +248,8 @@ mod tests {
         }
         let opus = catalog.get("anthropic", "claude-opus-5-5").unwrap();
         assert_eq!(opus.name, "Claude Opus 5.5");
-        assert_eq!(opus.context_window, 1_000_000);
-        assert_eq!(opus.output_limit, 128_000);
+        assert_eq!(opus.context_window.get(), 1_000_000);
+        assert_eq!(opus.output_limit.get(), 128_000);
         assert!(opus.modalities.accepts(&Modality::Pdf));
         assert_eq!(
             opus.pricing,
@@ -272,8 +274,8 @@ mod tests {
             assert!(!model.is_deprecated(), "{id}");
         }
         let carbon = catalog.get("google", "gemini-4-carbon").unwrap();
-        assert_eq!(carbon.context_window, 1_048_576);
-        assert_eq!(carbon.output_limit, 32_768);
+        assert_eq!(carbon.context_window.get(), 1_048_576);
+        assert_eq!(carbon.output_limit.get(), 32_768);
         assert!(carbon.modalities.accepts(&Modality::Video));
         assert!(carbon.modalities.accepts(&Modality::Audio));
         assert_eq!(
@@ -304,7 +306,7 @@ mod tests {
             assert!(!model.is_deprecated(), "{id}");
         }
         let sol = catalog.get("openai", "gpt-6.2-sol").unwrap();
-        assert_eq!(sol.input_limit, Some(922_000));
+        assert_eq!(sol.input_limit, Some(BilledTokens::new(922_000)));
         assert!(catalog.get("openai", "gpt-4o").unwrap().is_deprecated());
         assert!(catalog.get("openai", "text-embedding-3-small").is_none());
     }
@@ -332,7 +334,7 @@ mod tests {
         let catalog = from_models_dev_str(json, None).unwrap();
         let model = catalog.get("acme", "rocket-1").unwrap();
         assert_eq!(model.name, "rocket-1");
-        assert_eq!(model.context_window, 1000);
+        assert_eq!(model.context_window.get(), 1000);
         assert!(
             model
                 .modalities
