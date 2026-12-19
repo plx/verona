@@ -73,6 +73,37 @@ impl Run {
 }
 
 #[test]
+fn old_ledger_replays_both_request_hash_forms_and_resumes_without_repeating() {
+    let run = Run::new();
+    let old = include_str!("ledger-v1.jsonl");
+    fs::write(run.0.path().join("run.jsonl"), old).unwrap();
+    let events: Vec<_> = old
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["event"].take())
+        .collect();
+    assert_eq!(events.len(), 6);
+    assert_eq!(events[1]["request_hash"], Value::Null);
+    assert_eq!(
+        events[4]["request_hash"],
+        "3379922366f6300897a31b638a7a019f55d09a35877d98d4b21b443707836ff4"
+    );
+    for (header, reservation, status) in [
+        (&events[0], &events[1], "answered"),
+        (&events[3], &events[4], "cancelled"),
+    ] {
+        run.configure(|plan| *plan = header["plan"].clone());
+        let args = ["--confirm", header["freeze"].as_str().unwrap()];
+        let report = run.ok("replay", &args);
+        assert_eq!(report["cases"][0]["id"], reservation["id"]);
+        assert_eq!(report["cases"][0]["status"], status);
+        if status == "answered" {
+            assert_eq!(run.ok("scripted", &args), report);
+        }
+        assert_eq!(run.log(), old);
+    }
+}
+
+#[test]
 fn real_command_resumes_only_pending_trials_and_replays_without_mutation() {
     let run = Run::new();
     let dry = run.ok("freeze", &[]);
