@@ -10,18 +10,24 @@ publish.workspace = true
 
 [features]
 dev-disclosure = []
+http = ["dep:http"]
+model-ids = ["dep:verona-model"]
+uuid = ["dep:uuid"]
 test-support = ["verona-log-macros/test-support"]
 
 [dependencies]
 blake3 = { workspace = true, features = ["zeroize"] }
 getrandom.workspace = true
+http = { workspace = true, optional = true }
 log.workspace = true
 pin-project-lite.workspace = true
 secrecy.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-verona-types.workspace = true
+uuid = { workspace = true, optional = true }
 verona-log-macros.workspace = true
+verona-model = { workspace = true, optional = true }
+verona-types.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -571,6 +571,9 @@ converts with `as_digest` and `From`, never by copying bytes.
   The process starts strict. A **log projection** contains only the
   approved text, a native scalar or a replacement. See the
   [logging glossary](crates/verona-log/GLOSSARY.md#terms) for limits.
+- A [reviewed label](crates/verona-log/README.md#reviewed-metadata) is a
+  public provider or model spelling selected by `ModelLabels`. The raw
+  registration and model IDs stay private by default.
 - The **content target** (`verona_types::CONTENT_TARGET` in
   `crates/verona-types/src/logging.rs`) is reserved for telemetry's
   explicit content path. Checked events cannot select this prefix.
@@ -952,6 +955,9 @@ by line, so every row keeps this format:
 | Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |
 | --- | --- | --- | --- | --- | --- |
 | Opt-in contract for logging a value | `Loggable` | `crates/verona-log/src/lib.rs` |  |  |  |
+| Reviewed provider and model pair | `ModelLabels` | `crates/verona-log/src/labels.rs` |  |  |  |
+| Provider label for tracing | `ProviderLabel` | `crates/verona-log/src/labels.rs` |  | reviewed spelling or `unknown` |  |
+| Model label for tracing | `ModelLabel` | `crates/verona-log/src/labels.rs` |  | reviewed spelling or `unknown` |  |
 | Approved numeric logging projection | `Numeric` | `crates/verona-log/src/number.rs` |  |  |  |
 | Logging privacy settings | `Context` | `crates/verona-log/src/context.rs` |  |  |  |
 | Checked tracing interval | `Span` | `crates/verona-log/src/span.rs` |  |  |  |

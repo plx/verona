@@ -1,7 +1,8 @@
-"""Offline logging UI tests (#1059, #1062, #1063). Run via cargo test -p verona-log --test ui.
+"""Offline logging UI tests (#1059, #1061, #1062, #1063). Run via cargo test -p verona-log --test ui.
 
 Uses only the Python 3.8+ standard library. A trailing //~ marks an expected
 primary error on that line, with Rust's error code (or -) and message fragment.
+Use --features http,model-ids,uuid on the outer test for the isolation matrix.
 """
 import hashlib
 import json
@@ -9,11 +10,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
 CARGO = os.environ.get("CARGO", "cargo")
+INTEGRATIONS = ("http", "model-ids", "uuid")
 REASON = b"Only reviewed synthetic transport labels reach this branch"
 
 
@@ -87,6 +90,23 @@ def compile_cases(root, target, action, positive, negative, features):
             raise SystemExit("the disclosure reason reached the optimized consumer")
 
 
+def integration_dependencies(metadata):
+    # Reuse the workspace's local paths and version requirements. The copied
+    # lock pins the foreign types to the exact same crates as the facade.
+    dependencies = {
+        dep["name"]: dep
+        for package in metadata["packages"]
+        if package["name"] in ("verona-log", "verona-types")
+        for dep in package["dependencies"]
+    }
+    entries = []
+    for name in ("http", "uuid", "serde_json", "url", "verona-model", "verona-types"):
+        dep = dependencies[name]
+        key, value = ("path", dep["path"]) if "path" in dep else ("version", dep["req"])
+        entries.append(f"{name} = {{ {key} = {json.dumps(value, ensure_ascii=False)} }}")
+    return "\n".join(entries)
+
+
 def main():
     metadata = json.loads(subprocess.check_output(
         [CARGO, "metadata", "--format-version=1", "--no-deps", "--offline", "--locked"],
@@ -107,6 +127,9 @@ def main():
             (bins / template.stem).write_text(source, encoding="utf-8")
         shutil.copyfile(HERE / "extension.rs", bins / "extension.rs")
         shutil.copyfile(Path(metadata["workspace_root"]) / "Cargo.lock", root / "Cargo.lock")
+        integrations = INTEGRATIONS if "--integrations" in sys.argv else ()
+        deps = integration_dependencies(metadata) if integrations else ""
+        forwarding = "\n".join(f'{name} = ["{facade}/{name}"]' for name in integrations)
         # Only optimize the downstream code, keeping the dependencies cached.
         (root / "Cargo.toml").write_text(f"""
 [workspace]
@@ -118,8 +141,11 @@ edition = "2024"
 [dependencies]
 {facade} = {{ package = "verona-log", path = {json.dumps(str(CRATE), ensure_ascii=False)} }}
 
+{deps}
+
 [features]
 messages = ["{facade}/test-support"]
+{forwarding}
 
 [profile.dev.package.logging-consumer]
 opt-level = 2
@@ -130,6 +156,17 @@ debug = false
             compile_cases(root, target, action, "pass", [
                 "syntax", "types", "derive_syntax", "derive_types", "views",
             ], "messages")
+            if integrations:
+                # An available type does not imply a Loggable implementation.
+                # Check every missing integration next to the selected one.
+                for enabled in [(), *((name,) for name in integrations), integrations]:
+                    rejected = ["excluded"]
+                    for name in integrations:
+                        if name not in enabled:
+                            rejected.append("without_" + name.replace("-", "_"))
+                    if "uuid" in enabled:
+                        rejected.append("uuid_correlation")
+                    compile_cases(root, target, action, "integrations", rejected, ",".join(enabled))
 
 
 if __name__ == "__main__":

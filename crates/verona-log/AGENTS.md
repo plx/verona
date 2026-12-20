@@ -15,9 +15,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Parse bindings in `verona-log-macros`. Check numeric types in
   `crates/verona-log/src/number.rs` against the same visible scalar
   used by plain slots.
-- Keep the wrapper list in `crates/verona-log/src/standard.rs`
-  (`forwarding!`). Update the [coverage table](README.md) when a
-  standard family's policy changes.
+- List wrappers in `standard.rs` (`forwarding!`). Review IDs individually
+  in `model_ids.rs` and label pairs in `labels.rs` (`APPROVED`). Update
+  the [coverage table](README.md) with every policy change.
 
 ## Rules
 

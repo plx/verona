@@ -7770,6 +7770,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "getrandom 0.4.4",
+ "http",
  "log",
  "pin-project-lite",
  "secrecy",
@@ -7777,7 +7778,9 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "verona-log-macros",
+ "verona-model",
  "verona-types",
 ]
 

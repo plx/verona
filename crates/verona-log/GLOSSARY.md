@@ -30,6 +30,10 @@ The representation traits live in `crates/verona-log/src/lib.rs`.
   or type name and the included fields. A **transparent derive** uses
   the field's representation and inherits its policy unless the
   declaration specifies a permitted change.
+- A **reviewed label** (`ProviderLabel` or `ModelLabel` in `src/labels.rs`)
+  is a public spelling selected by `ModelLabels` for an exact provider and
+  model pair. An unapproved name becomes `unknown`. Catalog membership alone
+  grants no approval.
 - A **numeric projection** (`Numeric` in `src/number.rs`) promises one
   native scalar of a specific type. A [numeric directive](../verona-log-macros/GLOSSARY.md#terms)
   applies only when that scalar is visible and matches the promise.

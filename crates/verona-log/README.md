@@ -22,6 +22,46 @@ another replacement. `render` uses the same policy for borrowed values.
 | Other errors, files, sockets, locks, guards, channels, raw pointers, closures, iterators and futures | No general implementation. Use an explicit, reviewed summary when needed. |
 | Credentials, raw prompts, tool payloads and arbitrary external types | Excluded by default. Use only approved counts or summaries. |
 
+## Reviewed metadata
+
+A consumer declares each optional integration on its `verona-log`
+dependency. None is enabled by default. Importing a type from another
+crate grants no logging policy. Cargo can unify features between
+dependents, so test each consumer on its own.
+
+| Feature | Values | Projection |
+| --- | --- | --- |
+| Always | `BaselineTokens`, `BilledTokens`, `ByteSize`, `Millis`, `Secs` | Public `u64` counts in the declared unit. Keep the unit in the field name. |
+| Always | `BlockIndex`, `SummaryPartIndex` | Public `u32` indices. Tracing widens unsigned fields to `u64`. |
+| Always | `PermissionMode`, `ReasoningEffort` | Public canonical enum spellings. |
+| Always | `ProviderId`, `ModelId` | Private arbitrary text, including names of built-ins. |
+| Always | `ModelLabels::provider()`, `ModelLabels::model()` | Public reviewed labels with `unknown` fallback. |
+| `model-ids` | `SessionId`, `AttemptId`, `ScopeId`, `InvocationId`, `OperationId` | Public canonical prefixed IDs for linking traces across resume. They can reveal creation time. Other IDs require their own review. |
+| `http` | `StatusCode`, `Version` | Public numeric `u16` status and fixed HTTP version spelling. An unfamiliar version gives `unknown`. |
+| `http` | `Method` | Public GET, HEAD, POST, PUT, DELETE, CONNECT, OPTIONS, TRACE, PATCH and QUERY. Every other spelling is a private child, even under a public parent. |
+| `http` | `http::Error` | Public category for an invalid method, status, URI, header name or value, too many headers, or `unknown`. No source text. |
+| `uuid` | `Uuid` | Private with fixed `<uuid>` replacement. When visible, lowercase with hyphens. No correlation domain. |
+
+`ModelLabels::new(&provider, &model)` checks the pair against the
+explicit list in `src/labels.rs`, reviewed against the 76 names bundled
+on 2026-12-12. Both inputs are limited to 64 bytes for lookup. It keeps
+only static spellings. A recognized provider paired with a different
+provider's model keeps its name and gets `unknown` for the model. Without
+a recognized provider, both fields are `unknown`. Use `ModelLabels::UNKNOWN`
+for missing resolution. Pass the typed labels to checked fields.
+
+The check only approves spellings. Choosing a built-in pair in a project
+yields those same labels. Endpoint overrides, aliases and catalog refreshes
+cannot add names. Even in development, rejected text cannot be recovered
+from the labels. Use the original IDs for routing, storage and accounting.
+
+The feature tests use independent renamed consumers. Run
+`cargo test -p verona-log --features http,model-ids,uuid --test ui` to
+exercise each feature in isolation, with none and with all three. They
+also reject headers, requests, URIs, URLs, arbitrary JSON, unreviewed IDs
+and the shared secret. Credential and snapshot key types stay outside
+the facade. Approval for local logging does not grant export permission.
+
 ## What a collection reveals
 
 A sequence of `u8`, `i8`, `u16` or `char` is sensitive. The entire value
