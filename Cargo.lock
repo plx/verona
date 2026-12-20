@@ -7509,6 +7509,7 @@ dependencies = [
  "verona-exec",
  "verona-hooks",
  "verona-instructions",
+ "verona-log",
  "verona-lsp",
  "verona-mcp",
  "verona-model",
@@ -8187,6 +8188,7 @@ dependencies = [
 name = "verona-telemetry"
 version = "0.1.0"
 dependencies = [
+ "log",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -8198,6 +8200,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "verona-catalog",
+ "verona-log",
  "verona-model",
  "verona-provider",
  "verona-types",

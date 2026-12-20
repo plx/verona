@@ -73,6 +73,8 @@
 //!   directory. A working directory outside the roots, missing, or not a
 //!   directory fails with the same error a file operation would give, before
 //!   anything starts.
+//! - Remove [`verona_types::LOG_PRIVATE_ENV_VAR`] from the command's
+//!   environment after all overrides, including in mounted guests.
 //! - Only the working directory is confined. What the command itself reads
 //!   and writes is not, because confining a process is the sandbox's job.
 //! - When the command ends, by exiting, timing out or being cancelled, every

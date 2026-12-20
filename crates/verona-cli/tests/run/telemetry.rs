@@ -2,6 +2,81 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+// Give only stderr a real terminal (#1064), preserving the caller's pipes
+// for command results or JSON-RPC. Linux reports a closed PTY as EIO.
+#[cfg(unix)]
+pub(super) fn terminal(fixture: &Fixture, url: &str) -> Command {
+    const WRAPPER: &str = r"
+import errno, os, subprocess, sys
+reader, writer = os.openpty()
+child = subprocess.Popen(sys.argv[1:], stderr=writer)
+os.close(writer)
+try:
+    while chunk := os.read(reader, 4096):
+        sys.stderr.buffer.write(chunk)
+except OSError as error:
+    if error.errno != errno.EIO:
+        raise
+sys.exit(child.wait())
+";
+    let mut command = fixture.process(url, std::ffi::OsStr::new("python3"));
+    command
+        .args(["-c", WRAPPER, env!("CARGO_BIN_EXE_verona")])
+        .env(verona_types::LOG_PRIVATE_ENV_VAR, "1");
+    command
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_standalone_terminal_logging_warns_even_when_quiet() {
+    let fixture = Fixture::new();
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(5)
+        .mount(&model)
+        .await;
+    for case in ["text", "json", "pipe", "file", "unset"] {
+        let mut command = if case == "pipe" {
+            let mut command = fixture.command(&model.uri());
+            command.env(verona_types::LOG_PRIVATE_ENV_VAR, "1");
+            command
+        } else {
+            let mut command = terminal(&fixture, &model.uri());
+            command.arg("run");
+            command
+        };
+        if case == "file" {
+            command.args(["--log-file", "quiet.log"]);
+        }
+        if case == "unset" {
+            command.env_remove(verona_types::LOG_PRIVATE_ENV_VAR);
+        }
+        let format = if case == "text" { "text" } else { "json" };
+        let output = command
+            .env(verona_types::LOG_ENV_VAR, "trace")
+            .args(["private-question", "--quiet", "--log-format", format])
+            .output()
+            .await
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{case} {stderr}");
+        assert_eq!(output.stdout, b"Hello.\n");
+        let enabled = cfg!(all(debug_assertions, feature = "dev-disclosure"));
+        let warning = "Private logging is enabled. All observers can see private values.";
+        if enabled && case == "text" {
+            assert_eq!(stderr.trim_end(), format!("verona: {warning}"));
+        } else if enabled && case == "json" {
+            let event: Value = serde_json::from_str(&stderr).unwrap();
+            assert_eq!(event["level"], "WARN");
+            assert_eq!(event["fields"]["message"], warning);
+        } else {
+            assert!(stderr.is_empty(), "{case} {stderr}");
+        }
+    }
+    assert_eq!(std::fs::read(fixture.root.join("quiet.log")).unwrap(), b"");
+}
+
 fn events(fixture: &Fixture, name: &str) -> Vec<Value> {
     let log = std::fs::read_to_string(fixture.root.join(name)).expect("local CLI log");
     for private in ["private-", "fixture-only-key"] {

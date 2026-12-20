@@ -568,7 +568,9 @@ converts with `as_digest` and `From`, never by copying bytes.
   stay outside this trait. A [derived representation](crates/verona-log/README.md#derive-an-approved-representation)
   checks each included field under its own policy.
 - A **logging context** fixes the privacy settings for a projection.
-  The process starts strict. A **log projection** contains only the
+  The process starts strict. Only a [standalone development terminal](docs/user-guide.md#private-values-in-development)
+  can request private fields with `verona_types::LOG_PRIVATE_ENV_VAR`.
+  A **log projection** contains only the
   approved text, a native scalar or a replacement. See the
   [logging glossary](crates/verona-log/GLOSSARY.md#terms) for limits.
 - The **content target** (`verona_types::CONTENT_TARGET` in

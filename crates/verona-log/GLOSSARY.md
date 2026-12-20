@@ -44,7 +44,8 @@ The representation traits live in `crates/verona-log/src/lib.rs`.
   produce text and never add fields of their own.
 - A **logging context** (`Context` in `src/context.rs`) decides whether
   private representations are eligible. An early reader sees the strict
-  fallback without reserving the process installation slot.
+  fallback without reserving the process installation slot. Only a
+  successful standalone CLI startup can install development disclosure.
 - A **checked span** (`Span` in `src/span.rs`) carries its original
   dispatcher. A **late field** (`Late<T>`) is a setter for one
   initially empty field of that span. It keeps the interval open and

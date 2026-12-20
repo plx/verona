@@ -1,4 +1,4 @@
-//! Immutable logging privacy and key installation for one process (#1056, #1057).
+//! Immutable logging privacy and key installation for one process (#1056, #1057, #1064).
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -26,11 +26,7 @@ impl fmt::Debug for Context {
 #[derive(Debug)]
 enum Disclosure {
     Strict,
-    #[cfg(all(
-        debug_assertions,
-        feature = "dev-disclosure",
-        any(test, feature = "test-support")
-    ))]
+    #[cfg(all(debug_assertions, feature = "dev-disclosure"))]
     Development,
 }
 
@@ -51,11 +47,7 @@ impl Context {
     pub(crate) const fn reveals_private(&self) -> bool {
         match self.disclosure {
             Disclosure::Strict => false,
-            #[cfg(all(
-                debug_assertions,
-                feature = "dev-disclosure",
-                any(test, feature = "test-support")
-            ))]
+            #[cfg(all(debug_assertions, feature = "dev-disclosure"))]
             Disclosure::Development => true,
         }
     }
@@ -87,15 +79,56 @@ pub fn install_strict() -> Result<(), AlreadyInstalled> {
 fn install(
     fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
 ) -> Result<(), AlreadyInstalled> {
-    let mut result = Err(AlreadyInstalled);
-    INSTALLED.get_or_init(|| {
-        result = Ok(());
-        Context {
-            key: ExecutionKey::generate(fill),
-            ..Context::strict()
+    install_with(fill, || Ok(Disclosure::Strict))
+}
+
+/// Startup seam for verona-telemetry's interactive CLI path only.
+/// Telemetry checks the terminal, sink and dispatcher. Only the winning
+/// caller reads the raw opt-in, installs its subscriber and, if requested,
+/// delivers the fixed warning. Reads during setup see strict privacy.
+/// Do not recursively install.
+///
+/// # Errors
+/// A losing installer returns `AlreadyInstalled` without running `setup`.
+/// On setup or warning error, lock in strict privacy and propagate the error.
+#[cfg(all(debug_assertions, feature = "dev-disclosure"))]
+pub fn install_for_cli<E: From<AlreadyInstalled>>(
+    opt_in: impl FnOnce() -> Option<std::ffi::OsString>,
+    setup: impl FnOnce() -> Result<(), E>,
+    warn: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    install_with(getrandom::fill, || {
+        let requested = opt_in().is_some_and(|value| value == "1");
+        setup()?;
+        if requested {
+            warn()?;
+            Ok(Disclosure::Development)
+        } else {
+            Ok(Disclosure::Strict)
         }
+    })
+}
+
+fn install_with<E: From<AlreadyInstalled>>(
+    fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
+    setup: impl FnOnce() -> Result<Disclosure, E>,
+) -> Result<(), E> {
+    let mut outcome = None;
+    INSTALLED.get_or_init(|| {
+        let key = ExecutionKey::generate(fill);
+        let disclosure = match setup() {
+            Ok(ready) => {
+                outcome = Some(Ok(()));
+                ready
+            }
+            Err(error) => {
+                outcome = Some(Err(error));
+                Disclosure::Strict
+            }
+        };
+        Context { disclosure, key }
     });
-    result
+    outcome.unwrap_or_else(|| Err(AlreadyInstalled.into()))
 }
 
 /// Let a host report degraded initialization once, outside the renderer.

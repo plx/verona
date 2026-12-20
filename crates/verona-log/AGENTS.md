@@ -36,8 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Use `Policy::Sequence` for homogeneous collections. Carry byte and
   character buffer protection through references and wrappers. Check
   visibility before reading a length or starting an iterator.
-- Read `current` without claiming the installation slot. Keep simulated
-  disclosure local to tests. Never install a test context.
+- Keep `current` strict during installation and after failure. Reserve
+  `install_for_cli` for telemetry. Never install a test context.
 - Use `ExecutionKey` in `crates/verona-log/src/correlation.rs` only for
   hidden, opted-in identifiers. Review the versioned domain, issuer and
   component order. Never tag credentials. Mask on missing keys or failures.

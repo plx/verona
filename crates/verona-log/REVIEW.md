@@ -25,6 +25,9 @@ Apply the [root checklist](../../REVIEW.md) first.
 - Does the first use leave the host free to install strict privacy once?
   Try a race with independent callers. Check the actual release build
   with all features as well as the default debug build.
+- Can a second setup read the disclosure switch or run a warning hook?
+  Require the strict fallback throughout a blocked first warning. Keep
+  `__private::install_for_cli` exclusive to telemetry's standalone path.
 - What reaches the first observer before scrubbing? Check level, target,
   source location, native JSON counts, disabled and repeated bindings,
   and the reserved `verona_types::CONTENT_TARGET` prefix. Check plain

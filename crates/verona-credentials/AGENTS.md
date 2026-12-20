@@ -20,6 +20,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
+- Remove `verona_types::LOG_PRIVATE_ENV_VAR` in `SecretEnvironment::scrub`
+  after child overrides. Keep its value out of credential lookups and
+  `SecretEnvironment::visit_values`.
 - Keep tokens in `Secret` until vault I/O or the OAuth client's transport
   boundary. Errors and `KeySource` name where a key came from, never the
   key or a keyring payload.

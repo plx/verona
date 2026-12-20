@@ -8,7 +8,8 @@
 //! [`span!`] binds checked fields and later updates to an interval (#1063).
 //!
 //! [`render`] takes an explicit [`Context`]. [`current`] reads the strict
-//! fallback until a host calls [`install_strict`]. No subscriber is required.
+//! fallback until startup completes. A host can call [`install_strict`]
+//! independently of subscriber setup.
 //! Implementations are trusted to use [`Visible::child`] for descendants.
 //! The writer can stop further visits but cannot interrupt arbitrary code
 //! inside a hook.
@@ -211,6 +212,8 @@ macro_rules! render_message {
 /// Expansion support. Use the public facade macros.
 #[doc(hidden)]
 pub mod __private {
+    #[cfg(all(debug_assertions, feature = "dev-disclosure"))]
+    pub use crate::context::install_for_cli;
     pub use crate::{
         emit::{Field, check_target, field},
         number::{Number, number},

@@ -1,8 +1,8 @@
-//! Provider credential variables omitted from child-process environments (#165).
+//! Host-only variables omitted from child-process environments (#165, #1064).
 
 use std::{collections::BTreeSet, process::Command};
 
-use crate::resolve::{CredentialsConfig, DEFAULT_ENV_VARS, EnvSource};
+use crate::resolve::{CredentialsConfig, DEFAULT_ENV_VARS, EnvSource, ProviderCredentials};
 use verona_types::secret::{ExposeSecret, Secret};
 
 /// Credential variable names recognized by the host, including every
@@ -29,9 +29,8 @@ impl SecretEnvironment {
         let aliases = config
             .providers
             .values()
-            .filter_map(|settings| settings.env.as_ref())
-            .flatten()
-            .map(String::as_str);
+            .filter_map(ProviderCredentials::env_aliases)
+            .flatten();
         Self {
             names: defaults
                 .chain(aliases)
@@ -41,13 +40,15 @@ impl SecretEnvironment {
         }
     }
 
-    /// The variables to remove after applying any command-specific overrides.
+    /// Credential variables to remove after command-specific overrides.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.names.iter().map(String::as_str)
     }
 
-    /// Remove every known credential variable from a child process.
+    /// Remove host credentials and the private logging request after
+    /// applying child overrides. Only credentials go to the redactor.
     pub fn scrub(&self, command: &mut Command) {
+        command.env_remove(verona_types::LOG_PRIVATE_ENV_VAR);
         for name in self.names() {
             command.env_remove(name);
         }
@@ -73,7 +74,6 @@ impl SecretEnvironment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resolve::ProviderCredentials;
     use std::collections::BTreeMap;
 
     #[test]
@@ -83,7 +83,11 @@ mod tests {
     )]
     fn defaults_and_aliases_are_removed_even_when_overridden_or_unused() {
         let settings = ProviderCredentials {
-            env: Some(vec!["WORK_TOKEN".into(), "WORK_TOKEN".into()]),
+            env: Some(vec![
+                "WORK_TOKEN".into(),
+                "WORK_TOKEN".into(),
+                verona_types::LOG_PRIVATE_ENV_VAR.into(),
+            ]),
             ..ProviderCredentials::default()
         };
         let mut config = CredentialsConfig::default();
@@ -95,6 +99,7 @@ mod tests {
             ("OPENROUTER_API_KEY".into(), "unused fixture".into()),
             ("SUBQUADRATIC_API_TOKEN".into(), "snap fixture".into()),
             ("SUBQ_API_KEY".into(), "snap alias".into()),
+            (verona_types::LOG_PRIVATE_ENV_VAR.into(), "1".into()),
             ("NORMAL".into(), "keep".into()),
         ]);
         let mut known = Vec::new();

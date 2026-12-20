@@ -134,6 +134,27 @@ fn start_client(
 }
 
 #[tokio::test]
+#[cfg(unix)]
+async fn terminal_stderr_never_opts_a_service_into_private_logging() {
+    let fixture = Fixture::new();
+    let mut command = super::telemetry::terminal(&fixture, "http://127.0.0.1:1");
+    let (child, mut client) = start_client(command.args(["serve", "--stdio", "--quiet"]));
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    let opened = client.until(|n| n["id"] == 2).await;
+    assert!(opened["result"]["session"].is_string(), "{opened}");
+    drop(client);
+    let output = timeout(DEADLINE, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[tokio::test]
 async fn stdio_runs_a_prompt_and_replays_the_recorded_result_without_credentials() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

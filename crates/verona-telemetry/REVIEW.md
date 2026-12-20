@@ -44,6 +44,10 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   A test that calls it gets its own integration-test binary, as
   `tests/global_init.rs` does; other tests build a scoped `Dispatch` with
   `LogConfig::build_with_writer`.
+- Try each disclosure gate separately in a fresh process. Include a
+  scoped dispatcher, both sinks, a failed log bridge after subscriber
+  installation, a failed warning and a second setup. Only the CLI may
+  supply the trusted stderr warning writer.
 - A disabled local session never reads the tool catalog unless it has
   an exporter. Check concurrent first use in both filter orders and the
   case without a subscriber in `src/init/registration_tests.rs`.
