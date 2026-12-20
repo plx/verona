@@ -65,6 +65,11 @@ use tracing_subscriber::util::SubscriberInitExt;
 use verona_types::LOG_ENV_VAR;
 use verona_types::secret::{Scrubber, Secret};
 
+mod json;
+
+#[cfg(test)]
+mod json_tests;
+
 /// The environment variable read when [`LOG_ENV_VAR`] is unset or empty.
 pub const FALLBACK_ENV_VAR: &str = "RUST_LOG";
 
@@ -132,6 +137,13 @@ pub trait Redact: fmt::Debug + Send + Sync {
     /// Returns `line` with every secret replaced, borrowing it when nothing
     /// changed.
     fn redact<'a>(&self, line: &'a str) -> Cow<'a, str>;
+
+    /// Redact a complete JSON event. Existing hooks receive the formatted
+    /// line once through [`Self::redact`]. The sink substitutes a fixed
+    /// redacted event if the result is not a single JSON object.
+    fn redact_json<'a>(&self, line: &'a str) -> Cow<'a, str> {
+        self.redact(line)
+    }
 }
 
 /// A [`Redact`] hook that replaces known secret values with
@@ -140,6 +152,9 @@ pub trait Redact: fmt::Debug + Send + Sync {
 /// Each secret is matched as written and in the escaped forms the formatters
 /// produce: JSON string escaping and Rust `Debug` escaping, so a secret with
 /// a quote, backslash, or control character is still caught.
+/// For JSON sinks, match the decoded string values in events and spans.
+/// Preserve field names, native numbers and booleans, and the formatter's
+/// timestamp and level. The human formatter supplies a single text line.
 ///
 /// Secrets can be added after the subscriber is installed, for example once
 /// credentials are resolved. [`SecretList::add_credential`] accepts even
@@ -207,6 +222,10 @@ impl SecretList {
 impl Redact for SecretList {
     fn redact<'a>(&self, line: &'a str) -> Cow<'a, str> {
         self.read().redact(line)
+    }
+
+    fn redact_json<'a>(&self, line: &'a str) -> Cow<'a, str> {
+        json::scrub(&self.read(), line)
     }
 }
 
@@ -376,13 +395,16 @@ impl LogConfig {
         let filter = self.env_filter(&self.resolve_filter(env))?;
         let mut layers: Vec<BoxedLayer> = Vec::new();
         if let Some(format) = self.stderr {
-            let writer = Redacting::new(writer, self.redactor.clone());
-            layers.push(fmt_layer(format, writer, ansi));
+            layers.push(fmt_layer(format, writer, self.redactor.clone(), ansi));
         }
         if let Some(sink) = &self.file {
             let file = open_log_file(&sink.path)?;
-            let writer = Redacting::new(Arc::new(file), self.redactor.clone());
-            layers.push(fmt_layer(sink.format, writer, false));
+            layers.push(fmt_layer(
+                sink.format,
+                Arc::new(file),
+                self.redactor.clone(),
+                false,
+            ));
         }
         Ok(self.dispatch(filter, layers))
     }
@@ -506,10 +528,20 @@ fn open_log_file(path: &Path) -> Result<File, InitError> {
     })
 }
 
-fn fmt_layer<W>(format: LogFormat, writer: W, ansi: bool) -> BoxedLayer
+fn fmt_layer<W>(
+    format: LogFormat,
+    writer: W,
+    redactor: Option<Arc<dyn Redact>>,
+    ansi: bool,
+) -> BoxedLayer
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
+    let writer = Redacting {
+        inner: writer,
+        redactor,
+        format,
+    };
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
     match format {
         LogFormat::Human => layer.with_ansi(ansi).boxed(),
@@ -527,12 +559,7 @@ where
 struct Redacting<M> {
     inner: M,
     redactor: Option<Arc<dyn Redact>>,
-}
-
-impl<M> Redacting<M> {
-    fn new(inner: M, redactor: Option<Arc<dyn Redact>>) -> Self {
-        Self { inner, redactor }
-    }
+    format: LogFormat,
 }
 
 impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for Redacting<M> {
@@ -542,6 +569,7 @@ impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for Redacting<M> {
         RedactingWriter {
             inner: self.inner.make_writer(),
             redactor: self.redactor.as_deref(),
+            format: self.format,
             buf: Vec::new(),
         }
     }
@@ -550,6 +578,7 @@ impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for Redacting<M> {
         RedactingWriter {
             inner: self.inner.make_writer_for(meta),
             redactor: self.redactor.as_deref(),
+            format: self.format,
             buf: Vec::new(),
         }
     }
@@ -559,6 +588,7 @@ impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for Redacting<M> {
 struct RedactingWriter<'a, W: Write> {
     inner: W,
     redactor: Option<&'a dyn Redact>,
+    format: LogFormat,
     buf: Vec<u8>,
 }
 
@@ -574,7 +604,11 @@ impl<W: Write> RedactingWriter<'_, W> {
         // The formatters only write UTF-8; a lossy decode keeps any stray
         // bytes from bypassing the hook.
         let text = String::from_utf8_lossy(&buf);
-        self.inner.write_all(redactor.redact(&text).as_bytes())
+        let output = match self.format {
+            LogFormat::Human => redactor.redact(&text),
+            LogFormat::Json => json::checked(redactor.redact_json(&text), &text),
+        };
+        self.inner.write_all(output.as_bytes())
     }
 }
 

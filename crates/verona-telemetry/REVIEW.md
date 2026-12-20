@@ -16,6 +16,9 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   escapes another way adds its form there. Credentials go in through
   `add_credential`, because `add` ignores values shorter than eight bytes.
   ([GLOSSARY.md](../../GLOSSARY.md#secrets))
+- Check both JSON sinks with a short credential and a `Debug` value
+  containing escapes. Parse the result and verify unrelated keys, numbers
+  and booleans. A malformed replacement must withhold the entire event.
 - The OTLP export does not pass through the `Redact` hook, so it sends only
   listed metadata: ids, registered tool names, provider and model names,
   outcomes and token counts. `src/export/fields.rs` reads frozen objects
