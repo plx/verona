@@ -87,6 +87,16 @@ fn reject_reexports_nonforwarders_and_missing_issues() {
 }
 
 #[test]
+fn the_failure_names_the_repair_without_offering_an_invalid_exception() {
+    let orphan = findings("", USE);
+    let error = crate::baseline::compare("R5", &orphan, &crate::baseline::Counts::new())
+        .expect_err("the old path is gone");
+    assert!(error.contains(CALLER), "{error}");
+    assert!(error.contains("remove the expectation"), "{error}");
+    assert!(!error.contains("ALLOWED"), "{error}");
+}
+
+#[test]
 fn a_short_path_requires_an_explicit_association_and_an_actual_reference() {
     let short = USE.replace("verona_old::items::Name", "Name");
     let ambiguous = findings(ALIAS, &short);

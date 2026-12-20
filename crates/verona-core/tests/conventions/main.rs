@@ -75,7 +75,9 @@
 //! these identify one binding in one file, and for R7 one literal in one
 //! crate. Line numbers can change. An extra occurrence fails, as does a
 //! duplicate entry or a count that needs lowering. Remove an entry once
-//! its last occurrence is gone.
+//! its last occurrence is gone. An invalid migration entry (`R5.migration`)
+//! must be fixed. Only `R5.retire` permits a migration exception, for one
+//! named public compatibility path with count 1.
 //!
 //! Debt that predates a rule is listed in `conventions.baseline`, next to
 //! this file, which may only shrink ([`baseline`]). A new finding fails,

@@ -11,10 +11,7 @@ use wiremock::matchers::path;
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_server_lowers_a_resumed_session_against_its_recorded_catalog() {
-    let fixture = Fixture::new();
-    let models = MockServer::start().await;
+async fn openai_server() -> MockServer {
     let provider = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
@@ -25,17 +22,27 @@ async fn a_server_lowers_a_resumed_session_against_its_recorded_catalog() {
         .expect(2)
         .mount(&provider)
         .await;
-    let openai = |subcommand: &str| {
-        let mut command = fixture.subcommand("http://127.0.0.1:1", subcommand);
-        command
-            .env_remove("ANTHROPIC_API_KEY")
-            .env("OPENAI_API_KEY", "fixture-openai-key")
-            .env("OPENAI_BASE_URL", format!("{}/v1", provider.uri()));
-        command
-    };
+    provider
+}
+
+fn openai(fixture: &Fixture, provider: &MockServer, subcommand: &str) -> Command {
+    let mut command = fixture.subcommand("http://127.0.0.1:1", subcommand);
+    command
+        .env_remove("ANTHROPIC_API_KEY")
+        .env("OPENAI_API_KEY", "fixture-openai-key")
+        .env("OPENAI_BASE_URL", format!("{}/v1", provider.uri()));
+    command
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_lowers_a_resumed_session_against_its_recorded_catalog() {
+    let fixture = Fixture::new();
+    let models = MockServer::start().await;
+    let provider = openai_server().await;
+    let command = |cmd: &str| openai(&fixture, &provider, cmd);
     // The bundled snapshot describes gpt-4.1 as a nonreasoning model, and the
     // session records that catalog.
-    let run = openai("run")
+    let run = command("run")
         .args(["--model", "gpt-4.1", "--output-format", "json", "hello"])
         .output()
         .await
@@ -49,10 +56,10 @@ async fn a_server_lowers_a_resumed_session_against_its_recorded_catalog() {
     // catalog that disagrees with the session's.
     let mut feed: Value = serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
     feed["openai"]["models"]["gpt-4.1"]["reasoning"] = json!(true);
-    refresh(openai("models"), &models, feed).await;
+    refresh(command("models"), &models, feed).await;
     resume_and_send(
         &fixture,
-        openai("serve"),
+        command("serve"),
         &session,
         json!([{"kind":"text","text":"Again."}]),
     )
@@ -68,6 +75,25 @@ async fn a_server_lowers_a_resumed_session_against_its_recorded_catalog() {
         // request asks for encrypted reasoning.
         assert_eq!(body["include"], Value::Null, "{body}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_openai_session_keeps_its_image_support() {
+    let fixture = Fixture::new();
+    let provider = openai_server().await;
+    let body = recorded_image(&fixture, &provider, "openai", "gpt-4.1", |cmd| {
+        openai(&fixture, &provider, cmd)
+    })
+    .await;
+    assert_eq!(body["model"], "gpt-4.1");
+    assert!(body["input"].as_array().unwrap().iter().any(|item| {
+        item["content"].as_array().is_some_and(|parts| {
+            parts.iter().any(|part| {
+                part["type"] == "input_image"
+                    && part["image_url"] == format!("data:image/png;base64,{PNG}")
+            })
+        })
+    }));
 }
 
 #[tokio::test(flavor = "multi_thread")]

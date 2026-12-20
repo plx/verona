@@ -32,6 +32,11 @@ Responses also use.
 - Media types are compared through `verona_types::MediaType`, without regard
   to case or parameters, and the request carries the recorded text. A
   recorded type that does not validate matches nothing.
+- Native image and PDF checks agree with `OpenAiClient::capabilities`
+  for user inputs and function outputs. Check inline image files as images,
+  including titled documents. Apply the PDF check only to an inline PDF.
+  Preserve text, untyped document references, the fallback
+  for unknown models and the caller's policy in `lower_for`.
 - The request's output cap reaches its 32-bit wire field only through
   `max_output_tokens` (`src/lower.rs`), which returns
   `Rejection::TokensOutOfRange` for a count that does not fit. No `as` cast

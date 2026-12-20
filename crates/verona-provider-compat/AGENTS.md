@@ -18,6 +18,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   new error path gets a test that a private string does not leak.
 - Chat Completions maps an error payload with one function
   (`chat::classify`) on the HTTP and stream paths.
+- Keep `ChatClient::uses_inline_media_types` enabled in
+  `crates/verona-provider-compat/src/chat.rs` so named tool images get the
+  same text notice as image blocks.
 - Use `GeminiClient::media_inputs` in
   `crates/verona-provider-compat/src/gemini.rs` for native Google
   capabilities and lowering, including function responses. Keep the
