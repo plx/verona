@@ -1,4 +1,4 @@
-//! Each gate combination owns a fresh subscriber, logger and policy (#1064, #1065).
+//! Each gate combination owns a fresh subscriber, logger and policy (#1064, #1065, #1074).
 
 use std::ffi::OsStr;
 use std::{env, io, process::Command, sync::Arc, thread};
@@ -24,7 +24,11 @@ fn observe(case: &str) {
     let early = current();
     let secrets = Arc::new(SecretList::new());
     assert!(secrets.add_credential(&Secret::new(REGISTERED)));
-    let mut config = stderr_config(Some("trace".into()), LogFormat::Json, secrets);
+    let filter = format!(
+        "trace,{}=trace,[transfer]=trace",
+        verona_types::CONTENT_TARGET
+    );
+    let mut config = stderr_config(Some(filter), LogFormat::Json, secrets);
     // A cold event cannot claim the process policy. A previously used
     // scoped observer must independently rule out development disclosure.
     info!("early"; sample = PRIVATE);
@@ -97,7 +101,9 @@ fn observe(case: &str) {
     fields.detail.record(SENSITIVE);
     fields.collision.record(REGISTERED);
     work.in_scope(|| {
-        info!("after"; sample = PRIVATE, value = sensitive!(SENSITIVE), scrubbed = REGISTERED, count = 42_u32);
+        let summary = crate::init::ContentSummary::new("synthetic-raw-content");
+        info!("after"; sample = PRIVATE, value = sensitive!(SENSITIVE),
+            scrubbed = REGISTERED, count = 42_u32, summary);
     });
     stray_content();
     if case == "both" {
@@ -105,6 +111,7 @@ fn observe(case: &str) {
         let event: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(event["fields"]["sample"], REDACTED);
         assert_eq!(event["fields"]["count"], 42);
+        assert_eq!(event["fields"]["summary"], "<21 bytes, 1 line>");
         for sentinel in [PRIVATE, SENSITIVE, REGISTERED, "synthetic-raw-content"] {
             assert!(!text.contains(sentinel));
         }
@@ -143,6 +150,7 @@ fn only_an_exact_opt_in_can_reveal_after_successful_standalone_setup() {
             let event: serde_json::Value = serde_json::from_str(&text).unwrap();
             assert_eq!(event["fields"]["message"], "after");
             assert_eq!(event["fields"]["count"], 42);
+            assert_eq!(event["fields"]["summary"], "<21 bytes, 1 line>");
             assert_eq!(event["fields"]["value"], REDACTED);
             assert_eq!(event["fields"]["scrubbed"], REDACTED);
             let sample = if case == "reveal" { PRIVATE } else { REDACTED };

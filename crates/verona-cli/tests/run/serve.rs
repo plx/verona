@@ -17,6 +17,8 @@ mod plan_handoff;
 mod sandbox;
 #[path = "scope_inspection.rs"]
 pub(super) mod scope_inspection;
+#[path = "telemetry/content.rs"]
+mod telemetry_content;
 #[cfg(unix)]
 #[path = "tool_progress.rs"]
 mod tool_progress;

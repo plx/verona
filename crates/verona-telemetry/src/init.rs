@@ -465,14 +465,15 @@ pub fn init_strict(config: &LogConfig) -> Result<(), InitError> {
     init(config)
 }
 
-/// Shows the size of some content without the content itself, for use in
-/// fields at `info` and above.
+/// Shows only the size of some content. Checked logging, `Display` and
+/// `Debug` all report the UTF-8 byte count and the count from [`str::lines`].
 ///
 /// ```
 /// use verona_telemetry::init::ContentSummary;
 /// let summary = ContentSummary::new("two\nlines");
 /// assert_eq!(summary.to_string(), "<9 bytes, 2 lines>");
 /// assert_eq!(format!("{summary:?}"), summary.to_string());
+/// verona_log::info!("prepared"; summary);
 /// ```
 #[derive(Clone, Copy)]
 pub struct ContentSummary<'a>(&'a str);
@@ -498,6 +499,15 @@ impl fmt::Display for ContentSummary<'_> {
 impl fmt::Debug for ContentSummary<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
+    }
+}
+
+impl verona_log::Loggable for ContentSummary<'_> {
+    type Policy = verona_log::policy::Rules<verona_log::policy::Public>;
+
+    fn write_visible(&self, out: &mut verona_log::Visible<'_>) -> verona_log::RenderResult {
+        // Only the two counts in the fixed Display format are public (#1074).
+        out.text(&self.to_string())
     }
 }
 
@@ -890,21 +900,31 @@ pub(crate) mod tests {
 
     #[test]
     fn content_summary_hides_text() {
+        let strict = verona_log::Context::strict();
         for (content, expected) in [
             ("", "<0 bytes, 0 lines>"),
             ("x", "<1 bytes, 1 line>"),
             ("sentinel", "<8 bytes, 1 line>"),
             ("sentinel\nx\n", "<11 bytes, 2 lines>"),
             ("sentinel日é", "<13 bytes, 1 line>"),
+            ("日\r\né\n", "<8 bytes, 2 lines>"),
         ] {
             let summary = ContentSummary::new(content);
             assert_eq!(summary.to_string(), expected);
             assert_eq!(format!("{summary:?}"), expected);
+            assert_eq!(verona_log::render(&strict, &summary), expected);
+            assert_eq!(
+                verona_log::render_as!(strict, sensitive!(summary)),
+                REDACTED
+            );
             let out = capture(&LogConfig::default(), None, || {
                 tracing::info!(display = %summary, debug = ?summary, "prepared");
+                verona_log::info!("prepared {size}", size = summary; summary);
             });
             assert!(out.contains(&format!("display={expected}")), "{out}");
             assert!(out.contains(&format!("debug={expected}")), "{out}");
+            assert!(out.contains(&format!("prepared {expected}")), "{out}");
+            assert!(out.contains(&format!("summary={expected:?}")), "{out}");
             assert!(!out.contains("sentinel"), "{out}");
         }
     }
