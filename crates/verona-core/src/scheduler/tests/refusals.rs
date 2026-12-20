@@ -205,3 +205,97 @@ async fn call_tool_arguments_that_still_fail_are_refused_with_the_errors() {
     assert_eq!(request(&agent, outcome.operations[1])["name"], "call_tool");
     assert!(trace.seen.lock().unwrap().is_empty());
 }
+
+/// A link inside the root that leads out of every root is the path policy's
+/// permission decision. Each call is refused before its tool runs, whether
+/// the link names a file or a directory on the way (#991).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_out_of_every_root_is_denied_permission_before_the_tool_runs() {
+    use std::os::unix::fs::symlink;
+
+    use verona_exec::{process::Shell, shell_tool::ShellTool};
+    use verona_tools_fs::{
+        grep::GrepTool, read::ReadTool, state::FileStateTracker, write::WriteTool,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "marker").unwrap();
+    symlink(outside.join("secret.txt"), root.join("link.txt")).unwrap();
+    symlink(&outside, root.join("linkdir")).unwrap();
+    // The policy names the canonical target, which on macOS is under
+    // /private/var rather than the /var the temporary directory names.
+    let outside = outside.canonicalize().unwrap();
+    let calls = [
+        (
+            "read",
+            json!({"path": "link.txt"}),
+            outside.join("secret.txt"),
+        ),
+        (
+            "grep",
+            json!({"pattern": "marker", "path": "linkdir"}),
+            outside.clone(),
+        ),
+        (
+            "write",
+            json!({"path": "linkdir/new.txt", "content": "leaked"}),
+            outside.join("new.txt"),
+        ),
+        (
+            "shell",
+            json!({"command": "touch made", "cwd": "linkdir"}),
+            outside.clone(),
+        ),
+    ]
+    .map(|(tool, arguments, target)| {
+        let reason = format!("{} is outside the workspace", target.display());
+        let text = format!("Permission denied for {tool}: {reason}");
+        (tool, arguments, reason, text)
+    });
+    let mut first = Turn::new();
+    let mut last = Turn::new();
+    for (tool, arguments, _, text) in &calls {
+        first = first.tool_call(*tool, *tool, arguments.clone());
+        last = last
+            .expect(RequestMatcher::tool_result(*tool))
+            .expect(RequestMatcher::contains_text(text.as_str()));
+    }
+    let environment: SharedEnvironment = Arc::new(
+        LocalEnvironment::new(&root)
+            .unwrap()
+            .with_shell(Shell::system()),
+    );
+    let files = Arc::new(FileStateTracker::new());
+    let mut agent = agent(
+        Script::new().turn(first).turn(last.text("done")),
+        vec![
+            Arc::new(ReadTool::new(files.clone())),
+            Arc::new(GrepTool::new()),
+            Arc::new(WriteTool::new(files)),
+            Arc::new(ShellTool::new()),
+        ],
+        Some(EnvironmentHandle::new(environment)),
+    );
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    assert_eq!(outcome.operations.len(), calls.len());
+    for (id, (_, _, reason, text)) in outcome.operations.iter().zip(&calls) {
+        assert_refused(&agent, *id, text, reason);
+    }
+    // Neither the write nor the shell created anything outside the root.
+    let names: Vec<_> = std::fs::read_dir(&outside)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["secret.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "marker"
+    );
+    tmp.close().unwrap();
+}
