@@ -115,6 +115,15 @@ impl Scrubber {
     /// Replace each secret with [`REDACTED`], borrowing unchanged text.
     #[must_use]
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        // Most log lines are clean. Use the standard substring search to
+        // avoid comparing every spelling at every byte on this path.
+        if !self
+            .patterns
+            .iter()
+            .any(|p| text.contains(p.value.expose_secret()))
+        {
+            return Cow::Borrowed(text);
+        }
         match self.redact_bytes(text.as_bytes()) {
             Cow::Borrowed(_) => Cow::Borrowed(text),
             // Both patterns and marker are UTF-8. Withhold the entire line if
@@ -238,6 +247,20 @@ mod tests {
         }
         assert_eq!(scrubber.redact(raw), REDACTED);
         assert_eq!(scrubber.len(), 3);
+    }
+
+    #[test]
+    fn clean_text_is_borrowed_and_every_spelling_reaches_the_byte_matcher() {
+        let mut scrubber = Scrubber::default();
+        for token in ["first-key", "é\u{1}", "a!"] {
+            scrubber.add_credential(&Secret::new(token));
+        }
+        let clean = "é [REDACTED] first-ke";
+        assert!(matches!(scrubber.redact(clean), Cow::Borrowed(_)));
+        for spelling in ["first-key", "é\u{1}", "é\\u0001", "é\\u{1}", "a!"] {
+            let line = format!("{clean} {spelling}");
+            assert_eq!(scrubber.redact(&line), format!("{clean} {REDACTED}"));
+        }
     }
 
     #[test]
