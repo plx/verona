@@ -180,11 +180,12 @@ fn a_more_verbose_span_can_enable_its_children() {
         filter: Some("error,other=trace,[session]=warn".into()),
         ..LogConfig::default()
     };
+    let session = SequentialIdGen::new().next_id();
     let out = capture(&config, None, || {
-        crate::span::session_span("session-id").in_scope(|| tracing::warn!("nested warning"));
+        crate::span::session_span(session).in_scope(|| tracing::warn!("nested warning"));
         tracing::warn!("outside");
     });
-    assert!(out.contains("session-id"));
+    assert!(out.contains(&session.to_string()));
     assert!(out.contains("nested warning"));
     assert!(!out.contains("outside"));
     let config = LogConfig {

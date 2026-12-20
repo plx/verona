@@ -81,56 +81,6 @@ R5.id	CommandId	verona-model	1
 R5.id	CommandId	verona-protocol	1
 R6.pub_field	crates/verona-core/src/prepare.rs	struct MaterializeError	1
 
-# Logging migration #1070
-# introduce	#1070	migrate warnings and loop, #1072 retire worker handoff	R9.dependency	crates/verona-core/Cargo.toml	tracing normal default
-R9.dependency	crates/verona-core/Cargo.toml	tracing normal default	1
-
-# Logging migration #1072
-# introduce	#1072	transfer worker context through the facade	R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::Dispatch::clone
-R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::Dispatch::clone	1
-# introduce	#1072	transfer worker context through the facade	R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::Span::current
-R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::Span::current	1
-# introduce	#1072	transfer worker context through the facade	R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::dispatcher::get_default 933a2f4941914ed030e9fb5d44721498386d08f2c0a50b5a22de3b38ee547387
-R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::dispatcher::get_default 933a2f4941914ed030e9fb5d44721498386d08f2c0a50b5a22de3b38ee547387	1
-# introduce	#1072	transfer worker context through the facade	R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::dispatcher::with_default 7cd739085bf39a3452037507dfbe60730274f9fb9d726b813d437425d78505ea
-R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::dispatcher::with_default 7cd739085bf39a3452037507dfbe60730274f9fb9d726b813d437425d78505ea	1
-# introduce	#1072	use checked local span handles in the writer	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Active::fn local_child / path tracing::Span
-R9.backend	crates/verona-telemetry/src/export.rs	prod impl Active::fn local_child / path tracing::Span	2
-# introduce	#1072	use checked local span handles in the writer	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Active::fn local_child / path tracing::Span::none
-R9.backend	crates/verona-telemetry/src/export.rs	prod impl Active::fn local_child / path tracing::Span::none	1
-# introduce	#1072	use checked local span handles in the writer	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Exporter::fn writer / path tracing::Span::none
-R9.backend	crates/verona-telemetry/src/export.rs	prod impl Exporter::fn writer / path tracing::Span::none	1
-# introduce	#1072	use checked local span handles in the writer	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn new / path tracing::Span
-R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn new / path tracing::Span	1
-# introduce	#1072	use checked local span handles in the writer	R9.backend	crates/verona-telemetry/src/export.rs	prod struct Active / path tracing::Span
-R9.backend	crates/verona-telemetry/src/export.rs	prod struct Active / path tracing::Span	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod file / use tracing::Span
-R9.backend	crates/verona-telemetry/src/span.rs	prod file / use tracing::Span	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod file / use tracing::field::Empty
-R9.backend	crates/verona-telemetry/src/span.rs	prod file / use tracing::field::Empty	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn attempt_span / macro tracing::info_span 44cceabdf82c7f7be9175876107c095ded6b94a8a76c6afa37924e8e0ef9bdf2
-R9.backend	crates/verona-telemetry/src/span.rs	prod fn attempt_span / macro tracing::info_span 44cceabdf82c7f7be9175876107c095ded6b94a8a76c6afa37924e8e0ef9bdf2	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn finished / macro tracing::info 5e37418d58b70771ca3c8e30045d54790360a18de3a013b1cd2ecf35ba2913f2
-R9.backend	crates/verona-telemetry/src/span.rs	prod fn finished / macro tracing::info 5e37418d58b70771ca3c8e30045d54790360a18de3a013b1cd2ecf35ba2913f2	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn invocation_span / macro tracing::info_span ee10d49433fc79218da7ea73ee860eb18e1f24cdd9162d6f892e392fe501ba34
-R9.backend	crates/verona-telemetry/src/span.rs	prod fn invocation_span / macro tracing::info_span ee10d49433fc79218da7ea73ee860eb18e1f24cdd9162d6f892e392fe501ba34	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn operation_span / macro tracing::info_span fea63b6a04d12b00ee5b8feb48f659a1aebd7192be775d3acd9c33e9fb851710
-R9.backend	crates/verona-telemetry/src/span.rs	prod fn operation_span / macro tracing::info_span fea63b6a04d12b00ee5b8feb48f659a1aebd7192be775d3acd9c33e9fb851710	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn record_counts / method record 5cfc9a367e0a87a62015d419757e3fbcdc57d5098b92e627a04d7079d51f161b
-R9.backend	crates/verona-telemetry/src/span.rs	prod fn record_counts / method record 5cfc9a367e0a87a62015d419757e3fbcdc57d5098b92e627a04d7079d51f161b	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn record_counts / method record 80dd5a769200678798e093eb321f00476973738250576792329ff7e61f964a62
-R9.backend	crates/verona-telemetry/src/span.rs	prod fn record_counts / method record 80dd5a769200678798e093eb321f00476973738250576792329ff7e61f964a62	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn record_outcome / method record 081a304198fff39b5e99bc78af58b127de8ae3ca61db913081b39f0afc60958c
-R9.backend	crates/verona-telemetry/src/span.rs	prod fn record_outcome / method record 081a304198fff39b5e99bc78af58b127de8ae3ca61db913081b39f0afc60958c	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn session_span / macro tracing::info_span e62b9232fb55e4f46c497b608f6cae07ab61e452f9603d30a7889c0ebdd9da2d
-R9.backend	crates/verona-telemetry/src/span.rs	prod fn session_span / macro tracing::info_span e62b9232fb55e4f46c497b608f6cae07ab61e452f9603d30a7889c0ebdd9da2d	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn session_span / path Span::none
-R9.backend	crates/verona-telemetry/src/span.rs	prod fn session_span / path Span::none	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn within / method with_subscriber ebf716c8e003fc02c6d07418b0f784e3a7e8c45e6241bf55a76ae235737950cb
-R9.backend	crates/verona-telemetry/src/span.rs	prod fn within / method with_subscriber ebf716c8e003fc02c6d07418b0f784e3a7e8c45e6241bf55a76ae235737950cb	1
-# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn within / path tracing::dispatcher::with_default b72d9d5ef7541518821c397d7a5141f4aa00603bd72682511e165f845145f8c2
-R9.backend	crates/verona-telemetry/src/span.rs	prod fn within / path tracing::dispatcher::with_default b72d9d5ef7541518821c397d7a5141f4aa00603bd72682511e165f845145f8c2	1
-
 # Logging migration #1073
 # introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod fn conversation / path KeyValue::new d0e302ad7f47001d3563b3834bcf49bb4f64d22ff46405d9ef323042331ad192
 R9.backend	crates/verona-telemetry/src/export.rs	prod fn conversation / path KeyValue::new d0e302ad7f47001d3563b3834bcf49bb4f64d22ff46405d9ef323042331ad192	1

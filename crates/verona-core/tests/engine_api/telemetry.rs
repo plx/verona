@@ -1,4 +1,4 @@
-//! Scripted command attempts, parent chats, rejected calls and replay (#263, #631, #1066).
+//! Scripted command attempts, parent chats, rejected calls and replay (#263, #631, #1066, #1072).
 
 use super::*;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
@@ -65,7 +65,8 @@ fn assert_local_tree(
     }
     assert_eq!(events[0]["span"]["input_tokens"], 18);
     assert_eq!(events[0]["span"]["output_tokens"], 4);
-    assert_eq!(events[1]["span"]["operation_name"], "change");
+    assert_eq!(events[1]["span"]["kind"], "tool");
+    assert_eq!(events[1]["span"]["operation_name"], "unknown");
     assert_eq!(events[3]["span"]["operation_name"], "scope_finish");
     assert_eq!(
         events[4]["spans"]
@@ -76,9 +77,9 @@ fn assert_local_tree(
     );
     assert_eq!(events[4]["span"]["name"], "invocation");
     for index in [0, 2, 4] {
-        // Before #1072 the frozen registration and model labels pass through verbatim.
-        assert_eq!(events[index]["span"]["provider"], "scripted");
-        assert_eq!(events[index]["span"]["model"], "scripted");
+        // The scripted provider and model are outside the reviewed labels.
+        assert_eq!(events[index]["span"]["provider"], "unknown");
+        assert_eq!(events[index]["span"]["model"], "unknown");
     }
     for index in [2, 4] {
         assert!(events[index]["span"].get("input_tokens").is_none());
@@ -203,10 +204,52 @@ impl Tool for Probe {
         json!({"type":"object"})
     }
     async fn call(&self, ctx: &ToolContext, _: Value) -> Result<ToolResult, ToolError> {
+        verona_log::info!(target: "worker", "before yield");
+        tokio::task::yield_now().await;
+        verona_log::info!(target: "worker", "after yield");
         self.0
             .send((ctx.operation_id(), ctx.traceparent().map(str::to_owned)))
             .unwrap();
         Ok(ToolResult::text("private-result"))
+    }
+}
+
+async fn submit_with_another_subscriber(f: &Fixture, next: &SessionHandle) {
+    // Scope only submission to a second subscriber. Its span must follow
+    // the driver and every worker poll. Committed events belong to the opener.
+    let worker_log = f.root.join("worker.jsonl");
+    let dispatch = LogConfig {
+        filter: Some("worker=info,verona_telemetry::span=info".into()),
+        stderr: None,
+        file: Some(FileSink::json(&worker_log)),
+        ..LogConfig::default()
+    }
+    .build()
+    .unwrap();
+    async {
+        let span = verona_log::span!(target: "worker", INFO, "submit"; sequence = 2_u32);
+        let command = ClientCommand::new(
+            "msg/2",
+            Command::SendMessage {
+                session: next.id(),
+                content: vec![InputPart::text("private-prompt")],
+            },
+        );
+        span.instrument(next.submit(command)).await.unwrap();
+    }
+    .with_subscriber(dispatch)
+    .await;
+    next.wait_idle().await.unwrap();
+    let log = std::fs::read_to_string(worker_log).unwrap();
+    let events: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 2, "{log}");
+    for (event, message) in events.iter().zip(["before yield", "after yield"]) {
+        assert_eq!(event["target"], "worker");
+        assert_eq!(event["fields"]["message"], message);
+        assert_eq!(event["spans"], json!([{"name":"submit", "sequence":2}]));
     }
 }
 
@@ -247,16 +290,7 @@ async fn resuming_an_unobserved_session_traces_only_new_work_and_propagates_its_
     assert_eq!(next.id(), id);
     assert_eq!(memory.get_finished_spans().unwrap(), Vec::<SpanData>::new());
     assert_eq!(local_events(&f), Vec::<Value>::new());
-    next.submit(ClientCommand::new(
-        "msg/2",
-        Command::SendMessage {
-            session: id,
-            content: vec![InputPart::text("private-prompt")],
-        },
-    ))
-    .await
-    .unwrap();
-    next.wait_idle().await.unwrap();
+    submit_with_another_subscriber(&f, &next).await;
     let (operation, parent) = received.try_recv().unwrap();
     assert_ne!(operation, previous);
     assert!(received.try_recv().is_err());
@@ -292,8 +326,9 @@ async fn resuming_an_unobserved_session_traces_only_new_work_and_propagates_its_
         let chat_id = attr(chat, "verona.invocation.id").unwrap();
         assert_eq!(local[index]["span"]["invocation_id"], chat_id);
     }
-    // Before #1072 and #1073 even configured names pass through on registration.
-    assert_eq!(local[1]["span"]["operation_name"], name);
+    // Registration preserves the kind. Local logs omit the configured server.
+    assert_eq!(local[1]["span"]["operation_name"], "unknown");
+    assert!(!format!("{local:?}").contains(&name));
     let tool = one(&spans, &format!("execute_tool {name}"));
     assert_eq!(attr(tool, "gen_ai.tool.name"), Some(name));
     assert_eq!(attr(tool, "gen_ai.conversation.id"), Some(id.to_string()));

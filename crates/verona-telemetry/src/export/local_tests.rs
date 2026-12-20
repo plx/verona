@@ -162,3 +162,88 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn both_local_formats_use_reviewed_pairs_and_registered_operation_names() {
+    use serde_json::json;
+
+    let ids = SequentialIdGen::new();
+    let resolution = ObjectRef::of(b"registration");
+    let config = ObjectRef::of(b"config");
+    let request = ObjectRef::of(b"request");
+    for (provider, model, tool, expected) in [
+        (
+            "anthropic",
+            "claude-opus-5-5",
+            "read",
+            ["anthropic", "claude-opus-5-5", "read", "tool"],
+        ),
+        (
+            "anthropic",
+            "private-model",
+            "private-tool",
+            ["anthropic", "unknown", "unknown", "tool"],
+        ),
+        (
+            "private-provider",
+            "claude-opus-5-5",
+            "shell",
+            ["unknown", "unknown", "unknown", "other"],
+        ),
+    ] {
+        let [public_provider, public_model, public_name, kind] = expected;
+        let submit = || {
+            let mut writer =
+                Writer::for_session(None, ids.next_id(), ["read", "private-tool"].into_iter())
+                    .unwrap();
+            let op = ids.next_id();
+            let call = ids.next_id();
+            writer.commit(
+                Batch(vec![
+                    Change::Requested {
+                        id: op,
+                        request,
+                        attempt: None,
+                        invocation: None,
+                    },
+                    Change::Infer {
+                        id: call,
+                        config,
+                        attempt: None,
+                        operation: Some(op),
+                    },
+                    Change::Received(call, None),
+                    Change::Settled(op, Outcome::Cancelled),
+                ]),
+                |key| {
+                    let value = if key == config {
+                        json!({"model": model, "role_resolution_ref": resolution})
+                    } else if key == resolution {
+                        json!({"provider": provider})
+                    } else {
+                        assert_eq!(key, request);
+                        json!({"name": tool, "input": "private-argument"})
+                    };
+                    Some(serde_json::to_vec(&value).unwrap())
+                },
+            );
+        };
+        let events = record(submit);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["span"]["provider"], public_provider);
+        assert_eq!(events[0]["span"]["model"], public_model);
+        assert_eq!(events[1]["span"]["operation_name"], public_name);
+        assert_eq!(events[1]["span"]["kind"], kind);
+        let human = capture(&LogConfig::default(), None, submit);
+        assert_eq!(human.lines().count(), 2);
+        assert!(!human.contains("private-"));
+        for (field, text) in [
+            ("provider", public_provider),
+            ("model", public_model),
+            ("operation_name", public_name),
+            ("kind", kind),
+        ] {
+            assert!(human.contains(&format!(r#"{field}="{text}""#)), "{human}");
+        }
+    }
+}

@@ -49,10 +49,10 @@ async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+tracing = { workspace = true }
 verona-decision = { workspace = true, features = ["replay", "test-support"] }
 verona-provider-compat = { workspace = true }
 verona-script = { workspace = true, features = ["monty"] }

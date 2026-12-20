@@ -840,10 +840,11 @@ impl SessionHandle {
             // answers every waiter however the driver ends.
             let guard = SubmitGuard::new(self.inner.submissions.clone(), command.id.clone());
             let handle = self.clone();
-            tokio::spawn(async move {
+            let driver = async move {
                 let result = handle.apply(command).await;
                 guard.answer(&result);
-            });
+            };
+            tokio::spawn(verona_log::Span::current().instrument(driver));
         }
         rx.await.map_err(|_| invalid("command driver closed"))?
     }
@@ -1041,12 +1042,12 @@ impl SessionHandle {
                 ),
             }
         };
+        // Capture the submitting worker's scope before crossing the task boundary.
+        let turn = blocking::off_workers(turn);
         let inner = self.inner.clone();
         tokio::spawn(async move {
             // An error means the runtime is shutting down and dropped the turn.
-            let (agent, outcome) = blocking::off_workers(turn)
-                .await
-                .unwrap_or_else(|error| (None, Err(error)));
+            let (agent, outcome) = turn.await.unwrap_or_else(|error| (None, Err(error)));
             // Until now the writer looked busy, so other callers waited for
             // this change of phase. Return the writer and report it idle
             // together.
