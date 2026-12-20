@@ -46,3 +46,5 @@ Shared terms and the Types table are in the
   `Ok(None)` only when discovery finds no repository. The CLI's `git_state`
   (`crates/verona-cli/src/run/setup.rs`) maps that result to
   `GitFacts::NoRepository` and inspection errors to `GitFacts::Unavailable`.
+  `InspectionStage` identifies which step failed without exposing the path
+  or cause in a diagnostic.

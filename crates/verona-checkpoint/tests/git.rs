@@ -1,4 +1,4 @@
-//! Compare Git summaries with real fixture repositories (#191).
+//! Compare Git summaries with real fixture repositories (#191, #1071).
 
 #![cfg(test)]
 #![expect(
@@ -11,7 +11,7 @@ use std::{
     path::Path,
     process::{Command, Output},
 };
-use verona_checkpoint::git::{DiffSummary, inspect};
+use verona_checkpoint::git::{DiffSummary, InspectionStage, inspect};
 
 fn run(dir: &Path, args: &[&str]) -> Output {
     Command::new("git")
@@ -116,12 +116,14 @@ fn only_a_missing_repository_is_none() {
     fs::create_dir_all(&outside).unwrap();
     assert_eq!(inspect(&outside).unwrap(), None);
     // A start that cannot be read is not evidence that no repository exists.
-    assert!(inspect(&temp.path().join("missing")).is_err());
+    let missing = inspect(&temp.path().join("missing")).expect_err("unreadable starting point");
+    assert_eq!(missing.downcast_ref(), Some(&InspectionStage::Discovery));
 
     let bare = temp.path().join("bare.git");
     fs::create_dir(&bare).unwrap();
     git(&bare, &["init", "--bare", "-b", "main"]);
     let error = inspect(&bare).expect_err("a bare repository has no working tree");
+    assert_eq!(error.downcast_ref(), Some(&InspectionStage::NoWorktree));
     assert!(
         format!("{error:#}").contains("no working tree"),
         "{error:#}"
@@ -144,6 +146,8 @@ fn damaged_metadata_is_an_error_not_a_missing_repository() {
     let intact = fs::read(&index).unwrap();
     fs::write(&index, b"DIRC not an index").unwrap();
     let error = inspect(root).expect_err("a corrupt index");
+    assert_eq!(error.downcast_ref(), Some(&InspectionStage::Status));
+    assert!(error.chain().nth(1).is_some());
     assert!(
         format!("{error:#}").starts_with("reading Git status: "),
         "{error:#}"

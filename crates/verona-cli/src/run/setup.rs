@@ -1,4 +1,4 @@
-//! Project configuration, tools and provider setup for headless sessions (#118).
+//! Project configuration, tools and provider setup for headless sessions (#118, #1071).
 
 use crate::{
     args::{self, LoggingArgs, RunArgs},
@@ -8,8 +8,9 @@ use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, PoisonError},
 };
+use verona_checkpoint::git::InspectionStage;
 use verona_commands::agent::ModelPin;
 use verona_config::{
     paths::{ProjectDataPaths, ProjectSource, StorageLayout},
@@ -319,7 +320,13 @@ fn assemble(
     };
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if matches!(launch, Launch::Server) || args.command.is_some() {
-        builder = builder.with_commands(crate::commands::registry(&layout, &cwd, claude));
+        let (registry, diagnostics) = crate::commands::discover(&layout, &cwd, claude);
+        // The registry supplies rendered diagnostics for `verona commands`.
+        // They can contain file contents, even under private disclosure.
+        if !diagnostics.is_empty() {
+            verona_log::warn!("command discovery reported problems"; count = diagnostics.len());
+        }
+        builder = builder.with_commands(registry);
     }
     Ok((
         trace_sessions(builder, &logging)?
@@ -513,24 +520,42 @@ fn trace_sessions(builder: EngineBuilder, logging: &LoggingArgs) -> Result<Engin
 /// The redactor of the log subscriber this process installed. A process can
 /// install only one, and `verona serve` builds its engine again after a
 /// failed build, so a later build adds its credentials to this list instead.
-static LOG_REDACTOR: OnceLock<Arc<SecretList>> = OnceLock::new();
+static LOG_REDACTOR: Mutex<Option<Arc<SecretList>>> = Mutex::new(None);
 
 fn provider_logging(
     providers: &settings::providers::HeadlessProviders,
     logging: &LoggingArgs,
     launch: Launch,
 ) -> Result<Arc<SecretList>> {
-    let installed = LOG_REDACTOR.get().cloned();
+    process_logging(logging, launch, |secrets| {
+        providers
+            .secret_env
+            .visit_values(&verona_credentials::resolve::ProcessEnv, |value| {
+                secrets.add_credential(value);
+            });
+        providers.registry.register_secrets(secrets);
+    })
+}
+
+// A client can disconnect before any engine exists, or while another client
+// is building one. Keep installation lazy and serialize just this step (#1071).
+#[cfg(unix)]
+pub(crate) fn socket_logging(logging: &LoggingArgs) -> Result<()> {
+    process_logging(logging, Launch::Server, |_| {}).map(drop)
+}
+
+fn process_logging(
+    logging: &LoggingArgs,
+    launch: Launch,
+    register: impl FnOnce(&SecretList),
+) -> Result<Arc<SecretList>> {
+    let mut installed = LOG_REDACTOR.lock().unwrap_or_else(PoisonError::into_inner);
     let secrets = installed.clone().unwrap_or_default();
-    providers
-        .secret_env
-        .visit_values(&verona_credentials::resolve::ProcessEnv, |value| {
-            secrets.add_credential(value);
-        });
-    providers.registry.register_secrets(&secrets);
+    register(&secrets);
     if installed.is_none() {
         install_logging(logging, secrets.clone(), launch)?;
-        LOG_REDACTOR.get_or_init(|| secrets.clone());
+        *installed = Some(secrets.clone());
+        drop(installed);
         if let Some(warning) = verona_log::take_correlation_warning() {
             verona_log::warn!(
                 "{warning}",
@@ -699,10 +724,6 @@ impl PromptModel {
     }
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "skill problems go to stderr, which keeps them out of the run output on stdout"
-)]
 fn preamble(
     cwd: &Path,
     layout: &StorageLayout,
@@ -791,7 +812,15 @@ fn preamble(
     let skills =
         crate::skills::discover(layout, &loader.plan()?, &homes, &loader.harness_layouts()?);
     for problem in &skills.problems {
-        eprintln!("verona skills: {problem}");
+        use super::DiscoveryFailure;
+        use verona_skills::discover::Cause;
+        let failure = match &problem.cause {
+            Cause::Io(error) => DiscoveryFailure::Read(error.kind()),
+            Cause::Outside => DiscoveryFailure::OutsideBoundary,
+            Cause::NotFile => DiscoveryFailure::NotFile,
+            Cause::Name | Cause::Format(_) => DiscoveryFailure::Invalid,
+        };
+        verona_log::warn!("skipping invalid skill"; path = problem.path, failure);
     }
     preamble.index_skills(
         store.objects().as_ref(),
@@ -824,12 +853,16 @@ fn git_state(cwd: &Path) -> GitFacts {
         Ok(Some(state)) => state,
         Ok(None) => return GitFacts::NoRepository,
         Err(error) => {
-            let error = format!("{error:#}");
-            tracing::warn!(
-                cwd = %cwd.display(),
-                %error,
-                "could not read the Git state of the working directory"
-            );
+            let failure = match error.downcast_ref::<InspectionStage>() {
+                Some(InspectionStage::Discovery) => "discovery",
+                Some(InspectionStage::NoWorktree) => "no_worktree",
+                Some(InspectionStage::Head) => "head",
+                Some(InspectionStage::StatusOptions) => "status_options",
+                Some(InspectionStage::Status) => "status",
+                None => "unknown",
+            };
+            verona_log::warn!("could not read the Git state of the working directory";
+                cwd, failure = public!(failure, "Only fixed Git inspection stages or unknown"));
             return GitFacts::Unavailable;
         }
     };

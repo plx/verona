@@ -25,7 +25,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Keep the cause of a failed capture available through
   `Evidence::capture_error` so `verona-core` can log it.
 - Return `Ok(None)` from `git::inspect` (`crates/verona-checkpoint/src/git.rs`)
-  only when discovery finds no repository. Propagate inspection failures.
+  only when discovery finds no repository. Propagate failures with an
+  `InspectionStage` context and keep the underlying cause.
 - Public functions return a `thiserror` type. Today they return
   `anyhow::Result` (#790).
 - Stored `Snapshot` JSON and `verona-session.json` markers still decode.

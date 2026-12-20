@@ -1,15 +1,103 @@
-//! Resolve native and compatibility child profiles for the headless host (#238).
+//! Resolve native and compatibility child profiles for the headless host (#238, #1071).
 
+use super::DiscoveryFailure;
 use crate::settings::providers::BuiltinProvider;
 use std::{collections::BTreeMap, path::Path};
 use verona_catalog::model::Catalog;
 use verona_commands::{
-    agent::{Agent, ModelPin},
-    claude::{self, Sources},
-    discover::{self, Origin},
+    agent::{Agent, AgentError, ModelPin},
+    claude::{self, ClaudeImportError, Sources},
+    command::CommandError,
+    discover::{self, Cause, Origin},
 };
 use verona_config::paths::StorageLayout;
 use verona_tools::registry::ToolRegistry;
+
+#[derive(verona_log::Loggable)]
+enum ProfileSource {
+    Native,
+    Claude,
+}
+
+#[derive(verona_log::Loggable)]
+enum Field {
+    File,
+    Name,
+    Frontmatter,
+    Description,
+    Role,
+    Prompt,
+    Model,
+    Tools,
+    DisallowedTools,
+    Restrictions,
+    Other,
+}
+
+impl Field {
+    // The importer can include a model, tool or arbitrary YAML key here.
+    // Select a fixed label at the boundary. Never keep the input as a fallback.
+    fn classify(value: &str) -> Self {
+        match value {
+            "name" => Self::Name,
+            "description" => Self::Description,
+            "role" => Self::Role,
+            "prompt" | "body" => Self::Prompt,
+            "model" | "model pin" => Self::Model,
+            "tools" | "tool name" => Self::Tools,
+            "disallowedTools" => Self::DisallowedTools,
+            _ if value.starts_with("model ") => Self::Model,
+            _ if value.starts_with("disallowedTools: ") => Self::DisallowedTools,
+            _ => Self::Other,
+        }
+    }
+
+    // A partial agent import reports only skipped tool allowances and
+    // unrecognized YAML keys. A model rejection always fails the import.
+    fn partial(message: &str) -> Self {
+        if message.starts_with("tools: unknown tool ")
+            || message.starts_with("tools: skipped qualified ")
+        {
+            Self::Tools
+        } else {
+            Self::Other
+        }
+    }
+
+    fn format(error: &CommandError) -> Self {
+        match error {
+            CommandError::Name => Self::Name,
+            CommandError::Delimiter(_) | CommandError::Yaml(_) => Self::Frontmatter,
+            CommandError::Empty(field) => Self::classify(field),
+            CommandError::Contract(_) | CommandError::Template(_) => Self::Other,
+        }
+    }
+}
+
+fn rejection(cause: &Cause) -> (Field, DiscoveryFailure) {
+    let field = match cause {
+        Cause::Io(error) => return (Field::File, DiscoveryFailure::Read(error.kind())),
+        Cause::Outside => return (Field::File, DiscoveryFailure::OutsideBoundary),
+        Cause::NotFile => return (Field::File, DiscoveryFailure::NotFile),
+        Cause::Definition(error)
+        | Cause::Agent(AgentError::Format(error))
+        | Cause::Claude(ClaudeImportError::Format(error)) => Field::format(error),
+        Cause::Agent(AgentError::Yaml(_)) | Cause::Claude(ClaudeImportError::Yaml(_)) => {
+            Field::Frontmatter
+        }
+        Cause::Agent(AgentError::Empty(field)) | Cause::Claude(ClaudeImportError::Field(field)) => {
+            Field::classify(field)
+        }
+        Cause::Claude(ClaudeImportError::Unsupported(detail)) => {
+            let field = match Field::classify(detail) {
+                Field::Other => Field::Restrictions,
+                known => known,
+            };
+            return (field, DiscoveryFailure::Unsupported);
+        }
+    };
+    (field, DiscoveryFailure::Invalid)
+}
 
 // Claude subagent profiles name Anthropic models by alias.
 pub(super) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
@@ -41,7 +129,9 @@ pub(super) fn load(
     let native = discover::discover_agents(layout, project);
     let mut profiles = native.agents;
     for problem in native.problems {
-        tracing::warn!(%problem, "skipping invalid child agent profile");
+        let (field, failure) = rejection(&problem.cause);
+        verona_log::warn!("skipping invalid child agent profile";
+            source = ProfileSource::Native, path = problem.path, field, failure);
     }
     if claude {
         let homes = crate::settings::harness_homes();
@@ -62,10 +152,14 @@ pub(super) fn load(
         };
         let imported = claude::discover_agents(project, homes.claude.as_deref(), &sources);
         for problem in imported.problems {
-            tracing::warn!(%problem, "skipping invalid Claude subagent");
+            let (field, failure) = rejection(&problem.cause);
+            verona_log::warn!("skipping invalid Claude subagent";
+                source = ProfileSource::Claude, path = problem.path, field, failure);
         }
         for warning in imported.warnings {
-            tracing::warn!(path = %warning.path.display(), field = %warning.message, "partially imported Claude subagent");
+            verona_log::warn!("partially imported Claude subagent";
+                source = ProfileSource::Claude, path = warning.path,
+                field = Field::partial(&warning.message));
         }
         profiles.extend(imported.definitions);
         // Stable sort retains Verona before Claude within each scope.

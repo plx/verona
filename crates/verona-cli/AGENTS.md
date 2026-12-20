@@ -1,6 +1,6 @@
 # Agent notes: verona-cli
 
-The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Ownership
 
@@ -39,9 +39,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Read credentials, provider endpoints, `chat_completions` registrations
   and `instructions.external_imports` from `Config::host_settings`, and
   anything that starts a process from `Config::execution_settings`.
-- Register credentials on `provider_logging`'s one `SecretList` before
-  subscriber setup. Only `run` and `sessions resume` may call
-  `init_cli_stderr`. Install strict privacy before `serve` workers.
+- Use `verona-log` for startup warnings. Register credentials with
+  `provider_logging` on the one `SecretList` even after a socket warning.
+  Start `serve` workers strict. Only `run` and `sessions resume` may call
+  `init_cli_stderr`.
 
 ## Types
 

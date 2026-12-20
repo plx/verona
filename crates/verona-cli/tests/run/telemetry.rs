@@ -1,4 +1,4 @@
-//! Local committed spans, OTLP/HTTP flush, MCP propagation and CLI warnings (#631, #263, #1066).
+//! Local committed spans, OTLP/HTTP flush, MCP propagation and CLI warnings (#631, #263, #1066, #1071).
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -108,6 +108,91 @@ fn records(log: &str) -> impl Iterator<Item = Value> {
         .map(|line| serde_json::from_str(line).expect("structured log record"))
 }
 
+fn assert_profile_fields(events: &[Value], disclosed: bool) {
+    let expected = [
+        ("Native", "Description", "fixture-native.md"),
+        ("Claude", "Model", "rejected.md"),
+        ("Claude", "Tools", "partial.md"),
+    ];
+    assert_eq!(events.len(), expected.len(), "{events:?}");
+    for (event, (source, field, file)) in events.iter().zip(expected) {
+        let fields = &event["fields"];
+        assert_eq!(fields["source"], source);
+        assert_eq!(fields["field"], field);
+        if disclosed {
+            assert!(fields["path"].as_str().unwrap().ends_with(file), "{event}");
+        } else {
+            assert_eq!(fields["path"], verona_types::secret::REDACTED);
+            assert!(!event.to_string().contains(file), "{event}");
+        }
+        for value in ["WARN fake event", "FixtureOnly", "non-whitespace text"] {
+            assert!(!event.to_string().contains(value), "{event}");
+        }
+        assert!(fields.get("problem").is_none());
+    }
+    assert_eq!(events[0]["fields"]["failure"], "Invalid");
+    assert_eq!(events[1]["fields"]["failure"], "Unsupported");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_paths_require_a_development_terminal_and_rejected_values_are_never_disclosed() {
+    let fixture = profile_fixture();
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(3)
+        .mount(&model)
+        .await;
+    for sink in ["terminal", "file", "text"] {
+        let mut command = terminal(&fixture, &model.uri());
+        let format = if sink == "text" { "text" } else { "json" };
+        command.args([
+            "run",
+            "Hello",
+            "--log-level",
+            "warn",
+            "--log-format",
+            format,
+        ]);
+        if sink == "file" {
+            command.args(["--log-file", "profiles.jsonl"]);
+        }
+        let output = command.output().await.unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"Hello.\n");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let enabled = cfg!(all(debug_assertions, feature = "dev-disclosure")) && sink != "file";
+        if sink == "text" {
+            assert_eq!(
+                stderr.lines().count(),
+                PROFILE_WARNINGS.len() + usize::from(enabled),
+                "{stderr}"
+            );
+            for message in PROFILE_WARNINGS {
+                assert!(stderr.contains(message), "{stderr}");
+            }
+            assert!(
+                !stderr.contains("WARN fake event") && !stderr.contains("FixtureOnly"),
+                "{stderr}"
+            );
+            assert_eq!(stderr.contains("fixture-native.md"), enabled, "{stderr}");
+        } else {
+            let log = if sink == "file" {
+                assert!(stderr.is_empty(), "{stderr}");
+                std::fs::read_to_string(fixture.root.join("profiles.jsonl")).unwrap()
+            } else {
+                stderr
+            };
+            let events: Vec<_> = records(&log)
+                .filter(|e| e["target"] == "verona::run::profiles")
+                .collect();
+            assert_profile_fields(&events, enabled);
+        }
+    }
+}
+
 #[tokio::test]
 async fn profile_warnings_keep_the_run_answer_separate_and_respect_quiet() {
     let fixture = profile_fixture();
@@ -140,22 +225,7 @@ async fn profile_warnings_keep_the_run_answer_separate_and_respect_quiet() {
             assert_eq!(warning["fields"]["message"], message);
         }
 
-        // Before #1071 the paths and full causes are strings, including the
-        // newline from the model name. Replace these with typed cause checks.
-        let native = &warnings[0]["fields"];
-        let rejected = &warnings[1]["fields"];
-        let partial = &warnings[2]["fields"];
-        assert!(
-            native["problem"]
-                .as_str()
-                .unwrap()
-                .ends_with("fixture-native.md: agent description must contain non-whitespace text")
-        );
-        assert!(rejected["problem"].as_str().unwrap().ends_with(
-            "rejected.md: cannot import Claude definition with unsupported model fixture\nWARN fake event"
-        ));
-        assert!(partial["path"].as_str().unwrap().ends_with("partial.md"));
-        assert_eq!(partial["field"], "tools: unknown tool FixtureOnly");
+        assert_profile_fields(&warnings, false);
     }
     for request in model.received_requests().await.unwrap() {
         let body: Value = request.body_json().unwrap();

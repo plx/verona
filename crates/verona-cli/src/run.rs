@@ -1,4 +1,4 @@
-//! Headless prompt execution and streaming output (#118).
+//! Headless prompt execution and streaming output (#118, #1071).
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures::StreamExt;
@@ -24,6 +24,19 @@ use crate::{
 mod profiles;
 mod setup;
 pub(crate) use setup::server_engine;
+#[cfg(unix)]
+pub(crate) use setup::socket_logging;
+
+/// Automatic discovery diagnostics share only these causes (#1071).
+/// A parser error can contain the entire rejected document.
+#[derive(verona_log::Loggable)]
+enum DiscoveryFailure {
+    Read(std::io::ErrorKind),
+    OutsideBoundary,
+    NotFile,
+    Invalid,
+    Unsupported,
+}
 
 enum RunInput {
     Message(Vec<InputPart>),

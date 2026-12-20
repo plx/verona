@@ -18,14 +18,16 @@ settings, and what it runs and serves.
   setting through `config validate --json` and the same offline reader
   used at startup, or explain exactly what needs a running session.
   Keep private values out of the diagnostic.
-- One `SecretList`, built in `provider_logging` (`src/run/setup.rs`),
+- One `SecretList`, shared by `process_logging` (`src/run/setup.rs`),
   scrubs the log sinks and tool output (`SchedulerConfig::secrets`). A new
   credential source the CLI resolves, such as a helper, a variable or a
   header, adds its values there with `add_credential`.
 - Check private logging in a terminal and on redirected stderr, with
   and without the CLI feature. Exercise quiet mode and both formats.
   Start services strict before workers and preserve the single scrubber
-  through failed engine builds.
+  through failed engine builds. Check early Unix client disconnects and
+  automatic discovery with file and quiet logging. Keep explicit command
+  reports separate and let the listener accept clients during log setup.
 - `verona serve` on stdio, and with `--acp`, owns standard output for
   protocol frames. Nothing on those paths writes to stdout; diagnostics go
   to standard error or `--log-file`.

@@ -1,4 +1,4 @@
-//! Real process pipes, shutdown, read-only replay and Unix clients (#295, #1066).
+//! Real process pipes, shutdown, read-only replay and Unix clients (#295, #1066, #1071).
 #[path = "approval_timeout.rs"]
 mod approval_timeout;
 #[path = "catalog_resume.rs"]
@@ -164,10 +164,92 @@ async fn terminal_stderr_never_opts_a_service_into_private_logging() {
 async fn telemetry_profile_warnings_reach_stderr_outside_the_stdio_protocol() {
     let fixture = super::telemetry::profile_fixture();
     let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
+    command.env(verona_types::LOG_PRIVATE_ENV_VAR, "1");
     let output = open_stdio_session(command.args(["--stdio", "--log-level", "warn"])).await;
     let stderr = String::from_utf8(output.stderr).unwrap();
     for message in super::telemetry::PROFILE_WARNINGS {
         assert!(stderr.contains(message), "{stderr}");
+    }
+    assert_eq!(stderr.lines().count(), 3, "{stderr}");
+    assert!(
+        !stderr.contains("WARN fake event") && !stderr.contains("fixture-native.md"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+async fn automatic_discovery_respects_the_service_sink_and_explicit_inspection_keeps_details() {
+    let fixture = Fixture::new();
+    let url = "http://127.0.0.1:1";
+    for name in [
+        ".verona/commands/private-command.md",
+        ".verona/skills/private-skill/SKILL.md",
+    ] {
+        let path = fixture.root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "---\ndescription: broken\nrejected-source-text").unwrap();
+    }
+    let list = fixture
+        .subcommand(url, "commands")
+        .args(["list", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(list.status.success(), "{list:?}");
+    assert!(
+        serde_json::from_slice::<Value>(&list.stdout)
+            .unwrap()
+            .is_array()
+    );
+    assert!(
+        String::from_utf8(list.stderr)
+            .unwrap()
+            .contains("private-command.md")
+    );
+
+    for sink in ["stderr", "file", "quiet"] {
+        let mut command = fixture.subcommand(url, "serve");
+        command.args(["--stdio", "--log-format=json"]);
+        if sink == "file" {
+            command.args(["--log-file", "discovery.jsonl"]);
+        }
+        let level = if sink == "quiet" {
+            "--quiet"
+        } else {
+            "--log-level=warn"
+        };
+        let output = open_stdio_session(command.arg(level)).await;
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        if sink == "quiet" {
+            assert!(stderr.is_empty(), "{stderr}");
+            continue;
+        }
+        let log = if sink == "file" {
+            assert!(stderr.is_empty(), "{stderr}");
+            std::fs::read_to_string(fixture.root.join("discovery.jsonl")).unwrap()
+        } else {
+            stderr
+        };
+        let events: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 2, "{log}");
+        for event in &events {
+            assert_eq!(event["target"], "verona::run::setup");
+            assert_eq!(event["level"], "WARN");
+        }
+        assert_eq!(events[0]["fields"]["message"], "skipping invalid skill");
+        assert_eq!(events[0]["fields"]["failure"], "Invalid");
+        assert_eq!(events[0]["fields"]["path"], verona_types::secret::REDACTED);
+        assert_eq!(
+            events[1]["fields"]["message"],
+            "command discovery reported problems"
+        );
+        assert_eq!(events[1]["fields"]["count"], 1);
+        for hidden in ["private-command", "private-skill", "rejected-source-text"] {
+            assert!(!log.contains(hidden), "{log}");
+        }
     }
 }
 
@@ -565,9 +647,140 @@ fn launches(gate: &std::path::Path) -> usize {
 }
 
 #[cfg(unix)]
+async fn socket_stream(path: &std::path::Path) -> tokio::net::UnixStream {
+    timeout(DEADLINE, async {
+        loop {
+            match tokio::net::UnixStream::connect(path).await {
+                Ok(stream) => break stream,
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(err) => panic!("connect: {err}"),
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[cfg(unix)]
+fn socket_client(
+    stream: tokio::net::UnixStream,
+) -> Client<BufReader<tokio::net::unix::OwnedReadHalf>, tokio::net::unix::OwnedWriteHalf> {
+    let (read, input) = stream.into_split();
+    Client {
+        input,
+        lines: BufReader::new(read).lines(),
+    }
+}
+
+#[cfg(unix)]
+async fn disconnect_before_reply(path: &std::path::Path) {
+    let stream = socket_stream(path).await.into_std().unwrap();
+    stream.shutdown(std::net::Shutdown::Read).unwrap();
+    let mut broken = socket_client(tokio::net::UnixStream::from_std(stream).unwrap());
+    broken
+        .send(1, "initialize", json!({"version":1, "capabilities":[]}))
+        .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_blocked_disconnect_log_does_not_stall_socket_clients_or_shutdown() {
+    let fixture = Fixture::new();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("verona.sock");
+    let pipe = dir.path().join("log");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut child = fixture
+        .subcommand("http://127.0.0.1:1", "serve")
+        .arg("--socket")
+        .arg(&path)
+        .arg("--log-file")
+        .arg(&pipe)
+        .spawn()
+        .unwrap();
+    // Nobody opens the reader. Even if the listener accepts the next
+    // client before the first disconnect, later requests must still work.
+    for _ in 0..4 {
+        disconnect_before_reply(&path).await;
+        socket_client(socket_stream(&path).await).initialize().await;
+    }
+    signal(&child, "-TERM");
+    assert!(
+        timeout(DEADLINE, child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    assert!(!path.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn socket_disconnects_use_the_same_sink_before_and_after_engine_start() {
+    let fixture = Fixture::new();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("verona.sock");
+    let mut child = fixture
+        .subcommand("http://127.0.0.1:1", "serve")
+        .env(verona_types::LOG_ENV_VAR, "verona::serve=warn")
+        .args(["--log-format=json", "--socket"])
+        .arg(&path)
+        .spawn()
+        .unwrap();
+    let mut log = BufReader::new(child.stderr.take().unwrap()).lines();
+    for opened in [false, true] {
+        if opened {
+            let mut client = socket_client(socket_stream(&path).await);
+            client.initialize().await;
+            client
+                .send(2, "session/start_session", json!({"command_id":"start"}))
+                .await;
+            assert!(client.reply(2).await["result"]["session"].is_string());
+        }
+        disconnect_before_reply(&path).await;
+        let line = timeout(DEADLINE, log.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let event: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["target"], "verona::serve");
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["message"], "client disconnected");
+        assert_eq!(
+            event["fields"]["failure"],
+            std::io::ErrorKind::BrokenPipe.to_string()
+        );
+        assert!(!line.contains("os error"), "{line}");
+    }
+    signal(&child, "-TERM");
+    assert!(
+        timeout(DEADLINE, child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    assert!(log.next_line().await.unwrap().is_none());
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn socket_accepts_separate_clients_and_releases_the_name_on_termination() {
-    use tokio::net::UnixStream;
     let server = delayed_provider().await;
     let fixture = Fixture::new();
     let dir = tempfile::tempdir_in("/tmp").unwrap();
@@ -578,31 +791,7 @@ async fn socket_accepts_separate_clients_and_releases_the_name_on_termination() 
         .arg(&path)
         .spawn()
         .unwrap();
-    let connect = || async {
-        let stream = timeout(DEADLINE, async {
-            loop {
-                match UnixStream::connect(&path).await {
-                    Ok(stream) => break stream,
-                    Err(err)
-                        if matches!(
-                            err.kind(),
-                            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                        ) =>
-                    {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                    Err(err) => panic!("connect: {err}"),
-                }
-            }
-        })
-        .await
-        .unwrap();
-        let (read, input) = stream.into_split();
-        Client {
-            input,
-            lines: BufReader::new(read).lines(),
-        }
-    };
+    let connect = || async { socket_client(socket_stream(&path).await) };
     let mut first = connect().await;
     let session = first.prompt().await;
     first

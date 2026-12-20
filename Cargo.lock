@@ -7501,7 +7501,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
- "tracing",
  "verona-acp",
  "verona-catalog",
  "verona-checkpoint",
