@@ -577,8 +577,8 @@ converts with `as_digest` and `From`, never by copying bytes.
   public provider or model spelling selected by `ModelLabels`. The raw
   registration and model IDs stay private by default.
 - The **content target** (`verona_types::CONTENT_TARGET` in
-  `crates/verona-types/src/logging.rs`) is reserved for telemetry's
-  explicit content path. Checked events cannot select this prefix.
+  `crates/verona-types/src/logging.rs`) is reserved. Checked events cannot
+  select this prefix. Telemetry drops events on it at every log level.
 
 ### Secrets
 

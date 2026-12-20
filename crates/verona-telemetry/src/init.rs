@@ -40,13 +40,10 @@
 //!
 //! # Content and secrets
 //!
-//! Prompt text, model output, and tool input and output are *content*. Code
-//! records content only through [`record_content`], which emits a `TRACE`
-//! event on the [`CONTENT_TARGET`] target. That target is switched off unless
-//! [`LogConfig::log_content`] is set, whatever the other directives say, so
-//! content never appears at `info` and does not appear at `trace` by accident.
-//! At `info` and above, describe content with [`ContentSummary`], which shows
-//! only its size.
+//! Verona does not log prompt text, model output, or tool input and output.
+//! Use [`ContentSummary`] for byte and line counts. Every [`LogConfig`] sink
+//! drops events whose target starts with [`CONTENT_TARGET`], even at `TRACE`
+//! or inside a span with more verbose directives (#908).
 //!
 //! Every line written to any sink first passes through the configured
 //! [`Redact`] hook, if there is one. [`SecretList`] is a hook that replaces
@@ -258,8 +255,6 @@ pub struct LogConfig {
     pub ansi: Option<bool>,
     /// An optional file that receives every line too.
     pub file: Option<FileSink>,
-    /// Allow events on [`CONTENT_TARGET`] through the filter. Off by default.
-    pub log_content: bool,
     /// A hook applied to every line before it is written.
     pub redactor: Option<Arc<dyn Redact>>,
 }
@@ -271,7 +266,6 @@ impl Default for LogConfig {
             stderr: Some(LogFormat::Human),
             ansi: None,
             file: None,
-            log_content: false,
             redactor: None,
         }
     }
@@ -340,33 +334,27 @@ impl LogConfig {
         }
     }
 
-    /// Builds the [`EnvFilter`] for `resolved`, including the content directive.
-    /// A dynamic span directive can enable other targets within its scope.
-    /// Use [`Self::build`] or [`Self::build_with_writer`] for the separate
-    /// content opt-in check.
+    /// Builds the [`EnvFilter`] for `resolved` with [`CONTENT_TARGET`] set to
+    /// `off`. On its own this filter can still enable that target inside a
+    /// span with a dynamic directive. [`Self::build`] and
+    /// [`Self::build_with_writer`] enforce the separate target check.
     ///
     /// # Errors
     ///
     /// [`InitError::InvalidFilter`] if a directive does not parse.
     pub fn env_filter(&self, resolved: &ResolvedFilter) -> Result<EnvFilter, InitError> {
-        // Drop any directive the caller wrote for the content target, so the
-        // only switch for content is `log_content`.
+        let off = format!("{CONTENT_TARGET}=off");
         let directives = resolved
             .directives
             .split(',')
             .map(str::trim)
             .filter(|d| !d.is_empty() && !d.starts_with(CONTENT_TARGET))
+            .chain([off.as_str()])
             .collect::<Vec<_>>()
             .join(",");
-        let content_level = if self.log_content { "trace" } else { "off" };
-        let full = if directives.is_empty() {
-            format!("{CONTENT_TARGET}={content_level}")
-        } else {
-            format!("{directives},{CONTENT_TARGET}={content_level}")
-        };
         EnvFilter::builder()
             .with_default_directive(LevelFilter::INFO.into())
-            .parse(&full)
+            .parse(&directives)
             .map_err(|source| InitError::InvalidFilter {
                 directives: resolved.directives.clone(),
                 source_kind: resolved.source,
@@ -429,17 +417,17 @@ impl LogConfig {
                 false,
             ));
         }
-        Ok(self.dispatch(filter, layers))
+        Ok(Self::dispatch(filter, layers))
     }
 
-    fn dispatch(&self, filter: EnvFilter, layers: Vec<BoxedLayer>) -> Dispatch {
+    fn dispatch(filter: EnvFilter, layers: Vec<BoxedLayer>) -> Dispatch {
         // An empty layer list can report enabled when another dispatch is
         // live. With no local sinks the writer only needs its OTLP path.
         if layers.is_empty() {
             return Dispatch::none();
         }
         let subscriber = Registry::default()
-            .with(scoped::ScopedFilter::new(filter, self.log_content))
+            .with(scoped::ScopedFilter::new(filter))
             .with(layers);
         Dispatch::new(subscriber)
     }
@@ -475,24 +463,6 @@ pub fn init(config: &LogConfig) -> Result<(), InitError> {
 pub fn init_strict(config: &LogConfig) -> Result<(), InitError> {
     verona_log::install_strict()?;
     init(config)
-}
-
-/// Records content (prompt text, model output, tool input or output) at
-/// `TRACE` on [`CONTENT_TARGET`]. A [`LogConfig`] sink requires
-/// [`LogConfig::log_content`]. Other subscribers choose their own policy.
-///
-/// `kind` names what the content is, such as `"prompt"` or `"tool_output"`.
-pub fn record_content(kind: &str, content: &str) {
-    if LevelFilter::current() < LevelFilter::TRACE || unobserved() {
-        return;
-    }
-    tracing::trace!(
-        target: CONTENT_TARGET,
-        kind,
-        bytes = content.len(),
-        content,
-        "content"
-    );
 }
 
 /// Shows the size of some content without the content itself, for use in
@@ -898,6 +868,11 @@ pub(crate) mod tests {
         );
     }
 
+    // A foreign callsite can use the target the checked facade reserves.
+    pub(super) fn stray_content() {
+        tracing::trace!(target: CONTENT_TARGET, "synthetic-raw-content");
+    }
+
     #[test]
     fn content_is_off_even_at_trace() {
         let config = LogConfig {
@@ -905,27 +880,12 @@ pub(crate) mod tests {
             ..LogConfig::default()
         };
         let out = capture(&config, None, || {
-            record_content("prompt", "the secret plan");
-            tracing::trace!("ordinary trace");
+            stray_content();
+            verona_log::trace!(target: "verona::context", "ordinary trace");
         });
         assert!(out.contains("ordinary trace"), "{out}");
-        assert!(!out.contains("the secret plan"), "{out}");
-    }
-
-    #[test]
-    fn content_is_logged_when_opted_in() {
-        let config = LogConfig {
-            filter: Some("info".into()),
-            log_content: true,
-            ..LogConfig::default()
-        };
-        let out = capture(&config, None, || {
-            record_content("tool_output", "file listing");
-        });
-        assert!(out.contains("TRACE"), "{out}");
-        assert!(out.contains(CONTENT_TARGET), "{out}");
-        assert!(out.contains("kind=\"tool_output\""), "{out}");
-        assert!(out.contains("file listing"), "{out}");
+        assert!(!out.contains(CONTENT_TARGET), "{out}");
+        assert!(!out.contains("synthetic-raw-content"), "{out}");
     }
 
     #[test]

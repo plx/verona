@@ -9,11 +9,10 @@ words.
 - **Development disclosure** is a startup decision for checked private
   fields. See [the terminal requirements](../../docs/user-guide.md#private-values-in-development).
   It precedes dispatch and leaves content and OTLP policy unchanged.
-- **Content**: prompt text, model output, and tool input and output
-  (`crates/verona-telemetry/src/init.rs`). Only `record_content` logs it, at
-  `TRACE` on `verona::content` (`verona_types::CONTENT_TARGET`), and only when
-  `LogConfig::log_content` is set. At `info` and above, use
-  `ContentSummary`, which shows only bytes and lines.
+- **Content** includes prompt text, model output, and tool input and output.
+  Logs can show byte and line counts through `ContentSummary`
+  (`crates/verona-telemetry/src/init.rs`). Every sink drops events with the
+  `verona::content` target prefix (`verona_types::CONTENT_TARGET`).
 - **Redaction hook**: a `Redact` that checks each formatted event before any
   sink sees it. `SecretList` wraps the shared
   [scrubber](../../GLOSSARY.md#secrets) in a read/write lock so callers can

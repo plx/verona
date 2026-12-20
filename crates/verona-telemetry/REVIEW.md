@@ -3,11 +3,10 @@
 Apply the [root checklist](../../REVIEW.md) first. These items cover log
 setup, the redaction hook, span conventions and the OpenTelemetry export.
 
-- Prompt text, model output, and tool input and output are content, logged
-  only through `record_content`, at `TRACE` on `CONTENT_TARGET`.
-  `ScopedFilter` (`src/init/scoped.rs`) checks `LogConfig::log_content`
-  even under dynamic directives and on direct event delivery. A span or
-  event at `info` or above shows content only as `ContentSummary`.
+- At every level, spans and events describe content only with
+  `ContentSummary`. Check that `ScopedFilter` (`src/init/scoped.rs`) rejects
+  the `CONTENT_TARGET` prefix even under dynamic directives and on direct
+  event delivery. A nearby target like `verona::context` still works.
   ([GLOSSARY.md](GLOSSARY.md))
 - Every sink that `LogConfig::build_inner` creates wraps its writer in
   `Redacting`, so the `Redact` hook sees each line before the sink does, and a

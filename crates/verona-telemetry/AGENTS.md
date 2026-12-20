@@ -15,12 +15,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- Log content (prompts, model output, tool input and output) only through
-  `record_content`, at `TRACE` on `verona_types::CONTENT_TARGET`. At `info` and above,
-  show it only as `ContentSummary`.
+- Keep prompts, model output and tool input and output out of all logs.
+  Use `ContentSummary` for byte and line counts.
 - Wrap every sink that `LogConfig::build_inner` creates in `Redacting`.
 - Keep `ScopedFilter` in `crates/verona-telemetry/src/init/scoped.rs` on
-  every sink. Check `log_content` separately from dynamic span directives.
+  every sink. Reject the `verona_types::CONTENT_TARGET` prefix independently
+  of dynamic span directives.
 - Pass a `&Secret` to `SecretList::add_credential`, even for short tokens.
   Reserve `add` for inferred values of at least `Scrubber::MIN_LEARNED_BYTES`.
 - Use `crates/verona-telemetry/src/init/json.rs` to scrub JSON strings

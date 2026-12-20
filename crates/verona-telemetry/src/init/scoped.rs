@@ -15,21 +15,21 @@ use super::CONTENT_TARGET;
 
 pub(super) struct ScopedFilter {
     directives: EnvFilter,
-    log_content: bool,
     always: RwLock<HashSet<Identifier>>,
 }
 
 impl ScopedFilter {
-    pub(super) fn new(directives: EnvFilter, log_content: bool) -> Self {
+    pub(super) fn new(directives: EnvFilter) -> Self {
         Self {
             directives,
-            log_content,
             always: RwLock::default(),
         }
     }
 
-    fn permits(&self, metadata: &Metadata<'_>) -> bool {
-        self.log_content || metadata.target() != CONTENT_TARGET
+    // Match the prefix reserved by the checked facade, independently of
+    // EnvFilter's dynamic span directives.
+    fn permits(metadata: &Metadata<'_>) -> bool {
+        !metadata.target().starts_with(CONTENT_TARGET)
     }
 }
 
@@ -53,7 +53,7 @@ impl Layer<Registry> for ScopedFilter {
     }
 
     fn enabled(&self, metadata: &Metadata<'_>, ctx: Context<'_, Registry>) -> bool {
-        if !self.permits(metadata) {
+        if !Self::permits(metadata) {
             return false;
         }
         self.directives.enabled(metadata, ctx)
@@ -67,7 +67,7 @@ impl Layer<Registry> for ScopedFilter {
 
     // A foreign callsite can deliver an event without consulting enabled.
     fn event_enabled(&self, event: &Event<'_>, _: Context<'_, Registry>) -> bool {
-        self.permits(event.metadata())
+        Self::permits(event.metadata())
     }
 
     fn max_level_hint(&self) -> Option<LevelFilter> {

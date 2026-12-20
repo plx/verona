@@ -38,9 +38,8 @@
 //!   are `snake_case`, and ids end in `_id`.
 //! - Put ids and counts in fields, not in the message.
 //! - Never put content (prompt text, model output, tool input or output) in a
-//!   span or an event at `info` or above. Use
-//!   [`ContentSummary`](crate::init::ContentSummary) for its size and
-//!   [`record_content`](crate::init::record_content) for the text itself.
+//!   span or event at any level. Use [`ContentSummary`](crate::init::ContentSummary)
+//!   for byte and line counts.
 
 use std::fmt::Display;
 
