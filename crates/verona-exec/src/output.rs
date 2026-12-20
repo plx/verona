@@ -521,27 +521,18 @@ mod tests {
 
     #[tokio::test]
     async fn pump_keeps_each_stream_up_to_its_read_failure() {
-        use std::{
-            io,
-            pin::Pin,
-            task::{Context, Poll},
-        };
-
-        struct Failed;
-        impl AsyncRead for Failed {
-            fn poll_read(
-                self: Pin<&mut Self>,
-                _: &mut Context<'_>,
-                _: &mut tokio::io::ReadBuf<'_>,
-            ) -> Poll<io::Result<()>> {
-                Poll::Ready(Err(io::Error::other("private read detail")))
-            }
-        }
-
+        // File::create opens a write-only handle. Chain it after the
+        // successful bytes on each pipe to exercise a real read error.
+        let dir = tempfile::tempdir().unwrap();
+        let mut failed = tokio::fs::File::create(dir.path().join("write-only"))
+            .await
+            .unwrap();
+        assert!(failed.read(&mut [0]).await.is_err());
+        let other = failed.try_clone().await.unwrap();
         let (_stop_tx, stop) = oneshot::channel();
         let streams = pump(
-            Some((&b"before stdout failure"[..]).chain(Failed)),
-            Some((&b"before stderr failure"[..]).chain(Failed)),
+            Some((&b"before stdout failure"[..]).chain(failed)),
+            Some((&b"before stderr failure"[..]).chain(other)),
             CaptureMode::Separate,
             OutputLimit::default(),
             stop,
