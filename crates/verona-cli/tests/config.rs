@@ -163,6 +163,13 @@ fn report(cmd: &mut Command, status: i32) -> Value {
 }
 
 #[test]
+fn rejected_credentials_keep_the_key_and_location_without_the_value() {
+    for key in ["credentials", "credentials.lab", "credentials.lab.helper"] {
+        check_rejected_value(key, "private-sentinel");
+    }
+}
+
+#[test]
 fn rejected_urls_keep_the_key_and_location_without_the_override_value() {
     for key in [
         r#"chat_completions."local.dev".base_url"#,

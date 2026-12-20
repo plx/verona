@@ -7,10 +7,7 @@ use std::{
     sync::Arc,
 };
 use verona_catalog::model::{Catalog, Features, Modalities, Model, ModelKind, ModelStatus};
-use verona_config::{
-    load::{Config, ConfigError},
-    schema::CHAT_COMPLETIONS,
-};
+use verona_config::{load::Config, schema::CHAT_COMPLETIONS};
 use verona_provider_compat::chat::{
     ChatClient,
     local::{LocalServer, suggested_output_limit},
@@ -62,14 +59,8 @@ impl Clients {
     pub(crate) fn load(host: &Config) -> Result<Self> {
         let entries = host
             .section::<BTreeMap<String, Deployment>>(&CHAT_COMPLETIONS)
-            .map_err(|mut error| {
-                // A serde message and the recorded -c argument can contain
-                // a URL or a header. Keep only the key and its location.
-                if let ConfigError::Invalid { message, .. } = &mut error {
-                    *message = "invalid chat_completions host settings".into();
-                }
-                error.without_override_value()
-            })?
+            // A serde message and the recorded -c argument can contain a URL or header.
+            .map_err(|error| error.redact_value("invalid chat_completions host settings"))?
             .unwrap_or_default();
         let mut clients = Self {
             entries: BTreeMap::new(),
