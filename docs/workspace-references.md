@@ -22,8 +22,19 @@ The host records the current legal cut in a `workspace.ref_recorded`
 event. Retrieve it with `session.state().workspace.checkpoint(id)` or
 list all cuts with `session.state().workspace.checkpoints()`.
 Recording the cut still succeeds if the file capture fails. The resulting
-checkpoint has no workspace reference, and the host logs the cause as a
-warning.
+checkpoint has no workspace reference. The host logs one warning per failed
+capture, with `operation` set to `capture`. Check the `failure` field.
+
+- `Io` includes the I/O error kind. Check access to the workspace and
+  checkpoint database.
+- `ObjectStore` means the host could not store the workspace evidence.
+- `Encoding` indicates a JSON failure while capturing the workspace.
+- `Snapshot` covers other backend failures. Check the file selection rules
+  and private Git database. For example, a directory named
+  `.veronaignore` prevents capture.
+
+The warning omits paths and error text even with private logging enabled.
+Replaying the journal does not repeat it.
 
 The host reuses an observation until a journaled operation could have
 changed files. Call `host.files_may_have_changed()` after edits outside
@@ -70,9 +81,9 @@ A `WorkspaceCheckpoint` pairs the original context checkpoint with an
 optional `WorkspaceRef`. Keep the kind, opaque tree identity, observation
 ID and event together. When the store skips large files, record their
 paths in the immutable object named by `skipped_ref`. A capture failure
-leaves the reference absent, and the journal does not record why, so log
-the cause. `verona_checkpoint::journal::Evidence` keeps it in
-`capture_error()`.
+leaves the reference absent. The journal omits the cause.
+`verona_checkpoint::journal::Evidence::capture_error()` exposes the full
+error to the host. Log only a failure category.
 
 ## Preparing a rewind
 

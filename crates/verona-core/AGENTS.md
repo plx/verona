@@ -4,13 +4,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Ownership
 
-- Owns the engine (`Engine`, `crates/verona-core/src/api/engine.rs`), the
-  session writer (`Session`, `crates/verona-core/src/session.rs`), the loop,
-  the scheduler, scope tools and recovery, and converts domain types to
-  `verona-protocol`'s wire mirrors.
-- Owns `crates/verona-core/tests/workspace_layout.rs` and
-  `crates/verona-core/tests/conventions/`. A change to their rules changes
-  a workspace rule, so update the root `AGENTS.md` in the same PR.
+- Own `Engine` in `crates/verona-core/src/api/engine.rs`, the session
+  writer, loop, scheduler, scope tools, recovery and conversions to
+  `verona-protocol`'s wire types.
+- Update root `AGENTS.md` with any rule change in
+  `crates/verona-core/tests/workspace_layout.rs` or
+  `crates/verona-core/tests/conventions/`.
 - Does not own the qualified tool name grammar (`ToolOrigin`,
   `crates/verona-tools/src/registry.rs`): never spell `mcp__` by hand.
   Today `crates/verona-core/src/prepare.rs` does (#767).
@@ -37,6 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   the spill store sees it.
 - Convert a wire mirror with one `From` impl whose match names every variant.
 - Decide whether a run completed in one place: `StopReason::ends_turn`.
+- Log only failure kinds for edit diagnostics and workspace capture.
+  Keep paths private and error chains out of events.
 - Keep a failure's cause. Today `edit_denial` reports a failed object read
   as "was not offered" (#791).
 

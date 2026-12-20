@@ -12,6 +12,7 @@ publish.workspace = true
 base64 = { workspace = true }
 verona-checkpoint = { workspace = true }
 verona-commands = { workspace = true }
+verona-log = { workspace = true, features = ["model-ids"] }
 verona-lsp = { workspace = true }
 verona-model = { workspace = true }
 verona-content = { workspace = true }

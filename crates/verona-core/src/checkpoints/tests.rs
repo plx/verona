@@ -235,8 +235,14 @@ fn missing_capture_preserves_the_cut_and_records_a_failed_restore() {
     fs::create_dir(&rules).unwrap();
     let mut host = project.files();
     let mut s = project.start();
+    let check = crate::diagnostics::tests::observe("verona_core::checkpoints", "WARN");
+    let head = s.head();
     let cut = host.checkpoint(&mut s, None).unwrap();
     assert!(cut.workspace_ref.is_none());
+    let events = s.env().journal.read_events(&s.id(), head).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind.as_str(), "workspace.ref_recorded");
+    assert_eq!(events[0].data, json!({"checkpoint": cut.checkpoint}));
     work(&mut s);
     fs::remove_dir(rules).unwrap();
     fs::write(&file, "edited").unwrap();
@@ -255,6 +261,14 @@ fn missing_capture_preserves_the_cut_and_records_a_failed_restore() {
     assert_eq!(result["failure"], "capture_unavailable");
     assert_eq!(reopened.state().context, context);
     assert_eq!(fs::read(&file).unwrap(), b"edited");
+    check(
+        &[json!({
+            "message": "workspace capture failed; recording no workspace reference",
+            "operation": "capture",
+            "failure": "Snapshot",
+        })],
+        &[".veronaignore", "expected a regular", "circle", "edited"],
+    );
 }
 
 #[test]

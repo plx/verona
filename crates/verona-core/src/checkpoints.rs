@@ -93,6 +93,16 @@ impl Observation<'_> {
     }
 }
 
+// A backend may attach arbitrary paths or command output to its error.
+// Preserve typed distinctions without interpreting or printing that text.
+#[derive(verona_log::Loggable)]
+enum CaptureFailure {
+    Io(std::io::ErrorKind),
+    ObjectStore,
+    Encoding,
+    Snapshot,
+}
+
 /// Explicit host operations bound to one project's file backend.
 #[derive(Debug)]
 pub struct Checkpoints<S> {
@@ -142,9 +152,17 @@ impl<S: CheckpointStore> Checkpoints<S> {
         let reference = cache.tracker.observe(&mut evidence, at);
         if let Some(error) = evidence.capture_error() {
             // The journal records only that the reference is missing.
-            tracing::warn!(
-                error = %format_args!("{error:#}"),
-                "workspace capture failed; recording no workspace reference"
+            verona_log::warn!("workspace capture failed; recording no workspace reference";
+                operation = public!("capture", "Fixed workspace operation"),
+                failure = if let Some(io) = error.downcast_ref::<std::io::Error>() {
+                    CaptureFailure::Io(io.kind())
+                } else if error.is::<verona_store::objects::ObjectError>() {
+                    CaptureFailure::ObjectStore
+                } else if error.is::<serde_json::Error>() {
+                    CaptureFailure::Encoding
+                } else {
+                    CaptureFailure::Snapshot
+                }
             );
         }
         Observation {

@@ -132,7 +132,7 @@ impl ToolDeadline {
 }
 
 /// Where the loop is (#105).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, verona_log::Loggable)]
 pub enum LoopState {
     /// Not running. Waiting for input or for [`AgentLoop::run`].
     #[default]
@@ -927,7 +927,7 @@ impl AgentLoop {
 
     pub(crate) fn enter(&mut self, state: LoopState) {
         if self.state != state {
-            tracing::debug!(session = %self.session.id(), from = ?self.state, to = ?state, "loop state");
+            verona_log::debug!("loop state"; session = self.session.id(), from = self.state, to = state);
             self.state = state;
         }
     }
@@ -1975,6 +1975,39 @@ mod tests {
             );
             h.provider.assert_finished();
         }
+    }
+
+    #[tokio::test]
+    async fn loop_events_follow_each_transition_with_the_canonical_session_id() {
+        let mut h = Harness::new(two_round_trips(), 10);
+        let check = crate::diagnostics::tests::observe("verona_core::r#loop", "DEBUG");
+        h.agent.enter(LoopState::Idle);
+        assert_eq!(h.agent.run().await.expect("run").stop, LoopStop::EndTurn);
+        let session = h.agent.session().id().to_string();
+        let states = [
+            "Idle",
+            "Preparing",
+            "Streaming",
+            "Committing",
+            "RunningOperations",
+            "Preparing",
+            "Streaming",
+            "Committing",
+            "RunningOperations",
+            "Preparing",
+            "Streaming",
+            "Committing",
+            "Idle",
+        ];
+        let events: Vec<_> = states
+            .windows(2)
+            .map(|pair| {
+                json!({
+                    "message": "loop state", "session": session, "from": pair[0], "to": pair[1],
+                })
+            })
+            .collect();
+        check(&events, &["a.txt", "b.txt"]);
     }
 
     #[tokio::test]

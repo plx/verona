@@ -95,10 +95,10 @@ struct Boundary {
 const SOURCE: &[Boundary] = &[
     Boundary {
         file: "crates/verona-core/src/diagnostics.rs",
-        reason: "the diagnostics fixture captures the original dispatcher",
+        reason: "the core event tests install a scoped dispatcher for both log formats",
         count: 1,
         keys: &[
-            "test mod tests::fn a_failed_collection_is_logged_once_with_its_cause_and_no_file_contents / path tracing::dispatcher::set_default 500a4da0ceac7838fb978d80731d80b2bd3e44391b32fd77daf08a6a420008ab",
+            "test mod tests::fn observe / path tracing::dispatcher::set_default 500a4da0ceac7838fb978d80731d80b2bd3e44391b32fd77daf08a6a420008ab",
         ],
     },
     Boundary {
