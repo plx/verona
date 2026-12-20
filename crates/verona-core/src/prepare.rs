@@ -2214,6 +2214,55 @@ mod tests {
     }
 
     #[test]
+    fn chat_omits_a_titled_tool_image_without_changing_the_file() {
+        use verona_permissions::provenance::TOOL_NOTICE;
+        use verona_provider::adapter::Transformation;
+        use verona_provider_compat::chat::{ChatClient, local::LocalServer};
+        use verona_provider_compat::gemini::GeminiClient;
+
+        let (fixture, receipt, catalog) = tool_image_file(ProviderId::new(ProviderId::GOOGLE));
+        for chat in [
+            ChatClient::new("lab", "https://example.invalid/v1").unwrap(),
+            LocalServer::Ollama
+                .client("local", "http://127.0.0.1:11434/v1")
+                .unwrap(),
+        ] {
+            let prepared = fixture.prepare_for("text", &NoHooks, &chat).unwrap();
+            let body: Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
+            assert_eq!(
+                body["messages"][3],
+                json!({
+                    "role": "tool",
+                    "tool_call_id": "call_enter",
+                    "content": format!("{TOOL_NOTICE}\n[Tool image omitted because this model does not support image input]")
+                })
+            );
+            assert_eq!(prepared.entry_at("/messages/3"), Some(receipt));
+            let changes: Vec<Transformation> = serde_json::from_slice(&load_object(
+                &fixture.store,
+                &prepared.input.reported_transformations_ref.unwrap(),
+            ))
+            .unwrap();
+            assert!(changes.contains(&Transformation {
+                source: entry_source(receipt),
+                block: Some(0),
+                change: Change::Converted {
+                    reason: "Replaced tool image for a model without image input (part 1)".into(),
+                },
+            }));
+        }
+
+        let capable = GeminiClient::new().unwrap().with_catalog(catalog);
+        let later = fixture.prepare_for("vision", &NoHooks, &capable).unwrap();
+        let body: Value = serde_json::from_slice(&later.lowered.body).unwrap();
+        let image = &body["contents"][2]["parts"][0]["functionResponse"]["parts"][0]["inlineData"];
+        assert_eq!(
+            image,
+            &json!({"mimeType": "image/png", "displayName": "chart.png", "data": PNG})
+        );
+    }
+
+    #[test]
     fn chat_gets_a_notice_but_a_later_capable_invocation_gets_the_original_tool_image() {
         use verona_content::block::ToolResultBlock;
         use verona_permissions::provenance::TOOL_NOTICE;
