@@ -562,6 +562,8 @@ converts with `as_digest` and `From`, never by copying bytes.
 
 ### Logging
 
+See [Add a diagnostic](docs/logging.md) for the contributor workflow.
+
 - A **loggable value** opts in through `Loggable`
   (`crates/verona-log/src/lib.rs`). Its policy governs when the approved
   representation may appear and what replaces it when hidden. Credentials

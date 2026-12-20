@@ -22,10 +22,76 @@ vl::event!(target: "transport", WARN, "retry {attempt} ({attempt:04X})", attempt
 Use `trace!`, `debug!`, `info!`, `warn!` or `error!` for a fixed level.
 `event!` takes the level explicitly. An optional literal `target:` comes
 first. By default the target is the calling module. The raw content
-target prefix is reserved. Use `log!` only in a host that expects a
-plain text log record. It takes the same level and message as `event!`,
-without fields. Verona bridges log records to tracing in global setup.
-A scoped tracing subscriber alone cannot receive plain log records.
+target prefix is reserved. In Verona, reserve `log!` for reviewed bridge
+fixtures. It takes the same level and message as `event!` without fields.
+Global setup bridges log records to tracing. A scoped tracing subscriber
+alone cannot receive plain log records.
+
+## Start with a protected event
+
+Give the operator a useful cause even when a path is hidden. Keep the
+path, error and count in their original types. The checks below run under
+`cargo test -p verona-log --doc` without installing a subscriber.
+
+```rust
+use std::io;
+use std::path::Path;
+use verona_log as vl;
+
+let attempt = 2_u16;
+let path = Path::new("fixture-only.txt");
+let cause = io::Error::new(io::ErrorKind::PermissionDenied, "fixture-only detail");
+vl::info!("read started");
+vl::warn!("read attempt {attempt:03} failed", attempt;
+    retry = attempt, path, cause, will_retry = false);
+
+let strict = vl::Context::strict();
+assert_eq!(vl::render(&strict, &path), "[REDACTED]");
+assert_eq!(vl::render(&strict, &cause), cause.kind().to_string());
+```
+
+A strict observer gets the message `read attempt 002 failed`, the
+number `2`, a mask for `path`, the error kind and a boolean. Only the
+message slot pads the number. An OS error can also report its numeric
+code. The error payload stays out of both modes. Keep the original error
+for the caller. For an application error, match on its variants to select
+a fixed category. Never log a formatted chain.
+
+## Protect a newtype
+
+An account name must stay hidden even on a development terminal. Declare
+that policy once on its owner and pass the wrapper to every event.
+
+```rust
+use verona_log as vl;
+
+#[derive(vl::Loggable)]
+#[loggable(sensitive)]
+struct Account(String);
+
+let account = Account("fixture-only".into());
+vl::info!("account selected"; account);
+assert_eq!(vl::render(&vl::Context::strict(), &account), "[REDACTED]");
+```
+
+Trying to expose this field produces E0277. Look for `logging policy`,
+`does not permit` and the type `Account`. A reason cannot make a
+sensitive field public.
+
+```compile_fail,E0277
+use verona_log as vl;
+
+#[derive(vl::Loggable)]
+#[loggable(sensitive)]
+struct Account(String);
+
+let account = Account("fixture-only".into());
+vl::info!("account selected"; public!(account, "Identify the account"));
+assert_eq!(vl::render(&vl::Context::strict(), &account), "[REDACTED]");
+```
+
+Use the first form. Extracting `account.0` would lose the wrapper's
+policy. Even a trusted wrapper cannot protect a string copied earlier.
 
 ## Messages and fields
 
@@ -73,8 +139,11 @@ The optional strategy (`mask`, `placeholder` or `correlate`) precedes the
 reason. `fallback!` requires a strategy. Changing to an informative
 replacement or promoting private data requires a nonblank literal
 reason. A reason cannot grant a missing capability or promote a
-sensitive value. Review the safety claim in the source. The reason
-is absent from runtime metadata, messages and fields.
+sensitive value. Name the invariant that holds for every possible input
+and where it is enforced. For example, a match with only the literal
+outputs `tcp` and `unix` cannot forward a supplied hostname. A reason
+like “useful for debugging” says nothing about the source or exposure.
+The reason is absent from runtime metadata, messages and fields.
 
 For a strict host call `install_strict()` once, independently of the
 subscriber. `current()` returns a strict fallback before installation.
@@ -98,11 +167,13 @@ stderr or service stays strict. The CLI must warn before disclosure.
 Every observer in the process can then receive private values.
 Sensitive fields still hide their plaintext.
 
-Literal text, manual representations, borrowed extractions and
-classification claims require review. A compiler cannot recover a lost
-type or tell that a label contains private data. Do not pass raw content
-or credentials, even under a mask. Keep the dedicated content path and
-the sink scrubber. Arbitrary dependency output is outside this contract.
+Review literal text, manual representations and borrowed extractions.
+A compiler cannot recover a lost type or tell that a label contains
+private data. Keep credentials and raw prompts, replies and tool data
+out of the call, even under a mask. The raw emitter and switch were
+retired in #908. Use `verona_telemetry::init::ContentSummary::new` at
+the telemetry boundary for byte and line counts. The sink scrubber is
+a separate safeguard. Dependency output can bypass these type checks.
 
 ## Test a projection
 

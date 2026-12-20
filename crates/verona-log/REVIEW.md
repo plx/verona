@@ -1,6 +1,7 @@
 # Review notes: verona-log
 
-Apply the [root checklist](../../REVIEW.md) first.
+Apply the [root checklist](../../REVIEW.md) first. Follow
+[the contributor checks](../../docs/logging.md#check-the-change).
 
 - Which information can an implementation reveal, including structure,
   lengths and equality? Check each representation against the type's

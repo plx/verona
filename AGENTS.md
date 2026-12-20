@@ -74,8 +74,12 @@ tracks the build, and each task issue names the crate and files it owns.
   `verona-core`. Check all direct dependencies, including dev-dependencies.
   Follow normal and build dependencies through the workspace, including
   optional and target-specific ones.
-- Use `verona-log` for events, spans and late fields. Pass typed values.
-  The plain `log!` integration skips scoped subscribers. Reserve it for
+- Use `verona-log` for diagnostic events, spans and late fields. Follow
+  [the contributor guide](docs/logging.md). Keep values in their types.
+  State the invariant and test for any new disclosure. Keep credentials
+  and raw content out of calls. Keep answers and protocol frames on
+  their own output paths.
+- The plain `log!` integration skips scoped subscribers. Reserve it for
   the reviewed bridge fixtures. Keep native logging and export dependencies
   in their [reviewed owners](crates/verona-core/tests/conventions/rules/r9/infrastructure.rs).
   This includes renamed, target, build and development declarations.
