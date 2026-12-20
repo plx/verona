@@ -1,4 +1,4 @@
-//! Each gate combination owns a fresh subscriber, logger and policy (#1064).
+//! Each gate combination owns a fresh subscriber, logger and policy (#1064, #1065).
 
 use std::ffi::OsStr;
 use std::{env, io, process::Command, sync::Arc, thread};
@@ -87,7 +87,15 @@ fn observe(case: &str) {
     let retry = install(&LogConfig::default(), true, |_| panic!("second warning"));
     assert!(matches!(retry, Err(InitError::Privacy(_))));
     assert_eq!(render(current(), PRIVATE), expected);
-    info!("after"; sample = PRIVATE, value = sensitive!(SENSITIVE), scrubbed = REGISTERED, count = 42_u32);
+    let (work, fields) = verona_log::span!(INFO, "transfer";
+        attempt = private!(7_u32), label: str, detail: sensitive!(str), collision: str,
+    );
+    fields.label.record(PRIVATE);
+    fields.detail.record(SENSITIVE);
+    fields.collision.record(REGISTERED);
+    work.in_scope(|| {
+        info!("after"; sample = PRIVATE, value = sensitive!(SENSITIVE), scrubbed = REGISTERED, count = 42_u32);
+    });
     record_content("prompt", "synthetic-raw-content");
     if case == "both" {
         let text = std::fs::read_to_string(log_path).unwrap();
@@ -136,6 +144,17 @@ fn only_an_exact_opt_in_can_reveal_after_successful_standalone_setup() {
             assert_eq!(event["fields"]["scrubbed"], REDACTED);
             let sample = if case == "reveal" { PRIVATE } else { REDACTED };
             assert_eq!(event["fields"]["sample"], sample);
+            let span = &event["span"];
+            assert_eq!(span["name"], "transfer");
+            assert_eq!(span["label"], sample);
+            assert_eq!(span["detail"], REDACTED);
+            assert_eq!(span["collision"], REDACTED);
+            if case == "reveal" {
+                assert_eq!(span["attempt"], 7);
+            } else {
+                assert_eq!(span["attempt"], REDACTED);
+            }
+            assert_eq!(&event["spans"][0], span);
         }
     };
     for case in [
