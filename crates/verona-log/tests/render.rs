@@ -319,3 +319,29 @@ fn oversized_placeholders_fall_back_to_a_complete_mask() {
 
     assert_eq!(render(&Context::strict(), &Oversized), REDACTED);
 }
+
+#[test]
+fn message_exhaustion_on_a_collection_item_or_closing_bracket_stops_all_siblings() {
+    fn check(value: &impl Loggable, item: &str) {
+        let full = format!("[{item}]");
+        assert_eq!(
+            after_padding(value, full.len()),
+            format!("{}{full}", "x".repeat(8192 - full.len()))
+        );
+        let followed = visible(|out| {
+            out.child(value)?;
+            out.child(&visible(|_| panic!("visited after message truncation")))
+        });
+        // If even the closing bracket would overflow, the ellipsis must
+        // replace the entire last atom. No siblings follow a global cut.
+        for available in 4..full.len() {
+            assert_eq!(
+                after_padding(&followed, available),
+                format!("{}[…", "x".repeat(8192 - available))
+            );
+        }
+    }
+    check(&[u64::MAX], &u64::MAX.to_string());
+    check(&["private"], REDACTED);
+    check(&[Ticket("private")], Ticket::PLACEHOLDER);
+}

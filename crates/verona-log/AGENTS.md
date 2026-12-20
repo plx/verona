@@ -13,6 +13,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Parse bindings in `verona-log-macros`. Check numeric types in
   `crates/verona-log/src/number.rs` against the same visible scalar
   used by plain slots.
+- Keep the wrapper list in `crates/verona-log/src/standard.rs`
+  (`forwarding!`). Update the [coverage table](README.md) when a
+  standard family's policy changes.
 
 ## Rules
 
@@ -29,6 +32,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Recurse through `Visible::child` so each value pays for a visit and
   gets its own policy. Keep replacements and escaped characters whole.
   Preserve a scalar's exact Rust width until presentation.
+- Use `Policy::Sequence` for homogeneous collections. Carry byte and
+  character buffer protection through references and wrappers. Check
+  visibility before reading a length or starting an iterator.
 - Read `current` without claiming the installation slot. Keep simulated
   disclosure local to tests. Never install a test context.
 - Use `ExecutionKey` in `crates/verona-log/src/correlation.rs` only for
@@ -51,4 +57,4 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `cargo clippy -p verona-log --all-targets -- -D warnings`
 - Run `just coherence` after changing dependencies or shared vocabulary.
 
-See also [REVIEW.md](REVIEW.md) and [GLOSSARY.md](GLOSSARY.md).
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md) and [README.md](README.md).

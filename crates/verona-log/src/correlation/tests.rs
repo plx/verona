@@ -123,7 +123,7 @@ fn bad_domains_missing_keys_and_other_strategies_skip_the_encoder() {
     assert_eq!(render(&ctx, &Id::<0>(Input::Forbidden)), REDACTED);
     let mut inherited = ExecutionKey::fixed([7; 32]);
     inherited.process_id = inherited.process_id.wrapping_add(1);
-    assert_eq!(inherited.tag(&id), None);
+    assert_eq!(inherited.access().and_then(|key| key.tag(&id)), None);
     for domain in ["", "abc", "/v1", " /v1", "x/v", "x/v0", "x/v1\n"] {
         assert!(!valid_domain(domain));
     }

@@ -29,3 +29,10 @@ Apply the [root checklist](../../REVIEW.md) first.
   `Numeric` implementation, signed widths, a literal with controls and
   a repeated marker at the message limit. Exercise the offline compiler
   fixtures under `crates/verona-log/tests/ui` with a renamed dependency.
+- Does a byte or character buffer stay opaque through each supported
+  wrapper and in development? Compare it with a single public count and
+  an ordinary collection in `crates/verona-log/tests/standard.rs`.
+- Check that pairs retain repeated masked keys and never become dynamic
+  fields. Look for unbounded conversions, scans of sparse tables, hidden
+  comparisons, I/O and implicit clock reads. See the
+  [limits](README.md#what-a-collection-reveals).

@@ -14,6 +14,10 @@ The policy types live in `crates/verona-log/src/policy.rs`.
   `Correlate` permits a keyed tag for equality within one execution.
 - **Declared policy** (`Rules`) combines visibility and strategy. A
   `Policy<T>` supports inheriting both defaults and masking the whole value.
+- **Sequence policy** (`Policy::Sequence`) determines the visibility
+  of a homogeneous container. The last parameter of `Rules` defaults
+  to public structure. `Sensitive` makes the entire sequence opaque and
+  propagates to further sequences. See the [coverage table](README.md).
 - A **request** (`Request`) describes any changes and the presence or
   absence of a reason. `Permits<T, R>` proves request `R` is legal for
   type `T` under its policy.

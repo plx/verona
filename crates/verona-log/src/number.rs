@@ -1,4 +1,5 @@
 //! Format an approved scalar at its original width (#1059).
+//! Standard wrappers forward this choice in `standard.rs` (#1058).
 
 use std::{fmt, marker::PhantomData};
 
@@ -56,14 +57,6 @@ pub trait Integer: Primitive + fmt::Binary + fmt::Octal + fmt::LowerHex + fmt::U
     note = "remove the precision or use a float"
 )]
 pub trait Float: Primitive {}
-
-impl<T: Numeric + ?Sized> Numeric for &T {
-    type Primitive = T::Primitive;
-}
-
-impl<T: Numeric + ?Sized> Numeric for &mut T {
-    type Primitive = T::Primitive;
-}
 
 mod sealed {
     use super::Number;

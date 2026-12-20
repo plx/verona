@@ -3,6 +3,7 @@
 //! Descendants write directly into the root's buffer. Only whole atoms (an
 //! escaped character, scalar or replacement) may cross a truncation boundary.
 //! Message assembly (#1059) preserves each projected slot as a whole.
+//! Collection traversal (#1058) shares these limits with other descendants.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -334,6 +335,51 @@ impl<'a> Visible<'a> {
             }
         }
         Ok(())
+    }
+
+    // Depth exhaustion is local. Leave the closing delimiter in place
+    // because the enclosing value may still write more siblings.
+    pub(crate) fn delimited(
+        &mut self,
+        open: &str,
+        close: &str,
+        body: impl FnOnce(&mut Self) -> RenderResult,
+    ) -> RenderResult {
+        self.text(open)?;
+        if self.depth == MAX_DEPTH {
+            self.text(ELLIPSIS)?;
+        } else if self.active()? {
+            body(self)?;
+        }
+        self.text(close)
+    }
+
+    // Only standard collections supply iterators. Bound iteration itself
+    // even when subsequent child writes would be ignored.
+    pub(crate) fn entries<T: Loggable>(
+        &mut self,
+        items: impl ExactSizeIterator<Item = T>,
+    ) -> RenderResult {
+        if items.len() == 0 {
+            return self.text("[]");
+        }
+        self.delimited("[", "]", |out| {
+            let truncated = items.len() > MAX_CHILDREN;
+            for (index, item) in items.take(MAX_CHILDREN).enumerate() {
+                if !out.active()? {
+                    return Ok(());
+                }
+                if index != 0 {
+                    out.text(", ")?;
+                }
+                out.child(&item)?;
+            }
+            if truncated {
+                out.text(", ")?;
+                out.text(ELLIPSIS)?;
+            }
+            Ok(())
+        })
     }
 
     /// Write a child under its own declared policy. Stop before invoking
