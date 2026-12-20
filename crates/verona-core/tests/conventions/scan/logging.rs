@@ -1,15 +1,21 @@
-//! Written logging and export paths, before macro expansion (#1066).
+//! Logging and export sites before expansion (#1066, #1067).
 //!
 //! Run `cargo test -p verona-core --test conventions -- --ignored --exact scan::logging::inventory --nocapture`.
-//! This is a review list. A method name alone says nothing about its receiver.
-//! See [the initial inventory](../logging.md) for the other inputs to review.
+//! See [the initial inventory](../logging.md) and [the enforcement rule](crate::rules::r9).
 
-use std::collections::BTreeSet;
+mod resolve;
 
-use proc_macro2::{Ident, Span, TokenStream, TokenTree};
-use syn::{Attribute, ItemExternCrate, ItemUse, Meta, Path, Visibility, spanned::Spanned as _};
+use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
+use quote::ToTokens as _;
+use syn::{
+    Attribute, Expr, ExprMethodCall, ItemExternCrate, ItemUse, Local, Macro, Meta, Pat, PatType,
+    Path, Token, Type, Visibility, ext::IdentExt as _, punctuated::Punctuated,
+    spanned::Spanned as _,
+};
 
 use super::{FileScan, line};
+pub(crate) use resolve::Route;
+pub(super) use resolve::retain_candidates;
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Site {
@@ -20,32 +26,19 @@ pub(crate) struct Site {
     pub(crate) kind: &'static str,
     pub(crate) name: String,
     pub(crate) alias: Option<String>,
+    pub(crate) route: Route,
+    /// Retain token spelling only to distinguish sites. Never echo arguments in diagnostics.
+    pub(crate) input: String,
+    pub(crate) erased: bool,
+    pub(crate) receiver: String,
 }
 
 fn spelling(path: &Path) -> String {
     path.segments
         .iter()
-        .map(|s| s.ident.to_string())
+        .map(|s| s.ident.unraw().to_string())
         .collect::<Vec<_>>()
         .join("::")
-}
-
-fn backend(name: &str) -> bool {
-    matches!(
-        name,
-        "tracing"
-            | "tracing_core"
-            | "tracing_attributes"
-            | "tracing_subscriber"
-            | "tracing_log"
-            | "log"
-            | "opentelemetry"
-            | "opentelemetry_sdk"
-            | "opentelemetry_otlp"
-            | "tracing_opentelemetry"
-            | "verona_log"
-            | "verona_log_macros"
-    )
 }
 
 fn diagnostic_macro(name: &str) -> bool {
@@ -94,7 +87,60 @@ fn candidate_method(name: &str) -> bool {
             | "update_name"
             | "add_event"
             | "try_init"
+            | "build_with_context"
+            | "build_with_config"
+            | "start_span"
     )
+}
+
+/// Inspect expressions inside a checked call, ignoring names inside literals.
+fn loses_type(tokens: TokenStream) -> bool {
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        match token {
+            TokenTree::Group(g) if loses_type(g.stream()) => return true,
+            TokenTree::Ident(name) => match name.unraw().to_string().as_str() {
+                "format" | "format_args" | "stringify" if matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!') =>
+                {
+                    return true;
+                }
+                "to_string" | "expose" | "expose_secret" | "as_secret_str"
+                    if matches!(tokens.peek(), Some(TokenTree::Group(_))) =>
+                {
+                    return true;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Adding a statement-level lint expectation must not change either that
+/// call or the dispatcher call enclosing it. Leave cfg, macros and literals
+/// intact. This stream is used only to identify call sites.
+fn without_expectations(tokens: TokenStream) -> TokenStream {
+    let mut input = tokens.into_iter().peekable();
+    let mut output = TokenStream::new();
+    while let Some(mut token) = input.next() {
+        if matches!(&token, TokenTree::Punct(p) if p.as_char() == '#')
+            && let Some(TokenTree::Group(attr)) = input.peek()
+            && attr.delimiter() == Delimiter::Bracket
+            && matches!(attr.stream().into_iter().next(), Some(TokenTree::Ident(name)) if name == "expect")
+        {
+            input.next();
+            continue;
+        }
+        if let TokenTree::Group(group) = token {
+            token = TokenTree::Group(Group::new(
+                group.delimiter(),
+                without_expectations(group.stream()),
+            ));
+        }
+        output.extend([token]);
+    }
+    output
 }
 
 impl FileScan<'_> {
@@ -104,7 +150,7 @@ impl FileScan<'_> {
         kind: &'static str,
         name: String,
         alias: Option<String>,
-    ) {
+    ) -> &mut Site {
         self.facts.logging.push(Site {
             path: self.src.path.to_owned(),
             line: line(span),
@@ -113,7 +159,12 @@ impl FileScan<'_> {
             kind,
             name,
             alias,
+            route: Route::Other,
+            input: String::new(),
+            receiver: String::new(),
+            erased: false,
         });
+        self.facts.logging.last_mut().expect("just pushed")
     }
 
     pub(super) fn logging_use(&mut self, item: &ItemUse) {
@@ -123,16 +174,29 @@ impl FileScan<'_> {
             "re-export"
         };
         super::imports("", &item.tree, &mut |path, alias, span| {
-            self.logging_site(span, kind, path, alias);
+            self.logging_site(
+                span,
+                kind,
+                path.replace("r#", ""),
+                alias.map(|s| s.replace("r#", "")),
+            );
         });
     }
 
     pub(super) fn logging_extern(&mut self, item: &ItemExternCrate) {
         self.logging_site(
             item.ident.span(),
-            "extern",
-            item.ident.to_string(),
-            item.rename.as_ref().map(|(_, i)| i.to_string()),
+            if item
+                .attrs
+                .iter()
+                .any(|attr| attr.path().is_ident("macro_use"))
+            {
+                "macro_use"
+            } else {
+                "extern"
+            },
+            item.ident.unraw().to_string(),
+            item.rename.as_ref().map(|(_, i)| i.unraw().to_string()),
         );
     }
 
@@ -142,26 +206,133 @@ impl FileScan<'_> {
         }
     }
 
-    pub(super) fn logging_method(&mut self, method: &Ident) {
-        let name = method.to_string();
-        if candidate_method(&name) {
-            self.logging_site(method.span(), "method", name, None);
+    /// Include the arguments. Two calls to `KeyValue::new` can
+    /// otherwise exchange an approved attribute for a different one.
+    pub(super) fn logging_call(&mut self, call: &syn::ExprCall, before: usize) {
+        let Expr::Path(f) = call.func.as_ref() else {
+            return;
+        };
+        let path = &f.path;
+        let site = if path.segments.len() == 1 {
+            self.logging_site(path.span(), "call", spelling(path), None)
+        } else {
+            let Some(first) = self.facts.logging[before..]
+                .iter_mut()
+                .find(|s| s.kind == "path")
+            else {
+                return;
+            };
+            first
+        };
+        site.input = without_expectations(call.args.to_token_stream()).to_string();
+    }
+
+    pub(super) fn logging_alias(&mut self, item: &syn::ItemType) {
+        if let Type::Path(ty) = item.ty.as_ref() {
+            self.logging_site(
+                ty.span(),
+                "type",
+                spelling(&ty.path),
+                Some(item.ident.unraw().to_string()),
+            );
         }
+    }
+
+    pub(super) fn logging_method(&mut self, method: &ExprMethodCall) {
+        let name = method.method.unraw().to_string();
+        if candidate_method(&name) {
+            let site = self.logging_site(method.method.span(), "method", name, None);
+            site.receiver = method.receiver.to_token_stream().to_string();
+            site.input = without_expectations(method.to_token_stream()).to_string();
+        }
+    }
+
+    /// Keep receiver evidence in the same item as the write. A value
+    /// called `span`, without a known type or constructor, proves nothing.
+    pub(super) fn logging_parameter(&mut self, param: &PatType) {
+        let Pat::Ident(ident) = param.pat.as_ref() else {
+            return;
+        };
+        let mut ty = param.ty.as_ref();
+        while let Type::Reference(reference) = ty {
+            ty = &reference.elem;
+        }
+        if let Type::Path(ty) = ty {
+            self.logging_site(
+                ty.span(),
+                "binding",
+                spelling(&ty.path),
+                Some(ident.ident.unraw().to_string()),
+            );
+        }
+    }
+
+    pub(super) fn logging_local(&mut self, local: &Local) {
+        let (Pat::Ident(ident), Some(init)) = (&local.pat, &local.init) else {
+            return;
+        };
+        let mut expr = init.expr.as_ref();
+        // Follow plain moves, borrows and copies of a known handle.
+        loop {
+            match expr {
+                Expr::MethodCall(m) if m.method == "clone" || m.method == "span" => {
+                    expr = &m.receiver;
+                }
+                Expr::Reference(r) => expr = &r.expr,
+                Expr::Paren(p) => expr = &p.expr,
+                _ => break,
+            }
+        }
+        let path = match expr {
+            Expr::Path(p) => &p.path,
+            Expr::Macro(call) => &call.mac.path,
+            Expr::Call(call) => match call.func.as_ref() {
+                Expr::Path(f) => &f.path,
+                _ => return,
+            },
+            _ => return,
+        };
+        self.logging_site(
+            path.span(),
+            "binding",
+            spelling(path),
+            Some(ident.ident.unraw().to_string()),
+        );
     }
 
     pub(super) fn logging_attribute(&mut self, attr: &Attribute) {
-        if let Meta::List(meta) = &attr.meta
-            && meta.path.is_ident("cfg_attr")
+        self.logging_meta(&attr.meta);
+    }
+
+    fn logging_meta(&mut self, meta: &Meta) {
+        if let Meta::List(list) = meta
+            && list.path.is_ident("cfg_attr")
         {
-            self.logging_tokens(meta.tokens.clone());
-        }
-        if !attr.path().is_ident("doc") {
-            self.logging_site(attr.span(), "attribute", spelling(attr.path()), None);
+            if let Ok(items) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            {
+                for inner in items.iter().skip(1) {
+                    self.logging_meta(inner);
+                }
+            } else {
+                self.logging_tokens(list.tokens.clone());
+            }
+        } else if !meta.path().is_ident("doc") {
+            self.logging_site(meta.span(), "attribute", spelling(meta.path()), None)
+                .input = meta.to_token_stream().to_string();
+            if let Meta::List(list) = meta {
+                self.logging_tokens(list.tokens.clone());
+            }
         }
     }
 
-    pub(super) fn logging_macro(&mut self, path: &Path) {
-        self.logging_site(path.span(), "macro", spelling(path), None);
+    pub(super) fn logging_macro(&mut self, call: &Macro) {
+        self.macro_call(call.path.span(), spelling(&call.path), call.tokens.clone());
+    }
+
+    fn macro_call(&mut self, span: Span, name: String, args: TokenStream) {
+        let site = self.logging_site(span, "macro", name, None);
+        site.input = args.to_string();
+        site.erased = loses_type(args);
     }
 
     /// A macro body that did not parse as expressions can still contain
@@ -169,10 +340,28 @@ impl FileScan<'_> {
     pub(super) fn logging_tokens(&mut self, tokens: TokenStream) {
         let tokens: Vec<_> = tokens.into_iter().collect();
         let mut path = String::new();
+        let mut skip = 0;
         for (i, token) in tokens.iter().enumerate() {
+            if i < skip {
+                continue;
+            }
             let tail = &tokens[i + 1..];
             if let TokenTree::Ident(ident) = token {
-                path.push_str(&ident.to_string());
+                // Macro bodies may contain imports whose groups are not
+                // executable expressions. Give them the same alias handling.
+                if ident == "use"
+                    && let Some(end) = tail
+                        .iter()
+                        .position(|t| matches!(t, TokenTree::Punct(p) if p.as_char()==';'))
+                    && let Ok(item) =
+                        syn::parse2::<ItemUse>(tokens[i..=i + 1 + end].iter().cloned().collect())
+                {
+                    self.logging_use(&item);
+                    path.clear();
+                    skip = i + end + 2;
+                    continue;
+                }
+                path.push_str(&ident.unraw().to_string());
                 match tail {
                     [TokenTree::Punct(a), TokenTree::Punct(b), ..]
                         if a.as_char() == ':' && b.as_char() == ':' =>
@@ -180,75 +369,51 @@ impl FileScan<'_> {
                         path.push_str("::");
                         continue;
                     }
-                    [TokenTree::Punct(p), TokenTree::Group(_), ..] if p.as_char() == '!' => {
-                        self.logging_site(ident.span(), "macro", path.clone(), None);
+                    [TokenTree::Punct(p), TokenTree::Group(g), ..] if p.as_char() == '!' => {
+                        self.macro_call(ident.span(), path.clone(), g.stream());
                     }
-                    _ if i != 0
-                        && matches!(&tokens[i - 1], TokenTree::Punct(p) if p.as_char() == '.') =>
+                    [TokenTree::Group(g), ..]
+                        if i != 0
+                            && matches!(&tokens[i - 1], TokenTree::Punct(p) if p.as_char() == '.') =>
                     {
-                        self.logging_method(ident);
+                        if candidate_method(&path) {
+                            let site =
+                                self.logging_site(ident.span(), "method", path.clone(), None);
+                            if let Some(TokenTree::Ident(name)) =
+                                i.checked_sub(2).and_then(|j| tokens.get(j))
+                            {
+                                site.receiver = name.unraw().to_string();
+                            }
+                            site.input = format!("{}.{}{}", site.receiver, path, g);
+                        }
                     }
                     _ if ident == "instrument" => {
                         self.logging_site(ident.span(), "attribute", path.clone(), None);
                     }
-                    _ if path.contains("::") || backend(&path) => {
-                        self.logging_site(ident.span(), "path", path.clone(), None);
+                    _ if path.contains("::") || resolve::known_root(&path) => {
+                        let site = self.logging_site(ident.span(), "path", path.clone(), None);
+                        if let Some(TokenTree::Group(g)) = tail.first() {
+                            site.input = g.stream().to_string();
+                        }
                     }
                     _ => {}
                 }
             } else if matches!(token, TokenTree::Punct(p) if p.as_char() == ':') {
                 continue;
             } else if let TokenTree::Group(g) = token {
-                self.logging_tokens(g.stream());
+                if g.delimiter() == Delimiter::Bracket
+                    && i > 0
+                    && matches!(&tokens[i-1], TokenTree::Punct(p) if p.as_char()=='#')
+                    && let Ok(meta) = syn::parse2::<Meta>(g.stream())
+                {
+                    self.logging_meta(&meta);
+                } else {
+                    self.logging_tokens(g.stream());
+                }
             }
             path.clear();
         }
     }
-}
-
-/// Resolve local names conservatively across a file, including aliases
-/// declared after the first call. Paths from another module or a glob
-/// still require review at the import site.
-pub(super) fn retain_candidates(sites: &mut Vec<Site>) {
-    let mut names = BTreeSet::new();
-    loop {
-        let before = names.len();
-        for site in &*sites {
-            if let Some(alias) = &site.alias
-                && site
-                    .name
-                    .split("::")
-                    .any(|s| backend(s) || names.contains(s))
-            {
-                names.insert(alias.clone());
-            }
-        }
-        if names.len() == before {
-            break;
-        }
-    }
-    sites.retain(|site| {
-        let mut parts = site.name.rsplit("::");
-        let last = parts.next().unwrap_or_default();
-        match site.kind {
-            "method" => true,
-            "attribute" if last == "instrument" => true,
-            "macro" if diagnostic_macro(last) => true,
-            "path"
-                if parts.next().is_some_and(|name| match name {
-                    "Record" | "Span" | "KeyValue" | "SpanExporter" | "__private" => true,
-                    "Event" => matches!(last, "new" | "new_child_of" | "dispatch" | "child_of"),
-                    _ => false,
-                }) =>
-            {
-                true
-            }
-            _ => site
-                .name
-                .split("::")
-                .any(|s| backend(s) || names.contains(s)),
-        }
-    });
 }
 
 #[test]

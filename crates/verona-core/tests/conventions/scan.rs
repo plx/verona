@@ -285,6 +285,8 @@ pub(crate) struct ErrorMessage {
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
     pub(crate) logging: Vec<logging::Site>,
+    /// Manifest and exact edge from Cargo, added once after all files are merged.
+    pub(crate) logging_dependencies: Vec<(String, String)>,
     pub(crate) defs: Vec<Def>,
     pub(crate) migrations: Vec<ledger::Entry>,
     pub(crate) type_macros: Vec<TypeMacro>,
@@ -806,7 +808,7 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
     }
 
     fn visit_expr_method_call(&mut self, i: &'ast syn::ExprMethodCall) {
-        self.logging_method(&i.method);
+        self.logging_method(i);
         visit::visit_expr_method_call(self, i);
     }
 
@@ -816,6 +818,7 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
     }
 
     fn visit_local(&mut self, i: &'ast syn::Local) {
+        self.logging_local(i);
         self.migration_uses(&i.attrs, |paths| paths.visit_local(i));
         visit::visit_local(self, i);
     }
@@ -967,7 +970,19 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
         visit::visit_fn_arg(self, i);
     }
 
+    fn visit_pat_type(&mut self, i: &'ast syn::PatType) {
+        self.logging_parameter(i);
+        visit::visit_pat_type(self, i);
+    }
+
+    fn visit_expr_call(&mut self, i: &'ast syn::ExprCall) {
+        let before = self.facts.logging.len();
+        visit::visit_expr_call(self, i);
+        self.logging_call(i, before);
+    }
+
     fn visit_item_type(&mut self, i: &'ast syn::ItemType) {
+        self.logging_alias(i);
         self.def(Kind::TypeAlias, &i.ident, &i.vis, &i.attrs, None);
         visit::visit_item_type(self, i);
     }
@@ -1037,13 +1052,14 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
     }
 
     fn visit_macro(&mut self, i: &'ast syn::Macro) {
-        self.logging_macro(&i.path);
+        self.logging_macro(i);
         let name = i
             .path
             .segments
             .last()
             .map_or_else(String::new, |s| s.ident.to_string());
         if is_compile_time_macro(&name) {
+            self.logging_tokens(i.tokens.clone());
             return;
         }
         // Most macros take expressions: visit them like code. Otherwise

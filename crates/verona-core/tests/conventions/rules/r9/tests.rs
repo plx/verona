@@ -264,6 +264,25 @@ fn site_identity_survives_reformatting_but_never_an_exchange_at_equal_count() {
 }
 
 #[test]
+fn adding_a_lint_expectation_does_not_exchange_an_existing_write_or_its_dispatcher() {
+    let original = r#"fn finish(s: &tracing::Span) {
+        tracing::dispatcher::with_default(&d, || {
+            s.record("n", n);
+        });
+    }"#;
+    let annotated = original.replace(
+        "s.record",
+        r#"#[expect(clippy::disallowed_methods, reason = "legacy setter")]
+            s.record"#,
+    );
+    let known = baseline::current(&violations(original), &["R9"]);
+    assert_eq!(known.len(), 3);
+    baseline::compare("R9", &violations(&annotated), &known).unwrap();
+    let changed = annotated.replace(r#"s.record("n", n)"#, r#"s.record("n", m)"#);
+    assert!(baseline::compare("R9", &violations(&changed), &known).is_err());
+}
+
+#[test]
 fn the_baseline_distinguishes_literal_payloads_without_printing_them() {
     let code = r#"fn send() { tracing::warn!("original fixture"); }"#;
     let known = baseline::current(&violations(code), &["R9"]);
@@ -285,4 +304,57 @@ fn a_backend_owner_cannot_add_a_new_emitter_in_an_authorized_file() {
         assert_eq!(found.len(), 1, "{path}\n{found:#?}");
         assert_eq!(found[0].rule, "R9.backend");
     }
+}
+
+#[test]
+fn removing_or_replacing_a_backend_edge_requires_retiring_the_original_key() {
+    let mut facts = Facts::default();
+    facts.logging_dependencies.push((
+        "crates/verona-client/Cargo.toml".into(),
+        "tracing normal default".into(),
+    ));
+    let initial = run(&facts, None);
+    let known = baseline::current(&initial, &["R9"]);
+    assert_eq!(known.len(), 1);
+    baseline::compare("R9", &initial, &known).unwrap();
+    facts.logging_dependencies[0]
+        .1
+        .push_str(" as instrumentation");
+    let changed = run(&facts, None);
+    let error = baseline::compare("R9", &changed, &known).expect_err("renamed dependency");
+    assert!(
+        error.contains("as instrumentation") && error.contains("(now 0)"),
+        "{error}"
+    );
+    facts.logging_dependencies.clear();
+    let removed = run(&facts, None);
+    assert!(baseline::compare("R9", &removed, &known).is_err());
+    assert!(baseline::shrink(&baseline::current(&removed, &["R9"]), Some(&known)).is_empty());
+}
+
+#[test]
+fn an_exception_must_name_a_specific_site_even_if_its_count_matches() {
+    use crate::rules::{Exception, check};
+    let facts = Facts::from_sources(&[("verona-client", FILE, "use tracing::*;")]);
+    let exception = Exception {
+        identity: ("R9.backend", FILE, "prod file / use tracing::*"),
+        count: 1,
+        reason: "fixture observer",
+    };
+    let result = check(&facts, None, &[exception]);
+    assert_eq!(result.findings[0].identity(), exception.identity);
+    assert!(result.findings[0].enforced());
+    assert!(result.exception_errors[0].contains("specific logging site"));
+
+    let exact = Exception {
+        identity: ("R9.backend", FILE, "prod file / use tracing::Dispatch"),
+        ..exception
+    };
+    let source = "use tracing::Dispatch;";
+    let once = Facts::from_sources(&[("verona-client", FILE, source)]);
+    let permitted = check(&once, None, &[exact]);
+    assert_eq!(permitted.exception_errors, Vec::<String>::new());
+    assert_eq!(permitted.findings[0].allowed, Some(exact.reason));
+    let stale = check(&Facts::default(), None, &[exact]);
+    assert_eq!(stale.exception_errors.len(), 1);
 }

@@ -73,6 +73,13 @@ tracks the build, and each task issue names the crate and files it owns.
   `verona-core`. Check all direct dependencies, including dev-dependencies.
   Follow normal and build dependencies through the workspace, including
   optional and target-specific ones.
+- Use `verona-log` for events, spans and late fields. Pass typed values.
+  The plain `log!` integration skips scoped subscribers. Reserve it for
+  the reviewed bridge fixtures. Keep native logging and export dependencies
+  in their [reviewed owners](crates/verona-core/tests/conventions/rules/r9/infrastructure.rs).
+  This includes renamed, target, build and development declarations.
+  Never enable `tracing/log` or `tracing/log-always`. The global bridge
+  carries dependency records in the other direction.
 - `verona-core` wires everything together.
 - `verona-cli` depends on `verona-core` and is the only binary crate. Its
   binary is named `verona`.

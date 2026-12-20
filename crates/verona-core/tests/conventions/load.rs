@@ -33,22 +33,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::rules::Finding;
 use crate::scan::{self, Facts, ModDecl, Source};
 
-/// Separate projects under `crates/`, with their own manifest or build, and
-/// why each stays outside the workspace. Not scanned.
-pub(crate) const OUTSIDE_WORKSPACE: &[(&str, &str)] = &[
-    (
-        "crates/verona-acp/tests/sdk-client/",
-        "the ACP SDK oracle that `just acp-conformance` builds with its own features and lockfile",
-    ),
-    (
-        "crates/verona-sandbox/nono/",
-        "the sandbox worker, kept out of the workspace so its dependencies' features do not leak in",
-    ),
-    (
-        "crates/verona-sandbox/tests/comparison/",
-        "a manual comparison program that the nono project builds as an example",
-    ),
-];
+pub(crate) use crate::metadata::OUTSIDE_WORKSPACE;
 
 /// Directories of Rust files that tests read as text. Not scanned.
 pub(crate) const SOURCE_DATA: &[(&str, &str)] = &[(
@@ -460,6 +445,7 @@ pub(crate) fn workspace() -> Workspace {
         workspace.facts.extend(parsed.facts, test);
     }
     workspace.facts.resolve();
+    workspace.facts.logging_dependencies = crate::metadata::backend_edges();
     let names: BTreeSet<String> = crate_dirs
         .iter()
         .map(|dir| relative(&crates, dir))
