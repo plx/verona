@@ -255,6 +255,14 @@ fn is_continuation(byte: u8) -> bool {
     byte & 0xC0 == 0x80
 }
 
+/// Identify a pipe in a diagnostic without recording any bytes from it.
+#[derive(verona_log::Loggable)]
+pub(crate) enum StandardStream {
+    Stdin,
+    Stdout,
+    Stderr,
+}
+
 /// Whether stdout and stderr are captured apart or together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CaptureMode {
@@ -311,7 +319,9 @@ where
                     Ok(0) => stdout = None,
                     Ok(n) => first.push(&out_buf[..n]),
                     Err(error) => {
-                        tracing::warn!(%error, "reading stdout failed; ending its capture");
+                        verona_log::warn!("reading stdout failed; ending its capture";
+                            stream = StandardStream::Stdout, error
+                        );
                         stdout = None;
                     }
                 }
@@ -325,7 +335,9 @@ where
                     Ok(0) => stderr = None,
                     Ok(n) => sink.push(&err_buf[..n]),
                     Err(error) => {
-                        tracing::warn!(%error, "reading stderr failed; ending its capture");
+                        verona_log::warn!("reading stderr failed; ending its capture";
+                            stream = StandardStream::Stderr, error
+                        );
                         stderr = None;
                     }
                 }
@@ -505,6 +517,32 @@ mod tests {
         assert_eq!(both.total_bytes(), 6);
         let text = both.to_lossy_string();
         assert!(text.contains("out") && text.contains("err"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn pump_keeps_each_stream_up_to_its_read_failure() {
+        // File::create opens a write-only handle. Chain it after the
+        // successful bytes on each pipe to exercise a real read error.
+        let dir = tempfile::tempdir().unwrap();
+        let mut failed = tokio::fs::File::create(dir.path().join("write-only"))
+            .await
+            .unwrap();
+        assert!(failed.read(&mut [0]).await.is_err());
+        let other = failed.try_clone().await.unwrap();
+        let (_stop_tx, stop) = oneshot::channel();
+        let streams = pump(
+            Some((&b"before stdout failure"[..]).chain(failed)),
+            Some((&b"before stderr failure"[..]).chain(other)),
+            CaptureMode::Separate,
+            OutputLimit::default(),
+            stop,
+        )
+        .await;
+        let CapturedStreams::Separate { stdout, stderr } = streams else {
+            panic!("expected separate streams");
+        };
+        assert_eq!(stdout.to_bytes(), b"before stdout failure");
+        assert_eq!(stderr.to_bytes(), b"before stderr failure");
     }
 
     #[tokio::test]

@@ -81,22 +81,6 @@ R5.id	CommandId	verona-model	1
 R5.id	CommandId	verona-protocol	1
 R6.pub_field	crates/verona-core/src/prepare.rs	struct MaterializeError	1
 
-# Logging migration #1069
-# introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/output.rs	prod fn pump / macro tracing::warn 83f6c4fe0e31a4c1ae641b4df90bc717c858ac2c3cf1e347544fed7b6e8690da
-R9.backend	crates/verona-exec/src/output.rs	prod fn pump / macro tracing::warn 83f6c4fe0e31a4c1ae641b4df90bc717c858ac2c3cf1e347544fed7b6e8690da	1
-# introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/output.rs	prod fn pump / macro tracing::warn 96269663834972ec0fe8c73f74a8657f6d6b578b685550d64968e4e1f55a153e
-R9.backend	crates/verona-exec/src/output.rs	prod fn pump / macro tracing::warn 96269663834972ec0fe8c73f74a8657f6d6b578b685550d64968e4e1f55a153e	1
-# introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/process.rs	prod fn feed_stdin / macro tracing::debug a2053e473cec8d9400dc2f17056887c6b5991f60015384c4c0ded495480529a6
-R9.backend	crates/verona-exec/src/process.rs	prod fn feed_stdin / macro tracing::debug a2053e473cec8d9400dc2f17056887c6b5991f60015384c4c0ded495480529a6	1
-# introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/process.rs	prod fn run / macro tracing::debug 8c50f37aec8dba247a4cc8b7dcc8ba455505578f2a8293c9211ecf889eec8d89
-R9.backend	crates/verona-exec/src/process.rs	prod fn run / macro tracing::debug 8c50f37aec8dba247a4cc8b7dcc8ba455505578f2a8293c9211ecf889eec8d89	1
-# introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/process.rs	prod fn run / macro tracing::debug 9990700604c19292f03acda9b2c0e9a1de57478f58b6c3036411b73cf05e3d2d
-R9.backend	crates/verona-exec/src/process.rs	prod fn run / macro tracing::debug 9990700604c19292f03acda9b2c0e9a1de57478f58b6c3036411b73cf05e3d2d	1
-# introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/shell_tool.rs	prod impl ShellTool::fn call / macro tracing::debug 36578c28fdcfc86a2f3f15c38e00c698acfd809ba0a3f2d8c186d935ded34714
-R9.backend	crates/verona-exec/src/shell_tool.rs	prod impl ShellTool::fn call / macro tracing::debug 36578c28fdcfc86a2f3f15c38e00c698acfd809ba0a3f2d8c186d935ded34714	1
-# introduce	#1069	migrate process, shell and output diagnostics	R9.dependency	crates/verona-exec/Cargo.toml	tracing normal default
-R9.dependency	crates/verona-exec/Cargo.toml	tracing normal default	1
-
 # Logging migration #1070
 # introduce	#1070	migrate warnings and loop, #1072 retire worker handoff	R9.dependency	crates/verona-core/Cargo.toml	tracing normal default
 R9.dependency	crates/verona-core/Cargo.toml	tracing normal default	1

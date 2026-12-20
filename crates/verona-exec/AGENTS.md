@@ -30,6 +30,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A command's whole tree dies on exit, timeout, cancellation or drop
   (`verona_process::wrap`); keep `background_jobs_do_not_outlive_the_command`
   and `dropping_the_run_kills_the_tree` passing.
+- In shell and process events, keep commands, descriptions and pipe data
+  out of logs. Pass typed durations with `_ns` keys and `io::Error` for
+  its kind and optional OS code.
 - Remove credential variables and `verona_types::LOG_PRIVATE_ENV_VAR` last,
   after the spec's and the login capture's own changes. Cover mounted
   guests in `crates/verona-exec/src/mounted/command.rs` (`guest_args`).

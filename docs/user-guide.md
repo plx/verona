@@ -1056,6 +1056,11 @@ field names, numbers, booleans and the formatter's timestamp and level
 keep their original meaning. Exact matching cannot reliably find other
 transformations or a truncated credential.
 
+At debug level, the shell start event includes the operation ID and
+`timeout_ns` in nanoseconds. It omits the command and its description
+even with private logging enabled. Pipe errors identify the stream,
+the I/O error kind and the operating system error code when available.
+
 A custom redaction hook supplied by a library host sees each formatted
 event before the sink writes it. If the hook returns malformed JSON or
 several lines, the JSON sink writes a single event with `[REDACTED]` as

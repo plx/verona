@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 verona-credentials = { workspace = true }
+verona-log = { workspace = true, features = ["model-ids"] }
 verona-model = { workspace = true }
 verona-process = { workspace = true }
 verona-tools = { workspace = true }
@@ -19,7 +20,6 @@ async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 verona-types = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
