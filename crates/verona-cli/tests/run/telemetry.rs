@@ -2,6 +2,9 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "telemetry/retry.rs"]
+mod retry;
+
 // Give only stderr a real terminal (#1064), preserving the caller's pipes
 // for command results or JSON-RPC. Linux reports a closed PTY as EIO.
 #[cfg(unix)]
@@ -241,12 +244,16 @@ async fn profile_warnings_keep_the_run_answer_separate_and_respect_quiet() {
     }
 }
 
-fn events(fixture: &Fixture, name: &str) -> Vec<Value> {
+fn checked_log(fixture: &Fixture, name: &str) -> String {
     let log = std::fs::read_to_string(fixture.root.join(name)).expect("local CLI log");
-    for private in ["private-", "fixture-only-key"] {
+    for private in ["private-", "fixture-only-key", "Hello."] {
         assert!(!log.contains(private), "{log}");
     }
-    records(&log)
+    log
+}
+
+fn events(fixture: &Fixture, name: &str) -> Vec<Value> {
+    records(&checked_log(fixture, name))
         .filter(|event| event["target"] == "verona_telemetry::span")
         .collect()
 }

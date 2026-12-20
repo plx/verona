@@ -1,12 +1,53 @@
-# Logging inventory before adoption
+# Logging inventory
+
+For a new call, follow [Add a diagnostic](../../../../docs/logging.md).
+Use `just conventions-report` to see the exact backend sites in your
+checkout. Compare a changed site and its inputs with the
+[reviewed uses](rules/r9/infrastructure.rs).
+
+## Adoption check (#1077)
+
+At [a787e3d2](https://github.com/plx/verona/tree/a787e3d278ce3fdc5b3c5520e351ada8ed4326df),
+none of the 81 temporary uses in [#1166](https://github.com/plx/verona/pull/1166)
+remained in the baseline. Of the original 22 events, 21 moved to checked
+calls. [#1170](https://github.com/plx/verona/pull/1170) retired raw content
+logging. Byte and line counts remain available. Four CLI discovery and
+socket notices also moved from direct stderr writes to checked events.
+All four local span constructors and three late updates use the facade.
+
+R9 reported 363 reviewed source uses and 13 declarations. Each permission
+covers an exact site and count. A new backend call in the same function
+still fails the check.
+
+| Boundary | Uses | What to check |
+| --- | ---: | --- |
+| Facade and macro expansion | 64 | Only projected fields and literal metadata reach the backend. Check the first observer before scrubbing. |
+| Subscribers and filters | 34 | Check scoped delivery, the one-way log bridge and both final writers. |
+| SDK setup and context | 13 | Preserve opt-in, committed parents and operation propagation. |
+| Private exporter | 46 | Check complete span names, attributes and status. The line scrubber never sees them. |
+| Tests and benchmarks | 206 | Keep observation, negative stimuli and comparison calls out of production. |
+| Cargo declarations | 13 | Check seven normal and five development backend dependencies plus the facade's macro dependency. |
+
+A call can keep its spelling while an upstream binding changes. For
+example, changing the value assigned to `model` can affect `chat {model}`
+without changing the template. Check the finished spans separately.
+
+```sh
+cargo test --locked -p verona-telemetry --lib -- --exact export::tests::only_reviewed_metadata_reaches_the_exporter
+```
+
+The engine and CLI tests below also compare retried work with the
+final diagnostics and the caller's result.
+
+## Logging inventory before adoption
 
 [The starting tree](https://github.com/plx/verona/tree/fda1698524ed7b30065264cdeb7eaf2ea6a8408d)
 already contains the checked facade. The tests and report added in
 [#1066](https://github.com/plx/verona/issues/1066) leave production sources
-and dependencies unchanged. Keep this historical count separate from the
-remaining work in [#1053](https://github.com/plx/verona/issues/1053).
+and dependencies unchanged. The rest of this page describes that starting
+point for [#1053](https://github.com/plx/verona/issues/1053).
 
-## Repeat the inventory
+### Repeat the inventory
 
 Use the commit that landed #1066 for the original list. Run the same
 commands on a later checkout to find new candidates.
@@ -51,7 +92,7 @@ Repeat the graph check with `--features verona-provider-cloud/bedrock`,
 generated consumers described below. There were no local build scripts,
 `include!` sources or `OUT_DIR` generators at this revision.
 
-## Application sites
+### Application sites
 
 The [original count](https://github.com/plx/verona/issues/1052#issuecomment-7873121611)
 still holds for direct backend calls. There are 22 events in six crates,
@@ -80,7 +121,7 @@ The additional `provider_logging` warning in CLI setup already uses
 `verona_log::warn!`. There was no application instrumentation attribute,
 renamed backend, raw record builder or plain-log macro.
 
-## Span and export paths
+### Span and export paths
 
 * **#1072.** `telemetry/span.rs` creates the INFO session root, attempt,
   invocation and operation spans. `record_outcome` writes once per call.
@@ -99,7 +140,7 @@ renamed backend, raw record builder or plain-log macro.
   and the operation's `traceparent` sent to tools in `core/scheduler.rs`.
   Remote output never passes through the line scrubber.
 
-## Other boundaries
+### Other boundaries
 
 * The 16 direct backend dependencies span seven members. `tracing` is
   normal in all six applications and the facade. `log` is normal in the
