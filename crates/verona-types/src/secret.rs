@@ -14,7 +14,7 @@ pub use secrecy::ExposeSecret;
 use secrecy::SecretString;
 
 mod scrubber;
-pub use scrubber::Scrubber;
+pub use scrubber::{Scrubber, StreamScrubber};
 
 /// The replacement text in logs, tool output and recorded cassettes.
 pub const REDACTED: &str = "[REDACTED]";

@@ -22,8 +22,9 @@ words.
   of `DEFAULT_REDACTED_HEADERS` and `DEFAULT_REDACTED_QUERY_PARAMS` become
   `[REDACTED]`. The shared [scrubber](../../GLOSSARY.md#secrets) removes
   learned values of at least eight bytes and every nonblank `Redactor::secret`
-  from the rest of the exchange. Both types show only a count for `secrets`
-  in `Debug`.
+  from the rest of the exchange. `StreamScrubber` checks across response
+  chunks. A match starts its marker in the first affected chunk and may
+  leave later chunks empty. A partial recording can omit pending chunks.
 - **Golden redactor and placeholder**: `golden::Redactor`
   (`crates/verona-testkit/src/golden.rs`) has nothing to do with secrets. It
   replaces generated ids with numbered placeholders such as `[scp_1]`, and RFC

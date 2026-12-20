@@ -20,8 +20,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - CI never records, and replay never leaves the machine. Keep
   `CassetteSession` refusing to record while `CI_ENV` is set, and
   `ReplayServer` answering only from its cassette.
-- Read a new or re-recorded cassette line by line for credentials:
-  scrubbing works chunk by chunk and misses a secret split across chunks.
+- Review new cassettes line by line for private data. Publish only scrubbed
+  chunks, even in a snapshot taken while the response is streaming.
 - No secret the tooling holds shows in `Debug`, a panic or a snapshot.
   Keep the manual `Debug` for `Redactor` in
   `crates/verona-testkit/src/cassette.rs`.
@@ -41,7 +41,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `TestClock` is a `Clock` (`verona_types::time`) that also reads `u64`
   milliseconds, matching `SequentialIdGen`'s start.
-- Use `verona_types::secret::Scrubber` on the raw body bytes in
+- Use `verona_types::secret::Scrubber` and `StreamScrubber` on body bytes in
   `cassette::Redactor`. `golden::Redactor` replaces ids and timestamps.
 
 ## Tests
