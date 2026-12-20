@@ -1,11 +1,15 @@
-//! Positive list of metadata read from frozen objects (#263, #631). Unknown fields,
+//! Positive list of metadata read from frozen objects (#263, #631, #1073). Unknown fields,
 //! including tool arguments, messages, model blocks and credentials, are skipped.
 
-use opentelemetry::{KeyValue, trace::TraceContextExt};
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, de::DeserializeOwned};
+use verona_log::ModelLabels;
 use verona_model::id::ObjectRef;
 use verona_provider::event::Usage;
-use verona_types::{ModelId, ProviderId};
+use verona_types::{BilledTokens, ModelId, ProviderId};
+
+use crate::span::OperationName;
 
 #[derive(Deserialize)]
 struct Config {
@@ -25,37 +29,61 @@ struct Call {
 
 #[derive(Deserialize)]
 struct Output {
-    usage: Usage,
+    usage: Counts,
+}
+
+// Provider usage can also include free text and arbitrary server tool names.
+#[derive(Deserialize)]
+struct Counts {
+    #[serde(rename = "input_tokens")]
+    input: Option<BilledTokens>,
+    #[serde(rename = "output_tokens")]
+    output: Option<BilledTokens>,
+    #[serde(rename = "cache_read_tokens")]
+    cache_read: Option<BilledTokens>,
+    #[serde(rename = "cache_write_tokens")]
+    cache_write: Option<BilledTokens>,
+}
+
+impl From<Counts> for Usage {
+    fn from(counts: Counts) -> Self {
+        Self {
+            input_tokens: counts.input,
+            output_tokens: counts.output,
+            cache_read_tokens: counts.cache_read,
+            cache_write_tokens: counts.cache_write,
+            ..Self::default()
+        }
+    }
 }
 
 fn read<T: DeserializeOwned>(
     get: &impl Fn(ObjectRef) -> Option<Vec<u8>>,
     key: ObjectRef,
 ) -> Option<T> {
+    // Projection is best effort after the journal append. Skip unreadable metadata.
     serde_json::from_slice(&get(key)?).ok()
 }
 
-/// The invocation's model id and the registration key of its provider. Each
-/// is `unknown` when the frozen objects do not name it.
-pub(super) fn model(
-    get: &impl Fn(ObjectRef) -> Option<Vec<u8>>,
-    config: ObjectRef,
-) -> (ModelId, ProviderId) {
+/// Resolve the pair before either sink sees it. A missing provider hides both names.
+pub(super) fn model(get: &impl Fn(ObjectRef) -> Option<Vec<u8>>, config: ObjectRef) -> ModelLabels {
     let Some(config) = read::<Config>(get, config) else {
-        return ("unknown".into(), "unknown".into());
+        return ModelLabels::UNKNOWN;
     };
-    let provider = config
+    config
         .role_resolution_ref
         .and_then(|key| read::<Resolution>(get, key))
-        .map_or_else(|| "unknown".into(), |resolution| resolution.provider);
-    (config.model, provider)
+        .map_or(ModelLabels::UNKNOWN, |resolution| {
+            ModelLabels::new(&resolution.provider, &config.model)
+        })
 }
 
 pub(super) fn tool(
     get: &impl Fn(ObjectRef) -> Option<Vec<u8>>,
     request: ObjectRef,
-) -> Option<String> {
-    read::<Call>(get, request).map(|call| call.name)
+    tools: &BTreeSet<String>,
+) -> Option<OperationName> {
+    OperationName::registered(&read::<Call>(get, request)?.name, tools)
 }
 
 pub(super) fn counts(
@@ -66,6 +94,7 @@ pub(super) fn counts(
     let Some(Output { usage }) = read(get, output) else {
         return;
     };
+    let usage = Usage::from(usage);
     let input = usage.input_tokens.map(|_| usage.total_input_tokens());
     if let Some(fields) = &call.fields {
         if let Some(input) = input {
@@ -75,23 +104,13 @@ pub(super) fn counts(
             fields.output_tokens.record(&output);
         }
     }
-    let Some(span) = &call.active.remote else {
-        return;
-    };
-    for (key, value) in [
-        ("gen_ai.usage.input_tokens", input),
-        ("gen_ai.usage.output_tokens", usage.output_tokens),
-        (
-            "gen_ai.usage.cache_read.input_tokens",
+    if let Some(span) = &call.active.remote {
+        super::remote::counts(
+            span,
+            input,
+            usage.output_tokens,
             usage.cache_read_tokens,
-        ),
-        (
-            "gen_ai.usage.cache_write.input_tokens",
             usage.cache_write_tokens,
-        ),
-    ] {
-        if let Some(value) = value.and_then(|n| i64::try_from(n.get()).ok()) {
-            span.span().set_attribute(KeyValue::new(key, value));
-        }
+        );
     }
 }

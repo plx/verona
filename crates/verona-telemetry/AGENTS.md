@@ -25,24 +25,21 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Reserve `add` for inferred values of at least `Scrubber::MIN_LEARNED_BYTES`.
 - Use `crates/verona-telemetry/src/init/json.rs` to scrub JSON strings
   and withhold events when a hook returns invalid JSON.
-- The OTLP export bypasses the `Redact` hook, so it sends only listed
-  metadata. Read frozen objects through the structs in
-  `crates/verona-telemetry/src/export/fields.rs`, which name only those
-  fields.
+- Read frozen metadata in `crates/verona-telemetry/src/export/fields.rs`.
+  Keep strict OTLP projection in the private `remote` module in `export.rs`.
+  OTLP bypasses `Redact`.
 - Spans follow committed journal events: `Writer::commit` applies a
-  `Batch` only after the append succeeds. A missing object drops a label
-  and never fails a commit.
+  `Batch` only after the append succeeds. Missing metadata never fails a commit.
 - Keep the table in `crates/verona-telemetry/src/span.rs`, `span::names`,
-  `span::fields` and `docs/user-guide.md` together. Use `ModelLabels` and
-  `OperationName::registered` for local labels. Keep registration and
-  approval separate even in development.
+  `span::fields` and `docs/user-guide.md` together. Check both sinks'
+  labels with `ModelLabels` and `OperationName::registered`.
 - Pass a checked `OtlpEndpoint` to `Exporter::otlp`
   (`crates/verona-telemetry/src/export.rs`). Keep the URL out of errors.
 
 ## Types
 
 - Pass `BilledTokens` to `InvocationFields` setters. Convert to signed
-  counts only in `export::fields::counts` for OTLP.
+  counts only in `export::remote::counts` for OTLP.
 - `Outcome` (`crates/verona-telemetry/src/span.rs`) is a span's outcome,
   not `verona_model::outcome::Outcome`.
 - `UsageReport` keys roles, providers and models by

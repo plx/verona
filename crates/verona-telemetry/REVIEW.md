@@ -22,19 +22,21 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
 - Check both JSON sinks with a short credential and a `Debug` value
   containing escapes. Parse the result and verify unrelated keys, numbers
   and booleans. A malformed replacement must withhold the entire event.
-- The OTLP export does not pass through the `Redact` hook, so it sends only
-  listed metadata: ids, registered tool names, provider and model names,
-  outcomes and token counts. `src/export/fields.rs` reads frozen objects
-  through structs that name only those fields, and `Writer` records a tool
-  name it was not given as `unknown`. Prompts, replies, tool arguments and
-  results, raw errors and credentials never become attributes, and
+- Check OTLP spans in memory with disclosure on and off. Export bypasses
+  `Redact`. Keep strict templates and attributes in the private `remote`
+  module in `src/export.rs`. Inspect the exact IDs, approved labels,
+  outcomes, status and signed counts. A registered alias and a mismatched
+  model must remain `unknown` in names and attributes. Keep the frozen
+  readers in `src/export/fields.rs` narrow. No local events, tags, prompts,
+  replies, tool data, raw errors or credentials reach spans.
   `Writer::traceparent` carries one operation's trace context and no
   baggage. ([user guide](../../docs/user-guide.md#export-session-traces))
 - Spans follow committed journal events, not the code doing the work.
   `Batch::push` reads the drafts, and `Writer::commit` applies the batch
   only after the append succeeds, as `Session::commit_recorded` in
   verona-core does; a failed append drops it. Object reads are best effort:
-  a missing object leaves out a label and never fails a commit.
+  a missing object gives an unknown label or absent counts and never
+  fails a commit.
 - At the first observer and both local sinks, check exact registered
   labels, an unregistered built-in name, a registered alias, a model from
   another provider, an omitted count and a numeric zero. A worker change

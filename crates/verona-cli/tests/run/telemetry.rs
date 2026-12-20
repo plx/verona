@@ -435,6 +435,8 @@ async fn run_with_mcp(collector: &MockServer, enabled: bool) -> Vec<String> {
         .env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", &url)
         .args([
             "private-question",
+            "--model",
+            "claude-opus-5-5",
             "--permission-mode",
             "bypass",
             "-o",
@@ -488,7 +490,9 @@ async fn sends_only_enabled_session_metadata_and_forwards_distinct_operation_par
             .any(|r| r.body.windows(value.len()).any(|w| w == value))
     };
     assert!(contains(b"invoke_agent verona"));
-    assert!(contains(b"execute_tool mcp__notes__echo"));
+    assert!(contains(b"chat claude-opus-5-5"));
+    assert!(contains(b"execute_tool unknown"));
+    assert!(!contains(b"mcp__notes__"));
     assert!(!contains(b"private-"));
     assert!(!contains(b"fixture-only-key"));
     let mut spans = std::collections::BTreeSet::new();

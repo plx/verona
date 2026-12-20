@@ -91,6 +91,9 @@ fn observe(case: &str) {
     assert_eq!(render(early, PRIVATE), REDACTED);
     let expected = if case == "reveal" { PRIVATE } else { REDACTED };
     assert_eq!(render(current(), PRIVATE), expected);
+    if matches!(case, "reveal" | "pipe") {
+        crate::export::tests::only_reviewed_metadata_reaches_the_exporter();
+    }
     let retry = install(&LogConfig::default(), true, |_| panic!("second warning"));
     assert!(matches!(retry, Err(InitError::Privacy(_))));
     assert_eq!(render(current(), PRIVATE), expected);

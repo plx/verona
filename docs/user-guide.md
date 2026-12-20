@@ -1190,11 +1190,23 @@ new trace for the same conversation ID. Already recorded calls stay in
 the journal and are never sent a second time.
 
 The [GenAI spans](https://github.com/open-telemetry/semantic-conventions-genai/tree/main/docs/gen-ai)
-record session, attempt, invocation and operation IDs, provider and model
-names, registered tool names, outcomes, timing and reported token counts.
-Input counts include cache reads and writes. Prompts, model replies, tool
-arguments and results, raw error messages and credentials stay out of
-spans. MCP tool calls and resource requests carry the operation's W3C
+retain session, attempt, scope, invocation and operation IDs. Anyone with
+access can link these stable IDs to the journal and local logs. Spans also
+report timing, outcomes and token counts. Input includes cache reads and
+writes. A reported zero stays zero. Missing counts and counts too large
+for a signed 64-bit integer are omitted.
+
+Span names and attributes use the same reviewed labels as local traces.
+For example, an Anthropic invocation can appear as `chat claude-opus-5-5`
+and a registered built-in read as `execute_tool read`. An unknown provider
+hides both provider and model. A known provider with an unrecognized
+model gives `chat unknown`. Registering a tool alone no longer exposes its
+name. Configured MCP tools and aliases appear as `execute_tool unknown`.
+
+Export uses a separate, fixed list of fields. Local events, correlation
+tags and private development values stay local. Prompts, model replies,
+tool arguments and results, raw errors and credentials stay out of spans.
+MCP tool calls and resource requests carry the operation's W3C
 `traceparent` in `params._meta`. No process baggage is forwarded.
 
 Export is best effort. The SDK batches work on a separate thread. A
