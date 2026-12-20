@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use serde::Deserialize;
-use tokio::io::AsyncReadExt;
 use verona_types::Millis;
 
 use crate::client::ClientError;
 use crate::manager::{Manager, ManagerError};
 use crate::position::display;
 use crate::registry::Registry;
+use crate::source::{self, Source, SourceError};
 
 /// How a host exposes new diagnostics after an edit.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -194,34 +194,16 @@ impl EditDiagnostics {
         path: &Path,
         before_edit: bool,
     ) -> Result<Option<Vec<Diagnostic>>, CollectionError> {
-        const MAX_BYTES: u64 = 2 * 1024 * 1024;
-        let meta = match tokio::fs::metadata(path).await {
-            Ok(meta) => meta,
-            // An edit can create the file, so its baseline is empty. An edit
-            // can also delete or move it, which leaves nothing to report.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(before_edit.then(Vec::new));
+        let text = match source::read(path).await {
+            Ok(Source::Text(text)) => text,
+            // Creations start with an empty baseline. Deletions leave nothing to report.
+            Ok(Source::Missing) => return Ok(before_edit.then(Vec::new)),
+            Ok(Source::Unsupported) => return Ok(None),
+            Err(SourceError::Metadata(error)) => return Err(CollectionError::Metadata(error)),
+            Err(SourceError::Open(error) | SourceError::Read(error)) => {
+                return Err(CollectionError::Read(error));
             }
-            Err(error) => return Err(CollectionError::Metadata(error)),
         };
-        if !meta.is_file() || meta.len() > MAX_BYTES {
-            return Ok(None);
-        }
-        let file = tokio::fs::File::open(path)
-            .await
-            .map_err(CollectionError::Read)?;
-        let mut text = String::new();
-        match file.take(MAX_BYTES + 1).read_to_string(&mut text).await {
-            Ok(_) => {}
-            // Servers receive UTF-8 text, so other encodings are out of scope,
-            // like oversized files.
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => return Ok(None),
-            Err(error) => return Err(CollectionError::Read(error)),
-        }
-        // The file may have grown since its metadata was read.
-        if u64::try_from(text.len()).map_or(true, |len| len > MAX_BYTES) {
-            return Ok(None);
-        }
         let uri = self
             .manager
             .synchronize(path, text)

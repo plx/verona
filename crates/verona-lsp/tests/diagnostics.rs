@@ -90,6 +90,41 @@ async fn unhandled_irregular_oversized_and_non_utf8_files_expect_no_report() {
 }
 
 #[tokio::test]
+async fn a_new_file_at_the_limit_reaches_the_server_in_full() {
+    let (_dir, root) = workspace();
+    let mut feedback = feedback(&root, "python3", &[SERVER, "--edit-diagnostics"], 5000);
+    let file = root.join("created.diag");
+    let baseline = feedback.before(file.clone()).await.unwrap().unwrap();
+    let end = "\nbad_type";
+    let text = " ".repeat(OVER_LIMIT - 1 - end.len()) + end;
+    fs::write(file, text).unwrap();
+    let report = feedback
+        .after(baseline)
+        .await
+        .unwrap()
+        .expect("settled report");
+    assert_eq!(report.messages, ["2:1 error: type mismatch in edited file"]);
+}
+
+#[tokio::test]
+async fn a_failed_metadata_lookup_after_an_edit_keeps_the_io_error() {
+    let (_dir, root) = workspace();
+    let mut feedback = feedback(&root, MISSING, &[], 5000);
+    let parent = root.join("folder");
+    fs::create_dir(&parent).unwrap();
+    let baseline = feedback
+        .before(parent.join("file.diag"))
+        .await
+        .unwrap()
+        .unwrap();
+    fs::remove_dir(&parent).unwrap();
+    fs::write(parent, "now a regular file").unwrap();
+    let error = feedback.after(baseline).await.expect_err("metadata failed");
+    assert!(matches!(error, CollectionError::Metadata(_)));
+    assert!(std::error::Error::source(&error).is_some());
+}
+
+#[tokio::test]
 async fn a_server_that_cannot_start_or_initialize_fails_to_synchronize() {
     let (_dir, root) = workspace();
     let file = root.join("main.diag");
