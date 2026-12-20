@@ -19,6 +19,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Every decoder is an `SseDecoder` run by the reader in
   `crates/verona-provider/src/sse.rs`, which enforces the contract on
   `ProviderAdapter::stream`. Nothing retries inside a stream.
+- Log typed retry decisions. Use `ProviderError::kind` for failure labels.
 - Build sensitive headers with `CredentialHeader::build`. Keep credentials
   out of `LoweredRequest.headers`, URLs and `ErrorDetail`.
 - Keep the serde form of what `verona-core` stores: `AdapterInfo`,

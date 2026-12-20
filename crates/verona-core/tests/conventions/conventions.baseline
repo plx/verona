@@ -81,26 +81,6 @@ R5.id	CommandId	verona-model	1
 R5.id	CommandId	verona-protocol	1
 R6.pub_field	crates/verona-core/src/prepare.rs	struct MaterializeError	1
 
-# Logging migration #1068
-# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider-anthropic/src/client.rs	prod impl AnthropicClient::fn stream / macro tracing::debug 0802a5f944fce985bee8707afbba674d85011e22bf7744e1a160b00673744139
-R9.backend	crates/verona-provider-anthropic/src/client.rs	prod impl AnthropicClient::fn stream / macro tracing::debug 0802a5f944fce985bee8707afbba674d85011e22bf7744e1a160b00673744139	1
-# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider-anthropic/src/client.rs	prod impl AnthropicClient::fn stream / macro tracing::debug 69f61486004c2d3fbd12c3b1e71be6bbf325d6b3914810c3d7855c17d211d901
-R9.backend	crates/verona-provider-anthropic/src/client.rs	prod impl AnthropicClient::fn stream / macro tracing::debug 69f61486004c2d3fbd12c3b1e71be6bbf325d6b3914810c3d7855c17d211d901	1
-# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider-anthropic/src/client.rs	prod impl AnthropicClient::fn stream / macro tracing::debug 6da14bfce5cdc319e730ed81e8a9ff5c424852f8ad6120bc65230d2cf8b17b9c
-R9.backend	crates/verona-provider-anthropic/src/client.rs	prod impl AnthropicClient::fn stream / macro tracing::debug 6da14bfce5cdc319e730ed81e8a9ff5c424852f8ad6120bc65230d2cf8b17b9c	1
-# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider/src/retry.rs	prod impl RetryPolicy::fn run / macro tracing::debug 4dcba982d54bedbf866a8f1fac6ffd5fe8b82329d7800e08dd68bcf3cbd4f204
-R9.backend	crates/verona-provider/src/retry.rs	prod impl RetryPolicy::fn run / macro tracing::debug 4dcba982d54bedbf866a8f1fac6ffd5fe8b82329d7800e08dd68bcf3cbd4f204	1
-# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider/src/retry.rs	prod impl RetryPolicy::fn run / macro tracing::debug b3f7da1da82185eece2523e7d73c23604e2e4cdda9e6a907472a3b1e2e01164d
-R9.backend	crates/verona-provider/src/retry.rs	prod impl RetryPolicy::fn run / macro tracing::debug b3f7da1da82185eece2523e7d73c23604e2e4cdda9e6a907472a3b1e2e01164d	1
-# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider/src/retry.rs	prod impl RetryPolicy::fn run / macro tracing::debug d84c40861333e93bfe9eec7e2b012274a28f158de891d64bcb03d54d411b708d
-R9.backend	crates/verona-provider/src/retry.rs	prod impl RetryPolicy::fn run / macro tracing::debug d84c40861333e93bfe9eec7e2b012274a28f158de891d64bcb03d54d411b708d	1
-# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider/src/sse.rs	prod impl SseStream::fn poll_next / macro tracing::debug 2788637a3efcf4399121b5c664cdbc1c8b2584f3b76bebc1607ac44f9c1c1347
-R9.backend	crates/verona-provider/src/sse.rs	prod impl SseStream::fn poll_next / macro tracing::debug 2788637a3efcf4399121b5c664cdbc1c8b2584f3b76bebc1607ac44f9c1c1347	1
-# introduce	#1068	migrate client diagnostics	R9.dependency	crates/verona-provider-anthropic/Cargo.toml	tracing normal default
-R9.dependency	crates/verona-provider-anthropic/Cargo.toml	tracing normal default	1
-# introduce	#1068	migrate retries and SSE	R9.dependency	crates/verona-provider/Cargo.toml	tracing normal default
-R9.dependency	crates/verona-provider/Cargo.toml	tracing normal default	1
-
 # Logging migration #1069
 # introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/output.rs	prod fn pump / macro tracing::warn 83f6c4fe0e31a4c1ae641b4df90bc717c858ac2c3cf1e347544fed7b6e8690da
 R9.backend	crates/verona-exec/src/output.rs	prod fn pump / macro tracing::warn 83f6c4fe0e31a4c1ae641b4df90bc717c858ac2c3cf1e347544fed7b6e8690da	1

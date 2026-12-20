@@ -51,7 +51,7 @@ const PACKAGES: &[(&str, &str, &str)] = &[
     (
         "crates/verona-provider-anthropic/Cargo.toml",
         "tracing-subscriber dev default env-filter,json",
-        "the secrets fixture observes provider diagnostics before formatting",
+        "the secrets fixture captures provider diagnostics without scrubbing",
     ),
     (
         "crates/verona-telemetry/Cargo.toml",
@@ -426,11 +426,11 @@ const SOURCE: &[Boundary] = &[
     },
     Boundary {
         file: "crates/verona-provider-anthropic/tests/secrets.rs",
-        reason: "a raw observer checks provider diagnostics before formatting",
+        reason: "the dedicated subscriber checks provider JSON without scrubbing",
         count: 1,
         keys: &[
-            "test fn secrets_stay_out_of_debug_output_and_logs / path tracing::Level::TRACE",
-            "test fn secrets_stay_out_of_debug_output_and_logs / path tracing::subscriber::set_default cce76adf1c552c0ef97a54cd1a0cfa577238c92384e30d9e0c00675b481487fa",
+            "test fn secrets_stay_out_of_debug_output_and_logs / path tracing_subscriber::filter::LevelFilter::TRACE",
+            "test fn secrets_stay_out_of_debug_output_and_logs / path tracing_subscriber::util::SubscriberInitExt::set_default cce76adf1c552c0ef97a54cd1a0cfa577238c92384e30d9e0c00675b481487fa",
             "test fn secrets_stay_out_of_debug_output_and_logs / path tracing_subscriber::fmt",
         ],
     },

@@ -37,6 +37,11 @@ also use.
   and `tracing` output for the key, and a new log line or error path keeps
   it passing. `CacheReport` (`src/cache.rs`) holds positions and counts,
   never prompt text.
+- Check the unsanitized JSON in `tests/secrets.rs` against the original
+  response. Unknown models stay `unknown`, statuses are numbers and
+  only a closed failure kind reaches the log. Check equal and absent
+  request IDs. Frame the provider and upstream ID separately even when
+  development disclosure is enabled.
 - A request cap reaches its 32-bit wire field (`max_tokens`,
   `thinking.budget_tokens`) only through `Lowering::narrow` (`src/lower.rs`),
   which records `Violation::TokensOutOfRange` for a count that does not fit.

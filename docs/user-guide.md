@@ -224,6 +224,21 @@ When the provider limits the total media in a request, Verona reserves space for
 
 For Jupyter notebooks, `offset` and `limit` select cells. The tool returns source and recorded outputs in file order, including stream text, errors, display results and PNG or JPEG images. Each read includes up to 20 image previews within a shared 3.5 MB budget. When images are omitted, the result gives the count and includes their plain-text captions when available. Notebook reads support nbformat 3 and 4. They display saved results without executing cells.
 
+### Diagnose provider requests
+
+Set `VERONA_LOG=verona_provider=debug,verona_provider_anthropic=debug`
+to follow retries and Anthropic Messages requests. Retry events report
+the attempt number, the delay in nanoseconds and its source, or the
+reason for stopping. A partial server-sent event gets a separate diagnostic.
+
+Messages diagnostics show the fixed `v1/messages` operation, a reviewed
+model label or `unknown`, the HTTP status when available and a failure
+category on errors. They omit the request URL, headers, body and error
+text. A present upstream request ID becomes a `tag:` value that links
+events in this process only. If correlation is unavailable the field is
+redacted. A missing ID leaves the field out. Development disclosure keeps
+these protections.
+
 ### Model-specific tool definitions
 
 An SDK tool can implement `Tool::variants` to supply a description and input schema for each model family. Every presentation uses the same qualified tool name, implementation and permissions. Verona chooses the longest registered family matching the model ID on a hyphen boundary after any provider prefix and any platform prefix. For example, `gpt-oss` takes precedence over `gpt` for `openai/gpt-oss-120b`, and `claude` matches the Bedrock inference profile `us.anthropic.claude-sonnet-4-6`. ChatGPT and OpenAI’s numbered reasoning models can fall back to the `gpt` family. Models without a matching variant receive the tool’s default definition.
