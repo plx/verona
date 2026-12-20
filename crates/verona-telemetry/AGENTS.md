@@ -19,8 +19,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Use `ContentSummary` for byte and line counts.
 - Wrap every sink that `LogConfig::build_inner` creates in `Redacting`.
 - Keep `ScopedFilter` in `crates/verona-telemetry/src/init/scoped.rs` on
-  every sink. Reject the `verona_types::CONTENT_TARGET` prefix independently
-  of dynamic span directives.
+  every sink. Reject the `verona_types::CONTENT_TARGET` prefix and the
+  `notify` module tree even under dynamic span directives.
 - Pass a `&Secret` to `SecretList::add_credential`, even for short tokens.
   Reserve `add` for inferred values of at least `Scrubber::MIN_LEARNED_BYTES`.
 - Use `crates/verona-telemetry/src/init/json.rs` to scrub JSON strings

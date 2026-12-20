@@ -1,4 +1,4 @@
-//! Sink redaction and checked event projections (#1148, #1162, #1065).
+//! Sink redaction and checked event projections (#1148, #1162, #1065, #1074).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use verona_types::BilledTokens;
 use verona_types::secret::{REDACTED, Secret};
 
 use super::tests::capture;
-use super::{FileSink, LogConfig, LogFormat, Redact, SecretList};
+use super::{ContentSummary, FileSink, LogConfig, LogFormat, Redact, SecretList};
 
 fn json_sinks(redactor: Arc<dyn Redact>, emit: impl FnOnce()) -> [Value; 2] {
     let dir = tempfile::tempdir().unwrap();
@@ -49,6 +49,8 @@ fn checked_collisions(format: LogFormat) -> String {
     struct Label(&'static str);
 
     let labels = [
+        "x!", // Short credentials still require an explicit match.
+        "x\n",
         "probe-plain", // Control case for the existing literal match.
         "probe\nline",
         "probe\"q\\tail\nend\u{1}",
@@ -270,6 +272,10 @@ fn checked_fields_survive_human_and_json_formatting_together() {
     // must protect the private and sensitive fields.
     assert!(secrets.add_credential(&Secret::new("x!")));
     let config = LogConfig {
+        filter: Some(format!(
+            "info,{}=trace,[upload]=trace",
+            verona_types::CONTENT_TARGET
+        )),
         file: Some(FileSink::json(&path)),
         redactor: Some(secrets),
         ..LogConfig::default()
@@ -278,13 +284,16 @@ fn checked_fields_survive_human_and_json_formatting_together() {
         let (work, late) = vl::span!(INFO, "upload";
             attempt = 7_u32, user = "private-initial",
             billed_tokens: BilledTokens, detail: sensitive!(str), missing: u32,
+            summary: ContentSummary<'static>,
         );
         let count = BilledTokens::new(42);
         late.billed_tokens.record(&count);
         late.detail.record("sensitive-late");
+        late.summary
+            .record(&ContentSummary::new("private-result日\né\nx!"));
         work.in_scope(|| {
             vl::log!(INFO, "no bridge in a scoped dispatcher");
-            vl::info!("sent {count:04} ({count}) {label}", count,
+            vl::trace!("sent {count:04} ({count}) {label}", count,
                 label = public!("速\n\"ok\"\\x!", "Fixed test label");
                 complete = true, owner = "private-event",
             );
@@ -297,6 +306,7 @@ fn checked_fields_survive_human_and_json_formatting_together() {
             "private-initial",
             "sensitive-late",
             "private-event",
+            "private-result",
             "x!",
             "missing",
         ] {
@@ -306,6 +316,7 @@ fn checked_fields_survive_human_and_json_formatting_together() {
     let message = format!(r#"sent 0042 (42) 速\n"ok"\{REDACTED}"#);
     assert!(human.contains(&message), "{human}");
     assert!(human.contains("billed_tokens=42"), "{human}");
+    assert!(human.contains("summary=\"<23 bytes, 3 lines>\""), "{human}");
     assert!(human.contains("complete=true"), "{human}");
     for field in ["user", "detail", "owner"] {
         assert!(human.contains(&format!("{field}={REDACTED:?}")), "{human}");
@@ -319,6 +330,7 @@ fn checked_fields_survive_human_and_json_formatting_together() {
     );
     let span = json!({
         "name": "upload", "attempt": 7, "user": REDACTED, "detail": REDACTED, "billed_tokens": 42,
+        "summary": "<23 bytes, 3 lines>",
     });
     assert_eq!(event["span"], span);
     assert_eq!(event["spans"], json!([span]));
