@@ -30,6 +30,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Pass projections as field expressions to one native tracing event.
   Use literal keys and qualified calls. For plain text logs, give
   `log_enabled!` and `log!` the same target and level.
+- Parse span fields in `crates/verona-log-macros/src/emit/span.rs`.
+  Share one key space with late fields and reuse each binding's
+  projection. Create explicit children inside the parent's dispatch.
 
 ## Tests
 

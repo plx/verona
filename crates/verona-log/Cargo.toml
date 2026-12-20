@@ -16,6 +16,7 @@ test-support = ["verona-log-macros/test-support"]
 blake3 = { workspace = true, features = ["zeroize"] }
 getrandom.workspace = true
 log.workspace = true
+pin-project-lite.workspace = true
 secrecy.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

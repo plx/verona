@@ -1,4 +1,4 @@
-//! Observe the first typed delivery before any sink or scrubber (#1062).
+//! Observe the first typed delivery before any sink or scrubber (#1062, #1063).
 
 use std::{
     collections::BTreeMap,
@@ -67,9 +67,13 @@ impl Visit for Observation {
 pub(super) struct Capture(Arc<Mutex<Vec<Observation>>>);
 
 impl Capture {
+    pub(super) fn push(&self, observation: Observation) {
+        self.0.lock().unwrap().push(observation);
+    }
+
     pub(super) fn take<const N: usize>(&self) -> [Observation; N] {
         let events = std::mem::take(&mut *self.0.lock().unwrap());
-        events.try_into().expect("unexpected event count")
+        events.try_into().expect("unexpected observation count")
     }
 }
 
@@ -84,6 +88,6 @@ impl<S: Subscriber> Layer<S> for Capture {
             observation.metadata.fields().len(),
             observation.fields.len()
         );
-        self.0.lock().unwrap().push(observation);
+        self.push(observation);
     }
 }

@@ -1,11 +1,12 @@
-//! Parse the native callsite and keep all projections inside its gate (#1062).
+//! Parse the native callsite and keep all projections inside its gate (#1062, #1063).
 
 use std::collections::BTreeSet;
 
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
-    Error, Ident, Result, Token,
+    Error, Ident, LitStr, Result, Token,
+    ext::IdentExt,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
 };
@@ -18,11 +19,15 @@ use crate::{
     template,
 };
 
+mod span;
+pub(crate) use span::span;
+
 #[cfg(test)]
 mod tests;
 
 mod kw {
     syn::custom_keyword!(target);
+    syn::custom_keyword!(parent);
 }
 
 /// Validate one token before choosing the backend's spelling.
@@ -63,12 +68,18 @@ fn target(input: ParseStream<'_>) -> Result<TokenStream> {
     }
     input.parse::<kw::target>()?;
     input.parse::<Token![:]>()?;
-    let literal = template::literal(input, "target")?;
+    let literal = metadata(input, "target")?;
+    input.parse::<Token![,]>()?;
+    Ok(quote!(#literal))
+}
+
+fn metadata(input: ParseStream<'_>, what: &str) -> Result<LitStr> {
+    let literal = template::literal(input, what)?;
     let value = literal.value();
     if value.trim().is_empty() {
-        return Err(Error::new(literal.span(), "use a nonblank target"));
+        return Err(Error::new(literal.span(), format!("use a nonblank {what}")));
     }
-    // Metadata receives the target literally. Reject controls and line
+    // Metadata receives this literal verbatim. Reject controls and line
     // breaks without excluding combining marks in ordinary names.
     if value.chars().any(|ch| {
         matches!(
@@ -81,28 +92,31 @@ fn target(input: ParseStream<'_>) -> Result<TokenStream> {
     }) {
         return Err(Error::new(
             literal.span(),
-            "choose a target without control characters, format codes or line breaks",
+            format!("choose a {what} without control characters, format codes or line breaks"),
         ));
     }
-    input.parse::<Token![,]>()?;
-    Ok(quote!(#literal))
+    Ok(literal)
 }
 
-fn fields(input: ParseStream<'_>) -> Result<Punctuated<Binding, Token![,]>> {
+fn fields<F: Parse>(
+    input: ParseStream<'_>,
+    name: fn(&F) -> &Ident,
+) -> Result<Punctuated<F, Token![,]>> {
     if input.is_empty() {
         return Ok(Punctuated::new());
     }
     let start = input.parse::<Token![;]>()?;
-    let fields = input.parse_terminated(Binding::parse, Token![,])?;
+    let fields = input.parse_terminated(F::parse, Token![,])?;
     if fields.is_empty() {
         return Err(Error::new(start.span, "supply a field after the semicolon"));
     }
     let mut names = BTreeSet::new();
     for field in &fields {
-        if !names.insert(field.name.to_string()) {
+        let key = name(field).unraw();
+        if !names.insert(key.to_string()) {
             return Err(Error::new(
-                field.name.span(),
-                format!("duplicate field `{}`, supply it once", field.name),
+                key.span(),
+                format!("duplicate field `{key}`, supply it once"),
             ));
         }
     }
@@ -116,15 +130,18 @@ struct Site {
 
 impl Parse for Site {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
-        let target = target(input)?;
+        Self::at(input, target(input)?)
+    }
+}
+
+impl Site {
+    fn at(input: ParseStream<'_>, target: TokenStream) -> Result<Self> {
         reject_metadata(input)?;
         let level = Level::parse(input)?;
         input.parse::<Token![,]>()?;
         Ok(Self { target, level })
     }
-}
 
-impl Site {
     // An anonymous item forces evaluation even when cargo check sees
     // only a disabled or uninstantiated generic site.
     fn checked(&self, facade: &TokenStream, call: &TokenStream) -> TokenStream {
@@ -134,6 +151,14 @@ impl Site {
             #call
         })
     }
+}
+
+fn initial(facade: &TokenStream, binding: &Binding) -> TokenStream {
+    let key = binding.name.to_string();
+    let field = binding
+        .value
+        .project(facade, &quote!(#facade::current()), Projection::Field);
+    quote!(#key = #facade::__private::Field::native(&#field),)
 }
 
 pub(crate) fn event(facade: &TokenStream, input: ParseStream<'_>) -> Result<TokenStream> {
@@ -152,7 +177,7 @@ pub(crate) fn event(facade: &TokenStream, input: ParseStream<'_>) -> Result<Toke
     let parsed = Message::parse(input)?;
     let cx = quote!(#facade::current());
     let mut projected = TokenStream::new();
-    for binding in fields(input)? {
+    for binding in fields(input, |field: &Binding| &field.name)? {
         let key = binding.name.to_string();
         if parsed.has_binding(&key) {
             return Err(Error::new(
@@ -160,8 +185,7 @@ pub(crate) fn event(facade: &TokenStream, input: ParseStream<'_>) -> Result<Toke
                 format!("`{key}` is already a message binding, choose another field name"),
             ));
         }
-        let field = binding.value.project(facade, &cx, Projection::Field);
-        projected.extend(quote!(#key = #facade::__private::Field::native(&#field),));
+        projected.extend(initial(facade, &binding));
     }
     let message = parsed.expand(facade, &cx);
     let tracing = quote!(#facade::__private::tracing);

@@ -5,6 +5,7 @@
 //! cannot obtain the writers or turn a denied request into a printable value.
 //! Credentials and raw content stay outside this interface.
 //! [`render_as!`] applies an explicit request to one value (#1059).
+//! [`span!`] binds checked fields and later updates to an interval (#1063).
 //!
 //! [`render`] takes an explicit [`Context`]. [`current`] reads the strict
 //! fallback until a host calls [`install_strict`]. No subscriber is required.
@@ -35,12 +36,14 @@ mod emit;
 pub mod policy;
 mod render;
 mod scalar;
+mod span;
 mod standard;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use context::TestContext;
 pub use context::{AlreadyInstalled, Context, current, install_strict, take_correlation_warning};
 pub use render::{Visible, render};
+pub use span::{Late, Span};
 pub use verona_log_macros::Loggable;
 
 use std::fmt;
@@ -215,16 +218,26 @@ pub mod __private {
             AccessToken, Axes, Declared, Fallback, Inner, Level, NewStrategy, Replacement, Through,
         },
         render::{Child, Message, text},
+        span::{Exact, late, with_parent, wrap_span},
     };
     pub mod log {
         pub use ::log::{Level, log, log_enabled};
     }
     pub mod tracing {
-        pub use ::tracing::{Level, event};
+        pub use ::tracing::{Level, field::Empty};
+
+        // Import only the macro namespaces. Both native names also name
+        // modules, one of which would expose the unrestricted Span type.
+        mod macros {
+            pub use ::tracing::{event, span};
+        }
+        pub use macros::*;
+        pub mod event {}
+        pub mod span {}
     }
     #[cfg(feature = "test-support")]
     pub use verona_log_macros::render_message;
-    pub use verona_log_macros::{event, log, log_view, render_as};
+    pub use verona_log_macros::{event, log, log_view, render_as, span};
 }
 #[cfg(test)]
 mod tests {

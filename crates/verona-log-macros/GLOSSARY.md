@@ -19,5 +19,8 @@ See [logging](../../GLOSSARY.md#logging) for the shared vocabulary and
 - A **borrowed view** (`log_view!`) holds one shared reference and
   generates a public structure from named extractions. Each extraction
   is a binding checked under its own policy.
+- A **late declaration** (`key: Type`) reserves an empty span field.
+  The generated [setter](../verona-log/GLOSSARY.md#terms) is bound to
+  that key, type and policy. A modifier can enclose the type.
 - A **callsite** (`Site`) specifies the target and fixed level. The default
   target is the module containing the invocation.

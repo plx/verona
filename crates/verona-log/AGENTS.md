@@ -8,8 +8,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   primitives in `scalar.rs` and installation in `context.rs`. Leave
   environment reads, subscribers, sinks and scrubbing to `verona-telemetry`.
 - Use one table in `policy.rs` for proofs and `Classification::resolve`.
-- Convert approved fields in `emit.rs`. Call native tracing once.
-  Keep `log!` explicit and the bridge one-way from log to tracing.
+- Convert fields in `emit.rs`. Call tracing once. Bridge only log to tracing.
+- Bind `Late` to its original span, key, type and policy in `span.rs`.
+  Restore the dispatcher for creation, work, updates and drop. Keep
+  native spans and guards private.
 - Parse bindings in `verona-log-macros`. Check numeric types in
   `crates/verona-log/src/number.rs` against the same visible scalar
   used by plain slots.

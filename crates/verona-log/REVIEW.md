@@ -38,6 +38,11 @@ Apply the [root checklist](../../REVIEW.md) first.
   `Numeric` implementation, signed widths, a literal with controls and
   a repeated marker at the message limit. Exercise the offline compiler
   fixtures under `crates/verona-log/tests/ui` with a renamed dependency.
+- Can a late setter select another key, coerce a newtype to its public
+  referent or expose a raw handle? Observe creation and updates before
+  scrubbing. Verify parent IDs under overlapping registries, cancellation
+  before the first poll and final close on another worker. Exercise the
+  first unobserved root in a fresh process.
 - Does a byte or character buffer stay opaque through each supported
   wrapper and in development? Compare it with a single public count and
   an ordinary collection in `crates/verona-log/tests/standard.rs`.

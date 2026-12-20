@@ -1,4 +1,4 @@
-//! One binding grammar for rendering and emission (#1059).
+//! One binding grammar for rendering and emission (#1059, #1063).
 //!
 //! Preserve the caller's expression and spans. Reduce a checked reason
 //! literal to a bit here, before generating any runtime code.
@@ -6,7 +6,7 @@
 use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::{
-    Error, Expr, Ident, MacroDelimiter, Result, Token,
+    Error, Expr, Ident, Macro, MacroDelimiter, Result, Token, Type,
     ext::IdentExt,
     parse::{Parse, ParseStream},
     spanned::Spanned,
@@ -163,9 +163,13 @@ fn comma(input: ParseStream<'_>) -> Result<bool> {
     Ok(!input.is_empty())
 }
 
-fn modified(input: ParseStream<'_>, modifier: Modifier, span: Span) -> Result<Value> {
-    let expr: Expr = input.parse()?;
-    reject_nested(expr.to_token_stream())?;
+fn modified<T: Parse + ToTokens>(
+    input: ParseStream<'_>,
+    modifier: Modifier,
+    span: Span,
+) -> Result<(T, Request)> {
+    let subject: T = input.parse()?;
+    reject_nested(subject.to_token_stream())?;
     let mut request = Request {
         modifier: Some(modifier),
         ..Request::default()
@@ -196,45 +200,72 @@ fn modified(input: ParseStream<'_>, modifier: Modifier, span: Span) -> Result<Va
             );
         }
     }
-    Ok(Value { expr, request })
+    Ok((subject, request))
+}
+
+// A late declaration binds a type where an initial field binds an expression.
+// Parse the full subject first so a chained or grouped modifier cannot hide.
+fn annotated<T: Parse + ToTokens>(
+    input: ParseStream<'_>,
+    invocation: fn(&T) -> Option<(&Macro, bool)>,
+) -> Result<(T, Request)> {
+    if input.peek(Token![?]) || input.peek(Token![%]) {
+        return Err(input.error("raw value adapters are forbidden, bind a Loggable value directly"));
+    }
+    let subject: T = input.parse()?;
+    if let Some((call, plain)) = invocation(&subject)
+        && let Some(id) = call.path.get_ident()
+        && let Some(modifier) = Modifier::parse(id)
+    {
+        if !plain || !matches!(call.delimiter, MacroDelimiter::Paren(_)) {
+            return Err(Error::new(
+                id.span(),
+                "use one unqualified modifier with parentheses",
+            ));
+        }
+        return call.parse_body_with(|body: ParseStream<'_>| modified(body, modifier, id.span()));
+    }
+    reject_nested(subject.to_token_stream())?;
+    Ok((subject, Request::default()))
 }
 
 impl Parse for Value {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
-        if input.peek(Token![?]) || input.peek(Token![%]) {
-            return Err(
-                input.error("raw value adapters are forbidden, bind a Loggable value directly")
-            );
-        }
-        let expr: Expr = input.parse()?;
-        if let Expr::Macro(call) = &expr
-            && let Some(id) = call.mac.path.get_ident()
-            && let Some(modifier) = Modifier::parse(id)
-        {
-            if !call.attrs.is_empty() || !matches!(call.mac.delimiter, MacroDelimiter::Paren(_)) {
-                return Err(Error::new(
-                    id.span(),
-                    "use one unqualified modifier with parentheses",
-                ));
-            }
-            return call
-                .mac
-                .parse_body_with(|body: ParseStream<'_>| modified(body, modifier, id.span()));
-        }
-        reject_nested(expr.to_token_stream())?;
-        Ok(Self {
-            expr,
-            request: Request::default(),
-        })
+        let (expr, request) = annotated(input, |expr| match expr {
+            Expr::Macro(call) => Some((&call.mac, call.attrs.is_empty())),
+            _ => None,
+        })?;
+        Ok(Self { expr, request })
     }
+}
+
+pub(crate) fn late(input: ParseStream<'_>) -> Result<(Type, Request)> {
+    annotated(input, |ty| match ty {
+        Type::Macro(call) => Some((&call.mac, call.attrs.is_empty())),
+        _ => None,
+    })
+}
+
+pub(crate) fn named_type(input: ParseStream<'_>) -> bool {
+    input.peek(Ident) && input.peek2(Token![:]) && !input.peek2(Token![::])
 }
 
 /// A single colon would introduce native metadata. Qualified paths and
 /// ordinary field names such as `level = count` remain available.
 pub(crate) fn reject_metadata(input: ParseStream<'_>) -> Result<()> {
-    if input.peek(Ident) && input.peek2(Token![:]) && !input.peek2(Token![::]) {
+    if named_type(input) {
         return Err(input.error(
             "metadata overrides are forbidden, use a leading literal target or a named binding",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_name(name: &Ident) -> Result<()> {
+    if name.unraw() == "message" {
+        return Err(Error::new(
+            name.span(),
+            "`message` is reserved, choose another binding name",
         ));
     }
     Ok(())
@@ -267,12 +298,7 @@ impl Parse for Binding {
         };
         // Keep the original expression and give every key its wire spelling.
         let name = name.unraw();
-        if name == "message" {
-            return Err(Error::new(
-                name.span(),
-                "`message` is reserved, choose another binding name",
-            ));
-        }
+        check_name(&name)?;
         Ok(Self { name, value })
     }
 }

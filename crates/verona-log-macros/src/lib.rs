@@ -1,4 +1,4 @@
-//! Checked logging syntax and declarations through the caller's facade (#1059, #1060, #1062).
+//! Checked logging syntax and declarations through the caller's facade (#1059, #1060, #1062, #1063).
 //!
 //! The public function-like macros pass the facade as their first token.
 //! Derives resolve its name in the consumer's Cargo manifest.
@@ -125,6 +125,12 @@ pub fn render_message(input: proc_macro::TokenStream) -> proc_macro::TokenStream
 #[proc_macro]
 pub fn event(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand(input, emit::event)
+}
+
+/// Implementation of the facade's checked spans and typed late fields.
+#[proc_macro]
+pub fn span(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand(input, emit::span)
 }
 
 /// Implementation of the facade's explicit, text-only log records.

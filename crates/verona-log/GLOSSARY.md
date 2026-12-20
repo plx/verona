@@ -45,6 +45,10 @@ The representation traits live in `crates/verona-log/src/lib.rs`.
 - A **logging context** (`Context` in `src/context.rs`) decides whether
   private representations are eligible. An early reader sees the strict
   fallback without reserving the process installation slot.
+- A **checked span** (`Span` in `src/span.rs`) carries its original
+  dispatcher. A **late field** (`Late<T>`) is a setter for one
+  initially empty field of that span. It keeps the interval open and
+  binds the exact type and projection chosen at creation.
 - A **log projection** (`Projected` in `src/render.rs`) owns approved
   text, a native scalar or a replacement. `Visible` shares one output
   across descendants. Each value can contribute up to 1,024 bytes of

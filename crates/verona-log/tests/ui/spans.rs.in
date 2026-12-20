@@ -1,0 +1,75 @@
+//! Disabled spans check their complete schema and protect native handles (#1063).
+use __FACADE__::{Loggable, Span, span as work};
+
+struct Raw;
+struct Wrapper(u64);
+
+impl std::ops::Deref for Wrapper {
+    type Target = u64;
+    fn deref(&self) -> &u64 { &self.0 }
+}
+macro_rules! inferred { () => { _ } }
+
+fn generic<T: Loggable>(value: T) {
+    let _ = work!(INFO, "work"; count: public!(T, "Lacks a proof")); //~ E0277 does not permit
+    let _ = value;
+}
+
+fn widen<'a>(slot: __FACADE__::Late<&'a str>) -> __FACADE__::Late<&'static str> {
+    slot //~ - lifetime may not live long enough
+}
+
+fn main() {
+    if false {
+        let n = 3_u64;
+        let name = "retry";
+        let _ = work!(INFO, name); //~ - one string literal for the span name
+        let _ = work!(INFO, concat!("re", "try")); //~ - one string literal for the span name
+        let _ = work!(INFO, " "); //~ - nonblank span name
+        let _ = work!(INFO, "a\nb"); //~ - control characters
+        let _ = work!(target: name, INFO, "retry"); //~ - one string literal for the target
+        let _ = work!(target: "verona::content::child", INFO, "retry"); //~ E0080 reserved for raw content
+        let _ = work!(parent: None, parent: None, INFO, "retry"); //~ - metadata overrides
+        let _ = work!(parent: &n, INFO, "retry"); //~ E0308 mismatched types
+        let _ = work!(INFO, "retry"; n, r#n: u64); //~ - duplicate field
+        let _ = work!(INFO, "retry"; n: u64, n: u32); //~ - duplicate field
+        let _ = work!(INFO, "retry"; message: u64); //~ - reserved
+        let _ = work!(INFO, "retry"; n = %n); //~ - raw value adapters
+        let _ = work!(INFO, "retry"; n: ?n); //~ - raw value adapters
+        let _ = work!(INFO, "retry"; n: _); //~ - concrete late field type
+        let _ = work!(INFO, "retry"; n: Option<_>); //~ - concrete late field type
+        let _ = work!(INFO, "retry"; n: impl Loggable); //~ - concrete late field type
+        let _ = work!(INFO, "retry"; n: [u8; inferred!()]); //~ - concrete late field type
+        let _ = work!(INFO, "retry"; n: inferred!()); //~ - concrete late field type
+        let _ = work!(INFO, "retry"; n: public!(str, " ")); //~ - nonblank
+        let _ = work!(INFO, "retry"; n: sensitive!(private!(str))); //~ - do not nest
+        let _ = work!(INFO, "retry"; n: public!(String)); //~ E0277 does not permit
+        let _ = work!(INFO, "retry"; n: sensitive!(str, correlate, "No identity")); //~ E0277 does not permit
+        let _ = work!(INFO, "retry"; n: Raw); //~ E0277 approved logging representation
+        let _ = work!(INFO, "retry"; n = Raw); //~ E0277 approved logging representation
+
+        let (span, fields) = work!(INFO, "retry"; n, count: u64, detail: sensitive!(str));
+        fields.missing.record(&n); //~ E0609 no field
+        fields.n.record(&n); //~ E0609 no field
+        fields.count.record(&3_i64); //~ E0271 type mismatch
+        fields.detail.record(&n); //~ E0271 type mismatch
+        fields.count.record(&Wrapper(n)); //~ E0271 type mismatch
+        fields.detail.record(&String::new()); //~ E0271 type mismatch
+        __FACADE__::__private::tracing::span::Span::current(); //~ E0433 find `Span`
+        __FACADE__::__private::tracing::event::Event::dispatch(); //~ E0433 find `Event`
+        fields.count.record(&n, &n); //~ E0061 takes 1 argument
+        let _ = fields.count.owner; //~ E0616 private
+        let _ = fields.detail.key; //~ E0616 private
+        let _ = span.raw; //~ E0616 private
+        let _ = span.dispatch; //~ E0616 private
+        let _ = *span; //~ E0614 cannot be dereferenced
+        span.record("detail", "new"); //~ E0599 no method named
+        span.enter(); //~ E0599 no method named
+        span.with_subscriber(|_| ()); //~ E0599 no method named
+        span.id(); //~ E0599 no method named
+        Span::current().record("n", 1); //~ E0599 no method named
+        span.instrument(async {}).span(); //~ E0599 no method named
+        span.instrument(async {}).span_mut(); //~ E0599 no method named
+        span.instrument(async {}).into_inner(); //~ E0599 no method named
+    }
+}
