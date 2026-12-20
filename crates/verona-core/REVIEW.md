@@ -57,7 +57,8 @@ conversions to the client protocol.
   never a store call, a file lock or an `.await`.
   [`Engine::open`](src/api/engine.rs) uses a separate opening lock and
   offloads the blocking work. The engine polls writer turns through
-  [`off_workers`](src/api/engine/blocking.rs).
+  [`off_workers`](src/api/engine/blocking.rs). Check the submitter’s logging
+  scope through each poll and the writer’s scope through each commit.
   Today `SessionHandle::resume` still holds `Active.writer` across the
   commit in `record_resume` (#793).
 - Adapter behavior is chosen from what the adapter declares, such as

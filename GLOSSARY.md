@@ -959,6 +959,8 @@ by line, so every row keeps this format:
 | Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |
 | --- | --- | --- | --- | --- | --- |
 | Opt-in contract for logging a value | `Loggable` | `crates/verona-log/src/lib.rs` |  |  |  |
+| Reviewed local operation name | `OperationName` | `crates/verona-telemetry/src/span.rs` |  | approved registered spelling or `unknown` |  |
+| Late local invocation updates | `InvocationFields` | `crates/verona-telemetry/src/span.rs` |  | in memory only |  |
 | Reviewed provider and model pair | `ModelLabels` | `crates/verona-log/src/labels.rs` |  |  |  |
 | Provider label for tracing | `ProviderLabel` | `crates/verona-log/src/labels.rs` |  | reviewed spelling or `unknown` |  |
 | Model label for tracing | `ModelLabel` | `crates/verona-log/src/labels.rs` |  | reviewed spelling or `unknown` |  |

@@ -58,7 +58,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use tracing::Dispatch;
-use tracing::subscriber::NoSubscriber;
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Layer, Layered, SubscriberExt};
@@ -453,12 +452,6 @@ impl LogConfig {
             .with(layers);
         Dispatch::new(subscriber)
     }
-}
-
-// With a single scoped subscriber, tracing can take the first thread's
-// interest for everyone. Keep an unobserved thread out of registration.
-pub(crate) fn unobserved() -> bool {
-    tracing::dispatcher::get_default(Dispatch::is::<NoSubscriber>)
 }
 
 /// Installs `config` as the global subscriber, and routes `log` records into

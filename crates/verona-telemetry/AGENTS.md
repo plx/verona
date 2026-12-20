@@ -32,18 +32,17 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Spans follow committed journal events: `Writer::commit` applies a
   `Batch` only after the append succeeds. A missing object drops a label
   and never fails a commit.
-- Change a span name or field in three places together: the table in
-  `crates/verona-telemetry/src/span.rs`, `span::names` or `span::fields`,
-  and `docs/user-guide.md`. The export also ends spans as `transferred` or
-  `detached`, the two values its `ExportOutcome`
-  (`crates/verona-telemetry/src/export.rs`) adds to `Outcome`'s.
+- Keep the table in `crates/verona-telemetry/src/span.rs`, `span::names`,
+  `span::fields` and `docs/user-guide.md` together. Use `ModelLabels` and
+  `OperationName::registered` for local labels. Keep registration and
+  approval separate even in development.
 - Pass a checked `OtlpEndpoint` to `Exporter::otlp`
   (`crates/verona-telemetry/src/export.rs`). Keep the URL out of errors.
 
 ## Types
 
-- Keep `BilledTokens` until `span::record_counts` writes span fields or
-  `export::fields::counts` converts to signed OTLP attributes.
+- Pass `BilledTokens` to `InvocationFields` setters. Convert to signed
+  counts only in `export::fields::counts` for OTLP.
 - `Outcome` (`crates/verona-telemetry/src/span.rs`) is a span's outcome,
   not `verona_model::outcome::Outcome`.
 - `UsageReport` keys roles, providers and models by
