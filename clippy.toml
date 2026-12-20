@@ -7,10 +7,9 @@ allow-print-in-tests = true
 # default list.
 doc-valid-idents = ["OpenAI", "OpenRouter", ".."]
 
-# Banned calls (#725). Each entry below fires clippy::disallowed_methods,
-# which `-D warnings` makes fatal. Clippy matches the resolved definition, not
-# the name, so a workspace type's own `Command::new`, or
-# `tokio::time::Instant::now`, does not fire.
+# Banned calls (#725, #1067). Clippy matches the resolved method or macro.
+# A local `Command::new` or a checked late field's `record` stays legal.
+# `-D warnings` makes both disallowed_methods and disallowed_macros fatal.
 #
 # Exceptions. A call that is allowed to stay carries
 #   #[expect(clippy::disallowed_methods, reason = "...")]
@@ -27,17 +26,19 @@ doc-valid-idents = ["OpenAI", "OpenRouter", ".."]
 # crate and does not merge files, so a crate-level file silently drops every
 # ban here. Clippy cannot exempt tests from this lint either, so a unit-test
 # module or test function with hits takes its own expect, and an
-# integration-test crate with hits takes one at its root.
+# integration-test crate with hits takes one at its root. For logging, keep
+# each exception on the single reviewed backend statement. Never cover a
+# checked macro invocation or its caller's arguments.
 #
 # No entry sets `replacement`. Clippy offers a replacement as a
 # machine-applicable fix, so `cargo clippy --fix` (`just clippy-fix` and the
 # hk fix step) would rewrite the call even where the replacement is not a
 # drop-in, such as std's Instant in a test that must measure real time.
 #
-# A path that stops resolving, after a rename say, only makes Clippy warn
-# "`<path>` does not refer to a reachable function", and `-D warnings` does
-# not make that fatal. `just clippy`, the CI Clippy job and the hk clippy step
-# fail on the message instead, so a ban cannot lapse silently. Set
+# If a path stops resolving, Clippy prints "does not refer to a reachable
+# function" or "does not refer to a reachable macro" even under `-D warnings`.
+# `just clippy`, the CI Clippy job and the hk clippy step fail on that message
+# because Clippy alone still succeeds. Set
 # `allow-invalid = true` only on an entry for a workspace item that exists
 # under cfg(test) alone, which the other builds cannot resolve.
 disallowed-methods = [
@@ -79,4 +80,33 @@ disallowed-methods = [
     # and removes it on drop, even when a test fails, which a path joined onto
     # temp_dir does not.
     { path = "std::env::temp_dir", reason = "create temporary files and directories with tempfile::TempDir or tempfile::NamedTempFile, which remove them on drop" },
+
+    # Raw writes bypass field policy or the scoped dispatcher (#1067).
+    { path = "tracing::Span::record", reason = "declare a typed late field with verona_log::span! and use its setter" },
+    { path = "tracing::Span::record_all", reason = "declare typed late fields with verona_log::span! and use their setters" },
+    { path = "tracing_core::Dispatch::record", reason = "use the typed late field setter from verona_log::span!" },
+    { path = "tracing_core::Subscriber::record", reason = "use the typed late field setter from verona_log::span!" },
+    { path = "tracing_core::Dispatch::event", reason = "emit through verona_log::event! in the active scope" },
+    { path = "log::Log::log", reason = "emit through verona_log::event! in the active scope" },
+    { path = "log::Record::builder", reason = "emit through verona_log::event! in the active scope" },
+    { path = "log::RecordBuilder::new", reason = "emit through verona_log::event! in the active scope" },
+    { path = "log::RecordBuilder::args", reason = "emit through verona_log::event! in the active scope" },
+    { path = "log::RecordBuilder::build", reason = "emit through verona_log::event! in the active scope" },
+]
+
+# Checked expansions use tracing::event!, tracing::span! and log::log! (#1054).
+# R9 checks handwritten uses of those primitives. It also covers tracing's
+# five level macros, debug_span! and info_span! while migrations and native
+# telemetry tests use them. Recheck those seven paths as sites retire (#1077).
+disallowed-macros = [
+    { path = "tracing::trace_span", reason = "declare a checked span with verona_log::span!" },
+    { path = "tracing::warn_span", reason = "declare a checked span with verona_log::span!" },
+    { path = "tracing::error_span", reason = "declare a checked span with verona_log::span!" },
+    { path = "tracing::instrument", reason = "declare a checked span with explicit fields using verona_log::span!" },
+    { path = "tracing::record_all", reason = "declare typed late fields with verona_log::span! and use their setters" },
+    { path = "log::trace", reason = "use verona_log::trace! in the active scope" },
+    { path = "log::debug", reason = "use verona_log::debug! in the active scope" },
+    { path = "log::info", reason = "use verona_log::info! in the active scope" },
+    { path = "log::warn", reason = "use verona_log::warn! in the active scope" },
+    { path = "log::error", reason = "use verona_log::error! in the active scope" },
 ]

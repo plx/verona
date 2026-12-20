@@ -192,6 +192,10 @@ fn a_more_verbose_span_can_enable_its_children() {
         }
         let delayed = tracing::debug_span!("gate", active = tracing::field::Empty);
         delayed.in_scope(|| tracing::info!("before record"));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test the subscriber's reaction to a native span update"
+        )]
         delayed.record("active", true);
         delayed.in_scope(|| tracing::info!("after record"));
         tracing::info!("outside");
