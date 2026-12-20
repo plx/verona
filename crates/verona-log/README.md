@@ -1,3 +1,137 @@
+# Write a checked event
+
+Use the `verona-log` dependency for calls, derives and borrowed views.
+The macros check every binding at compile time, including disabled sites.
+The first observer receives the approved message and fields. The final
+line scrubber in `verona-telemetry` provides additional protection for
+known credentials.
+
+```rust
+use verona_log as vl;
+
+let attempt = 7_u16;
+let seconds = 1.25_f64;
+let mode = "tcp";
+let account = "example";
+vl::debug!("attempt {attempt:03} took {seconds:.2}s", attempt, seconds);
+vl::debug!("selected {mode}", public!(mode, "Only tcp or unix"));
+vl::event!(target: "transport", WARN, "retry {attempt} ({attempt:04X})", attempt;
+    status = 429_u16, sensitive!(account));
+```
+
+Use `trace!`, `debug!`, `info!`, `warn!` or `error!` for a fixed level.
+`event!` takes the level explicitly. An optional literal `target:` comes
+first. By default the target is the calling module. The raw content
+target prefix is reserved. Use `log!` only in a host that expects a
+plain text log record. It takes the same level and message as `event!`,
+without fields. Verona bridges log records to tracing in global setup.
+A scoped tracing subscriber alone cannot receive plain log records.
+
+## Messages and fields
+
+Use one string literal, including a raw literal. Double braces print
+literal braces. Bind each name explicitly before the semicolon. `name`
+borrows a local, and `name = expression` supplies a value under that name.
+Use `{type}` for `r#type`. After the semicolon each binding is a separate
+structured field. Give every binding a distinct name. Use a local for a
+value needed by both a slot and a field.
+
+An enabled call evaluates each binding once in source order. Repeated
+slots share one projection. Disabled calls skip the bindings. A later
+filter can still discard the event. Keep side effects outside the call.
+
+| Slot | Accepted presentation |
+| --- | --- |
+| `{n}` | The type's approved text or hidden replacement |
+| `{n:4}`, `{n:04}` | A literal minimum width from 1 to 64, with optional zero padding |
+| `{n:b}`, `{n:o}`, `{n:#08x}`, `{n:04X}` | Integer bases, optional `#` prefix and width |
+| `{t:.2}`, `{t:06.2}` | Float precision from 0 to 16, with optional width |
+
+Numeric directives require an approved numeric type even for masked
+values. Every hidden occurrence gets the same replacement without
+padding. Dynamic widths, implicit captures and arbitrary formatting
+traits are rejected. Slot formatting leaves structured fields alone.
+Tracing receives native booleans, signed and unsigned counts and finite
+floats. Integers outside both 64-bit ranges use decimal text. Nonfinite
+floats use `NaN`, `inf` or `-inf`.
+
+## Choose what to disclose
+
+Use the declared policy unless this call has a specific reason to change
+it. A modifier belongs to one binding. Never nest modifiers. A single
+identifier inside a modifier also supplies the binding name.
+
+| Request | Effect |
+| --- | --- |
+| `private!(n)` | Hide in strict mode. Eligible development disclosure can show the approved value. |
+| `sensitive!(n)` | Mask in every mode. |
+| `public!(mode, "Only tcp or unix")` | Approve a private value in every build, including release. |
+| `fallback!(id, mask)` | Change the hidden replacement and keep visibility. |
+| `sensitive!(id, correlate, "Join retries for one request")` | Hide the value and use a process-local tag when the type supports it. |
+
+The optional strategy (`mask`, `placeholder` or `correlate`) precedes the
+reason. `fallback!` requires a strategy. Changing to an informative
+replacement or promoting private data requires a nonblank literal
+reason. A reason cannot grant a missing capability or promote a
+sensitive value. Review the safety claim in the source. The reason
+is absent from runtime metadata, messages and fields.
+
+For a strict host call `install_strict()` once, independently of the
+subscriber. `current()` returns a strict fallback before installation.
+Tags need a reviewed `CorrelationInput`, a versioned domain, a live
+process key and at least one component. The 1,024-byte input budget
+includes eight bytes per component length. Missing entropy, a failed
+encoder or an overrun yields a mask. The host can take the fixed
+entropy warning once with `take_correlation_warning()`.
+
+Use tags only when revealing equality within one process is acceptable.
+The same input can be linked across sessions and observers. A restart
+changes the key. The public trace IDs in the table below can be linked
+across processes too. Never tag credentials, content or a small set of
+guessable values.
+
+Development disclosure needs debug assertions, the nondefault
+`dev-disclosure` feature and an explicit standalone CLI startup decision.
+Only `VERONA_LOG_PRIVATE=1` on a trusted stderr terminal is eligible,
+before installing any other default dispatcher. A file, redirected
+stderr or service stays strict. The CLI must warn before disclosure.
+Every observer in the process can then receive private values.
+Sensitive fields still hide their plaintext.
+
+Literal text, manual representations, borrowed extractions and
+classification claims require review. A compiler cannot recover a lost
+type or tell that a label contains private data. Do not pass raw content
+or credentials, even under a mask. Keep the dedicated content path and
+the sink scrubber. Arbitrary dependency output is outside this contract.
+
+## Test a projection
+
+`render` and `render_as!` use the same checked projections as dispatch.
+Enable `test-support` on a test dependency for `TestContext` and
+`render_message!`. These contexts are local and cannot be installed.
+
+```rust
+use verona_log as vl;
+
+let strict = vl::Context::strict();
+let n = 42_u16;
+assert_eq!(vl::render(&strict, &n), "42");
+assert_eq!(vl::render_as!(strict, sensitive!(n)), "[REDACTED]");
+#[cfg(feature = "test-support")]
+{
+    let local = vl::TestContext::strict_with_key([7; 32]);
+    assert_eq!(vl::render_message!(local, "{n} ({n:04X})", n), "42 (002A)");
+    assert_eq!(vl::render_message!(local, "{n:#08x}", sensitive!(n)), "[REDACTED]");
+}
+```
+
+Run `cargo test -p verona-log -p verona-log-macros --all-features`
+for the independent renamed consumer, including both compiler actions
+(`check` and `build`). It observes raw records, events, span creation and
+late writes before scrubbing. The same checks reject an unmasked
+synthetic value and a missing public field. `cargo test -p verona-telemetry`
+exercises the actual writers.
+
 # Standard values in Verona logs
 
 The table covers the standard library on Rust 1.98 (minimum) and 1.100.1
@@ -234,3 +368,63 @@ For a cold root shared with scoped subscribers, check
 on an unobserved worker so its first use cannot register a disabled
 callsite for the observing worker. This check only avoids registration.
 The native callsite still checks its complete field set.
+
+## Measure the cost
+
+These are local observations on an Apple M4 Max running macOS 27.2.1
+arm64 with Rust and Cargo 1.100.1. The optimized bench profile uses
+default features and strict privacy. Run from the workspace root with
+the locked dependencies cached.
+
+```sh
+cargo bench --offline --locked -p verona-log --bench timing --bench allocations
+cargo bench --offline --locked -p verona-log --bench timing --bench allocations -- --reverse
+python3 crates/verona-log/benches/compile.py --samples 6
+```
+
+A scoped subscriber consumes the same literal message and one typed field
+on each enabled call. Native tracing receives the approved field prepared
+before the loop. The facade pays to project the input each time. These
+measurements stop at the visitor, before formatting or writing a line.
+
+Timing columns show the median nanoseconds per call and the range of
+batch averages. Ten processes alternated which emitter ran first, with
+1,024 warmup calls and 500,000 measured calls per site. Four separate
+allocation runs of 10,000 calls agreed exactly. Native tracing made no
+allocation requests in this setup. The final columns describe the facade.
+Bytes count requests including growth during reallocation. They do
+not measure peak memory.
+
+| Field | Native ns | Checked ns | Allocations | Reallocations | Bytes requested |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Disabled | 0.39 (0.26–0.77) | 0.39 (0.26–0.39) | 0 | 0 | 0 |
+| Public `u64` | 9.6 (9.5–18.0) | 58 (53–63) | 1 | 0 | 8 |
+| Masked string | 9.9 (9.8–10.3) | 63 (60–65) | 1 | 0 | 8 |
+| Tagged ID | 9.8 (9.8–9.9) | 368 (362–416) | 2 | 1 | 44 |
+| Bounded tuple | 9.8 (9.8–10.5) | 977 (887–1,118) | 18 | 4 | 264 |
+
+Disabled measures the warm `DEBUG` level check under an `INFO` filter.
+At that scale the useful checks are zero argument evaluations, deliveries
+and allocations. The tuple contains a private string and an array of 32
+indices. Only the first 16 indices render. A count is cheaper when the
+entries are unnecessary. The limits above bound output and visits.
+Custom code and sparse table scans can still take time.
+
+The compile comparison alternates two small consumers over six rounds.
+Each call formats a number and carries a count and masked string. The
+native version uses tracing's own message formatting and a prepared
+marker. The facade receives an ordinary string. Each measurement includes
+Cargo and linking with four build jobs, the dev profile, debug info off
+and incremental compilation off. A fresh target builds all dependencies.
+Each warm build compiles a new binary and verifies that Cargo reused the
+dependencies.
+
+| Build | Native seconds | Checked seconds |
+| --- | ---: | ---: |
+| Fresh target, one site | 2.358 (2.117–2.848) | 5.314 (5.155–6.980) |
+| Warm, one site | 0.134 (0.130–0.299) | 0.189 (0.180–0.303) |
+| Warm, 64 sites | 0.244 (0.238–0.352) | 0.360 (0.342–0.495) |
+
+These medians and ranges describe one machine and workload. They do
+not set a threshold for CI or predict the cost of rebuilding a workspace
+that already depends on some of these libraries.

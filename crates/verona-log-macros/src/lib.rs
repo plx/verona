@@ -1,7 +1,26 @@
-//! Checked logging syntax and declarations through the caller's facade (#1059, #1060, #1062, #1063).
+//! Checked logging syntax and declarations (#1059, #1060, #1062, #1063, #1065).
 //!
-//! The public function-like macros pass the facade as their first token.
-//! Derives resolve its name in the consumer's Cargo manifest.
+//! Use the [`verona-log` facade and its tested examples](https://github.com/plx/verona/blob/main/crates/verona-log/README.md).
+//! A consumer needs only that dependency, even under a different Cargo
+//! name. The public wrappers pass their own crate path as the first
+//! token. The derive resolves the dependency in the caller's manifest.
+//!
+//! | Facade entry | Expansion |
+//! | --- | --- |
+//! | `trace!` through `error!`, `event!` | One native tracing event with a literal message and optional fields. |
+//! | `log!` | A checked text record for a plain logger. |
+//! | `span!` | A checked interval and, for late declarations, typed setters. |
+//! | `#[derive(Loggable)]` | A structural writer or a transparent forwarding implementation. |
+//! | `log_view!` | A borrowed representation with explicit field extractions. |
+//! | `render_as!` | A checked request for one value without dispatch. |
+//! | `render_message!` | The event template parser and projection path with `test-support`. |
+//!
+//! The parser checks literal syntax, unique explicit bindings, modifier
+//! placement and the shape of a reason. Only the presence of the reason
+//! survives expansion. The facade checks policies and numeric capabilities
+//! against the concrete borrowed types even when a site is disabled.
+//! Adding a spelling requires a passing consumer and a diagnostic at the
+//! offending source line in `verona-log/tests/ui`.
 
 mod binding;
 mod derive;

@@ -31,7 +31,18 @@ verona-types.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+stats_alloc.workspace = true
 tracing-subscriber.workspace = true
+
+[[bench]]
+name = "timing"
+path = "benches/logging/timing.rs"
+harness = false
+
+[[bench]]
+name = "allocations"
+path = "benches/logging/allocations.rs"
+harness = false
 
 [lints]
 workspace = true

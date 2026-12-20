@@ -1,10 +1,12 @@
-//! Sink redaction for checked and raw fields and whole-event hook regressions (#1148, #1162).
+//! Sink redaction and checked event projections (#1148, #1162, #1065).
 
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
+use verona_log as vl;
+use verona_types::BilledTokens;
 use verona_types::secret::{REDACTED, Secret};
 
 use super::tests::capture;
@@ -257,4 +259,67 @@ fn human_hooks_can_still_replace_the_whole_line_with_plain_text() {
     };
     assert_eq!(capture(&config, None, emit_original), hook.output);
     assert_eq!(hook.calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn checked_fields_survive_human_and_json_formatting_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let secrets = Arc::new(SecretList::new());
+    // Only this short, synthetic collision is registered. The facade alone
+    // must protect the private and sensitive fields.
+    assert!(secrets.add_credential(&Secret::new("x!")));
+    let config = LogConfig {
+        file: Some(FileSink::json(&path)),
+        redactor: Some(secrets),
+        ..LogConfig::default()
+    };
+    let human = capture(&config, None, || {
+        let (work, late) = vl::span!(INFO, "upload";
+            attempt = 7_u32, user = "private-initial",
+            billed_tokens: BilledTokens, detail: sensitive!(str), missing: u32,
+        );
+        let count = BilledTokens::new(42);
+        late.billed_tokens.record(&count);
+        late.detail.record("sensitive-late");
+        work.in_scope(|| {
+            vl::log!(INFO, "no bridge in a scoped dispatcher");
+            vl::info!("sent {count:04} ({count}) {label}", count,
+                label = public!("速\n\"ok\"\\x!", "Fixed test label");
+                complete = true, owner = "private-event",
+            );
+        });
+    });
+    let file = std::fs::read_to_string(path).unwrap();
+    for text in [&human, &file] {
+        assert_eq!(text.lines().count(), 1, "{text}");
+        for sentinel in [
+            "private-initial",
+            "sensitive-late",
+            "private-event",
+            "x!",
+            "missing",
+        ] {
+            assert!(!text.contains(sentinel), "{text}");
+        }
+    }
+    let message = format!(r#"sent 0042 (42) 速\n"ok"\{REDACTED}"#);
+    assert!(human.contains(&message), "{human}");
+    assert!(human.contains("billed_tokens=42"), "{human}");
+    assert!(human.contains("complete=true"), "{human}");
+    for field in ["user", "detail", "owner"] {
+        assert!(human.contains(&format!("{field}={REDACTED:?}")), "{human}");
+    }
+    let event: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(
+        event["fields"],
+        json!({
+            "message": message, "complete": true, "owner": REDACTED,
+        })
+    );
+    let span = json!({
+        "name": "upload", "attempt": 7, "user": REDACTED, "detail": REDACTED, "billed_tokens": 42,
+    });
+    assert_eq!(event["span"], span);
+    assert_eq!(event["spans"], json!([span]));
 }
