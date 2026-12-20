@@ -18,6 +18,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `record_content`, at `TRACE` on `CONTENT_TARGET`. At `info` and above,
   show it only as `ContentSummary`.
 - Wrap every sink that `LogConfig::build_inner` creates in `Redacting`.
+- Keep `ScopedFilter` in `crates/verona-telemetry/src/init/scoped.rs` on
+  every sink. Check `log_content` separately from dynamic span directives.
 - Pass a `&Secret` to `SecretList::add_credential`, even for short tokens.
   Reserve `add` for inferred values of at least `Scrubber::MIN_LEARNED_BYTES`.
 - The OTLP export bypasses the `Redact` hook, so it sends only listed

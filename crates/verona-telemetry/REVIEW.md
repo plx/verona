@@ -5,8 +5,8 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
 
 - Prompt text, model output, and tool input and output are content, logged
   only through `record_content`, at `TRACE` on `CONTENT_TARGET`.
-  `LogConfig::env_filter` (`src/init.rs`) drops every caller directive for
-  that target, so `LogConfig::log_content` is its only switch. A span or
+  `ScopedFilter` (`src/init/scoped.rs`) checks `LogConfig::log_content`
+  even under dynamic directives and on direct event delivery. A span or
   event at `info` or above shows content only as `ContentSummary`.
   ([GLOSSARY.md](GLOSSARY.md))
 - Every sink that `LogConfig::build_inner` creates wraps its writer in
@@ -41,3 +41,6 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   A test that calls it gets its own integration-test binary, as
   `tests/global_init.rs` does; other tests build a scoped `Dispatch` with
   `LogConfig::build_with_writer`.
+- A disabled local session never reads the tool catalog unless it has
+  an exporter. Check concurrent first use in both filter orders and the
+  case without a subscriber in `src/init/registration_tests.rs`.

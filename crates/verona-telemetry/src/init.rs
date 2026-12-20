@@ -56,6 +56,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use tracing::Dispatch;
+use tracing::subscriber::NoSubscriber;
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Layer, Layered, SubscriberExt};
@@ -267,7 +268,9 @@ pub enum InitError {
     AlreadyInitialized(#[from] tracing_subscriber::util::TryInitError),
 }
 
-type Base = Layered<EnvFilter, Registry>;
+mod scoped;
+
+type Base = Layered<scoped::ScopedFilter, Registry>;
 type BoxedLayer = Box<dyn Layer<Base> + Send + Sync>;
 
 impl LogConfig {
@@ -295,8 +298,10 @@ impl LogConfig {
         }
     }
 
-    /// Builds the [`EnvFilter`] for `resolved`, adding the directive that
-    /// keeps [`CONTENT_TARGET`] off unless [`LogConfig::log_content`] is set.
+    /// Builds the [`EnvFilter`] for `resolved`, including the content directive.
+    /// A dynamic span directive can enable other targets within its scope.
+    /// Use [`Self::build`] or [`Self::build_with_writer`] for the separate
+    /// content opt-in check.
     ///
     /// # Errors
     ///
@@ -379,9 +384,26 @@ impl LogConfig {
             let writer = Redacting::new(Arc::new(file), self.redactor.clone());
             layers.push(fmt_layer(sink.format, writer, false));
         }
-        let subscriber = Registry::default().with(filter).with(layers);
-        Ok(Dispatch::new(subscriber))
+        Ok(self.dispatch(filter, layers))
     }
+
+    fn dispatch(&self, filter: EnvFilter, layers: Vec<BoxedLayer>) -> Dispatch {
+        // An empty layer list can report enabled when another dispatch is
+        // live. With no local sinks the writer only needs its OTLP path.
+        if layers.is_empty() {
+            return Dispatch::none();
+        }
+        let subscriber = Registry::default()
+            .with(scoped::ScopedFilter::new(filter, self.log_content))
+            .with(layers);
+        Dispatch::new(subscriber)
+    }
+}
+
+// With a single scoped subscriber, tracing can take the first thread's
+// interest for everyone. Keep an unobserved thread out of registration.
+pub(crate) fn unobserved() -> bool {
+    tracing::dispatcher::get_default(Dispatch::is::<NoSubscriber>)
 }
 
 /// Installs `config` as the global subscriber, and routes `log` records into
@@ -397,11 +419,14 @@ pub fn init(config: &LogConfig) -> Result<(), InitError> {
 }
 
 /// Records content (prompt text, model output, tool input or output) at
-/// `TRACE` on [`CONTENT_TARGET`]. Nothing is written unless
-/// [`LogConfig::log_content`] is set.
+/// `TRACE` on [`CONTENT_TARGET`]. A [`LogConfig`] sink requires
+/// [`LogConfig::log_content`]. Other subscribers choose their own policy.
 ///
 /// `kind` names what the content is, such as `"prompt"` or `"tool_output"`.
 pub fn record_content(kind: &str, content: &str) {
+    if LevelFilter::current() < LevelFilter::TRACE || unobserved() {
+        return;
+    }
     tracing::trace!(
         target: CONTENT_TARGET,
         kind,
@@ -571,6 +596,9 @@ impl<W: Write> Drop for RedactingWriter<'_, W> {
         let _ = self.flush();
     }
 }
+
+#[cfg(test)]
+mod registration_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
