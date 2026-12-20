@@ -1,4 +1,4 @@
-//! The process host for the session wire protocol (#295).
+//! The process host for the session wire protocol (#295, #1071).
 
 mod acp;
 
@@ -254,10 +254,40 @@ fn stop_signal() -> std::io::Result<impl Future<Output = std::io::Result<Exit>>>
 }
 
 #[cfg(unix)]
-#[expect(
-    clippy::print_stderr,
-    reason = "socket clients never see stderr, so client failures are reported there"
-)]
+enum ClientWarning {
+    Disconnected(std::io::ErrorKind),
+    Task { cancelled: bool, panicked: bool },
+}
+
+// Opening or writing a log can block. One lazy worker keeps the listener
+// responsive even when the destination is a pipe with no reader. Never queue
+// an error object or panic payload. A later engine open reports setup errors
+// to its caller and retries installation.
+#[cfg(unix)]
+fn socket_warnings(logging: LoggingArgs) -> tokio::sync::mpsc::Sender<ClientWarning> {
+    let (sender, mut warnings) = tokio::sync::mpsc::channel(64);
+    tokio::task::spawn_blocking(move || {
+        while let Some(warning) = warnings.blocking_recv() {
+            if crate::run::socket_logging(&logging).is_err() {
+                continue;
+            }
+            match warning {
+                ClientWarning::Disconnected(failure) => {
+                    verona_log::warn!("client disconnected"; failure);
+                }
+                ClientWarning::Task {
+                    cancelled,
+                    panicked,
+                } => {
+                    verona_log::warn!("client task failed"; cancelled, panicked);
+                }
+            }
+        }
+    });
+    sender
+}
+
+#[cfg(unix)]
 async fn listen(
     host: &Arc<Host>,
     path: &std::path::Path,
@@ -265,6 +295,7 @@ async fn listen(
 ) -> std::io::Result<Exit> {
     let listener = wire::LocalListener::bind(path)?;
     let mut connections = tokio::task::JoinSet::new();
+    let mut warnings = None;
     tokio::pin!(stop);
     let result = loop {
         tokio::select! {
@@ -274,15 +305,21 @@ async fn listen(
                 let host = Arc::clone(host);
                 connections.spawn(async move {
                     let (read, write) = tokio::io::split(stream);
-                    if let Err(err) = wire::serve(&*host, read, write).await {
-                        eprintln!("verona serve: client disconnected: {err}");
-                    }
+                    wire::serve(&*host, read, write).await
                 });
             }
             Some(result) = connections.join_next(), if !connections.is_empty() => {
-                if let Err(err) = result {
-                    eprintln!("verona serve: client task failed: {err}");
-                }
+                let warning = match result {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(error)) => ClientWarning::Disconnected(error.kind()),
+                    Err(error) => ClientWarning::Task {
+                        cancelled: error.is_cancelled(),
+                        panicked: error.is_panic(),
+                    },
+                };
+                let sender = warnings.get_or_insert_with(|| socket_warnings(host.logging.clone()));
+                // Diagnostics are best effort when a slow sink fills the queue.
+                let _ = sender.try_send(warning);
             }
         }
     };

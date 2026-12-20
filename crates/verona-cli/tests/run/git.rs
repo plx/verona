@@ -1,4 +1,4 @@
-//! The prompt, inspector and warnings expose the checkout's live Git state (#191, #1066).
+//! The prompt, inspector and warnings expose the checkout's live Git state (#191, #1066, #1071).
 
 use super::*;
 
@@ -56,6 +56,24 @@ async fn git_inspector_works_before_a_session_and_the_model_receives_the_change_
     let system = body["system"].to_string();
     assert!(system.contains("fixture-branch"));
     assert!(system.contains("2 untracked"), "{system}");
+}
+
+fn assert_git_warning(stderr: &str, event: &Value, cwd: &std::path::Path, cause: &str) {
+    let message = "could not read the Git state of the working directory";
+    assert!(stderr.contains(message), "{stderr}");
+    assert_eq!(event["target"], "verona::run::setup");
+    assert_eq!(event["level"], "WARN");
+    assert_eq!(event["fields"]["message"], message);
+
+    assert!(stderr.contains("status"), "{stderr}");
+    assert_eq!(event["fields"]["cwd"], verona_types::secret::REDACTED);
+    assert_eq!(event["fields"]["failure"], "status");
+    assert!(event["fields"].get("error").is_none());
+    for log in [stderr, &event.to_string()] {
+        for private in [cwd.to_str().unwrap(), "reading Git status: ", cause] {
+            assert!(!log.contains(private), "{log}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -124,8 +142,6 @@ async fn telemetry_distinguishes_unreadable_git_state_from_a_missing_repository(
     assert!(answer.status.success(), "{stderr}");
     let result: Value = serde_json::from_slice(&answer.stdout).unwrap();
     assert_eq!(result["status"], "completed");
-    let message = "could not read the Git state of the working directory";
-    assert!(stderr.contains(message), "{stderr}");
     let logged = f
         .command(&model.uri())
         .args([
@@ -142,15 +158,7 @@ async fn telemetry_distinguishes_unreadable_git_state_from_a_missing_repository(
     assert_eq!(logged.stdout, b"Hello.\n");
     let event: Value = serde_json::from_slice(&std::fs::read(f.root.join("git.log")).unwrap())
         .expect("exactly one warning");
-    assert_eq!(event["target"], "verona::run::setup");
-    assert_eq!(event["level"], "WARN");
-    assert_eq!(event["fields"]["message"], message);
-
-    // #1071 will replace the logged path and chain with a private path
-    // and a typed failure. The inspector still owes the user the cause.
-    assert!(stderr.contains("reading Git status: "), "{stderr}");
-    assert_eq!(event["fields"]["cwd"], cwd.display().to_string());
-    assert_eq!(event["fields"]["error"], cause);
+    assert_git_warning(&stderr, &event, &cwd, cause);
 
     let requests = model.received_requests().await.unwrap();
     let outside: Value = requests[0].body_json().unwrap();

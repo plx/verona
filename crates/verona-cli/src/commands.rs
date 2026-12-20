@@ -1,4 +1,4 @@
-//! Keyless client for listing slash commands and inspecting their invocation results (#237).
+//! Keyless client for listing slash commands and inspecting their invocation results (#237, #1071).
 
 use crate::{args::ConfigOverride, settings};
 use anyhow::Result;
@@ -51,7 +51,14 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
     let claude = settings::instruction_settings(&config, &host)?
         .sources
         .claude;
-    let registry = registry(&layout, &cwd, claude);
+    let (registry, diagnostics) = discover(&layout, &cwd, claude);
+    #[expect(
+        clippy::print_stderr,
+        reason = "the commands subcommand presents discovery details separately from its answer"
+    )]
+    for diagnostic in diagnostics {
+        eprintln!("verona commands: {diagnostic}");
+    }
     match &args.action {
         Action::List => write_list(out, registry.list(), args.json)?,
         Action::Invoke { name, arguments } => {
@@ -78,22 +85,18 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "discovery problems go to stderr, which keeps them out of the output on stdout"
-)]
-pub(crate) fn registry(layout: &StorageLayout, cwd: &Path, claude: bool) -> Registry {
+pub(crate) fn discover(
+    layout: &StorageLayout,
+    cwd: &Path,
+    claude: bool,
+) -> (Registry, Vec<String>) {
     let homes = settings::harness_homes();
     let sources = Sources::default();
-    let (registry, diagnostics) = discover_local(
+    discover_local(
         layout,
         &settings::config_root(cwd),
         claude.then_some((homes.claude.as_deref(), &sources)),
-    );
-    for diagnostic in diagnostics {
-        eprintln!("verona commands: {diagnostic}");
-    }
-    registry
+    )
 }
 
 fn write_list<'a>(

@@ -1004,6 +1004,7 @@ by line, so every row keeps this format:
 | Scope text origins in a replay | `ScopeTextOrigins` | `crates/verona-core/src/api.rs` |  | in memory only |  |
 | Project id, which names the data directory | `String` | `crates/verona-config/src/paths.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone | #784 |
 | Project key, which names the state directory | `String` | `crates/verona-config/src/paths.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone | #784 |
+| Stage at which a Git inspection failed | `InspectionStage` | `crates/verona-checkpoint/src/git.rs` |  | in memory only |  |
 | A project's data paths | `ProjectDataPaths` | `crates/verona-config/src/paths.rs` |  |  |  |
 | Project catalog of sessions | `Catalog` | `crates/verona-store/src/catalog.rs` |  |  |  |
 | Configuration key path | `KeyPath` | `crates/verona-config/src/layer.rs` |  | a TOML dotted key, such as `roles."my role".model` |  |

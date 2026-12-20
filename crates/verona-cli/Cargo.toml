@@ -68,7 +68,6 @@ tokio = { workspace = true, features = ["signal"] }
 tokio-util = { workspace = true }
 anyhow = { workspace = true }
 rpassword = { workspace = true }
-tracing = { workspace = true }
 
 [dev-dependencies]
 lopdf = { workspace = true }

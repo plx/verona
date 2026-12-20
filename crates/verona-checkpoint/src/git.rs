@@ -1,4 +1,4 @@
-//! Git checkout summaries (#191) and isolated Git commands (#676).
+//! Git checkout summaries (#191, #1071) and isolated Git commands (#676).
 
 use std::{
     env, fmt,
@@ -79,6 +79,34 @@ impl fmt::Display for GitSummary {
     }
 }
 
+/// The step reported by an inspection error (#1071). Downcast the error
+/// to this context for diagnostics without parsing a Git error message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectionStage {
+    /// Locate and open the repository.
+    Discovery,
+    /// The repository has no worktree.
+    NoWorktree,
+    /// Resolve the current reference.
+    Head,
+    /// Read options for walking the checkout.
+    StatusOptions,
+    /// Compare the index, worktree and HEAD.
+    Status,
+}
+
+impl fmt::Display for InspectionStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Discovery => "discovering Git checkout",
+            Self::NoWorktree => "Git repository has no working tree",
+            Self::Head => "reading Git HEAD",
+            Self::StatusOptions => "reading Git status options",
+            Self::Status => "reading Git status",
+        })
+    }
+}
+
 /// Inspect a checkout from its root or any subdirectory. This reads the index without writing refreshed timestamps. Rename detection is disabled so moves count as a removed and an added path.
 ///
 /// Returns `Ok(None)` only when discovery finds no repository at or above `directory`.
@@ -89,11 +117,8 @@ pub fn inspect(directory: &Path) -> Result<Option<GitSummary>> {
     let Some(repo) = discover_for_status(directory)? else {
         return Ok(None);
     };
-    ensure!(
-        repo.workdir().is_some(),
-        "Git repository has no working tree"
-    );
-    let head = repo.head().context("reading Git HEAD")?;
+    ensure!(repo.workdir().is_some(), InspectionStage::NoWorktree);
+    let head = repo.head().context(InspectionStage::Head)?;
     let mut result = GitSummary {
         branch: head.referent_name().map(|name| name.shorten().to_string()),
         commit: head.id().map(|id| id.to_string()),
@@ -104,18 +129,18 @@ pub fn inspect(directory: &Path) -> Result<Option<GitSummary>> {
     };
     let walk = repo
         .dirwalk_options()
-        .context("reading Git status options")?;
+        .context(InspectionStage::StatusOptions)?;
     let status = repo
         .status(gix::progress::Discard)
-        .context("reading Git status")?
+        .context(InspectionStage::Status)?
         .index_worktree_options_mut(|options| options.dirwalk_options = Some(walk))
         .untracked_files(UntrackedFiles::Files)
         .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
         .index_worktree_rewrites(None)
         .into_iter([])
-        .context("reading Git status")?;
+        .context(InspectionStage::Status)?;
     for item in status {
-        match item.context("reading Git status")? {
+        match item.context(InspectionStage::Status)? {
             Item::TreeIndex(change) => match change {
                 Change::Addition { .. } => result.staged.added += 1,
                 Change::Deletion { .. } => result.staged.deleted += 1,
@@ -145,7 +170,7 @@ pub fn inspect(directory: &Path) -> Result<Option<GitSummary>> {
 pub(crate) fn open_for_status(directory: &Path) -> Result<gix::Repository> {
     let repo = status_open_options()
         .discover(directory)
-        .context("discovering Git checkout")?;
+        .context(InspectionStage::Discovery)?;
     with_excludes_file(repo)
 }
 
@@ -154,7 +179,7 @@ fn discover_for_status(directory: &Path) -> Result<Option<gix::Repository>> {
     match status_open_options().discover(directory) {
         Ok(repo) => with_excludes_file(repo).map(Some),
         Err(error) if found_no_repository(&error) => Ok(None),
-        Err(error) => Err(error).context("discovering Git checkout"),
+        Err(error) => Err(error).context(InspectionStage::Discovery),
     }
 }
 
@@ -196,8 +221,10 @@ fn with_excludes_file(mut repo: gix::Repository) -> Result<gix::Repository> {
         let mut override_value = gix::bstr::BString::from("core.excludesFile=");
         override_value.extend_from_slice(&path);
         let mut config = repo.config_snapshot_mut();
-        config.append_config([override_value], gix::config::Source::Api)?;
-        config.commit()?;
+        config
+            .append_config([override_value], gix::config::Source::Api)
+            .context(InspectionStage::StatusOptions)?;
+        config.commit().context(InspectionStage::StatusOptions)?;
     }
     Ok(repo)
 }

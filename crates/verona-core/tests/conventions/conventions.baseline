@@ -127,18 +127,6 @@ R9.backend	crates/verona-core/src/loop.rs	prod impl AgentLoop::fn enter / macro 
 # introduce	#1070	migrate warnings and loop, #1072 retire worker handoff	R9.dependency	crates/verona-core/Cargo.toml	tracing normal default
 R9.dependency	crates/verona-core/Cargo.toml	tracing normal default	1
 
-# Logging migration #1071
-# introduce	#1071	migrate CLI warnings	R9.backend	crates/verona-cli/src/run/profiles.rs	prod fn load / macro tracing::warn 29c6f60b719c28044ff4f404a0fecb1039c97cc3a8970d0d9ec4518d9a3df754
-R9.backend	crates/verona-cli/src/run/profiles.rs	prod fn load / macro tracing::warn 29c6f60b719c28044ff4f404a0fecb1039c97cc3a8970d0d9ec4518d9a3df754	1
-# introduce	#1071	migrate CLI warnings	R9.backend	crates/verona-cli/src/run/profiles.rs	prod fn load / macro tracing::warn a1c06357531a3e2361a0d5d67bb4ad8863497981eab7e0df1483c2f35e84adb8
-R9.backend	crates/verona-cli/src/run/profiles.rs	prod fn load / macro tracing::warn a1c06357531a3e2361a0d5d67bb4ad8863497981eab7e0df1483c2f35e84adb8	1
-# introduce	#1071	migrate CLI warnings	R9.backend	crates/verona-cli/src/run/profiles.rs	prod fn load / macro tracing::warn f1882c2d4bf9c46a20e2ff1ae82f23a2c22349e96d04388910287f5ae1a712e8
-R9.backend	crates/verona-cli/src/run/profiles.rs	prod fn load / macro tracing::warn f1882c2d4bf9c46a20e2ff1ae82f23a2c22349e96d04388910287f5ae1a712e8	1
-# introduce	#1071	migrate CLI warnings	R9.backend	crates/verona-cli/src/run/setup.rs	prod fn git_state / macro tracing::warn dc1fe8848fedeeb09bad5ed4af7fce773f4716d8956a6026e7ff0e4556b957f9
-R9.backend	crates/verona-cli/src/run/setup.rs	prod fn git_state / macro tracing::warn dc1fe8848fedeeb09bad5ed4af7fce773f4716d8956a6026e7ff0e4556b957f9	1
-# introduce	#1071	migrate CLI profile and Git warnings	R9.dependency	crates/verona-cli/Cargo.toml	tracing normal default
-R9.dependency	crates/verona-cli/Cargo.toml	tracing normal default	1
-
 # Logging migration #1072
 # introduce	#1072	transfer worker context through the facade	R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::Dispatch::clone
 R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::Dispatch::clone	1

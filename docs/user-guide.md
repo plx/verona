@@ -1003,6 +1003,27 @@ The default limit is 50 hits, newest first. Each hit has a snippet and the event
 
 Search indexes text and JSON objects whatever the case of their media type, so a note typed `Text/Markdown` is found. When an upgrade changes what the index holds, Verona rebuilds a session's index from its journal the next time the session is searched or written.
 
+## Understand startup warnings
+
+If Verona skips a child profile, the warning identifies its source
+(`Native` or `Claude`), the field and a failure category. A partial
+Claude import can report a skipped tool or an unrecognized setting.
+Rejected values and parser messages stay out of the log. A Git warning
+identifies the failed step, such as `head` or `status`. The model sees
+that Git information is unavailable. A directory outside a Git repository
+produces no warning.
+
+Automatic discovery reports skipped skills and counts command problems.
+Use `verona commands list` for the detailed command report. A command's
+answer stays separate from the log. The usual log level, `--quiet` and
+`--log-file` also apply to these warnings. Only an eligible development
+terminal can reveal a private path, as described below.
+
+`serve --stdio` reserves standard output for protocol frames. Unix socket
+disconnects can produce warnings before the first session starts. The
+listener keeps accepting clients while a log destination is slow. If
+the warning queue fills, it drops further disconnect reports.
+
 ## Read local session traces
 
 For a line of JSON on each completed invocation and operation, enable
