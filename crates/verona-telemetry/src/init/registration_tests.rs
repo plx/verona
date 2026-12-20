@@ -14,7 +14,10 @@ use tracing::{
 };
 use verona_model::id::{IdGen, SequentialIdGen};
 
-use super::{Base, CONTENT_TARGET, Layer, LogConfig, record_content, tests::capture};
+use super::{
+    Base, CONTENT_TARGET, Layer, LogConfig,
+    tests::{capture, stray_content},
+};
 use crate::export::Writer;
 
 const LIMIT: Duration = Duration::from_secs(10);
@@ -37,11 +40,10 @@ impl Layer<Base> for Pause {
 }
 
 fn config(on: bool) -> LogConfig {
-    let root = if on { "info" } else { "warn" };
+    let root = if on { "trace" } else { "warn" };
     LogConfig {
         // Keep the process level high enough to reach the target filters.
         filter: Some(format!("trace,verona_telemetry::span={root}")),
-        log_content: on,
         ..LogConfig::default()
     }
 }
@@ -57,16 +59,20 @@ fn writer(expected: bool) {
     assert_eq!((active, read), (expected, expected));
 }
 
-fn race(content: bool, on: bool) {
+fn diagnostic() {
+    verona_log::trace!(target: "verona_telemetry::span", "registration diagnostic");
+}
+
+fn race(event: bool, on: bool) {
     let initial = config(on);
     let filter = initial.env_filter(&initial.resolve_filter(None)).unwrap();
     let (notify, ready) = mpsc::channel();
-    let first = initial.dispatch(filter, vec![Box::new(Pause(Mutex::new(Some(notify))))]);
+    let first = LogConfig::dispatch(filter, vec![Box::new(Pause(Mutex::new(Some(notify))))]);
     thread::scope(|scope| {
         let worker = scope.spawn(|| {
             with_default(&first, || {
-                if content {
-                    record_content("input", "first");
+                if event {
+                    diagnostic();
                 } else {
                     writer(on);
                 }
@@ -76,14 +82,14 @@ fn race(content: bool, on: bool) {
         let out = capture(&config(!on), None, || {
             release.send(()).unwrap();
             worker.join().unwrap();
-            if content {
-                record_content("input", "synthetic-second");
+            if event {
+                diagnostic();
             } else {
                 writer(!on);
             }
         });
-        if content {
-            assert_eq!(out.contains("synthetic-second"), !on);
+        if event {
+            assert_eq!(out.contains("registration diagnostic"), !on);
         }
     });
 }
@@ -97,23 +103,19 @@ fn each_scope_uses_its_own_filter_on_concurrent_first_use() {
     let cases = [
         "writer-off",
         "writer-on",
-        "content-off",
-        "content-on",
+        "event-off",
+        "event-on",
         "unobserved",
     ];
     if let Ok(case) = env::var(CASE) {
         assert!(cases.contains(&case.as_str()));
         if case == "unobserved" {
-            let log = capture(&config(true), None, || {
-                thread::spawn(|| record_content("input", "outside"))
-                    .join()
-                    .unwrap();
-                record_content("input", "inside");
+            capture(&config(true), None, || {
+                thread::spawn(|| writer(false)).join().unwrap();
+                writer(true);
             });
-            assert!(log.contains("inside"));
-            assert!(!log.contains("outside"));
         } else {
-            race(case.starts_with("content"), case.ends_with("-on"));
+            race(case.starts_with("event"), case.ends_with("-on"));
         }
         return;
     }
@@ -133,40 +135,43 @@ fn each_scope_uses_its_own_filter_on_concurrent_first_use() {
 
 #[test]
 fn a_dynamic_trace_directive_cannot_turn_on_content() {
-    for log_content in [false, true] {
-        let config = LogConfig {
-            filter: Some("info,[verbose]=trace".into()),
-            log_content,
-            ..LogConfig::default()
-        };
-        let out = capture(&config, None, || {
-            tracing::info_span!("verbose").in_scope(|| {
-                tracing::trace!("ordinary diagnostic");
-                record_content("input", "synthetic-private");
-            });
+    let config = LogConfig {
+        filter: Some(format!(
+            "info,[verbose]=trace,{CONTENT_TARGET}::child=trace"
+        )),
+        ..LogConfig::default()
+    };
+    let out = capture(&config, None, || {
+        tracing::info_span!("verbose").in_scope(|| {
+            verona_log::trace!(target: "verona::context", "ordinary diagnostic");
+            stray_content();
+            tracing::trace!(target: "verona::content::child", "synthetic-child");
         });
-        assert!(out.contains("ordinary diagnostic"));
-        assert_eq!(out.contains("synthetic-private"), log_content);
-    }
+    });
+    assert!(out.contains("ordinary diagnostic"), "{out}");
+    assert!(!out.contains(CONTENT_TARGET), "{out}");
+    assert!(!out.contains("synthetic-raw-content"), "{out}");
+    assert!(!out.contains("synthetic-child"), "{out}");
 }
 
 #[test]
-fn direct_event_delivery_still_requires_opt_in() {
-    for log_content in [false, true] {
-        let out = capture(&config(log_content), None, || {
-            // A callsite that cached unconditional interest skips enabled.
-            let site = tracing::callsite! {
-                name: "direct",
-                kind: Kind::EVENT,
-                target: CONTENT_TARGET,
-                level: Level::TRACE,
-                fields: content
-            };
-            let meta = site.metadata();
-            Event::dispatch(meta, &meta.fields().value_set_all(&[Some(&"direct-input")]));
-        });
-        assert_eq!(out.contains("direct-input"), log_content);
-    }
+fn direct_event_delivery_cannot_turn_on_content() {
+    let out = capture(&config(true), None, || {
+        diagnostic();
+        // A callsite that cached unconditional interest skips enabled.
+        let site = tracing::callsite! {
+            name: "direct",
+            kind: Kind::EVENT,
+            target: CONTENT_TARGET,
+            level: Level::TRACE,
+            fields: content
+        };
+        let meta = site.metadata();
+        Event::dispatch(meta, &meta.fields().value_set_all(&[Some(&"direct-input")]));
+    });
+    assert!(out.contains("registration diagnostic"), "{out}");
+    assert!(!out.contains("direct-input"), "{out}");
+    assert!(!out.contains(CONTENT_TARGET), "{out}");
 }
 
 #[test]

@@ -192,11 +192,3 @@ R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / 
 R9.backend	crates/verona-telemetry/src/export/fields.rs	prod fn counts / method set_attribute 30bbf29c92e5a60df191a8c10f64409c974d92e1936bedd5ada1c075ec263997	1
 # introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export/fields.rs	prod fn counts / path KeyValue::new fa686167c04307134301dcf2ab871cdbd64306ccbbca33c9eae757f181eba3f8
 R9.backend	crates/verona-telemetry/src/export/fields.rs	prod fn counts / path KeyValue::new fa686167c04307134301dcf2ab871cdbd64306ccbbca33c9eae757f181eba3f8	1
-
-# Logging migration #1074
-# introduce	#1074	follow the content disposition under #908	R9.backend	crates/verona-telemetry/src/init.rs	prod fn record_content / macro tracing::trace 67ce7278e4d073fec040310f07d90a6ae3c5dfd2665771b1d56f848d36fafddc
-R9.backend	crates/verona-telemetry/src/init.rs	prod fn record_content / macro tracing::trace 67ce7278e4d073fec040310f07d90a6ae3c5dfd2665771b1d56f848d36fafddc	1
-# introduce	#1074	follow the content disposition under #908	R9.backend	crates/verona-telemetry/src/init.rs	prod fn record_content / path LevelFilter::TRACE
-R9.backend	crates/verona-telemetry/src/init.rs	prod fn record_content / path LevelFilter::TRACE	1
-# introduce	#1074	follow the content disposition under #908	R9.backend	crates/verona-telemetry/src/init.rs	prod fn record_content / path LevelFilter::current
-R9.backend	crates/verona-telemetry/src/init.rs	prod fn record_content / path LevelFilter::current	1

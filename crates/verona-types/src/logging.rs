@@ -4,12 +4,12 @@
 //!
 //! Configuration reserves both environment names. Only telemetry reads their
 //! values. Keep the disclosure request out of child environments.
-//! Reserve the content target for the explicit raw-content path in telemetry.
+//! Keep the content target prefix disabled even at `TRACE`.
 //! The checked renderer and the credential matcher use the same escapes.
 
 use std::ffi::OsStr;
 
-/// The target of every event that carries raw content.
+/// The target prefix reserved for raw content and blocked by telemetry.
 pub const CONTENT_TARGET: &str = "verona::content";
 
 /// The environment variable read for filter directives.

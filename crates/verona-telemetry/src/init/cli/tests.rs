@@ -11,7 +11,10 @@ use super::{
     InitError, LOG_PRIVATE_ENV_VAR, LogConfig, LogFormat, SecretList, WARNING, install,
     stderr_config,
 };
-use crate::init::{FileSink, init_strict, record_content, tests::capture};
+use crate::init::{
+    FileSink, init_strict,
+    tests::{capture, stray_content},
+};
 
 const PRIVATE: &str = "synthetic-private";
 const SENSITIVE: &str = "synthetic-sensitive";
@@ -96,7 +99,7 @@ fn observe(case: &str) {
     work.in_scope(|| {
         info!("after"; sample = PRIVATE, value = sensitive!(SENSITIVE), scrubbed = REGISTERED, count = 42_u32);
     });
-    record_content("prompt", "synthetic-raw-content");
+    stray_content();
     if case == "both" {
         let text = std::fs::read_to_string(log_path).unwrap();
         let event: serde_json::Value = serde_json::from_str(&text).unwrap();
