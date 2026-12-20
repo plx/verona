@@ -1,6 +1,6 @@
-//! Project live commits to local tracing and optional OpenTelemetry (#263, #631, #1072).
+//! Project live commits to local tracing and optional OpenTelemetry (#263, #631, #1072, #1073).
 //!
-//! Both sinks project successful commits on this writer. Local labels use
+//! Both sinks project successful commits on this writer. Both use
 //! the reviewed vocabulary. Neither sink replays old inferences.
 //! Operations and their originating chat invocations share the enclosing
 //! attempt as parent. A tool-owned auxiliary inference nests in its operation.
@@ -17,9 +17,9 @@ use std::{
 };
 
 use opentelemetry::{
-    Context, KeyValue,
+    Context,
     propagation::TextMapPropagator,
-    trace::{SpanKind, Status, TraceContextExt, Tracer, TracerProvider},
+    trace::{TraceContextExt, TracerProvider},
 };
 use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_sdk::{
@@ -122,7 +122,7 @@ impl Active {
 
     fn end_export(&self, outcome: ExportOutcome) {
         if let Some(cx) = &self.remote {
-            end(cx, outcome);
+            remote::end(cx, outcome);
         }
     }
 }
@@ -207,7 +207,7 @@ pub struct Writer {
 
 impl Writer {
     /// Observe new commits with the current local tracing subscriber and
-    /// optional exporter. Only registered tool names enter either sink.
+    /// optional exporter. Only approved, registered tool names enter either sink.
     /// When both sinks are off, the engine skips projection and object reads.
     #[must_use]
     pub fn for_session<'a>(
@@ -227,19 +227,7 @@ impl Writer {
         local: Option<Span>,
     ) -> Self {
         let tracer = exporter.map(|e| e.0.tracer("verona"));
-        let remote = tracer.as_ref().map(|tracer| {
-            start(
-                tracer,
-                &Context::new(),
-                "invoke_agent verona".into(),
-                SpanKind::Internal,
-                [
-                    KeyValue::new("gen_ai.operation.name", "invoke_agent"),
-                    KeyValue::new("gen_ai.agent.name", "verona"),
-                    conversation(id),
-                ],
-            )
-        });
+        let remote = tracer.as_ref().map(|tracer| remote::session(tracer, id));
         Self {
             id,
             tracer,
@@ -274,18 +262,7 @@ impl Writer {
     fn open(&mut self, id: AttemptId, scope: ScopeId, parent: Option<AttemptId>) {
         let parent = self.parent(parent);
         let local = parent.local_child(|| span::attempt_span(id, scope));
-        let remote = self.remote_child(parent, |tracer, cx| {
-            start(
-                tracer,
-                cx,
-                "attempt".into(),
-                SpanKind::Internal,
-                [
-                    KeyValue::new("verona.attempt.id", id.to_string()),
-                    KeyValue::new("verona.scope.id", scope.to_string()),
-                ],
-            )
-        });
+        let remote = self.remote_child(parent, |tracer, cx| remote::attempt(tracer, cx, id, scope));
         self.attempts.insert(id, Active { local, remote });
     }
 
@@ -294,40 +271,16 @@ impl Writer {
         id: OperationId,
         attempt: Option<AttemptId>,
         invocation: Option<InvocationId>,
-        name: Option<String>,
+        label: Option<OperationName>,
     ) {
-        let label = name
-            .as_deref()
-            .and_then(|n| OperationName::registered(n, &self.tools));
-        let (kind, label, name) = match (label, name) {
-            (Some(label), Some(name)) => (OperationKind::Tool, label, name),
-            _ => (
-                OperationKind::Other,
-                OperationName::UNKNOWN,
-                "unknown".into(),
-            ),
+        let (kind, label) = match label {
+            Some(label) => (OperationKind::Tool, label),
+            None => (OperationKind::Other, OperationName::UNKNOWN),
         };
         let parent = self.parent(attempt);
         let local = parent.local_child(|| span::operation_span(id, kind, label));
-        let remote = self.remote_child(parent, |tracer, parent| {
-            let cx = start(
-                tracer,
-                parent,
-                format!("execute_tool {name}"),
-                SpanKind::Internal,
-                [
-                    conversation(self.id),
-                    KeyValue::new("verona.operation.id", id.to_string()),
-                    KeyValue::new("gen_ai.operation.name", "execute_tool"),
-                    KeyValue::new("gen_ai.tool.name", name),
-                    KeyValue::new("gen_ai.agent.name", "verona"),
-                ],
-            );
-            if let Some(id) = invocation {
-                cx.span()
-                    .set_attribute(KeyValue::new("verona.invocation.id", id.to_string()));
-            }
-            cx
+        let remote = self.remote_child(parent, |tracer, cx| {
+            remote::operation(tracer, cx, self.id, id, invocation, label)
         });
         self.operations.insert(id, Pending::new(local, remote));
     }
@@ -349,25 +302,13 @@ impl Writer {
                     attempt,
                     operation,
                 } => {
-                    let (model, provider) = fields::model(&get, config);
+                    let labels = fields::model(&get, config);
                     let parent = operation
                         .and_then(|op| self.operations.get(&op))
                         .map_or_else(|| self.parent(attempt), |op| &op.active);
-                    let local = parent.local_child(|| span::invocation_span(id, &provider, &model));
+                    let local = parent.local_child(|| span::invocation_with_labels(id, labels));
                     let remote = self.remote_child(parent, |tracer, cx| {
-                        start(
-                            tracer,
-                            cx,
-                            format!("chat {model}"),
-                            SpanKind::Client,
-                            [
-                                conversation(self.id),
-                                KeyValue::new("verona.invocation.id", id.to_string()),
-                                KeyValue::new("gen_ai.operation.name", "chat"),
-                                KeyValue::new("gen_ai.provider.name", provider.to_string()),
-                                KeyValue::new("gen_ai.request.model", model.to_string()),
-                            ],
-                        )
+                        remote::invocation(tracer, cx, self.id, id, labels)
                     });
                     self.calls.insert(id, Pending::new(local, remote));
                 }
@@ -388,7 +329,12 @@ impl Writer {
                     request,
                     attempt,
                     invocation,
-                } => self.request(id, attempt, invocation, fields::tool(&get, request)),
+                } => self.request(
+                    id,
+                    attempt,
+                    invocation,
+                    fields::tool(&get, request, &self.tools),
+                ),
                 Change::Settled(id, outcome) => {
                     if let Some(cx) = self.operations.remove(&id) {
                         cx.active.finish(cx.fields.as_ref(), outcome);
@@ -433,41 +379,170 @@ impl Drop for Writer {
     }
 }
 
-fn conversation(id: SessionId) -> KeyValue {
-    KeyValue::new("gen_ai.conversation.id", id.to_string())
-}
+/// The SDK sees only these fixed shapes, even in a process with private
+/// logging enabled. Keep the raw constructor private to this adapter (#1073).
+mod remote {
+    use opentelemetry::{
+        Context, KeyValue,
+        trace::{SpanKind, Status, TraceContextExt, Tracer},
+    };
+    use opentelemetry_sdk::trace::SdkTracer;
+    use verona_log::{ModelLabels, render};
+    use verona_model::id::{AttemptId, InvocationId, OperationId, ScopeId, SessionId};
+    use verona_types::BilledTokens;
 
-fn start<const N: usize>(
-    tracer: &SdkTracer,
-    parent: &Context,
-    name: String,
-    kind: SpanKind,
-    attrs: [KeyValue; N],
-) -> Context {
-    let span = tracer
-        .span_builder(name)
-        .with_kind(kind)
-        .with_attributes(attrs)
-        .start_with_context(tracer, parent);
-    Context::new().with_span(span)
-}
+    use super::{ExportOutcome, OperationName};
 
-fn end(cx: &Context, outcome: ExportOutcome) {
-    let span = cx.span();
-    let value = outcome.as_str();
-    if outcome.is_error() {
-        span.set_attribute(KeyValue::new("error.type", value));
-        span.set_status(Status::error(value));
+    // Never consult the local observer's disclosure policy or correlation key.
+    const STRICT: verona_log::Context = verona_log::Context::strict();
+
+    fn conversation(id: SessionId) -> KeyValue {
+        KeyValue::new("gen_ai.conversation.id", render(&STRICT, &id))
     }
-    span.set_attribute(KeyValue::new("verona.outcome", value));
-    span.end();
+
+    pub(super) fn session(tracer: &SdkTracer, id: SessionId) -> Context {
+        start(
+            tracer,
+            &Context::new(),
+            "invoke_agent verona".into(),
+            SpanKind::Internal,
+            [
+                KeyValue::new("gen_ai.operation.name", "invoke_agent"),
+                KeyValue::new("gen_ai.agent.name", "verona"),
+                conversation(id),
+            ],
+        )
+    }
+
+    pub(super) fn attempt(
+        tracer: &SdkTracer,
+        parent: &Context,
+        id: AttemptId,
+        scope: ScopeId,
+    ) -> Context {
+        start(
+            tracer,
+            parent,
+            "attempt".into(),
+            SpanKind::Internal,
+            [
+                KeyValue::new("verona.attempt.id", render(&STRICT, &id)),
+                KeyValue::new("verona.scope.id", render(&STRICT, &scope)),
+            ],
+        )
+    }
+
+    pub(super) fn operation(
+        tracer: &SdkTracer,
+        parent: &Context,
+        session: SessionId,
+        id: OperationId,
+        invocation: Option<InvocationId>,
+        label: OperationName,
+    ) -> Context {
+        let name = render(&STRICT, &label);
+        let cx = start(
+            tracer,
+            parent,
+            format!("execute_tool {name}"),
+            SpanKind::Internal,
+            [
+                conversation(session),
+                KeyValue::new("verona.operation.id", render(&STRICT, &id)),
+                KeyValue::new("gen_ai.operation.name", "execute_tool"),
+                KeyValue::new("gen_ai.tool.name", name),
+                KeyValue::new("gen_ai.agent.name", "verona"),
+            ],
+        );
+        if let Some(id) = invocation {
+            cx.span()
+                .set_attribute(KeyValue::new("verona.invocation.id", render(&STRICT, &id)));
+        }
+        cx
+    }
+
+    pub(super) fn invocation(
+        tracer: &SdkTracer,
+        parent: &Context,
+        session: SessionId,
+        id: InvocationId,
+        labels: ModelLabels,
+    ) -> Context {
+        let model = render(&STRICT, &labels.model());
+        start(
+            tracer,
+            parent,
+            format!("chat {model}"),
+            SpanKind::Client,
+            [
+                conversation(session),
+                KeyValue::new("verona.invocation.id", render(&STRICT, &id)),
+                KeyValue::new("gen_ai.operation.name", "chat"),
+                KeyValue::new("gen_ai.provider.name", render(&STRICT, &labels.provider())),
+                KeyValue::new("gen_ai.request.model", model),
+            ],
+        )
+    }
+
+    pub(super) fn counts(
+        cx: &Context,
+        input: Option<BilledTokens>,
+        output: Option<BilledTokens>,
+        cache_read: Option<BilledTokens>,
+        cache_write: Option<BilledTokens>,
+    ) {
+        // An unreported or unrepresentable count has no signed OTLP value.
+        let signed = |value: Option<BilledTokens>| value.and_then(|n| i64::try_from(n.get()).ok());
+        cx.span().set_attributes(
+            [
+                signed(input).map(|n| KeyValue::new("gen_ai.usage.input_tokens", n)),
+                signed(output).map(|n| KeyValue::new("gen_ai.usage.output_tokens", n)),
+                signed(cache_read)
+                    .map(|n| KeyValue::new("gen_ai.usage.cache_read.input_tokens", n)),
+                signed(cache_write)
+                    .map(|n| KeyValue::new("gen_ai.usage.cache_write.input_tokens", n)),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+    }
+
+    fn start<const N: usize>(
+        tracer: &SdkTracer,
+        parent: &Context,
+        name: String,
+        kind: SpanKind,
+        attrs: [KeyValue; N],
+    ) -> Context {
+        let span = tracer
+            .span_builder(name)
+            .with_kind(kind)
+            .with_attributes(attrs)
+            .start_with_context(tracer, parent);
+        Context::new().with_span(span)
+    }
+
+    pub(super) fn end(cx: &Context, outcome: ExportOutcome) {
+        let span = cx.span();
+        let value = outcome.as_str();
+        if outcome.is_error() {
+            span.set_attribute(KeyValue::new("error.type", value));
+            span.set_status(Status::error(value));
+        }
+        span.set_attribute(KeyValue::new("verona.outcome", value));
+        span.end();
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Arc, Mutex, PoisonError};
+    use verona_model::id::{IdGen, SequentialIdGen};
 
-    use opentelemetry::Value;
+    use opentelemetry::{
+        Value,
+        trace::{SpanKind, Status},
+    };
     use opentelemetry_sdk::{
         error::OTelSdkResult,
         trace::{SpanData, SpanProcessor},
@@ -505,6 +580,259 @@ mod tests {
             .map(|kv| kv.value.clone())
     }
 
+    impl Ended {
+        fn exporter(&self) -> Exporter {
+            Exporter::new(
+                SdkTracerProvider::builder()
+                    .with_span_processor(self.clone())
+                    .build(),
+            )
+        }
+
+        fn take(&self) -> Vec<SpanData> {
+            std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+    }
+
+    fn attributes(span: &SpanData, expected: &[(&str, Value)]) {
+        assert_eq!(span.attributes.len(), expected.len(), "{span:?}");
+        for (key, value) in expected {
+            assert_eq!(attribute(span, key).as_ref(), Some(value), "{key}");
+        }
+        assert_eq!(span.dropped_attributes_count, 0);
+        assert!(span.events.is_empty() && span.links.is_empty());
+        assert_eq!(span.status, Status::Unset);
+        assert_eq!(span.span_context.trace_state().header(), "");
+    }
+
+    // Also run under actual process disclosure in init::cli::tests. The SDK
+    // processor sees the finished spans without a local writer or scrubber.
+    #[test]
+    pub(crate) fn only_reviewed_metadata_reaches_the_exporter() {
+        for (provider, model, tool, expected) in [
+            (
+                "anthropic",
+                "claude-opus-5-5",
+                "read",
+                ["anthropic", "claude-opus-5-5", "read"],
+            ),
+            (
+                "anthropic",
+                "private-model\n",
+                "private-tool",
+                ["anthropic", "unknown", "unknown"],
+            ),
+            (
+                "private-provider",
+                "claude-opus-5-5",
+                "shell",
+                ["unknown", "unknown", "unknown"],
+            ),
+            (
+                "openai",
+                "claude-opus-5-5",
+                "read",
+                ["openai", "unknown", "read"],
+            ),
+        ] {
+            check_export(provider, model, tool, expected);
+        }
+    }
+
+    fn check_tree([chat, op, work, root]: [&SpanData; 4], parent: &str, expected: [&str; 3]) {
+        let [_, model_label, tool_label] = expected;
+        assert_eq!(root.name, "invoke_agent verona");
+        assert_eq!(work.name, "attempt");
+        assert_eq!(op.name, format!("execute_tool {tool_label}"));
+        assert_eq!(chat.name, format!("chat {model_label}"));
+        assert_eq!(chat.span_kind, SpanKind::Client);
+        for span in [root, work, op] {
+            assert_eq!(span.span_kind, SpanKind::Internal);
+        }
+        let trace = root.span_context.trace_id();
+        assert_eq!(
+            parent,
+            format!("00-{trace}-{}-01", op.span_context.span_id())
+        );
+        for (child, ancestor) in [(chat, op), (op, work), (work, root)] {
+            assert_eq!(child.span_context.trace_id(), trace);
+            assert_eq!(child.parent_span_id, ancestor.span_context.span_id());
+        }
+    }
+
+    fn check_export(provider: &str, model: &str, tool: &str, expected: [&str; 3]) {
+        use serde_json::json;
+        let [_, _, tool_label] = expected;
+        let ids = SequentialIdGen::new();
+        let session = ids.next_id();
+        let attempt = ids.next_id();
+        let scope = ids.next_id();
+        let operation = ids.next_id();
+        let origin = ids.next_id();
+        let call = ids.next_id();
+        let ended = Ended::default();
+        let mut writer = ended
+            .exporter()
+            .writer(session, ["read", "private-tool"].into_iter());
+        let request = ObjectRef::of(b"request");
+        let config = ObjectRef::of(b"config");
+        let resolution = ObjectRef::of(b"resolution");
+        let output = ObjectRef::of(b"output");
+        writer.commit(
+            Batch(vec![
+                Change::Open(attempt, scope, None),
+                Change::Requested {
+                    id: operation,
+                    request,
+                    attempt: Some(attempt),
+                    invocation: Some(origin),
+                },
+            ]),
+            |key| {
+                assert_eq!(key, request);
+                Some(serde_json::to_vec(&json!({"name":tool,"input":"private-arguments"})).unwrap())
+            },
+        );
+        let parent = writer.traceparent(operation).unwrap();
+        writer.commit(Batch(vec![
+            Change::Infer { id: call, config, attempt: None, operation: Some(operation) },
+            Change::Received(call, Some(output)),
+            Change::Settled(operation, Outcome::Cancelled),
+            Change::Close(attempt),
+        ]), |key| {
+            let value = if key == config {
+                json!({"model":model, "role_resolution_ref":resolution, "messages":"private-prompt"})
+            } else if key == resolution {
+                json!({"provider":provider, "key":"private-credential"})
+            } else {
+                assert_eq!(key, output);
+                json!({"blocks":"private-response", "usage": {
+                    "input_tokens":5, "cache_read_tokens":2, "cache_write_tokens":3,
+                    "output_tokens":0, "service_tier":"private-tier",
+                    "server_tool_requests":{"private-server":27}, "reasoning_tokens":0
+                }})
+            };
+            Some(serde_json::to_vec(&value).unwrap())
+        });
+        assert!(writer.traceparent(operation).is_none());
+        drop(writer);
+        let spans = ended.take();
+        let [chat, op, work, root] = spans.as_slice() else {
+            panic!("{spans:?}")
+        };
+        assert!(!format!("{spans:?}").contains("private-"));
+        check_tree([chat, op, work, root], &parent, expected);
+        attributes(
+            root,
+            &[
+                ("gen_ai.operation.name", "invoke_agent".into()),
+                ("gen_ai.agent.name", "verona".into()),
+                ("gen_ai.conversation.id", session.to_string().into()),
+            ],
+        );
+        attributes(
+            work,
+            &[
+                ("verona.attempt.id", attempt.to_string().into()),
+                ("verona.scope.id", scope.to_string().into()),
+            ],
+        );
+        attributes(
+            op,
+            &[
+                ("gen_ai.conversation.id", session.to_string().into()),
+                ("verona.operation.id", operation.to_string().into()),
+                ("verona.invocation.id", origin.to_string().into()),
+                ("gen_ai.operation.name", "execute_tool".into()),
+                ("gen_ai.tool.name", tool_label.to_owned().into()),
+                ("gen_ai.agent.name", "verona".into()),
+                ("verona.outcome", "cancelled".into()),
+            ],
+        );
+        check_invocation(chat, session, call, expected);
+    }
+
+    fn check_invocation(
+        chat: &SpanData,
+        session: SessionId,
+        call: InvocationId,
+        [provider_label, model_label, _]: [&str; 3],
+    ) {
+        attributes(
+            chat,
+            &[
+                ("gen_ai.conversation.id", session.to_string().into()),
+                ("verona.invocation.id", call.to_string().into()),
+                ("gen_ai.operation.name", "chat".into()),
+                ("gen_ai.provider.name", provider_label.to_owned().into()),
+                ("gen_ai.request.model", model_label.to_owned().into()),
+                ("gen_ai.usage.input_tokens", 10_i64.into()),
+                ("gen_ai.usage.cache_read.input_tokens", 2_i64.into()),
+                ("gen_ai.usage.cache_write.input_tokens", 3_i64.into()),
+                ("gen_ai.usage.output_tokens", 0_i64.into()),
+                ("verona.outcome", "ok".into()),
+            ],
+        );
+    }
+
+    #[test]
+    fn missing_objects_and_out_of_range_counts_are_best_effort() {
+        use serde_json::json;
+        let ids = SequentialIdGen::new();
+        let ended = Ended::default();
+        let session = ids.next_id();
+        let mut writer = ended.exporter().writer(session, std::iter::empty());
+        let call = ids.next_id();
+        let config = ObjectRef::of(b"config");
+        let missing = ObjectRef::of(b"missing");
+        let output = ObjectRef::of(b"output");
+        writer.commit(
+            Batch(vec![
+                Change::Infer {
+                    id: call,
+                    config,
+                    attempt: None,
+                    operation: None,
+                },
+                Change::Received(call, Some(output)),
+            ]),
+            |key| {
+                let value = if key == config {
+                    json!({"model":"claude-opus-5-5", "role_resolution_ref":missing})
+                } else if key == output {
+                    json!({"usage": {
+                        "input_tokens":i64::MAX, "cache_read_tokens":1,
+                        "cache_write_tokens":0, "output_tokens":u64::MAX,
+                        "server_tool_requests":"ignored-malformed-object"
+                    }})
+                } else {
+                    assert_eq!(key, missing);
+                    return None;
+                };
+                Some(serde_json::to_vec(&value).unwrap())
+            },
+        );
+        drop(writer);
+        let spans = ended.take();
+        let [chat, _] = spans.as_slice() else {
+            panic!("{spans:?}")
+        };
+        assert_eq!(chat.name, "chat unknown");
+        attributes(
+            chat,
+            &[
+                ("gen_ai.conversation.id", session.to_string().into()),
+                ("verona.invocation.id", call.to_string().into()),
+                ("gen_ai.operation.name", "chat".into()),
+                ("gen_ai.provider.name", "unknown".into()),
+                ("gen_ai.request.model", "unknown".into()),
+                ("gen_ai.usage.cache_read.input_tokens", 1_i64.into()),
+                ("gen_ai.usage.cache_write.input_tokens", 0_i64.into()),
+                ("verona.outcome", "ok".into()),
+            ],
+        );
+    }
+
     #[test]
     fn each_export_outcome_keeps_its_attributes_and_status() {
         let cases = [
@@ -515,27 +843,20 @@ mod tests {
             (ExportOutcome::Detached, "detached", false),
         ];
         let ended = Ended::default();
-        let provider = SdkTracerProvider::builder()
-            .with_span_processor(ended.clone())
-            .build();
-        let tracer = provider.tracer("test");
+        let exporter = ended.exporter();
+        let tracer = exporter.0.tracer("test");
+        let ids = SequentialIdGen::new();
         for (outcome, text, error) in cases {
             assert_eq!(outcome.as_str(), text);
             assert_eq!(outcome.is_error(), error);
-            let cx = start(
-                &tracer,
-                &Context::new(),
-                text.into(),
-                SpanKind::Internal,
-                [],
-            );
-            end(&cx, outcome);
+            let cx = remote::attempt(&tracer, &Context::new(), ids.next_id(), ids.next_id());
+            remote::end(&cx, outcome);
         }
 
         let spans = ended.0.lock().unwrap_or_else(PoisonError::into_inner);
         assert_eq!(spans.len(), cases.len());
         for (span, (_, text, error)) in spans.iter().zip(cases) {
-            assert_eq!(span.name, text);
+            assert_eq!(span.name, "attempt");
             assert_eq!(attribute(span, "verona.outcome"), Some(text.into()));
             if error {
                 assert_eq!(attribute(span, "error.type"), Some(text.into()));

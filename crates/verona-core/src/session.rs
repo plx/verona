@@ -980,6 +980,12 @@ mod tests {
         use verona_telemetry::LogConfig;
 
         let writes = Arc::new(AtomicUsize::new(0));
+        let memory = opentelemetry_sdk::trace::InMemorySpanExporter::default();
+        let exporter = verona_telemetry::export::Exporter::new(
+            opentelemetry_sdk::trace::SdkTracerProvider::builder()
+                .with_simple_exporter(memory.clone())
+                .build(),
+        );
         let count = writes.clone();
         let dispatch = LogConfig {
             filter: Some("verona_telemetry::span=info".into()),
@@ -998,7 +1004,8 @@ mod tests {
             let mut session = Session::create(env.clone()).unwrap();
             let mut other = Session::open(env, session.id()).unwrap();
             session.trace =
-                Writer::for_session(None, session.id(), ["read"].into_iter()).map(Box::new);
+                Writer::for_session(Some(&exporter), session.id(), ["read"].into_iter())
+                    .map(Box::new);
             assert!(session.trace.is_some());
 
             let request = session
@@ -1032,8 +1039,12 @@ mod tests {
             );
             assert_eq!(session.catch_up().unwrap(), 2);
             assert_eq!(writes.load(Ordering::SeqCst), 0);
+            assert_eq!(memory.get_finished_spans().unwrap().len(), 0);
             session.commit(pending).unwrap();
             assert_eq!(writes.load(Ordering::SeqCst), 1);
+            let spans = memory.get_finished_spans().unwrap();
+            assert_eq!(spans.len(), 1);
+            assert_eq!(spans[0].name, "execute_tool read");
         });
     }
 

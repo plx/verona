@@ -1,4 +1,4 @@
-//! Scripted command attempts, parent chats, rejected calls and replay (#263, #631, #1066, #1072).
+//! Scripted command attempts, parent chats, rejected calls and replay (#263, #631, #1066, #1072, #1073).
 
 use super::*;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
@@ -112,8 +112,8 @@ proptest::proptest! {
         let ids = SequentialIdGen::new();
         let session = ids.next_id();
         let (exporter, memory) = collector();
-        let mut writer = exporter.writer(session, ["known"].into_iter());
-        let request = br#"{"name":"known","arguments":{"text":"private-argument"}}"#;
+        let mut writer = exporter.writer(session, ["read"].into_iter());
+        let request = br#"{"name":"read","arguments":{"text":"private-argument"}}"#;
         let mut pending = Vec::new();
         let mut parents = std::collections::BTreeSet::new();
         let transfer = |operation_id, to| Payload::OperationTransferred(OperationDisposition {
@@ -162,7 +162,7 @@ proptest::proptest! {
             let spans = memory.get_finished_spans().unwrap();
             assert_eq!(spans.len(), index + 1);
             let span = &spans[index];
-            assert_eq!(span.name, "execute_tool known");
+            assert_eq!(span.name, "execute_tool read");
             assert_eq!(attr(span, "verona.operation.id"), Some(operation_id.to_string()));
             assert_eq!(attr(span, "verona.outcome").as_deref(), Some(outcome));
             assert!(!format!("{span:?}").contains("private-"));
@@ -319,18 +319,19 @@ async fn resuming_an_unobserved_session_traces_only_new_work_and_propagates_its_
     assert!(!format!("{spans:?}").contains("private-"));
     assert!(spans.iter().all(|span| span.events.is_empty()));
     let root = one(&spans, "invoke_agent verona");
-    let chats: Vec<_> = spans.iter().filter(|s| s.name == "chat scripted").collect();
+    let chats: Vec<_> = spans.iter().filter(|s| s.name == "chat unknown").collect();
     assert_eq!(chats.len(), 2);
     for (chat, index) in chats.iter().zip([0, 2]) {
         assert_eq!(chat.parent_span_id, root.span_context.span_id());
         let chat_id = attr(chat, "verona.invocation.id").unwrap();
         assert_eq!(local[index]["span"]["invocation_id"], chat_id);
     }
-    // Registration preserves the kind. Local logs omit the configured server.
+    // Registration preserves the kind. Neither sink names the configured server.
     assert_eq!(local[1]["span"]["operation_name"], "unknown");
     assert!(!format!("{local:?}").contains(&name));
-    let tool = one(&spans, &format!("execute_tool {name}"));
-    assert_eq!(attr(tool, "gen_ai.tool.name"), Some(name));
+    assert!(!format!("{spans:?}").contains(&name));
+    let tool = one(&spans, "execute_tool unknown");
+    assert_eq!(attr(tool, "gen_ai.tool.name").as_deref(), Some("unknown"));
     assert_eq!(attr(tool, "gen_ai.conversation.id"), Some(id.to_string()));
     assert_eq!(
         attr(tool, "verona.operation.id"),
@@ -400,7 +401,7 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
     let attempt = one(&spans, "attempt");
     let local = local_events(&f);
     assert_local_tree(&local, id, attempt, recorded);
-    let change = one(&spans, "execute_tool change");
+    let change = one(&spans, "execute_tool unknown");
     let finish = one(&spans, "execute_tool scope_finish");
     assert_eq!(attr(root, "gen_ai.conversation.id"), Some(id.to_string()));
     assert_eq!(attempt.parent_span_id, root.span_context.span_id());
@@ -413,15 +414,15 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
         assert_eq!(op.parent_span_id, attempt.span_context.span_id());
         assert_eq!(attr(op, "verona.outcome").as_deref(), Some("ok"));
     }
-    let chats: Vec<_> = spans.iter().filter(|s| s.name == "chat scripted").collect();
+    let chats: Vec<_> = spans.iter().filter(|s| s.name == "chat unknown").collect();
     assert_eq!(chats.len(), 3);
     assert_eq!(chats[0].parent_span_id, attempt.span_context.span_id());
     assert_eq!(chats[1].parent_span_id, attempt.span_context.span_id());
     assert_eq!(chats[2].parent_span_id, root.span_context.span_id());
     for (key, expected) in [
-        ("gen_ai.provider.name", "scripted"),
+        ("gen_ai.provider.name", "unknown"),
         ("gen_ai.operation.name", "chat"),
-        ("gen_ai.request.model", "scripted"),
+        ("gen_ai.request.model", "unknown"),
     ] {
         assert_eq!(attr(chats[0], key).as_deref(), Some(expected), "{key}");
     }

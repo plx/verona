@@ -26,7 +26,7 @@ words.
   `INFO`, named and fielded as `span::names` and `span::fields` list
   (`crates/verona-telemetry/src/span.rs`). A span records only its own id;
   parents show the rest. `ModelLabels` checks the recorded provider
-  [registration key](../../GLOSSARY.md#provider) and model for local logs.
+  [registration key](../../GLOSSARY.md#provider) and model for both sinks.
   `InvocationFields` binds typed late setters to one invocation. Its
   `input_tokens` includes billed cache reads and writes.
 - **Span outcome**: `Outcome` (`crates/verona-telemetry/src/span.rs`): `ok`,
@@ -35,7 +35,7 @@ words.
   or `detached`, the two values `ExportOutcome`
   (`crates/verona-telemetry/src/export.rs`) adds to these three.
 - **Operation kind**: `OperationKind`: `tool`, `script`, `job` or `other`.
-  A registered request has kind `tool`. The local `OperationName` keeps
+  A registered request has kind `tool`. Both sinks use `OperationName` to keep
   only reviewed registered spellings. Other names become `unknown`.
   An unregistered request has kind `other`.
 - **Export writer**: `export::Writer`, one per live session, opens and ends
@@ -46,7 +46,8 @@ words.
   ([core glossary](../verona-core/GLOSSARY.md)).
 - **Exporter** behavior is configured by `Exporter::otlp`. It sends spans to
   one `OtlpEndpoint`, an alias for `HttpEndpoint<Otlp>` checked when the
-  host or CLI parses the URL.
+  host or CLI parses the URL. The private `export::remote` adapter limits
+  names and attributes to reviewed metadata even during development disclosure.
 - **Trace parent**: `Writer::traceparent`, the W3C `traceparent` of one live
   operation's exported span, which the scheduler hands to the tool
   (`crates/verona-core/src/scheduler.rs`).

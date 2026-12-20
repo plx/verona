@@ -28,7 +28,7 @@
 //!   execution. `kind` is an [`OperationKind`]. Only registered, reviewed
 //!   tool names appear in `operation_name`. JSON reserves `name` for the span.
 //! - [`ModelLabels`] checks provider and model spellings as a pair. Unapproved
-//!   provider, model and operation names become `unknown` in local logs.
+//!   provider, model and operation names become `unknown` locally and in OTLP.
 //! - `outcome` is an [`Outcome`]: `ok`, `error`, or `cancelled`.
 //!
 //! The names and fields are also exported as constants in [`names`] and
@@ -258,12 +258,20 @@ pub struct InvocationFields {
 }
 
 /// Opens the `invocation` span. The provider is its registration key.
+#[must_use]
 pub fn invocation_span(
     invocation_id: InvocationId,
     provider: &ProviderId,
     model: &ModelId,
 ) -> (Span, InvocationFields) {
-    let labels = ModelLabels::new(provider, model);
+    invocation_with_labels(invocation_id, ModelLabels::new(provider, model))
+}
+
+/// The committed writer selects one reviewed pair for both sinks (#1073).
+pub(crate) fn invocation_with_labels(
+    invocation_id: InvocationId,
+    labels: ModelLabels,
+) -> (Span, InvocationFields) {
     let (span, fields) = verona_log::span!(INFO, "invocation";
         invocation_id, provider = labels.provider(), model = labels.model(),
         outcome: Outcome, input_tokens: BilledTokens, output_tokens: BilledTokens);
