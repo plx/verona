@@ -117,15 +117,23 @@ pub(super) fn run(
 
     // Native tracing receives the same approved output, prepared before
     // measurement. The facade pays for projection on each enabled call.
+    let reverse = std::env::args_os().skip(1).any(|arg| arg == "--reverse");
     macro_rules! compare {
-        ($case:literal, $level:ident, $native:expr, $input:expr) => {
-            sample($case, "native", Level::$level, &batch(|| {
+        ($case:literal, $level:ident, $native:expr, $input:expr) => {{
+            let native = batch(|| {
                 tracing::event!(Level::$level, message = "sample", value = black_box($native));
-            }))?;
-            sample($case, "facade", Level::$level, &batch(|| {
+            });
+            let facade = batch(|| {
                 vl::event!($level, "sample"; value = black_box($input));
-            }))?;
-        };
+            });
+            let mut pair: [(&str, &dyn Fn(u32)); 2] = [("native", &native), ("facade", &facade)];
+            if reverse {
+                pair.reverse();
+            }
+            for (name, repeat) in pair {
+                sample($case, name, Level::$level, repeat)?;
+            }
+        }};
     }
 
     let evaluations = Cell::new(0);
