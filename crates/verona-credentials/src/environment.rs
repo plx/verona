@@ -49,6 +49,16 @@ impl SecretEnvironment {
     /// applying child overrides. Only credentials go to the redactor.
     pub fn scrub(&self, command: &mut Command) {
         command.env_remove(verona_types::LOG_PRIVATE_ENV_VAR);
+        // Command accepts override names containing '='. At process launch
+        // only the prefix is the name. Remove those explicit entries too.
+        let overrides: Vec<_> = command
+            .get_envs()
+            .filter(|(name, value)| value.is_some() && verona_types::is_log_private_env_var(name))
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        for name in overrides {
+            command.env_remove(name);
+        }
         for name in self.names() {
             command.env_remove(name);
         }
@@ -75,6 +85,40 @@ impl SecretEnvironment {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test checks explicit child environment entries without spawning"
+    )]
+    fn disclosure_overrides_are_removed_before_the_child_sees_assignments() {
+        let policy = SecretEnvironment::default();
+        let reserved = verona_types::LOG_PRIVATE_ENV_VAR;
+        let other = format!("{reserved}_OTHER");
+        let alias = format!("{reserved}=synthetic");
+        let mixed = alias.to_ascii_lowercase();
+        for inherit in [true, false] {
+            let mut command = Command::new("fixture");
+            if !inherit {
+                command.env_clear();
+            }
+            command
+                .env(reserved, "1")
+                .env(&alias, "1")
+                .env(&mixed, "1")
+                .env(&other, "ok");
+            policy.scrub(&mut command);
+            let remains = |name: &str| {
+                command
+                    .get_envs()
+                    .any(|(key, value)| key == name && value.is_some())
+            };
+            assert!(!remains(reserved));
+            assert!(!remains(&alias));
+            assert_eq!(remains(&mixed), !cfg!(windows));
+            assert!(remains(&other));
+        }
+    }
 
     #[test]
     #[expect(

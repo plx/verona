@@ -690,6 +690,7 @@ mod tests {
         }
         let spec = spec
             .env(verona_types::LOG_PRIVATE_ENV_VAR, "1")
+            .env(format!("{}=alias", verona_types::LOG_PRIVATE_ENV_VAR), "1")
             .env("VERONA_FIXTURE_NORMAL", "retained");
         let output = run(&spec, pending()).await.unwrap();
         assert!(output.success());
@@ -862,6 +863,7 @@ mod tests {
                     .env("ANTHROPIC_API_KEY", "fixture-only")
                     .env("VERONA_FIXTURE_ALIAS", "fixture-only")
                     .env(verona_types::LOG_PRIVATE_ENV_VAR, "1")
+                    .env(format!("{}=alias", verona_types::LOG_PRIVATE_ENV_VAR), "1")
                     .env(verona_types::LOG_ENV_VAR, "debug")
                     .env("VERONA_FIXTURE_NORMAL", "retained");
             },
@@ -872,6 +874,8 @@ mod tests {
         assert_eq!(envs[OsStr::new("ANTHROPIC_API_KEY")], None);
         assert_eq!(envs[OsStr::new("VERONA_FIXTURE_ALIAS")], None);
         assert_eq!(envs[OsStr::new(verona_types::LOG_PRIVATE_ENV_VAR)], None);
+        let alias = format!("{}=alias", verona_types::LOG_PRIVATE_ENV_VAR);
+        assert_eq!(envs[OsStr::new(&alias)], None);
         assert_eq!(
             envs[OsStr::new(verona_types::LOG_ENV_VAR)],
             Some(OsStr::new("debug"))

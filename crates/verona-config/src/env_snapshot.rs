@@ -259,11 +259,18 @@ mod tests {
     fn disclosure_is_never_looked_up_as_a_base_url() {
         let neighbor = "VERONA_LOG_PRIVATE_OTHER";
         let alias = "verona_log_private";
-        let vars = [verona_types::LOG_PRIVATE_ENV_VAR, alias, neighbor];
+        let malformed = format!("{}=alias", verona_types::LOG_PRIVATE_ENV_VAR);
+        let vars = [
+            verona_types::LOG_PRIVATE_ENV_VAR,
+            alias,
+            neighbor,
+            &malformed,
+        ];
         let snapshot = EnvSnapshot::from_lookup(
             None,
             |name| {
                 assert_ne!(name, verona_types::LOG_PRIVATE_ENV_VAR);
+                assert_ne!(name, malformed);
                 if cfg!(windows) {
                     assert_ne!(name, alias);
                 }
