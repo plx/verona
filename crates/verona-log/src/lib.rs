@@ -28,6 +28,7 @@
 
 mod context;
 mod correlation;
+mod emit;
 pub mod policy;
 mod render;
 mod scalar;
@@ -184,12 +185,19 @@ macro_rules! render_message {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::{
+        emit::{Field, check_target, field},
         number::{Number, number},
         render::{Message, text},
     };
-    pub use verona_log_macros::render_as;
+    pub mod log {
+        pub use ::log::{Level, log, log_enabled};
+    }
+    pub mod tracing {
+        pub use ::tracing::{Level, event};
+    }
     #[cfg(feature = "test-support")]
     pub use verona_log_macros::render_message;
+    pub use verona_log_macros::{event, log, render_as};
 }
 #[cfg(test)]
 mod tests {

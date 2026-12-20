@@ -11,10 +11,14 @@ publish.workspace = true
 [lib]
 proc-macro = true
 
+[features]
+test-support = []
+
 [dependencies]
 proc-macro2 = { workspace = true, features = ["proc-macro"] }
 quote = { workspace = true, features = ["proc-macro"] }
 syn = { workspace = true, features = ["proc-macro"] }
+unicode-general-category.workspace = true
 
 [lints]
 workspace = true

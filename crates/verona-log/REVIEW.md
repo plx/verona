@@ -21,6 +21,11 @@ Apply the [root checklist](../../REVIEW.md) first.
 - Does the first use leave the host free to install strict privacy once?
   Try a race with independent callers. Check the actual release build
   with all features as well as the default debug build.
+- What reaches the first observer before scrubbing? Check level, target,
+  source location, native JSON counts, disabled and repeated bindings,
+  and the reserved `verona_types::CONTENT_TARGET` prefix. Check plain
+  log and global bridging in separate processes. Neither `tracing/log`
+  nor `tracing/log-always` may enter the feature graph.
 - Is the result owned, even for borrowed temporaries? Check native
   scalars, a failed child whose parent ignores the failure, complete
   replacements near both byte limits and bounded visits for empty and

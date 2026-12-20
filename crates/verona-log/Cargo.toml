@@ -10,15 +10,21 @@ publish.workspace = true
 
 [features]
 dev-disclosure = []
-test-support = []
+test-support = ["verona-log-macros/test-support"]
 
 [dependencies]
 blake3 = { workspace = true, features = ["zeroize"] }
 getrandom.workspace = true
+log.workspace = true
 secrecy.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 verona-types.workspace = true
 verona-log-macros.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

@@ -3,15 +3,14 @@
 use std::collections::BTreeMap;
 
 use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::{
     Error, Ident, Result, Token,
-    ext::IdentExt,
     parse::{Parse, ParseStream},
 };
 
 use crate::{
-    binding::Binding,
+    binding::{Binding, Projection, reject_metadata},
     local,
     template::{self, Kind, Piece},
 };
@@ -31,6 +30,7 @@ pub(crate) struct Message {
 
 impl Parse for Message {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
+        reject_metadata(input)?;
         let literal = template::literal(input, "message template")?;
         if !input.is_empty() && !input.peek(Token![,]) && !input.peek(Token![;]) {
             return Err(input.error("expected one string literal followed by named bindings"));
@@ -44,7 +44,7 @@ impl Parse for Message {
                 break;
             }
             let binding: Binding = input.parse()?;
-            let name = binding.name.unraw().to_string();
+            let name = binding.name.to_string();
             if names.insert(name.clone(), args.len()).is_some() {
                 return Err(Error::new(
                     binding.name.span(),
@@ -91,12 +91,21 @@ impl Parse for Message {
 }
 
 impl Message {
-    pub(crate) fn expand(&self, facade: &TokenStream, cx: &Ident) -> TokenStream {
+    pub(crate) fn has_binding(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
+    pub(crate) fn expand(&self, facade: &TokenStream, cx: &impl ToTokens) -> TokenStream {
         let buffer = quote!(#facade::__private::Message);
         let message = &self.buffer;
         let bindings = self.arguments.iter().map(|arg| {
             let slot = &arg.local;
-            let projection = arg.binding.value.project(facade, cx, arg.numeric);
+            let kind = if arg.numeric {
+                Projection::Number
+            } else {
+                Projection::Text
+            };
+            let projection = arg.binding.value.project(facade, cx, kind);
             let span = arg.binding.name.span();
             quote_spanned!(span=> let #slot = #projection;)
         });

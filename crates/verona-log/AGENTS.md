@@ -4,12 +4,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Ownership
 
-- Keep projection and traversal in `crates/verona-log/src/render.rs`,
-  primitive implementations in `crates/verona-log/src/scalar.rs` and
-  installation in `crates/verona-log/src/context.rs`. Leave environment
-  reads, subscribers, sinks and final scrubbing to `verona-telemetry`.
-- Use the same transition table in `crates/verona-log/src/policy.rs`
-  for the compiler proofs and `Classification::resolve`.
+- Under `crates/verona-log/src/` keep projection in `render.rs`,
+  primitives in `scalar.rs` and installation in `context.rs`. Leave
+  environment reads, subscribers, sinks and scrubbing to `verona-telemetry`.
+- Use one table in `policy.rs` for proofs and `Classification::resolve`.
+- Convert approved fields in `emit.rs`. Call native tracing once.
+  Keep `log!` explicit and the bridge one-way from log to tracing.
 - Parse bindings in `verona-log-macros`. Check numeric types in
   `crates/verona-log/src/number.rs` against the same visible scalar
   used by plain slots.
@@ -19,16 +19,15 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- Require explicit opt-in. Never infer approval from formatting,
-  serialization, errors or dereferencing. Preserve the referent's policy
-  when borrowing or forwarding generic values.
+- Require explicit opt-in, never inferred from formatting, serialization,
+  errors or dereferencing. Preserve the referent's policy through wrappers.
 - Require a reason to make a private value public. This promotion also
   applies in release builds. Keep sensitive values sensitive.
 - Check strategy changes separately, even when restricting visibility.
   Require a reason unless the strategy stays the same or changes to mask.
   Check capabilities on defaults and requests.
-- Keep full masking available for every `T: Loggable` without calling
-  value hooks. Propagate writer failures so partial output can be discarded.
+- Mask any `T: Loggable` without value hooks. Propagate writer failures
+  so the renderer discards partial output.
 - Recurse through `Visible::child` so each value pays for a visit and
   gets its own policy. Keep replacements and escaped characters whole.
   Preserve a scalar's exact Rust width until presentation.
@@ -48,10 +47,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- Exercise the policy table in `crates/verona-log/tests/policy.rs` and
-  keep compiler examples beside the interfaces in `crates/verona-log/src/`.
-- Test restarts and failed entropy in fresh processes in
-  `crates/verona-log/src/context/tests.rs`.
+- Test policy in `crates/verona-log/tests/policy.rs`. Keep compiler
+  examples beside the interfaces. Test restarts and failed entropy in
+  fresh processes in `crates/verona-log/src/context/tests.rs`.
 - `cargo test -p verona-log`
 - `cargo test -p verona-log --all-features`
 - `cargo clippy -p verona-log --all-targets -- -D warnings`

@@ -1,4 +1,4 @@
-//! Compile the public macros from an independent, renamed consumer (#1059).
+//! Compile the public macros from an independent, renamed consumer (#1059, #1062).
 
 use std::process::Command;
 

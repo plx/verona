@@ -8,7 +8,7 @@ words.
 
 - **Content**: prompt text, model output, and tool input and output
   (`crates/verona-telemetry/src/init.rs`). Only `record_content` logs it, at
-  `TRACE` on the `verona::content` target (`CONTENT_TARGET`), and only when
+  `TRACE` on `verona::content` (`verona_types::CONTENT_TARGET`), and only when
   `LogConfig::log_content` is set. At `info` and above, use
   `ContentSummary`, which shows only bytes and lines.
 - **Redaction hook**: a `Redact` that checks each formatted event before any
