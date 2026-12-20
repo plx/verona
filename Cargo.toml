@@ -264,6 +264,7 @@ verona-decision = { path = "crates/verona-decision" }
 verona-exec = { path = "crates/verona-exec" }
 verona-hooks = { path = "crates/verona-hooks" }
 verona-instructions = { path = "crates/verona-instructions" }
+verona-log-macros = { path = "crates/verona-log-macros" }
 verona-lsp = { path = "crates/verona-lsp" }
 verona-mcp = { path = "crates/verona-mcp" }
 verona-model = { path = "crates/verona-model" }
@@ -399,9 +400,8 @@ proptest = "1.12.0"
 bolero = "0.12"
 tempfile = "3.27.0"
 insta = { version = "1.49.0", features = ["json", "redactions"] }
-# Source convention checks (crates/verona-core/tests/conventions/). All three
-# are already in Cargo.lock through serde_derive and other proc macros.
-# span-locations gives each finding a line number.
+# Source convention checks and logging macros. span-locations gives
+# each finding a line number. Only the macros require proc-macro support.
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "printing", "visit"] }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 quote = { version = "1.0.47", default-features = false }

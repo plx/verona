@@ -1,0 +1,15 @@
+# Glossary: verona-log-macros
+
+See [logging](../../GLOSSARY.md#logging) for the shared vocabulary and
+[privacy rules](../verona-log/GLOSSARY.md#terms) for policy terms.
+
+## Terms
+
+- A **binding** names one expression and the request applied to it.
+  A bare identifier supplies both the name and the expression.
+- A **modifier** selects visibility or fallback in the enclosing macro.
+  It has no independent expansion.
+- A **slot** is a named occurrence in the decoded template. Several
+  slots may present the same binding's single projection.
+- A **numeric directive** follows a slot name and a colon. It chooses
+  the presentation of a visible number. Replacements keep their spelling.

@@ -25,3 +25,7 @@ Apply the [root checklist](../../REVIEW.md) first.
   scalars, a failed child whose parent ignores the failure, complete
   replacements near both byte limits and bounded visits for empty and
   hidden children. Check escaping with a visible sibling after truncation.
+- Do all occurrences of a binding use one projection? Check a mismatched
+  `Numeric` implementation, signed widths, a literal with controls and
+  a repeated marker at the message limit. Exercise the offline compiler
+  fixtures under `crates/verona-log/tests/ui` with a renamed dependency.

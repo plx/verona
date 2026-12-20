@@ -4,6 +4,7 @@
 //! A request for more disclosure must be legal for that exact type. The caller
 //! cannot obtain the writers or turn a denied request into a printable value.
 //! Credentials and raw content stay outside this interface.
+//! [`render_as!`] applies an explicit request to one value (#1059).
 //!
 //! [`render`] takes an explicit [`Context`]. [`current`] reads the strict
 //! fallback until a host calls [`install_strict`]. No subscriber is required.
@@ -164,6 +165,58 @@ macro_rules! reference {
 
 reference!(&T);
 reference!(&mut T);
+
+mod number;
+pub use number::{Float, Integer, Numeric, Primitive};
+
+/// Render one value under a checked request without dispatch.
+///
+/// Use `private!` to restrict a value or `sensitive!` to mask it even under
+/// development disclosure. `fallback!` changes only the hidden strategy.
+/// A `public!` promotion needs a nonblank literal reason and can disclose in
+/// release builds. A sensitive value cannot be promoted.
+///
+/// ```
+/// use verona_log::{Context, render_as};
+/// let context = Context::strict();
+/// let mode = "tcp";
+/// assert_eq!(render_as!(context, public!(mode, "Only tcp or unix")), "tcp");
+/// assert_eq!(render_as!(context, sensitive!(42)), "[REDACTED]");
+/// ```
+#[macro_export]
+macro_rules! render_as {
+    ($($input:tt)*) => { $crate::__private::render_as!($crate $($input)*) };
+}
+
+/// Render one literal message in tests, without an event or subscriber.
+///
+/// Bind each name explicitly. Double braces produce literal braces.
+/// Visible numbers accept widths 1–64, optional zero padding, integer
+/// bases `b o x X` with optional `#` or fractional precision 0–16.
+/// Repeated slots present the same owned projection.
+///
+/// ```
+/// use verona_log::{Context, render_message};
+/// let n = 42_u16;
+/// assert_eq!(render_message!(Context::strict(), "{n} ({n:04X})", n), "42 (002A)");
+/// ```
+#[cfg(feature = "test-support")]
+#[macro_export]
+macro_rules! render_message {
+    ($($input:tt)*) => { $crate::__private::render_message!($crate $($input)*) };
+}
+
+/// Expansion support. Use the public facade macros.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::{
+        number::{Number, number},
+        render::{Message, text},
+    };
+    pub use verona_log_macros::render_as;
+    #[cfg(feature = "test-support")]
+    pub use verona_log_macros::render_message;
+}
 
 #[cfg(test)]
 mod tests {

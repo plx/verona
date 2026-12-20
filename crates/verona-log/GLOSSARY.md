@@ -22,6 +22,9 @@ The representation traits live in `crates/verona-log/src/lib.rs`.
 
 - **Approved text** is what `Loggable::write_visible` writes to `Visible`.
   `Placeholder` provides a separate static sentinel.
+- A **numeric projection** (`Numeric` in `src/number.rs`) promises one
+  native scalar of a specific type. A [numeric directive](../verona-log-macros/GLOSSARY.md#terms)
+  applies only when that scalar is visible and matches the promise.
 - **Correlation input** (`CorrelationInput`) supplies a stable domain and
   writes canonical identity components to a `CorrelationWriter`.
   Both writers return `RenderResult`. A failed write invalidates the value.
