@@ -243,6 +243,27 @@ impl Redact for SecretList {
 }
 
 /// Logging configuration, normally filled in from flags and config files.
+///
+/// A trace directive can show a [size summary](ContentSummary). The raw
+/// content switch and emitter were retired together (#908, #1074).
+///
+/// ```
+/// use verona_telemetry::init;
+/// let config = init::LogConfig { filter: Some("trace".into()), ..Default::default() };
+/// let summary = init::ContentSummary::new("input");
+/// ```
+///
+/// ```compile_fail,E0560
+/// use verona_telemetry::init;
+/// let config = init::LogConfig { log_content: true, ..Default::default() };
+/// let summary = init::ContentSummary::new("input");
+/// ```
+///
+/// ```compile_fail,E0425
+/// use verona_telemetry::init;
+/// let config = init::LogConfig { filter: Some("trace".into()), ..Default::default() };
+/// let summary = init::record_content("prompt", "input");
+/// ```
 #[derive(Clone, Debug)]
 pub struct LogConfig {
     /// Filter directives from a command-line flag. These win over everything
