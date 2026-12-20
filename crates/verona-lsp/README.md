@@ -52,6 +52,8 @@ Every request names a local file so Verona can select the workspace, language an
 
 For a position-based operation, Verona resolves the named declaration with the server's document outline or uses a unique whole-name match. To select a specific textual match, add `"occurrence": 2` for the second occurrence in source order. Lines and UTF-16 columns in the output start at one. End positions are exclusive.
 
+For `code_actions`, Verona sends the server diagnostics that overlap the selected symbol. A diagnostic that ends where the symbol starts or starts where it ends is adjacent and stays out of the request. A point diagnostic counts at the first character and anywhere inside the symbol. A point at the exclusive end stays out, even at the end of the file.
+
 For call hierarchies, `path` and `range` locate each returned symbol. The ranges in `call_sites` belong to `caller_path`. An outgoing call can point to a callee declared in another file. If the caller has more than 200 sites for that call, `call_sites_truncated` is true.
 
 Verona checks the `lsp` and `read` rules for the requested file. It filters returned locations to readable workspace files and withholds an edit proposal if any of its targets are inaccessible. The tool returns untrusted evidence. It never executes a server command or applies the suggested changes. To use a proposal, have Verona make the change through its ordinary editing tools and permission checks.

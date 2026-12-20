@@ -109,6 +109,31 @@ async fn handshake_sync_indexing_and_server_requests() {
 }
 
 #[tokio::test]
+async fn incremental_ranges_end_at_the_previous_utf16_eof() {
+    let mut client = fixture().await;
+    let uri: Uri = "file:///workspace/positions".parse().unwrap();
+    let text = "🚩 def greet\r\nbody\rheading\n🍵 target";
+    client.open(uri.clone(), "plaintext", text.into()).unwrap();
+    for (next, line, character) in [
+        ("end\n", 3, 9),
+        ("end\r", 1, 0),
+        ("end\r\n", 1, 0),
+        ("", 1, 0),
+        ("done", 0, 0),
+    ] {
+        client.replace(&uri, next.into()).unwrap();
+        let snapshot = client.request::<Probe>(json!("snapshot")).await.unwrap();
+        let last = snapshot["events"].as_array().unwrap().last().unwrap();
+        assert_eq!(last[0], "textDocument/didChange");
+        assert_eq!(
+            last[1]["contentChanges"][0],
+            json!({"range":{"start":{"line":0,"character":0},"end":{"line":line,"character":character}},"text":next})
+        );
+    }
+    client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn request_ids_survive_out_of_order_replies_cancellation_timeout_and_disconnect() {
     let client = fixture().await;
     let (first, second) = tokio::join!(

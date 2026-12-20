@@ -31,10 +31,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Symbol tool**: `SymbolTool`, the `lsp` tool (`NAME`). The model names a
   symbol and an optional occurrence, never a position. Locations outside
   the call's read filter are hidden, and no operation applies an edit.
-- **Position**: an LSP `Position` counts lines from 0 and columns in UTF-16
-  code units. The tool shows `line` and `column` from 1, with the column
-  still in UTF-16 code units (`span`,
-  `crates/verona-lsp/src/symbols/positions.rs`).
+- A **position** in LSP counts lines and UTF-16 columns from 0. The symbol
+  tool and edit diagnostics display both from 1 (`display`,
+  `crates/verona-lsp/src/position.rs`). Range ends are exclusive.
 - **Edit diagnostics**: `EditDiagnostics`
   (`crates/verona-lsp/src/diagnostics.rs`) compares a `Baseline` taken before
   an edit with the settled diagnostics after it, and reports the new ones as a

@@ -109,6 +109,8 @@ The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifec
 
 Set `lsp.tools = true` in host settings to enable [symbol queries](../crates/verona-lsp/README.md#symbol-queries) in new sessions. This is independent of diagnostic mode and defaults to false. Project settings cannot enable it.
 
+For `code_actions`, Verona includes diagnostics that overlap the selected symbol and skips adjacent ranges. Point diagnostics count from the symbol's start up to its exclusive end. Symbol previews and edit diagnostics both show one-based lines and UTF-16 columns.
+
 ### Provider endpoints
 
 Anthropic Messages, OpenAI Responses, Open Responses, Chat Completions,

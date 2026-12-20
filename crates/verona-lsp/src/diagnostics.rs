@@ -12,6 +12,7 @@ use verona_types::Millis;
 
 use crate::client::ClientError;
 use crate::manager::{Manager, ManagerError};
+use crate::position::display;
 use crate::registry::Registry;
 
 /// How a host exposes new diagnostics after an edit.
@@ -321,11 +322,8 @@ fn difference(
         .map(|d| {
             let (_, _, severity, message) = identity(d);
             let text: String = message.chars().take(512).collect();
-            format!(
-                "{}:{} {severity}: {text}",
-                u64::from(d.range.start.line) + 1,
-                u64::from(d.range.start.character) + 1
-            )
+            let (line, column) = display(d.range.start);
+            format!("{line}:{column} {severity}: {text}")
         })
         .collect();
     Report {

@@ -9,6 +9,7 @@ use verona_tools::result::ToolError;
 
 use super::{Arguments, unavailable};
 use crate::client::Client;
+use crate::position::{advance, display};
 
 pub(super) struct Symbol {
     pub name: String,
@@ -19,10 +20,8 @@ pub(super) struct Symbol {
 
 pub(super) fn span(range: Range) -> Value {
     let position = |p: Position| {
-        json!({
-            "line":u64::from(p.line)+1,
-            "column":u64::from(p.character)+1
-        })
+        let (line, column) = display(p);
+        json!({"line":line, "column":column})
     };
     json!({"start":position(range.start),"end":position(range.end)})
 }
@@ -123,8 +122,7 @@ fn find(
     inside: Option<Range>,
 ) -> Result<Range, ToolError> {
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    let width = u32::try_from(name.encode_utf16().count())
-        .map_err(|_| ToolError::invalid_arguments("The symbol name is too long."))?;
+    let overflow = || ToolError::failed("The source position exceeds u32.");
     let mut found = None;
     let mut seen = 0;
     let mut previous = 0;
@@ -135,14 +133,15 @@ fn find(
         {
             continue;
         }
-        advance(&mut position, &text[previous..index]);
-        previous = index;
-        let end = Position::new(position.line, position.character + width);
-        if inside.is_some_and(|r| position < r.start || end > r.end) {
+        let start = advance(position, &text[previous..index]).ok_or_else(overflow)?;
+        let end = advance(start, name).ok_or_else(overflow)?;
+        previous = index + name.len();
+        position = end;
+        if inside.is_some_and(|r| start < r.start || end > r.end) {
             continue;
         }
         seen += 1;
-        let range = Range::new(position, end);
+        let range = Range::new(start, end);
         if occurrence == Some(seen) {
             return Ok(range);
         }
@@ -153,23 +152,6 @@ fn find(
     found.ok_or_else(|| {
         ToolError::invalid_arguments("No such symbol or occurrence in the source file.")
     })
-}
-
-fn advance(position: &mut Position, text: &str) {
-    let mut cr = false;
-    for c in text.chars() {
-        match c {
-            '\n' if cr => {}
-            '\r' | '\n' => {
-                position.line += 1;
-                position.character = 0;
-            }
-            // A character outside the Basic Multilingual Plane takes two
-            // UTF-16 code units.
-            _ => position.character += if u32::from(c) > 0xFFFF { 2 } else { 1 },
-        }
-        cr = c == '\r';
-    }
 }
 
 #[cfg(test)]
