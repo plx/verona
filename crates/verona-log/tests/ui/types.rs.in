@@ -2,8 +2,8 @@
 
 mod extension;
 use extension::Extension;
-use renamed::policy::{Rules, Sensitive};
-use renamed::{Context, Loggable, RenderResult, Visible, render_as, render_message};
+use __FACADE__::policy::{Rules, Sensitive};
+use __FACADE__::{Context, Loggable, RenderResult, Visible, render_as, render_message};
 
 struct Classified<T>(T);
 
@@ -15,7 +15,7 @@ impl<T> Loggable for Classified<T> {
     }
 }
 
-impl<T> renamed::Placeholder for Classified<T> {
+impl<T> __FACADE__::Placeholder for Classified<T> {
     const PLACEHOLDER: &'static str = "<classified>";
 }
 
@@ -61,6 +61,6 @@ fn main() {
         let _ = render_message!(ctx, "{f:04X}", sensitive!(f)); //~ E0277 integer
         let _ = render_message!(ctx, "{private:08}", private); //~ E0277 numeric
         let _ = render_message!(ctx, "{a:04x}", a = sensitive!(alias)); //~ E0277 numeric
-        let _ = renamed::public!(private, "No standalone modifier"); //~ E0433 `public`
+        let _ = __FACADE__::public!(private, "No standalone modifier"); //~ E0433 `public`
     }
 }

@@ -1,6 +1,6 @@
 //! Each rejected form must point to its own call site (#1059).
 
-use renamed::{Context, render_as, render_message};
+use __FACADE__::{Context, render_as, render_message};
 
 fn main() {
     let ctx = Context::strict();

@@ -1,0 +1,7 @@
+//! Message rendering is test support, even for a downstream debug build (#1059).
+
+fn main() {
+    let ctx = __FACADE__::Context::strict();
+    let _ = __FACADE__::render_as!(ctx, 42);
+    let _ = __FACADE__::render_message!(ctx, "ok"); //~ E0433 `render_message`
+}

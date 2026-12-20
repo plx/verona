@@ -25,7 +25,7 @@ def compile_cases(root, target, action, cases, features):
         cmd.extend(["--features", features])
     for name in cases:
         cmd.extend(["--bin", name])
-        source = HERE / (name + ".rs")
+        source = root / "src" / "bin" / (name + ".rs")
         for line, text in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
             if "//~" in text:
                 expected[source.name, line] = text.split("//~")[1].strip().split(" ", 1)
@@ -75,7 +75,7 @@ def compile_cases(root, target, action, cases, features):
     if built and action == "build":
         binary = Path(built["executable"])
         subprocess.run([binary], check=True)
-        if REASON not in (HERE / "pass.rs").read_bytes():
+        if REASON not in (root / "src" / "bin" / "pass.rs").read_bytes():
             raise SystemExit("the positive consumer is missing the disclosure reason")
         if REASON in binary.read_bytes():
             raise SystemExit("the disclosure reason reached the optimized consumer")
@@ -93,8 +93,13 @@ def main():
         root = Path(tmp)
         bins = root / "src" / "bin"
         bins.mkdir(parents=True)
-        for source in HERE.glob("*.rs"):
-            shutil.copyfile(source, bins / source.name)
+        # These templates are inputs to a separate Cargo consumer. Vary
+        # the alias with this checkout to catch any fixed expansion path.
+        facade = "logging_" + checkout
+        for template in HERE.glob("*.rs.in"):
+            source = template.read_text(encoding="utf-8").replace("__FACADE__", facade)
+            (bins / template.stem).write_text(source, encoding="utf-8")
+        shutil.copyfile(HERE / "extension.rs", bins / "extension.rs")
         shutil.copyfile(Path(metadata["workspace_root"]) / "Cargo.lock", root / "Cargo.lock")
         # Only optimize the downstream code, keeping the dependencies cached.
         (root / "Cargo.toml").write_text(f"""
@@ -105,10 +110,10 @@ version = "0.0.0"
 edition = "2024"
 
 [dependencies]
-renamed = {{ package = "verona-log", path = {json.dumps(str(CRATE), ensure_ascii=False)} }}
+{facade} = {{ package = "verona-log", path = {json.dumps(str(CRATE), ensure_ascii=False)} }}
 
 [features]
-messages = ["renamed/test-support"]
+messages = ["{facade}/test-support"]
 
 [profile.dev.package.logging-consumer]
 opt-level = 2
