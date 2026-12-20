@@ -115,7 +115,7 @@ pub struct ConfinedShell {
 }
 
 /// The model's arguments to the shell tool.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ShellArgs {
     command: String,
@@ -123,8 +123,9 @@ struct ShellArgs {
     cwd: Option<String>,
     #[serde(default)]
     timeout_ms: Option<Millis<1>>,
-    #[serde(default)]
-    description: Option<String>,
+    // Validate the user-facing description without logging it.
+    #[serde(default, rename = "description")]
+    _description: Option<String>,
     #[serde(default)]
     egress: Option<String>,
 }
@@ -441,11 +442,8 @@ impl Tool for ShellTool {
         if let Some(cwd) = args.cwd.filter(|cwd| !cwd.is_empty()) {
             spec = spec.cwd(cwd);
         }
-        tracing::debug!(
-            operation = %ctx.operation_id(),
-            description = args.description.as_deref().unwrap_or_default(),
-            ?timeout,
-            "running a shell command"
+        verona_log::debug!("running a shell command";
+            operation = ctx.operation_id(), timeout_ns = timeout
         );
         ctx.report_progress(
             Progress::new(0.0)
@@ -781,6 +779,10 @@ mod tests {
         let cases = [
             (json!({}), "missing field `command`"),
             (json!({"command": "  "}), "`command` must not be empty"),
+            (
+                json!({"command": "ls", "description": false}),
+                "expected a string",
+            ),
             (
                 json!({"command": "ls", "timeout_ms": 0}),
                 "invalid value: integer `0`, expected a whole number of milliseconds, at least 1",

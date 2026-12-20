@@ -366,7 +366,7 @@ pub fn long_lived_command(
 }
 
 /// Why the command ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, verona_log::Loggable)]
 pub enum Outcome {
     /// The main process exited on its own.
     Completed,
@@ -534,7 +534,9 @@ pub async fn run(
         Outcome::TimedOut | Outcome::Cancelled => spec.kill_grace,
     };
     if let Err(error) = verona_process::terminate(child.as_mut(), grace).await {
-        tracing::debug!(%error, "killing the process tree failed; it may have exited");
+        verona_log::debug!("killing the process tree failed; it may have exited";
+            outcome, grace_ns = grace, error
+        );
     }
     let status = child.wait().await.map_err(ProcessError::Wait)?;
 
@@ -542,7 +544,9 @@ pub async fn run(
     let joined = if let Ok(joined) = tokio::time::timeout(DRAIN_GRACE, &mut capture).await {
         joined
     } else {
-        tracing::debug!("output pipes still open after the process tree ended; stopping capture");
+        verona_log::debug!("output pipes still open after the process tree ended; stopping capture";
+            outcome, timeout_ns = DRAIN_GRACE
+        );
         let _ = stop_capture.send(());
         capture.await
     };
@@ -568,7 +572,7 @@ async fn until(deadline: Option<Instant>) {
 /// or closes stdin early is not an error.
 async fn feed_stdin(mut pipe: ChildStdin, bytes: Vec<u8>) {
     if let Err(error) = pipe.write_all(&bytes).await {
-        tracing::debug!(%error, "stopped writing stdin");
+        verona_log::debug!("stopped writing stdin"; stream = output::StandardStream::Stdin, error);
     }
 }
 

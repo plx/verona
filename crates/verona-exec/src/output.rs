@@ -255,6 +255,14 @@ fn is_continuation(byte: u8) -> bool {
     byte & 0xC0 == 0x80
 }
 
+/// Identify a pipe in a diagnostic without recording any bytes from it.
+#[derive(verona_log::Loggable)]
+pub(crate) enum StandardStream {
+    Stdin,
+    Stdout,
+    Stderr,
+}
+
 /// Whether stdout and stderr are captured apart or together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CaptureMode {
@@ -311,7 +319,9 @@ where
                     Ok(0) => stdout = None,
                     Ok(n) => first.push(&out_buf[..n]),
                     Err(error) => {
-                        tracing::warn!(%error, "reading stdout failed; ending its capture");
+                        verona_log::warn!("reading stdout failed; ending its capture";
+                            stream = StandardStream::Stdout, error
+                        );
                         stdout = None;
                     }
                 }
@@ -325,7 +335,9 @@ where
                     Ok(0) => stderr = None,
                     Ok(n) => sink.push(&err_buf[..n]),
                     Err(error) => {
-                        tracing::warn!(%error, "reading stderr failed; ending its capture");
+                        verona_log::warn!("reading stderr failed; ending its capture";
+                            stream = StandardStream::Stderr, error
+                        );
                         stderr = None;
                     }
                 }
@@ -505,6 +517,41 @@ mod tests {
         assert_eq!(both.total_bytes(), 6);
         let text = both.to_lossy_string();
         assert!(text.contains("out") && text.contains("err"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn pump_keeps_each_stream_up_to_its_read_failure() {
+        use std::{
+            io,
+            pin::Pin,
+            task::{Context, Poll},
+        };
+
+        struct Failed;
+        impl AsyncRead for Failed {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                _: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                Poll::Ready(Err(io::Error::other("private read detail")))
+            }
+        }
+
+        let (_stop_tx, stop) = oneshot::channel();
+        let streams = pump(
+            Some((&b"before stdout failure"[..]).chain(Failed)),
+            Some((&b"before stderr failure"[..]).chain(Failed)),
+            CaptureMode::Separate,
+            OutputLimit::default(),
+            stop,
+        )
+        .await;
+        let CapturedStreams::Separate { stdout, stderr } = streams else {
+            panic!("expected separate streams");
+        };
+        assert_eq!(stdout.to_bytes(), b"before stdout failure");
+        assert_eq!(stderr.to_bytes(), b"before stderr failure");
     }
 
     #[tokio::test]

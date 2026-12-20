@@ -33,8 +33,8 @@ async fn custom_and_builtin_keys_are_absent_from_children_and_scrubbed_from_outp
     Mock::given(header("x-api-key", "fixture-resolved-token")).respond_with(|req: &wiremock::Request| {
         let input: Value = req.body_json().unwrap();
         let response = if input["messages"].as_array().unwrap().len() == 1 {
-            // The log receives the tool description. The shell reads only
-            // synthetic values from the fixture directory.
+            // The description must stay out of the event, including its
+            // ordinary text that credential scrubbing would leave behind.
             let arguments = json!({
                 "command": "printf 'env=<%s,%s,%s> normal=<%s>\\n' \"$WORK_PROVIDER_KEY\" \"$ANTHROPIC_API_KEY\" \"$OPENROUTER_API_KEY\" \"$NORMAL\"; cat fixture-values",
                 "description": "log-check fixture-log-token"
@@ -103,6 +103,18 @@ async fn custom_and_builtin_keys_are_absent_from_children_and_scrubbed_from_outp
     assert!(!content.contains("fixture-resolved-token"));
     assert_storage_scrubbed(&home.join("data"), b"fixture-resolved-token");
     let logs = fs::read_to_string(log).unwrap();
-    assert!(logs.contains("log-check [REDACTED]"), "{logs}");
+    let mut starts = logs
+        .lines()
+        .filter(|line| line.contains("running a shell command"));
+    let start = starts.next().expect("shell debug event");
+    assert!(starts.next().is_none(), "{logs}");
+    assert!(
+        start.contains("DEBUG") && start.contains("verona_exec::shell_tool"),
+        "{start}"
+    );
+    assert!(!logs.contains("log-check"), "{logs}");
+    assert!(start.contains(r#"operation="opn_"#), "{start}");
+    let timeout = verona_exec::shell_tool::DEFAULT_TIMEOUT.as_nanos();
+    assert!(start.contains(&format!("timeout_ns={timeout}")), "{start}");
     assert!(!logs.contains("fixture-log-token"));
 }
