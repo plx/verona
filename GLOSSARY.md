@@ -580,8 +580,11 @@ converts with `as_digest` and `From`, never by copying bytes.
   `Serialize`. Its `Debug` prints the shared `REDACTED` marker, `[REDACTED]`.
 - `CredentialHeader` (`crates/verona-provider/src/http.rs`) builds a sensitive
   header from a nonblank secret, either raw or with the `Bearer ` prefix.
-- The OAuth `Record` (`crates/verona-credentials/src/oauth.rs`) holds tokens
-  in `String` fields that it zeroes on drop, and does not implement `Debug`.
+- The OAuth `Record` (`crates/verona-credentials/src/oauth.rs`) holds
+  access and refresh tokens as `Secret`. Its field serializers preserve
+  the native vault's JSON strings.
+- The host gives Monty a `SnapshotKey` dedicated to authenticating script
+  snapshots. Clones share one allocation. The last drop zeroes its storage.
 - `Scrubber` (`crates/verona-types/src/secret/scrubber.rs`) stores literal,
   JSON-escaped and `Debug`-escaped spellings as `Secret`. A named credential
   may have any nonblank length. An inferred value needs at least eight bytes.
@@ -590,7 +593,6 @@ converts with `as_digest` and `From`, never by copying bytes.
   Each type's `Debug` shows only a count for its secrets.
 - `string_id!` and `validated_string!` are not for secrets: both derive
   `Debug` and display the value.
-- #755 tracks the remaining work on OAuth records and the Monty snapshot key.
 
 ### Error messages and chains
 
@@ -993,6 +995,7 @@ by line, so every row keeps this format:
 | Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
 | An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |
 | Provider key or bearer token | `Secret` | `crates/verona-types/src/secret.rs` |  | no `Display` or `Serialize` |  |
+| Host key for Monty snapshots | `SnapshotKey` | `crates/verona-script/src/monty/snapshot.rs` |  | no `Display` or `Serialize` |  |
 | Secret matching in text and bytes | `Scrubber` | `crates/verona-types/src/secret/scrubber.rs` |  |  |  |
 | Credential header scheme | `CredentialHeader` | `crates/verona-provider/src/http.rs` |  |  |  |
 | Name a stored credential or OAuth grant is filed under | `CredentialName` | `crates/verona-credentials/src/keychain.rs` |  | 1 to 120 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit, such as `openai` |  |

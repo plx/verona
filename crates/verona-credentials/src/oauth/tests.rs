@@ -490,6 +490,16 @@ fn token_records_round_trip_through_the_native_vault_byte_for_byte() {
 }
 
 #[test]
+fn a_legacy_grant_can_omit_the_refresh_field() {
+    let stored = r#"{"client_id":"id","token_url":"https://issuer.example/token","access_token":"synthetic"}"#;
+    let record: Record = serde_json::from_str(stored).unwrap();
+    assert!(record.refresh_token.is_none());
+    assert_eq!(record.access_token.expose_secret(), "synthetic");
+    let encoded = serde_json::to_value(&record).unwrap();
+    assert_eq!(encoded.get("refresh_token"), Some(&serde_json::Value::Null));
+}
+
+#[test]
 fn records_keep_whole_seconds_and_freshness_compares_milliseconds() {
     let client = OAuthClient::new("id", "https://ISSUER.example:443/token?tenant=1").unwrap();
     let response = |refresh: bool| -> BasicTokenResponse {

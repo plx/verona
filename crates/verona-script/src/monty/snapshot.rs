@@ -34,6 +34,18 @@ impl fmt::Debug for SnapshotKey {
     }
 }
 
+#[test]
+fn cloned_snapshot_keys_share_one_allocation_until_the_last_drop() {
+    let key = SnapshotKey::new(Box::new([7; blake3::KEY_LEN]));
+    let clone = key.clone();
+    let storage = Arc::downgrade(&key.0);
+    assert!(Arc::ptr_eq(&key.0, &clone.0));
+    drop(key);
+    assert_eq!(storage.strong_count(), 1);
+    drop(clone);
+    assert!(storage.upgrade().is_none());
+}
+
 fn version() -> String {
     format!("{MONTY_VERSION}+verona.1")
 }

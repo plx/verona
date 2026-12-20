@@ -14,8 +14,9 @@ to `verona-credentials`.
   `KeySource` variant.
 - A key stays in `verona_types::secret::Secret` until a request header or a
   child's environment. A copy made while trimming is zeroed (`non_blank`).
-  Today the OAuth `Record` holds its tokens as `String`, zeroed only in its
-  `Drop` (#755).
+  The OAuth `Record` holds both tokens in `Secret`. Only its field
+  serializers expose them to the vault. The OAuth client takes an owned
+  string at refresh.
 - Stored names stay byte-identical, or every stored credential is lost:
   the keychain service `org.verona.credentials.<BLAKE3 of the canonical
   directory>` (`Directory::open`), the `backend` markers `keychain-v1` and
