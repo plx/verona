@@ -601,8 +601,10 @@ converts with `as_digest` and `From`, never by copying bytes.
 - `Scrubber` (`crates/verona-types/src/secret/scrubber.rs`) stores literal,
   JSON-escaped and `Debug`-escaped spellings as `Secret`. A named credential
   may have any nonblank length. An inferred value needs at least eight bytes.
-  Telemetry's `SecretList` shares one scrubber behind a lock. The cassette
-  `Redactor` uses a separate copy for each exchange, including binary bodies.
+  Telemetry's `SecretList` shares one scrubber behind a lock. Log sinks call
+  `Scrubber::redact_log` to include checked strings before and after human
+  field quoting. The cassette `Redactor` uses a separate copy for each
+  exchange, including binary bodies.
   Each type's `Debug` shows only a count for its secrets.
 - `StreamScrubber` checks the original bytes across chunk boundaries.
   The longer of the marker and the longest spelling bounds its lookahead.

@@ -4,11 +4,12 @@
 //! escaped character, scalar or replacement) may cross a truncation boundary.
 //! Message assembly (#1059) preserves each projected slot as a whole.
 //! Collection traversal (#1058) shares these limits with other descendants.
+//! The scrubber uses the same character escapes (#1162).
 
 use std::borrow::Cow;
 use std::fmt;
 
-use verona_types::secret::REDACTED;
+use verona_types::{log_escape, secret::REDACTED};
 
 use crate::{
     Context, Loggable, RenderResult,
@@ -77,7 +78,9 @@ where
         Decision::Hidden(Strategy::Mask | Strategy::Fixed) => {
             let sentinel = policy::replacement::<T, R>();
             Some(Cow::Borrowed(
-                if sentinel.is_empty() || sentinel.len() > TEXT_BYTES || sentinel.contains(control)
+                if sentinel.is_empty()
+                    || sentinel.len() > TEXT_BYTES
+                    || sentinel.contains(|ch| log_escape(ch, None).is_some())
                 {
                     REDACTED
                 } else {
@@ -176,8 +179,8 @@ impl Message {
             if self.0.exhausted {
                 break;
             }
-            if control(ch) {
-                self.0.append(&ch.escape_debug().to_string());
+            if let Some(escape) = log_escape(ch, None) {
+                self.0.append(&escape.to_string());
             } else {
                 self.0.append(ch.encode_utf8(&mut [0; 4]));
             }
@@ -291,8 +294,8 @@ impl<'a> Visible<'a> {
             if self.truncated || self.output.exhausted {
                 break;
             }
-            if control(ch) || quote.is_some_and(|q| ch == q || ch == '\\') {
-                self.fragment(&ch.escape_debug().to_string());
+            if let Some(escape) = log_escape(ch, quote) {
+                self.fragment(&escape.to_string());
             } else {
                 self.fragment(ch.encode_utf8(&mut [0; 4]));
             }
@@ -477,12 +480,6 @@ impl<'a, 'out> Child<'a, 'out> {
     {
         self.0.write_child::<T, R>(value)
     }
-}
-
-// Keep line separators and direction overrides out of human log lines too.
-fn control(ch: char) -> bool {
-    ch.is_control()
-        || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 #[cfg(test)]

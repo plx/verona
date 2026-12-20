@@ -144,6 +144,12 @@ pub trait Redact: fmt::Debug + Send + Sync {
     /// changed.
     fn redact<'a>(&self, line: &'a str) -> Cow<'a, str>;
 
+    /// Redact a complete human log line. Existing hooks receive the line
+    /// through [`Self::redact`] once.
+    fn redact_human<'a>(&self, line: &'a str) -> Cow<'a, str> {
+        self.redact(line)
+    }
+
     /// Redact a complete JSON event. Existing hooks receive the formatted
     /// line once through [`Self::redact`]. The sink substitutes a fixed
     /// redacted event if the result is not a single JSON object.
@@ -155,9 +161,9 @@ pub trait Redact: fmt::Debug + Send + Sync {
 /// A [`Redact`] hook that replaces known secret values with
 /// [`verona_types::secret::REDACTED`].
 ///
-/// Each secret is matched as written and in the escaped forms the formatters
-/// produce: JSON string escaping and Rust `Debug` escaping, so a secret with
-/// a quote, backslash, or control character is still caught.
+/// Match each registered value as written and with JSON and Rust `Debug`
+/// escaping. At log sinks also match the complete checked text, including nested
+/// strings and the outer quoting on human fields (#1162).
 /// For JSON sinks, match the decoded string values in events and spans.
 /// Preserve field names, native numbers and booleans, and the formatter's
 /// timestamp and level. The human formatter supplies a single text line.
@@ -228,6 +234,10 @@ impl SecretList {
 impl Redact for SecretList {
     fn redact<'a>(&self, line: &'a str) -> Cow<'a, str> {
         self.read().redact(line)
+    }
+
+    fn redact_human<'a>(&self, line: &'a str) -> Cow<'a, str> {
+        self.read().redact_log(line)
     }
 
     fn redact_json<'a>(&self, line: &'a str) -> Cow<'a, str> {
@@ -632,7 +642,7 @@ impl<W: Write> RedactingWriter<'_, W> {
         // bytes from bypassing the hook.
         let text = String::from_utf8_lossy(&buf);
         let output = match self.format {
-            LogFormat::Human => redactor.redact(&text),
+            LogFormat::Human => redactor.redact_human(&text),
             LogFormat::Json => json::checked(redactor.redact_json(&text), &text),
         };
         self.inner.write_all(output.as_bytes())

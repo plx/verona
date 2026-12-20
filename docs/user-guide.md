@@ -1033,10 +1033,13 @@ new process generates a fresh key.
 
 The built-in scrubber replaces known credentials with `[REDACTED]`.
 It checks text logs as a whole and JSON strings after decoding escapes,
-including strings in the current span and its parents. A short credential
-can mask unrelated text. In JSON, field names, numbers, booleans and the
-formatter's timestamp and level keep their original meaning. Exact
-matching cannot reliably find a transformed or truncated credential.
+including strings in the current span and its parents. It also checks
+for the complete spelling produced when the logging facade escapes
+controls or quotes a nested string, even if the human formatter quotes
+that text again. A short credential can mask unrelated text. In JSON,
+field names, numbers, booleans and the formatter's timestamp and level
+keep their original meaning. Exact matching cannot reliably find other
+transformations or a truncated credential.
 
 A custom redaction hook supplied by a library host sees each formatted
 event before the sink writes it. If the hook returns malformed JSON or
