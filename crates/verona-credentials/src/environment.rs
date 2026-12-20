@@ -54,16 +54,16 @@ impl SecretEnvironment {
     }
 
     /// Visit configured environment credentials for a host's output redactor.
-    /// Empty values do not represent credentials.
-    pub fn visit_values(&self, source: &impl EnvSource, mut add: impl FnMut(&str)) {
+    /// Skip blanks. Include both original and trimmed spellings when they differ.
+    pub fn visit_values(&self, source: &impl EnvSource, mut add: impl FnMut(&Secret)) {
         for name in self.names() {
-            if let Some(value) = source.var(name)
-                && !value.trim().is_empty()
+            if let Some(value) = source.var(name).map(Secret::new)
+                && !value.is_blank()
             {
-                let value = Secret::new(value);
-                add(value.expose_secret());
-                if value.expose_secret().trim() != value.expose_secret() {
-                    add(value.expose_secret().trim());
+                add(&value);
+                let raw = value.expose_secret();
+                if raw.trim() != raw {
+                    add(&Secret::new(raw.trim()));
                 }
             }
         }
@@ -91,13 +91,14 @@ mod tests {
         let policy = SecretEnvironment::from_config(&config);
         let env = BTreeMap::from([
             ("WORK_TOKEN".into(), " fake short token ".into()),
+            ("ANTHROPIC_API_KEY".into(), "   ".into()),
             ("OPENROUTER_API_KEY".into(), "unused fixture".into()),
             ("SUBQUADRATIC_API_TOKEN".into(), "snap fixture".into()),
             ("SUBQ_API_KEY".into(), "snap alias".into()),
             ("NORMAL".into(), "keep".into()),
         ]);
         let mut known = Vec::new();
-        policy.visit_values(&env, |v| known.push(v.to_owned()));
+        policy.visit_values(&env, |v| known.push(v.expose_secret().to_owned()));
         assert_eq!(
             known,
             [

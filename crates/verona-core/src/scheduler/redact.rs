@@ -109,6 +109,7 @@ fn redact_json(secrets: &SecretList, value: &mut Value) {
 mod tests {
     use super::*;
     use verona_tools::result::FileDiff;
+    use verona_types::secret::Secret;
 
     proptest::proptest! {
         #[test]
@@ -119,7 +120,7 @@ mod tests {
             let repeated = vec![secret.as_str(); copies].join(";");
             let marker = vec![REDACTED; copies].join(";");
             let secrets = SecretList::new();
-            secrets.add_credential(&secret);
+            secrets.add_credential(&Secret::new(secret.as_str()));
             let output = ToolResult::text(format!("before {repeated} after"))
                 .with_structured(serde_json::json!([{secret.clone(): [repeated]}]));
             let clean = result(&secrets, output);
@@ -139,7 +140,7 @@ mod tests {
             }
         }
         let secrets = SecretList::new();
-        secrets.add_credential("demo");
+        secrets.add_credential(&Secret::new("demo"));
         let safe = BASE64_STANDARD.encode(b"safe bytes");
         let raw = BASE64_STANDARD.encode(b"binary credential: demo");
         let mut pdf =
@@ -177,7 +178,7 @@ mod tests {
     #[test]
     fn redact_structured_keys_text_rendering_and_embedded_image_metadata() {
         let secrets = SecretList::new();
-        secrets.add_credential("fake_token");
+        secrets.add_credential(&Secret::new("fake_token"));
         let input = ToolResult::new(vec![
             ToolContent::text("a fake_token b"),
             ToolContent::image(
@@ -213,7 +214,7 @@ mod tests {
         use crate::r#loop::{FIXTURE_SECRET, every_tool_output};
 
         let secrets = SecretList::new();
-        secrets.add_credential(FIXTURE_SECRET);
+        secrets.add_credential(&Secret::new(FIXTURE_SECRET));
         let content = vec![
             ToolContent::text("text [REDACTED]"),
             // The image's decoded bytes hold the credential, so it is withheld.

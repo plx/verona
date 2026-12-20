@@ -11,11 +11,10 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   ([GLOSSARY.md](GLOSSARY.md))
 - Every sink that `LogConfig::build_inner` creates wraps its writer in
   `Redacting`, so the `Redact` hook sees each line before the sink does, and a
-  new sink does too. `SecretList` matches each secret as written, JSON-escaped
-  and `Debug`-escaped; a formatter that escapes another way adds its form.
-  Credentials go in through `add_credential`, because `add` ignores values
-  shorter than `MIN_LEN` (8 bytes). Today `SecretList` keeps the values as
-  `String` and is one of three scrubbers (#755).
+  new sink does too. `SecretList` uses `verona_types::secret::Scrubber` to
+  match literal, JSON-escaped and `Debug`-escaped values. A formatter that
+  escapes another way adds its form there. Credentials go in through
+  `add_credential`, because `add` ignores values shorter than eight bytes.
   ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - The OTLP export does not pass through the `Redact` hook, so it sends only
   listed metadata: ids, registered tool names, provider and model names,

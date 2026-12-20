@@ -67,7 +67,7 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
-use verona_types::secret::REDACTED;
+use verona_types::secret::{REDACTED, Scrubber, Secret};
 
 use crate::env;
 
@@ -113,10 +113,6 @@ pub const DEFAULT_REDACTED_HEADERS: [&str; 10] = [
 /// Query parameters redacted by [`Redactor::default`].
 pub const DEFAULT_REDACTED_QUERY_PARAMS: [&str; 6] =
     ["key", "api_key", "api-key", "apikey", "access_token", "sig"];
-
-/// Values of redacted headers and query parameters shorter than this are not
-/// also scrubbed from bodies, so a short value cannot redact ordinary text.
-const MIN_LEARNED_SECRET_LEN: usize = 8;
 
 /// Hop-by-hop and transport headers that are neither forwarded nor recorded.
 const SKIPPED_REQUEST_HEADERS: [&str; 10] = [
@@ -351,21 +347,20 @@ impl Body {
 
 /// Decides what is removed from a recording.
 ///
-/// Values of redacted headers and query parameters become [`REDACTED`]. Each
-/// such value that is at least eight bytes long, and the token after the
-/// scheme in values such as `Bearer <token>`, is also scrubbed from every
-/// other header, the path, and the bodies of the same exchange, so a key the
-/// upstream echoes back does not leak. Explicit [`Redactor::secret`]s are
-/// scrubbed everywhere. Scrubbing works chunk by chunk, so a secret split
-/// across two response chunks is not caught.
+/// Values of redacted headers and query parameters become [`REDACTED`].
+/// Values and tokens after a scheme such as `Bearer` are also scrubbed
+/// from the path, other headers and bodies of this exchange when they have
+/// at least eight bytes. [`Redactor::secret`] also registers short credentials.
+/// [`Scrubber`] matches literal and escaped spellings chunk by chunk, so a
+/// secret split across two response chunks is not caught.
 ///
 /// Its `Debug` output names the redacted headers and query parameters but
 /// shows only how many explicit secrets there are, never their values.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Redactor {
     headers: BTreeSet<String>,
     query_params: BTreeSet<String>,
-    secrets: Vec<String>,
+    secrets: Scrubber,
 }
 
 impl Default for Redactor {
@@ -381,7 +376,7 @@ impl Default for Redactor {
                 .iter()
                 .map(|name| (*name).to_owned())
                 .collect(),
-            secrets: Vec::new(),
+            secrets: Scrubber::default(),
         }
     }
 }
@@ -417,13 +412,10 @@ impl Redactor {
         self
     }
 
-    /// Also scrubs `value` wherever it appears. An empty value is ignored.
+    /// Also scrubs `value` wherever it appears. Blank values are ignored.
     #[must_use]
     pub fn secret(mut self, value: impl Into<String>) -> Self {
-        let value = value.into();
-        if !value.is_empty() {
-            self.secrets.push(value);
-        }
+        self.secrets.add_credential(&Secret::new(value));
         self
     }
 
@@ -448,19 +440,18 @@ impl Redactor {
         headers: &HeaderMap,
         body: &[u8],
     ) -> (RecordedRequest, Scrubber) {
-        let mut learned = Vec::new();
+        let mut scrubber = self.secrets.clone();
         for (name, value) in headers {
             if self.redacts_header(name.as_str()) {
-                learn_secret(&mut learned, &String::from_utf8_lossy(value.as_bytes()));
+                learn_secret(&mut scrubber, &String::from_utf8_lossy(value.as_bytes()));
             }
         }
-        let path = self.redact_query(path_and_query, &mut learned);
-        let scrubber = Scrubber::new(&self.secrets, learned);
+        let path = self.redact_query(path_and_query, &mut scrubber);
         let request = RecordedRequest {
             method: method.as_str().to_owned(),
-            path: scrubber.text(&path),
+            path: scrubber.redact(&path).into_owned(),
             headers: self.headers(headers, &SKIPPED_REQUEST_HEADERS, &scrubber),
-            body: Body::from_bytes(&scrubber.bytes(body)),
+            body: Body::from_bytes(&scrubber.redact_bytes(body)),
         };
         (request, scrubber)
     }
@@ -493,14 +484,16 @@ impl Redactor {
                 let value = if self.redacts_header(name.as_str()) {
                     REDACTED.to_owned()
                 } else {
-                    scrubber.text(&String::from_utf8_lossy(value.as_bytes()))
+                    scrubber
+                        .redact(&String::from_utf8_lossy(value.as_bytes()))
+                        .into_owned()
                 };
                 (name.as_str().to_owned(), value)
             })
             .collect()
     }
 
-    fn redact_query(&self, path_and_query: &str, learned: &mut Vec<String>) -> String {
+    fn redact_query(&self, path_and_query: &str, scrubber: &mut Scrubber) -> String {
         let Some((path, query)) = path_and_query.split_once('?') else {
             return path_and_query.to_owned();
         };
@@ -510,8 +503,8 @@ impl Redactor {
                 // Names are compared decoded, so `%61pi_key` is `api_key`, and
                 // both spellings of the value are scrubbed elsewhere.
                 Some((key, value)) if self.redacts_query_param(&percent_decode(key)) => {
-                    learn_secret(learned, value);
-                    learn_secret(learned, &percent_decode(value));
+                    learn_secret(scrubber, value);
+                    learn_secret(scrubber, &percent_decode(value));
                     format!("{key}={REDACTED}")
                 }
                 _ => pair.to_owned(),
@@ -550,80 +543,12 @@ fn percent_decode(input: &str) -> String {
 
 /// Remembers a redacted value, and the token after its scheme, so they can
 /// be scrubbed from the rest of the exchange.
-fn learn_secret(learned: &mut Vec<String>, value: &str) {
+fn learn_secret(scrubber: &mut Scrubber, value: &str) {
     let value = value.trim();
-    learned.push(value.to_owned());
+    scrubber.add(value);
     if let Some((_scheme, token)) = value.rsplit_once(' ') {
-        learned.push(token.to_owned());
+        scrubber.add(token);
     }
-}
-
-/// Replaces secrets with [`REDACTED`] in one exchange.
-///
-/// Its `Debug` output shows only how many secrets it holds.
-#[derive(Clone, Default)]
-struct Scrubber {
-    /// Longest first, so a secret that contains another is replaced whole.
-    secrets: Vec<Vec<u8>>,
-}
-
-impl fmt::Debug for Scrubber {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Scrubber")
-            .field("secrets", &self.secrets.len())
-            .finish()
-    }
-}
-
-impl Scrubber {
-    fn new(explicit: &[String], learned: Vec<String>) -> Self {
-        let mut secrets: Vec<Vec<u8>> = explicit
-            .iter()
-            .filter(|secret| !secret.is_empty())
-            .cloned()
-            .chain(
-                learned
-                    .into_iter()
-                    .filter(|secret| secret.len() >= MIN_LEARNED_SECRET_LEN),
-            )
-            .map(String::into_bytes)
-            .collect();
-        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-        secrets.dedup();
-        Self { secrets }
-    }
-
-    fn bytes(&self, input: &[u8]) -> Vec<u8> {
-        let mut output = input.to_vec();
-        for secret in &self.secrets {
-            output = replace_all(&output, secret, REDACTED.as_bytes());
-        }
-        output
-    }
-
-    fn text(&self, input: &str) -> String {
-        // Secrets and the replacement are both UTF-8, so the result is too.
-        String::from_utf8_lossy(&self.bytes(input.as_bytes())).into_owned()
-    }
-}
-
-/// `haystack` with every occurrence of the non-empty `needle` replaced.
-fn replace_all(haystack: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return haystack.to_vec();
-    }
-    let mut output = Vec::with_capacity(haystack.len());
-    let mut rest = haystack;
-    while !rest.is_empty() {
-        if rest.starts_with(needle) {
-            output.extend_from_slice(with);
-            rest = &rest[needle.len()..];
-        } else {
-            output.push(rest[0]);
-            rest = &rest[1..];
-        }
-    }
-    output
 }
 
 /// How replay matches incoming requests to recorded ones.
@@ -956,7 +881,7 @@ impl RecordState {
             Err(message) => {
                 // Record the 502 the client saw, so replay fails the same
                 // way and a retry that followed still lines up.
-                let message = scrubber.text(&message);
+                let message = scrubber.redact(&message).into_owned();
                 lock(&self.interactions)[index].response = RecordedResponse {
                     status: StatusCode::BAD_GATEWAY.as_u16(),
                     headers: vec![(CASSETTE_HEADER.to_owned(), UPSTREAM_ERROR.to_owned())],
@@ -984,11 +909,11 @@ impl RecordState {
                 Ok(chunk) => {
                     recorded
                         .chunks
-                        .push(Body::from_bytes(&scrubber.bytes(&chunk)));
+                        .push(Body::from_bytes(&scrubber.redact_bytes(&chunk)));
                     Ok(Frame::data(chunk))
                 }
                 Err(error) => {
-                    recorded.error = Some(scrubber.text(&error.to_string()));
+                    recorded.error = Some(scrubber.redact(&error.to_string()).into_owned());
                     Err(BoxError::from(error))
                 }
             }
@@ -1840,6 +1765,34 @@ mod tests {
     }
 
     #[test]
+    fn cassette_scrubs_escaped_credentials_without_changing_other_bytes_or_markers() {
+        let redactor = Redactor::new()
+            .secret("  ")
+            .secret("RE")
+            .secret("key\u{1}end");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer tok\"1234"),
+        );
+        let (request, _) = redactor.request(
+            &Method::POST,
+            "/?key=token-1234",
+            &headers,
+            b"\xffkey\\u0001end  key\\u{1}end  RE token-1234 tok\\\"1234\xfe",
+        );
+        assert_eq!(
+            request.body.as_bytes(),
+            b"\xff[REDACTED]  [REDACTED]  [REDACTED] [REDACTED] [REDACTED]\xfe",
+        );
+        assert_eq!(request.path, "/?key=[REDACTED]");
+        // Credentials learned from one request stay local to its exchange.
+        let body = b"token-1234 tok\\\"1234";
+        let (next, _) = redactor.request(&Method::POST, "/", &HeaderMap::new(), body);
+        assert_eq!(next.body.as_bytes(), body);
+    }
+
+    #[test]
     fn short_redacted_values_are_not_scrubbed_elsewhere() {
         let mut headers = HeaderMap::new();
         headers.insert("x-api-key", HeaderValue::from_static("abc"));
@@ -2005,12 +1958,5 @@ mod tests {
             Some(UPSTREAM_ERROR.as_bytes())
         );
         server.finish().expect("played");
-    }
-
-    #[test]
-    fn replace_all_handles_edges() {
-        assert_eq!(replace_all(b"aXbX", b"X", b"--"), b"a--b--");
-        assert_eq!(replace_all(b"ab", b"abc", b"-"), b"ab");
-        assert_eq!(replace_all(b"abc", b"", b"-"), b"abc");
     }
 }

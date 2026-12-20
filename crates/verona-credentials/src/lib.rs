@@ -7,4 +7,3 @@ pub mod environment;
 pub mod keychain;
 pub mod oauth;
 pub mod resolve;
-pub mod secret;

@@ -81,7 +81,6 @@ use verona_tokens::endpoint::InputEstimate;
 use verona_tools::context::EnvironmentHandle;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
-use verona_types::secret::ExposeSecret;
 
 use crate::controls::{SessionSettings, SettingsError, read_object};
 use crate::interrupt::RunInput;
@@ -1230,7 +1229,7 @@ impl AgentLoop {
                     "OAuth authorization is unavailable; sign in again",
                 ))
             })?;
-        self.scheduler.secrets.add_credential(token.expose_secret());
+        self.scheduler.secrets.add_credential(&token);
         Ok(Credentials::BearerToken(token))
     }
 

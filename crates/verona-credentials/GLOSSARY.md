@@ -53,6 +53,3 @@ are in the [root glossary](../../GLOSSARY.md).
 - **Secret environment**: `SecretEnvironment`, the credential variable
   names removed from child processes; see the
   [verona-exec glossary](../verona-exec/GLOSSARY.md).
-- **Redactor**: `Redactor` (`crates/verona-credentials/src/secret.rs`)
-  replaces known keys in text with `[REDACTED]`. No code outside that file
-  calls it. #755 keeps one scrubber.

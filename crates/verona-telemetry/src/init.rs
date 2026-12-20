@@ -53,7 +53,7 @@ use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use tracing::Dispatch;
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};
@@ -62,7 +62,7 @@ use tracing_subscriber::layer::{Layer, Layered, SubscriberExt};
 use tracing_subscriber::registry::Registry;
 use tracing_subscriber::util::SubscriberInitExt;
 use verona_types::LOG_ENV_VAR;
-use verona_types::secret::REDACTED;
+use verona_types::secret::{Scrubber, Secret};
 
 /// The environment variable read when [`LOG_ENV_VAR`] is unset or empty.
 pub const FALLBACK_ENV_VAR: &str = "RUST_LOG";
@@ -133,27 +133,19 @@ pub trait Redact: fmt::Debug + Send + Sync {
     fn redact<'a>(&self, line: &'a str) -> Cow<'a, str>;
 }
 
-/// A [`Redact`] hook that replaces known secret values with [`REDACTED`].
+/// A [`Redact`] hook that replaces known secret values with
+/// [`verona_types::secret::REDACTED`].
 ///
 /// Each secret is matched as written and in the escaped forms the formatters
 /// produce: JSON string escaping and Rust `Debug` escaping, so a secret with
 /// a quote, backslash, or control character is still caught.
 ///
 /// Secrets can be added after the subscriber is installed, for example once
-/// credentials are resolved. Values shorter than [`SecretList::MIN_LEN`] are
-/// ignored, since replacing them would mangle ordinary text.
+/// credentials are resolved. [`SecretList::add_credential`] accepts even
+/// short credentials. [`SecretList::add`] is for inferred values.
 #[derive(Default)]
 pub struct SecretList {
-    inner: RwLock<Secrets>,
-}
-
-#[derive(Default)]
-struct Secrets {
-    /// The secrets as added.
-    values: Vec<String>,
-    /// Every form to replace, longest first, so a secret that contains
-    /// another is replaced whole.
-    patterns: Vec<String>,
+    inner: RwLock<Scrubber>,
 }
 
 impl fmt::Debug for SecretList {
@@ -165,107 +157,56 @@ impl fmt::Debug for SecretList {
 }
 
 impl SecretList {
-    /// The shortest value that is treated as a secret.
-    pub const MIN_LEN: usize = 8;
-
     /// An empty list.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Adds a secret. Returns whether it was added: values shorter than
-    /// [`SecretList::MIN_LEN`] and values already present are not.
-    pub fn add(&self, secret: impl Into<String>) -> bool {
-        let secret = secret.into();
-        secret.len() >= Self::MIN_LEN && self.add_credential(&secret)
+    fn read(&self) -> RwLockReadGuard<'_, Scrubber> {
+        self.inner.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Add an explicitly identified credential, including short local tokens.
-    /// Blank values do not identify credentials. Returns whether it was added.
-    pub fn add_credential(&self, value: &str) -> bool {
-        if value.trim().is_empty() {
-            return false;
-        }
-        let secret = value.to_owned();
-        let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
-        if inner.values.contains(&secret) {
-            return false;
-        }
-        let debug = format!("{secret:?}");
-        let debug = debug[1..debug.len() - 1].to_owned();
-        for pattern in [json_escape(&secret), debug, secret.clone()] {
-            if !inner.patterns.contains(&pattern) {
-                inner.patterns.push(pattern);
-            }
-        }
-        inner.patterns.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        inner.values.push(secret);
-        true
+    fn write(&self) -> RwLockWriteGuard<'_, Scrubber> {
+        self.inner.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Register a possible secret of at least [`Scrubber::MIN_LEARNED_BYTES`]
+    /// bytes. Returns whether it was added.
+    pub fn add(&self, secret: impl Into<String>) -> bool {
+        // The caller's conversion may itself log through this list.
+        let secret = secret.into();
+        self.write().add(secret)
+    }
+
+    /// Register a credential of any nonblank length. Returns whether it was added.
+    pub fn add_credential(&self, value: &Secret) -> bool {
+        self.write().add_credential(value)
     }
 
     /// Whether binary data contains the literal bytes of a known credential.
     #[must_use]
     pub fn contains_bytes(&self, bytes: &[u8]) -> bool {
-        let inner = self.inner.read().unwrap_or_else(PoisonError::into_inner);
-        inner.values.iter().any(|value| {
-            bytes
-                .windows(value.len())
-                .any(|chunk| chunk == value.as_bytes())
-        })
+        self.read().contains_bytes(bytes)
     }
 
     /// The number of secrets in the list.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.inner
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values
-            .len()
+        self.read().len()
     }
 
     /// Whether the list is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.read().is_empty()
     }
 }
 
 impl Redact for SecretList {
     fn redact<'a>(&self, line: &'a str) -> Cow<'a, str> {
-        let inner = self.inner.read().unwrap_or_else(PoisonError::into_inner);
-        let mut out = Cow::Borrowed(line);
-        for pattern in &inner.patterns {
-            if out.contains(pattern.as_str()) {
-                out = Cow::Owned(out.replace(pattern.as_str(), REDACTED));
-            }
-        }
-        out
+        self.read().redact(line)
     }
-}
-
-/// Escapes `s` the way a JSON string writer does (as `serde_json` does for
-/// the JSON format): quotes, backslashes, and control characters.
-fn json_escape(s: &str) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if u32::from(c) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
-            }
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// Logging configuration, normally filled in from flags and config files.
@@ -635,6 +576,7 @@ impl<W: Write> Drop for RedactingWriter<'_, W> {
 pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
+    use verona_types::secret::REDACTED;
 
     /// A sink that keeps everything written to it.
     #[derive(Clone, Default)]
@@ -909,11 +851,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn secret_conversion_can_observe_the_same_list() {
+        struct Candidate<'a>(&'a SecretList);
+
+        impl From<Candidate<'_>> for String {
+            fn from(value: Candidate<'_>) -> Self {
+                // A log line in the conversion would take this read lock.
+                assert!(value.0.inner.try_read().is_ok());
+                "synthetic".into()
+            }
+        }
+
+        let secrets = SecretList::new();
+        assert!(secrets.add(Candidate(&secrets)));
+        assert_eq!(secrets.redact("synthetic"), REDACTED);
+    }
+
+    #[test]
     fn explicit_short_credentials_and_the_redactor_debug_output_are_scrubbed() {
         let secrets = SecretList::new();
-        assert!(secrets.add_credential("a!"));
-        assert!(!secrets.add_credential("a!"));
-        assert!(!secrets.add_credential(" "));
+        assert!(secrets.add_credential(&Secret::new("a!")));
+        assert!(!secrets.add_credential(&Secret::new("a!")));
+        assert!(!secrets.add_credential(&Secret::new(" ")));
         assert_eq!(secrets.redact("printed: a!"), "printed: [REDACTED]");
         assert!(secrets.contains_bytes(b"\xffa!"));
         assert!(!format!("{secrets:?}").contains("a!"));
@@ -962,11 +921,6 @@ pub(crate) mod tests {
             assert!(!out.contains("ab"), "{format:?}: {out}");
             assert_eq!(out.matches(REDACTED).count(), 2, "{format:?}: {out}");
         }
-    }
-
-    #[test]
-    fn json_escape_matches_json_strings() {
-        assert_eq!(json_escape("a\"b\\c\n\t\u{1}"), r#"a\"b\\c\n\t\u0001"#);
     }
 
     #[test]

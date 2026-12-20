@@ -44,7 +44,10 @@ async fn live_readers_see_the_same_order_and_replay_only_sees_durable_boundaries
         .tool_call("a", "report", json!({}))
         .tool_call("b", "report", json!({}));
     let mut agent = agent(two_turns(turn, "b"), vec![reporter.clone()], None);
-    agent.scheduler.secrets.add_credential("test-token");
+    agent
+        .scheduler
+        .secrets
+        .add_credential(&Secret::new("test-token"));
     let after = agent.session.head();
     let mut quick = agent.subscribe();
     let mut live = agent.session.reader().subscribe(after).unwrap();

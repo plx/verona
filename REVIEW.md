@@ -147,9 +147,10 @@ before they ask for review.
   for that field.
   ([AGENTS.md](AGENTS.md#types-and-shared-definitions),
   [GLOSSARY.md](GLOSSARY.md#secrets))
-- Code exposes a secret only to send it, as in a request header or a
-  child's environment. No secret reaches a log, a format string, an error,
-  the journal, a snapshot or a cassette.
+- Expose a secret only to send it, as in a request header or a child's
+  environment, or to match it for redaction. Keep escaped spellings in
+  `Secret` inside `verona_types::secret::Scrubber`. No secret reaches a log,
+  a formatted message, an error, the journal, a snapshot or a cassette.
   ([GLOSSARY.md](GLOSSARY.md#secrets))
 - A parser's error message (serde, TOML) can quote the value it rejected.
   For sensitive values, keep the key and location and omit both the message

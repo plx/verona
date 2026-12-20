@@ -1,0 +1,298 @@
+//! Match known secrets in log lines, tool output and cassette bodies (#755).
+//!
+//! # Rules
+//!
+//! Keep every spelling in a `Secret`. An explicit credential may be short.
+//! A value inferred from other data needs at least eight bytes. Ignore blanks
+//! in both cases. Never search text inserted by the scrubber.
+
+use std::borrow::Cow;
+use std::cmp::Reverse;
+use std::fmt;
+
+use super::{ExposeSecret, REDACTED, Secret};
+
+/// A set of distinct secrets and their JSON and Rust `Debug` spellings.
+///
+/// ```
+/// use verona_types::secret::{Scrubber, Secret};
+///
+/// let mut scrubber = Scrubber::default();
+/// scrubber.add_credential(&Secret::new("a!"));
+/// assert_eq!(scrubber.redact("token a!"), "token [REDACTED]");
+/// assert!(scrubber.contains_bytes(b"\xffa!"));
+/// ```
+#[derive(Clone, Default)]
+pub struct Scrubber {
+    // Longest first. One spelling may be both an escaped form and a literal.
+    patterns: Vec<Pattern>,
+}
+
+#[derive(Clone)]
+struct Pattern {
+    value: Secret,
+    literal: bool,
+}
+
+impl fmt::Debug for Scrubber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Scrubber")
+            .field("secrets", &self.len())
+            .finish()
+    }
+}
+
+impl Scrubber {
+    /// Minimum length of a value inferred from a header, query or other text.
+    pub const MIN_LEARNED_BYTES: usize = 8;
+
+    /// Register a possible secret. Returns whether a new value was added.
+    pub fn add(&mut self, candidate: impl Into<String>) -> bool {
+        let secret = Secret::new(candidate);
+        secret.expose_secret().len() >= Self::MIN_LEARNED_BYTES && self.register(secret)
+    }
+
+    /// Register a credential of any nonblank length. Returns whether it was new.
+    pub fn add_credential(&mut self, credential: &Secret) -> bool {
+        self.register(credential.clone())
+    }
+
+    fn register(&mut self, secret: Secret) -> bool {
+        let raw = secret.expose_secret();
+        if secret.is_blank() || self.literals().any(|value| value == raw) {
+            return false;
+        }
+        let mut debug = format!("{raw:?}");
+        // Remove the quotes around the Debug string, keeping any escaped quotes.
+        debug.truncate(debug.len() - 1);
+        debug.remove(0);
+        let json = Secret::new(json_escape(raw));
+        for (value, literal) in [(secret, true), (json, false), (Secret::new(debug), false)] {
+            if let Some(existing) = self
+                .patterns
+                .iter_mut()
+                .find(|pattern| pattern.value.expose_secret() == value.expose_secret())
+            {
+                existing.literal |= literal;
+            } else {
+                self.patterns.push(Pattern { value, literal });
+            }
+        }
+        self.patterns
+            .sort_by_key(|p| Reverse(p.value.expose_secret().len()));
+        true
+    }
+
+    fn literals(&self) -> impl Iterator<Item = &str> {
+        self.patterns
+            .iter()
+            .filter(|p| p.literal)
+            .map(|p| p.value.expose_secret())
+    }
+
+    /// The number of registered values, excluding extra escaped spellings.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.literals().count()
+    }
+
+    /// Whether no values have been registered.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.patterns.is_empty()
+    }
+
+    /// Whether the literal bytes of a registered value occur in binary data.
+    #[must_use]
+    pub fn contains_bytes(&self, bytes: &[u8]) -> bool {
+        self.literals().any(|value| {
+            bytes
+                .windows(value.len())
+                .any(|chunk| chunk == value.as_bytes())
+        })
+    }
+
+    /// Replace each secret with [`REDACTED`], borrowing unchanged text.
+    #[must_use]
+    pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        // Most log lines are clean. Use the standard substring search to
+        // avoid comparing every spelling at every byte on this path.
+        if !self
+            .patterns
+            .iter()
+            .any(|p| text.contains(p.value.expose_secret()))
+        {
+            return Cow::Borrowed(text);
+        }
+        match self.redact_bytes(text.as_bytes()) {
+            Cow::Borrowed(_) => Cow::Borrowed(text),
+            // Both patterns and marker are UTF-8. Withhold the entire line if
+            // that invariant ever breaks, including any bytes in the error.
+            Cow::Owned(bytes) => {
+                Cow::Owned(String::from_utf8(bytes).unwrap_or_else(|_| REDACTED.to_owned()))
+            }
+        }
+    }
+
+    /// Replace literal and escaped spellings without decoding the surrounding bytes.
+    #[must_use]
+    pub fn redact_bytes<'a>(&self, input: &'a [u8]) -> Cow<'a, [u8]> {
+        if self.is_empty() {
+            return Cow::Borrowed(input);
+        }
+        let marker = REDACTED.as_bytes();
+        let mut output = Vec::new();
+        let mut end = 0;
+        for start in 0..input.len() {
+            let rest = &input[start..];
+            let mut length = self
+                .patterns
+                .iter()
+                .map(|p| p.value.expose_secret().as_bytes())
+                .find(|pattern| rest.starts_with(pattern))
+                .map_or(0, <[u8]>::len);
+            // Include existing markers in the covered range so a short
+            // credential such as "RE" cannot split one on a second pass.
+            if rest.starts_with(marker) {
+                length = length.max(marker.len());
+            }
+            if length == 0 {
+                continue;
+            }
+            if start >= end {
+                output.extend_from_slice(&input[end..start]);
+                output.extend_from_slice(marker);
+            }
+            // Even a match starting inside the previous one can extend it.
+            end = end.max(start + length);
+        }
+        if end == 0 {
+            return Cow::Borrowed(input);
+        }
+        output.extend_from_slice(&input[end..]);
+        if output == input {
+            Cow::Borrowed(input)
+        } else {
+            Cow::Owned(output)
+        }
+    }
+}
+
+/// Escapes quotes, backslashes and control characters as `serde_json` does.
+fn json_escape(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_escape_matches_json_strings() {
+        assert_eq!(json_escape("a\"b\\c\n\t\u{1}"), r#"a\"b\\c\n\t\u0001"#);
+        let controls: String = ('\0'..=' ').collect();
+        let raw = format!("é'\\\"{controls}");
+        let json = serde_json::to_string(&raw).expect("a JSON string");
+        assert_eq!(json_escape(&raw), json[1..json.len() - 1]);
+    }
+
+    #[test]
+    fn only_heuristic_values_need_eight_bytes() {
+        let mut scrubber = Scrubber::default();
+        assert!(!scrubber.add("1234567"));
+        assert!(!scrubber.add("        "));
+        assert!(!scrubber.add_credential(&Secret::new(" \t\n")));
+        assert!(scrubber.is_empty());
+        assert!(scrubber.add("éééé"));
+        assert!(scrubber.add_credential(&Secret::new("a!")));
+        assert!(!scrubber.add_credential(&Secret::new("a!")));
+        assert_eq!(
+            scrubber.redact("a! éééé 1234567"),
+            "[REDACTED] [REDACTED] 1234567"
+        );
+        assert_eq!(format!("{scrubber:?}"), "Scrubber { secrets: 2 }");
+        assert!(matches!(scrubber.redact("safe"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn raw_json_and_debug_form_one_secret_until_registered_separately() {
+        let mut scrubber = Scrubber::default();
+        let raw = "ab\"c\\d\nef\u{1}gh";
+        assert!(scrubber.add_credential(&Secret::new(raw)));
+        let json = serde_json::to_string(raw).unwrap();
+        let debug = format!("{raw:?}");
+        assert_ne!(json, debug);
+        for escaped in [json, debug] {
+            assert_eq!(scrubber.redact(&escaped), "\"[REDACTED]\"");
+            assert!(!scrubber.contains_bytes(escaped.as_bytes()));
+            assert!(scrubber.add_credential(&Secret::new(&escaped[1..escaped.len() - 1])));
+            assert!(scrubber.contains_bytes(escaped.as_bytes()));
+        }
+        assert_eq!(scrubber.redact(raw), REDACTED);
+        assert_eq!(scrubber.len(), 3);
+    }
+
+    #[test]
+    fn clean_text_is_borrowed_and_every_spelling_reaches_the_byte_matcher() {
+        let mut scrubber = Scrubber::default();
+        for token in ["first-key", "é\u{1}", "a!"] {
+            scrubber.add_credential(&Secret::new(token));
+        }
+        let clean = "é [REDACTED] first-ke";
+        assert!(matches!(scrubber.redact(clean), Cow::Borrowed(_)));
+        for spelling in ["first-key", "é\u{1}", "é\\u0001", "é\\u{1}", "a!"] {
+            let line = format!("{clean} {spelling}");
+            assert_eq!(scrubber.redact(&line), format!("{clean} {REDACTED}"));
+        }
+    }
+
+    #[test]
+    fn overlapping_matches_cover_the_union_and_adjacent_matches_stay_separate() {
+        let mut scrubber = Scrubber::default();
+        for value in ["abc", "bcdefghijk"] {
+            scrubber.add_credential(&Secret::new(value));
+        }
+        assert_eq!(scrubber.redact("abcdefghijk"), REDACTED);
+        for value in ["abcdefgh", "jk!"] {
+            scrubber.add_credential(&Secret::new(value));
+        }
+        assert_eq!(
+            scrubber.redact("x abcdefghijk!abc y"),
+            "x [REDACTED][REDACTED] y"
+        );
+        assert_eq!(scrubber.redact("abcabcdefgh"), "[REDACTED][REDACTED]");
+        assert_eq!(scrubber.redact("ab"), "ab");
+        assert_eq!(
+            scrubber.redact_bytes(b"\xffabcdefghi\xfe").as_ref(),
+            b"\xff[REDACTED]i\xfe"
+        );
+    }
+
+    #[test]
+    fn marker_text_is_stable_without_exempting_overlapping_credentials() {
+        let mut scrubber = Scrubber::default();
+        for value in ["RE", "E", "hidden", "[REDACTED]token", "D]extra"] {
+            scrubber.add_credential(&Secret::new(value));
+        }
+        let clean = scrubber.redact("hidden RE [REDACTED]token [REDACTED]extra");
+        assert_eq!(clean, "[REDACTED] [REDACTED] [REDACTED] [REDACTED]");
+        assert!(matches!(scrubber.redact(&clean), Cow::Borrowed(_)));
+    }
+}
