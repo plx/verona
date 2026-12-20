@@ -1,4 +1,4 @@
-//! Consult the active dispatcher's filter even during concurrent setup (#1147).
+//! Check the active filter and enforce sink restrictions (#1147, #1074).
 
 use std::collections::HashSet;
 use std::sync::{PoisonError, RwLock};
@@ -26,10 +26,12 @@ impl ScopedFilter {
         }
     }
 
-    // Match the prefix reserved by the checked facade, independently of
-    // EnvFilter's dynamic span directives.
+    // Keep both checks outside EnvFilter's dynamic span directives. The
+    // log bridge checks the original target in enabled. File watchers can
+    // log tool paths before our callback sees the event, even on a read.
     fn permits(metadata: &Metadata<'_>) -> bool {
-        !metadata.target().starts_with(CONTENT_TARGET)
+        let target = metadata.target();
+        !target.starts_with(CONTENT_TARGET) && target != "notify" && !target.starts_with("notify::")
     }
 }
 

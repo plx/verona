@@ -1,4 +1,4 @@
-//! Global subscriber and checked log bridge (#1064, #1065). This test
+//! Global subscriber and checked log bridge (#1064, #1065, #1074). This test
 //! needs a fresh process because neither installation can be replaced.
 
 use verona_log as vl;
@@ -28,7 +28,9 @@ fn init_installs_once() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("events.jsonl");
     let config = LogConfig {
-        filter: Some("info".into()),
+        filter: Some(
+            "info,notify=trace,notify::inotify=trace,notify_client=trace,[delivery]=trace".into(),
+        ),
         stderr: None,
         file: Some(FileSink::json(&path)),
         ..LogConfig::default()
@@ -52,6 +54,11 @@ fn init_installs_once() {
         vl::log!(INFO, "bridged {receipt} {attempt:03}", receipt, attempt);
         vl::info!("after"; sample, receipt, attempt,
             kind = fallback!(receipt, placeholder, "Show only the receipt kind"));
+        // Watchers can log raw filenames before our callback sees the event.
+        vl::trace!(target: "notify::inotify", "watcher open");
+        vl::warn!(target: "notify::poll", "watcher scan");
+        vl::warn!(target: "notify", "watcher root");
+        vl::trace!(target: "notify_client", "neighbor");
     });
     let text = std::fs::read_to_string(path).unwrap();
     for sentinel in [sample, "synthetic-receipt", "oversized-sentinel", "invalid"] {
@@ -61,8 +68,9 @@ fn init_installs_once() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    // One line per call, including the text-only record forwarded to tracing.
-    assert_eq!(events.len(), 3, "{text}");
+    // One line per permitted call, including the bridged records.
+    assert_eq!(events.len(), 4, "{text}");
+    assert_eq!(events[3]["fields"]["message"], "neighbor");
     assert_eq!(
         events[0]["fields"]["message"],
         format!("before {REDACTED} {REDACTED}")

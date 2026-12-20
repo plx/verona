@@ -43,7 +43,8 @@
 //! Verona does not log prompt text, model output, or tool input and output.
 //! Use [`ContentSummary`] for byte and line counts. Every [`LogConfig`] sink
 //! drops events whose target starts with [`CONTENT_TARGET`], even at `TRACE`
-//! or inside a span with more verbose directives (#908).
+//! or inside a span with more verbose directives (#908). Sinks also drop
+//! the `notify` crate's diagnostics, which can include tool paths (#1074).
 //!
 //! Every line written to any sink first passes through the configured
 //! [`Redact`] hook, if there is one. [`SecretList`] is a hook that replaces

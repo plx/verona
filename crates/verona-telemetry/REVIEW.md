@@ -6,7 +6,9 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
 - At every level, spans and events describe content only with
   `ContentSummary`. Check that `ScopedFilter` (`src/init/scoped.rs`) rejects
   the `CONTENT_TARGET` prefix even under dynamic directives and on direct
-  event delivery. A nearby target like `verona::context` still works.
+  event delivery. It also drops file watcher records from `notify` and its
+  modules through the log bridge. Check that `verona::context` and
+  `notify_client` still work.
   ([GLOSSARY.md](GLOSSARY.md))
 - Every sink that `LogConfig::build_inner` creates wraps its writer in
   `Redacting`, so the `Redact` hook sees each line before the sink does, and a
