@@ -5,9 +5,12 @@
 //! Keep every spelling in a `Secret`. An explicit credential may be short.
 //! A value inferred from other data needs at least eight bytes. Ignore blanks
 //! in both cases. Never search text inserted by the scrubber.
+//! [`StreamScrubber`] decides matches on the original bytes across chunks.
+//! Finish the stream to publish its tail or drop it to discard pending chunks.
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
+use std::collections::VecDeque;
 use std::fmt;
 
 use super::{ExposeSecret, REDACTED, Secret};
@@ -140,40 +143,175 @@ impl Scrubber {
         if self.is_empty() {
             return Cow::Borrowed(input);
         }
-        let marker = REDACTED.as_bytes();
+        let mut coverage = Coverage::default();
         let mut output = Vec::new();
-        let mut end = 0;
+        let mut from = 0;
         for start in 0..input.len() {
-            let rest = &input[start..];
-            let mut length = self
-                .patterns
-                .iter()
-                .map(|p| p.value.expose_secret().as_bytes())
-                .find(|pattern| rest.starts_with(pattern))
-                .map_or(0, <[u8]>::len);
-            // Include existing markers in the covered range so a short
-            // credential such as "RE" cannot split one on a second pass.
-            if rest.starts_with(marker) {
-                length = length.max(marker.len());
+            if let Some(replacement) = coverage.step(self, &input[start..], &[]) {
+                output.extend_from_slice(&input[from..start]);
+                output.extend_from_slice(replacement);
+                from = start + 1;
             }
-            if length == 0 {
-                continue;
-            }
-            if start >= end {
-                output.extend_from_slice(&input[end..start]);
-                output.extend_from_slice(marker);
-            }
-            // Even a match starting inside the previous one can extend it.
-            end = end.max(start + length);
         }
-        if end == 0 {
+        if from == 0 {
             return Cow::Borrowed(input);
         }
-        output.extend_from_slice(&input[end..]);
-        if output == input {
-            Cow::Borrowed(input)
+        output.extend_from_slice(&input[from..]);
+        Cow::Owned(output)
+    }
+
+    /// Redact a stream with the same rules as [`Self::redact_bytes`].
+    #[must_use]
+    pub fn into_stream(self) -> StreamScrubber {
+        let lookahead = self.patterns.first().map_or(1, |longest| {
+            longest.value.expose_secret().len().max(REDACTED.len())
+        });
+        StreamScrubber {
+            scrubber: self,
+            lookahead,
+            coverage: Coverage::default(),
+            pending: VecDeque::new(),
+            chunks: VecDeque::new(),
+            clean: Vec::new(),
+        }
+    }
+}
+
+/// Number of covered bytes still to process, including the current byte.
+/// An existing marker keeps its bytes in their original chunks.
+#[derive(Default)]
+struct Coverage {
+    covered: usize,
+    preserve: usize,
+}
+
+impl Coverage {
+    /// Decide one input byte. None copies it, Some replaces it. Check even
+    /// covered positions since an overlapping match can extend the range.
+    fn step(&mut self, scrubber: &Scrubber, first: &[u8], second: &[u8]) -> Option<&'static [u8]> {
+        // The two slices can be the two halves of a wrapped lookahead queue.
+        let starts_with = |pattern: &[u8]| {
+            let (head, tail) = pattern.split_at(pattern.len().min(first.len()));
+            first.starts_with(head) && second.starts_with(tail)
+        };
+        let marker = REDACTED.as_bytes();
+        let new_match = self.covered == 0;
+        if starts_with(marker) {
+            self.covered = self.covered.max(marker.len());
+            if new_match {
+                self.preserve = marker.len();
+            }
+        }
+        if let Some(pattern) = scrubber
+            .patterns
+            .iter()
+            .map(|p| p.value.expose_secret().as_bytes())
+            .find(|p| starts_with(p))
+        {
+            self.covered = self.covered.max(pattern.len());
+        }
+        if self.covered == 0 {
+            return None;
+        }
+        self.covered -= 1;
+        if self.preserve > 0 {
+            self.preserve -= 1;
+            None
+        } else if new_match {
+            Some(marker)
         } else {
-            Cow::Owned(output)
+            Some(&[])
+        }
+    }
+}
+
+/// Redacts complete chunks with a fixed set of secrets. Buffers at most
+/// the longest spelling or marker in raw bytes, plus one scrubbed chunk.
+/// Call [`Self::finish`] at the end. Dropping the stream discards pending chunks.
+///
+/// ```
+/// use verona_types::secret::Scrubber;
+///
+/// let mut scrubber = Scrubber::default();
+/// scrubber.add("example-key");
+/// let mut stream = scrubber.into_stream();
+/// let mut body = Vec::new();
+/// let mut save = |bytes: &[u8]| body.extend_from_slice(bytes);
+/// stream.push(b"before example-", &mut save);
+/// stream.push(b"key after", &mut save);
+/// stream.finish(save);
+/// assert_eq!(body, b"before [REDACTED] after");
+/// ```
+pub struct StreamScrubber {
+    scrubber: Scrubber,
+    lookahead: usize,
+    coverage: Coverage,
+    pending: VecDeque<u8>,
+    // One entry per nonempty chunk with pending bytes. Count trailing empty
+    // chunks separately so empty frames cannot grow the queue without bound.
+    chunks: VecDeque<(usize, usize)>,
+    clean: Vec<u8>,
+}
+
+impl fmt::Debug for StreamScrubber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamScrubber").finish_non_exhaustive()
+    }
+}
+
+impl StreamScrubber {
+    /// Queue one chunk and emit complete, scrubbed chunks in order. A match
+    /// across chunks writes the marker in the chunk where the match starts.
+    pub fn push(&mut self, bytes: &[u8], mut emit: impl FnMut(&[u8])) {
+        if self.scrubber.is_empty() {
+            emit(bytes);
+            return;
+        }
+        if bytes.is_empty() {
+            if let Some((_, empty)) = self.chunks.back_mut() {
+                *empty += 1;
+            } else {
+                emit(bytes);
+            }
+            return;
+        }
+        self.chunks.push_back((bytes.len(), 0));
+        for &byte in bytes {
+            self.pending.push_back(byte);
+            if self.pending.len() == self.lookahead {
+                self.step(&mut emit);
+            }
+        }
+    }
+
+    /// Flush all received bytes, including a final short chunk. Return the
+    /// original scrubber for any diagnostics associated with the stream.
+    pub fn finish(mut self, mut emit: impl FnMut(&[u8])) -> Scrubber {
+        while !self.pending.is_empty() {
+            self.step(&mut emit);
+        }
+        self.scrubber
+    }
+
+    fn step(&mut self, emit: &mut impl FnMut(&[u8])) {
+        let (first, second) = self.pending.as_slices();
+        let replacement = self.coverage.step(&self.scrubber, first, second);
+        let Some(byte) = self.pending.pop_front() else {
+            return;
+        };
+        match replacement {
+            Some(bytes) => self.clean.extend_from_slice(bytes),
+            None => self.clean.push(byte),
+        }
+        let (left, empty) = &mut self.chunks[0];
+        *left -= 1;
+        if *left == 0 {
+            emit(&self.clean);
+            self.clean.clear();
+            for _ in 0..*empty {
+                emit(&[]);
+            }
+            self.chunks.pop_front();
         }
     }
 }
@@ -294,5 +432,54 @@ mod tests {
         let clean = scrubber.redact("hidden RE [REDACTED]token [REDACTED]extra");
         assert_eq!(clean, "[REDACTED] [REDACTED] [REDACTED] [REDACTED]");
         assert!(matches!(scrubber.redact(&clean), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn every_split_matches_the_complete_body_including_overlap_and_escaping() {
+        let mut scrubber = Scrubber::default();
+        for value in ["abc", "bcdefghijk", "é\u{1}", "RE", "D]suffix"] {
+            scrubber.add_credential(&Secret::new(value));
+        }
+        let body = b"\xffabcdefghijkabc\xc3\xa9\x01 \xc3\xa9\\u0001 \xc3\xa9\\u{1} [REDACTED]suffix RE ab\xfe";
+        let expected = scrubber.redact_bytes(body);
+        assert_eq!(expected.as_ref(), b"\xff[REDACTED][REDACTED][REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] ab\xfe");
+        for split in 0..=body.len() {
+            let mut stream = scrubber.clone().into_stream();
+            let mut actual = Vec::new();
+            let mut save = |bytes: &[u8]| actual.extend_from_slice(bytes);
+            stream.push(&body[..split], &mut save);
+            stream.push(&body[split..], &mut save);
+            stream.finish(save);
+            assert_eq!(actual.as_slice(), expected.as_ref(), "split at {split}");
+        }
+    }
+
+    #[test]
+    fn tiny_chunks_keep_their_boundaries_and_lookahead_is_bounded() {
+        let mut scrubber = Scrubber::default();
+        scrubber.add_credential(&Secret::new("RE"));
+        scrubber.add("stream-token");
+        let mut stream = scrubber.into_stream();
+        let mut chunks = Vec::new();
+        let mut save = |chunk: &[u8]| chunks.push(chunk.to_owned());
+        let before = b"\xff[REDACTED]\xc3\xa9";
+        let token = b"stream-token";
+        for byte in before.iter().chain(token).chain(&[0xfe]) {
+            stream.push(&[*byte], &mut save);
+            stream.push(&[], &mut save);
+            assert!(stream.pending.len() < token.len());
+            assert!(stream.chunks.len() <= stream.pending.len());
+        }
+        assert_eq!(format!("{stream:?}"), "StreamScrubber { .. }");
+        stream.finish(save);
+        let mut expected: Vec<_> = before.iter().map(|&b| vec![b]).collect();
+        expected.push(REDACTED.as_bytes().to_vec());
+        expected.resize(before.len() + token.len(), Vec::new());
+        expected.push(vec![0xfe]);
+        assert!(
+            chunks
+                .into_iter()
+                .eq(expected.into_iter().flat_map(|c| [c, vec![]]))
+        );
     }
 }

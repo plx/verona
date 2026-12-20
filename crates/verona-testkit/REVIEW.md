@@ -9,12 +9,14 @@ provider, and the sources other crates compile from here.
   `ReplayServer` answers only from its cassette. A new server, mode or
   switch keeps both.
   ([provider smoke tests](../../docs/testing/provider-smoke.md))
-- A new or re-recorded cassette is read line by line for credentials,
-  account ids and private data, because scrubbing has gaps: it covers the
-  headers in `DEFAULT_REDACTED_HEADERS`, the query parameters in
-  `DEFAULT_REDACTED_QUERY_PARAMS` and each `Redactor::secret`, and works
-  chunk by chunk, so a secret split across response chunks stays. A
-  provider header that carries a credential joins the default list.
+- Review each new or re-recorded cassette line by line for credentials,
+  account ids and private data. Check `DEFAULT_REDACTED_HEADERS`,
+  `DEFAULT_REDACTED_QUERY_PARAMS` and explicit `Redactor::secret` values.
+  A provider header that carries a credential joins the default list.
+- `RecordState::record_body` forwards the original stream and publishes
+  only checked chunks. Splitting a secret across chunks must give the same
+  recorded bytes as redacting the whole body, including on upstream error.
+  Check a snapshot before the last chunk arrives and after cancellation.
 - A secret the test tooling holds, such as a value given to `Redactor::secret`,
   never shows in `Debug` output, a panic message or a snapshot. Check
   that the manual `Debug` for `Redactor` (`src/cassette.rs`) shows only

@@ -5,8 +5,9 @@
 //! A *cassette* is a JSON file of recorded HTTP exchanges: each request
 //! (method, path and query, headers, body) and its response (status, headers,
 //! and the body as the chunks that arrived, so a streamed response replays as
-//! a stream). Auth headers, API-key query parameters and any secret those
-//! carried are redacted before anything is written.
+//! a stream). The [`Redactor`] masks configured headers and query parameters.
+//! It also checks for echoed values of at least eight bytes and explicitly
+//! registered credentials across response chunks before saving them.
 //!
 //! Recording and replay both run a local HTTP server, and the adapter under
 //! test points its base URL at [`CassetteSession::uri`]. The adapter therefore
@@ -266,7 +267,8 @@ pub struct RecordedResponse {
     /// The headers as name and value pairs, names in lower case. Transport
     /// headers such as `content-length` are left out.
     pub headers: Vec<(String, String)>,
-    /// The body, as the chunks that arrived from the upstream.
+    /// One chunk per upstream chunk. A redaction spanning chunks puts
+    /// its marker in the first one and can leave subsequent chunks empty.
     pub chunks: Vec<Body>,
     /// Set when the upstream body failed after these chunks. Replay then
     /// breaks the connection at the same point.
@@ -351,8 +353,8 @@ impl Body {
 /// Values and tokens after a scheme such as `Bearer` are also scrubbed
 /// from the path, other headers and bodies of this exchange when they have
 /// at least eight bytes. [`Redactor::secret`] also registers short credentials.
-/// [`Scrubber`] matches literal and escaped spellings chunk by chunk, so a
-/// secret split across two response chunks is not caught.
+/// [`verona_types::secret::StreamScrubber`] matches literal and escaped
+/// spellings even across response chunks.
 ///
 /// Its `Debug` output names the redacted headers and query parameters but
 /// shows only how many explicit secrets there are, never their values.
@@ -815,8 +817,8 @@ impl RecordingServer {
         &self.server.uri
     }
 
-    /// What has been recorded so far. A response still streaming has only
-    /// the chunks that have arrived.
+    /// What has been recorded so far. During streaming, this includes only
+    /// chunks already checked for secrets, including matches across chunks.
     #[must_use]
     pub fn cassette(&self) -> Cassette {
         Cassette {
@@ -826,7 +828,8 @@ impl RecordingServer {
     }
 
     /// Stops the server and returns the recording. Read every response to
-    /// its end first, or the recording holds only part of it.
+    /// its end first. EOF and upstream errors flush the checked bytes. If
+    /// the client cancels early, the recording can omit unfinished chunks.
     #[must_use]
     pub fn finish(self) -> Cassette {
         self.cassette()
@@ -901,25 +904,7 @@ impl RecordState {
         lock(&self.interactions)[index].response =
             self.redactor.response(status, &headers, &scrubber);
 
-        let state = Arc::clone(&self);
-        let chunks = upstream.bytes_stream().map(move |chunk| {
-            let mut interactions = lock(&state.interactions);
-            let recorded = &mut interactions[index].response;
-            match chunk {
-                Ok(chunk) => {
-                    recorded
-                        .chunks
-                        .push(Body::from_bytes(&scrubber.redact_bytes(&chunk)));
-                    Ok(Frame::data(chunk))
-                }
-                Err(error) => {
-                    recorded.error = Some(scrubber.redact(&error.to_string()).into_owned());
-                    Err(BoxError::from(error))
-                }
-            }
-        });
-
-        let mut response = Response::new(StreamBody::new(chunks).boxed_unsync());
+        let mut response = Response::new(self.record_body(index, upstream, scrubber));
         *response.status_mut() = status;
         for (name, value) in &headers {
             if !SKIPPED_RESPONSE_HEADERS.contains(&name.as_str()) {
@@ -927,6 +912,41 @@ impl RecordState {
             }
         }
         Ok(response)
+    }
+
+    // Keep undecided bytes in the forwarding stream, outside the snapshot.
+    // A cancelled stream drops them without publishing them.
+    fn record_body(
+        self: Arc<Self>,
+        index: usize,
+        upstream: reqwest::Response,
+        scrubber: Scrubber,
+    ) -> ResponseBody {
+        let state = Some((upstream, scrubber.into_stream()));
+        let chunks = futures::stream::unfold(state, move |state| {
+            let recorder = Arc::clone(&self);
+            async move {
+                let (mut upstream, mut stream) = state?;
+                let next = upstream.chunk().await;
+                let mut interactions = lock(&recorder.interactions);
+                let response = &mut interactions[index].response;
+                let save = |bytes: &[u8]| response.chunks.push(Body::from_bytes(bytes));
+                match next {
+                    Ok(Some(chunk)) => {
+                        stream.push(&chunk, save);
+                        Some((Ok(Frame::data(chunk)), Some((upstream, stream))))
+                    }
+                    end => {
+                        let scrubber = stream.finish(save);
+                        let error = end.err()?;
+                        response.error = Some(scrubber.redact(&error.to_string()).into_owned());
+                        Some((Err(BoxError::from(error)), None))
+                    }
+                }
+            }
+        });
+
+        StreamBody::new(chunks).boxed_unsync()
     }
 }
 
@@ -1453,6 +1473,102 @@ mod tests {
         );
         assert_eq!(response.text_limited(BODY_LIMIT).await.expect("body"), SSE);
         session.finish().expect("every interaction played");
+    }
+
+    #[tokio::test]
+    async fn recorder_forwards_split_credentials_but_never_replays_them() {
+        let mut source = interaction("POST", "/stream", "", "before fixture-");
+        source
+            .response
+            .chunks
+            .extend([Body::from_bytes(b"split-"), Body::from_bytes(b"key after")]);
+        let upstream = ReplayServer::start(cassette(vec![source]), &CassetteConfig::default())
+            .await
+            .expect("mock upstream");
+        let recorder = RecordingServer::start(upstream.uri(), client(), &CassetteConfig::default())
+            .await
+            .expect("recorder");
+        let response = post(
+            &client(),
+            format!("{}/stream", recorder.uri()),
+            &[("x-api-key", "fixture-split-key")],
+            "",
+        )
+        .await
+        .expect("request");
+        assert_eq!(
+            response.bytes_limited(BODY_LIMIT).await.expect("live body"),
+            "before fixture-split-key after"
+        );
+        upstream.finish().expect("upstream finished");
+        let tape = recorder.finish();
+        assert_eq!(
+            tape.interactions[0].response.body(),
+            b"before [REDACTED] after"
+        );
+        let replay = ReplayServer::start(tape, &CassetteConfig::default())
+            .await
+            .expect("start replay");
+        let response = post(&client(), format!("{}/stream", replay.uri()), &[], "")
+            .await
+            .expect("replay request");
+        assert_eq!(
+            response
+                .bytes_limited(BODY_LIMIT)
+                .await
+                .expect("replayed body"),
+            "before [REDACTED] after"
+        );
+        replay.finish().expect("replayed");
+    }
+
+    #[tokio::test]
+    async fn unfinished_recordings_hide_pending_bytes_and_failures_flush_only_clean_chunks() {
+        for cancel in [true, false] {
+            let recorder = RecordingServer::start(
+                "http://unused.invalid",
+                client(),
+                &CassetteConfig::default(),
+            )
+            .await
+            .unwrap();
+            let mut entry = interaction("POST", "/", "", "");
+            entry.response.chunks.clear();
+            lock(&recorder.state.interactions).push(entry);
+            let mut scrubber = Scrubber::default();
+            scrubber.add("fixture-split-key");
+            let chunks = futures::stream::iter([
+                Ok(Bytes::from_static(b"fixture-")),
+                Ok(Bytes::from_static(b"split-key\xff after!")),
+                Err(io::Error::other("fixture-split-key")),
+            ]);
+            let upstream = Response::new(reqwest::Body::wrap_stream(chunks));
+            let mut live = Arc::clone(&recorder.state).record_body(0, upstream.into(), scrubber);
+            let first = live.frame().await.unwrap().unwrap().into_data().unwrap();
+            assert_eq!(first, "fixture-");
+            assert!(!format!("{recorder:?}").contains("fixture-"));
+            assert_eq!(recorder.cassette().interactions[0].response.chunks.len(), 0);
+            if cancel {
+                drop(live);
+                assert_eq!(recorder.finish().interactions[0].response.chunks.len(), 0);
+                continue;
+            }
+            let second = live.frame().await.unwrap().unwrap().into_data().unwrap();
+            assert_eq!(second.as_ref(), b"split-key\xff after!");
+            // The first chunk is safe to publish before the stream ends.
+            let snapshot = recorder.cassette();
+            assert_eq!(
+                snapshot.interactions[0].response.body(),
+                REDACTED.as_bytes()
+            );
+            assert!(!snapshot.to_json().unwrap().contains("fixture-"));
+            assert!(live.frame().await.unwrap().is_err());
+            let tape = recorder.finish();
+            let saved = &tape.interactions[0].response;
+            assert_eq!(saved.body(), b"[REDACTED]\xff after!");
+            assert!(saved.error.is_some());
+            assert!(!tape.to_json().unwrap().contains("fixture-"));
+        }
     }
 
     #[tokio::test]

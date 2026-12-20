@@ -591,6 +591,9 @@ converts with `as_digest` and `From`, never by copying bytes.
   Telemetry's `SecretList` shares one scrubber behind a lock. The cassette
   `Redactor` uses a separate copy for each exchange, including binary bodies.
   Each type's `Debug` shows only a count for its secrets.
+- `StreamScrubber` checks the original bytes across chunk boundaries.
+  The longer of the marker and the longest spelling bounds its lookahead.
+  It emits complete scrubbed chunks in order.
 - `string_id!` and `validated_string!` are not for secrets: both derive
   `Debug` and display the value.
 
@@ -997,6 +1000,7 @@ by line, so every row keeps this format:
 | Provider key or bearer token | `Secret` | `crates/verona-types/src/secret.rs` |  | no `Display` or `Serialize` |  |
 | Host key for Monty snapshots | `SnapshotKey` | `crates/verona-script/src/monty/snapshot.rs` |  | no `Display` or `Serialize` |  |
 | Secret matching in text and bytes | `Scrubber` | `crates/verona-types/src/secret/scrubber.rs` |  |  |  |
+| Secret matching across byte chunks | `StreamScrubber` | `crates/verona-types/src/secret/scrubber.rs` |  |  |  |
 | Credential header scheme | `CredentialHeader` | `crates/verona-provider/src/http.rs` |  |  |  |
 | Name a stored credential or OAuth grant is filed under | `CredentialName` | `crates/verona-credentials/src/keychain.rs` |  | 1 to 120 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit, such as `openai` |  |
 | Hook handler name | `HandlerName` | `crates/verona-hooks/src/handler.rs` |  | any nonblank string, preserved exactly and unique per hook point |  |
