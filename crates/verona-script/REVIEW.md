@@ -21,10 +21,10 @@ to `verona-script`.
   bytes instead of misreading them. The MAC neither hides the bytes nor stops a
   replay; the host decides whether a call already has a recorded result before
   it dispatches or resumes.
-- `MontyRuntime.key` is the snapshot MAC key. Only the hand-written `Debug`
-  keeps it out of output, and `MontyRuntime` derives `Clone`, so it is never
-  logged, serialized or copied into another type that derives `Debug` (#755
-  gives it its own type). ([GLOSSARY.md](../../GLOSSARY.md#secrets))
+- `SnapshotKey` owns the MAC key until the last runtime clone drops.
+  Its only reader creates the keyed hasher in `src/monty/snapshot.rs`.
+  Neither the bytes nor the hasher appear in output.
+  ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - `ToolStubs::from_registry` hashes each origin, local name, definition and
   declaration in registry order. The epoch freezes `StubFingerprint` as
   bare hex in the script tool's source (`with_scripts`,

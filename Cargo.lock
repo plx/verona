@@ -8092,6 +8092,7 @@ dependencies = [
  "monty-proto",
  "monty-types",
  "proptest",
+ "secrecy",
  "serde",
  "serde_json",
  "tempfile",

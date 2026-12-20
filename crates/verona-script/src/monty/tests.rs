@@ -8,7 +8,7 @@ use serde_json::json;
 fn paused() -> Paused {
     let runtime = MontyRuntime {
         executable: "unreachable".into(),
-        key: [5; 32],
+        key: SnapshotKey::new(Box::new([5; 32])),
         stubs: None,
     };
     let limits = Limits {
@@ -33,6 +33,23 @@ fn paused() -> Paused {
         state,
         dump: b"opaque interpreter state".to_vec(),
     }
+}
+
+#[test]
+fn snapshot_uses_the_original_authenticated_bytes() {
+    let paused = paused();
+    let snapshot = snapshot::seal(&paused).unwrap();
+    let (_, tag) = snapshot.bytes.split_last_chunk::<32>().unwrap();
+    // The same offline fixture, sealed by the pre-#755 writer.
+    assert_eq!(
+        blake3::Hash::from_bytes(*tag).to_hex().as_str(),
+        "3a48e6887418c96aff5c87853bcbbf768f64f4f3682b00312d14a07f14cfd5ba"
+    );
+    let clone = paused.runtime.clone();
+    assert_eq!(format!("{:?}", clone.key), verona_types::secret::REDACTED);
+    assert_eq!(format!("{:#?}", clone.key), verona_types::secret::REDACTED);
+    drop(paused);
+    snapshot::open(&clone, &snapshot).unwrap();
 }
 
 proptest! {
@@ -86,7 +103,7 @@ proptest! {
 
 #[test]
 fn malformed_or_oversized_data_is_rejected_offline() {
-    assert!(MontyRuntime::new("relative", [0; 32]).is_err());
+    assert!(MontyRuntime::new("relative", SnapshotKey::new(Box::new([0; 32]))).is_err());
     let paused = paused();
     let mut data = snapshot::seal(&paused).unwrap();
     for size in [0, 1, 31, 32, 33] {
@@ -132,9 +149,11 @@ fn fake_worker(body: &str) -> (tempfile::TempDir, PathBuf) {
 #[test]
 fn the_version_probe_accepts_only_the_pinned_version() {
     let (_pinned_dir, pinned) = fake_worker(&format!("echo 'monty-runtime {MONTY_VERSION}'"));
-    MontyRuntime::new(&pinned, [0; 32]).unwrap();
+    MontyRuntime::new(&pinned, SnapshotKey::new(Box::new([0; 32]))).unwrap();
     let (_other_dir, other) = fake_worker("echo 'monty-runtime 0.0.0'");
-    let Err(RuntimeError::Script(message)) = MontyRuntime::new(&other, [0; 32]) else {
+    let Err(RuntimeError::Script(message)) =
+        MontyRuntime::new(&other, SnapshotKey::new(Box::new([0; 32])))
+    else {
         panic!("another version should be refused");
     };
     assert_eq!(message, format!("install monty-runtime {MONTY_VERSION}"));

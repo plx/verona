@@ -422,7 +422,10 @@ fn a_model_can_navigate_one_page_at_a_time_without_loading_unrelated_definitions
 #[cfg(feature = "monty")]
 mod worker {
     use super::*;
-    use crate::{HostReply, Limits, Runtime, Step, monty::MontyRuntime};
+    use crate::{
+        HostReply, Limits, Runtime, Step,
+        monty::{MontyRuntime, SnapshotKey},
+    };
     use std::{env, time::Duration};
 
     const LIMITS: Limits = Limits {
@@ -438,7 +441,7 @@ mod worker {
     )]
     fn runtime() -> MontyRuntime {
         let path = env::var_os("VERONA_TEST_MONTY").expect("run tests/worker/check.py");
-        MontyRuntime::new(path, [12; 32]).unwrap()
+        MontyRuntime::new(path, SnapshotKey::new(Box::new([12; 32]))).unwrap()
     }
 
     fn fixture(minimum: u32) -> ToolStubs {

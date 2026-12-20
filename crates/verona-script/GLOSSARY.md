@@ -30,7 +30,8 @@ Types table are in the [root glossary](../../GLOSSARY.md).
 - **Script snapshot**: `Snapshot`, a paused interpreter as bytes, tagged
   with its runtime, such as `monty`, and its version, so `Runtime::restore`
   can refuse a mismatch. Monty authenticates the bytes with a keyed BLAKE3
-  MAC, which does not hide them.
+  MAC, which does not hide them. The host supplies a `SnapshotKey`.
+  Runtime clones share the key and zero its storage on the last drop.
 - **Stubs**: `ToolStubs` (`crates/verona-script/src/stubs.rs`), typed Python
   declarations for a selection of registered tools, browsed by `Query` through
   `script_tools`. A tool has three names here: the qualified name

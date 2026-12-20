@@ -5,7 +5,7 @@ use verona_model::control::{ApprovalMode, ControlChange, DecisionKind};
 use verona_script::{
     Limits, Runtime,
     fixture::MemoryRuntime,
-    monty::MontyRuntime,
+    monty::{MontyRuntime, SnapshotKey},
     tools::{BROWSE, RUN},
 };
 
@@ -125,7 +125,7 @@ impl Tool for Record {
 )]
 async fn ten_concurrent_requests_in_one_attempt_return_only_the_compact_answer() {
     let worker = std::env::var_os("VERONA_TEST_MONTY").expect("use worker/check.py");
-    let runtime = MontyRuntime::new(worker, [17; 32]).unwrap();
+    let runtime = MontyRuntime::new(worker, SnapshotKey::new(Box::new([17; 32]))).unwrap();
     let calls = (0..10)
         .map(|index| format!("tool_record(index={index})"))
         .collect::<Vec<_>>()

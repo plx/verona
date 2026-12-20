@@ -20,9 +20,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- Never format a secret or copy it into a `String`. Errors and `KeySource`
-  name where a key came from, never the key or a keyring payload. Today
-  the OAuth `Record` holds tokens as `String` (#755).
+- Keep tokens in `Secret` until vault I/O or the OAuth client's transport
+  boundary. Errors and `KeySource` name where a key came from, never the
+  key or a keyring payload.
 - Every public operation can block: async callers use `spawn_blocking`.
   `OAuthAccount::access_token` refreshes on a scoped thread, so a call on
   a runtime worker blocks that worker instead of panicking.

@@ -13,7 +13,10 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
-use verona_script::{HostReply, Limits, Runtime, Snapshot, Step, Suspension, monty::MontyRuntime};
+use verona_script::{
+    HostReply, Limits, Runtime, Snapshot, Step, Suspension,
+    monty::{MontyRuntime, SnapshotKey},
+};
 
 const LIMITS: Limits = Limits {
     memory_bytes: 32 * 1024 * 1024,
@@ -27,7 +30,7 @@ const WORKER: &str = "VERONA_TEST_MONTY";
 fn runtime() -> MontyRuntime {
     let worker =
         env::var_os(WORKER).expect("run python3 crates/verona-script/tests/worker/check.py");
-    MontyRuntime::new(worker, KEY).expect("pinned official worker")
+    MontyRuntime::new(worker, SnapshotKey::new(Box::new(KEY))).expect("pinned official worker")
 }
 
 fn pending(step: Step) -> Box<dyn Suspension> {
@@ -206,7 +209,11 @@ fn suspended_bytes_have_provenance_and_a_compatibility_fence() {
         .snapshot()
         .unwrap()
         .unwrap();
-    let different_key = MontyRuntime::new(env::var_os(WORKER).unwrap(), [11; 32]).unwrap();
+    let different_key = MontyRuntime::new(
+        env::var_os(WORKER).unwrap(),
+        SnapshotKey::new(Box::new([11; 32])),
+    )
+    .unwrap();
     assert!(matches!(
         different_key.restore(&original, LIMITS),
         Err(RuntimeError::InvalidSnapshot)
