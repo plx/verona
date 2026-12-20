@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/release-checks.yml
       - .github/workflows/release.yml
+      - .github/scripts/test-logging-profiles.py
       - deny.toml
       - rust-toolchain.toml
       - release/**
@@ -12,6 +13,8 @@ on:
       - Cargo.toml
       - Cargo.lock
       - crates/verona-cli/Cargo.toml
+      - crates/verona-log*/Cargo.toml
+      - crates/verona-telemetry/Cargo.toml
       - LICENSE*
       - crates/verona-tools-patch/*-CODEX
   workflow_call:
@@ -40,6 +43,22 @@ jobs:
           bash release/tools.sh "$RUNNER_TEMP/verona-tools"
           echo "$RUNNER_TEMP/verona-tools" >> "$GITHUB_PATH"
       - run: cargo fetch --locked
+      # PRs and merge groups already exercise these builds in CI. Check
+      # the tagged revision again before packaging any native artifact.
+      - name: Verify logging on the tagged CLI
+        if: github.event_name == 'push'
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+        # The preview runner also needs room for packaging. Keep only one
+        # disposable build at a time and leave the package directory alone.
+        run: |
+          for profile in dev release dist; do
+            scratch=$(mktemp -d)
+            # Let Cargo create and mark the directory it cleans.
+            CARGO_TARGET_DIR="$scratch/target" python3 -B .github/scripts/test-logging-profiles.py "$profile"
+            cargo clean --offline --target-dir "$scratch/target"
+          done
       - name: Check notices and stage all four target layouts
         run: |
           python3 release/notices.py

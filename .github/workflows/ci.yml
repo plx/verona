@@ -46,38 +46,36 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      # The workspace and cloud runs keep their output for the clippy.toml
-      # check below. The bash shell sets pipefail, so a clippy failure still
-      # fails the step.
-      - name: Lint the workspace
-        shell: bash
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/clippy.log"
-      # No workspace crate enables the optional Azure, Bedrock and Vertex
-      # transports, so the workspace run above never lints them.
-      - name: Lint the optional cloud transports
-        if: runner.os == 'Linux'
-        shell: bash
-        run: cargo clippy -p verona-provider-cloud --all-features --all-targets --locked -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/clippy.log"
-      # The workspace builds verona-syntax and verona-script with their
-      # default features only, and lints such as unused_qualifications depend
-      # on the features a build turns on. These runs build a subset of the
-      # workspace run's crates and features, so a clippy.toml path they cannot
-      # resolve is either flagged by that run too or left out by their
-      # features. For example, verona-script alone builds reqwest without the
-      # blocking client that verona-credentials turns on, so the
-      # reqwest::blocking entries would read as stale. Their output stays out
-      # of the clippy.toml check.
-      - name: Lint the grammar and script feature subsets
-        if: runner.os == 'Linux'
-        run: bash .github/scripts/clippy-feature-subsets.sh
-      # A clippy.toml path that no longer resolves is only a warning, even
-      # under -D warnings, and would quietly lift its ban.
-      - name: Fail if a clippy.toml path no longer resolves
-        run: |
-          if grep -F 'does not refer to a' "$RUNNER_TEMP/clippy.log"; then
-            echo "::error file=clippy.toml::a clippy.toml path no longer resolves; fix or remove the entry"
-            exit 1
-          fi
+      - name: Lint full and partial builds and verify resolved logging bans
+        run: bash .github/scripts/clippy.sh
+
+  logging:
+    name: Logging (${{ matrix.check }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [consumers, dev, release, dist]
+    env:
+      # Limit object size without changing the debug assertion gate.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.check }}
+      - run: cargo fetch --locked
+      - name: Check isolated consumers, scoped sinks and CLI disclosure offline
+        if: matrix.check == 'consumers'
+        run: bash .github/scripts/logging-tests.sh
+      - name: Check resolved settings and the CLI warning in a terminal
+        if: matrix.check != 'consumers'
+        run: python3 -B .github/scripts/test-logging-profiles.py ${{ matrix.check }}
 
   test:
     name: Test (${{ matrix.os }})
@@ -316,8 +314,8 @@ jobs:
         run: |
           go install "github.com/rhysd/actionlint/cmd/actionlint@v${ACTIONLINT_VERSION}"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      # The workspace test jobs above already run conventions and workspace_layout.
-      - run: hk check --all --skip-step coherence
+      # The test and logging jobs already run these offline suites.
+      - run: hk check --all --skip-step coherence --skip-step logging-tests --skip-step logging-profiles
 
   audit:
     name: Dependency audit

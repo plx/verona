@@ -36,6 +36,7 @@ hk 2.16.0; install the same version locally:
 cargo install hk --version 2.16.0 --locked   # or: brew install hk
 cargo install just typos-cli --locked
 go install github.com/rhysd/actionlint/cmd/actionlint@latest   # or: brew install actionlint
+cargo fetch --locked  # cache dependencies for the offline checks
 just hooks     # install the hk pre-commit and pre-push hooks
 ```
 
@@ -45,9 +46,11 @@ Common commands (run `just` for the full list):
 | ------------------- | ------------------------------------------------------ |
 | `just build`        | Build every crate                                      |
 | `just test`         | Run the test suite                                     |
-| `just clippy`       | Deny warnings in the workspace, all cloud transports and CI's grammar and script feature subsets |
+| `just clippy`       | Lint default, full and partial builds and test the resolved logging bans |
 | `just fmt`          | Format all Rust code                                   |
-| `just ci`           | Check formatting, Clippy, workspace tests and docs     |
+| `just ci`           | Check formatting, Clippy, workspace tests, both logging checks and docs |
+| `just logging-tests` | Test the facade, telemetry and CLI as isolated consumers |
+| `just logging-profiles` | Check resolved Cargo settings and the CLI warning in dev, release and dist |
 | `just ready`        | Format, apply workspace and cloud clippy fixes, then run `just ci` |
 | `just audit`        | Check dependency licenses, RustSec advisories and bans |
 | `just coherence`    | Enforce conventions and workspace layout offline       |
@@ -57,6 +60,18 @@ Common commands (run `just` for the full list):
 | `just dupes-markers` | Check duplicate-code suppressions offline |
 | `just dupes`        | Check suppressions and new cross-crate copies against the fetched base |
 | `just dupes-report` | Review copies by file pair, including local code and integration tests |
+
+Run `cargo fetch --locked` once to populate Cargo's cache on a fresh
+checkout. The logging checks then run offline. They use Python 3.8 or newer, a
+Unix pseudo-terminal, a temporary project and a loopback provider with
+synthetic data. The first run builds each profile twice, with and without
+`dev-disclosure`, and leaves the ordinary binary in place. To repeat
+one profile, run `python3 -B .github/scripts/test-logging-profiles.py dist`
+or substitute `dev` or `release`. The script checks the Cargo artifacts
+and reads the JSON warning separately from the answer. It sets
+`VERONA_LOG_PRIVATE=1` when running each binary and repeats the development
+feature run with the variable unset. Only the development binary with
+both the feature and the opt-in may show the synthetic path in that terminal.
 
 The engine interleaving tests run offline with a virtual clock. They exercise a user message racing an interrupt while a tool completes cleanup. The following command replays a failing seed and checks every journal prefix.
 
@@ -124,15 +139,19 @@ Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
   cannot fix: remaining clippy warnings, typos, merge-conflict markers, large
   files, and `actionlint` errors in workflows.
 - **check** adds the targeted coherence tests for Rust, manifests, crate
-  notes, the glossary and the check configuration. This step stays out of
-  pre-commit and fix.
+  notes, the glossary and the check configuration. It also runs the
+  logging checks described below. These steps stay out of pre-commit
+  and fix.
 - **pre-push** runs the relevant formatting and Clippy checks. It runs the
   full workspace tests once when hk selects a Rust input. Other pushes
   run the two coherence tests, including deletions that hk can omit from
-  the file list.
+  the file list. Rust inputs and logging fixtures select the isolated
+  tests. Changes to manifests, the toolchain, logging and CLI sources
+  or the profile checks select the binary tests.
 
-CI covers coherence in the Linux and macOS workspace test jobs, so the hk
-job skips that one duplicate step. Separate jobs cover formatting, Clippy,
+CI runs coherence in the Linux and macOS workspace tests and gives
+each logging check its own job. The hk job skips those duplicates.
+Tag builds repeat the profile checks before packaging. Separate jobs cover formatting, Clippy,
 the micro-VM, docs, MSRV, dependencies and `compile_fail` error codes.
 The test jobs also run the ACP and Monty fixtures, OS sandbox and clangd.
 Linux adds Docker and the optional cloud transports. The `compile_fail` job runs the doctests on a
