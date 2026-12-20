@@ -26,6 +26,9 @@
 
 #![doc = include_str!("../README.md")]
 
+// The derive resolves to the same absolute path in this crate and its doctests.
+extern crate self as verona_log;
+
 mod context;
 mod correlation;
 mod emit;
@@ -38,6 +41,7 @@ mod standard;
 pub use context::TestContext;
 pub use context::{AlreadyInstalled, Context, current, install_strict, take_correlation_warning};
 pub use render::{Visible, render};
+pub use verona_log_macros::Loggable;
 
 use std::fmt;
 
@@ -67,7 +71,7 @@ pub trait Loggable {
 }
 
 /// A type-wide sentinel, independent of the value.
-pub trait Placeholder: Loggable {
+pub trait Placeholder: Loggable<Policy: policy::PlaceholderPolicy> {
     /// Fixed text for a hidden value. It must not be a plausible real value.
     const PLACEHOLDER: &'static str;
 }
@@ -89,7 +93,7 @@ pub trait Placeholder: Loggable {
 /// fn checked<T: Loggable + ?Sized, R>() where T::Policy: Permits<T, R> {}
 /// checked::<str, Request<Sensitive, Correlate, WithReason>>();
 /// ```
-pub trait CorrelationInput: Loggable {
+pub trait CorrelationInput: Loggable<Policy: policy::EncodingPolicy> {
     /// A reviewed namespace ending in `/v` and a positive decimal version
     /// without leading zeros, e.g. `verona/provider-request/v1`. Limit it to
     /// 1 KiB without whitespace or controls. Change the version if the
@@ -144,6 +148,26 @@ impl fmt::Debug for CorrelationWriter<'_> {
 mod number;
 pub use number::{Float, Integer, Numeric, Primitive};
 
+/// Define a borrowed view that logs only the named projections.
+///
+/// The source needs no `Loggable` implementation. The view borrows it
+/// through `new`. Each extraction runs under the same visit and size
+/// limits as a derived child and has its own policy.
+///
+/// ```
+/// use verona_log::{Context, log_view, render};
+/// log_view! {
+///     struct Length<'a>(&'a std::io::Cursor<Vec<u8>>);
+///     fields(cursor) { bytes = cursor.get_ref().len() }
+/// }
+/// let data = std::io::Cursor::new(vec![1, 2, 3]);
+/// assert_eq!(render(&Context::strict(), &Length::new(&data)), "Length { bytes: 3 }");
+/// ```
+#[macro_export]
+macro_rules! log_view {
+    ($($input:tt)*) => { $crate::__private::log_view! { $crate $($input)* } };
+}
+
 /// Render one value under a checked request without dispatch.
 ///
 /// Use `private!` to restrict a value or `sensitive!` to mask it even under
@@ -187,7 +211,10 @@ pub mod __private {
     pub use crate::{
         emit::{Field, check_target, field},
         number::{Number, number},
-        render::{Message, text},
+        policy::transparent::{
+            AccessToken, Axes, Declared, Fallback, Inner, Level, NewStrategy, Replacement, Through,
+        },
+        render::{Child, Message, text},
     };
     pub mod log {
         pub use ::log::{Level, log, log_enabled};
@@ -197,7 +224,7 @@ pub mod __private {
     }
     #[cfg(feature = "test-support")]
     pub use verona_log_macros::render_message;
-    pub use verona_log_macros::{event, log, render_as};
+    pub use verona_log_macros::{event, log, log_view, render_as};
 }
 #[cfg(test)]
 mod tests {

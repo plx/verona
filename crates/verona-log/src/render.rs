@@ -123,14 +123,18 @@ struct Output {
 impl Output {
     fn append(&mut self, atom: &str) {
         if atom.len() > MESSAGE_BYTES - self.text.len() {
-            self.truncate(self.safe_end);
-            self.exhausted = true;
+            self.exhaust();
         } else {
             self.text.push_str(atom);
             if self.text.len() <= MESSAGE_BYTES - ELLIPSIS.len() {
                 self.safe_end = self.text.len();
             }
         }
+    }
+
+    fn exhaust(&mut self) {
+        self.truncate(self.safe_end);
+        self.exhausted = true;
     }
 
     fn truncate(&mut self, end: usize) {
@@ -409,8 +413,7 @@ impl<'a> Visible<'a> {
         }
         self.output.flush_scalar();
         if self.output.text.len() == MESSAGE_BYTES || self.output.visits == MAX_VISITS {
-            self.output.truncate(self.output.safe_end);
-            self.output.exhausted = true;
+            self.output.exhaust();
         } else if self.depth == MAX_DEPTH || self.children == MAX_CHILDREN {
             self.output.truncate(self.output.safe_end);
             self.truncated = true;
@@ -432,6 +435,47 @@ impl<'a> Visible<'a> {
             Visible::write(self.context, self.output, self.depth + 1, value)?;
         }
         Ok(())
+    }
+}
+
+/// A single reserved visit, consumed by the declared child projection.
+/// Reserving before an extraction keeps views within the traversal budget.
+pub struct Child<'a, 'out>(&'a mut Visible<'out>);
+
+impl fmt::Debug for Child<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Child").finish_non_exhaustive()
+    }
+}
+
+impl<'a, 'out> Child<'a, 'out> {
+    /// Start a field only while there is room to visit it.
+    ///
+    /// # Errors
+    /// Propagate a failed writer without exposing partial output.
+    pub fn start(
+        out: &'a mut Visible<'out>,
+        prefix: &'static str,
+    ) -> Result<Option<Self>, fmt::Error> {
+        if !out.reserve_child()? {
+            return Ok(None);
+        }
+        out.text(prefix)?;
+        if out.output.text.len() == MESSAGE_BYTES {
+            out.output.exhaust();
+        }
+        Ok(out.active()?.then_some(Self(out)))
+    }
+
+    /// Use the field's own checked request for this visit.
+    ///
+    /// # Errors
+    /// A failed child invalidates the enclosing value.
+    pub fn write<T: Loggable + ?Sized, R>(self, value: &T) -> RenderResult
+    where
+        T::Policy: Permits<T, R>,
+    {
+        self.0.write_child::<T, R>(value)
     }
 }
 

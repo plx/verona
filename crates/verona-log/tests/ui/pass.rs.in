@@ -29,8 +29,11 @@ mod aliases {
     }
 }
 
+pub mod approved;
+
 fn main() {
     aliases::check();
+    approved::check();
     let ctx = ::__FACADE__::Context::strict();
     let code = 42_u16;
     let __verona_context = 2_u16;

@@ -10,11 +10,17 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Keep `Site`, target parsing, field checks and backend expansion in
   `crates/verona-log-macros/src/emit.rs`. Use the same `Message` and
   `Binding` for rendering and emission.
+- Share the structural writer in `crates/verona-log-macros/src/derive/body.rs`
+  between derives and borrowed views. Keep forwarding in
+  `crates/verona-log-macros/src/transparent.rs`.
 
 ## Rules
 
 - Preserve the facade token from the calling macro and use absolute
   standard library paths. Give generated locals mixed-site hygiene.
+- Resolve the derive's facade with `proc_macro_crate`. Check each
+  included field's exact type. Omit skipped fields from output and
+  bounds. Reserve a child before any extraction.
 - Parse one decoded literal completely. Generate only validated numeric
   directives. Keep reason literals out of the expansion.
 - Borrow expressions once in binding order. Check every use of a binding

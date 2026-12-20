@@ -16,5 +16,8 @@ See [logging](../../GLOSSARY.md#logging) for the shared vocabulary and
 - A **structured field** is a separate binding after the semicolon.
   Its key is the identifier without any raw prefix. The native tracing
   event carries its approved projection alongside the completed `message`.
+- A **borrowed view** (`log_view!`) holds one shared reference and
+  generates a public structure from named extractions. Each extraction
+  is a binding checked under its own policy.
 - A **callsite** (`Site`) specifies the target and fixed level. The default
   target is the module containing the invocation.

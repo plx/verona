@@ -11,6 +11,10 @@ Apply the [root checklist](../../REVIEW.md) first.
 - Do generated paths survive renamed dependencies and shadowed local names?
   Check a borrowed temporary, a generic function, an inactive site and
   evaluation order with side effects.
+- Do the derive and view emit the same checked child writes?
+  Try private field types, two independent lifetimes, skipped generics,
+  associated types and an unloggable foreign payload. Verify that
+  transparent declarations inherit the inner policy exactly once.
 - Does each negative consumer fail at the intended span for the right
   reason in both check and build? Exercise its positive neighbor too.
 - Do explicit and default targets pass through the same constant check?

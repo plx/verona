@@ -405,6 +405,7 @@ insta = { version = "1.49.0", features = ["json", "redactions"] }
 # Source convention checks and logging macros. span-locations gives
 # each finding a line number. Only the macros require proc-macro support.
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "printing", "visit"] }
+proc-macro-crate = "3.5.0"
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 quote = { version = "1.0.47", default-features = false }
 turmoil = "0.7.2"

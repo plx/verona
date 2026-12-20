@@ -565,7 +565,8 @@ converts with `as_digest` and `From`, never by copying bytes.
 - A **loggable value** opts in through `Loggable`
   (`crates/verona-log/src/lib.rs`). Its policy governs when the approved
   representation may appear and what replaces it when hidden. Credentials
-  stay outside this trait.
+  stay outside this trait. A [derived representation](crates/verona-log/README.md#derive-an-approved-representation)
+  checks each included field under its own policy.
 - A **logging context** fixes the privacy settings for a projection.
   The process starts strict. A **log projection** contains only the
   approved text, a native scalar or a replacement. See the

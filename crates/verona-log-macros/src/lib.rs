@@ -1,13 +1,17 @@
-//! Checked logging syntax and generation through the caller's facade (#1059, #1062).
+//! Checked logging syntax and declarations through the caller's facade (#1059, #1060, #1062).
 //!
-//! Use the public macros in `verona-log`. Their first token identifies that
-//! crate even when a consumer renames the dependency.
+//! The public function-like macros pass the facade as their first token.
+//! Derives resolve its name in the consumer's Cargo manifest.
 
 mod binding;
+mod derive;
 mod emit;
 mod message;
 mod template;
+mod transparent;
+mod view;
 
+use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use syn::{
@@ -52,6 +56,39 @@ fn context(input: ParseStream<'_>) -> Result<Expr> {
     let context = input.parse()?;
     input.parse::<Token![,]>()?;
     Ok(context)
+}
+
+/// Derive the checked structural representation or a transparent policy.
+#[proc_macro_derive(Loggable, attributes(loggable))]
+pub fn derive_loggable(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    fn expand_derive(input: syn::DeriveInput) -> Result<TokenStream> {
+        let facade = match crate_name("verona-log") {
+            Ok(FoundCrate::Itself) => quote!(::verona_log),
+            Ok(FoundCrate::Name(name)) => {
+                let name = syn::parse_str::<Ident>(&name)
+                    .or_else(|_| syn::parse_str::<Ident>(&format!("r#{name}")))?;
+                quote!(::#name)
+            }
+            Err(_) => {
+                return Err(Error::new(
+                    input.ident.span(),
+                    "declare a dependency on `verona-log` to derive Loggable",
+                ));
+            }
+        };
+        derive::expand(&facade, input)
+    }
+
+    syn::parse(input)
+        .and_then(expand_derive)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Implementation of the facade's borrowed view declaration.
+#[proc_macro]
+pub fn log_view(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand(input, view::expand)
 }
 
 /// Implementation of the facade's checked single-value renderer.

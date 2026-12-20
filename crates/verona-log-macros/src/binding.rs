@@ -21,7 +21,7 @@ pub(crate) struct Binding {
 
 pub(crate) struct Value {
     pub(crate) expr: Expr,
-    request: Request,
+    pub(crate) request: Request,
 }
 
 #[derive(Clone, Copy)]
@@ -32,7 +32,7 @@ pub(crate) enum Projection {
 }
 
 #[derive(Clone, Copy)]
-enum Modifier {
+pub(crate) enum Modifier {
     Public,
     Private,
     Sensitive,
@@ -40,7 +40,7 @@ enum Modifier {
 }
 
 impl Modifier {
-    fn parse(ident: &Ident) -> Option<Self> {
+    pub(crate) fn parse(ident: &Ident) -> Option<Self> {
         match ident.to_string().as_str() {
             "public" => Some(Self::Public),
             "private" => Some(Self::Private),
@@ -52,35 +52,71 @@ impl Modifier {
 }
 
 #[derive(Clone, Copy)]
-enum Strategy {
+pub(crate) enum Strategy {
     Mask,
     Placeholder,
     Correlate,
 }
 
+impl Strategy {
+    pub(crate) fn parse(ident: &Ident) -> Option<Self> {
+        match ident.to_string().as_str() {
+            "mask" => Some(Self::Mask),
+            "placeholder" => Some(Self::Placeholder),
+            "correlate" => Some(Self::Correlate),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn reason(input: ParseStream<'_>) -> Result<()> {
+    let reason = literal(input, "reason")?;
+    if reason.value().trim().is_empty() {
+        return Err(Error::new(
+            reason.span(),
+            "supply a nonblank string literal reason",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
-struct Request {
-    modifier: Option<Modifier>,
-    strategy: Option<Strategy>,
-    reason: bool,
+pub(crate) struct Request {
+    pub(crate) modifier: Option<Modifier>,
+    pub(crate) strategy: Option<Strategy>,
+    pub(crate) reason: bool,
 }
 
 impl Request {
-    fn tokens(&self, facade: &TokenStream) -> TokenStream {
-        let policy = quote!(#facade::policy);
+    fn axes(&self, policy: &TokenStream, declaration: bool) -> (TokenStream, TokenStream) {
         let visibility = match self.modifier {
             Some(Modifier::Public) => quote!(#policy::Public),
             Some(Modifier::Private) => quote!(#policy::Private),
             Some(Modifier::Sensitive) => quote!(#policy::Sensitive),
+            None if declaration => quote!(#policy::Public),
             Some(Modifier::Fallback) | None => quote!(#policy::Keep),
         };
         let strategy = match self.strategy {
             Some(Strategy::Mask) => quote!(#policy::Mask),
             Some(Strategy::Placeholder) => quote!(#policy::Fixed),
             Some(Strategy::Correlate) => quote!(#policy::Correlate),
-            None if matches!(self.modifier, Some(Modifier::Sensitive)) => quote!(#policy::Mask),
+            None if declaration || matches!(self.modifier, Some(Modifier::Sensitive)) => {
+                quote!(#policy::Mask)
+            }
             None => quote!(#policy::Keep),
         };
+        (visibility, strategy)
+    }
+
+    pub(crate) fn declaration(&self, facade: &TokenStream) -> TokenStream {
+        let policy = quote!(#facade::policy);
+        let (visibility, strategy) = self.axes(&policy, true);
+        quote!(#policy::Rules<#visibility, #strategy>)
+    }
+
+    pub(crate) fn tokens(&self, facade: &TokenStream) -> TokenStream {
+        let policy = quote!(#facade::policy);
+        let (visibility, strategy) = self.axes(&policy, false);
         let reason = if self.reason {
             quote!(#policy::WithReason)
         } else {
@@ -137,17 +173,12 @@ fn modified(input: ParseStream<'_>, modifier: Modifier, span: Span) -> Result<Va
     let mut more = comma(input)?;
     if more && input.peek(Ident) {
         let id: Ident = input.parse()?;
-        request.strategy = Some(match id.to_string().as_str() {
-            "mask" => Strategy::Mask,
-            "placeholder" => Strategy::Placeholder,
-            "correlate" => Strategy::Correlate,
-            _ => {
-                return Err(Error::new(
-                    id.span(),
-                    "use strategy mask, placeholder or correlate, or a string literal reason",
-                ));
-            }
-        });
+        request.strategy = Some(Strategy::parse(&id).ok_or_else(|| {
+            Error::new(
+                id.span(),
+                "use strategy mask, placeholder or correlate, or a string literal reason",
+            )
+        })?);
         more = comma(input)?;
     }
     if matches!(modifier, Modifier::Fallback) && request.strategy.is_none() {
@@ -157,13 +188,7 @@ fn modified(input: ParseStream<'_>, modifier: Modifier, span: Span) -> Result<Va
         ));
     }
     if more {
-        let reason = literal(input, "reason")?;
-        if reason.value().trim().is_empty() {
-            return Err(Error::new(
-                reason.span(),
-                "supply a nonblank string literal reason",
-            ));
-        }
+        reason(input)?;
         request.reason = true;
         if comma(input)? {
             return Err(

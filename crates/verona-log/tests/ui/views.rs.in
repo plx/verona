@@ -1,0 +1,37 @@
+//! A borrowed view accepts only named, individually checked extractions (#1060).
+use __FACADE__::log_view;
+
+#[derive(Debug)]
+struct Foreign {
+    n: u8,
+    header: String,
+}
+
+log_view! { struct Mutable<'a>(&'a mut Foreign); fields(r) { n = r.n } } //~ - one shared reference with its declared lifetime
+log_view! { struct Other<'a>(&'static Foreign); fields(r) { n = r.n } } //~ - one shared reference with its declared lifetime
+log_view! { struct Blank<'a>(&'a Foreign); fields(r) {} } //~ - supply at least one named view field
+log_view! { struct Implicit<'a>(&'a Foreign); fields(r) { n } } //~ - name each view field explicitly
+log_view! { struct Same<'a>(&'a Foreign); fields(r) { n = r.n, r#n = r.n } } //~ - duplicate view field
+log_view! { struct Reserved<'a>(&'a Foreign); fields(r) { message = r.n } } //~ - reserved
+log_view! { struct Raw<'a>(&'a Foreign); fields(r) { header = ?r.header } } //~ - raw value adapters
+log_view! { struct Nested<'a>(&'a Foreign); fields(r) { n = public!(private!(r.n)) } } //~ - nest
+log_view! { struct Leaky<'a>(&'a Foreign); fields(r) { header = public!(&r.header) } } //~ E0277 does not permit
+log_view! { struct Entire<'a>(&'a Foreign); fields(r) { body = r } } //~ E0277 approved logging representation
+
+mod borrowed {
+    __FACADE__::log_view! {
+        pub struct Summary<'a>(&'a super::Foreign);
+        fields(r) { n = r.n }
+    }
+}
+
+fn escape() -> borrowed::Summary<'static> {
+    let input = Foreign { n: 2, header: String::new() };
+    borrowed::Summary::new(&input) //~ E0515 cannot return value referencing local variable
+}
+
+fn main() {
+    let input = Foreign { n: 2, header: String::new() };
+    let view = borrowed::Summary::new(&input);
+    let _ = view.0; //~ E0616 private
+}
