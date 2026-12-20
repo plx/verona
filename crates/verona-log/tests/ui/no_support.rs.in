@@ -2,6 +2,7 @@
 
 fn main() {
     let ctx = __FACADE__::Context::strict();
+    let _ = __FACADE__::TestContext::strict(); //~ E0433 `TestContext`
     let _ = __FACADE__::render_as!(ctx, 42);
     let _ = __FACADE__::__private::render_message!(ctx, "ok"); //~ E0433 `render_message`
     let _ = __FACADE__::render_message!(ctx, "ok"); //~ E0433 `render_message`

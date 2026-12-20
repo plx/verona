@@ -6,6 +6,7 @@ Use --features http,model-ids,uuid on the outer test for the isolation matrix.
 Use --all-features to include development rendering in a debug build.
 """
 import hashlib
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,59 @@ INTEGRATIONS = ("http", "model-ids", "uuid")
 FOREIGN = ("http", "uuid", "serde_json", "url", "verona-model", "verona-types")
 OBSERVERS = ("log", "tracing", "tracing-subscriber")
 REASON = b"Only reviewed synthetic transport labels reach this branch"
+
+
+def consumer_features(root, enabled):
+    # Ask Cargo about the renamed consumer alone. The outer test binary
+    # may legitimately enable every feature under inspection.
+    # Two edges cover the consumer, facade and its direct dependencies.
+    # In particular model-ids can reach uuid through verona-model one
+    # level deeper without enabling the facade's own UUID implementation.
+    cmd = [CARGO, "tree", "--offline", "--manifest-path", root / "Cargo.toml",
+           "--edges", "normal,build", "--depth", "2", "--prefix", "none",
+           "--format", "{p}|{f}|"]
+    if enabled:
+        cmd.extend(["--features", ",".join(enabled)])
+    graph = {}
+    for line in subprocess.check_output(cmd, cwd=CRATE, text=True).splitlines():
+        package, features, _ = line.rsplit("|", 2)
+        graph.setdefault(package.split()[0], set()).update(filter(None, features.split(",")))
+    forbidden = {
+        "tracing": {"log", "log-always"},
+        "verona-log": {"test-support", "dev-disclosure"},
+        "verona-log-macros": {"test-support"},
+    }
+    missing = forbidden.keys() - graph.keys()
+    if missing:
+        raise SystemExit(f"logging consumer graph missing packages: {sorted(missing)}")
+    active = graph["verona-log"].intersection(INTEGRATIONS)
+    if active != set(enabled).intersection(INTEGRATIONS):
+        raise SystemExit(f"consumer requested {enabled}, facade enabled {sorted(active)}")
+    packages = {"http": "http", "model-ids": "verona-model", "uuid": "uuid"}
+    expected = {packages[name] for name in active}
+    actual = set(packages.values()).intersection(graph)
+    if expected != actual:
+        raise SystemExit(f"consumer requested {enabled}, expected {sorted(expected)}, got {sorted(actual)}")
+    return {f"{name}/{flag}" for name in forbidden for flag in forbidden[name] & graph[name]}
+
+
+def selections(integrations):
+    for count in range(len(integrations) + 1):
+        yield from combinations(integrations, count)
+
+
+def check_features(root, integrations):
+    for enabled in selections(integrations):
+        unexpected = consumer_features(root, enabled)
+        if unexpected:
+            raise SystemExit(f"unexpected logging features with {enabled}: {sorted(unexpected)}")
+    # Make sure Cargo actually reports the reverse bridge and the two
+    # opt-ins. Never build or run the deliberately misconfigured graph.
+    control = consumer_features(root, ["messages", "development", "tracing/log-always"])
+    expected = {"tracing/log", "tracing/log-always", "verona-log/dev-disclosure",
+                "verona-log/test-support", "verona-log-macros/test-support"}
+    if control != expected:
+        raise SystemExit(f"logging feature control expected {sorted(expected)}, saw {sorted(control)}")
 
 
 def compile_cases(root, target, action, positive, negative, features):
@@ -163,6 +217,7 @@ development = ["{facade}/dev-disclosure"]
 opt-level = 2
 debug = false
 """, encoding="utf-8")
+        check_features(root, integrations)
         for action in ("check", "build"):
             compile_cases(root, target, action, "emit", ["no_support", "emitters", "verona", "spans"], None)
             compile_cases(root, target, action, "pass", [
@@ -171,7 +226,7 @@ debug = false
             if integrations:
                 # An available type does not imply a Loggable implementation.
                 # Check every missing integration next to the selected one.
-                for enabled in [(), *((name,) for name in integrations), integrations]:
+                for enabled in selections(integrations):
                     rejected = ["excluded"]
                     for name in integrations:
                         if name not in enabled:
