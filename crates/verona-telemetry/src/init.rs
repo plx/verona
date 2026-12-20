@@ -174,6 +174,8 @@ impl SecretList {
     /// Register a possible secret of at least [`Scrubber::MIN_LEARNED_BYTES`]
     /// bytes. Returns whether it was added.
     pub fn add(&self, secret: impl Into<String>) -> bool {
+        // The caller's conversion may itself log through this list.
+        let secret = secret.into();
         self.write().add(secret)
     }
 
@@ -846,6 +848,23 @@ pub(crate) mod tests {
             assert!(out.contains(&format!("debug={expected}")), "{out}");
             assert!(!out.contains("sentinel"), "{out}");
         }
+    }
+
+    #[test]
+    fn secret_conversion_can_observe_the_same_list() {
+        struct Candidate<'a>(&'a SecretList);
+
+        impl From<Candidate<'_>> for String {
+            fn from(value: Candidate<'_>) -> Self {
+                // A log line in the conversion would take this read lock.
+                assert!(value.0.inner.try_read().is_ok());
+                "synthetic".into()
+            }
+        }
+
+        let secrets = SecretList::new();
+        assert!(secrets.add(Candidate(&secrets)));
+        assert_eq!(secrets.redact("synthetic"), REDACTED);
     }
 
     #[test]

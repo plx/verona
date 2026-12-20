@@ -796,7 +796,7 @@ defined once, in its module docs.
 - [`verona-credentials`](crates/verona-credentials/GLOSSARY.md): resolution
   chain, key source, credentials section, helper, credential store and
   backend, credential name, native vault, OAuth account, MCP grant target,
-  secret environment, redactor.
+  secret environment.
 - [`verona-tokens`](crates/verona-tokens/GLOSSARY.md): tokenizer family,
   precision, estimator registry, heuristic, count cache, whole-request count,
   frame, calibration, fit to budget.
