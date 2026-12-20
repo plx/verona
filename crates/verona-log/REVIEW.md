@@ -43,6 +43,10 @@ Apply the [root checklist](../../REVIEW.md) first.
   scrubbing. Verify parent IDs under overlapping registries, cancellation
   before the first poll and final close on another worker. Exercise the
   first unobserved root in a fresh process.
+- For a new integration, check a consumer with only that feature and
+  another with the type available but the feature absent. Compare the
+  native scalar and formatted value. For model labels, check a wrong
+  provider, user-configured name and the `unknown` fallback in both modes.
 - Does a byte or character buffer stay opaque through each supported
   wrapper and in development? Compare it with a single public count and
   an ordinary collection in `crates/verona-log/tests/standard.rs`.

@@ -33,15 +33,24 @@ extern crate self as verona_log;
 mod context;
 mod correlation;
 mod emit;
+#[cfg(feature = "http")]
+mod http;
+mod labels;
+#[cfg(feature = "model-ids")]
+mod model_ids;
 pub mod policy;
 mod render;
 mod scalar;
 mod span;
 mod standard;
+#[cfg(feature = "uuid")]
+mod uuid;
+mod vocabulary;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use context::TestContext;
 pub use context::{AlreadyInstalled, Context, current, install_strict, take_correlation_warning};
+pub use labels::{ModelLabel, ModelLabels, ProviderLabel};
 pub use render::{Visible, render};
 pub use span::{Late, Span};
 pub use verona_log_macros::Loggable;

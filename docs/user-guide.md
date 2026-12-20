@@ -1024,6 +1024,13 @@ The same metadata appears in text logs. These events exclude prompts,
 model responses, arguments, results and raw errors. Resuming a session
 logs new work only. Local logs work without a collector.
 
+Session, attempt, scope, invocation and operation IDs keep their full
+spelling. Anyone with the logs can link these IDs across restarts, match
+them to exported traces and sometimes infer creation times. Treat logs
+accordingly. A `tag:` value used for correlation instead lets observers
+match occurrences within one process, including across its sessions. A
+new process generates a fresh key.
+
 The built-in scrubber replaces known credentials with `[REDACTED]`.
 It checks text logs as a whole and JSON strings after decoding escapes,
 including strings in the current span and its parents. A short credential

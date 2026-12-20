@@ -1,0 +1,5 @@
+//! The model's dependency on UUID does not approve a raw UUID (#1061).
+
+fn main() {
+    let _ = __FACADE__::render_as!(__FACADE__::Context::strict(), uuid::Uuid::nil()); //~ E0277 approved logging representation
+}

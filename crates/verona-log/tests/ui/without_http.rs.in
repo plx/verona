@@ -1,0 +1,12 @@
+//! HTTP metadata requires the consumer to select http (#1061).
+
+use __FACADE__::{Context, render_as};
+
+fn main() {
+    let ctx = Context::strict();
+    let bad = http::Request::builder().method("not valid").body(()).unwrap_err();
+    let _ = render_as!(ctx, bad); //~ E0277 approved logging representation
+    let _ = render_as!(ctx, http::StatusCode::OK); //~ E0277 approved logging representation
+    let _ = render_as!(ctx, http::Method::GET); //~ E0277 approved logging representation
+    let _ = render_as!(ctx, http::Version::HTTP_2); //~ E0277 approved logging representation
+}
