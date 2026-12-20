@@ -11,6 +11,8 @@ use std::{fs, path::PathBuf, process::Command};
 
 #[path = "fixtures/permission_rules.rs"]
 mod permission_rules;
+#[path = "config/sections.rs"]
+mod sections;
 
 /// A temporary directory for one test, removed on drop.
 struct Project {
@@ -28,15 +30,20 @@ impl Project {
     }
 
     fn run(&self, args: &[&str]) -> Command {
+        let mut cmd = self.command("config");
+        cmd.args(args);
+        cmd
+    }
+
+    fn command(&self, name: &str) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
         cmd.env_clear()
             .env("HOME", &self.root)
             .env("VERONA_HOME", self.root.join("home"))
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .arg("config")
+            .arg(name)
             .arg("-C")
-            .arg(self.root.join("work"))
-            .args(args);
+            .arg(self.root.join("work"));
         cmd
     }
 

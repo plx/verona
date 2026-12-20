@@ -52,6 +52,18 @@ Run `verona config show` for the merged TOML. To see which file, environment var
 
 All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces, dots or `=`, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the `=` that ends the key. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
 
+### What validation leaves until runtime
+
+Validation checks the settings that apply to this checkout and platform.
+For example, it skips a disabled MCP server's URL. Turning off hosted web
+search still leaves a configured SearXNG endpoint active.
+
+A successful check does not verify credentials, contact a provider,
+negotiate an MCP connection or start a language server. It checks the
+configuration of hooks and after-edit commands without running them.
+Only session startup probes the configured sandbox worker. Use
+`verona doctor` for credential and local setup diagnostics.
+
 ## Named profiles and live changes
 
 Define a named profile alongside ordinary settings in a TOML file. Each layer applies its selected profile after its ordinary keys. Higher-priority layers still override lower ones, and a profile's values retain the authority of the file that supplied them.

@@ -12,6 +12,12 @@ settings, and what it runs and serves.
   process or runs code goes through `Config::execution_settings`, which
   leaves out the project layers until `verona trust`, as verona-mcp,
   verona-hooks and verona-lsp do.
+- A new built-in section has an entry in the
+  [validation examples](tests/config/sections.rs). Which layers and
+  platforms activate the example? Check one accepted and one rejected
+  setting through `config validate --json` and the same offline reader
+  used at startup, or explain exactly what needs a running session.
+  Keep private values out of the diagnostic.
 - One `SecretList`, built in `provider_logging` (`src/run/setup.rs`),
   scrubs the log sinks and tool output (`SchedulerConfig::secrets`). A new
   credential source the CLI resolves, such as a helper, a variable or a
