@@ -103,9 +103,8 @@ pub(crate) fn compare(family: &str, findings: &[Finding], baseline: &Counts) -> 
     if !new.is_empty() {
         let _ = write!(
             message,
-            "new {family} findings. Fix them rather than adding them to the baseline. For an \
-             exception that is meant to stay, add the rule, subject, key, exact count and \
-             reason to ALLOWED in tests/conventions/main.rs.\n{new}"
+            "new {family} findings. Follow the fixes below. The baseline only shrinks. \
+             See tests/conventions/main.rs for each rule's scope.\n{new}"
         );
     }
     if !paid.is_empty() {
