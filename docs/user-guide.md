@@ -186,7 +186,7 @@ An engine host can report a workspace change with `SessionHandle::notify(Notice:
 
 The default text output prints the final model reply. JSON output includes the session ID, status, final text and any turn error. If a turn stops during compaction or after a local tool call without a final answer, the text is empty. A refusal or partial reply to you can still appear when the turn fails. Check the exit code or JSON status.
 
-Stream JSON writes one client event per line as it arrives, including live output deltas, internal compaction and text accompanying tool calls. Use the session ID to inspect the recorded run. Logs and diagnostics go to standard error.
+Stream JSON writes one client event per line as it arrives, including live output deltas, internal compaction and text accompanying tool calls. Use the session ID to inspect the recorded run. Logs go to standard error or the file selected by `--log-file`. Command errors still go to standard error.
 
 To require JSON, pass a self-contained JSON Schema file. Relative paths resolve from the run's working directory. For example, save this contract as `count.schema.json`.
 
@@ -1082,7 +1082,7 @@ accordingly. A `tag:` value used for correlation instead lets observers
 match occurrences within one process, including across its sessions. A
 new process generates a fresh key.
 
-The built-in scrubber replaces known credentials with `[REDACTED]`.
+The CLI's built-in scrubber replaces known credentials with `[REDACTED]`.
 It checks text logs as a whole and JSON strings after decoding escapes,
 including strings in the current span and its parents. It also checks
 for the complete spelling produced when the logging facade escapes
@@ -1097,8 +1097,9 @@ At debug level, the shell start event includes the operation ID and
 even with private logging enabled. Pipe errors identify the stream,
 the I/O error kind and the operating system error code when available.
 
-A custom redaction hook supplied by a library host sees each formatted
-event before the sink writes it. If the hook returns malformed JSON or
+Library hosts can set `LogConfig::redactor`. The default configuration
+has no redaction hook. A custom hook sees each formatted event before
+the sink writes it. If the hook returns malformed JSON or
 several lines, the JSON sink writes a single event with `[REDACTED]` as
 its message and omits the original details.
 
@@ -1110,15 +1111,18 @@ follows that command onto worker threads for its own diagnostics. It
 leaves the destination of committed session events unchanged.
 
 Use `verona_telemetry::init::LogConfig::build` or `build_with_writer`
-for each scope. Verona keeps prompts, model responses and tool input
-and output out of diagnostics at every log level. All its log sinks
+for each scope. Verona's own diagnostics exclude prompts, model
+responses and tool input and output at every log level. All its log sinks
 drop events on targets beginning with `verona::content`, even when a
 directive enables tracing inside a span. Private logging leaves this
 restriction in place. Library callers can use `ContentSummary::new`
 for byte and line counts. With no local sinks, a session can still
 export its metadata to an OTLP collector.
 
-If you build your own subscriber, enforce your own content policy.
+Dependencies can log arbitrary text outside Verona's
+[checked calls](logging.md). Limit their targets and treat verbose
+logs as private. If you build your own subscriber, enforce your own
+content policy.
 `LogConfig::env_filter` alone lets a span directive enable events on other
 targets. When mixing custom subscribers with Verona's, construct all
 dispatchers before any thread begins tracing.

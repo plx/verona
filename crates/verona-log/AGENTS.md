@@ -56,6 +56,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `cargo test -p verona-log`
 - `cargo test -p verona-log --all-features`
 - `cargo clippy -p verona-log --all-targets -- -D warnings`
-- Run `just coherence` after changing dependencies or shared vocabulary.
+- Run `just coherence` and `just logging-tests` for isolated consumers.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md) and [README.md](README.md).

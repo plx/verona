@@ -24,6 +24,9 @@ settings, and what it runs and serves.
   header, adds its values there with `add_credential`.
 - Check private logging in a terminal and on redirected stderr, with
   and without the CLI feature. Exercise quiet mode and both formats.
+  The fixed disclosure warning in `warn_disclosure` (`src/run/setup.rs`)
+  must reach stderr before any private value, even with logging off.
+  Keep ordinary diagnostics on [the checked path](../../docs/logging.md).
   Start services strict before workers and preserve the single scrubber
   through failed engine builds. Check early Unix client disconnects and
   automatic discovery with file and quiet logging. Keep explicit command

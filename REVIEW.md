@@ -157,6 +157,20 @@ before they ask for review.
   and the original `-c` argument.
   ([#791](https://github.com/plx/verona/issues/791))
 
+## Logging
+
+- Follow a [diagnostic](docs/logging.md) from the original value to the
+  first observer. Check the message, fields and late updates before
+  scrubbing. Keep operator reports and protocol frames separate.
+- For a promotion, review every constructor and the literal reason. For
+  a correlation domain, check issuer separation, version, ordering and
+  linkability. Verify the [approved representation](crates/verona-log/REVIEW.md)
+  and a case that must stay hidden.
+- Check any new adapter or [exported field](crates/verona-telemetry/REVIEW.md)
+  against the actual sink. Account for each change to a
+  [reviewed backend site](crates/verona-core/tests/conventions/rules/r9/infrastructure.rs).
+  Run [the logging checks](docs/logging.md#check-the-change).
+
 ## Compatibility
 
 - The PR names each stored or wire format it touches and says what must

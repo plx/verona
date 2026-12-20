@@ -36,6 +36,7 @@ home and mirrors, keeping staged aliases out of the mirrors column.
 
 ## Checklist
 
+- [ ] For a [logging change](https://github.com/plx/verona/blob/main/docs/logging.md), identify what each observer learns, why it is safe and the test that proves it.
 - [ ] `just ci` passes.
 - [ ] `just lint` passes, if the PR changes Markdown or a workflow.
 - [ ] The PR meets the [review checklist][review] and the `REVIEW.md` of
