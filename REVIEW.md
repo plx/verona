@@ -346,6 +346,8 @@ back here. A crate with no specific risks says so in one line.
   compatibility, command coverage and generated bindings, model schema
   markers, wire mirrors, connection loop and steering permits, same-user
   socket, error codes.
+- [`verona-log`](crates/verona-log/REVIEW.md) covers opt-in, policy changes,
+  capabilities and writer access.
 - [`verona-telemetry`](crates/verona-telemetry/REVIEW.md): content target,
   redacted sinks and escaped forms, export allow-list, spans from commits,
   span names and docs, endpoint check, one global subscriber.

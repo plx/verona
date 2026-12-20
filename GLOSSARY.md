@@ -560,6 +560,13 @@ converts with `as_digest` and `From`, never by copying bytes.
   as Jev's `Usage` (`crates/verona-decision/src/jev.rs`), keeps its `f64` and
   converts it to a `Usd` where it is decoded.
 
+### Logging
+
+- A **loggable value** opts in through `Loggable`
+  (`crates/verona-log/src/lib.rs`). Its policy governs when the approved
+  representation may appear and what replaces it when hidden. Credentials
+  stay outside this trait.
+
 ### Secrets
 
 - **Secret**: a value that grants access, such as an API key or an OAuth
@@ -871,6 +878,8 @@ defined once, in its module docs.
 - [`verona-protocol`](crates/verona-protocol/GLOSSARY.md): client event,
   resume point, client command, session control, output index, wire mirror,
   approval shapes, capability, feed, session end, bindings.
+- [`verona-log`](crates/verona-log/GLOSSARY.md) defines visibility, strategy,
+  policy requests and writer capabilities.
 - [`verona-telemetry`](crates/verona-telemetry/GLOSSARY.md): content,
   redaction hook, filter source, span and span outcome, operation kind,
   export writer, exporter, trace parent, usage report.
@@ -929,6 +938,7 @@ by line, so every row keeps this format:
 
 | Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |
 | --- | --- | --- | --- | --- | --- |
+| Opt-in contract for logging a value | `Loggable` | `crates/verona-log/src/lib.rs` |  |  |  |
 | Provider registration key | `ProviderId` | `crates/verona-types/src/provider.rs` |  | any string, such as `anthropic` |  |
 | Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` |  | any string, such as `claude-opus-5-5` |  |
 | Role name | `RoleId` | `crates/verona-types/src/role.rs` |  | any string, such as `main` |  |
