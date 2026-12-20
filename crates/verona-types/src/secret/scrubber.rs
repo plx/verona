@@ -5,6 +5,8 @@
 //! Keep every spelling in a `Secret`. An explicit credential may be short.
 //! A value inferred from other data needs at least eight bytes. Ignore blanks
 //! in both cases. Never search text inserted by the scrubber.
+//! [`StreamScrubber`] decides matches on the original bytes across chunks.
+//! Finish the stream to publish its tail or drop it to discard pending chunks.
 
 use std::borrow::Cow;
 use std::cmp::Reverse;

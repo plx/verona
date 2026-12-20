@@ -589,8 +589,8 @@ converts with `as_digest` and `From`, never by copying bytes.
   `Redactor` uses a separate copy for each exchange, including binary bodies.
   Each type's `Debug` shows only a count for its secrets.
 - `StreamScrubber` checks the original bytes across chunk boundaries.
-  It holds at most one spelling's worth of undecided bytes and emits
-  complete scrubbed chunks in order.
+  The longer of the marker and the longest spelling bounds its lookahead.
+  It emits complete scrubbed chunks in order.
 - `string_id!` and `validated_string!` are not for secrets: both derive
   `Debug` and display the value.
 - #755 tracks the remaining work on OAuth records and the Monty snapshot key.

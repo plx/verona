@@ -961,8 +961,10 @@ VERONA_RECORD=1 VERONA_SUBQ_CAPTURE="$PWD/target/snap-capture" \
   cargo test --locked -p verona-decision --lib subq::tests::capture_snap_contract -- --ignored --exact --nocapture
 ```
 
-Captures are refused in CI. Review the scratch output before sharing any
-part of it. Keep provider observations separate from independent labels and
+Captures are refused in CI. The recorder checks for echoed credentials
+across response chunks. An interrupted capture can omit the last unchecked
+chunks. Review the scratch output before sharing any part of it.
+Keep provider observations separate from independent labels and
 follow [SubQ's terms](https://subq.ai/terms) on model development.
 
 ## Other harness layouts

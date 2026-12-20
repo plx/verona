@@ -5,8 +5,9 @@
 //! A *cassette* is a JSON file of recorded HTTP exchanges: each request
 //! (method, path and query, headers, body) and its response (status, headers,
 //! and the body as the chunks that arrived, so a streamed response replays as
-//! a stream). Auth headers, API-key query parameters and any secret those
-//! carried are redacted before anything is written.
+//! a stream). The [`Redactor`] masks configured headers and query parameters.
+//! It also checks for echoed values of at least eight bytes and explicitly
+//! registered credentials across response chunks before saving them.
 //!
 //! Recording and replay both run a local HTTP server, and the adapter under
 //! test points its base URL at [`CassetteSession::uri`]. The adapter therefore

@@ -7,6 +7,7 @@
 //! The backing [`SecretString`] zeroes its storage on drop.
 //! Use [`Scrubber`] for matching literal and escaped credentials in text
 //! and binary data. Callers own the locks and choose which values to register.
+//! Use [`StreamScrubber`] on a chunked response and finish it at end of input.
 
 use std::fmt;
 
