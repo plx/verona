@@ -22,7 +22,6 @@ use oauth2::{
     StandardDeviceAuthorizationResponse, TokenResponse, TokenUrl,
     basic::{BasicClient, BasicTokenResponse, BasicTokenType},
 };
-use secrecy::zeroize::Zeroize;
 use serde::{Deserialize, Serialize};
 use url::Url;
 use verona_types::secret::{ExposeSecret, Secret};
@@ -265,22 +264,24 @@ impl OAuthAccount {
         let Some(record) = self.read()? else {
             return Ok(None);
         };
-        if let Some(key) = record.fresh(self.clock.now())? {
-            return Ok(Some(key));
+        if record.is_fresh(self.clock.now())? {
+            return Ok(Some(record.access_token));
         }
         let _guard = self.store.account_lock(&self.name)?;
         let Some(record) = self.read()? else {
             return Ok(None);
         };
-        if let Some(key) = record.fresh(self.clock.now())? {
-            return Ok(Some(key));
+        if record.is_fresh(self.clock.now())? {
+            return Ok(Some(record.access_token));
         }
         // reqwest's blocking client owns its runtime. Resolution may be called
         // by a synchronous host or from within an existing async runtime.
         let mut client = OAuthClient::new(&record.client_id, &record.token_url)?;
         client.resource.clone_from(&record.resource);
         client.scopes.clone_from(&record.scopes);
-        let token = RefreshToken::new(record.refresh_token.clone().ok_or(OAuthError::Expired)?);
+        let previous = record.refresh_token.ok_or(OAuthError::Expired)?;
+        // The OAuth client takes ownership of a String on this boundary.
+        let token = RefreshToken::new(previous.expose_secret().to_owned());
         let tokens = thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -294,14 +295,10 @@ impl OAuthAccount {
                 .join()
                 .map_err(|_| OAuthError::Transport)?
         })?;
-        let replacement = Record::from_response(
-            &client,
-            &tokens,
-            record.refresh_token.as_deref(),
-            self.clock.now(),
-        )?;
+        let replacement =
+            Record::from_response(&client, &tokens, Some(previous), self.clock.now())?;
         self.save(&replacement)?;
-        Ok(Some(Secret::new(replacement.access_token.as_str())))
+        Ok(Some(replacement.access_token))
     }
 
     fn read(&self) -> Result<Option<Record>, OAuthError> {
@@ -368,18 +365,56 @@ struct Record {
     resource: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     scopes: Vec<String>,
-    access_token: String,
-    refresh_token: Option<String>,
+    #[serde(with = "access")]
+    access_token: Secret,
+    #[serde(default, with = "refresh")]
+    refresh_token: Option<Secret>,
     /// Whole seconds since the Unix epoch.
     expires_at: Option<u64>,
     /// Whole seconds since the Unix epoch.
     refresh_at: Option<u64>,
 }
 
-impl Drop for Record {
-    fn drop(&mut self) {
-        self.access_token.zeroize();
-        self.refresh_token.zeroize();
+// Only native vault records may serialize these tokens. Keep this conversion
+// local to the two fields so a credential never acquires a Serialize impl.
+mod access {
+    use super::{Deserialize, ExposeSecret, Secret};
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        token: &Secret,
+        out: S,
+    ) -> Result<S::Ok, S::Error> {
+        out.serialize_str(token.expose_secret())
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<Secret, D::Error> {
+        String::deserialize(input).map(Secret::from)
+    }
+}
+
+mod refresh {
+    use super::{Deserialize, ExposeSecret, Secret, Serialize};
+
+    #[expect(
+        clippy::ref_option,
+        reason = "serde passes a reference to the entire field"
+    )]
+    pub(super) fn serialize<S: serde::Serializer>(
+        token: &Option<Secret>,
+        out: S,
+    ) -> Result<S::Ok, S::Error> {
+        token
+            .as_ref()
+            .map(ExposeSecret::expose_secret)
+            .serialize(out)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<Option<Secret>, D::Error> {
+        Option::<String>::deserialize(input).map(|token| token.map(Secret::from))
     }
 }
 
@@ -388,7 +423,7 @@ impl Record {
     fn from_response(
         client: &OAuthClient,
         response: &BasicTokenResponse,
-        previous: Option<&str>,
+        previous: Option<Secret>,
         now: Timestamp,
     ) -> Result<Self, OAuthError> {
         let access = response.access_token().secret();
@@ -414,12 +449,11 @@ impl Record {
                         .collect()
                 },
             ),
-            access_token: access.clone(),
+            access_token: Secret::from(access.as_str()),
             refresh_token: response
                 .refresh_token()
-                .map(|s| s.secret().as_str())
-                .or(previous)
-                .map(str::to_owned),
+                .map(|s| Secret::from(s.secret().as_str()))
+                .or(previous),
             expires_at: ttl
                 .map(|seconds| stored_secs(now.saturating_add(Duration::from_secs(seconds)))),
             refresh_at: ttl.map(|seconds| {
@@ -431,20 +465,20 @@ impl Record {
         })
     }
 
-    /// The access token if it is still usable at `now`: before the refresh
-    /// time when the grant can refresh, or else before it expires.
-    fn fresh(&self, now: Timestamp) -> Result<Option<Secret>, OAuthError> {
+    /// Whether the access token precedes its refresh time or, for a grant
+    /// without a refresh token, its expiry.
+    fn is_fresh(&self, now: Timestamp) -> Result<bool, OAuthError> {
         let deadline = if self.refresh_token.is_some() {
             self.refresh_at
         } else {
             self.expires_at
         };
         if deadline.is_none_or(|due| now < stored_time(due)) {
-            return Ok(Some(Secret::new(self.access_token.as_str())));
+            return Ok(true);
         }
         if self.refresh_token.is_none() {
             return Err(OAuthError::Expired);
         }
-        Ok(None)
+        Ok(false)
     }
 }

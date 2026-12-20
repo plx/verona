@@ -274,7 +274,13 @@ async fn refresh_is_single_flight_per_account_and_honors_refresh_token_rotation(
             "next-access"
         );
         assert_eq!(
-            account.read().unwrap().unwrap().refresh_token.as_deref(),
+            account
+                .read()
+                .unwrap()
+                .unwrap()
+                .refresh_token
+                .as_ref()
+                .map(ExposeSecret::expose_secret),
             Some("rotated-refresh")
         );
     })
@@ -387,8 +393,11 @@ async fn rejected_refresh_preserves_grant_and_omits_server_text_from_errors() {
             assert!(!text.contains(private));
         }
         let old = account.read().unwrap().unwrap();
-        assert_eq!(old.access_token, "previous-access");
-        assert_eq!(old.refresh_token.as_deref(), Some("old-refresh"));
+        assert_eq!(old.access_token.expose_secret(), "previous-access");
+        assert_eq!(
+            old.refresh_token.as_ref().map(ExposeSecret::expose_secret),
+            Some("old-refresh")
+        );
     })
     .await
     .unwrap();
@@ -448,9 +457,35 @@ proptest::proptest! {
         proptest::prop_assert_eq!(expiry, 100 + seconds);
         let due = Timestamp::from_unix_secs(i64::try_from(due).unwrap());
         let before = Timestamp::from_millis(due.as_millis() - 1);
-        proptest::prop_assert!(record.fresh(before).unwrap().is_some());
-        proptest::prop_assert!(record.fresh(due).unwrap().is_none());
-        proptest::prop_assert!(record.fresh(Timestamp::from_unix_secs(i64::try_from(expiry).unwrap())).unwrap().is_none());
+        proptest::prop_assert!(record.is_fresh(before).unwrap());
+        proptest::prop_assert!(!record.is_fresh(due).unwrap());
+        proptest::prop_assert!(!record.is_fresh(Timestamp::from_unix_secs(i64::try_from(expiry).unwrap())).unwrap());
+    }
+}
+
+#[test]
+fn token_records_round_trip_through_the_native_vault_byte_for_byte() {
+    let (_dir, _store, account) = fixture("history");
+    for frozen in [
+        concat!(
+            r#"{"client_id":"id","token_url":"https://issuer.example/token","#,
+            r#""resource":"https://service.example","scopes":["r","w"],"#,
+            r#""access_token":"quoted\"token","refresh_token":"a\\b\nc","#,
+            r#""expires_at":1100,"refresh_at":1090}"#
+        ),
+        concat!(
+            r#"{"client_id":"id","token_url":"https://issuer.example/token","#,
+            r#""access_token":"二","refresh_token":null,"expires_at":null,"refresh_at":null}"#
+        ),
+    ] {
+        account
+            .store
+            .add(&account.name, &Secret::new(frozen))
+            .unwrap();
+        let record = account.read().unwrap().unwrap();
+        account.save(&record).unwrap();
+        let saved = account.store.get(&account.name).unwrap().unwrap();
+        assert_eq!(saved.expose_secret(), frozen);
     }
 }
 
@@ -490,18 +525,8 @@ fn records_keep_whole_seconds_and_freshness_compares_milliseconds() {
         (&stored["expires_at"], &stored["refresh_at"]),
         (&json!(1_100), &json!(1_090))
     );
-    assert!(
-        record
-            .fresh(Timestamp::from_millis(1_089_999))
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        record
-            .fresh(Timestamp::from_millis(1_090_000))
-            .unwrap()
-            .is_none()
-    );
+    assert!(record.is_fresh(Timestamp::from_millis(1_089_999)).unwrap());
+    assert!(!record.is_fresh(Timestamp::from_millis(1_090_000)).unwrap());
 
     // Without a refresh token the expiry decides, and an expired grant fails.
     let record = Record::from_response(
@@ -511,14 +536,9 @@ fn records_keep_whole_seconds_and_freshness_compares_milliseconds() {
         Timestamp::from_unix_secs(1_000),
     )
     .unwrap();
-    assert!(
-        record
-            .fresh(Timestamp::from_millis(1_099_999))
-            .unwrap()
-            .is_some()
-    );
+    assert!(record.is_fresh(Timestamp::from_millis(1_099_999)).unwrap());
     assert!(matches!(
-        record.fresh(Timestamp::from_unix_secs(1_100)),
+        record.is_fresh(Timestamp::from_unix_secs(1_100)),
         Err(OAuthError::Expired)
     ));
 
@@ -542,9 +562,8 @@ fn records_keep_whole_seconds_and_freshness_compares_milliseconds() {
     forever.refresh_at = Some(u64::MAX);
     assert!(
         forever
-            .fresh(Timestamp::from_millis(i64::MAX - 1))
+            .is_fresh(Timestamp::from_millis(i64::MAX - 1))
             .unwrap()
-            .is_some()
     );
 }
 

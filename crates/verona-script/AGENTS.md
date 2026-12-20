@@ -21,9 +21,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A change to the snapshot layout or MAC inputs
   (`crates/verona-script/src/monty/snapshot.rs`) bumps the `+verona.N`
   suffix in `version`, so older bytes are refused, not misread.
-- `MontyRuntime.key` is MAC key material: never log, serialize or copy it
-  into a type that derives `Debug`. Today it is a `[u8; 32]` in a `Clone`
-  struct, hidden only by a hand-written `Debug` (#755).
+- Keep snapshot key material in `monty::SnapshotKey`. Runtime clones
+  share the same allocation. Only the snapshot hasher reads the key.
 - `ToolStubs::from_registry` hashes origin, local name, definition and
   declaration, and epochs freeze the result. A PR that changes any of them
   or the output of `render::declaration` says so.

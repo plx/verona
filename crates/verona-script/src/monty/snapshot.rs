@@ -1,15 +1,45 @@
-//! Authenticate worker-produced state before Monty sees it (#210).
+//! Authenticate worker-produced state and protect the host key (#210, #755).
+
+use std::{fmt, sync::Arc};
+
+use secrecy::{ExposeSecret, SecretBox};
+use verona_types::secret::REDACTED;
 
 use super::{MONTY_VERSION, MontyRuntime, Paused, Result, RuntimeError, Snapshot, State};
 
 const RUNTIME: &str = "monty";
+
+/// Host-owned key for authenticating Monty snapshots.
+///
+/// Clones share one allocation, zeroed when the last handle drops. The key
+/// has no public reader. Supply the same key to restore after a restart.
+#[derive(Clone)]
+pub struct SnapshotKey(Arc<SecretBox<[u8; blake3::KEY_LEN]>>);
+
+impl SnapshotKey {
+    /// Take ownership of a private random key dedicated to snapshots.
+    #[must_use]
+    pub fn new(bytes: Box<[u8; blake3::KEY_LEN]>) -> Self {
+        Self(Arc::new(SecretBox::new(bytes)))
+    }
+
+    fn hasher(&self) -> blake3::Hasher {
+        blake3::Hasher::new_keyed(self.0.expose_secret())
+    }
+}
+
+impl fmt::Debug for SnapshotKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(REDACTED)
+    }
+}
 
 fn version() -> String {
     format!("{MONTY_VERSION}+verona.1")
 }
 
 fn mac(runtime: &MontyRuntime, payload: &[u8]) -> blake3::Hash {
-    let mut hasher = blake3::Hasher::new_keyed(&runtime.key);
+    let mut hasher = runtime.key.hasher();
     if let Some(stubs) = &runtime.stubs {
         // Separate typed snapshots from untyped ones, keeping the
         // existing wire format for hosts without a tool registry.

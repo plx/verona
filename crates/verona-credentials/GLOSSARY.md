@@ -40,7 +40,9 @@ are in the [root glossary](../../GLOSSARY.md).
 - **OAuth account and grant**: an `OAuthAccount`
   (`crates/verona-credentials/src/oauth.rs`) names one keychain record that
   holds a grant: the tokens plus the client and token endpoint that issued
-  them. `access_token` refreshes before expiry, one refresh at a time across
+  them. Access and refresh tokens stay in `Secret`. The native vault
+  stores the same JSON strings. `access_token` refreshes before expiry,
+  one refresh at a time across
   processes. `OAuthClient` is the host's public client registration. Its
   `HttpEndpoint<OAuthUrl>` writes the normalized URL text into the grant. This
   grant is not a journal grant; see

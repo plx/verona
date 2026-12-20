@@ -14,7 +14,12 @@ python3 -m venv "$HOME/.local/share/verona-monty"
 "$HOME/.local/share/verona-monty/bin/monty" --version
 ```
 
-Pass the trusted absolute path to `MontyRuntime::new` along with a private random 32-byte snapshot key. The constructor checks for worker version 1.7.0, and fails if the worker does not report it within 10 seconds. Keep the executable and key under the host's control. The host must supply the same key after a restart.
+Pass the trusted absolute path to `MontyRuntime::new` along with a private
+random 32-byte snapshot key. Give `SnapshotKey::new` an owned `Box<[u8; 32]>`
+dedicated to snapshots. Cloning a runtime shares the key. Dropping the last
+handle zeroes its storage. The host supplies the same key after a restart.
+The constructor checks for worker version 1.7.0 and fails if the worker
+does not report it within 10 seconds.
 
 ## Enable scripts in an agent loop
 
@@ -30,9 +35,9 @@ execution.
 
 ```rust
 use std::time::Duration;
-use verona_script::{Limits, monty::MontyRuntime};
+use verona_script::{Limits, monty::{MontyRuntime, SnapshotKey}};
 
-let runtime = MontyRuntime::new(worker_path, snapshot_key)?;
+let runtime = MontyRuntime::new(worker_path, SnapshotKey::new(snapshot_key))?;
 let setup = setup.with_scripts(runtime, Limits {
     memory_bytes: 32 * 1024 * 1024,
     execution_time: Duration::from_secs(5),

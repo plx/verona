@@ -24,6 +24,7 @@ use std::{
 use monty_types::MONTY_VERSION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use snapshot::SnapshotKey;
 
 use crate::{
     HostCall, HostReply, Limits, Resource, Runtime, RuntimeError, Snapshot, Step, Suspension,
@@ -40,10 +41,12 @@ const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub struct MontyRuntime {
     executable: PathBuf,
-    key: [u8; 32],
+    key: SnapshotKey,
     stubs: Option<Arc<ToolStubs>>,
 }
 
+// SnapshotKey has its own redaction. Keep the registered tool definitions
+// out of the runtime's Debug output too.
 impl fmt::Debug for MontyRuntime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MontyRuntime")
@@ -67,7 +70,7 @@ impl MontyRuntime {
     /// # Errors
     /// Returns a script configuration error for a missing, relative,
     /// incompatible or unresponsive worker.
-    pub fn new(executable: impl AsRef<Path>, key: [u8; 32]) -> Result<Self> {
+    pub fn new(executable: impl AsRef<Path>, key: SnapshotKey) -> Result<Self> {
         let path = executable.as_ref();
         if !path.is_absolute() {
             return Err(RuntimeError::Script(
