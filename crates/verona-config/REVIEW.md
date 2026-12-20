@@ -8,8 +8,9 @@ to `verona-config`.
   `SectionSpec`. `just config-reference` regenerates the table in
   `docs/configuration.md`. ([GLOSSARY.md](GLOSSARY.md))
 - Callers keep the `ConfigError::Invalid` that `Config::section` returns, which
-  names the key, the file and the line. Today six callers replace it with fixed
-  text (#791).
+  names the key, the file and the line. Use `ConfigError::redact_value` for
+  sensitive input. Today some callers, including the credential check in
+  `crates/verona-cli/src/doctor.rs`, still drop the location (#791).
 - A setting that a repository must never control, such as a credential
   helper, a provider endpoint or `instructions.external_imports`, is read
   from `Config::host_settings`. A setting that runs a command or starts a

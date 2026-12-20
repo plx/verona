@@ -495,6 +495,47 @@ fn section_errors_name_the_file_line_and_key() {
 }
 
 #[test]
+fn credential_errors_keep_the_key_and_source_without_the_value() {
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let file = tmp.path().join("user.toml");
+    write(&file, "[credentials]\nanthropic = 'sk-test-value'\n");
+    let config = Loader::new().user_file(&file).load().unwrap();
+    let error = config
+        .section::<std::collections::BTreeMap<String, toml::Table>>(&CREDENTIALS)
+        .expect_err("a provider must be a table");
+    let message = error.to_string();
+    assert!(message.contains("credentials.anthropic"));
+    assert!(message.contains(&format!("{}:2:1", file.display())));
+    assert!(!message.contains("sk-test-value"));
+    assert!(!format!("{error:?}").contains("sk-test-value"));
+}
+
+#[test]
+fn section_shape_errors_keep_the_type_without_the_override_value() {
+    let error = Loader::new()
+        .flag("chat_completions=private-sentinel")
+        .load()
+        .expect_err("a section must be a table");
+    let message = error.to_string();
+    assert!(message.contains("chat_completions"));
+    assert!(message.contains("command-line"));
+    assert!(message.contains("expected a table, found string"));
+    assert!(!message.contains("private-sentinel"));
+    assert!(!format!("{error:?}").contains("private-sentinel"));
+}
+
+#[test]
+fn ordinary_section_errors_keep_the_deserializer_detail() {
+    let config = Loader::new().flag("sandbox.enabled=maybe").load().unwrap();
+    let error = config
+        .section::<std::collections::BTreeMap<String, bool>>(&SANDBOX)
+        .expect_err("enabled must be a boolean");
+    let message = error.to_string();
+    assert!(message.contains("sandbox.enabled=maybe"), "{message}");
+    assert!(message.contains("expected a boolean"), "{message}");
+}
+
+#[test]
 fn parse_errors_name_the_file_and_line() {
     let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();

@@ -56,7 +56,7 @@ use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
 use crate::layer::{KeyPath, Layer, LayerData, Origin, Override, Source, key_at_offset};
-use crate::schema::{Schema, Section, SectionSpec, TopLevel};
+use crate::schema::{CREDENTIALS, Schema, Section, SectionSpec, TopLevel};
 
 /// Selects the named profile when neither the loader nor a flag selected one.
 pub const PROFILE_ENV: &str = "VERONA_PROFILE";
@@ -138,6 +138,17 @@ pub enum ConfigError {
 }
 
 impl ConfigError {
+    /// For [`Self::Invalid`], replace a diagnostic that may quote private
+    /// input with a fixed explanation. Keep the key and source, omitting
+    /// the original `-c` argument. Other variants pass through unchanged.
+    #[must_use]
+    pub fn redact_value(mut self, explanation: &'static str) -> Self {
+        if let Self::Invalid { message, .. } = &mut self {
+            explanation.clone_into(message);
+        }
+        self.without_override_value()
+    }
+
     /// Keep a section error's key and source without printing a `-c` value
     /// that may contain credentials. Callers must also ensure their serde
     /// diagnostic is safe to display.
@@ -558,16 +569,7 @@ impl Config {
             warnings,
         };
         for spec in config.schema.sections() {
-            let key = spec.path();
-            if let Some(value) = config.values.get(spec.name)
-                && !value.is_table()
-            {
-                return Err(ConfigError::Invalid {
-                    at: config.locate(&key),
-                    message: format!("expected a table, found {}", value.type_str()),
-                    key,
-                });
-            }
+            config.section_table(spec)?;
         }
         Ok(config)
     }
@@ -687,6 +689,22 @@ impl Config {
             .map(|layer| layer.source_of(key))
     }
 
+    fn section_table(&self, spec: &SectionSpec) -> Result<Option<&Table>, ConfigError> {
+        match self.values.get(spec.name) {
+            None => Ok(None),
+            Some(Value::Table(table)) => Ok(Some(table)),
+            Some(other) => {
+                let key = spec.path();
+                Err(ConfigError::Invalid {
+                    at: self.locate(&key),
+                    message: format!("expected a table, found {}", other.type_str()),
+                    key,
+                }
+                .without_override_value())
+            }
+        }
+    }
+
     /// Reads the section `spec` as `T`. Returns `None` when no layer sets the
     /// section.
     ///
@@ -698,20 +716,21 @@ impl Config {
     ///
     /// [`ConfigError::Invalid`] when the section does not deserialize as
     /// `T`, naming the innermost key at fault and the file and line that set
-    /// it.
+    /// it. The deserializer's message can quote configured values. This
+    /// method redacts [`CREDENTIALS`] errors for every reader. Callers of
+    /// other sensitive sections should use [`ConfigError::redact_value`].
     pub fn section<T: DeserializeOwned>(
         &self,
         spec: &'static SectionSpec,
     ) -> Result<Option<T>, ConfigError> {
-        let key = spec.path();
-        match self.values.get(spec.name) {
-            None => Ok(None),
-            Some(Value::Table(table)) => self.deserialize_at(&key, table).map(Some),
-            Some(other) => Err(ConfigError::Invalid {
-                at: self.locate(&key),
-                message: format!("expected a table, found {}", other.type_str()),
-                key,
-            }),
+        let Some(table) = self.section_table(spec)? else {
+            return Ok(None);
+        };
+        let result = self.deserialize_at(&spec.path(), table).map(Some);
+        if spec.name == CREDENTIALS.name {
+            result.map_err(|error| error.redact_value("invalid credential source settings"))
+        } else {
+            result
         }
     }
 

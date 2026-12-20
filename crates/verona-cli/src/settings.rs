@@ -34,17 +34,17 @@ pub(crate) enum ShellSettings {
 
 // A serde type error can quote a supplied value independently of the
 // command-line override. Retain the key and location in either case.
-fn host_setting_error(host: &Config, mut error: ConfigError) -> ConfigError {
-    if let ConfigError::Invalid { key, message, .. } = &mut error {
-        // With string input the endpoint validator reports only the failed
-        // policy rule. Preserve that explanation for a malformed URL.
-        let endpoint = *key == WEB_SEARCH.path().child("searxng_url")
-            && host.get(key).is_some_and(toml::Value::is_str);
-        if !endpoint {
-            *message = "invalid host setting, check the type and range".into();
-        }
+fn host_setting_error(host: &Config, error: ConfigError) -> ConfigError {
+    // With string input the endpoint validator reports only the failed
+    // policy rule. Preserve that explanation for a malformed URL.
+    if let ConfigError::Invalid { key, .. } = &error
+        && *key == WEB_SEARCH.path().child("searxng_url")
+        && host.get(key).is_some_and(toml::Value::is_str)
+    {
+        error.without_override_value()
+    } else {
+        error.redact_value("invalid host setting, check the type and range")
     }
-    error.without_override_value()
 }
 
 pub(crate) fn sandbox(host: &Config, cwd: &Path) -> Result<Option<Sandbox>> {
