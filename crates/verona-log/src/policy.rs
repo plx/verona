@@ -107,6 +107,13 @@ use std::marker::PhantomData;
 
 use crate::{CorrelationInput, Loggable, Placeholder};
 
+pub(crate) fn replacement<T: Loggable + ?Sized, R>() -> &'static str
+where
+    T::Policy: Permits<T, R>,
+{
+    <T::Policy as sealed::Proof<T, R>>::HIDDEN
+}
+
 /// A declaration. The type must provide any capabilities it selects.
 #[derive(Debug)]
 pub struct Rules<V, S = Mask>(PhantomData<(V, S)>);
@@ -299,6 +306,8 @@ axis! {
 pub enum Forward {}
 
 mod sealed {
+    use verona_types::secret::REDACTED;
+
     use super::{
         Classification, Correlate, CorrelationInput, Fixed, Forward, Keep, Loggable, Mask,
         NoReason, Permits, Placeholder, Request, Rules, Strategy, Visibility, WithReason,
@@ -311,6 +320,7 @@ mod sealed {
     pub trait Proof<T: ?Sized, R> {
         type Output;
         const APPROVED: Classification;
+        const HIDDEN: &'static str;
     }
 
     #[expect(
@@ -334,10 +344,19 @@ mod sealed {
     impl Reason for NoReason {}
     impl Reason for WithReason {}
 
-    trait Available<T: ?Sized> {}
-    impl<T: ?Sized> Available<T> for Mask {}
-    impl<T: Placeholder + ?Sized> Available<T> for Fixed {}
-    impl<T: CorrelationInput + ?Sized> Available<T> for Correlate {}
+    trait Available<T: ?Sized> {
+        const HIDDEN: &'static str;
+    }
+    impl<T: ?Sized> Available<T> for Mask {
+        const HIDDEN: &'static str = REDACTED;
+    }
+    impl<T: Placeholder + ?Sized> Available<T> for Fixed {
+        const HIDDEN: &'static str = T::PLACEHOLDER;
+    }
+    impl<T: CorrelationInput + ?Sized> Available<T> for Correlate {
+        // Without a process key, fail closed before invoking the encoder.
+        const HIDDEN: &'static str = REDACTED;
+    }
 
     impl<T: ?Sized, V, S, ToV, ToS, W> Proof<T, Request<ToV, ToS, W>> for Rules<V, S>
     where
@@ -348,6 +367,7 @@ mod sealed {
         W: Reason,
     {
         type Output = Rules<V::End, S::End>;
+        const HIDDEN: &'static str = <S::End as Available<T>>::HIDDEN;
         const APPROVED: Classification = Classification {
             visibility: V::End::VALUE,
             strategy: S::End::VALUE,
@@ -361,6 +381,7 @@ mod sealed {
                 T::Policy: Permits<T, R>,
             {
                 type Output = <T::Policy as Permits<T, R>>::Applied;
+                const HIDDEN: &'static str = <T::Policy as Proof<T, R>>::HIDDEN;
                 const APPROVED: Classification = <T::Policy as Permits<T, R>>::CLASS;
             }
         };

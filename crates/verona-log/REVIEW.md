@@ -14,3 +14,10 @@ Apply the [root checklist](../../REVIEW.md) first.
 - Can callers construct a writer, read partial output or inspect the value
   while masking it? A placeholder must be constant across instances.
   Correlation needs a stable domain and an unambiguous component order.
+- Does the first use leave the host free to install strict privacy once?
+  Try a race with independent callers. Check the actual release build
+  with all features as well as the default debug build.
+- Is the result owned, even for borrowed temporaries? Check native
+  scalars, a failed child whose parent ignores the failure, complete
+  replacements near both byte limits and bounded visits for empty and
+  hidden children. Check escaping with a visible sibling after truncation.

@@ -4,9 +4,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Ownership
 
-- Keep approved representations and writer interfaces in
-  `crates/verona-log/src/lib.rs`. Leave environment reads, subscribers,
-  sinks and final scrubbing to `verona-telemetry`.
+- Keep projection and traversal in `crates/verona-log/src/render.rs`,
+  primitive implementations in `crates/verona-log/src/scalar.rs` and
+  installation in `crates/verona-log/src/context.rs`. Leave environment
+  reads, subscribers, sinks and final scrubbing to `verona-telemetry`.
 - Use the same transition table in `crates/verona-log/src/policy.rs`
   for the compiler proofs and `Classification::resolve`.
 
@@ -22,6 +23,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Check capabilities on defaults and requests.
 - Keep full masking available for every `T: Loggable` without calling
   value hooks. Propagate writer failures so partial output can be discarded.
+- Recurse through `Visible::child` so each value pays for a visit and
+  gets its own policy. Keep replacements and escaped characters whole.
+  Preserve a scalar's exact Rust width until presentation.
+- Read `current` without claiming the installation slot. Keep simulated
+  disclosure local to tests. Never install a test context.
 
 ## Types
 
@@ -33,6 +39,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Exercise the policy table in `crates/verona-log/tests/policy.rs` and
   keep compiler examples beside the interfaces in `crates/verona-log/src/`.
 - `cargo test -p verona-log`
+- `cargo test -p verona-log --all-features`
 - `cargo clippy -p verona-log --all-targets -- -D warnings`
 - Run `just coherence` after changing dependencies or shared vocabulary.
 
