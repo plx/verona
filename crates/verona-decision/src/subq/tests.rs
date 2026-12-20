@@ -82,18 +82,22 @@ fn cases() -> Vec<(DecisionState, Vec<DecisionQuestion>)> {
 #[ignore = "requires explicit live Snap authorization, a stop time and a new output directory"]
 #[expect(
     clippy::disallowed_methods,
-    reason = "a live capture reads its stop time and output directory from the environment, and must stop before that real time"
+    reason = "a live capture reads its stop time and output directory from the environment"
 )]
 async fn capture_snap_contract() {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use verona_types::time::{Clock, SystemClock, Timestamp};
     assert_eq!(
         Mode::from_env().expect("recording prohibited in CI"),
         Mode::Record
     );
-    let stop: u64 = std::env::var("VERONA_SUBQ_STOP_UNIX")
-        .expect("explicit UTC deadline")
-        .parse()
-        .unwrap();
+    let stop = Timestamp::from_unix_secs(
+        std::env::var("VERONA_SUBQ_STOP_UNIX")
+            .expect("explicit UTC deadline")
+            .parse()
+            .unwrap(),
+    );
+    // The stop time is a real deadline, so the guard reads the system clock.
+    let clock: &dyn Clock = &SystemClock;
     let dir = std::path::PathBuf::from(
         std::env::var_os("VERONA_SUBQ_CAPTURE").expect("scratch directory"),
     );
@@ -113,14 +117,11 @@ async fn capture_snap_contract() {
     let mut reserved = 0;
     let mut used = 0;
     for (i, (state, questions)) in cases().into_iter().enumerate() {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let now = clock.now();
         let body = SubqBackend::request_body(&state, &questions).unwrap();
         // Reserve one token per byte plus a framing allowance per exchange.
         reserved += body.len() + 512;
-        assert!(i < 10 && reserved <= 16_384 && now + 16 < stop);
+        assert!(i < 10 && reserved <= 16_384 && now.saturating_add(Duration::from_secs(16)) < stop);
         let obs = backend
             .evaluate(&state, &questions, &CancellationToken::new())
             .await;

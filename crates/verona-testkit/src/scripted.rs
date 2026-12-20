@@ -1271,9 +1271,8 @@ pub async fn collect(mut stream: ProviderStream) -> Result<DecodedResponse, Prov
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use serde_json::json;
+    use tokio::time::Instant;
     use verona_content::block::{
         Citation, CitationTarget, ProviderBinding, ServerToolResultBlock, ToolResultBlock,
     };
@@ -1666,17 +1665,15 @@ mod tests {
         events(provider, &request()).await
     }
 
-    #[tokio::test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test checks that the scripted delays took real time"
-    )]
+    #[tokio::test(start_paused = true)]
     async fn delays_pause_the_stream() {
         let delay = Duration::from_millis(30);
         let provider = one(Turn::new().delay(delay).text("late").delay(delay));
         let started = Instant::now();
         let response = respond(&provider, &request()).await.expect("ok");
-        assert!(started.elapsed() >= delay * 2, "{:?}", started.elapsed());
+        // The paused clock jumps to the end of each delay, so the response
+        // takes no real time and exactly both delays on tokio's clock.
+        assert_eq!(started.elapsed(), delay * 2);
         assert_eq!(response.blocks, [ContentBlock::text("late")]);
     }
 

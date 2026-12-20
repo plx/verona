@@ -13,9 +13,10 @@ use verona_provider::adapter::Credentials;
 use verona_provider::error::ErrorDetail;
 use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;
+use verona_testkit::golden::FIXTURE_EPOCH_MILLIS;
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
-use verona_types::time::{Clock, ManualClock, SystemClock};
+use verona_types::time::{Clock, ManualClock};
 
 use super::*;
 use crate::controls::read_object;
@@ -30,8 +31,17 @@ struct Harness {
     next: Arc<ScriptedProvider>,
 }
 
+/// The time a [`harness`] session's clock reads: the testkit fixture epoch,
+/// 2026-01-01T00:00:00Z.
+fn fixture_now() -> Timestamp {
+    Timestamp::from_millis(i64::try_from(FIXTURE_EPOCH_MILLIS).unwrap())
+}
+
+/// A harness whose session clock stays at [`fixture_now`], so a provider
+/// cooldown lasts however long the test runs. A test that needs the clock to
+/// move passes its own to [`harness_with_clock`].
 fn harness(first: Vec<Turn>, next: Vec<Turn>) -> Harness {
-    harness_with_clock(first, next, Arc::new(SystemClock))
+    harness_with_clock(first, next, Arc::new(ManualClock::new(fixture_now())))
 }
 
 fn harness_with_clock(first: Vec<Turn>, next: Vec<Turn>, clock: Arc<dyn Clock>) -> Harness {
@@ -402,13 +412,20 @@ async fn a_hard_pin_does_not_fall_back_and_partial_output_is_never_replayed() {
     let LoopError::Invocation { invocation, .. } = err else {
         panic!("pinned request failed")
     };
+    let history = attempts(pinned.agent.session(), invocation);
     assert!(matches!(
-        attempts(pinned.agent.session(), invocation)[0].outcome,
+        history[0].outcome,
         TransportOutcome::GaveUp {
             reason: GiveUpReason::RetryAfterTooLong { .. },
             ..
         }
     ));
+    // The cooldown runs from the harness's fixed time, not the wall clock.
+    let health = history[0].provider_health.as_ref().unwrap();
+    assert_eq!(
+        health.evidence().retry_at,
+        fixture_now().saturating_add(Duration::from_secs(61))
+    );
     assert_eq!(pinned.next.requests(), []);
 
     let mut h = harness(

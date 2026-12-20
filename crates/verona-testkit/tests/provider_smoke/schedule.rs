@@ -1,14 +1,10 @@
 //! The only path that may contact a provider (#298). No config discovery,
 //! retries, arbitrary URLs, redirects or ambient proxy settings.
 
-use std::{
-    env,
-    fs::File,
-    io::Write,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{env, fs::File, io::Write, time::Duration};
 use verona_provider::http::{BodyError, HttpClient, HttpConfig, ProxyConfig};
 use verona_testkit::cassette::{Body, RecordedRequest};
+use verona_types::time::{Clock, SystemClock};
 
 use super::{
     Anthropic, Check, Failure, Gemini, Jev, OpenAi, PROVIDERS, Provider, RESPONSE_BYTES, Sample,
@@ -168,12 +164,11 @@ impl Grant {
 #[ignore = "opt-in scheduled checks with a time-limited provider budget"]
 async fn live() -> Check {
     let grant = Grant::read(|k| env::var(k).ok())?;
-    let now = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-    };
+    // The grant's deadline is a real time, so the live run reads the system
+    // clock. A time before the epoch reads as 0, as before, which puts any
+    // real deadline more than VALIDITY away, so the grant check fails.
+    let clock: &dyn Clock = &SystemClock;
+    let now = || u64::try_from(clock.now().as_unix_secs()).unwrap_or(0);
     let bytes = grant.probe(grant.origin(), now, TIMEOUT).await?;
     File::create_new("provider-smoke.json")
         .and_then(|mut f| f.write_all(&bytes))
