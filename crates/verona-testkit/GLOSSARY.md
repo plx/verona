@@ -20,10 +20,10 @@ words.
   `MatchMode::Loose` matches method and path in any order.
 - **Cassette redactor**: `cassette::Redactor`, what a recording loses. Values
   of `DEFAULT_REDACTED_HEADERS` and `DEFAULT_REDACTED_QUERY_PARAMS` become
-  `[REDACTED]`; those values of at least 8 bytes, and every explicit
-  `Redactor::secret`, are also scrubbed from the rest of the exchange by the
-  private `Scrubber`. Both types implement `Debug` by hand and show only
-  the count for the `secrets` field. #755 tracks merging the scrubbers.
+  `[REDACTED]`. The shared [scrubber](../../GLOSSARY.md#secrets) removes
+  learned values of at least eight bytes and every nonblank `Redactor::secret`
+  from the rest of the exchange. Both types show only a count for `secrets`
+  in `Debug`.
 - **Golden redactor and placeholder**: `golden::Redactor`
   (`crates/verona-testkit/src/golden.rs`) has nothing to do with secrets. It
   replaces generated ids with numbered placeholders such as `[scp_1]`, and RFC

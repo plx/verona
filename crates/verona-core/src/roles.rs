@@ -29,7 +29,6 @@ use verona_roles::resolve::{
     Resolver, ResolverInput,
 };
 use verona_roles::role::RoleDef;
-use verona_types::secret::ExposeSecret;
 use verona_types::{AdapterId, BilledTokens, ModelId, ProviderId, ReasoningEffort, RoleId};
 
 use crate::controls::{SessionSettings, SettingsError};
@@ -212,7 +211,7 @@ impl RoleProviders {
     pub fn register_secrets(&self, secrets: &verona_telemetry::init::SecretList) {
         for (role, _) in self.providers.values() {
             if let Credentials::ApiKey(key) | Credentials::BearerToken(key) = &role.credentials {
-                secrets.add_credential(key.expose_secret());
+                secrets.add_credential(key);
             }
         }
     }
@@ -584,6 +583,7 @@ mod tests {
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
     use verona_tools::registry::ToolRegistry;
+    use verona_types::secret::ExposeSecret;
 
     use super::*;
     use crate::controls::read_object;

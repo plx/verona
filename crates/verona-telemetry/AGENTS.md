@@ -9,7 +9,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   export and the usage report.
 - Read `VERONA_LOG` (named by `verona_types::LOG_ENV_VAR`), `RUST_LOG`
   and `NO_COLOR` only here. A host asks `env_directives` for the log filter.
-- `SecretList` is one of three secret scrubbers. #755 keeps one.
+- Keep the lock and `Redact` hook in `SecretList`. Use
+  `verona_types::secret::Scrubber` for matching and replacement.
 
 ## Rules
 
@@ -17,8 +18,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `record_content`, at `TRACE` on `CONTENT_TARGET`. At `info` and above,
   show it only as `ContentSummary`.
 - Wrap every sink that `LogConfig::build_inner` creates in `Redacting`.
-- Add a credential with `SecretList::add_credential`; `add` ignores values
-  shorter than `MIN_LEN`.
+- Pass a `&Secret` to `SecretList::add_credential`, even for short tokens.
+  Reserve `add` for inferred values of at least `Scrubber::MIN_LEARNED_BYTES`.
 - The OTLP export bypasses the `Redact` hook, so it sends only listed
   metadata. Read frozen objects through the structs in
   `crates/verona-telemetry/src/export/fields.rs`, which name only those
@@ -40,9 +41,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `export::fields::counts` converts to signed OTLP attributes.
 - `Outcome` (`crates/verona-telemetry/src/span.rs`) is a span's outcome,
   not `verona_model::outcome::Outcome`.
-- `SecretList` holds its values as `String` until #755. `UsageReport` keys
-  roles, providers and models by `verona_types::{RoleId, ProviderId,
-  ModelId}`, and projects by `String` until #784.
+- `UsageReport` keys roles, providers and models by
+  `verona_types::{RoleId, ProviderId, ModelId}`, and projects by `String`
+  until #784.
 
 ## Tests
 

@@ -12,11 +12,9 @@ words.
   `LogConfig::log_content` is set. At `info` and above, use
   `ContentSummary`, which shows only bytes and lines.
 - **Redaction hook**: a `Redact` that rewrites every formatted line before any
-  sink sees it. `SecretList` replaces known secrets with `[REDACTED]`, also in
-  their JSON-escaped and `Debug`-escaped forms. `add` ignores values shorter
-  than `MIN_LEN` (8 bytes); `add_credential` takes any nonblank value. It is
-  one of three scrubbers ([secrets](../../GLOSSARY.md#secrets)); #755 keeps
-  one.
+  sink sees it. `SecretList` wraps the shared
+  [scrubber](../../GLOSSARY.md#secrets) in a read/write lock so callers can
+  add credentials after the subscriber starts.
 - **Filter source**: `FilterSource`, where the level directives came from:
   `LogConfig::filter`, else `VERONA_LOG`, else `RUST_LOG`, else `info`. This
   crate has no mapping from `-v` or `-q`. The CLI computes its own level and

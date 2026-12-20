@@ -1,15 +1,20 @@
-//! Provider credentials and the marker that replaces secrets in output (#755).
+//! Provider credentials, [`Scrubber`] and the marker used in output (#755).
 //!
 //! # Rules
 //!
 //! Keep credentials in [`Secret`] through resolution and dispatch. Read the
 //! value only through [`ExposeSecret`] where the actual bytes are needed.
 //! The backing [`SecretString`] zeroes its storage on drop.
+//! Use [`Scrubber`] for matching literal and escaped credentials in text
+//! and binary data. Callers own the locks and choose which values to register.
 
 use std::fmt;
 
 pub use secrecy::ExposeSecret;
 use secrecy::SecretString;
+
+mod scrubber;
+pub use scrubber::Scrubber;
 
 /// The replacement text in logs, tool output and recorded cassettes.
 pub const REDACTED: &str = "[REDACTED]";

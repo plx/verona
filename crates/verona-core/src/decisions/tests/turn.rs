@@ -15,6 +15,7 @@ use verona_decision::rules::RulesBackend;
 use verona_provider::{adapter::Credentials, event::StopReason};
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
+use verona_types::secret::Secret;
 
 const LIMITS: Limits = Limits {
     concurrency: 1,
@@ -337,7 +338,7 @@ async fn registered_credentials_are_suppressed_before_capping_or_persistence() {
         .unwrap();
     let script = Script::new().turn(Turn::new().text("I am still working."));
     let (plain, _) = agent(session, script);
-    assert!(plain.scheduler.secrets.add_credential(secret));
+    assert!(plain.scheduler.secrets.add_credential(&Secret::new(secret)));
     let settings =
         format!("{ROUTE}{STOP}").replace("shadow = true", "shadow = true\nmax_chars = 20");
     let mut agent = plain.with_turn_shadow(local(&settings, LIMITS));

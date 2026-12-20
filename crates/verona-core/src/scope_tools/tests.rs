@@ -22,6 +22,7 @@ use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;
 use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
+use verona_types::secret::Secret;
 
 struct Read;
 #[async_trait]
@@ -1230,7 +1231,7 @@ async fn reopening_a_plan_does_not_recover_a_previously_redacted_label() {
         verona_tools_session::plan::NAME,
         json!({"items":[{"text":format!("review {secret}"),"status":"pending"}]}),
     )));
-    agent.scheduler.secrets.add_credential(secret);
+    agent.scheduler.secrets.add_credential(&Secret::new(secret));
     agent.run().await.unwrap();
     let mut reopened = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
     assert_eq!(reopened.plan().unwrap().items[0].text, "review [REDACTED]");

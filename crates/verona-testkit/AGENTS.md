@@ -41,8 +41,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `TestClock` is a `Clock` (`verona_types::time`) that also reads `u64`
   milliseconds, matching `SequentialIdGen`'s start.
-- `cassette::Redactor` scrubs secrets; `golden::Redactor` replaces ids and
-  timestamps.
+- Use `verona_types::secret::Scrubber` on the raw body bytes in
+  `cassette::Redactor`. `golden::Redactor` replaces ids and timestamps.
 
 ## Tests
 

@@ -32,6 +32,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::secret::Secret;
 
 mod http;
 
@@ -616,7 +617,12 @@ async fn combined_context_is_redacted_and_the_last_edit_is_checked_before_dispat
                 .text("done"),
         );
         let mut agent = agent(&trace, script, &[(Point::BeforeTool, handler)]).await;
-        assert!(agent.scheduler.secrets.add_credential("fixture-private"));
+        assert!(
+            agent
+                .scheduler
+                .secrets
+                .add_credential(&Secret::new("fixture-private"))
+        );
         let run = agent.run().await.unwrap();
         assert_eq!(run.stop, LoopStop::EndTurn);
         let session = agent.session();

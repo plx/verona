@@ -34,7 +34,10 @@ fn planning(script: Script) -> (AgentLoop, tempfile::TempDir) {
         Arc::new(WriteTool::new(Arc::new(FileStateTracker::new()))),
     ];
     let mut agent = agent(script, tools, Some(EnvironmentHandle::new(env)));
-    agent.scheduler.secrets.add_credential("synthetic-secret");
+    agent
+        .scheduler
+        .secrets
+        .add_credential(&Secret::new("synthetic-secret"));
     agent
         .session_mut()
         .set_control(Control::PermissionMode {
@@ -93,7 +96,10 @@ async fn approval_sees_the_same_reopened_plan_when_text_was_stored_first() {
     for first in [MediaType::JSON, MediaType::TEXT_PLAIN] {
         let (mut agent, _dir) = planning(script());
         // This also scrubs a status in the model-facing structured output.
-        agent.scheduler.secrets.add_credential("pending");
+        agent
+            .scheduler
+            .secrets
+            .add_credential(&Secret::new("pending"));
         if let Some(bytes) = &captured {
             agent.session().put(&first, bytes).unwrap();
         }

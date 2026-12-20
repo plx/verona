@@ -575,12 +575,15 @@ converts with `as_digest` and `From`, never by copying bytes.
   header from a nonblank secret, either raw or with the `Bearer ` prefix.
 - The OAuth `Record` (`crates/verona-credentials/src/oauth.rs`) holds tokens
   in `String` fields that it zeroes on drop, and does not implement `Debug`.
-- The cassette `Redactor` (`crates/verona-testkit/src/cassette.rs`) holds
-  `secrets: Vec<String>`. Its manual `Debug` shows only the secret count
-  for that field.
+- `Scrubber` (`crates/verona-types/src/secret/scrubber.rs`) stores literal,
+  JSON-escaped and `Debug`-escaped spellings as `Secret`. A named credential
+  may have any nonblank length. An inferred value needs at least eight bytes.
+  Telemetry's `SecretList` shares one scrubber behind a lock. The cassette
+  `Redactor` uses a separate copy for each exchange, including binary bodies.
+  Each type's `Debug` shows only a count for its secrets.
 - `string_id!` and `validated_string!` are not for secrets: both derive
   `Debug` and display the value.
-- #755 tracks the remaining work on OAuth records and the three scrubbers.
+- #755 tracks the remaining work on OAuth records and the Monty snapshot key.
 
 ### Error messages and chains
 
@@ -980,6 +983,7 @@ by line, so every row keeps this format:
 | Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
 | An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |
 | Provider key or bearer token | `Secret` | `crates/verona-types/src/secret.rs` |  | no `Display` or `Serialize` |  |
+| Secret matching in text and bytes | `Scrubber` | `crates/verona-types/src/secret/scrubber.rs` |  |  |  |
 | Credential header scheme | `CredentialHeader` | `crates/verona-provider/src/http.rs` |  |  |  |
 | Name a stored credential or OAuth grant is filed under | `CredentialName` | `crates/verona-credentials/src/keychain.rs` |  | 1 to 120 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit, such as `openai` |  |
 | Hook handler name | `HandlerName` | `crates/verona-hooks/src/handler.rs` |  | any nonblank string, preserved exactly and unique per hook point |  |

@@ -14,9 +14,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - The home directory is `verona-config`'s: `CredentialResolver::new` gets
   it from `verona_config::paths::home_dir`, and `with_env` takes it as an
   argument. `expand_home` uses that home, never `HOME`.
-- One secret scrubber. Today `Redactor` and `redact`
-  (`crates/verona-credentials/src/secret.rs`) have no caller, and
-  production scrubs with `verona-telemetry`'s `SecretList` (#755).
+- Pass original and trimmed credentials to the host as `&Secret` in
+  `SecretEnvironment::visit_values`. Leave matching to
+  `verona_types::secret::Scrubber`.
 
 ## Rules
 

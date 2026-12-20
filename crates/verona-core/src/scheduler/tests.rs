@@ -31,6 +31,7 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolError;
 use verona_tools::tool::Tool;
+use verona_types::secret::Secret;
 use verona_types::{BaselineTokens, Blake3Digest, ByteSize, SpillHandle};
 
 use super::*;
@@ -698,7 +699,7 @@ async fn spill_objects_and_journal_results_contain_only_redacted_output() {
                 .text("done"),
         );
     let mut agent = agent(script, probes(&trace), None);
-    agent.scheduler.secrets.add_credential("3456");
+    agent.scheduler.secrets.add_credential(&Secret::new("3456"));
     agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(
         ByteSize::new(400),
         BaselineTokens::new(200),
@@ -1304,8 +1305,8 @@ async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions(
                 .unwrap(),
         )
         .unwrap();
-    agent.scheduler.secrets.add_credential("1");
-    agent.scheduler.secrets.add_credential("0");
+    agent.scheduler.secrets.add_credential(&Secret::new("1"));
+    agent.scheduler.secrets.add_credential(&Secret::new("0"));
     // Reuse the same bytes from a prior text object (#664). The check's
     // projection remains a canonical item even when the store deduplicates it.
     let line = "Check passed: test -f marker";
