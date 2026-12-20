@@ -6,6 +6,8 @@
 //! - Leaf crates never depend on `verona-core`.
 //! - `verona-log` stays below providers, telemetry and core, even through
 //!   optional and target-specific workspace dependencies.
+//! - The logging backend declarations feed the shared R9.dependency baseline.
+//!   No resolved `tracing` package enables the reverse bridge to `log`.
 //! - `verona-types` depends on nothing in the workspace, and only on the
 //!   no-I/O dependencies in [`TYPES_ALLOWED`], so every crate may depend on
 //!   it.
@@ -37,14 +39,13 @@
 //!   compiled into several crates.
 
 #![cfg(test)]
-#![expect(
-    clippy::disallowed_methods,
-    reason = "the tests run cargo metadata with the CARGO that runs them"
-)]
 
+#[path = "workspace_layout/metadata.rs"]
+mod metadata;
+
+use metadata::{dependencies, metadata, name, packages};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::Value;
 
@@ -105,39 +106,6 @@ const WORKSPACE_DEPENDENCY_ALLOWED: &[(&str, &str)] = &[(
 /// A crate's `AGENTS.md` stays under this size, so that the root file and a
 /// crate's file fit well inside the 32 KiB that Codex and Verona load.
 const AGENT_NOTES_MAX_BYTES: u64 = 3 * 1024;
-
-fn metadata() -> Value {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    let output = Command::new(cargo)
-        .args([
-            "metadata",
-            "--format-version",
-            "1",
-            "--no-deps",
-            "--offline",
-        ])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .expect("cargo metadata runs");
-    assert!(
-        output.status.success(),
-        "cargo metadata failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("cargo metadata prints JSON")
-}
-
-fn packages(meta: &Value) -> &[Value] {
-    meta["packages"].as_array().expect("packages array")
-}
-
-fn name(pkg: &Value) -> &str {
-    pkg["name"].as_str().expect("package name")
-}
-
-fn dependencies(pkg: &Value) -> &[Value] {
-    pkg["dependencies"].as_array().expect("dependencies array")
-}
 
 fn dep_names(pkg: &Value) -> BTreeSet<&str> {
     dependencies(pkg)
@@ -303,6 +271,143 @@ fn logging_checks_package_names_and_only_follows_production_edges() {
         None
     );
     assert_eq!(forbidden_log_dependency(&graph("leaf", None)), None);
+}
+
+/// Cargo resolves the lock with all workspace features and platforms.
+/// Both tracing/log and tracing/log-always add a direct dependency on log.
+/// Reading that edge also catches transitive activations without asking
+/// offline Cargo to download dependencies for other platforms.
+fn reverse_log_bridge(lock: &toml::Table) -> bool {
+    lock["package"].as_array().unwrap().iter().any(|pkg| {
+        pkg["name"].as_str() == Some("tracing")
+            && pkg.get("dependencies").is_some_and(|deps| {
+                deps.as_array().unwrap().iter().any(|dep| {
+                    // Multiple versions add the version and sometimes source.
+                    dep.as_str().unwrap().split_whitespace().next() == Some("log")
+                })
+            })
+    })
+}
+
+#[test]
+fn logging_bridges_only_from_log_to_tracing() {
+    for dir in metadata::projects(&workspace_root()) {
+        let path = dir.join("Cargo.lock");
+        let text = std::fs::read_to_string(&path).expect("read the project's lockfile");
+        assert!(
+            !reverse_log_bridge(&text.parse().expect("Cargo.lock parses")),
+            "{}: remove tracing/log or tracing/log-always. Inspect cargo tree \
+             --workspace --all-features --target all -e features -i tracing",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn reverse_bridge_check_reads_the_parent_and_exact_dependency_name() {
+    for (parent, child, reverse) in [
+        ("tracing", "log", true),
+        ("tracing", "log 0.4.35", true),
+        ("tracing", "log 0.4.35 (registry+file:///test)", true),
+        ("tracing-log", "log", false),
+        ("tracing", "log-helper", false),
+    ] {
+        let lock = format!(
+            "[[package]]\nname = 'tracing'\n[[package]]\nname = '{parent}'\ndependencies = ['{child}']"
+        );
+        assert_eq!(reverse_log_bridge(&lock.parse().unwrap()), reverse);
+    }
+}
+
+#[test]
+fn each_logging_dependency_key_names_one_declaration() {
+    let edges = metadata::backend_edges();
+    let mut seen = BTreeSet::new();
+    for edge in &edges {
+        assert!(seen.insert(edge), "duplicate R9.dependency key {edge:?}");
+    }
+}
+
+#[test]
+fn logging_keys_use_cargo_packages_even_under_renames_and_inactive_features() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("lib.rs"), "").unwrap();
+    std::fs::write(temp.path().join("Cargo.toml"), r#"
+        [workspace]
+        [package]
+        name = "consumer"
+        version = "0.0.0"
+        edition = "2024"
+        [lib]
+        path = "lib.rs"
+        [dependencies]
+        tracing = { package = "serde", version = "1" }
+        checked = { package = "verona-log", version = "1" }
+        helpers = { package = "verona-log-macros", version = "1" }
+        [target.'cfg(windows)'.dependencies]
+        raw = { package = "tracing", version = "0.1", optional = true, default-features = false }
+        [build-dependencies]
+        export = { package = "opentelemetry_sdk", version = "0.33", features = ["trace", "testing"] }
+        [dev-dependencies]
+        capture = { package = "tracing-core", version = "0.1" }
+        [features]
+        bridge = ["raw?/log-always"]
+    "#).unwrap();
+    let meta = metadata::metadata_at(temp.path());
+    let root = Path::new(meta["workspace_root"].as_str().unwrap());
+    let mut edges = metadata::edges_in(root, &meta);
+    edges.sort();
+    assert_eq!(
+        edges,
+        [
+            "opentelemetry_sdk build default as export testing,trace",
+            r#"tracing normal no-default as raw optional target "cfg(windows)" bridge?=>log-always"#,
+            "tracing-core dev default as capture",
+            "verona-log-macros normal default as helpers",
+        ]
+        .map(|key| ("Cargo.toml".to_owned(), key.to_owned()))
+    );
+}
+
+#[test]
+fn changing_one_permission_changes_the_logging_dependency_key() {
+    use serde_json::json;
+
+    let original = json!({
+        "name": "tracing", "kind": null, "rename": null, "target": null,
+        "optional": false, "uses_default_features": true, "features": []
+    });
+    let edges = |deps: Vec<Value>| {
+        let meta = json!({"packages": [{
+            "manifest_path": "member/Cargo.toml", "features": {}, "dependencies": deps
+        }]});
+        metadata::edges_in(Path::new("member"), &meta)
+    };
+    let before = edges(vec![original.clone()]);
+    assert_eq!(
+        before,
+        [("Cargo.toml".into(), "tracing normal default".into())]
+    );
+    for (field, replacement) in [
+        ("name", json!("tracing-log")),
+        ("name", json!("log")),
+        ("name", json!("opentelemetry-otlp")),
+        ("kind", json!("dev")),
+        ("kind", json!("build")),
+        ("rename", json!("backend")),
+        ("target", json!("cfg(unix)")),
+        ("optional", json!(true)),
+        ("uses_default_features", json!(false)),
+        ("features", json!(["max_level_off"])),
+    ] {
+        let mut changed = original.clone();
+        changed[field] = replacement;
+        let after = edges(vec![changed]);
+        assert_eq!(after.len(), before.len());
+        assert_ne!(after, before, "{field}");
+    }
+    assert_eq!(edges(vec![original.clone(), original]).len(), 2);
+    assert_eq!(edges(Vec::new()), Vec::<(String, String)>::new());
 }
 
 #[test]
