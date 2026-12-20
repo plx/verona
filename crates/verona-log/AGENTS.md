@@ -28,6 +28,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Preserve a scalar's exact Rust width until presentation.
 - Read `current` without claiming the installation slot. Keep simulated
   disclosure local to tests. Never install a test context.
+- Use `ExecutionKey` in `crates/verona-log/src/correlation.rs` only for
+  hidden, opted-in identifiers. Review the versioned domain, issuer and
+  component order. Never tag credentials. Mask on missing keys or failures.
 
 ## Types
 
@@ -38,6 +41,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Exercise the policy table in `crates/verona-log/tests/policy.rs` and
   keep compiler examples beside the interfaces in `crates/verona-log/src/`.
+- Test restarts and failed entropy in fresh processes in
+  `crates/verona-log/src/context/tests.rs`.
 - `cargo test -p verona-log`
 - `cargo test -p verona-log --all-features`
 - `cargo clippy -p verona-log --all-targets -- -D warnings`

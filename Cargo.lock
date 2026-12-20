@@ -194,6 +194,9 @@ name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "assert-json-diff"
@@ -986,6 +989,7 @@ dependencies = [
  "cfg-if",
  "constant_time_eq",
  "cpufeatures 0.3.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -7764,6 +7768,9 @@ dependencies = [
 name = "verona-log"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "getrandom 0.4.4",
+ "secrecy",
  "thiserror 2.0.21",
  "verona-types",
 ]

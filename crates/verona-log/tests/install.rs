@@ -54,10 +54,7 @@ fn early_rendering_leaves_one_installation_for_competing_hosts() {
     let installed = current();
     assert_eq!(render(installed, &Hidden), REDACTED);
     assert_eq!(install_strict(), Err(AlreadyInstalled));
-    // Strict-only builds can use a zero-sized context with no distinct address.
-    if size_of_val(early) != 0 {
-        assert!(!std::ptr::eq(early, installed));
-        assert!(std::ptr::eq(current(), installed));
-    }
+    assert!(!std::ptr::eq(early, installed));
+    assert!(std::ptr::eq(current(), installed));
     assert_eq!(render(early, &Hidden), REDACTED);
 }

@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(format!("{n:x}"), "ff");
         assert!(matches!(
             project::<_, SensitiveMask>(&ctx, &borrowed),
-            Projected::Replacement(REDACTED)
+            Projected::Replacement(text) if text == REDACTED
         ));
     }
 
@@ -169,11 +169,11 @@ mod tests {
             let owned = text.to_owned();
             assert!(matches!(
                 project::<_, Inherit>(&ctx, &text),
-                Projected::Replacement(REDACTED)
+                Projected::Replacement(value) if value == REDACTED
             ));
             assert!(matches!(
                 project::<_, Inherit>(&ctx, &owned),
-                Projected::Replacement(REDACTED)
+                Projected::Replacement(value) if value == REDACTED
             ));
             assert!(matches!(
                 project::<_, Disclosed>(&ctx, text),

@@ -1,15 +1,16 @@
-//! Apply a checked request before inspecting a value (#1056).
+//! Apply a checked request before inspecting a value (#1056, #1057).
 //!
 //! Descendants write directly into the root's buffer. Only whole atoms (an
 //! escaped character, scalar or replacement) may cross a truncation boundary.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use verona_types::secret::REDACTED;
 
 use crate::{
     Context, Loggable, RenderResult,
-    policy::{self, Decision, Inherit, Permits},
+    policy::{self, Decision, Inherit, Permits, Strategy},
     scalar::Scalar,
 };
 
@@ -40,35 +41,38 @@ pub fn render<T: Loggable + ?Sized>(context: &Context, value: &T) -> String {
 pub(crate) enum Projected {
     Text(String),
     Scalar(Scalar),
-    Replacement(&'static str),
+    Replacement(Cow<'static, str>),
 }
 
 impl Projected {
-    fn into_text(self) -> String {
+    pub(crate) fn into_text(self) -> String {
         match self {
             Self::Text(text) => text,
             Self::Scalar(scalar) => scalar.to_string(),
-            Self::Replacement(text) => text.to_owned(),
+            Self::Replacement(text) => text.into_owned(),
         }
     }
 }
 
-fn hidden<T: Loggable + ?Sized, R>(context: &Context) -> Option<&'static str>
+fn hidden<T: Loggable + ?Sized, R>(context: &Context, value: &T) -> Option<Cow<'static, str>>
 where
     T::Policy: Permits<T, R>,
 {
     match <T::Policy as Permits<T, R>>::CLASS.decision(context.reveals_private()) {
         Decision::Visible => None,
-        Decision::Hidden(_) => {
+        Decision::Hidden(Strategy::Correlate) => {
+            Some(policy::tag::<T, R>(context, value).map_or(Cow::Borrowed(REDACTED), Cow::Owned))
+        }
+        Decision::Hidden(Strategy::Mask | Strategy::Fixed) => {
             let sentinel = policy::replacement::<T, R>();
-            Some(
+            Some(Cow::Borrowed(
                 if sentinel.is_empty() || sentinel.len() > TEXT_BYTES || sentinel.contains(control)
                 {
                     REDACTED
                 } else {
                     sentinel
                 },
-            )
+            ))
         }
     }
 }
@@ -77,7 +81,7 @@ pub(crate) fn project<T: Loggable + ?Sized, R>(context: &Context, value: &T) -> 
 where
     T::Policy: Permits<T, R>,
 {
-    if let Some(sentinel) = hidden::<T, R>(context) {
+    if let Some(sentinel) = hidden::<T, R>(context, value) {
         return Projected::Replacement(sentinel);
     }
     let mut output = Output {
@@ -85,7 +89,7 @@ where
         ..Output::default()
     };
     if Visible::write(context, &mut output, 1, value).is_err() {
-        return Projected::Replacement(REDACTED);
+        return Projected::Replacement(Cow::Borrowed(REDACTED));
     }
     match output.scalar {
         Some(scalar) => Projected::Scalar(scalar),
@@ -303,8 +307,8 @@ impl<'a> Visible<'a> {
         } else {
             self.children += 1;
             self.output.visits += 1;
-            if let Some(sentinel) = hidden::<T, R>(self.context) {
-                self.output.append(sentinel);
+            if let Some(sentinel) = hidden::<T, R>(self.context, value) {
+                self.output.append(&sentinel);
             } else {
                 Visible::write(self.context, self.output, self.depth + 1, value)?;
             }
@@ -374,7 +378,7 @@ mod tests {
         assert!(matches!(visible, Projected::Text(text) if text == "\"one\", next: false"));
         assert!(matches!(
             hidden,
-            Projected::Replacement(verona_types::secret::REDACTED)
+            Projected::Replacement(text) if text == verona_types::secret::REDACTED
         ));
     }
 }

@@ -13,6 +13,9 @@ dev-disclosure = []
 test-support = []
 
 [dependencies]
+blake3 = { workspace = true, features = ["zeroize"] }
+getrandom.workspace = true
+secrecy.workspace = true
 thiserror.workspace = true
 verona-types.workspace = true
 
