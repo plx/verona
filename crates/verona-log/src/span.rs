@@ -208,6 +208,10 @@ impl<T: ?Sized> Late<T> {
         if !self.owner.is_disabled() {
             dispatcher::with_default(&self.owner.dispatch, || {
                 let field = (self.project)(value.exact());
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "Late writes the projected field to its original native span"
+                )]
                 self.owner.raw.record(self.key, field.native());
             });
         }

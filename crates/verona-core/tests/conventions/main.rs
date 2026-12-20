@@ -38,6 +38,8 @@
 //! - R8 ([`rules::r8`], #739): an error's `#[error("..")]` message does not
 //!   interpolate the field that `source()` returns, which a printed error
 //!   chain shows anyway.
+//! - R9 ([`rules::r9`], #1067) protects the checked logging facade. Check
+//!   written backend uses, including tests, and exact Cargo declarations.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
 //!   table of the root `GLOSSARY.md` is defined only in that row's files,
 //!   and the table matches the code.
@@ -65,12 +67,35 @@
 //!   them first and rejects deprecated re-exports.
 //! - Literals in attributes (doc comments, serde renames, error messages)
 //!   and inside `env!`, `option_env!`, `concat!` and `include_*`. R8 reads
-//!   error messages as format strings, not as literals.
+//!   error messages as format strings, not as literals. R9 separately
+//!   checks written paths inside macro arguments and attributes.
+//!
+//! # Logging changes
+//!
+//! Use `verona_log` for diagnostic events and spans, including late
+//! updates. Keep deliberate answers and protocol frames on their existing
+//! output paths. The plain `verona_log::log!` integration cannot reach a
+//! scoped subscriber. Do not call expansion helpers or add backend imports.
+//!
+//! R9 identifies a written site by file, test or production ownership,
+//! containing items and spelling. Changed arguments count as a new use.
+//! A digest distinguishes token payloads without printing their contents.
+//! Cargo supplies the package identity, kind, feature requests and target.
+//! See the [inventory](logging.md) and [reviewed sites](rules/r9/infrastructure.rs).
+//!
+//! Run `just conventions-report` to review exact keys, including suspected
+//! preformatting and unresolved receivers (`~R9.review`). Clippy handles
+//! resolved names. The source pass reserves backend names and follows
+//! simple aliases in one file. It cannot reconstruct arbitrary generated
+//! code, infer every receiver or identify a value formatted upstream.
+//! Review generated fixtures and projections independently.
 //!
 //! # Exceptions and the baseline
 //!
 //! Fix a finding rather than recording it. An exception that is meant to
 //! stay goes in [`ALLOWED`] with its reason and exact positive count (#1030).
+//! R9 lists its reviewed infrastructure separately in [`rules::r9::infrastructure`].
+//! [`allowed`] passes both lists through the same exception checks.
 //! Take the rule, subject and key from `just conventions-report`. For R1
 //! these identify one binding in one file, and for R7 one literal in one
 //! crate. Line numbers can change. An extra occurrence fails, as does a
@@ -130,6 +155,8 @@
 mod baseline;
 mod debt;
 mod load;
+#[path = "../workspace_layout/metadata.rs"]
+mod metadata;
 mod rules;
 mod scan;
 
@@ -190,6 +217,14 @@ const ALLOWED: &[Exception] = &[
     },
 ];
 
+fn allowed() -> Vec<Exception> {
+    ALLOWED
+        .iter()
+        .copied()
+        .chain(rules::r9::infrastructure::reviewed())
+        .collect()
+}
+
 const fn rmcp_session_id(key: &'static str) -> Exception {
     Exception {
         identity: (
@@ -225,7 +260,7 @@ fn results() -> &'static rules::Results {
     static RESULTS: OnceLock<rules::Results> = OnceLock::new();
     RESULTS.get_or_init(|| {
         let rows = glossary_rows().as_ref().ok().map(Vec::as_slice);
-        rules::check(&workspace().facts, rows, ALLOWED)
+        rules::check(&workspace().facts, rows, &allowed())
     })
 }
 
@@ -279,6 +314,11 @@ fn check(family: &str) {
     if let Err(message) = baseline::compare(family, findings(), baseline) {
         panic!("{message}");
     }
+}
+
+#[test]
+fn logging_uses_the_checked_facade() {
+    check("R9");
 }
 
 #[test]

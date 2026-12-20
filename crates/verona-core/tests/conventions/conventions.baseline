@@ -80,3 +80,177 @@ R5.id	ApprovalId	verona-protocol	1
 R5.id	CommandId	verona-model	1
 R5.id	CommandId	verona-protocol	1
 R6.pub_field	crates/verona-core/src/prepare.rs	struct MaterializeError	1
+
+# Logging migration #1068
+# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider-anthropic/src/client.rs	prod impl AnthropicClient::fn stream / macro tracing::debug 0802a5f944fce985bee8707afbba674d85011e22bf7744e1a160b00673744139
+R9.backend	crates/verona-provider-anthropic/src/client.rs	prod impl AnthropicClient::fn stream / macro tracing::debug 0802a5f944fce985bee8707afbba674d85011e22bf7744e1a160b00673744139	1
+# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider-anthropic/src/client.rs	prod impl AnthropicClient::fn stream / macro tracing::debug 69f61486004c2d3fbd12c3b1e71be6bbf325d6b3914810c3d7855c17d211d901
+R9.backend	crates/verona-provider-anthropic/src/client.rs	prod impl AnthropicClient::fn stream / macro tracing::debug 69f61486004c2d3fbd12c3b1e71be6bbf325d6b3914810c3d7855c17d211d901	1
+# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider-anthropic/src/client.rs	prod impl AnthropicClient::fn stream / macro tracing::debug 6da14bfce5cdc319e730ed81e8a9ff5c424852f8ad6120bc65230d2cf8b17b9c
+R9.backend	crates/verona-provider-anthropic/src/client.rs	prod impl AnthropicClient::fn stream / macro tracing::debug 6da14bfce5cdc319e730ed81e8a9ff5c424852f8ad6120bc65230d2cf8b17b9c	1
+# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider/src/retry.rs	prod impl RetryPolicy::fn run / macro tracing::debug 4dcba982d54bedbf866a8f1fac6ffd5fe8b82329d7800e08dd68bcf3cbd4f204
+R9.backend	crates/verona-provider/src/retry.rs	prod impl RetryPolicy::fn run / macro tracing::debug 4dcba982d54bedbf866a8f1fac6ffd5fe8b82329d7800e08dd68bcf3cbd4f204	1
+# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider/src/retry.rs	prod impl RetryPolicy::fn run / macro tracing::debug b3f7da1da82185eece2523e7d73c23604e2e4cdda9e6a907472a3b1e2e01164d
+R9.backend	crates/verona-provider/src/retry.rs	prod impl RetryPolicy::fn run / macro tracing::debug b3f7da1da82185eece2523e7d73c23604e2e4cdda9e6a907472a3b1e2e01164d	1
+# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider/src/retry.rs	prod impl RetryPolicy::fn run / macro tracing::debug d84c40861333e93bfe9eec7e2b012274a28f158de891d64bcb03d54d411b708d
+R9.backend	crates/verona-provider/src/retry.rs	prod impl RetryPolicy::fn run / macro tracing::debug d84c40861333e93bfe9eec7e2b012274a28f158de891d64bcb03d54d411b708d	1
+# introduce	#1068	migrate provider diagnostics	R9.backend	crates/verona-provider/src/sse.rs	prod impl SseStream::fn poll_next / macro tracing::debug 2788637a3efcf4399121b5c664cdbc1c8b2584f3b76bebc1607ac44f9c1c1347
+R9.backend	crates/verona-provider/src/sse.rs	prod impl SseStream::fn poll_next / macro tracing::debug 2788637a3efcf4399121b5c664cdbc1c8b2584f3b76bebc1607ac44f9c1c1347	1
+# introduce	#1068	migrate client diagnostics	R9.dependency	crates/verona-provider-anthropic/Cargo.toml	tracing normal default
+R9.dependency	crates/verona-provider-anthropic/Cargo.toml	tracing normal default	1
+# introduce	#1068	migrate retries and SSE	R9.dependency	crates/verona-provider/Cargo.toml	tracing normal default
+R9.dependency	crates/verona-provider/Cargo.toml	tracing normal default	1
+
+# Logging migration #1069
+# introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/output.rs	prod fn pump / macro tracing::warn 83f6c4fe0e31a4c1ae641b4df90bc717c858ac2c3cf1e347544fed7b6e8690da
+R9.backend	crates/verona-exec/src/output.rs	prod fn pump / macro tracing::warn 83f6c4fe0e31a4c1ae641b4df90bc717c858ac2c3cf1e347544fed7b6e8690da	1
+# introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/output.rs	prod fn pump / macro tracing::warn 96269663834972ec0fe8c73f74a8657f6d6b578b685550d64968e4e1f55a153e
+R9.backend	crates/verona-exec/src/output.rs	prod fn pump / macro tracing::warn 96269663834972ec0fe8c73f74a8657f6d6b578b685550d64968e4e1f55a153e	1
+# introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/process.rs	prod fn feed_stdin / macro tracing::debug a2053e473cec8d9400dc2f17056887c6b5991f60015384c4c0ded495480529a6
+R9.backend	crates/verona-exec/src/process.rs	prod fn feed_stdin / macro tracing::debug a2053e473cec8d9400dc2f17056887c6b5991f60015384c4c0ded495480529a6	1
+# introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/process.rs	prod fn run / macro tracing::debug 8c50f37aec8dba247a4cc8b7dcc8ba455505578f2a8293c9211ecf889eec8d89
+R9.backend	crates/verona-exec/src/process.rs	prod fn run / macro tracing::debug 8c50f37aec8dba247a4cc8b7dcc8ba455505578f2a8293c9211ecf889eec8d89	1
+# introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/process.rs	prod fn run / macro tracing::debug 9990700604c19292f03acda9b2c0e9a1de57478f58b6c3036411b73cf05e3d2d
+R9.backend	crates/verona-exec/src/process.rs	prod fn run / macro tracing::debug 9990700604c19292f03acda9b2c0e9a1de57478f58b6c3036411b73cf05e3d2d	1
+# introduce	#1069	migrate execution diagnostics	R9.backend	crates/verona-exec/src/shell_tool.rs	prod impl ShellTool::fn call / macro tracing::debug 36578c28fdcfc86a2f3f15c38e00c698acfd809ba0a3f2d8c186d935ded34714
+R9.backend	crates/verona-exec/src/shell_tool.rs	prod impl ShellTool::fn call / macro tracing::debug 36578c28fdcfc86a2f3f15c38e00c698acfd809ba0a3f2d8c186d935ded34714	1
+# introduce	#1069	migrate process, shell and output diagnostics	R9.dependency	crates/verona-exec/Cargo.toml	tracing normal default
+R9.dependency	crates/verona-exec/Cargo.toml	tracing normal default	1
+
+# Logging migration #1070
+# introduce	#1070	migrate engine diagnostics	R9.backend	crates/verona-core/src/checkpoints.rs	prod impl Checkpoints::fn observe / macro tracing::warn ba62763955b0c9b0cd2c4a71e12d4dcdb8a6868c013d9b78d111e40e769a5197
+R9.backend	crates/verona-core/src/checkpoints.rs	prod impl Checkpoints::fn observe / macro tracing::warn ba62763955b0c9b0cd2c4a71e12d4dcdb8a6868c013d9b78d111e40e769a5197	1
+# introduce	#1070	migrate engine diagnostics	R9.backend	crates/verona-core/src/diagnostics.rs	prod impl DiagnosticFeedback::fn settle / macro tracing::warn 58aed1aa3f03fa0ff3163578c3778635d28034764d3a2f27bc8b335b07bd6d12
+R9.backend	crates/verona-core/src/diagnostics.rs	prod impl DiagnosticFeedback::fn settle / macro tracing::warn 58aed1aa3f03fa0ff3163578c3778635d28034764d3a2f27bc8b335b07bd6d12	1
+# introduce	#1070	migrate engine diagnostics	R9.backend	crates/verona-core/src/loop.rs	prod impl AgentLoop::fn enter / macro tracing::debug 8d40ca817ca2c1cc4829d9c8326206addb0e6de8cb6bb892e5962bb6a01ad4b0
+R9.backend	crates/verona-core/src/loop.rs	prod impl AgentLoop::fn enter / macro tracing::debug 8d40ca817ca2c1cc4829d9c8326206addb0e6de8cb6bb892e5962bb6a01ad4b0	1
+# introduce	#1070	migrate warnings and loop, #1072 retire worker handoff	R9.dependency	crates/verona-core/Cargo.toml	tracing normal default
+R9.dependency	crates/verona-core/Cargo.toml	tracing normal default	1
+
+# Logging migration #1071
+# introduce	#1071	migrate CLI warnings	R9.backend	crates/verona-cli/src/run/profiles.rs	prod fn load / macro tracing::warn 29c6f60b719c28044ff4f404a0fecb1039c97cc3a8970d0d9ec4518d9a3df754
+R9.backend	crates/verona-cli/src/run/profiles.rs	prod fn load / macro tracing::warn 29c6f60b719c28044ff4f404a0fecb1039c97cc3a8970d0d9ec4518d9a3df754	1
+# introduce	#1071	migrate CLI warnings	R9.backend	crates/verona-cli/src/run/profiles.rs	prod fn load / macro tracing::warn a1c06357531a3e2361a0d5d67bb4ad8863497981eab7e0df1483c2f35e84adb8
+R9.backend	crates/verona-cli/src/run/profiles.rs	prod fn load / macro tracing::warn a1c06357531a3e2361a0d5d67bb4ad8863497981eab7e0df1483c2f35e84adb8	1
+# introduce	#1071	migrate CLI warnings	R9.backend	crates/verona-cli/src/run/profiles.rs	prod fn load / macro tracing::warn f1882c2d4bf9c46a20e2ff1ae82f23a2c22349e96d04388910287f5ae1a712e8
+R9.backend	crates/verona-cli/src/run/profiles.rs	prod fn load / macro tracing::warn f1882c2d4bf9c46a20e2ff1ae82f23a2c22349e96d04388910287f5ae1a712e8	1
+# introduce	#1071	migrate CLI warnings	R9.backend	crates/verona-cli/src/run/setup.rs	prod fn git_state / macro tracing::warn dc1fe8848fedeeb09bad5ed4af7fce773f4716d8956a6026e7ff0e4556b957f9
+R9.backend	crates/verona-cli/src/run/setup.rs	prod fn git_state / macro tracing::warn dc1fe8848fedeeb09bad5ed4af7fce773f4716d8956a6026e7ff0e4556b957f9	1
+# introduce	#1071	migrate CLI profile and Git warnings	R9.dependency	crates/verona-cli/Cargo.toml	tracing normal default
+R9.dependency	crates/verona-cli/Cargo.toml	tracing normal default	1
+
+# Logging migration #1072
+# introduce	#1072	transfer worker context through the facade	R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::Dispatch::clone
+R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::Dispatch::clone	1
+# introduce	#1072	transfer worker context through the facade	R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::Span::current
+R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::Span::current	1
+# introduce	#1072	transfer worker context through the facade	R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::dispatcher::get_default 933a2f4941914ed030e9fb5d44721498386d08f2c0a50b5a22de3b38ee547387
+R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::dispatcher::get_default 933a2f4941914ed030e9fb5d44721498386d08f2c0a50b5a22de3b38ee547387	1
+# introduce	#1072	transfer worker context through the facade	R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::dispatcher::with_default 7cd739085bf39a3452037507dfbe60730274f9fb9d726b813d437425d78505ea
+R9.backend	crates/verona-core/src/api/engine/blocking.rs	prod fn run / path tracing::dispatcher::with_default 7cd739085bf39a3452037507dfbe60730274f9fb9d726b813d437425d78505ea	1
+# introduce	#1072	use checked local span handles in the writer	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Active::fn local_child / path tracing::Span
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Active::fn local_child / path tracing::Span	2
+# introduce	#1072	use checked local span handles in the writer	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Active::fn local_child / path tracing::Span::none
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Active::fn local_child / path tracing::Span::none	1
+# introduce	#1072	use checked local span handles in the writer	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Exporter::fn writer / path tracing::Span::none
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Exporter::fn writer / path tracing::Span::none	1
+# introduce	#1072	use checked local span handles in the writer	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn new / path tracing::Span
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn new / path tracing::Span	1
+# introduce	#1072	use checked local span handles in the writer	R9.backend	crates/verona-telemetry/src/export.rs	prod struct Active / path tracing::Span
+R9.backend	crates/verona-telemetry/src/export.rs	prod struct Active / path tracing::Span	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod file / use tracing::Span
+R9.backend	crates/verona-telemetry/src/span.rs	prod file / use tracing::Span	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod file / use tracing::field::Empty
+R9.backend	crates/verona-telemetry/src/span.rs	prod file / use tracing::field::Empty	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn attempt_span / macro tracing::info_span 44cceabdf82c7f7be9175876107c095ded6b94a8a76c6afa37924e8e0ef9bdf2
+R9.backend	crates/verona-telemetry/src/span.rs	prod fn attempt_span / macro tracing::info_span 44cceabdf82c7f7be9175876107c095ded6b94a8a76c6afa37924e8e0ef9bdf2	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn finished / macro tracing::info 5e37418d58b70771ca3c8e30045d54790360a18de3a013b1cd2ecf35ba2913f2
+R9.backend	crates/verona-telemetry/src/span.rs	prod fn finished / macro tracing::info 5e37418d58b70771ca3c8e30045d54790360a18de3a013b1cd2ecf35ba2913f2	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn invocation_span / macro tracing::info_span ee10d49433fc79218da7ea73ee860eb18e1f24cdd9162d6f892e392fe501ba34
+R9.backend	crates/verona-telemetry/src/span.rs	prod fn invocation_span / macro tracing::info_span ee10d49433fc79218da7ea73ee860eb18e1f24cdd9162d6f892e392fe501ba34	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn operation_span / macro tracing::info_span fea63b6a04d12b00ee5b8feb48f659a1aebd7192be775d3acd9c33e9fb851710
+R9.backend	crates/verona-telemetry/src/span.rs	prod fn operation_span / macro tracing::info_span fea63b6a04d12b00ee5b8feb48f659a1aebd7192be775d3acd9c33e9fb851710	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn record_counts / method record 5cfc9a367e0a87a62015d419757e3fbcdc57d5098b92e627a04d7079d51f161b
+R9.backend	crates/verona-telemetry/src/span.rs	prod fn record_counts / method record 5cfc9a367e0a87a62015d419757e3fbcdc57d5098b92e627a04d7079d51f161b	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn record_counts / method record 80dd5a769200678798e093eb321f00476973738250576792329ff7e61f964a62
+R9.backend	crates/verona-telemetry/src/span.rs	prod fn record_counts / method record 80dd5a769200678798e093eb321f00476973738250576792329ff7e61f964a62	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn record_outcome / method record 081a304198fff39b5e99bc78af58b127de8ae3ca61db913081b39f0afc60958c
+R9.backend	crates/verona-telemetry/src/span.rs	prod fn record_outcome / method record 081a304198fff39b5e99bc78af58b127de8ae3ca61db913081b39f0afc60958c	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn session_span / macro tracing::info_span e62b9232fb55e4f46c497b608f6cae07ab61e452f9603d30a7889c0ebdd9da2d
+R9.backend	crates/verona-telemetry/src/span.rs	prod fn session_span / macro tracing::info_span e62b9232fb55e4f46c497b608f6cae07ab61e452f9603d30a7889c0ebdd9da2d	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn session_span / path Span::none
+R9.backend	crates/verona-telemetry/src/span.rs	prod fn session_span / path Span::none	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn within / method with_subscriber ebf716c8e003fc02c6d07418b0f784e3a7e8c45e6241bf55a76ae235737950cb
+R9.backend	crates/verona-telemetry/src/span.rs	prod fn within / method with_subscriber ebf716c8e003fc02c6d07418b0f784e3a7e8c45e6241bf55a76ae235737950cb	1
+# introduce	#1072	move local spans and late writes to typed handles	R9.backend	crates/verona-telemetry/src/span.rs	prod fn within / path tracing::dispatcher::with_default b72d9d5ef7541518821c397d7a5141f4aa00603bd72682511e165f845145f8c2
+R9.backend	crates/verona-telemetry/src/span.rs	prod fn within / path tracing::dispatcher::with_default b72d9d5ef7541518821c397d7a5141f4aa00603bd72682511e165f845145f8c2	1
+
+# Logging migration #1073
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod fn conversation / path KeyValue::new d0e302ad7f47001d3563b3834bcf49bb4f64d22ff46405d9ef323042331ad192
+R9.backend	crates/verona-telemetry/src/export.rs	prod fn conversation / path KeyValue::new d0e302ad7f47001d3563b3834bcf49bb4f64d22ff46405d9ef323042331ad192	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod fn end / method set_attribute 3ac30b8f84d750c3d358f468873a8c7e6196531f24eaddedbe99609f31915c35
+R9.backend	crates/verona-telemetry/src/export.rs	prod fn end / method set_attribute 3ac30b8f84d750c3d358f468873a8c7e6196531f24eaddedbe99609f31915c35	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod fn end / method set_attribute 56ad1c97242a3eddc08b40f7de2294767ab1800377f7e74df1bf5e5c276afb30
+R9.backend	crates/verona-telemetry/src/export.rs	prod fn end / method set_attribute 56ad1c97242a3eddc08b40f7de2294767ab1800377f7e74df1bf5e5c276afb30	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod fn end / method set_status bce201a2423bb0cbf888efde6c7dea194546a6ac9cb5084df6c349f6f4fdbbf8
+R9.backend	crates/verona-telemetry/src/export.rs	prod fn end / method set_status bce201a2423bb0cbf888efde6c7dea194546a6ac9cb5084df6c349f6f4fdbbf8	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod fn end / path KeyValue::new 8ad55a5119aa89e6870beaeaeaac564a39de77fac07fc70c4740bfd041d9bf6d
+R9.backend	crates/verona-telemetry/src/export.rs	prod fn end / path KeyValue::new 8ad55a5119aa89e6870beaeaeaac564a39de77fac07fc70c4740bfd041d9bf6d	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod fn end / path KeyValue::new e0ab877c81c2eb3b98f4f405ebfedf54e7c73db9fd22810820e2926a0b2963e1
+R9.backend	crates/verona-telemetry/src/export.rs	prod fn end / path KeyValue::new e0ab877c81c2eb3b98f4f405ebfedf54e7c73db9fd22810820e2926a0b2963e1	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod fn end / path Status::error 06444a4916ee6fecd2666eb790b06edd633bb4b58287244579ad6def5fd95e0b
+R9.backend	crates/verona-telemetry/src/export.rs	prod fn end / path Status::error 06444a4916ee6fecd2666eb790b06edd633bb4b58287244579ad6def5fd95e0b	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod fn start / method span_builder 28663314b450f86525d0c9157e078bea30884d5885caa586cba7fc0fe5ee4118
+R9.backend	crates/verona-telemetry/src/export.rs	prod fn start / method span_builder 28663314b450f86525d0c9157e078bea30884d5885caa586cba7fc0fe5ee4118	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod fn start / method start_with_context 5240a3bc7ca96223f1f271116e55c1bb52f848ed03b1df410402b7a7ab75444c
+R9.backend	crates/verona-telemetry/src/export.rs	prod fn start / method start_with_context 5240a3bc7ca96223f1f271116e55c1bb52f848ed03b1df410402b7a7ab75444c	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod fn start / method with_attributes b8f71d2a3d8c6b1737345733f9b6b2f57deb816c15cae955f511bd9ae1505aee
+R9.backend	crates/verona-telemetry/src/export.rs	prod fn start / method with_attributes b8f71d2a3d8c6b1737345733f9b6b2f57deb816c15cae955f511bd9ae1505aee	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn commit / call start 14cac9ee6c5f3c3e3998591a9c5983006a72856034f1ac3509706963655b26e5
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn commit / call start 14cac9ee6c5f3c3e3998591a9c5983006a72856034f1ac3509706963655b26e5	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn commit / path KeyValue::new 06ef014b9ef252e437edf27fb65811fde9e4549d846c81f43fa5c09bef5b8d30
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn commit / path KeyValue::new 06ef014b9ef252e437edf27fb65811fde9e4549d846c81f43fa5c09bef5b8d30	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn commit / path KeyValue::new 29b093d870a550920b3ec2bd89bf51f574d4c6992f34710e2473726f96028b56
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn commit / path KeyValue::new 29b093d870a550920b3ec2bd89bf51f574d4c6992f34710e2473726f96028b56	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn commit / path KeyValue::new e1199209ad96dffaded4aea1dd093c8037682784ca41de725b54a4ab88459ed5
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn commit / path KeyValue::new e1199209ad96dffaded4aea1dd093c8037682784ca41de725b54a4ab88459ed5	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn commit / path KeyValue::new ea4a6d3e232334980cd189326158c9207ccd5ba157000e0fdf2f5766cd0cab60
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn commit / path KeyValue::new ea4a6d3e232334980cd189326158c9207ccd5ba157000e0fdf2f5766cd0cab60	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn new / call start 1ce84dde6f3823b5f73bee04a9b6ac0f072998366b75d34bb4e7e2e2cf1c7af5
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn new / call start 1ce84dde6f3823b5f73bee04a9b6ac0f072998366b75d34bb4e7e2e2cf1c7af5	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn new / path KeyValue::new 4f00c4ba5b84aafe95604b3f6596f6e3e43e5cc738261144b219007fabd9bb39
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn new / path KeyValue::new 4f00c4ba5b84aafe95604b3f6596f6e3e43e5cc738261144b219007fabd9bb39	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn new / path KeyValue::new 9e41c48a097369aa16e1ecdbe4e7a25be90f54d9c82ad4d0073f6288b81c0a36
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn new / path KeyValue::new 9e41c48a097369aa16e1ecdbe4e7a25be90f54d9c82ad4d0073f6288b81c0a36	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn open / call start 39b1b24866851b2deff05676554a2b0ea766a8b93eb5041e377a7864b2569df2
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn open / call start 39b1b24866851b2deff05676554a2b0ea766a8b93eb5041e377a7864b2569df2	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn open / path KeyValue::new 753897bf5a9490a357031e14646a27d361008829aa0898f3993db54f62cb22cd
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn open / path KeyValue::new 753897bf5a9490a357031e14646a27d361008829aa0898f3993db54f62cb22cd	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn open / path KeyValue::new b735dc4365828409e8d457069bc5de82d8a2b56e089865d7547ad3fbc510a808
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn open / path KeyValue::new b735dc4365828409e8d457069bc5de82d8a2b56e089865d7547ad3fbc510a808	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / call start 5830099061f095b72ea879ae435a2e9253cb9771759cb3103ad450c90b72ba1b
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / call start 5830099061f095b72ea879ae435a2e9253cb9771759cb3103ad450c90b72ba1b	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / method set_attribute c5e15c9262b5c23aaf0b3205e07a1cffe1acd1bb319d837848b700615cc2c72d
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / method set_attribute c5e15c9262b5c23aaf0b3205e07a1cffe1acd1bb319d837848b700615cc2c72d	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / path KeyValue::new 003a4036208765ec889ad7d800af49439752e1da7f2c758e5ccf30e903240a20
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / path KeyValue::new 003a4036208765ec889ad7d800af49439752e1da7f2c758e5ccf30e903240a20	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / path KeyValue::new 06ef014b9ef252e437edf27fb65811fde9e4549d846c81f43fa5c09bef5b8d30
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / path KeyValue::new 06ef014b9ef252e437edf27fb65811fde9e4549d846c81f43fa5c09bef5b8d30	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / path KeyValue::new 4f00c4ba5b84aafe95604b3f6596f6e3e43e5cc738261144b219007fabd9bb39
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / path KeyValue::new 4f00c4ba5b84aafe95604b3f6596f6e3e43e5cc738261144b219007fabd9bb39	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / path KeyValue::new 72e951fe5ff9b63fe13eed9882912e2b232b2fede1dab15c98c377a0453bb772
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / path KeyValue::new 72e951fe5ff9b63fe13eed9882912e2b232b2fede1dab15c98c377a0453bb772	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / path KeyValue::new f8bb61eec59c82819e00aaf058bf83f60b7a85f3b1de83b70a87fb486ec72e19
+R9.backend	crates/verona-telemetry/src/export.rs	prod impl Writer::fn request / path KeyValue::new f8bb61eec59c82819e00aaf058bf83f60b7a85f3b1de83b70a87fb486ec72e19	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export/fields.rs	prod fn counts / method set_attribute 30bbf29c92e5a60df191a8c10f64409c974d92e1936bedd5ada1c075ec263997
+R9.backend	crates/verona-telemetry/src/export/fields.rs	prod fn counts / method set_attribute 30bbf29c92e5a60df191a8c10f64409c974d92e1936bedd5ada1c075ec263997	1
+# introduce	#1073	restrict remote names and attributes to approved projections	R9.backend	crates/verona-telemetry/src/export/fields.rs	prod fn counts / path KeyValue::new fa686167c04307134301dcf2ab871cdbd64306ccbbca33c9eae757f181eba3f8
+R9.backend	crates/verona-telemetry/src/export/fields.rs	prod fn counts / path KeyValue::new fa686167c04307134301dcf2ab871cdbd64306ccbbca33c9eae757f181eba3f8	1
+
+# Logging migration #1074
+# introduce	#1074	follow the content disposition under #908	R9.backend	crates/verona-telemetry/src/init.rs	prod fn record_content / macro tracing::trace 67ce7278e4d073fec040310f07d90a6ae3c5dfd2665771b1d56f848d36fafddc
+R9.backend	crates/verona-telemetry/src/init.rs	prod fn record_content / macro tracing::trace 67ce7278e4d073fec040310f07d90a6ae3c5dfd2665771b1d56f848d36fafddc	1
+# introduce	#1074	follow the content disposition under #908	R9.backend	crates/verona-telemetry/src/init.rs	prod fn record_content / path LevelFilter::TRACE
+R9.backend	crates/verona-telemetry/src/init.rs	prod fn record_content / path LevelFilter::TRACE	1
+# introduce	#1074	follow the content disposition under #908	R9.backend	crates/verona-telemetry/src/init.rs	prod fn record_content / path LevelFilter::current
+R9.backend	crates/verona-telemetry/src/init.rs	prod fn record_content / path LevelFilter::current	1

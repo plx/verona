@@ -181,6 +181,10 @@ pub fn operation_span(operation_id: impl Display, kind: OperationKind, name: &st
 
 /// Records the `outcome` field on an invocation or operation span.
 pub fn record_outcome(span: &Span, outcome: Outcome) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#1072 moves the outcome to a typed late field"
+    )]
     span.record(fields::OUTCOME, outcome.as_str());
 }
 
@@ -192,9 +196,17 @@ pub(crate) fn record_counts(
     output: Option<BilledTokens>,
 ) {
     if let Some(input) = input {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "#1072 moves the input count to a typed late field"
+        )]
         span.record(fields::INPUT_TOKENS, input.get());
     }
     if let Some(output) = output {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "#1072 moves the output count to a typed late field"
+        )]
         span.record(fields::OUTPUT_TOKENS, output.get());
     }
 }

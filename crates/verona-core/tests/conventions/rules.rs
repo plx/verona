@@ -14,6 +14,7 @@ pub(crate) mod r5;
 pub(crate) mod r6;
 pub(crate) mod r7;
 pub(crate) mod r8;
+pub(crate) mod r9;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -39,8 +40,8 @@ pub(crate) struct Finding {
     pub(crate) rule: &'static str,
     pub(crate) path: String,
     pub(crate) line: usize,
-    /// Whether the finding is in test code. R5's `TempDir` and migration
-    /// checks enforce both production and test code.
+    /// Whether this is a test-only observation. R5's `TempDir` and migration
+    /// checks and R9 enforce both production and test code.
     pub(crate) test: bool,
     /// What [`crate::ALLOWED`] and the baseline match: a file for a rule
     /// about one file, or the name or literal for a rule across crates.
@@ -104,6 +105,7 @@ pub(crate) fn check(
     r6::check(facts, &mut out);
     r7::check(facts, &mut out);
     r8::check(facts, &mut out);
+    r9::check(facts, &mut out);
     if let Some(rows) = table {
         glossary::check(rows, facts, &mut out);
     }
@@ -128,6 +130,14 @@ fn apply_exceptions(findings: &mut [Finding], exceptions: &[Exception]) -> Vec<S
             Some("needs an enforced rule")
         } else if rule == "R5.migration" || (rule == "R5.retire" && entry.count != 1) {
             Some("can excuse only one named public compatibility path under R5.retire")
+        } else if rule == "R9.dependency" && entry.count != 1 {
+            Some("can excuse only one exact Cargo dependency declaration")
+        } else if rule == "R9.backend"
+            && (subject.contains('*')
+                || key.contains("::*")
+                || (entry.count != 1 && (key.contains(" / macro ") || key.contains(" / method "))))
+        {
+            Some("requires a specific logging site and can excuse a macro or field write only once")
         } else if entry.reason.trim().is_empty() {
             Some("needs a nonblank reason")
         } else if entry.count == 0 {
@@ -167,7 +177,7 @@ fn apply_exceptions(findings: &mut [Finding], exceptions: &[Exception]) -> Vec<S
 /// In-memory fixtures cover only part of the workspace, so they check the
 /// findings without requiring all workspace exceptions to be present.
 pub(crate) fn run(facts: &Facts, table: Option<&[glossary::Row]>) -> Vec<Finding> {
-    check(facts, table, crate::ALLOWED).findings
+    check(facts, table, &crate::allowed()).findings
 }
 
 /// Whether a type is a string: `String`, `&str`, `&String`, `Box<str>`,
