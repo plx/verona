@@ -1,0 +1,394 @@
+//! Compare offline validation with the owners of the built-in settings (#1035).
+
+use std::{collections::BTreeSet, path::Path, process::Command};
+
+use serde_json::Value;
+use verona_config::{
+    load::{Config, Loader},
+    schema::{
+        ASK_USER, BUDGETS, CHAT_COMPLETIONS, CHECKS, CREDENTIALS, DECISION, EDITING, HOOKS,
+        INSTRUCTIONS, LOGIN_ENVIRONMENT, LSP, MCP, PERMISSIONS, PROMPT_CACHE, PROVIDERS, ROLES,
+        SANDBOX, Schema, SectionSpec, WEB_SEARCH,
+    },
+};
+use verona_credentials::{environment::SecretEnvironment, resolve::CredentialsConfig};
+
+use super::Project;
+use Activation::{Host, Merged, Trusted};
+use Peer::{Decoder, Models};
+
+// Describes the sample key. A section may have keys with different authority.
+#[derive(Clone, Copy)]
+enum Activation {
+    Merged,
+    Trusted,
+    Host,
+}
+
+#[derive(Clone, Copy)]
+enum Peer {
+    Decoder(fn(&Config, &Path) -> bool),
+    Models,
+}
+
+#[derive(Clone, Copy)]
+enum Decision {
+    Offline(Activation, &'static str, &'static str, Peer),
+    Inactive(&'static str),
+}
+
+const fn example(
+    section: SectionSpec,
+    active: Activation,
+    accepted: &'static str,
+    rejected: &'static str,
+    peer: Peer,
+) -> (SectionSpec, Decision) {
+    (section, Decision::Offline(active, accepted, rejected, peer))
+}
+
+const CASES: &[(SectionSpec, Decision)] = &[
+    example(
+        ROLES,
+        Merged,
+        "roles.reviewer.fallback='main'",
+        "roles.reviewer.fallback='reviewer'",
+        Models,
+    ),
+    example(
+        PROVIDERS,
+        Merged,
+        "providers.priority.global=['openai']",
+        "providers.priority.global=42",
+        Models,
+    ),
+    example(
+        PERMISSIONS,
+        Merged,
+        "permissions.approval_timeout_ms=250",
+        "permissions.approval_timeout_ms=0",
+        Decoder(|c, _| verona_permissions::approval::ApprovalConfig::from_config(c).is_ok()),
+    ),
+    // Even disabled capture has a timeout on an unsandboxed Unix host.
+    #[cfg(unix)]
+    example(
+        LOGIN_ENVIRONMENT,
+        Host,
+        "login_environment.timeout_ms=250",
+        "login_environment.timeout_ms=0",
+        Decoder(|c, _| {
+            c.section::<verona_exec::login::LoginSettings>(&LOGIN_ENVIRONMENT)
+                .is_ok()
+        }),
+    ),
+    #[cfg(not(unix))]
+    (
+        LOGIN_ENVIRONMENT,
+        Decision::Inactive("Only Unix has login shell capture."),
+    ),
+    example(
+        ASK_USER,
+        Host,
+        "ask_user.default_option=2",
+        "ask_user.default_option=5",
+        Decoder(host_controls),
+    ),
+    example(
+        CHECKS,
+        Trusted,
+        "checks.after_edit='private-sentinel'",
+        "checks.after_edit=['private-sentinel']",
+        Decoder(|c, _| verona_core::checks::command(c.values()).is_ok()),
+    ),
+    example(
+        HOOKS,
+        Trusted,
+        "hooks.handlers=[{name='audit',point='user_message',type='command',command='private-sentinel',timeout_secs=1}]",
+        "hooks.handlers=[{name='audit',point='user_message',type='command',command='private-sentinel',timeout_secs=0}]",
+        Decoder(|c, root| verona_hooks::config::load(c, root, root, false, None).is_ok()),
+    ),
+    example(
+        DECISION,
+        Merged,
+        "decision.rules=[{question='route',state='^ready$',option='private-sentinel',confidence=0.75}]",
+        "decision.rules=[{question='route',state='^ready$',option='private-sentinel',confidence=1.5}]",
+        Decoder(|c, _| verona_decision::rules::RulesBackend::from_config(c).is_ok()),
+    ),
+    example(
+        LSP,
+        Trusted,
+        "lsp.diagnostics.timeout_ms=250",
+        "lsp.diagnostics.timeout_ms=0",
+        Decoder(|c, _| verona_lsp::registry::Registry::from_config(c).is_ok()),
+    ),
+    example(
+        INSTRUCTIONS,
+        Merged,
+        "instructions.precedence='agents_last'",
+        "instructions.precedence='first'",
+        Decoder(|c, _| {
+            c.section::<verona_instructions::imports::InstructionSettings>(&INSTRUCTIONS)
+                .is_ok()
+        }),
+    ),
+    example(
+        EDITING,
+        Merged,
+        "editing.default='exact-replace'",
+        "editing.default='both'",
+        Decoder(|c, _| {
+            c.section::<verona_tools_patch::selection::EditPolicy>(&EDITING)
+                .is_ok()
+        }),
+    ),
+    example(
+        BUDGETS,
+        Host,
+        "budgets.session.tokens=1000",
+        "budgets.session.tokens='lots'",
+        Decoder(host_controls),
+    ),
+    example(
+        PROMPT_CACHE,
+        Merged,
+        "prompt_cache.anthropic_ttl='1h'",
+        "prompt_cache.anthropic_ttl='private-sentinel'",
+        Decoder(|c, _| verona_core::controls::anthropic_cache_ttl(c.values()).is_ok()),
+    ),
+    example(
+        CHAT_COMPLETIONS,
+        Host,
+        "chat_completions.lab.base_url='https://example.invalid/v1'",
+        "chat_completions.lab.base_url='https://user:private-sentinel@example.invalid/v1'",
+        Models,
+    ),
+    example(
+        WEB_SEARCH,
+        Host,
+        "web_search.searxng_url='https://example.invalid'",
+        "web_search.searxng_url='https://user:private-sentinel@example.invalid'",
+        Decoder(|c, _| {
+            c.section::<verona_tools_web::search::Settings>(&WEB_SEARCH)
+                .is_ok()
+        }),
+    ),
+    example(
+        MCP,
+        Trusted,
+        "mcp.servers.lab.url='https://example.invalid/mcp'",
+        "mcp.servers.lab.url='https://user:private-sentinel@example.invalid/mcp'",
+        Decoder(|c, root| {
+            verona_mcp::config::Servers::discover(
+                c,
+                root,
+                root,
+                false,
+                None,
+                &SecretEnvironment::default(),
+            )
+            .is_ok()
+        }),
+    ),
+    example(
+        SANDBOX,
+        Host,
+        "sandbox.enabled=false",
+        "sandbox.enabled=true",
+        Decoder(|c, root| {
+            c.section::<verona_sandbox::Settings>(&SANDBOX)
+                .unwrap()
+                .unwrap()
+                .configured(root)
+                .is_ok()
+        }),
+    ),
+    example(
+        CREDENTIALS,
+        Host,
+        "credentials.lab.helper=['private-sentinel']",
+        "credentials.lab.helper='private-sentinel'",
+        Decoder(|c, _| c.get_section::<CredentialsConfig>().is_ok()),
+    ),
+];
+
+fn host_controls(host: &Config, _: &Path) -> bool {
+    verona_core::controls::validate_host_controls(host).is_ok()
+}
+
+fn coverage(schema: &Schema, cases: &[(SectionSpec, Decision)]) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for (spec, decision) in cases {
+        let name = spec.name;
+        if !seen.insert(name) {
+            return Err(format!("duplicate validation case for [{name}]"));
+        }
+        if !schema.is_known(name) {
+            return Err(format!("remove the retired validation case for [{name}]"));
+        }
+        if matches!(decision, Decision::Inactive(reason) if reason.trim().is_empty()) {
+            return Err(format!("explain why [{name}] has no offline check"));
+        }
+        if let Decision::Offline(_, good, bad, _) = decision
+            && (good.trim().is_empty() || bad.trim().is_empty())
+        {
+            return Err(format!("supply both examples for [{name}]"));
+        }
+    }
+    for spec in schema.sections() {
+        if !seen.contains(spec.name) {
+            return Err(format!(
+                "add a validation case for [{}] in tests/config/sections.rs",
+                spec.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn coverage_names_missing_duplicate_retired_and_unexplained_sections() {
+    let new = SectionSpec {
+        name: "uncovered",
+        ..ROLES
+    };
+    let mut schema = Schema::builtin();
+    schema.register(new);
+    let mut cases = CASES.to_vec();
+    let problem = |cases: &[_]| coverage(&schema, cases).unwrap_err();
+    assert!(problem(&cases).contains("add a validation case for [uncovered]"));
+    cases.push(example(new, Merged, " ", "uncovered.limit=0", Models));
+    assert!(problem(&cases).contains("supply both examples for [uncovered]"));
+    *cases.last_mut().unwrap() = example(
+        new,
+        Merged,
+        "uncovered.limit=1",
+        "uncovered.limit=0",
+        Models,
+    );
+    coverage(&schema, &cases).unwrap();
+    cases.last_mut().unwrap().1 = Decision::Inactive(" ");
+    assert!(problem(&cases).contains("explain why [uncovered]"));
+    let entry = cases.last_mut().unwrap();
+    entry.1 = Decision::Inactive("Only a live server can negotiate the protocol.");
+    coverage(&schema, &cases).unwrap();
+    assert!(
+        coverage(&Schema::builtin(), &cases)
+            .unwrap_err()
+            .contains("retired validation case for [uncovered]")
+    );
+    cases.push((new, Decision::Inactive("Requires a server handshake.")));
+    assert!(problem(&cases).contains("duplicate validation case for [uncovered]"));
+}
+
+fn json(command: &mut Command, name: &str, accepted: bool) -> Value {
+    let out = command.arg("--json").output().unwrap();
+    for bytes in [&out.stdout, &out.stderr] {
+        assert!(
+            !String::from_utf8_lossy(bytes).contains("private-sentinel"),
+            "[{name}] exposed a private value"
+        );
+    }
+    let body: Value = serde_json::from_slice(&out.stdout).expect("one JSON report");
+    assert_eq!(
+        out.status.code(),
+        Some(i32::from(!accepted)),
+        "[{name}] {body}"
+    );
+    body
+}
+
+fn validate(project: &Project, name: &str, accepted: bool) -> Value {
+    let body = json(&mut project.run(&["validate"]), name, accepted);
+    assert_eq!(body["valid"], accepted, "[{name}] {body}");
+    if !accepted {
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains(name),
+            "[{name}] {body}"
+        );
+    }
+    body
+}
+
+// Models reads the same role and deployment settings as startup. A malformed
+// credential section stops it before it can construct a credential resolver.
+fn models(project: &Project, name: &str) -> Value {
+    let mut command = project.command("models");
+    command.args(["roles", "-c", "credentials.fixture.env=0"]);
+    json(&mut command, name, false)
+}
+
+#[test]
+fn every_builtin_has_an_offline_validation_decision() {
+    coverage(&Schema::builtin(), CASES).unwrap();
+    let defaults = Project::new();
+    assert_eq!(
+        validate(&defaults, "defaults", true)["warnings"],
+        serde_json::json!([])
+    );
+    let stop = models(&defaults, "defaults");
+    assert!(stop["error"].as_str().unwrap().contains("credential"));
+    for &(spec, decision) in CASES {
+        let Decision::Offline(_, good, bad, peer) = decision else {
+            continue;
+        };
+        let project = Project::new();
+        for (sample, accepted) in [(good, true), (bad, false)] {
+            project.write("home/config/config.toml", sample);
+            let report = validate(&project, spec.name, accepted);
+            if accepted {
+                assert_eq!(report["warnings"], serde_json::json!([]), "[{}]", spec.name);
+            }
+            match peer {
+                Decoder(read) => {
+                    // Only the user layer is populated, so it is also the host and execution view.
+                    let config = Loader::new()
+                        .user_file(project.root.join("home/config/config.toml"))
+                        .load()
+                        .unwrap();
+                    assert!(config.get(&spec.path()).is_some(), "[{}]", spec.name);
+                    assert_eq!(
+                        read(&config, &project.root.join("work")),
+                        accepted,
+                        "startup [{}]",
+                        spec.name
+                    );
+                }
+                Models => {
+                    let body = models(&project, spec.name);
+                    let expected = if accepted { &stop } else { &report };
+                    assert_eq!(body["error"], expected["error"], "[{}]", spec.name);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn checkout_examples_apply_only_at_their_declared_authority() {
+    for &(spec, decision) in CASES {
+        let Decision::Offline(active, _, bad, _) = decision else {
+            continue;
+        };
+        let project = Project::new();
+        project.write("work/.verona/config.toml", bad);
+        validate(&project, spec.name, !matches!(active, Merged));
+        project.trust();
+        validate(&project, spec.name, matches!(active, Host));
+    }
+}
+
+#[test]
+fn disabled_mcp_skips_its_url_but_local_search_is_independent_of_hosted_search() {
+    let p = Project::new();
+    p.write(
+        "home/config/config.toml",
+        "mcp.servers.lab={enabled=false,url='https://u:private-sentinel@example.invalid'}",
+    );
+    validate(&p, MCP.name, true);
+    p.write("home/config/config.toml", "web_search.hosted=false\nweb_search.searxng_url='https://u:private-sentinel@example.invalid'");
+    validate(&p, WEB_SEARCH.name, false);
+}
