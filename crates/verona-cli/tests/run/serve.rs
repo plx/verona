@@ -1,4 +1,4 @@
-//! Real process pipes, shutdown, read-only replay and Unix clients (#295).
+//! Real process pipes, shutdown, read-only replay and Unix clients (#295, #1066).
 #[path = "approval_timeout.rs"]
 mod approval_timeout;
 #[path = "catalog_resume.rs"]
@@ -133,17 +133,18 @@ fn start_client(
     (child, client)
 }
 
-#[tokio::test]
-#[cfg(unix)]
-async fn terminal_stderr_never_opts_a_service_into_private_logging() {
-    let fixture = Fixture::new();
-    let mut command = super::telemetry::terminal(&fixture, "http://127.0.0.1:1");
-    let (child, mut client) = start_client(command.args(["serve", "--stdio", "--quiet"]));
+async fn open_stdio_session(command: &mut tokio::process::Command) -> std::process::Output {
+    let (child, mut client) = start_client(command);
     client.initialize().await;
     client
         .send(2, "session/start_session", json!({"command_id":"start"}))
         .await;
-    let opened = client.until(|n| n["id"] == 2).await;
+    let opened = client
+        .until(|n| {
+            assert_eq!(n["jsonrpc"], "2.0", "{n}");
+            n["id"] == 2
+        })
+        .await;
     assert!(opened["result"]["session"].is_string(), "{opened}");
     drop(client);
     let output = timeout(DEADLINE, child.wait_with_output())
@@ -151,7 +152,27 @@ async fn terminal_stderr_never_opts_a_service_into_private_logging() {
         .unwrap()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+    output
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn terminal_stderr_never_opts_a_service_into_private_logging() {
+    let fixture = Fixture::new();
+    let mut command = super::telemetry::terminal(&fixture, "http://127.0.0.1:1");
+    let output = open_stdio_session(command.args(["serve", "--stdio", "--quiet"])).await;
     assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[tokio::test]
+async fn telemetry_profile_warnings_reach_stderr_outside_the_stdio_protocol() {
+    let fixture = super::telemetry::profile_fixture();
+    let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
+    let output = open_stdio_session(command.args(["--stdio", "--log-level", "warn"])).await;
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    for message in super::telemetry::PROFILE_WARNINGS {
+        assert!(stderr.contains(message), "{stderr}");
+    }
 }
 
 #[tokio::test]
