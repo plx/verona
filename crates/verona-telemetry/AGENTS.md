@@ -20,6 +20,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Wrap every sink that `LogConfig::build_inner` creates in `Redacting`.
 - Pass a `&Secret` to `SecretList::add_credential`, even for short tokens.
   Reserve `add` for inferred values of at least `Scrubber::MIN_LEARNED_BYTES`.
+- Use `crates/verona-telemetry/src/init/json.rs` to scrub JSON strings
+  and withhold events when a hook returns invalid JSON.
 - The OTLP export bypasses the `Redact` hook, so it sends only listed
   metadata. Read frozen objects through the structs in
   `crates/verona-telemetry/src/export/fields.rs`, which name only those

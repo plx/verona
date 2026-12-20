@@ -11,10 +11,11 @@ words.
   `TRACE` on the `verona::content` target (`CONTENT_TARGET`), and only when
   `LogConfig::log_content` is set. At `info` and above, use
   `ContentSummary`, which shows only bytes and lines.
-- **Redaction hook**: a `Redact` that rewrites every formatted line before any
+- **Redaction hook**: a `Redact` that checks each formatted event before any
   sink sees it. `SecretList` wraps the shared
   [scrubber](../../GLOSSARY.md#secrets) in a read/write lock so callers can
-  add credentials after the subscriber starts.
+  add credentials after the subscriber starts. In JSON logs it matches
+  decoded string values, including those in span contexts.
 - **Filter source**: `FilterSource`, where the level directives came from:
   `LogConfig::filter`, else `VERONA_LOG`, else `RUST_LOG`, else `info`. This
   crate has no mapping from `-v` or `-q`. The CLI computes its own level and

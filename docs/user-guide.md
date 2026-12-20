@@ -1024,6 +1024,18 @@ The same metadata appears in text logs. These events exclude prompts,
 model responses, arguments, results and raw errors. Resuming a session
 logs new work only. Local logs work without a collector.
 
+The built-in scrubber replaces known credentials with `[REDACTED]`.
+It checks text logs as a whole and JSON strings after decoding escapes,
+including strings in the current span and its parents. A short credential
+can mask unrelated text. In JSON, field names, numbers, booleans and the
+formatter's timestamp and level keep their original meaning. Exact
+matching cannot reliably find a transformed or truncated credential.
+
+A custom redaction hook supplied by a library host sees each formatted
+event before the sink writes it. If the hook returns malformed JSON or
+several lines, the JSON sink writes a single event with `[REDACTED]` as
+its message and omits the original details.
+
 Library hosts can install a scoped tracing subscriber while they await
 `Engine::open`, for example with `tracing::instrument::WithSubscriber`.
 The open and that session's writer keep the subscriber when their work
