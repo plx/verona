@@ -297,6 +297,7 @@ verona-types = { path = "crates/verona-types" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"] }
+unicode-general-category = "1.1.0"
 unicode-normalization = "0.1.26"
 bytes = "1.12"
 http = "1.6"
@@ -386,6 +387,7 @@ toml_edit = "0.25.21"
 etcetera = "0.11"
 
 # Telemetry (#42).
+log = "0.4.35"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }

@@ -1,7 +1,8 @@
-//! Rust still checks the type and every requested format on a disabled site (#1059).
+//! Rust still checks the type and every requested format on a disabled site (#1059, #1062).
 
 mod extension;
 use extension::Extension;
+use __FACADE__::{event as report, info as entry, log as text};
 use __FACADE__::policy::{Rules, Sensitive};
 use __FACADE__::{Context, Loggable, RenderResult, Visible, render_as, render_message};
 
@@ -32,6 +33,8 @@ struct Unapproved;
 
 fn disabled<T: Loggable>(ctx: &Context, value: &T) {
     if false {
+        entry!("ok"; sensitive!(value));
+        entry!("denied"; public!(value, "No bound")); //~ E0277 does not permit
         let _ = render_as!(ctx, sensitive!(value));
         let _ = render_as!(ctx, public!(value, "No bound")); //~ E0277 does not permit
     }
@@ -61,6 +64,15 @@ fn main() {
         let _ = render_message!(ctx, "{f:04X}", sensitive!(f)); //~ E0277 integer
         let _ = render_message!(ctx, "{private:08}", private); //~ E0277 numeric
         let _ = render_message!(ctx, "{a:04x}", a = sensitive!(alias)); //~ E0277 numeric
+        entry!("ok"; sensitive!(alias), n);
+        entry!("denied"; label = public!(private)); //~ E0277 does not permit
+        report!(INFO, "denied"; id = public!(&alias, "Forbidden")); //~ E0277 does not permit
+        report!(TRACE, "denied"; private!(alias)); //~ E0277 does not permit
+        entry!("denied"; value = fallback!(n, correlate, "No domain")); //~ E0277 does not permit
+        entry!("denied"; raw = sensitive!(Unapproved)); //~ E0277 approved logging representation
+        report!(DEBUG, "{n} {n:.2}", sensitive!(n)); //~ E0277 float
+        text!(WARN, "{f:x}", sensitive!(f)); //~ E0277 integer
+        text!(WARN, "{alias}", public!(alias, "Forbidden")); //~ E0277 does not permit
         let _ = __FACADE__::public!(private, "No standalone modifier"); //~ E0433 `public`
     }
 }

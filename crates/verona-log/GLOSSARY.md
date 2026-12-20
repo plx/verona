@@ -31,6 +31,9 @@ The representation traits live in `crates/verona-log/src/lib.rs`.
 - A **correlation tag** (`src/correlation.rs`) is `tag:` followed by
   32 lowercase hex digits from keyed BLAKE3. It reveals equality across
   sessions in the same process. A fresh launch uses a new key.
+- A **structured field** (`src/emit.rs`) pairs a static key with an
+  approved primitive or completed text. [Message slots](../verona-log-macros/GLOSSARY.md#terms)
+  produce text and never add fields of their own.
 - A **logging context** (`Context` in `src/context.rs`) decides whether
   private representations are eligible. An early reader sees the strict
   fallback without reserving the process installation slot.

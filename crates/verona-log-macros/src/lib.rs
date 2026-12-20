@@ -1,9 +1,10 @@
-//! Checked logging syntax and generation through the caller's facade (#1059).
+//! Checked logging syntax and generation through the caller's facade (#1059, #1062).
 //!
 //! Use the public macros in `verona-log`. Their first token identifies that
 //! crate even when a consumer renames the dependency.
 
 mod binding;
+mod emit;
 mod message;
 mod template;
 
@@ -12,11 +13,9 @@ use quote::quote;
 use syn::{
     Error, Expr, Result, Token,
     parse::{Parse, ParseStream},
-    spanned::Spanned,
 };
 
-use binding::Value;
-use message::Message;
+use binding::{Projection, Value};
 
 fn local(name: &str, source: Span) -> Ident {
     // Mixed-site hygiene protects locals. Rust still looks up constants
@@ -64,20 +63,35 @@ pub fn render_as(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         if input.peek(Token![,]) {
             input.parse::<Token![,]>()?;
         }
-        Ok(value.project(facade, &quote!(&(#cx)), false))
+        Ok(value.project(facade, &quote!(&(#cx)), Projection::Text))
     })
 }
 
 /// Implementation of the test-support message renderer.
+#[cfg(feature = "test-support")]
 #[proc_macro]
 pub fn render_message(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    use syn::spanned::Spanned;
+
     expand(input, |facade, input| {
         let context = context(input)?;
         let cx = local("context", context.span());
-        let message = Message::parse(input)?.expand(facade, &cx);
+        let message = message::Message::parse(input)?.expand(facade, &cx);
         Ok(quote!({
             let #cx: &#facade::Context = &(#context);
             #message
         }))
     })
+}
+
+/// Implementation of the facade's tracing events, including fixed levels.
+#[proc_macro]
+pub fn event(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand(input, emit::event)
+}
+
+/// Implementation of the facade's explicit, text-only log records.
+#[proc_macro]
+pub fn log(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand(input, emit::log)
 }

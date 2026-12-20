@@ -13,3 +13,8 @@ See [logging](../../GLOSSARY.md#logging) for the shared vocabulary and
   slots may present the same binding's single projection.
 - A **numeric directive** follows a slot name and a colon. It chooses
   the presentation of a visible number. Replacements keep their spelling.
+- A **structured field** is a separate binding after the semicolon.
+  Its key is the identifier without any raw prefix. The native tracing
+  event carries its approved projection alongside the completed `message`.
+- A **callsite** (`Site`) specifies the target and fixed level. The default
+  target is the module containing the invocation.

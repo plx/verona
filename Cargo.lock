@@ -7770,8 +7770,12 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "getrandom 0.4.4",
+ "log",
  "secrecy",
+ "serde_json",
  "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
  "verona-log-macros",
  "verona-types",
 ]
@@ -7783,6 +7787,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "unicode-general-category",
 ]
 
 [[package]]

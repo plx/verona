@@ -1,0 +1,31 @@
+//! Renamed facade and macro imports, no implicit prelude or test support (#1062).
+#![no_implicit_prelude]
+
+extern crate __FACADE__;
+extern crate core;
+extern crate std;
+
+use ::__FACADE__::{event as report, info as entry, log as text};
+use ::std::{convert::From, marker::Sized};
+
+fn generic<T: ::__FACADE__::Loggable + ?Sized>(value: &T) {
+    entry!("{value}", value; hidden = sensitive!(value));
+}
+
+fn main() {
+    let n = 42_u16;
+    let r#type = false;
+    let label = ::std::string::String::from("tcp");
+    generic(label.as_str());
+    ::__FACADE__::trace!("start");
+    ::__FACADE__::debug!(target: "verona::context", "{n:04X}", n; r#type);
+    entry!(target: "verona::event::content", "mode";
+        public!(label, "Only reviewed synthetic transport labels reach this branch"),
+        value = private!(n), n,);
+    ::__FACADE__::warn!(r"{{ready}}"; name = 1, target = 2, parent = 3);
+    ::__FACADE__::error!("{{ok}}"; value = ::std::string::String::from("temporary"));
+    report!(target: r"transport::probe", WARN, "{n} ({n:03})", n; hidden = sensitive!(&label));
+    text!(target: "transport", INFO, "{n:04X}", n);
+    text!(DEBUG, "{label}", label);
+    ::std::assert_eq!(label, "tcp");
+}

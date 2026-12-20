@@ -1,0 +1,27 @@
+//! The implicit module target has the reserved prefix in this binary (#1062).
+//! These constants must be checked even in uninstantiated, disabled code.
+
+mod content {
+    pub fn disabled<T>() {
+        if false {
+            __FACADE__::info!("hidden"); //~ E0080 reserved for raw content
+        }
+    }
+
+    mod nested {
+        fn disabled<T>() {
+            if false {
+                __FACADE__::log!(DEBUG, "hidden"); //~ E0080 reserved for raw content
+            }
+        }
+    }
+}
+
+fn main() {
+    if false {
+        __FACADE__::trace!(target: "verona::content_extra", "hidden"); //~ E0080 reserved for raw content
+        __FACADE__::warn!(target: "verona::content", "hidden"); //~ E0080 reserved for raw content
+        __FACADE__::event!(target: "verona::content::nested", INFO, "hidden"); //~ E0080 reserved for raw content
+        __FACADE__::log!(target: "verona::content", WARN, "hidden"); //~ E0080 reserved for raw content
+    }
+}

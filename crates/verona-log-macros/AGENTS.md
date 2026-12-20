@@ -7,6 +7,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Parse templates in `crates/verona-log-macros/src/template.rs` and
   bindings in `crates/verona-log-macros/src/binding.rs`. Keep runtime
   privacy decisions in `verona-log`. Never depend back on the facade.
+- Keep `Site`, target parsing, field checks and backend expansion in
+  `crates/verona-log-macros/src/emit.rs`. Use the same `Message` and
+  `Binding` for rendering and emission.
 
 ## Rules
 
@@ -16,10 +19,16 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   directives. Keep reason literals out of the expansion.
 - Borrow expressions once in binding order. Check every use of a binding
   against its approved projection, including in disabled branches.
+- Check each target in an anonymous constant item through the facade's
+  `check_target`. Inline constants can escape checking in unused generics.
+- Pass projections as field expressions to one native tracing event.
+  Use literal keys and qualified calls. For plain text logs, give
+  `log_enabled!` and `log!` the same target and level.
 
 ## Tests
 
 - `cargo test -p verona-log-macros -p verona-log`
+- `cargo test -p verona-log-macros -p verona-log --all-features`
 - `cargo clippy -p verona-log-macros --all-targets -- -D warnings`
 - Exercise the renamed consumer in `crates/verona-log/tests/ui` for
   diagnostics and expansion behavior through the facade.

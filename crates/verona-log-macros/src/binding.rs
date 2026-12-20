@@ -25,6 +25,13 @@ pub(crate) struct Value {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) enum Projection {
+    Text,
+    Number,
+    Field,
+}
+
+#[derive(Clone, Copy)]
 enum Modifier {
     Public,
     Private,
@@ -197,8 +204,20 @@ impl Parse for Value {
     }
 }
 
+/// A single colon would introduce native metadata. Qualified paths and
+/// ordinary field names such as `level = count` remain available.
+pub(crate) fn reject_metadata(input: ParseStream<'_>) -> Result<()> {
+    if input.peek(Ident) && input.peek2(Token![:]) && !input.peek2(Token![::]) {
+        return Err(input.error(
+            "metadata overrides are forbidden, use a leading literal target or a named binding",
+        ));
+    }
+    Ok(())
+}
+
 impl Parse for Binding {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
+        reject_metadata(input)?;
         let explicit: Option<Ident> = if input.peek(Ident) && input.peek2(Token![=]) {
             let id = input.parse()?;
             input.parse::<Token![=]>()?;
@@ -221,7 +240,9 @@ impl Parse for Binding {
                 "give the expression an explicit name or apply an unqualified modifier to one identifier",
             ));
         };
-        if name.unraw() == "message" {
+        // Keep the original expression and give every key its wire spelling.
+        let name = name.unraw();
+        if name == "message" {
             return Err(Error::new(
                 name.span(),
                 "`message` is reserved, choose another binding name",
@@ -236,15 +257,15 @@ impl Value {
         &self,
         facade: &TokenStream,
         context: &impl ToTokens,
-        numeric: bool,
+        projection: Projection,
     ) -> TokenStream {
         let expr = &self.expr;
         let request = self.request.tokens(facade);
         let span = expr.span();
-        let function = if numeric {
-            quote_spanned!(span=> number)
-        } else {
-            quote_spanned!(span=> text)
+        let function = match projection {
+            Projection::Text => quote_spanned!(span=> text),
+            Projection::Number => quote_spanned!(span=> number),
+            Projection::Field => quote_spanned!(span=> field),
         };
         quote_spanned!(span=> #facade::__private::#function::<_, #request>(#context, &(#expr)))
     }

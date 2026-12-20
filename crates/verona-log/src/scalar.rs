@@ -16,6 +16,15 @@ macro_rules! scalars {
             $($variant($ty),)+
         }
 
+        impl Scalar {
+            // Lend only the already approved primitive to tracing (#1062).
+            pub(crate) fn native(&self) -> &dyn tracing::field::Value {
+                match self {
+                    $(Self::$variant(value) => value,)+
+                }
+            }
+        }
+
         impl fmt::Display for Scalar {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 match self {

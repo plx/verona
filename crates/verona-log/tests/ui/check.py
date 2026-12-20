@@ -1,4 +1,4 @@
-"""Offline logging UI tests (#1059). Run via cargo test -p verona-log --test ui.
+"""Offline logging UI tests (#1059, #1062). Run via cargo test -p verona-log --test ui.
 
 Uses only the Python 3.8+ standard library. A trailing //~ marks an expected
 primary error on that line, with Rust's error code (or -) and message fragment.
@@ -17,7 +17,8 @@ CARGO = os.environ.get("CARGO", "cargo")
 REASON = b"Only reviewed synthetic transport labels reach this branch"
 
 
-def compile_cases(root, target, action, cases, features):
+def compile_cases(root, target, action, positive, negative, features):
+    cases = [positive, *negative]
     expected = {}
     cmd = [CARGO, action, "--offline", "--message-format=json", "--keep-going",
            "--manifest-path", root / "Cargo.toml", "--target-dir", target]
@@ -37,7 +38,7 @@ def compile_cases(root, target, action, cases, features):
     built = None
     for line in result.stdout.splitlines():
         event = json.loads(line)
-        if event["reason"] == "compiler-artifact" and event["target"]["name"] == "pass":
+        if event["reason"] == "compiler-artifact" and event["target"]["name"] == positive:
             built = event
         if event["reason"] != "compiler-message":
             continue
@@ -53,7 +54,12 @@ def compile_cases(root, target, action, cases, features):
                 span = span["expansion"]["span"]
             location = (Path(span["file_name"]).name, span["line_start"])
             signature = (location, code, diagnostic["message"])
-            if span is not primary[0]:
+            # A const target is rejected inside the generated anonymous
+            # constant. Require the mapped user line, exact code and reason.
+            const_target = code == "E0080" and expected.get(location) == [
+                "E0080", "reserved for raw content"
+            ]
+            if span is not primary[0] and not const_target:
                 # rustc can repeat a failed bound inside generated formatting.
                 # Require the exact same failure on the user-written line.
                 expanded.add(signature)
@@ -68,14 +74,14 @@ def compile_cases(root, target, action, cases, features):
         errors.append(f"unexpected expansion errors: {expanded - direct}")
     if expected:
         errors.append(f"missing diagnostics: {expected}")
-    if "pass" in cases and not built:
+    if not built:
         errors.append("positive consumer failed to compile")
     if result.returncode != 101 or errors:
         raise SystemExit(f"cargo {action} {cases}: {result.stderr}\n" + "\n".join(errors))
     if built and action == "build":
         binary = Path(built["executable"])
         subprocess.run([binary], check=True)
-        if REASON not in (root / "src" / "bin" / "pass.rs").read_bytes():
+        if REASON not in (root / "src" / "bin" / (positive + ".rs")).read_bytes():
             raise SystemExit("the positive consumer is missing the disclosure reason")
         if REASON in binary.read_bytes():
             raise SystemExit("the disclosure reason reached the optimized consumer")
@@ -120,8 +126,8 @@ opt-level = 2
 debug = false
 """, encoding="utf-8")
         for action in ("check", "build"):
-            compile_cases(root, target, action, ["no_support"], None)
-            compile_cases(root, target, action, ["pass", "syntax", "types"], "messages")
+            compile_cases(root, target, action, "emit", ["no_support", "emitters", "verona"], None)
+            compile_cases(root, target, action, "pass", ["syntax", "types"], "messages")
 
 
 if __name__ == "__main__":

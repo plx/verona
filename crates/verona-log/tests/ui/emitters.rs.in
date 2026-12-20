@@ -1,0 +1,40 @@
+//! Metadata and field syntax must also fail in inactive branches (#1062).
+
+use __FACADE__::{debug, error, event as report, info, log as text, trace, warn};
+
+fn main() {
+    let n = 7_u32;
+    let target = "transport";
+    if false {
+        report!(n, "closed"); //~ - expected a fixed level
+        report!(@ WARN "closed"); //~ - expected a fixed level
+        text!(target: "transport", "INFO", "closed"); //~ - expected a fixed level
+        trace!(target: target, "closed"); //~ - use one string literal for the target
+        report!(target: concat!("a", "b"), WARN, "closed"); //~ - use one string literal for the target
+        text!(target: "", INFO, "closed"); //~ - nonblank target
+        debug!(target: "a\nb", "closed"); //~ - control characters
+        info!(target: "a\u{2028}b", "closed"); //~ - control characters
+        warn!(target: "a\u{202e}b", "closed"); //~ - control characters
+        text!(target: "a\u{200d}b", WARN, "closed"); //~ - control characters
+        report!(target: "a\u{feff}b", INFO, "closed"); //~ - control characters
+        info!(parent: None, "closed"); //~ - metadata overrides
+        warn!(name: "changed", "closed"); //~ - metadata overrides
+        error!(level: TRACE, "closed"); //~ - metadata overrides
+        text!(INFO, "closed"; n); //~ - log! is text-only
+        report!(INFO, target); //~ - string literal
+        debug!("{n}"); //~ - missing binding
+        trace!("closed"; message = n); //~ - reserved
+        info!("closed"; n, n = 1); //~ - duplicate field
+        info!("closed"; n, r#n = 1); //~ - duplicate field
+        warn!("{n}", n; n = 1); //~ - already a message binding
+        error!("{n}", n; private!(n)); //~ - already a message binding
+        info!("closed"; ?n); //~ - raw value adapters
+        info!("closed"; value = %n); //~ - raw value adapters
+        debug!("closed"; "key" = n); //~ - explicit name
+        trace!("closed"; nested.count = n); //~ - explicit name
+        debug!("closed"; n + 1); //~ - explicit name
+        trace!("closed"; value = public!(n, " ")); //~ - nonblank
+        report!(INFO, "closed"; value = fallback!(private!(n), mask)); //~ - nest
+        text!(WARN, "{n:?}", n); //~ - unsupported format
+    }
+}
