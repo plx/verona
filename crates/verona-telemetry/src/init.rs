@@ -288,8 +288,8 @@ pub enum InitError {
         /// The I/O error.
         source: io::Error,
     },
-    /// A global subscriber was already installed.
-    #[error("a global tracing subscriber is already installed")]
+    /// The global subscriber or the log bridge could not be installed.
+    #[error("cannot install global logging")]
     AlreadyInitialized(#[from] tracing_subscriber::util::TryInitError),
     /// Another caller already set the process logging policy.
     #[error(transparent)]
@@ -447,7 +447,9 @@ pub(crate) fn unobserved() -> bool {
 /// # Errors
 ///
 /// [`InitError::InvalidFilter`], [`InitError::OpenFile`], or
-/// [`InitError::AlreadyInitialized`] if a subscriber is already installed.
+/// [`InitError::AlreadyInitialized`] if the subscriber or log bridge is
+/// already occupied. A bridge failure leaves the global subscriber in
+/// place. Installation cannot be retried.
 pub fn init(config: &LogConfig) -> Result<(), InitError> {
     config.build()?.try_init()?;
     Ok(())

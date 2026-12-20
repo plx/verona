@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use verona_types::LOG_PRIVATE_ENV_VAR;
 
-use super::{InitError, LogConfig, LogFormat, SecretList, init, init_strict, unobserved};
+use super::{InitError, LogConfig, LogFormat, SecretList, init, init_strict};
 
 const WARNING: &str = "Private logging is enabled. All observers can see private values.";
 
@@ -13,9 +13,9 @@ const WARNING: &str = "Private logging is enabled. All observers can see private
 /// This entry point takes neither an arbitrary writer nor a custom line hook.
 /// Services, file logging and library hosts must use strict privacy instead.
 ///
-/// Use only in a standalone CLI before starting any workers. The active
-/// subscriber check is local to this thread. Every observer in the
-/// process must be trusted. The CLI must write the fixed warning to
+/// Use only in a standalone CLI before starting any workers. Any prior
+/// default dispatcher, even a temporary one, rules out disclosure. Every
+/// observer must be trusted. The CLI must write the fixed warning to
 /// stderr even under quiet filters, returning any failure to this function.
 ///
 /// # Errors
@@ -50,7 +50,13 @@ fn install(
     terminal: bool,
     warn: impl FnOnce(&'static str) -> io::Result<()>,
 ) -> Result<(), InitError> {
-    if !terminal || config.file.is_some() || config.stderr.is_none() || !unobserved() {
+    // Checking this thread's current dispatcher misses other threads and
+    // nested tracing callbacks. Require a fresh process before installing.
+    if !terminal
+        || config.file.is_some()
+        || config.stderr.is_none()
+        || tracing::dispatcher::has_been_set()
+    {
         return init_strict(config);
     }
     verona_log::__private::install_for_cli(

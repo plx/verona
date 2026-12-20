@@ -1067,7 +1067,9 @@ VERONA_LOG_PRIVATE=1 cargo run -p verona-cli --features dev-disclosure -- run --
 ```
 
 Only the exact value `1` works. File logging, redirected stderr and
-`serve` keep strict privacy. A single warning appears on stderr before
+`serve` keep strict privacy. Installing a tracing subscriber before CLI
+setup, even temporarily on another thread, also keeps privacy strict.
+A single warning appears on stderr before
 any disclosure, even with `-q`. Configuration, later environment changes
 and the OTLP endpoint cannot enable disclosure. Verona removes the
 switch from child environments. Sensitive fields stay hidden. This

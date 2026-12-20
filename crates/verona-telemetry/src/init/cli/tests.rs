@@ -22,8 +22,13 @@ fn observe(case: &str) {
     let secrets = Arc::new(SecretList::new());
     assert!(secrets.add_credential(&Secret::new(REGISTERED)));
     let mut config = stderr_config(Some("trace".into()), LogFormat::Json, secrets);
-    let before = capture(&config, None, || info!("early"; sample = PRIVATE));
-    assert!(before.contains(REDACTED) && !before.contains(PRIVATE));
+    // A cold event cannot claim the process policy. A previously used
+    // scoped observer must independently rule out development disclosure.
+    info!("early"; sample = PRIVATE);
+    if case == "prior" {
+        let before = capture(&config, None, || info!("scoped"; sample = PRIVATE));
+        assert!(before.contains(REDACTED) && !before.contains(PRIVATE));
+    }
     match case {
         "occupied" => dispatcher::set_global_default(tracing::Dispatch::none()).unwrap(),
         // try_init installs the global subscriber before it tries the bridge.
@@ -36,7 +41,7 @@ fn observe(case: &str) {
     let mut warned = false;
     let directory = tempfile::tempdir().unwrap();
     let log_path = directory.path().join("both.log");
-    let warn = |message: &'static str| {
+    let mut warn = |message: &'static str| {
         assert_eq!(message, WARNING);
         assert_eq!(render(current(), PRIVATE), REDACTED);
         warned = true;
@@ -46,9 +51,15 @@ fn observe(case: &str) {
         Ok(())
     };
     let result = match case {
-        "scope" => {
+        "scope" | "nested" | "worker" => {
             let scope = config.build_with_writer(io::sink, None).unwrap();
-            with_default(&scope, || install(&config, true, warn))
+            with_default(&scope, || match case {
+                "nested" => dispatcher::get_default(|_| install(&config, true, &mut warn)),
+                "worker" => {
+                    thread::scope(|s| s.spawn(|| install(&config, true, warn)).join().unwrap())
+                }
+                _ => install(&config, true, warn),
+            })
         }
         "both" => {
             config.file = Some(FileSink::json(&log_path));
@@ -128,8 +139,8 @@ fn only_an_exact_opt_in_can_reveal_after_successful_standalone_setup() {
         }
     };
     for case in [
-        "reveal", "pipe", "scope", "occupied", "logger", "write", "strict", "invalid", "file",
-        "both",
+        "reveal", "pipe", "scope", "nested", "worker", "prior", "occupied", "logger", "write",
+        "strict", "invalid", "file", "both",
     ] {
         run(case, Some(OsStr::new("1")));
     }
