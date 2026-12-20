@@ -103,6 +103,8 @@
 //! }
 //! ```
 
+pub(crate) mod transparent;
+
 use std::marker::PhantomData;
 
 use crate::{Context, CorrelationInput, Loggable, Placeholder, correlation::Access};
@@ -192,7 +194,7 @@ impl<T: ?Sized, P: Permits<T, Inherit> + Permits<T, SensitiveMask>> Policy<T> fo
 )]
 pub trait Permits<T: ?Sized, R>: sealed::Proof<T, R> {
     /// The resulting policy for a transparent wrapper.
-    type Applied;
+    type Applied: transparent::Axes;
     /// The two approved axes, independent of the current build and log level.
     const CLASS: Classification;
 }
@@ -343,6 +345,26 @@ axis! {
 #[derive(Debug)]
 pub enum Forward {}
 
+/// Only an original policy or a reviewed standard wrapper can have
+/// an encoder of its own. Transparent wrappers inherit the source's
+/// capabilities until the declaration explicitly introduces a new one.
+#[diagnostic::on_unimplemented(
+    message = "this transparent policy inherits its encoder",
+    note = "a new encoder requires a reviewed correlate declaration over a public or private source"
+)]
+pub trait EncodingPolicy {}
+impl<V, S, B> EncodingPolicy for Rules<V, S, B> {}
+impl EncodingPolicy for Forward {}
+
+/// A forwarded constant must come from its original implementation.
+#[diagnostic::on_unimplemented(
+    message = "this transparent policy inherits its placeholder",
+    note = "declare a new placeholder strategy on the wrapper before implementing Placeholder"
+)]
+pub trait PlaceholderPolicy {}
+impl<V, S, B> PlaceholderPolicy for Rules<V, S, B> {}
+impl PlaceholderPolicy for Forward {}
+
 mod sealed {
     use verona_types::secret::REDACTED;
 
@@ -357,7 +379,7 @@ mod sealed {
         reason = "seal permissions, including the value and request"
     )]
     pub trait Proof<T: ?Sized, R> {
-        type Output;
+        type Output: super::transparent::Axes;
         type ForSequence<C: ?Sized>: Policy<C>;
         const APPROVED: Classification;
         const HIDDEN: &'static str;
@@ -379,13 +401,17 @@ mod sealed {
         type End = From;
     }
 
-    pub(super) trait Level {
+    /// Every visibility level can always be restricted to sensitive.
+    pub trait Level: Change<Sensitive, NoReason, End = Sensitive> {
+        /// Visibility selected by this marker.
         const VALUE: Visibility;
     }
-    pub(super) trait Fallback {
+    /// Every replacement can always be restricted to a full mask.
+    pub trait Fallback: Change<Mask, NoReason, End = Mask> {
+        /// Replacement selected by this marker.
         const VALUE: Strategy;
     }
-    trait Reason {}
+    pub(super) trait Reason {}
     impl Reason for NoReason {}
     impl Reason for WithReason {}
 
@@ -418,25 +444,26 @@ mod sealed {
     impl Buffer for Public {}
     impl Buffer for Sensitive {}
 
-    impl<T: ?Sized, V, S, B: Buffer, ToV, ToS, W> Proof<T, Request<ToV, ToS, W>> for Rules<V, S, B>
+    impl<T: ?Sized, V, S, B: Buffer, ToV, ToS, W, FinalV, FinalS> Proof<T, Request<ToV, ToS, W>>
+        for Rules<V, S, B>
     where
-        V: Level + Change<ToV, W>,
-        S: Fallback + Change<ToS, W> + Available<T>,
-        V::End: Level,
-        S::End: Fallback + Available<T>,
+        V: Level + Change<ToV, W, End = FinalV>,
+        S: Fallback + Change<ToS, W, End = FinalS> + Available<T>,
+        FinalV: Level,
+        FinalS: Fallback + Available<T>,
         W: Reason,
     {
-        type Output = Rules<V::End, S::End, B>;
+        type Output = Rules<FinalV, FinalS, B>;
         type ForSequence<C: ?Sized> = Rules<B, Mask, B>;
-        const HIDDEN: &'static str = <S::End as Available<T>>::HIDDEN;
-        const DOMAIN: Option<&'static str> = <S::End as Available<T>>::DOMAIN;
+        const HIDDEN: &'static str = <FinalS as Available<T>>::HIDDEN;
+        const DOMAIN: Option<&'static str> = <FinalS as Available<T>>::DOMAIN;
         const APPROVED: Classification = Classification {
-            visibility: V::End::VALUE,
-            strategy: S::End::VALUE,
+            visibility: FinalV::VALUE,
+            strategy: FinalS::VALUE,
         };
 
         fn correlate(access: &Access<'_>, value: &T) -> Option<String> {
-            <S::End as Available<T>>::correlate(access, value)
+            <FinalS as Available<T>>::correlate(access, value)
         }
     }
 

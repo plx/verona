@@ -7784,6 +7784,7 @@ dependencies = [
 name = "verona-log-macros"
 version = "0.1.0"
 dependencies = [
+ "proc-macro-crate 3.5.0",
  "proc-macro2",
  "quote",
  "syn 3.0.10",

@@ -15,9 +15,10 @@ proc-macro = true
 test-support = []
 
 [dependencies]
+proc-macro-crate.workspace = true
 proc-macro2 = { workspace = true, features = ["proc-macro"] }
 quote = { workspace = true, features = ["proc-macro"] }
-syn = { workspace = true, features = ["proc-macro"] }
+syn = { workspace = true, features = ["clone-impls", "derive", "proc-macro"] }
 unicode-general-category.workspace = true
 
 [lints]

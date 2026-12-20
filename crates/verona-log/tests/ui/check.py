@@ -127,7 +127,9 @@ debug = false
 """, encoding="utf-8")
         for action in ("check", "build"):
             compile_cases(root, target, action, "emit", ["no_support", "emitters", "verona"], None)
-            compile_cases(root, target, action, "pass", ["syntax", "types"], "messages")
+            compile_cases(root, target, action, "pass", [
+                "syntax", "types", "derive_syntax", "derive_types", "views",
+            ], "messages")
 
 
 if __name__ == "__main__":
