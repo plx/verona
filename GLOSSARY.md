@@ -887,6 +887,8 @@ defined once, in its module docs.
   approval shapes, capability, feed, session end, bindings.
 - [`verona-log`](crates/verona-log/GLOSSARY.md) defines visibility, strategy,
   policy requests and writer capabilities.
+- [`verona-log-macros`](crates/verona-log-macros/GLOSSARY.md) defines
+  bindings, slots, modifiers and numeric directives.
 - [`verona-telemetry`](crates/verona-telemetry/GLOSSARY.md): content,
   redaction hook, filter source, span and span outcome, operation kind,
   export writer, exporter, trace parent, usage report.
@@ -946,6 +948,7 @@ by line, so every row keeps this format:
 | Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |
 | --- | --- | --- | --- | --- | --- |
 | Opt-in contract for logging a value | `Loggable` | `crates/verona-log/src/lib.rs` |  |  |  |
+| Approved numeric logging projection | `Numeric` | `crates/verona-log/src/number.rs` |  |  |  |
 | Logging privacy settings | `Context` | `crates/verona-log/src/context.rs` |  |  |  |
 | Provider registration key | `ProviderId` | `crates/verona-types/src/provider.rs` |  | any string, such as `anthropic` |  |
 | Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` |  | any string, such as `claude-opus-5-5` |  |

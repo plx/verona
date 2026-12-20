@@ -349,6 +349,8 @@ back here. A crate with no specific risks says so in one line.
   socket, error codes.
 - [`verona-log`](crates/verona-log/REVIEW.md) covers opt-in, policy changes,
   capabilities and writer access.
+- [`verona-log-macros`](crates/verona-log-macros/REVIEW.md) covers literal
+  templates, checked requests, numeric slots and hygienic paths.
 - [`verona-telemetry`](crates/verona-telemetry/REVIEW.md): content target,
   redacted sinks and escaped forms, export allow-list, spans from commits,
   span names and docs, endpoint check, one global subscriber.

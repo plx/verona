@@ -1,0 +1,123 @@
+"""Offline logging UI tests (#1059). Run via cargo test -p verona-log --test ui.
+
+Uses only the Python 3.8+ standard library. A trailing //~ marks an expected
+primary error on that line, with Rust's error code (or -) and message fragment.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+CRATE = HERE.parents[1]
+CARGO = os.environ.get("CARGO", "cargo")
+REASON = b"Only reviewed synthetic transport labels reach this branch"
+
+
+def compile_cases(root, target, action, cases, features):
+    expected = {}
+    cmd = [CARGO, action, "--offline", "--message-format=json", "--keep-going",
+           "--manifest-path", root / "Cargo.toml", "--target-dir", target]
+    if features:
+        cmd.extend(["--features", features])
+    for name in cases:
+        cmd.extend(["--bin", name])
+        source = HERE / (name + ".rs")
+        for line, text in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
+            if "//~" in text:
+                expected[source.name, line] = text.split("//~")[1].strip().split(" ", 1)
+
+    result = subprocess.run(cmd, cwd=CRATE, capture_output=True, text=True)
+    errors = []
+    direct = set()
+    expanded = set()
+    built = None
+    for line in result.stdout.splitlines():
+        event = json.loads(line)
+        if event["reason"] == "compiler-artifact" and event["target"]["name"] == "pass":
+            built = event
+        if event["reason"] != "compiler-message":
+            continue
+        diagnostic = event["message"]
+        if diagnostic["level"] != "error":
+            continue
+        code = (diagnostic["code"] or {}).get("code", "-")
+        primary = [span for span in diagnostic["spans"] if span["is_primary"]]
+        want = None
+        if len(primary) == 1 and event["target"]["name"] in cases:
+            span = primary[0]
+            while span.get("expansion"):
+                span = span["expansion"]["span"]
+            location = (Path(span["file_name"]).name, span["line_start"])
+            signature = (location, code, diagnostic["message"])
+            if span is not primary[0]:
+                # rustc can repeat a failed bound inside generated formatting.
+                # Require the exact same failure on the user-written line.
+                expanded.add(signature)
+                continue
+            if signature in direct:
+                continue
+            direct.add(signature)
+            want = expected.pop(location, None)
+        if not want or code != want[0] or want[1] not in diagnostic["message"]:
+            errors.append(f"expected {want}, got {diagnostic['rendered']}")
+    if expanded - direct:
+        errors.append(f"unexpected expansion errors: {expanded - direct}")
+    if expected:
+        errors.append(f"missing diagnostics: {expected}")
+    if "pass" in cases and not built:
+        errors.append("positive consumer failed to compile")
+    if result.returncode != 101 or errors:
+        raise SystemExit(f"cargo {action} {cases}: {result.stderr}\n" + "\n".join(errors))
+    if built and action == "build":
+        binary = Path(built["executable"])
+        subprocess.run([binary], check=True)
+        if REASON not in (HERE / "pass.rs").read_bytes():
+            raise SystemExit("the positive consumer is missing the disclosure reason")
+        if REASON in binary.read_bytes():
+            raise SystemExit("the disclosure reason reached the optimized consumer")
+
+
+def main():
+    metadata = json.loads(subprocess.check_output(
+        [CARGO, "metadata", "--format-version=1", "--no-deps", "--offline", "--locked"],
+        cwd=CRATE,
+    ))
+    # A different Cargo lock from the outer test, even with a shared target dir.
+    checkout = hashlib.sha256(os.fsencode(CRATE)).hexdigest()[:16]
+    target = Path(metadata["target_directory"]) / ("verona-log-ui-" + checkout)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        bins = root / "src" / "bin"
+        bins.mkdir(parents=True)
+        for source in HERE.glob("*.rs"):
+            shutil.copyfile(source, bins / source.name)
+        shutil.copyfile(Path(metadata["workspace_root"]) / "Cargo.lock", root / "Cargo.lock")
+        # Only optimize the downstream code, keeping the dependencies cached.
+        (root / "Cargo.toml").write_text(f"""
+[workspace]
+[package]
+name = "logging-consumer"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+renamed = {{ package = "verona-log", path = {json.dumps(str(CRATE), ensure_ascii=False)} }}
+
+[features]
+messages = ["renamed/test-support"]
+
+[profile.dev.package.logging-consumer]
+opt-level = 2
+debug = false
+""", encoding="utf-8")
+        for action in ("check", "build"):
+            compile_cases(root, target, action, ["no_support"], None)
+            compile_cases(root, target, action, ["pass", "syntax", "types"], "messages")
+
+
+if __name__ == "__main__":
+    main()

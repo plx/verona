@@ -7765,7 +7765,17 @@ name = "verona-log"
 version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
+ "verona-log-macros",
  "verona-types",
+]
+
+[[package]]
+name = "verona-log-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

@@ -265,6 +265,7 @@ cite a path from the repository root and an item name, not a line number.
 | [`verona-syntax`](crates/verona-syntax/AGENTS.md) | Tree-sitter and command parsing. |
 | [`verona-protocol`](crates/verona-protocol/AGENTS.md) | Client events, commands, wire protocol. |
 | [`verona-log`](crates/verona-log/AGENTS.md) | Opt-in logging representations and privacy rules. |
+| [`verona-log-macros`](crates/verona-log-macros/AGENTS.md) | Logging syntax and generated calls through the facade. |
 | [`verona-telemetry`](crates/verona-telemetry/AGENTS.md) | Log setup and sinks, spans, OpenTelemetry, usage. |
 | [`verona-testkit`](crates/verona-testkit/AGENTS.md) | Scripted model, replay, golden helpers, scenarios. |
 | [`verona-core`](crates/verona-core/AGENTS.md) | The engine: loop, scheduler, scope tools, API. |

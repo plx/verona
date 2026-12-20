@@ -10,6 +10,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   reads, subscribers, sinks and final scrubbing to `verona-telemetry`.
 - Use the same transition table in `crates/verona-log/src/policy.rs`
   for the compiler proofs and `Classification::resolve`.
+- Parse bindings in `verona-log-macros`. Check numeric types in
+  `crates/verona-log/src/number.rs` against the same visible scalar
+  used by plain slots.
 
 ## Rules
 

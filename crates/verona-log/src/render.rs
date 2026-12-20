@@ -2,6 +2,7 @@
 //!
 //! Descendants write directly into the root's buffer. Only whole atoms (an
 //! escaped character, scalar or replacement) may cross a truncation boundary.
+//! Message assembly (#1059) preserves each projected slot as a whole.
 
 use std::fmt;
 
@@ -32,7 +33,16 @@ const ELLIPSIS: &str = "…";
 /// ```
 #[must_use]
 pub fn render<T: Loggable + ?Sized>(context: &Context, value: &T) -> String {
-    project::<T, Inherit>(context, value).into_text()
+    text::<T, Inherit>(context, value)
+}
+
+/// Present a checked value as text without retaining the caller's borrow.
+#[must_use]
+pub fn text<T: Loggable + ?Sized, R>(context: &Context, value: &T) -> String
+where
+    T::Policy: Permits<T, R>,
+{
+    project::<T, R>(context, value).into_text()
 }
 
 // No source, deferred formatter or reference back to the writer. The
@@ -131,6 +141,51 @@ impl Output {
         if let Some(scalar) = self.scalar.take() {
             self.append(&scalar.to_string());
         }
+    }
+}
+
+/// Assemble approved slots and literals under one output budget.
+#[derive(Default)]
+pub struct Message(Output);
+
+impl fmt::Debug for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Message").finish_non_exhaustive()
+    }
+}
+
+impl Message {
+    /// Avoid formatting numeric slots after truncation.
+    #[must_use]
+    pub fn active(&self) -> bool {
+        !self.0.exhausted
+    }
+
+    /// Copy one escaped character at a time from the decoded template.
+    pub fn literal(&mut self, text: &'static str) {
+        for ch in text.chars() {
+            if self.0.exhausted {
+                break;
+            }
+            if control(ch) {
+                self.0.append(&ch.escape_debug().to_string());
+            } else {
+                self.0.append(ch.encode_utf8(&mut [0; 4]));
+            }
+        }
+    }
+
+    /// Keep a slot whole. Splitting it might cut a replacement in half.
+    pub fn push(&mut self, slot: &str) {
+        if !self.0.exhausted {
+            self.0.append(slot);
+        }
+    }
+
+    /// Return the completed message.
+    #[must_use]
+    pub fn finish(self) -> String {
+        self.0.text
     }
 }
 
