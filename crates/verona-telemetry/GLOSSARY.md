@@ -25,18 +25,19 @@ words.
 - **Span**: `session`, `attempt`, `invocation` or `operation`, all at
   `INFO`, named and fielded as `span::names` and `span::fields` list
   (`crates/verona-telemetry/src/span.rs`). A span records only its own id;
-  parents show the rest. Its `provider` field is the
-  [registration key](../../GLOSSARY.md#provider) from the recorded role
-  resolution (`crates/verona-telemetry/src/export/fields.rs`), and
-  `input_tokens` is billed input including cache reads and writes.
+  parents show the rest. `ModelLabels` checks the recorded provider
+  [registration key](../../GLOSSARY.md#provider) and model for local logs.
+  `InvocationFields` binds typed late setters to one invocation. Its
+  `input_tokens` includes billed cache reads and writes.
 - **Span outcome**: `Outcome` (`crates/verona-telemetry/src/span.rs`): `ok`,
   `error` or `cancelled`. It is not `verona_model::outcome::Outcome`, an
   attempt's outcome (spec 9). The OTLP export also ends spans as `transferred`
   or `detached`, the two values `ExportOutcome`
   (`crates/verona-telemetry/src/export.rs`) adds to these three.
 - **Operation kind**: `OperationKind`: `tool`, `script`, `job` or `other`.
-  The export records `tool` only for a registered tool name, and otherwise
-  `other` with the name `unknown`.
+  A registered request has kind `tool`. The local `OperationName` keeps
+  only reviewed registered spellings. Other names become `unknown`.
+  An unregistered request has kind `other`.
 - **Export writer**: `export::Writer`, one per live session, opens and ends
   spans from committed journal events, not from the code doing the work.
   `Batch::push` (`crates/verona-telemetry/src/export/events.rs`) selects the

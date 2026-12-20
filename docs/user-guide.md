@@ -1048,13 +1048,28 @@ info logging and choose a log file. The CLI defaults to warnings.
 verona run --log-level info --log-format json --log-file trace.jsonl "Review the README."
 ```
 
-Filter for `target` equal to `verona_telemetry::span`. The `spans` array
-starts with the session ID and includes any enclosing attempts. The
-current `span` has the invocation or operation ID and an `outcome` of
-`ok`, `error` or `cancelled`. Invocations include provider, model and any
-reported token counts. Input includes cache reads and writes. For tools,
-`span.name` is `operation` and `span.operation_name` is the registered tool
-name. Unrecognized operations use `unknown`.
+Filter for `target` equal to `verona_telemetry::span` and message `finished`.
+The `spans` array starts with the session and includes any enclosing
+attempts. The current `span` ends with an `outcome` of `ok`, `error` or
+`cancelled`.
+
+| Span name | Fields |
+| --- | --- |
+| `session` | `session_id` |
+| `attempt` | `attempt_id`, `scope_id` |
+| `invocation` | `invocation_id`, `provider`, `model`, `outcome`, `input_tokens`, `output_tokens` |
+| `operation` | `operation_id`, `kind`, `operation_name`, `outcome` |
+
+Token counts are numbers. Input includes cache reads and writes. An
+unreported count is absent, and a reported zero stays zero.
+
+Local logs now use only [reviewed provider and model pairs](../crates/verona-log/README.md#reviewed-metadata).
+An unknown provider hides both names. A reviewed provider can appear
+with `model` set to `unknown`. Registered tools keep `kind` set to `tool`.
+Only an exact [reviewed tool spelling](../crates/verona-telemetry/src/span.rs)
+such as `read` or `scope_finish` appears in `operation_name`. Other names,
+including configured MCP names and aliases, now appear as `unknown`.
+An unregistered operation has `kind` set to `other` and name `unknown`.
 
 The same metadata appears in text logs. These events exclude prompts,
 model responses, arguments, results and raw errors. Resuming a session
@@ -1089,9 +1104,10 @@ its message and omits the original details.
 
 Library hosts can install a scoped tracing subscriber while they await
 `Engine::open`, for example with `tracing::instrument::WithSubscriber`.
-The open and that session's writer keep the subscriber when their work
-moves to a different thread. Sessions opened outside the scope
-use their own thread's subscriber, if any.
+Committed session events keep the subscriber from opening, even when
+a different thread submits work. A scope around `SessionHandle::submit`
+follows that command onto worker threads for its own diagnostics. It
+leaves the destination of committed session events unchanged.
 
 Use `verona_telemetry::init::LogConfig::build` or `build_with_writer`
 for each scope. Verona keeps prompts, model responses and tool input

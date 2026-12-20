@@ -33,6 +33,10 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   only after the append succeeds, as `Session::commit_recorded` in
   verona-core does; a failed append drops it. Object reads are best effort:
   a missing object leaves out a label and never fails a commit.
+- At the first observer and both local sinks, check exact registered
+  labels, an unregistered built-in name, a registered alias, a model from
+  another provider, an omitted count and a numeric zero. A worker change
+  keeps the writer's original subscriber for committed spans.
 - Span names and fields change in three places together: the table in
   `src/span.rs`, the constants in `span::names` and `span::fields`, and
   [the user guide](../../docs/user-guide.md#read-local-session-traces). The

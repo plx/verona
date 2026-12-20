@@ -59,7 +59,7 @@ pub(super) fn tool(
 }
 
 pub(super) fn counts(
-    active: &super::Active,
+    call: &super::Pending<crate::span::InvocationFields>,
     get: &impl Fn(ObjectRef) -> Option<Vec<u8>>,
     output: ObjectRef,
 ) {
@@ -67,8 +67,15 @@ pub(super) fn counts(
         return;
     };
     let input = usage.input_tokens.map(|_| usage.total_input_tokens());
-    crate::span::record_counts(&active.local, input, usage.output_tokens);
-    let Some(span) = &active.remote else {
+    if let Some(fields) = &call.fields {
+        if let Some(input) = input {
+            fields.input_tokens.record(&input);
+        }
+        if let Some(output) = usage.output_tokens {
+            fields.output_tokens.record(&output);
+        }
+    }
+    let Some(span) = &call.active.remote else {
         return;
     };
     for (key, value) in [

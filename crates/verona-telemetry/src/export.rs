@@ -1,7 +1,7 @@
-//! Project live commits to local tracing and optional OpenTelemetry (#263, #631).
+//! Project live commits to local tracing and optional OpenTelemetry (#263, #631, #1072).
 //!
-//! Both sinks receive the same selected metadata
-//! from successful commits on this writer, never a replay of old inferences.
+//! Both sinks project successful commits on this writer. Local labels use
+//! the reviewed vocabulary. Neither sink replays old inferences.
 //! Operations and their originating chat invocations share the enclosing
 //! attempt as parent. A tool-owned auxiliary inference nests in its operation.
 //! No context guard crosses an await or affects an unrelated session.
@@ -27,13 +27,14 @@ use opentelemetry_sdk::{
     propagation::TraceContextPropagator,
     trace::{SdkTracer, SdkTracerProvider},
 };
+use verona_log::{Late, Span};
 use verona_model::{
     id::{AttemptId, InvocationId, ObjectRef, OperationId, ScopeId, SessionId},
     scope::ScopeAttempt,
 };
 use verona_types::{HttpEndpoint, endpoint::Otlp};
 
-use crate::span::{self, OperationKind, Outcome};
+use crate::span::{self, InvocationFields, OperationKind, OperationName, Outcome};
 pub use events::Batch;
 use events::Change;
 
@@ -92,30 +93,54 @@ impl Exporter {
     /// the local logging subscriber.
     #[must_use]
     pub fn writer<'a>(&self, id: SessionId, tools: impl Iterator<Item = &'a str>) -> Writer {
-        Writer::new(Some(self), id, tools, tracing::Span::none())
+        Writer::new(Some(self), id, tools, None)
     }
 }
 
 /// One lifecycle and one set of object reads regardless of enabled sinks.
 #[derive(Debug)]
 struct Active {
-    local: tracing::Span,
+    local: Option<Span>,
     remote: Option<Context>,
 }
 
 impl Active {
-    fn local_child(&self, create: impl FnOnce() -> tracing::Span) -> tracing::Span {
-        span::within(&self.local, create).unwrap_or_else(tracing::Span::none)
+    fn local_child<T>(&self, create: impl FnOnce() -> T) -> Option<T> {
+        // A filtered parent cannot authorize a child on the current worker.
+        self.local
+            .as_ref()
+            .filter(|s| !s.is_disabled())
+            .map(|s| s.in_scope(create))
     }
 
-    fn finish(&self, outcome: Outcome) {
-        span::finished(&self.local, outcome);
+    fn finish(&self, field: Option<&Late<Outcome>>, outcome: Outcome) {
+        if let (Some(local), Some(field)) = (&self.local, field) {
+            span::finished(local, field, outcome);
+        }
         self.end_export(outcome.into());
     }
 
     fn end_export(&self, outcome: ExportOutcome) {
         if let Some(cx) = &self.remote {
             end(cx, outcome);
+        }
+    }
+}
+
+/// An invocation or operation keeps its own local setters until settlement.
+/// The active interval may still have a remote sink when local logging is off.
+#[derive(Debug)]
+struct Pending<F> {
+    active: Active,
+    fields: Option<F>,
+}
+
+impl<F> Pending<F> {
+    fn new(local: Option<(Span, F)>, remote: Option<Context>) -> Self {
+        let (local, fields) = local.unzip();
+        Self {
+            active: Active { local, remote },
+            fields,
         }
     }
 }
@@ -176,8 +201,8 @@ pub struct Writer {
     session: Active,
     tools: BTreeSet<String>,
     attempts: BTreeMap<AttemptId, Active>,
-    calls: BTreeMap<InvocationId, Active>,
-    operations: BTreeMap<OperationId, Active>,
+    calls: BTreeMap<InvocationId, Pending<InvocationFields>>,
+    operations: BTreeMap<OperationId, Pending<Late<Outcome>>>,
 }
 
 impl Writer {
@@ -191,14 +216,15 @@ impl Writer {
         tools: impl Iterator<Item = &'a str>,
     ) -> Option<Self> {
         let local = span::session_span(id);
-        (exporter.is_some() || !local.is_disabled()).then(|| Self::new(exporter, id, tools, local))
+        let local = (!local.is_disabled()).then_some(local);
+        (exporter.is_some() || local.is_some()).then(|| Self::new(exporter, id, tools, local))
     }
 
     fn new<'a>(
         exporter: Option<&Exporter>,
         id: SessionId,
         tools: impl Iterator<Item = &'a str>,
-        local: tracing::Span,
+        local: Option<Span>,
     ) -> Self {
         let tracer = exporter.map(|e| e.0.tracer("verona"));
         let remote = tracer.as_ref().map(|tracer| {
@@ -270,15 +296,19 @@ impl Writer {
         invocation: Option<InvocationId>,
         name: Option<String>,
     ) {
-        let name = name.filter(|n| self.tools.contains(n));
-        let kind = if name.is_some() {
-            OperationKind::Tool
-        } else {
-            OperationKind::Other
+        let label = name
+            .as_deref()
+            .and_then(|n| OperationName::registered(n, &self.tools));
+        let (kind, label, name) = match (label, name) {
+            (Some(label), Some(name)) => (OperationKind::Tool, label, name),
+            _ => (
+                OperationKind::Other,
+                OperationName::UNKNOWN,
+                "unknown".into(),
+            ),
         };
-        let name = name.unwrap_or_else(|| "unknown".into());
         let parent = self.parent(attempt);
-        let local = parent.local_child(|| span::operation_span(id, kind, &name));
+        let local = parent.local_child(|| span::operation_span(id, kind, label));
         let remote = self.remote_child(parent, |tracer, parent| {
             let cx = start(
                 tracer,
@@ -299,7 +329,7 @@ impl Writer {
             }
             cx
         });
-        self.operations.insert(id, Active { local, remote });
+        self.operations.insert(id, Pending::new(local, remote));
     }
 
     /// Apply one committed batch. Object reads are best effort. An unavailable
@@ -322,7 +352,7 @@ impl Writer {
                     let (model, provider) = fields::model(&get, config);
                     let parent = operation
                         .and_then(|op| self.operations.get(&op))
-                        .unwrap_or_else(|| self.parent(attempt));
+                        .map_or_else(|| self.parent(attempt), |op| &op.active);
                     let local = parent.local_child(|| span::invocation_span(id, &provider, &model));
                     let remote = self.remote_child(parent, |tracer, cx| {
                         start(
@@ -339,16 +369,18 @@ impl Writer {
                             ],
                         )
                     });
-                    self.calls.insert(id, Active { local, remote });
+                    self.calls.insert(id, Pending::new(local, remote));
                 }
                 Change::Received(id, output) => {
                     if let Some(cx) = self.calls.remove(&id) {
-                        if let Some(output) = output {
+                        let outcome = if let Some(output) = output {
                             fields::counts(&cx, &get, output);
-                            cx.finish(Outcome::Ok);
+                            Outcome::Ok
                         } else {
-                            cx.finish(Outcome::Error);
-                        }
+                            Outcome::Error
+                        };
+                        cx.active
+                            .finish(cx.fields.as_ref().map(|f| &f.outcome), outcome);
                     }
                 }
                 Change::Requested {
@@ -359,14 +391,14 @@ impl Writer {
                 } => self.request(id, attempt, invocation, fields::tool(&get, request)),
                 Change::Settled(id, outcome) => {
                     if let Some(cx) = self.operations.remove(&id) {
-                        cx.finish(outcome);
+                        cx.active.finish(cx.fields.as_ref(), outcome);
                     }
                 }
                 Change::Transfer(id, recipient) => {
                     if recipient != self.id
                         && let Some(cx) = self.operations.remove(&id)
                     {
-                        cx.end_export(ExportOutcome::Transferred);
+                        cx.active.end_export(ExportOutcome::Transferred);
                     }
                 }
             }
@@ -377,7 +409,7 @@ impl Writer {
     /// baggage, user-supplied headers, or a different operation's context.
     #[must_use]
     pub fn traceparent(&self, operation: OperationId) -> Option<String> {
-        let cx = self.operations.get(&operation)?.remote.as_ref()?;
+        let cx = self.operations.get(&operation)?.active.remote.as_ref()?;
         let mut carrier = HashMap::new();
         TraceContextPropagator::new().inject_context(cx, &mut carrier);
         carrier.remove("traceparent")
@@ -389,7 +421,8 @@ impl Drop for Writer {
         for open in self
             .calls
             .values()
-            .chain(self.operations.values())
+            .map(|call| &call.active)
+            .chain(self.operations.values().map(|op| &op.active))
             .chain(self.attempts.values())
         {
             open.end_export(ExportOutcome::Detached);

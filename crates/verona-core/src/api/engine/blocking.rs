@@ -38,11 +38,8 @@ pub(super) async fn run<T: Send + 'static>(
 ) -> Result<T, ErrorInfo> {
     // A library host can scope its subscriber to a call (see
     // `docs/user-guide.md`). Work moved to another thread must see it.
-    let dispatch = tracing::dispatcher::get_default(tracing::Dispatch::clone);
-    let span = tracing::Span::current();
-    let work = tokio::task::spawn_blocking(move || {
-        tracing::dispatcher::with_default(&dispatch, || span.in_scope(work))
-    });
+    let span = verona_log::Span::current();
+    let work = tokio::task::spawn_blocking(move || span.in_scope(work));
     joined(what, work).await
 }
 
@@ -61,8 +58,9 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    // A turn's future is large. Box it before this future captures it.
-    let mut future = Box::pin(future);
+    // Capture the caller before spawn. Restore the scope at each poll and
+    // on cancellation. Box the large turn before this future captures it.
+    let mut future = Box::pin(verona_log::Span::current().instrument(future));
     async move {
         let woken = Arc::new(Woken::default());
         let waker = Waker::from(Arc::clone(&woken));

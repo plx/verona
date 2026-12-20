@@ -1,12 +1,11 @@
 # Agent notes: verona-core
 
-The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Ownership
 
 - Own `Engine` in `crates/verona-core/src/api/engine.rs`, the session
-  writer, loop, scheduler, scope tools, recovery and conversions to
-  `verona-protocol`'s wire types.
+  writer, loop, scheduler, scope tools, recovery and wire conversions.
 - Update root `AGENTS.md` with any rule change in
   `crates/verona-core/tests/workspace_layout.rs` or
   `crates/verona-core/tests/conventions/`.
@@ -36,8 +35,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   the spill store sees it.
 - Convert a wire mirror with one `From` impl whose match names every variant.
 - Decide whether a run completed in one place: `StopReason::ends_turn`.
-- Log only failure kinds for edit diagnostics and workspace capture.
-  Keep paths private and error chains out of events.
+- Log edit and capture failure kinds. Keep paths private and omit causes.
+- Carry `verona_log::Span::current()` across task and worker hops.
 - Keep a failure's cause. Today `edit_denial` reports a failed object read
   as "was not offered" (#791).
 
