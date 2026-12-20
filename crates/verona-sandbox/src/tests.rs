@@ -23,9 +23,14 @@ fn worker_must_be_absolute_and_separate_from_the_workspace() {
         root.clone(),
         "relative".into(),
     ] {
-        assert!(Sandbox::new(&root, &path).is_err());
+        let error = Sandbox::new(&root, &path).unwrap_err();
+        assert!(Settings::error_path(&error).unwrap().eq(["worker"]));
+        if path == dir.path().join("missing") {
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        }
     }
-    assert!(Sandbox::new(Path::new("/"), Path::new("/bin/sh")).is_err());
+    let root_error = Sandbox::new(Path::new("/"), Path::new("/bin/sh")).unwrap_err();
+    assert!(Settings::error_path(&root_error).is_none());
     assert!(Settings::default().configured(&root).unwrap().is_none());
 }
 
@@ -83,7 +88,13 @@ fn only_exact_dns_names_can_be_configured() {
             network: BTreeMap::from([(domain.into(), NetworkRule::Allow)]),
             ..Settings::default()
         };
-        assert!(settings.configured(workspace.path()).is_err(), "{domain}");
+        let error = settings.configured(workspace.path()).unwrap_err();
+        assert!(
+            Settings::error_path(&error)
+                .unwrap()
+                .eq(["network", domain]),
+            "{domain}"
+        );
     }
 }
 

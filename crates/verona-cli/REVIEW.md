@@ -37,6 +37,9 @@ settings, and what it runs and serves.
   `verona_config::layer::Override`. `settings::loader` passes it to
   `Loader::overrides` without splitting or reparsing quoted keys.
 - `verona doctor` uses the same parsers and tables as startup.
+  `settings::sandbox` checks the launcher offline. Only startup runs
+  `Sandbox::probe`. `settings::shell` reads login settings only on Unix
+  without a sandbox, even if login capture is off.
   `check_credentials` takes the variable name from `BuiltinProvider::base_url_var`.
   `layouts::check` (`src/doctor/layouts.rs`) calls `Servers::inspect` once.
   The report has one `server.<name>` check per merged declaration, preserves

@@ -12,7 +12,7 @@ mod proxy;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
-    io,
+    fmt, io,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -65,7 +65,66 @@ pub struct Sandbox {
     retry: Option<escalation::WriteGrant>,
 }
 
+// Keep io::Result and its error kind. The CLI must locate the failing
+// field even when a different host layer enables confinement.
+struct SettingError {
+    field: &'static str,
+    member: Option<Box<str>>,
+    reason: &'static str,
+    source: Option<io::Error>,
+}
+
+impl SettingError {
+    fn wrap(field: &'static str, source: io::Error) -> io::Error {
+        io::Error::new(
+            source.kind(),
+            Self {
+                field,
+                member: None,
+                reason: "path check failed",
+                source: Some(source),
+            },
+        )
+    }
+
+    fn invalid(field: &'static str, reason: &'static str) -> io::Error {
+        io::Error::other(Self {
+            field,
+            member: None,
+            reason,
+            source: None,
+        })
+    }
+}
+
+// A rejected network name is untrusted input. Use it only for lookup.
+impl fmt::Debug for SettingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl fmt::Display for SettingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "sandbox.{} {}", self.field, self.reason)
+    }
+}
+
+impl std::error::Error for SettingError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.source.as_ref()?)
+    }
+}
+
 impl Settings {
+    /// The key under `[sandbox]` behind a failure from [`Self::configured`].
+    /// Use the segments to find the source without printing untrusted keys.
+    #[must_use]
+    pub fn error_path(error: &io::Error) -> Option<impl Iterator<Item = &str>> {
+        let error = error.get_ref()?.downcast_ref::<SettingError>()?;
+        Some(std::iter::once(error.field).chain(error.member.as_deref()))
+    }
+
     /// Validate the host settings without executing any program.
     ///
     /// # Errors
@@ -73,35 +132,42 @@ impl Settings {
     /// Returns an error for an unsupported OS, invalid root or missing worker.
     pub fn configured(&self, workspace: &Path) -> io::Result<Option<Sandbox>> {
         if !self.enabled && !self.network.is_empty() {
-            return Err(io::Error::other("sandbox.network requires sandbox.enabled"));
+            return Err(SettingError::invalid("network", "requires sandbox.enabled"));
         }
         if !self.enabled {
             if self.retry_write_root.is_some() {
-                return Err(io::Error::other(
-                    "sandbox.retry_write_root requires an enabled sandbox",
+                return Err(SettingError::invalid(
+                    "retry_write_root",
+                    "requires an enabled sandbox",
                 ));
             }
             return Ok(None);
         }
         let worker = self.worker.as_deref().ok_or_else(|| {
-            io::Error::other("sandbox.worker must name the absolute path to verona-nono")
+            SettingError::invalid("worker", "must name the absolute path to verona-nono")
         })?;
         let mut sandbox = Sandbox::new(workspace, worker)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if !self.network.keys().all(|name| proxy::valid_domain(name)) {
-            return Err(io::Error::other(
-                "sandbox.network requires exact lowercase DNS names",
-            ));
+        if let Some(name) = self.network.keys().find(|name| !proxy::valid_domain(name)) {
+            return Err(io::Error::other(SettingError {
+                field: "network",
+                member: Some(name.as_str().into()),
+                reason: "requires exact lowercase DNS names",
+                source: None,
+            }));
         }
         if !self.network.is_empty() && Path::new("/tmp").canonicalize()?.starts_with(&sandbox.root)
         {
-            return Err(io::Error::other(
-                "sandbox.network requires /tmp outside the workspace",
+            return Err(SettingError::invalid(
+                "network",
+                "requires /tmp outside the workspace",
             ));
         }
         sandbox.network.clone_from(&self.network);
         if let Some(root) = &self.retry_write_root {
-            sandbox.configure_retry(root)?;
+            sandbox
+                .configure_retry(root)
+                .map_err(|error| SettingError::wrap("retry_write_root", error))?;
         }
         Ok(Some(sandbox))
     }
@@ -115,7 +181,20 @@ impl Settings {
         let Some(sandbox) = self.configured(workspace)? else {
             return Ok(None);
         };
-        let probe = CommandSpec::program(&sandbox.worker, ["--verona-nono-v2-probe"])
+        sandbox.probe().await?;
+        Ok(Some(sandbox))
+    }
+}
+
+impl Sandbox {
+    /// Check that the worker can install the OS policy. Session startup
+    /// must run this on the launcher returned by [`Settings::configured`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the worker cannot run or fails the policy probe.
+    pub async fn probe(&self) -> io::Result<()> {
+        let probe = CommandSpec::program(&self.worker, ["--verona-nono-v2-probe"])
             .env_clear()
             .cwd("/")
             .limit(OutputLimit::new(512))
@@ -127,15 +206,13 @@ impl Settings {
             && let CapturedStreams::Separate { stdout, .. } = result.output
             && stdout.head() == b"verona-nono-v2\n"
         {
-            return Ok(Some(sandbox));
+            return Ok(());
         }
         Err(io::Error::other(
             "shell sandbox unavailable: check verona-nono and OS support (macOS Seatbelt or Linux Landlock ABI 3+)",
         ))
     }
-}
 
-impl Sandbox {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn new(workspace: &Path, worker: &Path) -> io::Result<Self> {
         use std::{fs, os::unix::fs::MetadataExt};
@@ -148,12 +225,14 @@ impl Sandbox {
             ));
         }
         if !worker.is_absolute() {
-            return Err(io::Error::other("sandbox.worker must be an absolute path"));
+            return Err(SettingError::invalid("worker", "must be an absolute path"));
         }
-        let worker = fs::canonicalize(worker)?;
+        let worker =
+            fs::canonicalize(worker).map_err(|error| SettingError::wrap("worker", error))?;
         if !worker.is_file() || worker.starts_with(&root) {
-            return Err(io::Error::other(
-                "install the trusted sandbox worker outside the workspace",
+            return Err(SettingError::invalid(
+                "worker",
+                "must name a trusted worker file outside the workspace",
             ));
         }
         Ok(Self {

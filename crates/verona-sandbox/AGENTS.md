@@ -18,8 +18,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- Fail closed. An unlisted domain is `Deny`, and invalid settings or a
-  failed probe are errors (`Settings::open`), never an unconfined shell.
+- Fail closed. An unlisted domain is `Deny`. Use `Settings::configured`
+  offline and require `Sandbox::probe` at startup (`Settings::open` does
+  both). Never fall back to an unconfined shell after either step fails.
 - `Ask` egress and a write retry need a live `AllowOnce` answer for this
   operation that is neither remembered nor a fallback. Today
   `bind_egress` and `approved_retry` compare the answer's id with the

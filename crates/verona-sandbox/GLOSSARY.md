@@ -9,8 +9,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Worker**: `verona-nono`, a separately built program (`Settings.worker`,
   `crates/verona-sandbox/src/lib.rs`) that applies the OS policy (macOS
   Seatbelt, or Linux Landlock ABI 3 or later) and then becomes `/bin/sh`.
-  The harness never confines itself. `Settings::open` probes the worker
-  before a session opens.
+  The harness never confines itself. `Settings::configured` checks the
+  launcher offline. `Sandbox::probe` runs the worker before a session
+  opens. `Settings::open` combines both steps.
 - **Sandbox**: `Sandbox`, the checked launcher for one workspace root, which
   it pins by device and inode. `Settings` is the `[sandbox]` section, a
   registered section that the CLI reads from host settings.
