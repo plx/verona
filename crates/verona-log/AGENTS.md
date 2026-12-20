@@ -32,7 +32,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Mask any `T: Loggable` without value hooks. Propagate writer failures
   so the renderer discards partial output.
 - Recurse via `Visible::child`. Reserve `Child` before view extraction.
-  Keep replacements and escapes whole and preserve scalar widths.
+  Keep replacements and `verona_types::log_escape` output whole.
+  Preserve scalar widths.
 - Use `Policy::Sequence` for homogeneous collections. Carry byte and
   character buffer protection through references and wrappers. Check
   visibility before reading a length or starting an iterator.

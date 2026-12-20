@@ -1,4 +1,4 @@
-//! Match credentials in the strings of a formatted JSON event (#1148).
+//! Match credentials in the strings of a formatted JSON event (#1148, #1162).
 
 use std::borrow::Cow;
 
@@ -79,7 +79,7 @@ fn replace_strings<'a>(secrets: &Scrubber, line: &'a str) -> Option<Cow<'a, str>
         if metadata && depth == 1 && between.trim_ascii() == ":" {
             continue;
         }
-        if let Cow::Owned(clean) = secrets.redact(&text) {
+        if let Cow::Owned(clean) = secrets.redact_log(&text) {
             output.push_str(&line[copied..start]);
             output.push_str(&serde_json::to_string(&clean).ok()?);
             copied = cursor;

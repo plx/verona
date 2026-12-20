@@ -1,4 +1,4 @@
-//! Match known secrets in log lines, tool output and cassette bodies (#755).
+//! Match known secrets in log lines, tool output and cassette bodies (#755, #1162).
 //!
 //! # Rules
 //!
@@ -7,13 +7,16 @@
 //! in both cases. Never search text inserted by the scrubber.
 //! [`StreamScrubber`] decides matches on the original bytes across chunks.
 //! Finish the stream to publish its tail or drop it to discard pending chunks.
+//! Only log sinks need the additional spellings produced by checked fields.
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::OnceLock;
 
 use super::{ExposeSecret, REDACTED, Secret};
+use crate::log_escape;
 
 /// A set of distinct secrets and their JSON and Rust `Debug` spellings.
 ///
@@ -29,6 +32,8 @@ use super::{ExposeSecret, REDACTED, Secret};
 pub struct Scrubber {
     // Longest first. One spelling may be both an escaped form and a literal.
     patterns: Vec<Pattern>,
+    // Generated only for sinks, invalidated on each new registration.
+    checked: OnceLock<Vec<Pattern>>,
 }
 
 #[derive(Clone)]
@@ -65,25 +70,25 @@ impl Scrubber {
         if secret.is_blank() || self.literals().any(|value| value == raw) {
             return false;
         }
-        let mut debug = format!("{raw:?}");
-        // Remove the quotes around the Debug string, keeping any escaped quotes.
-        debug.truncate(debug.len() - 1);
-        debug.remove(0);
-        let json = Secret::new(json_escape(raw));
-        for (value, literal) in [(secret, true), (json, false), (Secret::new(debug), false)] {
-            if let Some(existing) = self
-                .patterns
-                .iter_mut()
-                .find(|pattern| pattern.value.expose_secret() == value.expose_secret())
-            {
-                existing.literal |= literal;
-            } else {
-                self.patterns.push(Pattern { value, literal });
-            }
-        }
+        self.checked.take();
+        self.insert(Secret::new(json_escape(raw)), false);
+        self.insert(debug_escape(raw), false);
+        self.insert(secret, true);
         self.patterns
             .sort_by_key(|p| Reverse(p.value.expose_secret().len()));
         true
+    }
+
+    fn insert(&mut self, value: Secret, literal: bool) {
+        if let Some(existing) = self
+            .patterns
+            .iter_mut()
+            .find(|pattern| pattern.value.expose_secret() == value.expose_secret())
+        {
+            existing.literal |= literal;
+        } else {
+            self.patterns.push(Pattern { value, literal });
+        }
     }
 
     fn literals(&self) -> impl Iterator<Item = &str> {
@@ -115,19 +120,51 @@ impl Scrubber {
         })
     }
 
+    /// Match complete checked strings in a human line or decoded JSON
+    /// value. Tools and cassettes use [`Self::redact`] instead.
+    #[must_use]
+    pub fn redact_log<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if !text.contains('\\') {
+            return self.redact(text);
+        }
+        let checked = self.checked.get_or_init(|| {
+            let mut extra = Self::default();
+            for raw in self.literals() {
+                // Slots and JSON carry the projection. Human fields add
+                // Debug quoting. Nested strings escape their own quotes.
+                for quote in [None, Some('"')] {
+                    if let Some(value) = checked_spelling(raw, quote) {
+                        extra.insert(debug_escape(value.expose_secret()), false);
+                        extra.insert(value, false);
+                    }
+                }
+            }
+            extra
+                .patterns
+                .sort_by_key(|p| Reverse(p.value.expose_secret().len()));
+            extra.patterns
+        });
+        self.redact_text(text, checked)
+    }
+
     /// Replace each secret with [`REDACTED`], borrowing unchanged text.
     #[must_use]
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        self.redact_text(text, &[])
+    }
+
+    fn redact_text<'a>(&self, text: &'a str, checked: &[Pattern]) -> Cow<'a, str> {
         // Most log lines are clean. Use the standard substring search to
         // avoid comparing every spelling at every byte on this path.
         if !self
             .patterns
             .iter()
+            .chain(checked)
             .any(|p| text.contains(p.value.expose_secret()))
         {
             return Cow::Borrowed(text);
         }
-        match self.redact_bytes(text.as_bytes()) {
+        match self.replace(text.as_bytes(), checked) {
             Cow::Borrowed(_) => Cow::Borrowed(text),
             // Both patterns and marker are UTF-8. Withhold the entire line if
             // that invariant ever breaks, including any bytes in the error.
@@ -140,6 +177,10 @@ impl Scrubber {
     /// Replace literal and escaped spellings without decoding the surrounding bytes.
     #[must_use]
     pub fn redact_bytes<'a>(&self, input: &'a [u8]) -> Cow<'a, [u8]> {
+        self.replace(input, &[])
+    }
+
+    fn replace<'a>(&self, input: &'a [u8], checked: &[Pattern]) -> Cow<'a, [u8]> {
         if self.is_empty() {
             return Cow::Borrowed(input);
         }
@@ -147,7 +188,9 @@ impl Scrubber {
         let mut output = Vec::new();
         let mut from = 0;
         for start in 0..input.len() {
-            if let Some(replacement) = coverage.step(self, &input[start..], &[]) {
+            if let Some(replacement) =
+                coverage.step([&self.patterns, checked], &input[start..], &[])
+            {
                 output.extend_from_slice(&input[from..start]);
                 output.extend_from_slice(replacement);
                 from = start + 1;
@@ -188,7 +231,12 @@ struct Coverage {
 impl Coverage {
     /// Decide one input byte. None copies it, Some replaces it. Check even
     /// covered positions since an overlapping match can extend the range.
-    fn step(&mut self, scrubber: &Scrubber, first: &[u8], second: &[u8]) -> Option<&'static [u8]> {
+    fn step(
+        &mut self,
+        patterns: [&[Pattern]; 2],
+        first: &[u8],
+        second: &[u8],
+    ) -> Option<&'static [u8]> {
         // The two slices can be the two halves of a wrapped lookahead queue.
         let starts_with = |pattern: &[u8]| {
             let (head, tail) = pattern.split_at(pattern.len().min(first.len()));
@@ -202,13 +250,16 @@ impl Coverage {
                 self.preserve = marker.len();
             }
         }
-        if let Some(pattern) = scrubber
-            .patterns
-            .iter()
-            .map(|p| p.value.expose_secret().as_bytes())
-            .find(|p| starts_with(p))
-        {
-            self.covered = self.covered.max(pattern.len());
+        // Each set is longest first. Overlapping matches from either
+        // formatter must extend the same run on the original bytes.
+        for set in patterns {
+            if let Some(pattern) = set
+                .iter()
+                .map(|p| p.value.expose_secret().as_bytes())
+                .find(|p| starts_with(p))
+            {
+                self.covered = self.covered.max(pattern.len());
+            }
         }
         if self.covered == 0 {
             return None;
@@ -295,7 +346,9 @@ impl StreamScrubber {
 
     fn step(&mut self, emit: &mut impl FnMut(&[u8])) {
         let (first, second) = self.pending.as_slices();
-        let replacement = self.coverage.step(&self.scrubber, first, second);
+        let replacement = self
+            .coverage
+            .step([&self.scrubber.patterns, &[]], first, second);
         let Some(byte) = self.pending.pop_front() else {
             return;
         };
@@ -314,6 +367,27 @@ impl StreamScrubber {
             self.chunks.pop_front();
         }
     }
+}
+
+fn debug_escape(raw: &str) -> Secret {
+    let mut debug = format!("{raw:?}");
+    // Remove the outer quotes, keeping any escaped quotes.
+    debug.truncate(debug.len() - 1);
+    debug.remove(0);
+    Secret::new(debug)
+}
+
+fn checked_spelling(raw: &str, quote: Option<char>) -> Option<Secret> {
+    let first = raw.find(|ch| log_escape(ch, quote).is_some())?;
+    let mut text = raw[..first].to_owned();
+    for ch in raw[first..].chars() {
+        if let Some(escape) = log_escape(ch, quote) {
+            text.extend(escape);
+        } else {
+            text.push(ch);
+        }
+    }
+    Some(Secret::new(text))
 }
 
 /// Escapes quotes, backslashes and control characters as `serde_json` does.
@@ -385,6 +459,41 @@ mod tests {
         }
         assert_eq!(scrubber.redact(raw), REDACTED);
         assert_eq!(scrubber.len(), 3);
+    }
+
+    #[test]
+    fn only_log_sinks_match_checked_spellings_and_count_them_once() {
+        let raw = "α\"q\\tail\nend\u{1}";
+        let projected = r#"α"q\tail\nend\u{1}"#;
+        let nested = r#"α\"q\\tail\nend\u{1}"#;
+        let mut logs = Scrubber::default();
+        assert!(logs.add(raw));
+        assert!(!logs.add_credential(&Secret::new(raw)));
+        assert_eq!(logs.redact(nested), REDACTED);
+        assert_eq!(logs.redact_log(projected), REDACTED);
+        assert_eq!(logs.redact(projected), projected);
+        assert_eq!(logs.len(), 1);
+        for value in [projected, nested] {
+            let field = format!("{value:?}");
+            assert_eq!(logs.redact(&field), field);
+            assert_eq!(logs.redact_log(&field), format!("{REDACTED:?}"));
+            assert!(!logs.contains_bytes(value.as_bytes()));
+        }
+        assert!(logs.add(projected));
+        assert!(logs.contains_bytes(projected.as_bytes()));
+        assert_eq!(logs.len(), 2);
+    }
+
+    #[test]
+    fn short_checked_credentials_still_cover_overlaps_in_original_text() {
+        let mut logs = Scrubber::default();
+        assert!(!logs.add("a\n"));
+        assert_eq!(logs.redact_log(r"a\\n"), r"a\\n");
+        assert!(logs.add_credential(&Secret::new("a\n")));
+        assert_eq!(logs.redact_log(r"a\\n"), REDACTED);
+        assert!(logs.add_credential(&Secret::new("nb")));
+        assert_eq!(logs.redact_log(r"z a\\nb y"), "z [REDACTED] y");
+        assert_eq!(logs.redact_log(r"z a\nb y"), "z [REDACTED] y");
     }
 
     #[test]

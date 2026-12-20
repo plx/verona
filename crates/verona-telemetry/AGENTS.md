@@ -11,7 +11,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Read `LOG_PRIVATE_ENV_VAR` only in `crates/verona-telemetry/src/init/cli.rs`
   for CLI terminals. Install and warn before disclosure.
 - Keep the lock and `Redact` hook in `SecretList`. Use
-  `verona_types::secret::Scrubber` for matching and replacement.
+  `verona_types::secret::Scrubber::redact_log` only at log sinks.
 
 ## Rules
 

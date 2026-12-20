@@ -13,7 +13,9 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   `Redacting`, so the `Redact` hook sees each line before the sink does, and a
   new sink does too. `SecretList` uses `verona_types::secret::Scrubber` to
   match literal, JSON-escaped and `Debug`-escaped values. A formatter that
-  escapes another way adds its form there. Credentials go in through
+  escapes another way adds its form there. Check a label with controls and
+  quotes through the facade, including a nested string and a late span
+  field in both human and JSON output. Credentials go in through
   `add_credential`, because `add` ignores values shorter than eight bytes.
   ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - Check both JSON sinks with a short credential and a `Debug` value

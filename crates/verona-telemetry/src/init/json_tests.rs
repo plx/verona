@@ -1,4 +1,4 @@
-//! JSON sink redaction and whole-event hook regressions (#1148).
+//! Sink redaction for checked and raw fields and whole-event hook regressions (#1148, #1162).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -25,6 +25,91 @@ fn json_sinks(redactor: Arc<dyn Redact>, emit: impl FnOnce()) -> [Value; 2] {
         assert!(line.ends_with('\n'));
         serde_json::from_str(&line).expect("one JSON record")
     })
+}
+
+#[test]
+fn registering_a_log_escape_does_not_change_tool_or_decision_text() {
+    let secrets = SecretList::new();
+    let raw = "x\"q\ntail";
+    let projection = r#"x"q\ntail"#;
+    assert!(secrets.add_credential(&Secret::new(raw)));
+    assert_eq!(secrets.redact(raw), REDACTED);
+    assert_eq!(secrets.redact_human(projection), REDACTED);
+    assert_eq!(secrets.redact(projection), projection);
+    assert!(!secrets.contains_bytes(projection.as_bytes()));
+}
+
+// Synthetic public labels collide with a registered credential. The checked
+// facade escapes controls before either formatter sees the text.
+fn checked_collisions(format: LogFormat) -> String {
+    #[derive(verona_log::Loggable)]
+    #[loggable(public, reason = "Fixed test labels for the line scrubber")]
+    struct Label(&'static str);
+
+    let labels = [
+        "probe-plain", // Control case for the existing literal match.
+        "probe\nline",
+        "probe\"q\\tail\nend\u{1}",
+        "probe\"q\\tail",
+        "probe\\tail\u{202e}end",
+    ];
+    let secrets = Arc::new(SecretList::new());
+    for label in labels {
+        assert!(secrets.add_credential(&Secret::new(label)));
+    }
+    let config = LogConfig {
+        stderr: Some(format),
+        redactor: Some(secrets),
+        ..LogConfig::default()
+    };
+    let output = capture(&config, None, || {
+        for label in labels.map(Label) {
+            let (span, fields) = verona_log::span!(INFO, "transfer"; initial = label, late: Label);
+            fields.late.record(&label);
+            span.in_scope(|| {
+                verona_log::info!("sent {label} successfully", label;
+                    note = label, nested = Some(&label), count = 42_u32);
+            });
+        }
+    });
+    assert_eq!(output.lines().count(), labels.len());
+    output
+}
+
+#[test]
+fn checked_human_scrubs_controls_before_and_after_field_quoting() {
+    for line in checked_collisions(LogFormat::Human).lines() {
+        assert!(line.contains("count=42"), "{line}");
+        assert!(
+            line.contains(&format!("sent {REDACTED} successfully")),
+            "{line}"
+        );
+        for field in ["initial", "late", "note"] {
+            assert!(line.contains(&format!("{field}={REDACTED:?}")), "{line}");
+        }
+        let nested = format!("Some({REDACTED:?})");
+        assert!(line.contains(&format!("nested={nested:?}")), "{line}");
+        assert!(!line.contains("probe"), "{line}");
+    }
+}
+
+#[test]
+fn checked_json_scrubs_projected_controls_after_json_decoding() {
+    for line in checked_collisions(LogFormat::Json).lines() {
+        let event: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(event["fields"]["count"], 42);
+        assert_eq!(
+            event["fields"]["message"],
+            format!("sent {REDACTED} successfully")
+        );
+        assert_eq!(event["fields"]["note"], REDACTED);
+        assert_eq!(event["fields"]["nested"], format!("Some({REDACTED:?})"));
+        for span in [&event["span"], &event["spans"][0]] {
+            assert_eq!(span["initial"], REDACTED);
+            assert_eq!(span["late"], REDACTED);
+        }
+        assert!(!line.contains("probe"), "{line}");
+    }
 }
 
 #[test]
