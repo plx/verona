@@ -1,0 +1,380 @@
+//! Apply a checked request before inspecting a value (#1056).
+//!
+//! Descendants write directly into the root's buffer. Only whole atoms (an
+//! escaped character, scalar or replacement) may cross a truncation boundary.
+
+use std::fmt;
+
+use verona_types::secret::REDACTED;
+
+use crate::{
+    Context, Loggable, RenderResult,
+    policy::{self, Decision, Inherit, Permits},
+    scalar::Scalar,
+};
+
+const MAX_DEPTH: usize = 6;
+const MAX_CHILDREN: usize = 16;
+const MAX_VISITS: usize = 1024;
+pub(crate) const TEXT_BYTES: usize = 1024;
+const MESSAGE_BYTES: usize = 8 * 1024;
+const ELLIPSIS: &str = "…";
+
+/// Render an approved representation without dispatching or installing a subscriber.
+///
+/// `render` does not consult environment variables or initialize process state.
+///
+/// ```
+/// use verona_log::{Context, render};
+/// let context = Context::strict();
+/// assert_eq!(render(&context, &42_u64), "42");
+/// assert_eq!(render(&context, "private"), "[REDACTED]");
+/// ```
+#[must_use]
+pub fn render<T: Loggable + ?Sized>(context: &Context, value: &T) -> String {
+    project::<T, Inherit>(context, value).into_text()
+}
+
+// No source, deferred formatter or reference back to the writer. The
+// replacement variant remains distinct even when a user writes the marker.
+pub(crate) enum Projected {
+    Text(String),
+    Scalar(Scalar),
+    Replacement(&'static str),
+}
+
+impl Projected {
+    fn into_text(self) -> String {
+        match self {
+            Self::Text(text) => text,
+            Self::Scalar(scalar) => scalar.to_string(),
+            Self::Replacement(text) => text.to_owned(),
+        }
+    }
+}
+
+fn hidden<T: Loggable + ?Sized, R>(context: &Context) -> Option<&'static str>
+where
+    T::Policy: Permits<T, R>,
+{
+    match <T::Policy as Permits<T, R>>::CLASS.decision(context.reveals_private()) {
+        Decision::Visible => None,
+        Decision::Hidden(_) => {
+            let sentinel = policy::replacement::<T, R>();
+            Some(
+                if sentinel.is_empty() || sentinel.len() > TEXT_BYTES || sentinel.contains(control)
+                {
+                    REDACTED
+                } else {
+                    sentinel
+                },
+            )
+        }
+    }
+}
+
+pub(crate) fn project<T: Loggable + ?Sized, R>(context: &Context, value: &T) -> Projected
+where
+    T::Policy: Permits<T, R>,
+{
+    if let Some(sentinel) = hidden::<T, R>(context) {
+        return Projected::Replacement(sentinel);
+    }
+    let mut output = Output {
+        visits: 1,
+        ..Output::default()
+    };
+    if Visible::write(context, &mut output, 1, value).is_err() {
+        return Projected::Replacement(REDACTED);
+    }
+    match output.scalar {
+        Some(scalar) => Projected::Scalar(scalar),
+        None => Projected::Text(output.text),
+    }
+}
+
+// An error invalidates the entire projection, including any writes made
+// by a caller that ignored a child's error.
+#[derive(Default)]
+struct Output {
+    text: String,
+    scalar: Option<Scalar>,
+    safe_end: usize,
+    visits: usize,
+    exhausted: bool,
+    failed: bool,
+}
+
+impl Output {
+    fn append(&mut self, atom: &str) {
+        if atom.len() > MESSAGE_BYTES - self.text.len() {
+            self.truncate(self.safe_end);
+            self.exhausted = true;
+        } else {
+            self.text.push_str(atom);
+            if self.text.len() <= MESSAGE_BYTES - ELLIPSIS.len() {
+                self.safe_end = self.text.len();
+            }
+        }
+    }
+
+    fn truncate(&mut self, end: usize) {
+        self.safe_end = self.safe_end.min(end);
+        self.text.truncate(self.safe_end);
+        self.text.push_str(ELLIPSIS);
+        if self.text.len() <= MESSAGE_BYTES - ELLIPSIS.len() {
+            self.safe_end = self.text.len();
+        }
+    }
+
+    fn flush_scalar(&mut self) {
+        if let Some(scalar) = self.scalar.take() {
+            self.append(&scalar.to_string());
+        }
+    }
+}
+
+/// A write-only destination for one approved value.
+///
+/// Write reviewed fragments with [`text`](Self::text) and recurse through
+/// [`child`](Self::child). A child's policy is always independent of its
+/// parent's. Propagate errors with `?`. No partial result is observable.
+pub struct Visible<'a> {
+    context: &'a Context,
+    output: &'a mut Output,
+    depth: usize,
+    children: usize,
+    text_bytes: usize,
+    text_end: usize,
+    truncated: bool,
+}
+
+impl fmt::Debug for Visible<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Visible").finish_non_exhaustive()
+    }
+}
+
+impl<'a> Visible<'a> {
+    fn write<T: Loggable + ?Sized>(
+        context: &'a Context,
+        output: &'a mut Output,
+        depth: usize,
+        value: &T,
+    ) -> RenderResult {
+        let text_end = output.text.len();
+        let mut writer = Self {
+            context,
+            output,
+            depth,
+            children: 0,
+            text_bytes: 0,
+            text_end,
+            truncated: false,
+        };
+        if value.write_visible(&mut writer).is_err() || writer.output.failed {
+            writer.output.failed = true;
+            return Err(fmt::Error);
+        }
+        Ok(())
+    }
+
+    fn active(&self) -> Result<bool, fmt::Error> {
+        if self.output.failed {
+            return Err(fmt::Error);
+        }
+        Ok(!self.output.exhausted && !self.truncated)
+    }
+
+    /// Write approved text, escaping controls. The 1 KiB limit includes
+    /// escapes and is shared across all fragments of this value.
+    ///
+    /// # Errors
+    /// Returns an error if the current projection failed.
+    pub fn text(&mut self, text: &str) -> RenderResult {
+        self.escaped(text, None)
+    }
+
+    pub(crate) fn string(&mut self, text: &str) -> RenderResult {
+        self.escaped(text, (self.depth > 1).then_some('"'))
+    }
+
+    pub(crate) fn character(&mut self, ch: char) -> RenderResult {
+        self.escaped(
+            ch.encode_utf8(&mut [0; 4]),
+            (self.depth > 1).then_some('\''),
+        )
+    }
+
+    fn escaped(&mut self, text: &str, quote: Option<char>) -> RenderResult {
+        if !self.active()? {
+            return Ok(());
+        }
+        self.output.flush_scalar();
+        let start = self.output.text.len();
+        let prior_cut = self.text_end;
+        if let Some(ch) = quote {
+            // Reserve the closing quote. A locally truncated child can
+            // still have visible siblings in the enclosing structure.
+            if self.text_bytes + 2 > TEXT_BYTES {
+                self.truncate_text();
+                return Ok(());
+            }
+            self.text_bytes += 1;
+            self.fragment(ch.encode_utf8(&mut [0; 4]));
+        }
+        for ch in text.chars() {
+            if self.truncated || self.output.exhausted {
+                break;
+            }
+            if control(ch) || quote.is_some_and(|q| ch == q || ch == '\\') {
+                self.fragment(&ch.escape_debug().to_string());
+            } else {
+                self.fragment(ch.encode_utf8(&mut [0; 4]));
+            }
+        }
+        if let Some(ch) = quote
+            && !self.output.exhausted
+            && (!self.truncated || self.text_end > start)
+        {
+            self.output.append(ch.encode_utf8(&mut [0; 4]));
+            // A later fragment must keep both quotes or omit the whole string.
+            self.text_end = if self.text_bytes <= TEXT_BYTES - ELLIPSIS.len() {
+                self.output.text.len()
+            } else {
+                prior_cut
+            };
+        }
+        Ok(())
+    }
+
+    fn truncate_text(&mut self) {
+        self.output.truncate(self.text_end);
+        self.truncated = true;
+    }
+
+    fn fragment(&mut self, atom: &str) {
+        if atom.len() > TEXT_BYTES - self.text_bytes {
+            self.truncate_text();
+        } else {
+            self.output.append(atom);
+            self.text_bytes += atom.len();
+            if self.text_bytes <= TEXT_BYTES - ELLIPSIS.len() {
+                self.text_end = self.output.text.len();
+            }
+        }
+    }
+
+    pub(crate) fn scalar(&mut self, scalar: Scalar) -> RenderResult {
+        if self.active()? {
+            self.output.flush_scalar();
+            if self.depth == 1 && self.output.text.is_empty() {
+                self.output.scalar = Some(scalar);
+            } else {
+                self.output.append(&scalar.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Write a child under its own declared policy. Stop before invoking
+    /// another hook once the depth, visit, collection or output limit is reached.
+    ///
+    /// # Errors
+    /// A failed child invalidates the enclosing value.
+    pub fn child<T: Loggable + ?Sized>(&mut self, value: &T) -> RenderResult {
+        self.child_as::<T, Inherit>(value)
+    }
+
+    pub(crate) fn child_as<T: Loggable + ?Sized, R>(&mut self, value: &T) -> RenderResult
+    where
+        T::Policy: Permits<T, R>,
+    {
+        if !self.active()? {
+            return Ok(());
+        }
+        self.output.flush_scalar();
+        if self.output.text.len() == MESSAGE_BYTES || self.output.visits == MAX_VISITS {
+            self.output.truncate(self.output.safe_end);
+            self.output.exhausted = true;
+        } else if self.depth == MAX_DEPTH || self.children == MAX_CHILDREN {
+            self.output.truncate(self.output.safe_end);
+            self.truncated = true;
+        } else {
+            self.children += 1;
+            self.output.visits += 1;
+            if let Some(sentinel) = hidden::<T, R>(self.context) {
+                self.output.append(sentinel);
+            } else {
+                Visible::write(self.context, self.output, self.depth + 1, value)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+// Keep line separators and direction overrides out of human log lines too.
+fn control(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Inherit, Projected, project};
+    use crate::{
+        Context, Loggable, RenderResult, Visible,
+        policy::{Keep, Public, Request, Rules, SensitiveMask, WithReason},
+        render,
+    };
+
+    struct Pair<'a>(&'a str);
+
+    impl Loggable for Pair<'_> {
+        type Policy = Rules<Public>;
+
+        fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+            // This test type uses only synthetic labels.
+            out.child_as::<_, Request<Public, Keep, WithReason>>(self.0)?;
+            out.text(", next: ")?;
+            out.child(&false)
+        }
+    }
+
+    #[test]
+    fn a_truncated_quoted_child_ends_before_the_next_sibling() {
+        let ctx = Context::strict();
+        for (size, expected) in [
+            (1022, "x".repeat(1022)),
+            (1023, format!("{}…", "x".repeat(1019))),
+            (4096, format!("{}…", "x".repeat(1019))),
+        ] {
+            assert_eq!(
+                render(&ctx, &Pair(&"x".repeat(size))),
+                format!("\"{expected}\", next: false")
+            );
+        }
+        assert_eq!(
+            render(&ctx, &Pair("\n\"\\\t")),
+            r#""\n\"\\\t", next: false"#
+        );
+    }
+
+    #[test]
+    fn an_owned_projection_keeps_only_the_result() {
+        let ctx = Context::strict();
+        let (visible, hidden) = {
+            let temporary = String::from("one");
+            let pair = Pair(&temporary);
+            (
+                project::<_, Inherit>(&ctx, &pair),
+                project::<_, SensitiveMask>(&ctx, &pair),
+            )
+        };
+        assert!(matches!(visible, Projected::Text(text) if text == "\"one\", next: false"));
+        assert!(matches!(
+            hidden,
+            Projected::Replacement(verona_types::secret::REDACTED)
+        ));
+    }
+}

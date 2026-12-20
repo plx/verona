@@ -18,10 +18,19 @@ The policy types live in `crates/verona-log/src/policy.rs`.
   absence of a reason. `Permits<T, R>` proves request `R` is legal for
   type `T` under its policy.
 
-The representation interfaces live in `crates/verona-log/src/lib.rs`.
+The representation traits live in `crates/verona-log/src/lib.rs`.
 
 - **Approved text** is what `Loggable::write_visible` writes to `Visible`.
   `Placeholder` provides a separate static sentinel.
 - **Correlation input** (`CorrelationInput`) supplies a stable domain and
   writes canonical identity components to a `CorrelationWriter`.
   Both writers return `RenderResult`. A failed write invalidates the value.
+- A **logging context** (`Context` in `src/context.rs`) decides whether
+  private representations are eligible. An early reader sees the strict
+  fallback without reserving the process installation slot.
+- A **log projection** (`Projected` in `src/render.rs`) owns approved
+  text, a native scalar or a replacement. `Visible` shares one output
+  across descendants. Each value can contribute up to 1,024 bytes of
+  escaped text. The root counts toward six levels and 1,024 visits,
+  with up to 16 children per value and 8,192 bytes overall. A whole
+  ellipsis marks truncation. A failed write discards the projection.

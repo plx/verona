@@ -566,6 +566,10 @@ converts with `as_digest` and `From`, never by copying bytes.
   (`crates/verona-log/src/lib.rs`). Its policy governs when the approved
   representation may appear and what replaces it when hidden. Credentials
   stay outside this trait.
+- A **logging context** fixes the privacy settings for a projection.
+  The process starts strict. A **log projection** contains only the
+  approved text, a native scalar or a replacement. See the
+  [logging glossary](crates/verona-log/GLOSSARY.md#terms) for limits.
 
 ### Secrets
 
@@ -939,6 +943,7 @@ by line, so every row keeps this format:
 | Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |
 | --- | --- | --- | --- | --- | --- |
 | Opt-in contract for logging a value | `Loggable` | `crates/verona-log/src/lib.rs` |  |  |  |
+| Logging privacy settings | `verona_log::Context` | `crates/verona-log/src/context.rs` |  |  |  |
 | Provider registration key | `ProviderId` | `crates/verona-types/src/provider.rs` |  | any string, such as `anthropic` |  |
 | Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` |  | any string, such as `claude-opus-5-5` |  |
 | Role name | `RoleId` | `crates/verona-types/src/role.rs` |  | any string, such as `main` |  |

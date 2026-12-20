@@ -1,11 +1,25 @@
-//! Typed privacy at the logging boundary (#1055).
+//! Typed privacy at the logging boundary (#1055, #1056).
 //!
 //! A type opts in by choosing a [policy] and writing its approved representation.
 //! A request for more disclosure must be legal for that exact type. The caller
 //! cannot obtain the writers or turn a denied request into a printable value.
 //! Credentials and raw content stay outside this interface.
+//!
+//! [`render`] takes an explicit [`Context`]. [`current`] reads the strict
+//! fallback until a host calls [`install_strict`]. No subscriber is required.
+//! Implementations are trusted to use [`Visible::child`] for descendants.
+//! The writer can stop further visits but cannot interrupt arbitrary code
+//! inside a hook.
 
+mod context;
 pub mod policy;
+mod render;
+mod scalar;
+
+#[cfg(any(test, feature = "test-support"))]
+pub use context::TestContext;
+pub use context::{AlreadyInstalled, Context, current, install_strict};
+pub use render::{Visible, render};
 
 use std::fmt;
 
@@ -55,21 +69,15 @@ pub trait CorrelationInput: Loggable {
     fn encode(&self, input: &mut CorrelationWriter<'_>) -> RenderResult;
 }
 
-/// A write-only destination for one approved value.
-pub struct Visible<'a>(&'a mut dyn fmt::Write);
-
-impl Visible<'_> {
-    /// Write approved text.
-    ///
-    /// # Errors
-    /// Returns an error if the renderer refuses more output.
-    pub fn text(&mut self, text: &str) -> RenderResult {
-        self.0.write_str(text)
-    }
+/// A write-only destination for individually framed identity components.
+/// Components together have a 1 KiB budget including eight bytes per length.
+pub struct CorrelationWriter<'a> {
+    sink: &'a mut dyn FnMut(&[u8]) -> RenderResult,
+    // None is sticky. A hook cannot recover a prefix by ignoring an error.
+    used: Option<usize>,
 }
 
-/// A write-only destination for individually framed identity components.
-pub struct CorrelationWriter<'a>(&'a mut dyn FnMut(&[u8]) -> RenderResult);
+const INPUT_BYTES: usize = 1024;
 
 impl CorrelationWriter<'_> {
     /// Submit one complete component, including an empty one.
@@ -77,13 +85,17 @@ impl CorrelationWriter<'_> {
     /// # Errors
     /// Returns an error if the component cannot be accepted in full.
     pub fn component(&mut self, bytes: &[u8]) -> RenderResult {
-        (self.0)(bytes)
-    }
-}
-
-impl fmt::Debug for Visible<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Visible").finish_non_exhaustive()
+        // Charge the length frame even for an empty component.
+        let used = self
+            .used
+            .take()
+            .and_then(|n| n.checked_add(size_of::<u64>()))
+            .and_then(|n| n.checked_add(bytes.len()))
+            .filter(|&n| n <= INPUT_BYTES)
+            .ok_or(fmt::Error)?;
+        (self.sink)(bytes)?;
+        self.used = Some(used);
+        Ok(())
     }
 }
 
@@ -121,3 +133,48 @@ macro_rules! reference {
 
 reference!(&T);
 reference!(&mut T);
+
+#[cfg(test)]
+mod tests {
+    use std::fmt;
+
+    use super::{CorrelationWriter, INPUT_BYTES};
+
+    #[test]
+    fn a_component_is_accepted_in_full_or_invalidates_the_stream() {
+        let mut chunks = Vec::new();
+        let mut sink = |bytes: &[u8]| {
+            chunks.push(bytes.len());
+            Ok(())
+        };
+        let mut input = CorrelationWriter {
+            sink: &mut sink,
+            used: Some(0),
+        };
+        input.component(b"").unwrap();
+        input.component(&[0; INPUT_BYTES - 16]).unwrap();
+        assert!(input.component(b"").is_err());
+        assert!(input.used.is_none());
+        assert_eq!(chunks, [0, INPUT_BYTES - 16]);
+    }
+
+    #[test]
+    fn neither_a_large_component_nor_a_sink_failure_can_be_ignored() {
+        let mut writes = 0;
+        let mut fail = |_: &[u8]| {
+            writes += 1;
+            Err(fmt::Error)
+        };
+        for first in [&[0; INPUT_BYTES][..], b"x"] {
+            let mut input = CorrelationWriter {
+                sink: &mut fail,
+                used: Some(0),
+            };
+            assert!(input.component(first).is_err());
+            assert!(input.component(b"").is_err());
+            assert!(input.used.is_none());
+            assert_eq!(format!("{input:?}"), "CorrelationWriter { .. }");
+        }
+        assert_eq!(writes, 1);
+    }
+}
