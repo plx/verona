@@ -26,7 +26,8 @@ tracks the build, and each task issue names the crate and files it owns.
   The [conventions test](crates/verona-core/tests/conventions/main.rs)
   explains how to record a rename or a new rule's existing findings.
 - A lint exception is `#[expect(lint, reason = "...")]` on the smallest
-  enclosing item, never `#[allow]`.
+  enclosing item, never `#[allow]`. Keep the exception for an approved native
+  span update directly on its `record` call, including in observer tests.
 - A `compile_fail` doctest names its error code, as in `compile_fail,E0308`,
   and has a compiling twin that differs only in the failing line.
 - An error's message describes only its own layer and never interpolates

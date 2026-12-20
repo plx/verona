@@ -1,4 +1,4 @@
-//! Logging and export sites before expansion (#1066, #1067).
+//! Logging and export sites before expansion (#1066, #1067, #1075).
 //!
 //! Run `cargo test -p verona-core --test conventions -- --ignored --exact scan::logging::inventory --nocapture`.
 //! See [the initial inventory](../logging.md) and [the enforcement rule](crate::rules::r9).
@@ -31,6 +31,7 @@ pub(crate) struct Site {
     pub(crate) input: String,
     pub(crate) erased: bool,
     pub(crate) receiver: String,
+    pub(crate) record_without_expectation: bool,
 }
 
 fn spelling(path: &Path) -> String {
@@ -163,6 +164,7 @@ impl FileScan<'_> {
             input: String::new(),
             receiver: String::new(),
             erased: false,
+            record_without_expectation: false,
         });
         self.facts.logging.last_mut().expect("just pushed")
     }
@@ -244,6 +246,16 @@ impl FileScan<'_> {
             let site = self.logging_site(method.method.span(), "method", name, None);
             site.receiver = method.receiver.to_token_stream().to_string();
             site.input = without_expectations(method.to_token_stream()).to_string();
+            // Observer reads and checked setters take one argument. Check
+            // the receiver after resolution, independently of the site key.
+            site.record_without_expectation = site.name == "record"
+                && method.args.len() == 2
+                && !method.attrs.iter().any(|attr| {
+                    super::ledger::expectation_for(attr, |path| {
+                        spelling(path) == "clippy::disallowed_methods"
+                    })
+                    .is_some_and(|reason| !reason.trim().is_empty())
+                });
         }
     }
 
