@@ -1030,6 +1030,18 @@ The open and that session's writer keep the subscriber when their work
 moves to a different thread. Sessions opened outside the scope
 use their own thread's subscriber, if any.
 
+Use `verona_telemetry::init::LogConfig::build` or `build_with_writer`
+for each scope. Their sinks exclude content unless you set `log_content`,
+even when a directive enables trace events inside a span. With no local
+sinks, a session can still export its metadata to an OTLP collector.
+
+If you build your own subscriber, enforce your own content policy.
+`LogConfig::env_filter` alone lets a span directive enable events on other
+targets. When mixing custom subscribers with Verona's, construct all
+dispatchers before any thread begins tracing.
+During concurrent setup, `tracing` can cache a custom subscriber's
+unconditional decision for a new callsite across scopes.
+
 ## Export session traces
 
 To connect a live session to your OpenTelemetry collector, pass its full
