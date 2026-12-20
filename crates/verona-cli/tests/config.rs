@@ -25,6 +25,9 @@ impl Project {
         let dir = tempfile::tempdir().expect("create temporary directory");
         let root = dir.path().to_path_buf();
         fs::create_dir_all(root.join("work/.verona")).expect("create project");
+        // A temporary directory may itself be inside a checkout.
+        fs::create_dir(root.join("work").join(verona_types::layout::GIT_MARKER))
+            .expect("isolate project discovery");
         fs::create_dir_all(root.join("home/config")).expect("create user config");
         Self { root, _dir: dir }
     }
