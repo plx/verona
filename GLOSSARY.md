@@ -49,8 +49,8 @@ session model; this file points to it instead of repeating it.
 ### Provider
 
 "Provider" means four things. Registration keys, adapter ids and binding
-namespaces each have a type in `crates/verona-types/src/provider.rs`. The
-quota scope is a `&str` named `quota`.
+namespaces each have a type in `crates/verona-types/src/provider.rs`.
+`verona-provider` owns the quota scope.
 
 - **Registration key**: the name a provider is registered and configured
   under, shared by the catalog, the credentials configuration and role
@@ -93,14 +93,14 @@ quota scope is a `&str` named `quota`.
   server tool blocks and `MediaSource::File`, says whose format the value is
   in, and a lowerer omits such a block when the name is not its own ("Format
   provider" in the [verona-content glossary](crates/verona-content/GLOSSARY.md)).
-- **Quota scope**: the key under which requests share rate limits, the
-  `quota: &str` argument of `HttpClient::execute_model`
-  (`crates/verona-provider/src/http.rs`). `RateLimitKey`
-  (`crates/verona-provider/src/ratelimit.rs`) joins it with the URL origin
-  and a hash of the credential. Callers pass `"anthropic/count_tokens"`
-  (`crates/verona-provider-anthropic/src/client/count.rs`),
-  `"local-decision"` (`crates/verona-decision/src/local.rs`) and
-  `vertex/{project}` (`crates/verona-provider-cloud/src/vertex.rs`).
+- **Quota scope** groups requests that count against one allowance.
+  `RateLimitKey` joins a `QuotaScope` (`crates/verona-provider/src/ratelimit.rs`)
+  with the URL origin and a hash of the credential. `HttpClient::execute_model`
+  (`crates/verona-provider/src/http.rs`) and WebSocket admission share this
+  key. `QuotaScope::for_adapter` uses the adapter id for generation and
+  Responses compaction. Anthropic counts use `anthropic/count_tokens`.
+  Vertex uses `vertex/{project}` across both publishers. Local decisions,
+  SubQ and Jev use `local-decision`, `subq` and `openrouter` respectively.
 
 ### Configured HTTP endpoints
 
@@ -160,8 +160,8 @@ the provider's checked root or a `BaseUrlError` naming its variable.
 ### Session, project and workspace
 
 - **Session**: spec sections 2 and 3.7. Type: `SessionId`. The `Journal` trait
-  takes a session as `&str`, and `StoredEvent.session` is a `String`
-  (`crates/verona-store/src/journal.rs`); #763 types them.
+  takes a `&SessionId`, and `StoredEvent.session` is a `SessionId`
+  (`crates/verona-store/src/journal.rs`).
 - **Project**: spec sections 2 and 3.7. The code has two project identities,
   both `String`, and #784 types them. Both have the form
   `<name>-<16 hex digits>`, or the 16 digits alone when the name part is
@@ -940,7 +940,7 @@ by line, so every row keeps this format:
 | Binding namespace of provider-bound content | `BindingNamespace` | `crates/verona-types/src/provider.rs` |  | any string, such as `openai` |  |
 | Id of a provider's reasoning item | `ReasoningItemId` | `crates/verona-types/src/provider.rs` |  | any string, such as `rs_1` |  |
 | Id of a file in a provider's store | `ProviderFileId` | `crates/verona-types/src/provider.rs` |  | any string, such as `file_1` |  |
-| Quota scope for rate limits | `&str` | `crates/verona-provider/src/http.rs` |  | such as `anthropic/count_tokens` |  |
+| Quota scope for rate limits | `QuotaScope` | `crates/verona-provider/src/ratelimit.rs` |  | any string, such as `anthropic/count_tokens` |  |
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Image and PDF inputs declared for a model | `MediaInputs` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Tool name, as a tool gives it | `&str` | `crates/verona-tools/src/tool.rs` |  | ASCII letters, digits, `_` and `-` | #767 |

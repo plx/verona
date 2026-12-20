@@ -321,6 +321,37 @@ fn native_snap_registration_resolves_without_sending_a_request() {
 }
 
 #[tokio::test]
+async fn language_requires_unit_mass_and_keeps_the_original_wire_scores() {
+    for (total, accepted) in [
+        (0.999_999_999_f64.next_down(), false),
+        (0.999_999_999, true),
+        (1.000_000_001_f64.next_down(), true),
+        (1.000_000_001, false),
+    ] {
+        let wire = json!([total / 2.0, total / 2.0]);
+        let (providers, model) = language(Turn::new().text(wire.to_string()));
+        let registry = Registry::from_config_with_roles(&host(SETTINGS), [], providers).unwrap();
+        let mut session = fixture();
+        let result = consult(&mut session, &registry, question()).await;
+        model.assert_finished();
+        let reopened = Session::open(session.env().clone(), session.id()).unwrap();
+        assert_eq!(records(&reopened).unwrap(), records(&session).unwrap());
+        // Even a valid tie is below the cascade's confidence threshold.
+        assert!(result.answer().is_none());
+        if accepted {
+            assert_eq!(result.observation.status, Status::Answered);
+            assert_eq!(result.observation.wire, Some(wire));
+            let response = result.observation.response.unwrap();
+            assert_eq!(response.answers[0].probability("yes"), Some(0.5));
+        } else {
+            assert_eq!(result.observation.status, Status::Invalid);
+            assert!(result.observation.wire.is_none());
+            assert!(result.observation.response.is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn malformed_language_answers_and_tool_proposals_remain_inert() {
     for turn in [
         Turn::new().text("[0.8,0.8]"),

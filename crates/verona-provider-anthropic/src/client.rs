@@ -98,6 +98,7 @@ use verona_provider::adapter::{
 };
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
+use verona_provider::ratelimit::{QuotaScope, TokenBudget};
 use verona_provider::request::CanonicalRequest;
 use verona_types::{
     ANTHROPIC_ADAPTER, AdapterId, HttpEndpoint, InvalidEndpoint, ModelId, ProviderId,
@@ -355,7 +356,7 @@ impl ProviderAdapter for AnthropicClient {
         cancel: CancellationToken,
     ) -> ProviderStream {
         let prepared = self.build_request(&request, &credentials);
-        let budget = verona_provider::ratelimit::TokenBudget::for_request(&request);
+        let budget = TokenBudget::for_request(&request);
         let http = self.http.clone();
         let model = request.model;
         let opening = async move {
@@ -365,7 +366,8 @@ impl ProviderAdapter for AnthropicClient {
             }
             tracing::debug!(%model, url = %prepared.url(), "sending Anthropic Messages request");
             let response = {
-                let send = pin!(http.execute_model(prepared, "anthropic", credentials, budget));
+                let quota = QuotaScope::for_adapter(&ANTHROPIC_ADAPTER);
+                let send = pin!(http.execute_model(prepared, quota, credentials, budget));
                 let cancelled = pin!(cancel.cancelled());
                 match future::select(send, cancelled).await {
                     Either::Left((response, _)) => response,

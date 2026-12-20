@@ -7,7 +7,7 @@ use reqwest::{StatusCode, Url, header::HeaderMap};
 use verona_provider::{
     adapter::{Credentials, Secret},
     http::{HttpClient, HttpConfig, ProxyConfig},
-    ratelimit::{Limits, RateLimitKey, RateLimits, TokenBudget},
+    ratelimit::{Limits, QuotaScope, RateLimitKey, RateLimits, TokenBudget},
 };
 use verona_types::time::Timestamp;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
@@ -15,7 +15,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 /// Probe input and total capacity independently. Only the exact reservation
 /// can reach the mock on the last try while both earlier tries stay local.
 pub(super) async fn check(
-    quota: &str,
+    quota: &QuotaScope,
     key: Option<&str>,
     output: u32,
     send: impl AsyncFn(&MockServer, HttpClient, Vec<u8>),
@@ -42,7 +42,7 @@ pub(super) async fn check(
         // A previous response taught this queue its separate input ceiling.
         let probe = limits
             .acquire(
-                RateLimitKey::new(quota, &origin, &credentials),
+                RateLimitKey::new(quota.clone(), &origin, &credentials),
                 TokenBudget {
                     input: 0,
                     output: 0,

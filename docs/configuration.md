@@ -109,6 +109,8 @@ The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifec
 
 Set `lsp.tools = true` in host settings to enable [symbol queries](../crates/verona-lsp/README.md#symbol-queries) in new sessions. This is independent of diagnostic mode and defaults to false. Project settings cannot enable it.
 
+For `code_actions`, Verona includes diagnostics that overlap the selected symbol and skips adjacent ranges. Point diagnostics count from the symbol's start up to its exclusive end. Symbol previews and edit diagnostics both show one-based lines and UTF-16 columns.
+
 ### Provider endpoints
 
 Anthropic Messages, OpenAI Responses, Open Responses, Chat Completions,
@@ -139,6 +141,24 @@ Warning: /work/app/.verona/config.toml:3:2 (project layer): host-only section [s
 ```
 
 Other sections can still take individual keys from host settings only, without a warning, such as `lsp.tools`, `instructions.external_imports` and `[decision.shadow]`.
+
+### Offline checks for shell access and web search
+
+`verona config validate` and `verona doctor` check the host's `[sandbox]`
+settings against the working directory. An enabled sandbox requires an
+absolute `sandbox.worker` path to a file outside the workspace. Only
+session startup runs the worker to check OS support. If that probe fails,
+startup stops.
+
+On Unix, when the sandbox is off, validation and startup both read
+`[login_environment]`. Its `timeout_ms` must be in range even if capture
+is off. A sandboxed session skips that section, as do non-Unix hosts.
+Validation never launches a login shell.
+
+Validation also checks the host's `[web_search]` settings without contacting
+a provider or search server. Search stays off unless the host enables
+hosted search or supplies a `searxng_url`. A valid URL says nothing about
+server availability.
 
 ## Workspace trust
 

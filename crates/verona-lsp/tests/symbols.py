@@ -17,10 +17,21 @@ def receive():
     return json.loads(sys.stdin.buffer.read(int(headers[b"content-length"])))
 
 
-def send(result):
-    data = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}).encode()
+def write(**fields):
+    data = json.dumps({"jsonrpc": "2.0", **fields}).encode()
     sys.stdout.buffer.write(f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
     sys.stdout.buffer.flush()
+
+
+def send(result):
+    write(id=msg["id"], result=result)
+
+
+def diagnostic(label, line, start, end):
+    return {"message": label, "range": {
+        "start": {"line": line, "character": start},
+        "end": {"line": line, "character": end},
+    }}
 
 
 def span(line, column):
@@ -53,7 +64,23 @@ while (msg := receive()) is not None:
         item = {**symbol, "uri": uri, "data": "keep-opaque"}
         assert doc["text"].startswith("🚩 def greet")
     elif method == "textDocument/documentSymbol":
-        send([{**symbol, "name": "outer", "children": [symbol]}])
+        if "--diagnostics" in sys.argv or "--eof" in sys.argv:
+            if "--eof" in sys.argv:
+                selection = {"start": {"line": 3, "character": 3}, "end": {"line": 3, "character": 9}}
+                expected = [diagnostic("inside", 3, 5, 8)]
+                published = expected + [diagnostic("point at EOF", 3, 9, 9)]
+            else:
+                expected = [diagnostic("point at start", 0, 7, 7),
+                            diagnostic("interior", 0, 8, 10),
+                            diagnostic("point inside", 0, 10, 10),
+                            diagnostic("overlap", 0, 11, 13)]
+                published = [diagnostic("left", 0, 2, 7), *expected,
+                             diagnostic("right", 0, 12, 13), diagnostic("point at end", 0, 12, 12)]
+            # Publish before answering the outline request so the client has
+            # the diagnostics when it builds the code-action context.
+            write(method="textDocument/publishDiagnostics",
+                  params={"uri": uri, "version": doc["version"], "diagnostics": published})
+        send([] if "--eof" in sys.argv else [{**symbol, "name": "outer", "children": [symbol]}])
     elif method == "workspace/symbol":
         assert params["query"] == "greet"
         send([{"name": "greet", "kind": 12, "location": location(uri, 0, 7)},
@@ -89,6 +116,8 @@ while (msg := receive()) is not None:
                            target: [{"range": span(2, 0), "newText": params["newName"]}]}})
     elif method == "textDocument/codeAction":
         assert params["range"] == selection
+        if "--diagnostics" in sys.argv or "--eof" in sys.argv:
+            assert params["context"] == {"diagnostics": expected, "triggerKind": 1}, params["context"]
         send([{"title": "Rename", "kind": "refactor", "edit": {"documentChanges": [
             {"textDocument": {"uri": uri, "version": None},
              "edits": [{"range": selection, "newText": "welcome"}]}]}},

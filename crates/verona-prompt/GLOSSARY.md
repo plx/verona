@@ -52,8 +52,10 @@ words.
   into an `Attachment`: the mention, its `Origin` (environment id and
   resolved path, or the final URL), whether a limit cut it, and the content
   blocks. `AttachmentLimits` caps source bytes and model-facing text, 5 MiB
-  and 100 KiB by default. A literal path that contains `#L` and a digit
-  parses as a selection; #734 carries literal paths apart.
+  and 100 KiB by default. In an `InputPart::Attachment` reference,
+  `notes#L12` selects line 12 of `notes`. `Incoming::user`
+  (`crates/verona-core/src/inputs.rs`) takes an `InputPart::AttachmentPath`
+  literally, using `Mention::Path` unless `lines` specifies a selection.
   `Attachment.source_digest` holds the `Blake3Digest` of a complete file or
   HTTP response before decoding and selection. The receipt uses bare hex,
   or null for a clipped source or directory listing.

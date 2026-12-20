@@ -22,7 +22,7 @@ fn fixture_backend(origin: &str, key: ApiKey) -> SubqBackend {
 #[tokio::test]
 async fn reserves_input_without_output() {
     crate::admission::check(
-        "subq",
+        &QuotaScope::new("subq"),
         Some("fixture-only"),
         0,
         async |server, http, body| {

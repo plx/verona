@@ -22,9 +22,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   restore with a Git checkout or reset.
 - Join a stored path to the workspace only as a `CheckpointPath`, which
   `tree::relative` and the decoding of `Snapshot.skipped` both check.
-- Keep the cause of a capture failure. Today `Evidence::capture` calls
-  `.ok()`, and one large untracked file with a non-UTF-8 name fails every
-  capture (#737).
+- Keep the cause of a failed capture available through
+  `Evidence::capture_error` so `verona-core` can log it.
 - Return `Ok(None)` from `git::inspect` (`crates/verona-checkpoint/src/git.rs`)
   only when discovery finds no repository. Propagate inspection failures.
 - Public functions return a `thiserror` type. Today they return

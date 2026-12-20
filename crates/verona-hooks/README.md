@@ -135,6 +135,11 @@ restart. Verify the external outcome, then call
 to run remaining handlers and seal. Reinstall the same named registrations
 if reopening. Verona never repeats a settled cleanup.
 
+When checking earlier deliveries, `end_session` ignores an otherwise
+valid request with a blank handler name. No registration can match it.
+Malformed requests, including repeated fields such as `session_id`, stop
+the check before cleanup runs or the session is sealed.
+
 ## Stop checks and bounded continuation
 
 At a natural end of turn a stop handler can return

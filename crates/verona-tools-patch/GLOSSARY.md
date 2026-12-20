@@ -34,11 +34,11 @@ lists what.
   lines exactly, then ignoring trailing whitespace, then ignoring both ends,
   then with typographic dashes, quotes and spaces read as ASCII. The edit
   tools match `old_string` exactly, apart from line endings.
-- **Preferred line ending**: inserted lines take the file's first line ending
-  (`SourceFile::parse`, `crates/verona-tools-patch/src/text_file.rs`), through
-  a private copy of `LineEnding`. The edit tools take the most common ending;
-  #746 makes this crate use `verona_tools_fs::text`'s type and policy. Patch
-  also reads only UTF-8, where the edit tools decode other encodings too.
+- **Preferred line ending**: `SourceFile::parse`
+  (`crates/verona-tools-patch/src/text_file.rs`) uses
+  `LineEndingCounts::dominant` for inserted lines, defaulting to LF when
+  the file has no line breaks. Patch updates and edits both decode and
+  re-encode files through `verona_tools_fs::text`.
 - **Edit style**: `EditStyle` (`crates/verona-tools-patch/src/selection.rs`),
   the editing tools a model is offered: `patch` (`apply_patch`) or
   `exact-replace` (`edit`, `multi_edit`). `EditPolicy`, the `[editing]`

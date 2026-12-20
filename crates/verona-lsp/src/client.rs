@@ -19,6 +19,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::task::AbortOnDropHandle;
 use verona_exec::process::{ChildWrapper, CommandWrap};
 
+use crate::position::document_end;
 use crate::transport::{Connection, read_frame, write_frames};
 mod incoming;
 use incoming::Activity;
@@ -287,7 +288,9 @@ impl Client {
         let version = self.next_version()?;
         let change = match sync {
             TextDocumentSyncKind::INCREMENTAL => {
-                json!({"range":{"start":Position::new(0,0),"end":end_position(doc)?},"text":text})
+                let end = document_end(doc)
+                    .ok_or(ClientError::Protocol("document position exceeds u32"))?;
+                json!({"range":{"start":Position::new(0,0),"end":end},"text":text})
             }
             TextDocumentSyncKind::FULL => json!({"text":text}),
             _ => {
@@ -450,16 +453,4 @@ impl Client {
         }
         Ok(())
     }
-}
-
-fn end_position(text: &str) -> Result<Position, ClientError> {
-    let mut lines = text.split(['\r', '\n']).count() - 1;
-    lines -= text.matches("\r\n").count();
-    let tail = text.rsplit(['\r', '\n']).next().unwrap_or_default();
-    let to_u32 =
-        |n| u32::try_from(n).map_err(|_| ClientError::Protocol("document position exceeds u32"));
-    Ok(Position::new(
-        to_u32(lines)?,
-        to_u32(tail.encode_utf16().count())?,
-    ))
 }

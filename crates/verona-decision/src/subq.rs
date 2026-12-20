@@ -18,7 +18,7 @@ use verona_credentials::{
 use verona_provider::{
     adapter::{Credentials, Secret},
     http::{BodyError, HttpClient, HttpConfig, HttpError},
-    ratelimit::TokenBudget,
+    ratelimit::{QuotaScope, TokenBudget},
     retry::{RetryPolicy, Retryable},
 };
 use verona_types::{Millis, Usd, UsdPerMTok};
@@ -398,7 +398,7 @@ impl SubqBackend {
             .http
             .execute_model(
                 request,
-                "subq",
+                QuotaScope::new("subq"),
                 Credentials::ApiKey(Secret::new(key)),
                 budget,
             )

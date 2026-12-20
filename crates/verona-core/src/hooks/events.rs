@@ -1,8 +1,7 @@
 //! Observe only events committed since host registration, never replay (#261).
 
-use serde_json::Value;
 use std::collections::BTreeMap;
-use verona_hooks::{Event, HandlerName, Point, Request};
+use verona_hooks::{Event, HandlerName, HandlerNameError, Point, RecordedHookRequest, Request};
 use verona_model::{
     apply::{AnyEvent, Payload},
     event::{EventKind, JournalEvent},
@@ -12,27 +11,10 @@ use verona_model::{
 };
 
 use crate::{
-    controls::{SettingsError, read_object},
+    controls::read_object,
     r#loop::{AgentLoop, LoopError},
-    session::{Session, SessionError},
+    session::SessionError,
 };
-
-// Older readers accepted blank request names and ignored them on mismatch
-// with a nonblank actor. Verify the name is the only invalid field without
-// accepting this object as a request or changing the recorded bytes.
-fn blank_recorded_name(session: &Session, object: ObjectRef, actor: &HandlerName) -> bool {
-    let Ok(mut value) = read_object::<Value>(session, object) else {
-        return false;
-    };
-    if value["handler"]
-        .as_str()
-        .is_none_or(|name| HandlerName::new(name).is_ok())
-    {
-        return false;
-    }
-    value["handler"] = Value::String(actor.as_str().to_owned());
-    serde_json::from_value::<Request>(value).is_ok()
-}
 
 impl AgentLoop {
     /// Match only end requests from this session's own hook runner. A host
@@ -60,14 +42,11 @@ impl AgentLoop {
                 && op.origin_invocation_id.is_none()
                 && op.origin_attempt_id.is_none()
             {
-                let request: Request = match read_object(&self.session, op.request_ref) {
+                let record: RecordedHookRequest = read_object(&self.session, op.request_ref)?;
+                let request = match Request::try_from(record) {
                     Ok(request) => request,
-                    Err(SettingsError::Decode { .. })
-                        if blank_recorded_name(&self.session, op.request_ref, &handler) =>
-                    {
-                        continue;
-                    }
-                    Err(error) => return Err(error.into()),
+                    // A historical blank name cannot match the nonblank actor.
+                    Err(HandlerNameError) => continue,
                 };
                 if request.session_id == self.session.id()
                     && request.source.is_none()

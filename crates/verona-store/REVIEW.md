@@ -39,8 +39,7 @@ to `verona-store`.
 - Times and ids come from the caller's clock and id generator, and new APIs
   take `SessionId`, `EventId` and `Timestamp`. The store's own lifecycle
   events (`commit_lifecycle`, `src/sessions.rs`) take the `ProjectStore`'s
-  clock and ids, never `SystemClock` or `SystemIdGen` directly. Today the
-  `Journal` trait takes `session: &str` (#763).
+  clock and ids, never `SystemClock` or `SystemIdGen` directly.
 - Store calls run on a blocking thread, including engine writer turns
   through [`off_workers`](../verona-core/src/api/engine/blocking.rs).
   A call can wait on fsync or up to `DEFAULT_BUSY_TIMEOUT` (5 s) for

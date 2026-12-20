@@ -18,6 +18,8 @@ Shared terms, including [scope](../../GLOSSARY.md#session-data-model) and
   nonblank and unique at its point. `Request` records the exact name,
   including whitespace and colons, before a run. The engine records
   each run as its own operation, apart from the tool operation it observes.
+  `RecordedHookRequest` reads that operation's input, including historical
+  blank names that cannot become a `HandlerName`.
 - **Outcome**: `continue`, `require_continuation`, `block`, `modify_input`,
   `modify_input_and_add_context` or `add_context`. `Outcome::validate` ties
   each to its points: only `before_tool` can block or edit a call, and only

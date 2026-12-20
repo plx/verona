@@ -13,6 +13,7 @@ use verona_tokens::estimator::{
 
 use verona_provider::adapter::Credentials;
 use verona_provider::http::BodyError;
+use verona_provider::ratelimit::{QuotaScope, TokenBudget};
 use verona_types::ModelId;
 
 use super::AnthropicClient;
@@ -114,9 +115,9 @@ impl TokenEstimator for AnthropicEstimator<'_> {
             .http()
             .execute_model(
                 request,
-                "anthropic/count_tokens",
+                QuotaScope::new("anthropic/count_tokens"),
                 self.credentials.clone(),
-                verona_provider::ratelimit::TokenBudget {
+                TokenBudget {
                     input: 0,
                     output: 0,
                 },

@@ -14,7 +14,7 @@ use verona_commands::agent::ModelPin;
 use verona_config::{
     paths::{ProjectDataPaths, ProjectSource, StorageLayout},
     personal::ProjectIdentity,
-    schema::{EDITING, SANDBOX},
+    schema::EDITING,
 };
 use verona_core::{
     api::{Engine, EngineBuilder},
@@ -332,28 +332,26 @@ async fn shell_environment(
     let local = LocalEnvironment::new(cwd)?
         .with_user_shell(settings::env_snapshot().shell())
         .with_secret_environment(secrets);
-    let sandbox = host
-        .section::<verona_sandbox::Settings>(&SANDBOX)?
-        .unwrap_or_default()
-        .open(cwd)
-        .await
-        .context("opening the shell sandbox")?;
-    if sandbox.is_some() {
-        // Permission matching sees the actual interpreter. Do not launch a
-        // login shell outside this boundary or import a previous snapshot.
-        let local = local.with_shell(verona_exec::process::Shell::system());
-        return Ok((Arc::new(local), sandbox));
+    match settings::shell(host, cwd)? {
+        settings::ShellSettings::Sandboxed(sandbox) => {
+            sandbox.probe().await.context("opening the shell sandbox")?;
+            // Permission matching sees the actual interpreter. Do not launch a
+            // login shell outside this boundary or import a previous snapshot.
+            let local = local.with_shell(verona_exec::process::Shell::system());
+            Ok((Arc::new(local), Some(sandbox)))
+        }
+        #[cfg(unix)]
+        settings::ShellSettings::Local(login) => {
+            let local =
+                local.with_login_environment(login, config.workspace_trusted(), paths.dir());
+            Ok((Arc::new(local), None))
+        }
+        #[cfg(not(unix))]
+        settings::ShellSettings::Local => {
+            let _ = (config, paths);
+            Ok((Arc::new(local), None))
+        }
     }
-    #[cfg(unix)]
-    let local = local.with_login_environment(
-        host.section(&verona_config::schema::LOGIN_ENVIRONMENT)?
-            .unwrap_or_default(),
-        config.workspace_trusted(),
-        paths.dir(),
-    );
-    #[cfg(not(unix))]
-    let _ = (config, paths);
-    Ok((Arc::new(local), None))
 }
 
 fn permission_settings(

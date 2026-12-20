@@ -177,6 +177,32 @@ async fn call_sites_belong_to_the_caller_even_if_preparation_selected_a_differen
 }
 
 #[tokio::test]
+async fn code_actions_include_only_diagnostics_on_the_symbol() {
+    let f = Fixture::new("--diagnostics");
+    let actions = f
+        .query(json!({"operation":"code_actions","symbol":"greet"}))
+        .await;
+    assert_eq!(actions["items"][0]["title"], "Rename");
+}
+
+#[tokio::test]
+async fn a_text_match_at_eof_uses_the_same_utf16_end_as_an_incremental_edit() {
+    let f = Fixture::new("--eof");
+    fs::write(
+        f.root.join("names #1.sym"),
+        "🚩 def greet\r\nbody\rheading\n🍵 target",
+    )
+    .unwrap();
+    let actions = f
+        .query(json!({"operation":"code_actions","symbol":"target"}))
+        .await;
+    assert_eq!(
+        actions["items"][0]["edits"][0]["range"],
+        json!({"start":{"line":4,"column":4},"end":{"line":4,"column":10}})
+    );
+}
+
+#[tokio::test]
 async fn edits_are_complete_previews_and_never_change_files_or_invoke_commands() {
     let f = Fixture::new("--record");
     let rename = f
@@ -223,18 +249,38 @@ async fn invalid_inputs_and_changed_targets_are_rejected_before_startup() {
     ] {
         assert!(f.tools.try_call(NAME, &f.ctx, args).await.is_err());
     }
-    fs::write(f.root.join("names #1.sym"), vec![0; 2 * 1024 * 1024 + 1]).unwrap();
-    assert!(
-        f.tools
+    assert!(!f.root.join("server-started").exists());
+}
+
+#[tokio::test]
+async fn the_symbol_tool_refuses_unsupported_sources_and_accepts_an_exact_fit() {
+    let f = Fixture::new("--record");
+    let file = f.root.join("names #1.sym");
+    let limit = 2 * 1024 * 1024;
+    for contents in [Some(vec![0; limit + 1]), Some(vec![0xff]), None] {
+        if let Some(bytes) = contents {
+            fs::write(&file, bytes).unwrap();
+        } else {
+            fs::remove_file(&file).unwrap();
+        }
+        let error = f
+            .tools
             .try_call(
                 NAME,
                 &f.ctx,
-                json!({"operation":"document_symbols","path":"names #1.sym"})
+                json!({"operation":"document_symbols","path":"names #1.sym"}),
             )
             .await
-            .is_err()
-    );
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Expected a UTF-8 source file of at most 2 MiB."
+        );
+    }
     assert!(!f.root.join("server-started").exists());
+    fs::write(file, SOURCE.to_owned() + &" ".repeat(limit - SOURCE.len())).unwrap();
+    let outline = f.query(json!({"operation":"document_symbols"})).await;
+    assert_eq!(outline["items"][1]["name"], "greet");
 }
 
 #[tokio::test]

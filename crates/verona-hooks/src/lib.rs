@@ -10,7 +10,7 @@ pub mod http;
 mod verification;
 
 pub use handler::{
-    Event, FailurePolicy, Handler, HandlerName, HandlerNameError, Outcome, Point, Registry,
-    Request, Stop,
+    Event, FailurePolicy, Handler, HandlerName, HandlerNameError, Outcome, Point,
+    RecordedHookRequest, Registry, Request, Stop,
 };
 pub use verification::VerifyUntilGreen;

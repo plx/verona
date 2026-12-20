@@ -151,11 +151,10 @@ before they ask for review.
   child's environment. No secret reaches a log, a format string, an error,
   the journal, a snapshot or a cassette.
   ([GLOSSARY.md](GLOSSARY.md#secrets))
-- A parser's error message (serde, TOML) can quote the value it rejected. Where
-  that value can be a secret, as in the `credentials` section, the error keeps
-  the key and location and drops the message. Today `Config::section`
-  (`crates/verona-config/src/load.rs`) returns the message, and some callers
-  pass it on. ([#791](https://github.com/plx/verona/issues/791))
+- A parser's error message (serde, TOML) can quote the value it rejected.
+  For sensitive values, keep the key and location and omit both the message
+  and the original `-c` argument.
+  ([#791](https://github.com/plx/verona/issues/791))
 
 ## Compatibility
 

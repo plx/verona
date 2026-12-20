@@ -21,9 +21,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - The tool reads only the approved file, canonicalized again after it is
   read, hides results outside the read filter, and never applies an edit or
   runs a server command.
-- Convert positions only in `crates/verona-lsp/src/symbols/positions.rs`:
-  LSP counts from 0, the tool shows both from 1, and columns stay in UTF-16
-  units. The model names a symbol, never a position.
+- Use `crates/verona-lsp/src/position.rs` for position arithmetic and
+  display. LSP counts from 0 and output from 1, with UTF-16 columns.
+  Use `diagnostic_intersects` for code actions. The model names a symbol,
+  never a position.
 - Model-facing limits fail whole, never return part of a result.
 - Keep the cause of every failure, even when the model sees "unavailable".
   Today diagnostics' `snapshot` and the symbol tool drop client errors

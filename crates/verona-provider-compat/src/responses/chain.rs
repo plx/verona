@@ -14,7 +14,7 @@ use verona_provider::{
     error::{ErrorDetail, LowerError, ProviderError},
     event::{DecodedResponse, ProviderEvent, StopReason},
     http::HttpClient,
-    ratelimit::{RateLimitKey, TokenBudget},
+    ratelimit::{QuotaScope, RateLimitKey, TokenBudget},
     request::{CanonicalRequest, RequestItem, RequestSourceRef},
     ws::{WsClient, WsConnection, WsResponse},
 };
@@ -134,7 +134,8 @@ impl Conversation {
             .client
             .transport
             .build_request(input, &self.credentials)?;
-        let key = RateLimitKey::new(input.adapter.id.as_str(), request.url(), &self.credentials);
+        let quota = QuotaScope::for_adapter(&input.adapter.id);
+        let key = RateLimitKey::new(quota, request.url(), &self.credentials);
         let budget = TokenBudget::for_request(input);
         let reservation = cancellable(&cancel, async {
             self.http

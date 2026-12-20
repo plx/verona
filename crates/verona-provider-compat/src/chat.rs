@@ -31,7 +31,7 @@ use verona_provider::{
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError},
-    ratelimit::TokenBudget,
+    ratelimit::{QuotaScope, TokenBudget},
     request::CanonicalRequest,
     sse::decoded_stream,
 };
@@ -219,13 +219,12 @@ impl ProviderAdapter for ChatClient {
     ) -> ProviderStream {
         let prepared = self.request(&request, &credentials);
         let budget = TokenBudget::for_request(&request);
-        let provider = self.provider.clone();
+        let quota = QuotaScope::for_adapter(&self.provider);
         let local = self.local;
         let http = self.http.clone();
         let open = async move {
             let response = {
-                let pending =
-                    pin!(http.execute_model(prepared?, provider.as_str(), credentials, budget));
+                let pending = pin!(http.execute_model(prepared?, quota, credentials, budget));
                 match future::select(pin!(cancel.cancelled()), pending).await {
                     Either::Left(_) => return Err(ProviderError::Cancelled),
                     Either::Right((result, _)) => result.map_err(http_error)?,

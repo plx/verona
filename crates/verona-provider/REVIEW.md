@@ -51,6 +51,10 @@ every adapter builds on.
   new dimension is a new `Dimension` variant, and `Dimension::ALL` lists the
   variants in declaration order, as a compile-time check in
   `src/ratelimit.rs` requires.
+- `RateLimitKey` in `src/ratelimit.rs` groups requests by `QuotaScope`,
+  URL origin and credential digest. The same allowance spans HTTP and
+  WebSocket requests even when their paths differ. Keep the credential
+  and its digest out of debug output.
 - A WebSocket failure keeps its cause, as `HttpError` does. Today `network` in
   `src/ws.rs` takes a `&'static str`, so connect, upgrade and write failures
   lose it (#791).
