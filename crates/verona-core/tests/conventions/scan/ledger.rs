@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use syn::{
-    Attribute, Expr, Item, Lit, Meta, Stmt, Token, Type, UseTree, Visibility,
+    Attribute, Expr, Item, Lit, Meta, Stmt, Token, Type, Visibility,
     punctuated::Punctuated,
     spanned::Spanned as _,
     visit::{self, Visit},
@@ -290,20 +290,6 @@ impl Paths {
         };
         self.names.insert(name);
     }
-
-    fn import(&mut self, prefix: &str, tree: &UseTree) {
-        match tree {
-            UseTree::Path(p) => self.import(&format!("{prefix}{}::", p.ident), &p.tree),
-            UseTree::Name(n) => self.insert(format!("{prefix}{}", n.ident)),
-            UseTree::Rename(r) => self.insert(format!("{prefix}{}", r.ident)),
-            UseTree::Group(g) => {
-                for item in &g.items {
-                    self.import(prefix, item);
-                }
-            }
-            UseTree::Glob(_) => {}
-        }
-    }
 }
 
 impl<'ast> Visit<'ast> for Paths {
@@ -323,6 +309,10 @@ impl<'ast> Visit<'ast> for Paths {
     }
 
     fn visit_item_use(&mut self, i: &'ast syn::ItemUse) {
-        self.import("", &i.tree);
+        super::imports("", &i.tree, &mut |path, _, _| {
+            if !path.ends_with('*') {
+                self.insert(path);
+            }
+        });
     }
 }

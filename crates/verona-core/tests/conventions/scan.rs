@@ -22,6 +22,7 @@
 //! inside `env!`, `option_env!`, `concat!` and `include_*`.
 
 pub(crate) mod ledger;
+pub(crate) mod logging;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -283,6 +284,7 @@ pub(crate) struct ErrorMessage {
 /// What the scanned files contribute to the rules.
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
+    pub(crate) logging: Vec<logging::Site>,
     pub(crate) defs: Vec<Def>,
     pub(crate) migrations: Vec<ledger::Entry>,
     pub(crate) type_macros: Vec<TypeMacro>,
@@ -301,6 +303,11 @@ impl Facts {
     /// Adds one file's facts. When the whole file is test code, so is
     /// everything in it.
     pub(crate) fn extend(&mut self, other: Self, file_is_test: bool) {
+        self.logging
+            .extend(other.logging.into_iter().map(|mut site| {
+                site.test |= file_is_test;
+                site
+            }));
         // A test can be the last user of a staged alias.
         self.migrations.extend(other.migrations);
         self.defs.extend(other.defs.into_iter().map(|mut d| {
@@ -547,6 +554,27 @@ fn macro_type_names(tokens: &TokenStream) -> Vec<(String, usize, Option<bool>)> 
     names
 }
 
+/// Expand a grouped import into written paths, keeping aliases at the
+/// leaves. A glob identifies its source, not the names it introduces.
+fn imports(prefix: &str, tree: &syn::UseTree, each: &mut impl FnMut(String, Option<String>, Span)) {
+    use syn::UseTree;
+    match tree {
+        UseTree::Path(p) => imports(&format!("{prefix}{}::", p.ident), &p.tree, each),
+        UseTree::Name(n) => each(format!("{prefix}{}", n.ident), None, n.ident.span()),
+        UseTree::Rename(r) => each(
+            format!("{prefix}{}", r.ident),
+            Some(r.rename.to_string()),
+            r.ident.span(),
+        ),
+        UseTree::Group(g) => {
+            for item in &g.items {
+                imports(prefix, item, each);
+            }
+        }
+        UseTree::Glob(g) => each(format!("{prefix}*"), None, g.span()),
+    }
+}
+
 /// Visits one file. See the module docs.
 pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
     let mut scan = FileScan {
@@ -558,6 +586,7 @@ pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
         facts: Facts::default(),
     };
     scan.visit_file(ast);
+    logging::retain_candidates(&mut scan.facts.logging);
     scan.facts
 }
 
@@ -758,6 +787,27 @@ impl FileScan<'_> {
 impl<'ast> Visit<'ast> for FileScan<'_> {
     fn visit_attribute(&mut self, i: &'ast Attribute) {
         self.check_migration_target(i);
+        self.logging_attribute(i);
+    }
+
+    fn visit_item_use(&mut self, i: &'ast syn::ItemUse) {
+        self.logging_use(i);
+        visit::visit_item_use(self, i);
+    }
+
+    fn visit_item_extern_crate(&mut self, i: &'ast syn::ItemExternCrate) {
+        self.logging_extern(i);
+        visit::visit_item_extern_crate(self, i);
+    }
+
+    fn visit_path(&mut self, i: &'ast syn::Path) {
+        self.logging_path(i);
+        visit::visit_path(self, i);
+    }
+
+    fn visit_expr_method_call(&mut self, i: &'ast syn::ExprMethodCall) {
+        self.logging_method(&i.method);
+        visit::visit_expr_method_call(self, i);
     }
 
     fn visit_item(&mut self, i: &'ast Item) {
@@ -970,13 +1020,24 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
                 });
             }
         }
+        let before = self.facts.logging.len();
         visit::visit_item_macro(self, i);
+        if let Some(ident) = &i.ident {
+            let wrapper = format!("macro {ident}");
+            for site in &mut self.facts.logging[before..] {
+                if !site.scope.is_empty() {
+                    site.scope.push_str("::");
+                }
+                site.scope.push_str(&wrapper);
+            }
+        }
         if test {
             self.test -= 1;
         }
     }
 
     fn visit_macro(&mut self, i: &'ast syn::Macro) {
+        self.logging_macro(&i.path);
         let name = i
             .path
             .segments
@@ -987,13 +1048,13 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
         }
         // Most macros take expressions: visit them like code. Otherwise
         // look at the tokens for string literals.
-        match i.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
-            Ok(exprs) => {
-                for expr in &exprs {
-                    self.visit_expr(expr);
-                }
+        if let Ok(exprs) = i.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+            for expr in &exprs {
+                self.visit_expr(expr);
             }
-            Err(_) => self.scan_tokens(i.tokens.clone()),
+        } else {
+            self.logging_tokens(i.tokens.clone());
+            self.scan_tokens(i.tokens.clone());
         }
     }
 
