@@ -4,6 +4,8 @@
 //! every crate, not just `verona-core`:
 //!
 //! - Leaf crates never depend on `verona-core`.
+//! - `verona-log` stays below providers, telemetry and core, even through
+//!   optional and target-specific workspace dependencies.
 //! - `verona-types` depends on nothing in the workspace, and only on the
 //!   no-I/O dependencies in [`TYPES_ALLOWED`], so every crate may depend on
 //!   it.
@@ -133,10 +135,12 @@ fn name(pkg: &Value) -> &str {
     pkg["name"].as_str().expect("package name")
 }
 
+fn dependencies(pkg: &Value) -> &[Value] {
+    pkg["dependencies"].as_array().expect("dependencies array")
+}
+
 fn dep_names(pkg: &Value) -> BTreeSet<&str> {
-    pkg["dependencies"]
-        .as_array()
-        .expect("dependencies array")
+    dependencies(pkg)
         .iter()
         .map(|d| d["name"].as_str().expect("dependency name"))
         .collect()
@@ -224,6 +228,81 @@ fn leaf_crates_never_depend_on_core() {
             "{n} depends on verona-core"
         );
     }
+}
+
+/// Walk declarations so that an inactive target or feature cannot hide an edge.
+/// Cargo records a renamed dependency's package in `name` and its alias in `rename`.
+fn forbidden_log_dependency(meta: &Value) -> Option<(&str, &str)> {
+    const LOG: &str = "verona-log";
+    let mut pending = vec![package(meta, LOG)];
+    let mut seen = BTreeSet::new();
+    while let Some(pkg) = pending.pop() {
+        let parent = name(pkg);
+        if !seen.insert(parent) {
+            continue;
+        }
+        for dep in dependencies(pkg) {
+            // Check the facade's direct dev-dependencies too. A test harness's
+            // own dependencies stay out of the production graph.
+            let dev = dep["kind"] == "dev";
+            if dev && parent != LOG {
+                continue;
+            }
+            let child = name(dep);
+            if matches!(
+                child,
+                "verona-core" | "verona-telemetry" | "verona-provider"
+            ) || child.starts_with("verona-provider-")
+            {
+                return Some((parent, child));
+            }
+            if !dev && let Some(member) = packages(meta).iter().find(|p| name(p) == child) {
+                pending.push(member);
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn logging_stays_below_providers_telemetry_and_core() {
+    let meta = metadata();
+    if let Some((parent, child)) = forbidden_log_dependency(&meta) {
+        panic!("forbidden dependency of verona-log: {parent} depends on {child}");
+    }
+}
+
+#[test]
+fn logging_checks_package_names_and_only_follows_production_edges() {
+    let graph = |target: &str, kind: Option<&str>| {
+        serde_json::json!({"packages": [
+            {"name": "verona-log", "dependencies": [{
+                "name": target, "rename": "helper", "kind": kind,
+                "target": "cfg(windows)", "optional": kind != Some("dev")
+            }]},
+            {"name": "fixture", "dependencies": [{"name": "verona-provider", "kind": "build"}]},
+            {"name": "leaf", "dependencies": [
+                {"name": "verona-telemetry", "kind": "dev"}, {"name": "verona-types"}
+            ]}
+        ]})
+    };
+    for target in ["verona-provider-compat", "verona-telemetry", "verona-core"] {
+        for kind in [None, Some("build"), Some("dev")] {
+            assert_eq!(
+                forbidden_log_dependency(&graph(target, kind)),
+                Some(("verona-log", target))
+            );
+        }
+    }
+    assert_eq!(
+        forbidden_log_dependency(&graph("fixture", None)),
+        Some(("fixture", "verona-provider"))
+    );
+    assert_eq!(
+        forbidden_log_dependency(&graph("fixture", Some("dev"))),
+        None
+    );
+    assert_eq!(forbidden_log_dependency(&graph("leaf", None)), None);
 }
 
 #[test]
@@ -642,7 +721,7 @@ fn every_workspace_dependency_is_used() {
     let meta = metadata();
     let declared: BTreeSet<(&str, &str)> = packages(&meta)
         .iter()
-        .flat_map(|pkg| pkg["dependencies"].as_array().expect("dependencies array"))
+        .flat_map(dependencies)
         .map(|d| {
             let package = d["name"].as_str().expect("dependency name");
             (d["rename"].as_str().unwrap_or(package), package)
@@ -694,7 +773,7 @@ fn only_dev_dependencies_enable_test_features() {
         if n == TESTKIT {
             continue;
         }
-        for dep in pkg["dependencies"].as_array().expect("dependencies array") {
+        for dep in dependencies(pkg) {
             let kind = dep["kind"].as_str().unwrap_or("normal");
             if kind == "dev" {
                 continue;

@@ -69,6 +69,10 @@ tracks the build, and each task issue names the crate and files it owns.
   the workspace except each other and `verona-types`, and never name
   `SystemClock`; they take a `Clock` from their caller.
 - Leaf crates never depend on `verona-core`.
+- Keep `verona-log` independent of providers, `verona-telemetry` and
+  `verona-core`. Check all direct dependencies, including dev-dependencies.
+  Follow normal and build dependencies through the workspace, including
+  optional and target-specific ones.
 - `verona-core` wires everything together.
 - `verona-cli` depends on `verona-core` and is the only binary crate. Its
   binary is named `verona`.
@@ -260,7 +264,8 @@ cite a path from the repository root and an item name, not a line number.
 | [`verona-lsp`](crates/verona-lsp/AGENTS.md) | LSP manager and tools. |
 | [`verona-syntax`](crates/verona-syntax/AGENTS.md) | Tree-sitter and command parsing. |
 | [`verona-protocol`](crates/verona-protocol/AGENTS.md) | Client events, commands, wire protocol. |
-| [`verona-telemetry`](crates/verona-telemetry/AGENTS.md) | Logging, spans, OpenTelemetry, usage. |
+| [`verona-log`](crates/verona-log/AGENTS.md) | Opt-in logging representations and privacy rules. |
+| [`verona-telemetry`](crates/verona-telemetry/AGENTS.md) | Log setup and sinks, spans, OpenTelemetry, usage. |
 | [`verona-testkit`](crates/verona-testkit/AGENTS.md) | Scripted model, replay, golden helpers, scenarios. |
 | [`verona-core`](crates/verona-core/AGENTS.md) | The engine: loop, scheduler, scope tools, API. |
 | [`verona-cli`](crates/verona-cli/AGENTS.md) | The `verona` binary: run, inspect, doctor. |

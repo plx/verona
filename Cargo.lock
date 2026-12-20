@@ -7761,6 +7761,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "verona-log"
+version = "0.1.0"
+
+[[package]]
 name = "verona-lsp"
 version = "0.1.0"
 dependencies = [
