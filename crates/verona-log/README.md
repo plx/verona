@@ -74,8 +74,9 @@ vl::info!("account selected"; account);
 assert_eq!(vl::render(&vl::Context::strict(), &account), "[REDACTED]");
 ```
 
-Trying to expose this field produces E0277, `logging policy` followed by
-`does not permit` and the type `Account`. A reason cannot make a sensitive field public.
+Trying to expose this field produces E0277. Look for `logging policy`,
+`does not permit` and the type `Account`. A reason cannot make a
+sensitive field public.
 
 ```compile_fail,E0277
 use verona_log as vl;

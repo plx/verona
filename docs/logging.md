@@ -35,22 +35,23 @@ Journals, transcripts and cassettes have separate storage rules.
 
 ## Try the two checks
 
-In a disposable checkout, copy the bodies of the read failure and
-sensitive newtype examples into separate `#[test]` functions in
+In a disposable checkout, copy the working read failure and sensitive
+newtype examples into separate `#[test]` functions in
 `crates/verona-log/tests/guide.rs`. Run `cargo test -p verona-log --test guide`
-and `just coherence`. Change one line at a time and rerun both after
-each correction.
+and `just coherence`. Change one line at a time. Rerun both commands
+after each change and again after each correction.
 
 - Replace `vl::info!("read started")` with `tracing::info!("read started")`.
   It can compile here because the facade owns the backend. The conventions
   test reports `R9.backend`, the file and line, and `direct backend access`.
   Restore `vl::info!`. Aliases, wrappers, instrument attributes, raw span
   writes and expansion helpers are subject to review and checks too.
-- Request `public!(account, "Identify the account")` in the second event.
-  The compiler reports E0277 and says the policy does not permit the
-  request. Pass `account` unchanged. A reason cannot promote sensitive
-  data. Even for a private field, explain the invariant that makes
-  **every** possible value safe in release builds and where it is enforced.
+- In the `account selected` event, replace the field `account` with
+  `public!(account, "Identify the account")`. The conventions test accepts
+  the checked call. The compiler reports E0277 because the policy forbids
+  the request. Restore `account`. A reason cannot promote sensitive data.
+  For a private field, explain the invariant that makes **every** possible
+  value safe in release builds and where it is enforced.
 
 Remove the scratch file when done. Keep regression tests for your own
 change. Never add a finding to the baseline to silence either check.
