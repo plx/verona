@@ -1,8 +1,9 @@
-"""Offline logging UI tests (#1059, #1061, #1062, #1063). Run via cargo test -p verona-log --test ui.
+"""Offline logging UI tests (#1059, #1061, #1062, #1063, #1065). Run via cargo test -p verona-log --test ui.
 
 Uses only the Python 3.8+ standard library. A trailing //~ marks an expected
 primary error on that line, with Rust's error code (or -) and message fragment.
 Use --features http,model-ids,uuid on the outer test for the isolation matrix.
+Use --all-features to include development rendering in a debug build.
 """
 import hashlib
 import json
@@ -17,6 +18,8 @@ HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
 CARGO = os.environ.get("CARGO", "cargo")
 INTEGRATIONS = ("http", "model-ids", "uuid")
+FOREIGN = ("http", "uuid", "serde_json", "url", "verona-model", "verona-types")
+OBSERVERS = ("log", "tracing", "tracing-subscriber")
 REASON = b"Only reviewed synthetic transport labels reach this branch"
 
 
@@ -90,7 +93,7 @@ def compile_cases(root, target, action, positive, negative, features):
             raise SystemExit("the disclosure reason reached the optimized consumer")
 
 
-def integration_dependencies(metadata):
+def consumer_dependencies(metadata, names):
     # Reuse the workspace's local paths and version requirements. The copied
     # lock pins the foreign types to the exact same crates as the facade.
     dependencies = {
@@ -100,10 +103,10 @@ def integration_dependencies(metadata):
         for dep in package["dependencies"]
     }
     entries = []
-    for name in ("http", "uuid", "serde_json", "url", "verona-model", "verona-types"):
+    for name in names:
         dep = dependencies[name]
         key, value = ("path", dep["path"]) if "path" in dep else ("version", dep["req"])
-        entries.append(f"{name} = {{ {key} = {json.dumps(value, ensure_ascii=False)} }}")
+        entries.append(f"{name} = {{ {key} = {json.dumps(value, ensure_ascii=False)}, optional = true }}")
     return "\n".join(entries)
 
 
@@ -126,9 +129,15 @@ def main():
             source = template.read_text(encoding="utf-8").replace("__FACADE__", facade)
             (bins / template.stem).write_text(source, encoding="utf-8")
         shutil.copyfile(HERE / "extension.rs", bins / "extension.rs")
+        (bins / "support").mkdir()
+        shutil.copyfile(HERE.parent / "support/observer.rs", bins / "support/observer.rs")
         shutil.copyfile(Path(metadata["workspace_root"]) / "Cargo.lock", root / "Cargo.lock")
         integrations = INTEGRATIONS if "--integrations" in sys.argv else ()
-        deps = integration_dependencies(metadata) if integrations else ""
+        foreign = FOREIGN if integrations else ()
+        deps = consumer_dependencies(metadata, OBSERVERS + foreign)
+        # Keep the renamed facade alone for emit, even with all outer features.
+        observer = ["messages", *("dep:" + name for name in OBSERVERS)]
+        fixtures = ["dep:" + name for name in foreign]
         forwarding = "\n".join(f'{name} = ["{facade}/{name}"]' for name in integrations)
         # Only optimize the downstream code, keeping the dependencies cached.
         (root / "Cargo.toml").write_text(f"""
@@ -145,6 +154,9 @@ edition = "2024"
 
 [features]
 messages = ["{facade}/test-support"]
+observer = {json.dumps(observer)}
+fixtures = {json.dumps(fixtures)}
+development = ["{facade}/dev-disclosure"]
 {forwarding}
 
 [profile.dev.package.logging-consumer]
@@ -166,7 +178,15 @@ debug = false
                             rejected.append("without_" + name.replace("-", "_"))
                     if "uuid" in enabled:
                         rejected.append("uuid_correlation")
-                    compile_cases(root, target, action, "integrations", rejected, ",".join(enabled))
+                    active = ",".join(("fixtures", *enabled))
+                    compile_cases(root, target, action, "integrations", rejected, active)
+            features = ["observer"]
+            if integrations:
+                features.extend(["fixtures", *integrations])
+            if "--development" in sys.argv:
+                features.append("development")
+            # Check forbidden views beside the observed view under the same features.
+            compile_cases(root, target, action, "observe", ["views"], ",".join(features))
 
 
 if __name__ == "__main__":
