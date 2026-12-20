@@ -14,8 +14,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- An HTTP error and a stream `error` event share one classifier. Today
-  `StreamDecoder::api_error` maps prompt-too-long to `InvalidRequest` (#747).
+- Use `classify` and `error_code` in
+  `crates/verona-provider-anthropic/src/error.rs` for both HTTP errors
+  and stream `error` events.
 - Any change in lowered bytes bumps `lower::ADAPTER_VERSION`, which Bedrock
   and Vertex embed; review the insta snapshots it changes.
 - Send every request through `verona_provider::http::HttpClient`.

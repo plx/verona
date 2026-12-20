@@ -39,8 +39,9 @@ Agent Client Protocol adapter between an editor and a served project.
   is the operation id. They name one call only because verona-core builds every
   approval id from the operation id's text, so a new approval site does the
   same. Today each site writes that by hand, and ACP keys `Events.tools` by
-  `String` (#780). ACP's `kind` comes from `tool_kind`, a table of tool names
-  (#766). ([GLOSSARY.md](GLOSSARY.md))
+  `String` (#780). ([GLOSSARY.md](GLOSSARY.md))
+- A tool call's ACP `kind` comes from metadata the tool declares. Today
+  [`tool_kind`](src/events.rs) still looks up built-in names (#766).
 - `just acp-conformance` passes for a change to ACP behavior. It runs in
   CI's test job, not in `just ci`. The pinned SDK client in
   `tests/sdk-client` stays its own Cargo workspace with its own lock file,

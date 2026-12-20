@@ -1,8 +1,9 @@
 # Review notes: verona-provider-openai
 
-Apply the [root checklist](../../REVIEW.md) first. These items cover the
-Responses lowerer, transport and decoder, which Azure and Open Responses
-also use.
+Apply the [root checklist](../../REVIEW.md) and the
+[shared provider checks](../verona-provider/REVIEW.md) first. These items
+cover the Responses lowerer, transport and decoder, which Azure and Open
+Responses also use.
 
 - A change that lowers any canonical request to different bytes bumps the
   version in `adapter_info` (`src/lower.rs`). Azure builds its version from

@@ -10,6 +10,9 @@ every adapter builds on.
   `Cancelled` on cancellation, and no retry inside a stream. Every decoder
   runs through the reader in `src/sse.rs` (`decoded_stream`), which checks
   the order with `ResponseAccumulator`; a new decoder does too.
+- HTTP and stream paths classify the same provider error alike. Keep the
+  recognized code and safe parse diagnostics. Check that a malformed
+  response cannot expose credentials or private input through its error.
 - Retry follows one rule: a status with no error code the adapter recognizes
   maps to the same `ProviderError`, with the same retry class, in every
   adapter. The PR lists each error whose retry class changes. Today each
@@ -36,6 +39,12 @@ every adapter builds on.
   limit. `HttpResponse::bytes_limited` and `text_limited` (`src/http.rs`)
   check the declared length and count incoming bytes before decoding.
   Check both paths, including a response with no declared length.
+- Adapter HTTP requests use [`HttpClient`](src/http.rs), including Vertex
+  and Azure. Bedrock uses the AWS SDK client with retries disabled.
+- A [cassette refresh](../../docs/testing/provider-smoke.md)
+  is intentional. The PR explains each change and the reviewer checks the
+  diff for secrets and private content against the
+  [testkit rules](../verona-testkit/REVIEW.md).
 - The per-dimension values in `src/ratelimit.rs`, such as
   `TokenBudget::charges` and the buckets, are a `PerDimension`, read and
   written by `Dimension` (`src/ratelimit/headers.rs`), never by position. A

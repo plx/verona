@@ -17,9 +17,10 @@ conversions to the client protocol.
   `Receipts` (`src/api/engine.rs`) finds earlier commands only through that
   field. `Engine::open` finds an earlier start by reading each session's
   creation event under `session-start.lock`. A retried id returns the first
-  receipt, also after a restart. Today a panic in the driver that
-  `SessionHandle::submit_once` spawns leaves the submitter and every retry
-  waiting forever (#794).
+  receipt, also after a restart. If the driver spawned by
+  `SessionHandle::submit_once` panics or is dropped before answering,
+  [`SubmitGuard::drop`](src/api/engine.rs) sends an internal error to
+  every waiter.
   ([spec 3.2](../../docs/spec/data-model.md#32-event-envelope),
   [spec 8.1](../../docs/spec/data-model.md#81-a-small-internal-primitive))
 - Nothing is sent before it is frozen and journaled. `prepare` stores the
@@ -53,10 +54,12 @@ conversions to the client protocol.
   ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))
 - Store calls, file locks and replays run on a blocking thread, never inline on
   a runtime worker, and a `std::sync::Mutex` guard covers in-memory state only,
-  never a store call, a file lock or an `.await`. Today the session writer
-  appends inline (`Session::commit_recorded`), `Engine`'s `sessions` map stays
-  locked across `Engine::open`'s start lock, session scan and replay, and
-  `Active.writer` across journal commits (`src/api/engine.rs`) (#793).
+  never a store call, a file lock or an `.await`.
+  [`Engine::open`](src/api/engine.rs) uses a separate opening lock and
+  offloads the blocking work. The engine polls writer turns through
+  [`off_workers`](src/api/engine/blocking.rs).
+  Today `SessionHandle::resume` still holds `Active.writer` across the
+  commit in `record_resume` (#793).
 - Adapter behavior is chosen from what the adapter declares, such as
   `ProviderAdapter::dialect`, not by comparing its id with a string. Replay,
   compaction and scope cost take a recorded invocation's dialect from
@@ -69,11 +72,10 @@ conversions to the client protocol.
   `TOOLS`), never by its name alone. Today `tool_info` (`src/scheduler.rs`),
   `changed_file` (`src/checks.rs`), `src/scheduler/file_changes.rs` and
   `src/scheduler/patch.rs` match name literals (#766, #765).
-- Whether a run completed is decided in one place, and a new consumer of
-  `LoopStop` uses it. Today only `StopReason::EndTurn` gives
-  `LoopStop::EndTurn` (`src/loop.rs`). Child outcomes, compaction, web
-  summaries, the CLI and the ACP host each treat a stop sequence as completed,
-  and stop hooks do not (#754).
+- The [loop](src/loop.rs) uses
+  [`StopReason::ends_turn`](../verona-provider/src/event.rs) to recognize
+  a natural end of turn. Check that a stop sequence and an ordinary end
+  take the same path through queued input and [stop hooks](src/hooks.rs).
 - `tests/workspace_layout.rs` enforces the dependency rules for the whole
   workspace. A PR that edits it changes a rule, so it updates
   [AGENTS.md](../../AGENTS.md#dependency-direction) in the same PR and says

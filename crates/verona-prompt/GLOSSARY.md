@@ -33,11 +33,11 @@ words.
   `extends` the default.
 - **Environment facts**: `EnvironmentFacts`
   (`crates/verona-prompt/src/system.rs`), the working directory, platform,
-  date and `GitState` that the caller gathers. Assembly reads no clock,
-  environment, file or git. `git: None` means not in a git repository; see
-  Git summary in the
-  [verona-checkpoint glossary](../verona-checkpoint/GLOSSARY.md) for how
-  the CLI fills it.
+  date and `GitFacts` that the caller gathers. Assembly reads no clock,
+  environment, file or git. The CLI sets `git` to `Repository(GitState)`
+  when it gets a [Git summary](../verona-checkpoint/GLOSSARY.md),
+  `NoRepository` when discovery finds no repository, or `Unavailable`
+  on error.
 - **Notice**: `Notice` (`crates/verona-prompt/src/notices.rs`), a fact the
   harness tells the model, such as a changed file or date. It renders to a
   `RenderedNotice`: a user-role `Item` that starts with `AUTHORITY_LABEL`

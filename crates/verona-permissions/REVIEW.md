@@ -15,11 +15,9 @@ to `verona-permissions`.
   (`src/paths.rs`), which resolve symlinks. `CheckedPath`'s fields are
   private, so holding one proves the check allowed it.
   ([GLOSSARY.md](GLOSSARY.md))
-- `Authority::of` (`src/provenance.rs`) labels a block untrusted from its
-  shape, never its text. A new `ContentBlock` variant that carries tool,
-  server or document content is listed there. Today the match ends in
-  `_ => Self::Unspecified`, so a new variant never counts as untrusted and
-  the compiler does not ask; check it by hand.
+- `Authority::of` (`src/provenance.rs`) labels every `ContentBlock` variant
+  by shape. Check new opaque items separately. OpenAI's `web_search_call`,
+  for example, carries outside content and gets `Untrusted(ProviderTool)`.
 - A suggested rule covers exactly the approved call, and `suggest_rule` checks
   it with a fresh `Matcher` before offering it. The fallback (headless,
   timeout, unavailable approver) never remembers, and it denies a changed MCP
@@ -43,9 +41,9 @@ to `verona-permissions`.
   refuses a symlink for shared-project scope. It writes the file the loader
   reads, at the paths `StorageLayout` gives.
 - Claude rule import (`src/claude.rs`) rejects a whole list that holds any
-  unsupported entry. Each Claude tool covers every Verona tool that does the
-  same thing. Today a bare `Edit` covers only `edit`, while `Edit(path)` covers
-  four tools (#744).
+  unsupported entry. Both `Edit` and `Edit(path)` cover `EDIT_RULE_TOOLS`,
+  including `write`. Check `Read(path)` separately for each effect
+  (`tests/claude.rs`).
 - `Layer::Managed` and `Ceiling` are reserved for #138: no settings source
   fills them, and a PR neither adds one nor deletes their matcher branches
   (#798).

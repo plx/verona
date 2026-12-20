@@ -22,8 +22,10 @@ Shared terms and the Types table are in the
 - **Key path**: `KeyPath` (`crates/verona-config/src/layer.rs`), a TOML dotted
   key such as `roles."my role".model`. A `VERONA_*` variable outside
   `RESERVED_ENV_VARS` sets the key its lowercased name spells, with `__`
-  between segments. The CLI parses `-c` keys with its own grammar
-  (`crates/verona-cli/src/args.rs`); #735 uses `KeyPath` there.
+  between segments. The CLI parses each `-c` argument as an `Override`
+  (`ConfigOverride` in `crates/verona-cli/src/args.rs`). The override
+  carries its parsed `KeyPath` to `Loader::overrides`, even for quoted keys
+  containing `=`.
 - **Section**: a top-level table that one crate owns, registered as a
   `SectionSpec` in `BUILTIN_SECTIONS` or with `Schema::register`
   (`crates/verona-config/src/schema.rs`). An unknown top-level key only warns.
@@ -50,9 +52,9 @@ Shared terms and the Types table are in the
   its own state directory.
 - **Project source**: `ProjectSource` (`crates/verona-config/src/paths.rs`),
   what the project id is derived from: `Origin`, `RepositoryRoot` or
-  `WorkingDirectory`. `ProjectSource::infer` treats an unreadable
-  `.git/config` as no origin, which changes the project id; #740 reports the
-  error instead.
+  `WorkingDirectory`. For a repository with no `.git/config`,
+  `ProjectSource::infer` uses the repository root. If the file exists
+  but cannot be read, it returns `PathsError::Io`.
 - **Project root**: the directory whose `.verona/` holds the project and
   local files (`Loader::project_root`, `crates/verona-config/src/load.rs`).
   The CLI passes the [config root](../../GLOSSARY.md#paths).

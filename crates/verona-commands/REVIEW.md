@@ -8,9 +8,10 @@ to `verona-commands`.
   or an unresolvable model is reported as a problem and does not load. Only
   an allowance it cannot map becomes a warning (`src/claude.rs`,
   `src/claude/tools.rs`).
-- Each Claude tool name maps to every Verona tool that does the same thing,
-  from one list shared with `verona_permissions::claude`. Today a disallowed
-  `Edit` removes `edit` and `multi_edit` but leaves `apply_patch` (#744).
+- Claude tool groups come from `verona_permissions::claude`. Disallowing
+  `Edit` on an agent removes `edit`, `multi_edit` and `apply_patch`.
+  `Write` is separate. An `Edit` permission in a command's `allowed-tools`
+  also requests `write` (`src/claude/tools.rs`).
 - Requested tools stay requests. `tool_grants` reach a scope only when the
   user grants them, and only for a command with a result contract
   (`CommandGrant`, `crates/verona-core/src/commands.rs`). An agent's

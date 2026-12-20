@@ -31,9 +31,9 @@ Shared terms and the Types table are in the
   invokes the model and runs tool calls until it stops with a `LoopStop`:
   `EndTurn`, `Interrupted`, `Stopped(StopReason)`, `IterationLimit` or
   `BudgetLimit`. API docs call one run a turn (`SessionHandle::wait_idle`).
-  Only `StopReason::EndTurn` gives `LoopStop::EndTurn`; the CLI, child
-  outcomes and the ACP host count a stop sequence as completed, but stop hooks
-  see a provider stop. #754 decides it once.
+  `StopReason::ends_turn` (`crates/verona-provider/src/event.rs`) treats
+  `EndTurn` and `StopSequence` as natural turn endings. Stop hooks see
+  `end_turn` for both.
 - **Iteration and budget**: an iteration is one model invocation.
   `LoopConfig::max_iterations` caps one run. `Quota`
   (`crates/verona-core/src/budgets.rs`), set in `[budgets]`, caps a

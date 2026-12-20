@@ -578,9 +578,9 @@ converts with `as_digest` and `From`, never by copying bytes.
   `crates/verona-provider-anthropic/src/client.rs`).
 - The OAuth `Record` (`crates/verona-credentials/src/oauth.rs`) holds tokens
   in `String` fields that it zeroes on drop, and does not implement `Debug`.
-- The testkit cassette `Redactor` (`crates/verona-testkit/src/cassette.rs`)
-  breaks the rule: it holds `secrets: Vec<String>` and derives `Debug`. #742
-  fixes it.
+- The cassette `Redactor` (`crates/verona-testkit/src/cassette.rs`) holds
+  `secrets: Vec<String>`. Its manual `Debug` shows only the secret count
+  for that field.
 - Three files define `REDACTED = "[REDACTED]"`:
   `crates/verona-credentials/src/secret.rs`,
   `crates/verona-telemetry/src/init.rs` and

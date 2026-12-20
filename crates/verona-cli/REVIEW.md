@@ -29,8 +29,9 @@ settings, and what it runs and serves.
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes
   (`render_result`, `src/run.rs`) are documented in the
-  [user guide](../../docs/user-guide.md), so a change updates it. Today
-  `status` counts a stop sequence as `completed` (#754).
+  [user guide](../../docs/user-guide.md), so a change updates it.
+  A stop sequence ends a turn through `StopReason::ends_turn`. The CLI
+  handles it as `LoopStop::EndTurn`, including the incomplete command check.
 - An argument with a rule parses into its type through clap (`FromStr` or a
   `value_parser`, as `ConfigOverride` in `src/args.rs` does), so a bad value
   exits with code 2 before any work starts. `ConfigOverride` aliases
@@ -44,8 +45,8 @@ settings, and what it runs and serves.
   `layouts::check` (`src/doctor/layouts.rs`) calls `Servers::inspect` once.
   The report has one `server.<name>` check per merged declaration, preserves
   checkout approval warnings and never starts a server or prints its values.
-- A command builds at most one Tokio runtime, and nothing inside it blocks on
-  async work with `block_in_place` or `Handle::block_on`. Today six sites build
-  their own (`src/commands.rs`, `decision_eval`, `src/models.rs` twice,
-  `src/serve.rs`, `src/run.rs`), and `server_engine` (`src/run/setup.rs`) calls
-  `block_in_place`, which panics on a current-thread runtime (#792).
+- A process builds at most one Tokio runtime through the
+  [CLI runtime](src/runtime.rs). All three entry points use `build` and
+  `claim`. Nothing inside the runtime blocks on async work with
+  `block_in_place` or `Handle::block_on`. Unit tests that drive commands
+  supply their own runtime, as in `decision_eval::run_with`.

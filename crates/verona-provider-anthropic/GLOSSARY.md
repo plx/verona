@@ -38,10 +38,10 @@ Words common to all adapters, such as lowering and extras key, are in the
   `TextBlock`, `CacheTtl`, `StopReason`, `Usage` and `Effort` reuse the names
   of types in other crates; write them as `wire::Usage` and so on.
 - **Prompt too long**: `PROMPT_TOO_LONG`
-  (`crates/verona-provider-anthropic/src/error.rs`). An HTTP 400
-  `invalid_request_error` whose message contains it maps to
-  `ProviderError::ContextTooLong`. The stream decoder maps the same error to
-  `InvalidRequest`; #747 classifies both once.
+  (`crates/verona-provider-anthropic/src/error.rs`). Both HTTP errors and
+  stream `error` events use `classify`. An `invalid_request_error` whose
+  message contains this phrase in any case maps to
+  `ProviderError::ContextTooLong`.
 - **Cache report**: `CacheReport`, built by `CacheHistory`
   (`crates/verona-provider-anthropic/src/cache.rs`), compares the cacheable
   prefix of successive lowered bodies with the cache counts the provider

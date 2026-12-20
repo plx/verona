@@ -42,7 +42,7 @@ Shared terms and the Types table are in the
   (`worktree::create_session`, `crates/verona-checkpoint/src/worktree.rs`).
   Its absolute path is journaled as the session's working directory.
 - **Git summary**: `GitSummary` (`crates/verona-checkpoint/src/git.rs`), the
-  branch, commit and change counts of one checkout. `inspect` fails both
-  outside a working tree and when Git metadata cannot be read, and the CLI
-  treats any failure as no repository (`git_state`,
-  `crates/verona-cli/src/run/setup.rs`); #740 tells them apart.
+  branch, commit and change counts of one checkout. `inspect` returns
+  `Ok(None)` only when discovery finds no repository. The CLI's `git_state`
+  (`crates/verona-cli/src/run/setup.rs`) maps that result to
+  `GitFacts::NoRepository` and inspection errors to `GitFacts::Unavailable`.
