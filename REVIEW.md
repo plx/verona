@@ -312,7 +312,7 @@ back here. A crate with no specific risks says so in one line.
 - [`verona-sandbox`](crates/verona-sandbox/REVIEW.md): no self-confinement,
   separate `nono` workspace and `check.sh`, worker protocol version,
   fail-closed grants matched by operation id, pinned directories, egress
-  proxy, unregistered section.
+  proxy, host-only sandbox settings.
 - [`verona-checkpoint`](crates/verona-checkpoint/REVIEW.md): isolated Git,
   untouched working repository, restore safety, capture failures, git
   inspection, stored descriptors, worktree removal.
