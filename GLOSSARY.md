@@ -943,7 +943,7 @@ by line, so every row keeps this format:
 | Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |
 | --- | --- | --- | --- | --- | --- |
 | Opt-in contract for logging a value | `Loggable` | `crates/verona-log/src/lib.rs` |  |  |  |
-| Logging privacy settings | `verona_log::Context` | `crates/verona-log/src/context.rs` |  |  |  |
+| Logging privacy settings | `Context` | `crates/verona-log/src/context.rs` |  |  |  |
 | Provider registration key | `ProviderId` | `crates/verona-types/src/provider.rs` |  | any string, such as `anthropic` |  |
 | Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` |  | any string, such as `claude-opus-5-5` |  |
 | Role name | `RoleId` | `crates/verona-types/src/role.rs` |  | any string, such as `main` |  |
