@@ -1,4 +1,4 @@
-//! Independent framing fixtures and the gates before an encoder runs (#1057).
+//! Framing and the gates before a borrow or encoder runs (#1057, #1058).
 
 use std::fmt;
 
@@ -122,8 +122,16 @@ fn bad_domains_missing_keys_and_other_strategies_skip_the_encoder() {
     assert_eq!(project::<_, Substitute>(&ctx, &id).into_text(), "<request>");
     assert_eq!(render(&ctx, &Id::<0>(Input::Forbidden)), REDACTED);
     let mut inherited = ExecutionKey::fixed([7; 32]);
+    assert!(inherited.access(Id::<0>::DOMAIN).is_none());
+    assert!(inherited.access(Id::<1>::DOMAIN).is_some());
+    assert_eq!(
+        inherited
+            .access("test/other/v1")
+            .and_then(|access| access.tag(&id)),
+        None
+    );
     inherited.process_id = inherited.process_id.wrapping_add(1);
-    assert_eq!(inherited.access().and_then(|key| key.tag(&id)), None);
+    assert!(inherited.access(Id::<1>::DOMAIN).is_none());
     for domain in ["", "abc", "/v1", " /v1", "x/v", "x/v0", "x/v1\n"] {
         assert!(!valid_domain(domain));
     }

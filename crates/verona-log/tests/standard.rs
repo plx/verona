@@ -95,34 +95,45 @@ fn numeric_wrappers_preserve_signed_width_and_masking() {
 }
 
 #[test]
-fn missing_key_stops_before_borrowing_an_owned_cow() {
-    struct Id;
+fn a_missing_key_or_invalid_domain_stops_before_borrowing_an_owned_cow() {
+    struct Id<const VALID: bool>;
     struct Owned;
-    impl ToOwned for Id {
+    impl<const VALID: bool> ToOwned for Id<VALID> {
         type Owned = Owned;
         fn to_owned(&self) -> Owned {
             Owned
         }
     }
-    impl std::borrow::Borrow<Id> for Owned {
-        fn borrow(&self) -> &Id {
-            panic!("borrowed without a key")
+    impl<const VALID: bool> std::borrow::Borrow<Id<VALID>> for Owned {
+        fn borrow(&self) -> &Id<VALID> {
+            panic!("borrowed without a usable key and domain")
         }
     }
-    impl Loggable for Id {
+    impl<const VALID: bool> Loggable for Id<VALID> {
         type Policy = Rules<verona_log::policy::Sensitive, verona_log::policy::Correlate>;
         fn write_visible(&self, _: &mut Visible<'_>) -> RenderResult {
             panic!("hidden")
         }
     }
-    impl CorrelationInput for Id {
-        const DOMAIN: &'static str = "test/wrapped/v1";
+    impl<const VALID: bool> CorrelationInput for Id<VALID> {
+        const DOMAIN: &'static str = if VALID {
+            "test/wrapped/v1"
+        } else {
+            "unversioned"
+        };
         fn encode(&self, _: &mut CorrelationWriter<'_>) -> RenderResult {
-            panic!("no key")
+            panic!("invalid correlation request")
         }
     }
-    let id = Cow::<Id>::Owned(Owned);
+    let id = Cow::<Id<true>>::Owned(Owned);
     assert_eq!(render(&Context::strict(), &id), REDACTED);
+    #[cfg(feature = "test-support")]
+    {
+        let keyed = verona_log::TestContext::strict_with_key([7; 32]);
+        let invalid = Wrapping(Rc::new(Cow::<Id<false>>::Owned(Owned)));
+        assert_eq!(render(&keyed, &invalid), REDACTED);
+        assert_eq!(verona_log::render_as!(keyed, sensitive!(id)), REDACTED);
+    }
 }
 
 #[test]

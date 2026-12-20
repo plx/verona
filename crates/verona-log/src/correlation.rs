@@ -36,15 +36,21 @@ impl ExecutionKey {
         }
     }
 
-    pub(crate) fn access(&self) -> Option<Access<'_>> {
-        (self.process_id == std::process::id()).then_some(Access(self))
+    pub(crate) fn access(&self, domain: &'static str) -> Option<Access<'_>> {
+        (self.process_id == std::process::id() && valid_domain(domain)).then_some(Access {
+            execution: self,
+            domain,
+        })
     }
 }
 
 // Acquire this before following any wrapper, including a Cow whose
 // owned form supplies its own Borrow implementation.
 #[expect(unnameable_types, reason = "only the projection may grant access")]
-pub struct Access<'a>(&'a ExecutionKey);
+pub struct Access<'a> {
+    execution: &'a ExecutionKey,
+    domain: &'static str,
+}
 
 impl fmt::Debug for Access<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -54,13 +60,13 @@ impl fmt::Debug for Access<'_> {
 
 impl Access<'_> {
     pub(crate) fn tag<T: CorrelationInput + ?Sized>(&self, value: &T) -> Option<String> {
-        if !valid_domain(T::DOMAIN) {
+        if self.domain != T::DOMAIN {
             return None;
         }
 
-        let mut hasher = Zeroizing::new(Hasher::new_keyed(self.0.key.expose_secret()));
+        let mut hasher = Zeroizing::new(Hasher::new_keyed(self.execution.key.expose_secret()));
         frame(&mut hasher, PURPOSE);
-        frame(&mut hasher, T::DOMAIN.as_bytes());
+        frame(&mut hasher, self.domain.as_bytes());
         let mut writer = CorrelationWriter {
             sink: &mut |bytes| {
                 frame(&mut hasher, bytes);

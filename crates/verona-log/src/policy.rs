@@ -118,7 +118,8 @@ pub(crate) fn tag<T: Loggable + ?Sized, R>(context: &Context, value: &T) -> Opti
 where
     T::Policy: Permits<T, R>,
 {
-    correlate::<T, R>(&context.key()?.access()?, value)
+    let domain = <T::Policy as sealed::Proof<T, R>>::DOMAIN?;
+    correlate::<T, R>(&context.key()?.access(domain)?, value)
 }
 
 fn correlate<T: Loggable + ?Sized, R>(access: &Access<'_>, value: &T) -> Option<String>
@@ -360,6 +361,7 @@ mod sealed {
         type ForSequence<C: ?Sized>: Policy<C>;
         const APPROVED: Classification;
         const HIDDEN: &'static str;
+        const DOMAIN: Option<&'static str>;
 
         fn correlate(access: &Access<'_>, value: &T) -> Option<String>
         where
@@ -389,6 +391,7 @@ mod sealed {
 
     trait Available<T: ?Sized> {
         const HIDDEN: &'static str;
+        const DOMAIN: Option<&'static str> = None;
 
         fn correlate(_: &Access<'_>, _: &T) -> Option<String> {
             None
@@ -401,8 +404,9 @@ mod sealed {
         const HIDDEN: &'static str = T::PLACEHOLDER;
     }
     impl<T: CorrelationInput + ?Sized> Available<T> for Correlate {
-        // Without a process key, fail closed before invoking the encoder.
+        // Check the key and domain before following even the first wrapper.
         const HIDDEN: &'static str = REDACTED;
+        const DOMAIN: Option<&'static str> = Some(T::DOMAIN);
 
         fn correlate(access: &Access<'_>, value: &T) -> Option<String> {
             access.tag(value)
@@ -425,6 +429,7 @@ mod sealed {
         type Output = Rules<V::End, S::End, B>;
         type ForSequence<C: ?Sized> = Rules<B, Mask, B>;
         const HIDDEN: &'static str = <S::End as Available<T>>::HIDDEN;
+        const DOMAIN: Option<&'static str> = <S::End as Available<T>>::DOMAIN;
         const APPROVED: Classification = Classification {
             visibility: V::End::VALUE,
             strategy: S::End::VALUE,
@@ -444,6 +449,7 @@ mod sealed {
                 type Output = <T::Policy as Permits<T, R>>::Applied;
                 type ForSequence<C: ?Sized> = <T::Policy as Policy<T>>::Sequence<C>;
                 const HIDDEN: &'static str = <T::Policy as Proof<T, R>>::HIDDEN;
+                const DOMAIN: Option<&'static str> = <T::Policy as Proof<T, R>>::DOMAIN;
                 const APPROVED: Classification = <T::Policy as Permits<T, R>>::CLASS;
 
                 fn correlate(access: &Access<'_>, $value: &$ty) -> Option<String> {

@@ -358,23 +358,25 @@ impl<'a> Visible<'a> {
     // even when subsequent child writes would be ignored.
     pub(crate) fn entries<T: Loggable>(
         &mut self,
-        items: impl ExactSizeIterator<Item = T>,
+        mut items: impl ExactSizeIterator<Item = T>,
     ) -> RenderResult {
         if items.len() == 0 {
             return self.text("[]");
         }
         self.delimited("[", "]", |out| {
-            let truncated = items.len() > MAX_CHILDREN;
-            for (index, item) in items.take(MAX_CHILDREN).enumerate() {
-                if !out.active()? {
-                    return Ok(());
-                }
+            let count = items.len();
+            for index in 0..count.min(MAX_CHILDREN) {
                 if index != 0 {
                     out.text(", ")?;
                 }
-                out.child(&item)?;
+                // Even one next() can scan many empty hash buckets.
+                if !out.reserve_child()? {
+                    return Ok(());
+                }
+                let item = items.next().ok_or(fmt::Error)?;
+                out.write_child::<T, Inherit>(&item)?;
             }
-            if truncated {
+            if count > MAX_CHILDREN {
                 out.text(", ")?;
                 out.text(ELLIPSIS)?;
             }
@@ -395,8 +397,15 @@ impl<'a> Visible<'a> {
     where
         T::Policy: Permits<T, R>,
     {
+        if self.reserve_child()? {
+            self.write_child::<T, R>(value)?;
+        }
+        Ok(())
+    }
+
+    fn reserve_child(&mut self) -> Result<bool, fmt::Error> {
         if !self.active()? {
-            return Ok(());
+            return Ok(false);
         }
         self.output.flush_scalar();
         if self.output.text.len() == MESSAGE_BYTES || self.output.visits == MAX_VISITS {
@@ -408,11 +417,19 @@ impl<'a> Visible<'a> {
         } else {
             self.children += 1;
             self.output.visits += 1;
-            if let Some(sentinel) = hidden::<T, R>(self.context, value) {
-                self.output.append(&sentinel);
-            } else {
-                Visible::write(self.context, self.output, self.depth + 1, value)?;
-            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn write_child<T: Loggable + ?Sized, R>(&mut self, value: &T) -> RenderResult
+    where
+        T::Policy: Permits<T, R>,
+    {
+        if let Some(sentinel) = hidden::<T, R>(self.context, value) {
+            self.output.append(&sentinel);
+        } else {
+            Visible::write(self.context, self.output, self.depth + 1, value)?;
         }
         Ok(())
     }
@@ -426,12 +443,54 @@ fn control(ch: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inherit, Projected, project};
+    use std::cell::Cell;
+
+    use super::{Inherit, MAX_VISITS, MESSAGE_BYTES, Output, Projected, project};
     use crate::{
         Context, Loggable, RenderResult, Visible,
         policy::{Keep, Public, Request, Rules, SensitiveMask, WithReason},
         render,
     };
+
+    #[test]
+    fn a_collection_checks_each_remaining_budget_before_advancing() {
+        struct Probe(Cell<usize>);
+        impl Loggable for Probe {
+            type Policy = Rules<Public>;
+
+            fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+                out.entries(
+                    [false; 3]
+                        .into_iter()
+                        .inspect(|_| self.0.set(self.0.get() + 1)),
+                )
+            }
+        }
+
+        for (bytes_left, visits_left, expected) in [
+            (20, 3, 3),
+            (20, 1, 1),
+            (20, 0, 0),
+            (1, 3, 0),
+            (3, 3, 1),
+            (6, 3, 1),
+            (8, 3, 1),
+            (9, 3, 2),
+        ] {
+            let mut output = Output {
+                text: "x".repeat(MESSAGE_BYTES - bytes_left),
+                visits: MAX_VISITS - visits_left,
+                ..Output::default()
+            };
+            let probe = Probe(Cell::new(0));
+            Visible::write(&Context::strict(), &mut output, 1, &probe).unwrap();
+            assert_eq!(
+                probe.0.get(),
+                expected,
+                "{bytes_left} bytes and {visits_left} visits left"
+            );
+        }
+    }
 
     struct Pair<'a>(&'a str);
 
