@@ -654,6 +654,9 @@ converts with `as_digest` and `From`, never by copying bytes.
   approval mode is set on its own (`DecisionKind`,
   `crates/verona-model/src/control.rs`, spec 7); or a decision model's
   answer at a decision point (`crates/verona-decision/src/mode.rs`).
+- **Decision context** (`Context` in `crates/verona-core/src/decisions/context.rs`)
+  holds the capped sections and omission information captured for a decision
+  backend. The [logging context](#logging) controls privacy during rendering.
 - **Dialect**: the wire format an adapter speaks for a model (`WireDialect`,
   `crates/verona-provider/src/adapter.rs`), which an invocation input
   records in the journal as `verona_model::invocation::WireDialect`
@@ -1012,6 +1015,7 @@ by line, so every row keeps this format:
 | Skill name | `SkillName` | `crates/verona-skills/src/skill.rs` |  | normalized to NFKC; 1 to 64 lowercase letters, digits and single inner hyphens, such as `review-notes` |  |
 | Slash command name, without the leading slash | `CommandName` | `crates/verona-commands/src/command.rs` |  | not empty, with no `/`, `\` or whitespace, such as `review` or `maintenance:describe` |  |
 | Name that selects a child agent profile | `AgentName` | `crates/verona-commands/src/agent.rs` |  | not empty, with no `/`, `\` or whitespace, such as `auditor` |  |
+| Material captured for a decision backend | `Context` | `crates/verona-core/src/decisions/context.rs` |  |  |  |
 | Decision point key | `DecisionPointKey` | `crates/verona-decision/src/mode.rs` |  | not empty, with no whitespace, such as `stop_check` |  |
 | Cutoff that a probability or a confidence has to reach | `Threshold` | `crates/verona-decision/src/mode.rs` |  | a number from 0 to 1 |  |
 | Probability and confidence cutoffs of an offline approval policy | `Cutoffs` | `crates/verona-decision/src/eval/policy.rs` |  | a two-element array, `[probability, confidence]` |  |
