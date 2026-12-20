@@ -22,16 +22,16 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Authorize file access only with `PathPolicy::check` or
   `check_after_unlink`; the matcher does no I/O. Only they make a
   `CheckedPath`, whose fields stay private.
-- Add a new `ContentBlock` variant that carries outside content to
-  `Authority::of` (`crates/verona-permissions/src/provenance.rs`) by hand:
-  its `_` arm hides it from the compiler.
+- Keep `Authority::of` (`crates/verona-permissions/src/provenance.rs`)
+  exhaustive over `ContentBlock`. Check new opaque provider items for
+  outside content too.
 - `Rule`, `RememberedRule` and the trust record are stored: a new field is
   `#[serde(default)]`. `ApprovalFiles::persist` blocks on a file lock, so
   async code calls it from `spawn_blocking`.
 - A new `RememberScope`, `Layer` or `ApprovalSource` variant also changes
   its `verona-protocol` mirror and the `verona-core` conversions.
-- A Claude tool name covers every Verona tool that does the same thing.
-  Today a bare `Edit` covers only `edit` (`builtin_name`, #744).
+- Keep the Claude tool groups in `crates/verona-permissions/src/claude.rs`.
+  Use `rule_tools` for permission rules and `builtin_tools` for agent lists.
 - Keep `Layer::Managed`, `Ceiling` and their matcher branches: they are
   reserved for #138, though no settings source fills them.
 

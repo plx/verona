@@ -30,12 +30,12 @@ to `verona-store`.
   the bytes again, and a read limit comes from the constant the writer
   checks, as `open_object` caps header lines at `MediaType::MAX_LEN`
   (PR #303). ([GLOSSARY.md](GLOSSARY.md))
-- A new event kind is handled wherever the store reads events by kind.
-  `Edges::event` (`src/bundle/edges.rs`) names every `Payload` variant, so
-  the compiler asks; an `ObjectRef` it does not follow is left out of an
-  exported bundle. `ModelIndexer::facts` (`src/catalog.rs`) and
-  `index_event` (`src/search/index.rs`) end in `_ =>`, so check them by
-  hand. A change to a bundle `Record` raises `VERSION` in `src/bundle.rs`.
+- `Edges::event` (`src/bundle/edges.rs`), `ModelIndexer::facts`
+  (`src/catalog.rs`) and `index_event` (`src/search/index.rs`) each name
+  every `Payload` variant. For a new kind, which objects belong in the
+  bundle, which facts in the catalog and which records in archive search?
+  The bundle omits any `ObjectRef` the edge traversal skips. A change to
+  a bundle `Record` raises `VERSION` in `src/bundle.rs`.
 - Times and ids come from the caller's clock and id generator, and new APIs
   take `SessionId`, `EventId` and `Timestamp`. The store's own lifecycle
   events (`commit_lifecycle`, `src/sessions.rs`) take the `ProjectStore`'s

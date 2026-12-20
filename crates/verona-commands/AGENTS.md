@@ -8,10 +8,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `Registry`, MCP prompt registration and the Claude Code import of both.
 - Rendering is `verona-prompt`'s (`TemplateRef`, its strict environment);
   granting `tool_grants` is `verona-core`'s (`CommandGrant`).
-- Which Verona tools a Claude tool name covers is defined once, in
-  `verona_permissions::claude`. Today
-  `crates/verona-commands/src/claude/tools.rs` keeps its own list, and a
-  disallowed `Edit` leaves `apply_patch` (#744).
+- In `crates/verona-commands/src/claude/tools.rs` use
+  `verona_permissions::claude::builtin_tools` for agent tool lists and
+  `rule_tools` for `allowed-tools`.
 - Qualified tool names and their grammar are `verona-tools`'. Today
   `crates/verona-commands/src/registry.rs` and `claude/tools.rs` spell
   `mcp__` by hand, and `valid_part` accepts server names that

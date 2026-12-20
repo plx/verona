@@ -41,12 +41,12 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   [registration key](../../GLOSSARY.md#provider).
 - **Claude import**: `claude::command` and `claude::agent`
   (`crates/verona-commands/src/claude.rs`) read Claude Code files into the
-  same types and return them as `Imported` with `warnings`. Tool lists go
-  through `verona_permissions::claude::builtin_name`: `Agent` and `Task`
-  become `child_spawn`, `child_send` and `child_wait`, a denied `Edit` adds
-  `multi_edit`, and a denied `Read` adds `view_image`
-  (`crates/verona-commands/src/claude/tools.rs`). The permission importer maps
-  `Edit` differently; #744 defines each group once for both.
+  same types and return them as `Imported` with `warnings`.
+  `crates/verona-commands/src/claude/tools.rs` maps `Agent` and `Task` to
+  `child_spawn`, `child_send` and `child_wait`. It calls
+  `verona_permissions::claude::builtin_tools` for agent lists and
+  `rule_tools` for command permissions. See the
+  [tool groups](README.md#claude-code-compatibility).
 - **MCP prompt**: a prompt a connected server advertises (`Prompt`,
   `crates/verona-commands/src/registry/mcp.rs`). Its `Role` is the prompt
   message author, not a model role.

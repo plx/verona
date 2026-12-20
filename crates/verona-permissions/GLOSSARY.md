@@ -50,8 +50,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   grant.
 - **Untrusted observations**: `Authority::of`
   (`crates/verona-permissions/src/provenance.rs`) marks tool results,
-  server tool results and documents untrusted by block shape, never by
-  text. `Observations` says whether a request holds any. A rule with
+  server tool results, OpenAI web search items and documents untrusted by
+  block shape. `Observations` says whether a request holds any. A rule with
   `when_untrusted` applies only then, and must ask or deny.
 - **MCP description id**: `Rule.mcp_description_id` and `McpDescription.id`, a
   `McpDescriptionId` (`crates/verona-types/src/fingerprint.rs`) naming one MCP
@@ -74,6 +74,6 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Claude rule import**: `import_rules`
   (`crates/verona-permissions/src/claude.rs`) translates Claude Code
   permission strings and rejects a list with any unsupported entry.
-  `builtin_name` maps tool names, such as `Bash` to `shell`. `Edit(path)`
-  covers `edit`, `multi_edit`, `write` and `apply_patch`; `verona-commands`
-  maps `Edit` differently, and #744 defines each group once for both.
+  `builtin_tools` maps agent tool names, such as `Bash` to `shell`.
+  `rule_tools` maps permission names. Both `Edit` and `Edit(path)`
+  cover `edit`, `multi_edit`, `write` and `apply_patch` in permission rules.
