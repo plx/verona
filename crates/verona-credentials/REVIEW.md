@@ -12,10 +12,10 @@ to `verona-credentials`.
   blank value counts as absent, and a configured source that fails stops
   the chain with an error instead of falling through. A new source adds a
   `KeySource` variant.
-- A key stays in `ApiKey` from where it enters until a request header or a
+- A key stays in `verona_types::secret::Secret` until a request header or a
   child's environment. A copy made while trimming is zeroed (`non_blank`).
   Today the OAuth `Record` holds its tokens as `String`, zeroed only in its
-  `Drop`, and callers copy keys into the provider `Secret` (#755).
+  `Drop` (#755).
 - Stored names stay byte-identical, or every stored credential is lost:
   the keychain service `org.verona.credentials.<BLAKE3 of the canonical
   directory>` (`Directory::open`), the `backend` markers `keychain-v1` and

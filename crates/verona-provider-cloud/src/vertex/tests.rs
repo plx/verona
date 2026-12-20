@@ -17,11 +17,12 @@ use verona_content::{
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{Change, Secret},
+    adapter::Change,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::ProxyConfig,
     request::{Provenance, RequestItem, ToolDefinition, ToolLoad},
 };
+use verona_types::secret::Secret;
 use verona_types::{BilledTokens, MediaType};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,

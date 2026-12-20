@@ -73,8 +73,8 @@
 //!
 //! A type that holds a secret never derives `Debug`, and implements neither
 //! `Debug` nor `Display` in a way that shows the value. Neither macro here is
-//! for secrets: both derive `Debug`, and both display the value. The
-//! workspace's secret type arrives with #755.
+//! for secrets: both derive `Debug`, and both display the value. Use
+//! [`secret::Secret`] for a credential.
 
 mod byte_size;
 pub use byte_size::{ApproximateByteSize, ByteSize};
@@ -130,6 +130,8 @@ pub use provider::{
 
 mod role;
 pub use role::RoleId;
+
+pub mod secret;
 
 pub mod time;
 

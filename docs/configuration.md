@@ -20,6 +20,10 @@ Run `verona credentials add openai` to enter a key at a hidden terminal prompt. 
 
 Each Verona home selects its store when you first add a credential. macOS uses Keychain Services. Linux uses Secret Service. On a headless Linux host without a session bus or an available Secret Service, Verona reports that it saved the credential in a private file. That directory uses mode `0700` and its records use mode `0600`. The home keeps using its selected backend when reopened.
 
+A Rust host that supplies an API key or bearer token directly must use a
+nonblank `verona_types::secret::Secret`. For an Anthropic proxy that adds
+its own credentials, pass `Credentials::None`.
+
 ## OAuth sign-in
 
 Leave the browser sign-in command running while you follow its link.

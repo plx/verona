@@ -132,6 +132,7 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
+use verona_types::secret::{ExposeSecret, Secret};
 use verona_types::{ANTHROPIC_NAMESPACE, AdapterId, BindingNamespace, ModelId};
 
 use crate::error::{LowerError, ProviderError};
@@ -528,32 +529,8 @@ pub enum Change {
     },
 }
 
-/// A secret value, such as an API key. Its `Debug` output hides the value.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(String);
-
-impl Secret {
-    /// Wrap a secret.
-    #[must_use]
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    /// The secret itself. Keep it out of logs.
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(..)")
-    }
-}
-
 /// Credentials for one request. The adapter decides how to present them.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub enum Credentials {
     /// No credentials, for local servers that need none.
     #[default]
@@ -577,8 +554,8 @@ pub fn registration_fingerprint(
     let scope = adapter.deployment_scope()?;
     let (kind, secret) = match credential {
         Credentials::None => (b"none".as_slice(), ""),
-        Credentials::ApiKey(secret) => (b"api_key".as_slice(), secret.expose()),
-        Credentials::BearerToken(secret) => (b"bearer".as_slice(), secret.expose()),
+        Credentials::ApiKey(secret) => (b"api_key".as_slice(), secret.expose_secret()),
+        Credentials::BearerToken(secret) => (b"bearer".as_slice(), secret.expose_secret()),
     };
     let key = blake3::derive_key("Verona provider health registration v1", secret.as_bytes());
     let mut hash = blake3::Hasher::new_keyed(&key);
@@ -721,13 +698,14 @@ mod tests {
 
     #[test]
     fn secrets_stay_out_of_debug_output() {
-        let credentials = Credentials::ApiKey(Secret::new("sk-very-secret"));
-        let shown = format!("{credentials:?}");
-        assert!(!shown.contains("sk-very-secret"), "{shown}");
-        let Credentials::ApiKey(secret) = credentials else {
-            unreachable!()
-        };
-        assert_eq!(secret.expose(), "sk-very-secret");
+        for credentials in [
+            Credentials::ApiKey(Secret::new("sk-very-secret")),
+            Credentials::BearerToken(Secret::new("sk-very-secret")),
+        ] {
+            let shown = format!("{credentials:?}");
+            assert!(shown.contains(verona_types::secret::REDACTED));
+            assert!(!shown.contains("sk-very-secret"));
+        }
     }
 
     #[tokio::test]

@@ -566,29 +566,21 @@ converts with `as_digest` and `From`, never by copying bytes.
   access or refresh token. No secret type shows its value through `Display`
   or `Debug`, and a secret never sits in a `String` field of a type that
   derives `Debug` (AGENTS.md).
-- `ApiKey` (`crates/verona-credentials/src/secret.rs`) holds keys and tokens
-  in `verona-credentials`. It wraps `secrecy::SecretString`, so its memory is
-  zeroed on drop. `Debug` prints `ApiKey([REDACTED])`, `Display` prints
-  `[REDACTED]`, it has no `Serialize`, and reading it takes `expose_secret()`.
-- `Secret` (`crates/verona-provider/src/adapter.rs`) holds the key or token
-  in `Credentials::ApiKey` and `Credentials::BearerToken`. It wraps a plain
-  `String` that is not zeroed. `Debug` prints `Secret(..)`, it has no
-  `Display`, and reading it takes `expose()`. Converting an `ApiKey` copies
-  the value into it (`crates/verona-core/src/roles.rs`,
-  `crates/verona-provider-anthropic/src/client.rs`).
+- `Secret` (`crates/verona-types/src/secret.rs`) carries a key or token from
+  resolution to `Credentials::ApiKey` or `Credentials::BearerToken`. Its
+  `secrecy::SecretString` zeroes its storage on drop. Read it through
+  `ExposeSecret::expose_secret`. It implements neither `Display` nor
+  `Serialize`. Its `Debug` prints the shared `REDACTED` marker, `[REDACTED]`.
+- `CredentialHeader` (`crates/verona-provider/src/http.rs`) builds a sensitive
+  header from a nonblank secret, either raw or with the `Bearer ` prefix.
 - The OAuth `Record` (`crates/verona-credentials/src/oauth.rs`) holds tokens
   in `String` fields that it zeroes on drop, and does not implement `Debug`.
 - The cassette `Redactor` (`crates/verona-testkit/src/cassette.rs`) holds
   `secrets: Vec<String>`. Its manual `Debug` shows only the secret count
   for that field.
-- Three files define `REDACTED = "[REDACTED]"`:
-  `crates/verona-credentials/src/secret.rs`,
-  `crates/verona-telemetry/src/init.rs` and
-  `crates/verona-testkit/src/cassette.rs`.
 - `string_id!` and `validated_string!` are not for secrets: both derive
   `Debug` and display the value.
-- #755 replaces `ApiKey` and `Secret` with one secret type in `verona-types`,
-  and the three scrubbers with one.
+- #755 tracks the remaining work on OAuth records and the three scrubbers.
 
 ### Error messages and chains
 
@@ -987,8 +979,8 @@ by line, so every row keeps this format:
 | Wall-clock instant | `Timestamp` | `crates/verona-types/src/time.rs` |  | a number: milliseconds since the Unix epoch, UTC |  |
 | Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
 | An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |
-| Credential secret in verona-credentials | `ApiKey` | `crates/verona-credentials/src/secret.rs` |  | never the value; `Display` prints `[REDACTED]` | #755 |
-| Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
+| Provider key or bearer token | `Secret` | `crates/verona-types/src/secret.rs` |  | no `Display` or `Serialize` |  |
+| Credential header scheme | `CredentialHeader` | `crates/verona-provider/src/http.rs` |  |  |  |
 | Name a stored credential or OAuth grant is filed under | `CredentialName` | `crates/verona-credentials/src/keychain.rs` |  | 1 to 120 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit, such as `openai` |  |
 | Hook handler name | `HandlerName` | `crates/verona-hooks/src/handler.rs` |  | any nonblank string, preserved exactly and unique per hook point |  |
 | Skill name | `SkillName` | `crates/verona-skills/src/skill.rs` |  | normalized to NFKC; 1 to 64 lowercase letters, digits and single inner hyphens, such as `review-notes` |  |

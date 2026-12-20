@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
-use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, Secret};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter};
 use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
@@ -37,6 +37,7 @@ use verona_provider::request::{
 use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
 use verona_provider_anthropic::error::REQUEST_TOO_LARGE;
 use verona_provider_anthropic::wire::API_VERSION;
+use verona_types::secret::Secret;
 use verona_types::{BilledTokens, ReasoningEffort};
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -461,10 +462,15 @@ async fn a_request_lowered_elsewhere_is_refused_before_sending() {
     assert_eq!(variant(&error), "invalid_request");
     assert!(!format!("{error} {error:?}").contains(SECRET));
 
-    let broken = Credentials::ApiKey(Secret::new(format!("{SECRET}\n")));
-    let error = only_error(collect(&client, hello(&client), broken).await);
-    assert_eq!(variant(&error), "invalid_request");
-    assert!(!format!("{error} {error:?}").contains(SECRET));
+    for broken in [
+        Credentials::ApiKey(Secret::new(format!("{SECRET}\n"))),
+        Credentials::ApiKey(Secret::new("  ")),
+        Credentials::BearerToken(Secret::new("")),
+    ] {
+        let error = only_error(collect(&client, hello(&client), broken).await);
+        assert_eq!(variant(&error), "invalid_request");
+        assert!(!format!("{error} {error:?}").contains(SECRET));
+    }
 }
 
 /// A streamed tool call, its result sent back, and the final answer: two

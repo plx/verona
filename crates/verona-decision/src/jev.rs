@@ -9,15 +9,13 @@ use async_trait::async_trait;
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use tokio::time::{Instant, timeout_at};
 use verona_config::{load::Config, schema::DECISION};
-use verona_credentials::{
-    resolve::{CredentialResolver, EnvSource},
-    secret::{ApiKey, ExposeSecret},
-};
+use verona_credentials::resolve::{CredentialResolver, EnvSource};
 use verona_provider::{
-    adapter::{Credentials, Secret},
+    adapter::Credentials,
     http::{BodyError, HttpClient, HttpConfig, HttpError},
     ratelimit::{QuotaScope, TokenBudget},
 };
+use verona_types::secret::{ExposeSecret, Secret};
 use verona_types::{Millis, Usd};
 
 use crate::{
@@ -74,7 +72,7 @@ pub enum JevError {
 pub struct JevBackend {
     http: HttpClient,
     endpoint: String,
-    key: ApiKey,
+    key: Secret,
     timeout: Duration,
 }
 
@@ -84,7 +82,7 @@ impl JevBackend {
     /// # Errors
     ///
     /// Rejects a blank key or a transport setup failure.
-    pub fn new(config: JevConfig, key: ApiKey) -> Result<Self, JevError> {
+    pub fn new(config: JevConfig, key: Secret) -> Result<Self, JevError> {
         if key.is_blank() {
             return Err(JevError::Credential);
         }
@@ -108,7 +106,7 @@ impl JevBackend {
     /// Returns an error if the replay transport cannot be constructed.
     #[cfg(feature = "replay")]
     pub fn for_replay(port: u16) -> Result<Self, JevError> {
-        let mut client = Self::new(JevConfig::default(), ApiKey::new("replay-only"))?;
+        let mut client = Self::new(JevConfig::default(), Secret::new("replay-only"))?;
         (client.http, client.endpoint) =
             system_one::replay(ENDPOINT, port).map_err(|_| JevError::Http)?;
         Ok(client)
@@ -172,7 +170,7 @@ impl JevBackend {
             .execute_model(
                 request,
                 QuotaScope::new("openrouter"),
-                Credentials::ApiKey(Secret::new(key)),
+                Credentials::ApiKey(self.key.clone()),
                 budget,
             )
             .await

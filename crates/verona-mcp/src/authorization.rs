@@ -13,14 +13,12 @@ use rmcp::transport::{
 };
 use tokio::sync::{Mutex, oneshot};
 use url::Url;
-use verona_credentials::{
-    oauth::{
-        OAuthError,
-        mcp::{ClientMetadata, McpError, ServerMetadata, Target, TokenStore},
-    },
-    secret::{ApiKey, ExposeSecret},
+use verona_credentials::oauth::{
+    OAuthError,
+    mcp::{ClientMetadata, McpError, ServerMetadata, Target, TokenStore},
 };
 use verona_tools::result::ToolError;
+use verona_types::secret::{ExposeSecret, Secret};
 
 type Presentation = dyn Fn(&Url) -> Result<(), OAuthError> + Send + Sync;
 
@@ -126,7 +124,7 @@ impl AuthorizedEndpoint {
         &self.0.url
     }
 
-    async fn stored(&self) -> Result<Option<ApiKey>, Failure> {
+    async fn stored(&self) -> Result<Option<Secret>, Failure> {
         let settings = self.0.clone();
         match tokio::task::spawn_blocking(move || settings.store.access_token(&settings.target))
             .await
@@ -140,9 +138,9 @@ impl AuthorizedEndpoint {
     async fn replace(
         &self,
         generation: u64,
-        rejected: Option<&ApiKey>,
+        rejected: Option<&Secret>,
         extra_scopes: Vec<String>,
-    ) -> Result<ApiKey, Failure> {
+    ) -> Result<Secret, Failure> {
         let mut current = self.0.generation.clone().lock_owned().await;
         let replacement = self.stored().await?.filter(|token| {
             *current != generation

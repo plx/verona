@@ -4,9 +4,10 @@ use std::borrow::Cow;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde_json::Value;
-use verona_telemetry::init::{REDACTED, Redact, SecretList};
+use verona_telemetry::init::{Redact, SecretList};
 use verona_tools::result::{ClientRendering, ToolContent, ToolResult};
 use verona_types::MediaType;
+use verona_types::secret::REDACTED;
 
 pub(super) fn result(secrets: &SecretList, mut output: ToolResult) -> ToolResult {
     if secrets.is_empty() {

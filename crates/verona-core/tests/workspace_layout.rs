@@ -79,11 +79,17 @@ const TESTKIT: &str = "verona-testkit";
 const TYPES_CRATE: &str = "verona-types";
 
 /// Dependencies of any kind that `verona-types` may use. None of them does
-/// I/O, and none is in the workspace. A later issue that needs another
-/// no-I/O dependency here (for example `secrecy`) adds it to this
-/// list in its own PR. `serde_json` and `toml` are dev-dependencies, for the
-/// JSON and TOML round-trip tests.
-const TYPES_ALLOWED: &[&str] = &["blake3", "serde", "serde_json", "thiserror", "toml", "url"];
+/// I/O, and none is in the workspace. `secrecy` zeroes credential storage
+/// on drop. `serde_json` and `toml` are dev-dependencies for round-trip tests.
+const TYPES_ALLOWED: &[&str] = &[
+    "blake3",
+    "secrecy",
+    "serde",
+    "serde_json",
+    "thiserror",
+    "toml",
+    "url",
+];
 
 /// `[workspace.dependencies]` entries that no member uses, each with the
 /// reason it stays. Cargo's `unused_workspace_dependencies` lint cannot exempt

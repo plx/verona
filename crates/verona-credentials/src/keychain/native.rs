@@ -5,13 +5,13 @@
 use std::collections::HashMap;
 
 use super::{CredentialName, StoreError};
-use crate::secret::{ApiKey, ExposeSecret};
 use keyring::v1::{Entry, Error};
+use verona_types::secret::{ExposeSecret, Secret};
 
 pub(super) trait Native: Send + Sync {
     fn service_available(&self) -> bool;
-    fn set(&self, service: &str, name: &CredentialName, value: &ApiKey) -> Result<(), StoreError>;
-    fn get(&self, service: &str, name: &CredentialName) -> Result<Option<ApiKey>, StoreError>;
+    fn set(&self, service: &str, name: &CredentialName, value: &Secret) -> Result<(), StoreError>;
+    fn get(&self, service: &str, name: &CredentialName) -> Result<Option<Secret>, StoreError>;
     /// The names stored under `service`. A name that is not a valid
     /// [`CredentialName`] is [`StoreError::Name`].
     fn names(&self, service: &str) -> Result<Vec<CredentialName>, StoreError>;
@@ -31,15 +31,15 @@ impl Native for System {
         Entry::store_status().is_ok()
     }
 
-    fn set(&self, service: &str, name: &CredentialName, value: &ApiKey) -> Result<(), StoreError> {
+    fn set(&self, service: &str, name: &CredentialName, value: &Secret) -> Result<(), StoreError> {
         entry(service, name)?
             .set_password(value.expose_secret())
             .map_err(|_| StoreError::Keychain)
     }
 
-    fn get(&self, service: &str, name: &CredentialName) -> Result<Option<ApiKey>, StoreError> {
+    fn get(&self, service: &str, name: &CredentialName) -> Result<Option<Secret>, StoreError> {
         match entry(service, name)?.get_password() {
-            Ok(value) => Ok(Some(ApiKey::new(value))),
+            Ok(value) => Ok(Some(Secret::new(value))),
             Err(Error::NoEntry) => Ok(None),
             Err(_) => Err(StoreError::Keychain),
         }

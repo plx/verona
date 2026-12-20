@@ -19,7 +19,7 @@ use verona_provider::{
         WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
-    http::{HttpClient, HttpConfig, HttpError},
+    http::{CredentialHeader, CredentialHeaderError, HttpClient, HttpConfig, HttpError},
     request::CanonicalRequest,
 };
 use verona_types::ModelId;
@@ -216,12 +216,12 @@ impl ResponsesTransport {
             headers.insert("openai-project", project.clone());
         }
         if let Credentials::ApiKey(secret) | Credentials::BearerToken(secret) = credentials {
-            if secret.expose().trim().is_empty() {
-                return Err(invalid("empty bearer credential"));
-            }
-            let mut auth = HeaderValue::from_str(&format!("Bearer {}", secret.expose()))
-                .map_err(|_| invalid("invalid bearer credential"))?;
-            auth.set_sensitive(true);
+            let auth = CredentialHeader::Bearer
+                .build(secret)
+                .map_err(|error| match error {
+                    CredentialHeaderError::Blank => invalid("empty bearer credential"),
+                    CredentialHeaderError::Invalid(_) => invalid("invalid bearer credential"),
+                })?;
             headers.insert(AUTHORIZATION, auth);
         }
         self.http

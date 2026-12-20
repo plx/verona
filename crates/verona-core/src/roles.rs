@@ -17,10 +17,9 @@ use verona_config::layer::LayerData;
 use verona_config::load::{Config, ConfigError};
 use verona_config::schema::Schema;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource};
-use verona_credentials::secret::ExposeSecret;
 use verona_model::id::ObjectRef;
 use verona_model::refs::Timestamp;
-use verona_provider::adapter::{Credentials, ProviderAdapter, Secret};
+use verona_provider::adapter::{Credentials, ProviderAdapter};
 use verona_roles::config::{RolesConfigError, load_roles};
 use verona_roles::prefs::{
     ParamValue, ProviderPreferences, RolePreference, SessionOverride, Settings,
@@ -30,6 +29,7 @@ use verona_roles::resolve::{
     Resolver, ResolverInput,
 };
 use verona_roles::role::RoleDef;
+use verona_types::secret::ExposeSecret;
 use verona_types::{AdapterId, BilledTokens, ModelId, ProviderId, ReasoningEffort, RoleId};
 
 use crate::controls::{SessionSettings, SettingsError};
@@ -212,7 +212,7 @@ impl RoleProviders {
     pub fn register_secrets(&self, secrets: &verona_telemetry::init::SecretList) {
         for (role, _) in self.providers.values() {
             if let Credentials::ApiKey(key) | Credentials::BearerToken(key) = &role.credentials {
-                secrets.add_credential(key.expose());
+                secrets.add_credential(key.expose_secret());
             }
         }
     }
@@ -256,7 +256,7 @@ impl RoleProviders {
         key: verona_credentials::resolve::ResolvedKey,
     ) -> Option<RoleProvider> {
         let id = id.into();
-        let token = Secret::new(key.key.expose_secret());
+        let token = key.key;
         if let verona_credentials::resolve::KeySource::OAuth(account) = key.source {
             let prior = self.register(id.clone(), adapter, Credentials::BearerToken(token));
             self.oauth.insert(id, account);
@@ -815,7 +815,7 @@ mod tests {
                 .expect("available")
         );
         assert!(
-            matches!(&providers.get(&"anthropic".into()).expect("registered").credentials, Credentials::ApiKey(key) if key.expose() == "test-only")
+            matches!(&providers.get(&"anthropic".into()).expect("registered").credentials, Credentials::ApiKey(key) if key.expose_secret() == "test-only")
         );
         assert!(
             !providers
@@ -831,8 +831,8 @@ mod tests {
             keychain::CredentialStore,
             oauth::OAuthAccount,
             resolve::{KeySource, ResolvedKey},
-            secret::ApiKey,
         };
+        use verona_types::secret::Secret;
 
         let home = tempfile::tempdir().expect("isolated home");
         let layout = verona_config::paths::StorageLayout::under_home(home.path());
@@ -846,14 +846,14 @@ mod tests {
             id.clone(),
             run.alpha.clone(),
             ResolvedKey {
-                key: ApiKey::new("synthetic-stale-token"),
+                key: Secret::new("synthetic-stale-token"),
                 source: KeySource::OAuth(account.clone()),
             },
         );
         assert_eq!(run.agent.providers.oauth_account(&id), Some(account));
         assert!(matches!(
             &run.agent.providers.get(&id).expect("registration").credentials,
-            Credentials::BearerToken(secret) if secret.expose() == "synthetic-stale-token"
+            Credentials::BearerToken(secret) if secret.expose_secret() == "synthetic-stale-token"
         ));
 
         // An empty isolated home has no provisioned native account. Dispatch

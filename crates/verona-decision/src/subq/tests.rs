@@ -6,7 +6,7 @@ use verona_credentials::resolve::{CredentialsConfig, ProcessEnv};
 use verona_provider::http::ProxyConfig;
 use verona_testkit::cassette::{Cassette, CassetteConfig, Mode, RecordingServer, ReplayServer};
 
-fn fixture_backend(origin: &str, key: ApiKey) -> SubqBackend {
+fn fixture_backend(origin: &str, key: Secret) -> SubqBackend {
     // Only tests may override the pinned origin. Do not proxy loopback traffic.
     let mut backend = SubqBackend::new(SubqConfig::default(), key).unwrap();
     backend.http = HttpClient::single_request(HttpConfig {

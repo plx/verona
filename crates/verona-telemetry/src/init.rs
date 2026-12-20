@@ -62,15 +62,13 @@ use tracing_subscriber::layer::{Layer, Layered, SubscriberExt};
 use tracing_subscriber::registry::Registry;
 use tracing_subscriber::util::SubscriberInitExt;
 use verona_types::LOG_ENV_VAR;
+use verona_types::secret::REDACTED;
 
 /// The environment variable read when [`LOG_ENV_VAR`] is unset or empty.
 pub const FALLBACK_ENV_VAR: &str = "RUST_LOG";
 
 /// The target of every event that carries content. See [`record_content`].
 pub const CONTENT_TARGET: &str = "verona::content";
-
-/// The text that replaces a redacted secret.
-pub const REDACTED: &str = "[REDACTED]";
 
 /// The directives used when neither a flag nor an environment variable sets
 /// one.

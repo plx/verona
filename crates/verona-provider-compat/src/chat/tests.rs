@@ -10,11 +10,12 @@ use verona_content::{
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{Change, Secret},
+    adapter::Change,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::HttpStatusError,
     request::{RequestItem, SystemBlock, ToolChoice, ToolDefinition},
 };
+use verona_types::secret::Secret;
 use verona_types::{BilledTokens, BlockIndex};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,

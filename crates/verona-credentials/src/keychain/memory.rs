@@ -8,11 +8,11 @@ use std::{
     },
 };
 
-use super::{ApiKey, CredentialName, Native, StoreError};
+use super::{CredentialName, Native, Secret, StoreError};
 
 #[derive(Default)]
 pub(super) struct Memory {
-    entries: Mutex<BTreeMap<(String, CredentialName), ApiKey>>,
+    entries: Mutex<BTreeMap<(String, CredentialName), Secret>>,
     pub(super) reads: AtomicUsize,
     pub(super) locked: AtomicBool,
     pub(super) service_absent: AtomicBool,
@@ -23,7 +23,7 @@ impl Native for Memory {
         !self.service_absent.load(Ordering::SeqCst)
     }
 
-    fn set(&self, service: &str, name: &CredentialName, value: &ApiKey) -> Result<(), StoreError> {
+    fn set(&self, service: &str, name: &CredentialName, value: &Secret) -> Result<(), StoreError> {
         if self.locked.load(Ordering::SeqCst) {
             return Err(StoreError::Keychain);
         }
@@ -34,7 +34,7 @@ impl Native for Memory {
         Ok(())
     }
 
-    fn get(&self, service: &str, name: &CredentialName) -> Result<Option<ApiKey>, StoreError> {
+    fn get(&self, service: &str, name: &CredentialName) -> Result<Option<Secret>, StoreError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(self
             .entries

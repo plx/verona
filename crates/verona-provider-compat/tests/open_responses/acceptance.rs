@@ -13,11 +13,12 @@ use verona_content::{
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{Credentials, ProviderAdapter, Secret},
+    adapter::{Credentials, ProviderAdapter},
     event::StopReason,
     request::{CanonicalRequest, RequestItem, ToolDefinition},
 };
 use verona_provider_compat::responses::Feature;
+use verona_types::secret::Secret;
 
 use super::{client, send};
 

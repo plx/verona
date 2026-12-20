@@ -44,7 +44,7 @@ use std::time::Duration;
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use http::header::{HeaderMap, HeaderName, RETRY_AFTER};
+use http::header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderValue, RETRY_AFTER};
 use http::{Method, StatusCode};
 
 use crate::adapter::Credentials;
@@ -52,7 +52,48 @@ use crate::ratelimit::{
     QuotaScope, RateLimitError, RateLimitKey, RateLimits, Reservation, TokenBudget,
 };
 use crate::retry::Retryable;
+use verona_types::secret::{ExposeSecret, Secret};
 use verona_types::time::{Clock, SystemClock, Timestamp};
+
+/// How an adapter sends a credential in an HTTP header (#755).
+#[derive(Clone, Copy, Debug)]
+pub enum CredentialHeader {
+    /// Send the credential alone, for example in `x-api-key`.
+    Raw,
+    /// Prefix the credential with `Bearer ` for `Authorization`.
+    Bearer,
+}
+
+/// Why a credential cannot be sent as a header. Neither case carries the value.
+#[derive(Debug, thiserror::Error)]
+pub enum CredentialHeaderError {
+    /// Empty or whitespace-only credential.
+    #[error("blank credential")]
+    Blank,
+    /// The credential contains a character forbidden in a header.
+    #[error(transparent)]
+    Invalid(#[from] InvalidHeaderValue),
+}
+
+impl CredentialHeader {
+    /// Build a sensitive header, preserving the credential's exact text.
+    ///
+    /// # Errors
+    ///
+    /// Rejects blank credentials and values that cannot be sent in a header.
+    pub fn build(self, secret: &Secret) -> Result<HeaderValue, CredentialHeaderError> {
+        if secret.is_blank() {
+            return Err(CredentialHeaderError::Blank);
+        }
+        let value = secret.expose_secret();
+        let mut header = match self {
+            Self::Raw => HeaderValue::from_str(value)?,
+            Self::Bearer => HeaderValue::try_from(["Bearer ", value].concat())?,
+        };
+        header.set_sensitive(true);
+        Ok(header)
+    }
+}
 
 /// The user agent sent with every request: `verona/<crate version>`.
 pub const USER_AGENT: &str = concat!("verona/", env!("CARGO_PKG_VERSION"));
@@ -872,9 +913,30 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use http::HeaderValue;
-
     use super::*;
+
+    #[test]
+    fn credential_headers_are_sensitive_and_preserve_nonblank_bytes() {
+        let secret = Secret::new(" sample-token ");
+        for (kind, expected) in [
+            (CredentialHeader::Raw, " sample-token "),
+            (CredentialHeader::Bearer, "Bearer  sample-token "),
+        ] {
+            let header = kind.build(&secret).unwrap();
+            assert_eq!(header.as_bytes(), expected.as_bytes());
+            assert!(header.is_sensitive());
+            assert!(!format!("{header:?}").contains("sample-token"));
+            for blank in ["", " \t"] {
+                assert!(matches!(
+                    kind.build(&Secret::new(blank)),
+                    Err(CredentialHeaderError::Blank)
+                ));
+            }
+            let error = kind.build(&Secret::new("sample-token\n")).unwrap_err();
+            assert!(matches!(error, CredentialHeaderError::Invalid(_)));
+            assert!(!format!("{error} {error:?}").contains("sample-token"));
+        }
+    }
 
     /// Any time will do where a hint holds no date.
     const NOW: Timestamp = Timestamp::from_millis(1_765_000_000_000);

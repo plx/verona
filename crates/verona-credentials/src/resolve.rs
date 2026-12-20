@@ -33,16 +33,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use secrecy::ExposeSecret;
 use secrecy::zeroize::Zeroize;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    keychain::{CredentialName, CredentialStore, StoreError},
-    secret::ApiKey,
-};
+use crate::keychain::{CredentialName, CredentialStore, StoreError};
 use verona_config::paths::{PathsError, StorageLayout, home_dir};
 use verona_config::schema::{CREDENTIALS, Section, SectionSpec};
+use verona_types::secret::{ExposeSecret, Secret};
 use verona_types::{ProviderId, Secs};
 
 /// Default environment variable names, by provider registration key.
@@ -220,7 +217,7 @@ impl fmt::Display for KeySource {
 #[derive(Debug, Clone)]
 pub struct ResolvedKey {
     /// The key.
-    pub key: ApiKey,
+    pub key: Secret,
     /// Where the key came from.
     pub source: KeySource,
 }
@@ -353,7 +350,7 @@ pub struct CredentialResolver<E = ProcessEnv> {
     env: E,
     home: Option<PathBuf>,
     store: StoreLookup,
-    overrides: BTreeMap<ProviderId, ApiKey>,
+    overrides: BTreeMap<ProviderId, Secret>,
 }
 
 #[derive(Debug, Clone)]
@@ -423,13 +420,13 @@ impl<E: EnvSource> CredentialResolver<E> {
 
     /// Sets an explicit key for `provider`, which wins over every other
     /// source. A blank key is ignored at resolution time.
-    pub fn set_override(&mut self, provider: impl Into<ProviderId>, key: ApiKey) {
+    pub fn set_override(&mut self, provider: impl Into<ProviderId>, key: Secret) {
         self.overrides.insert(provider.into(), key);
     }
 
     /// Builder form of [`CredentialResolver::set_override`].
     #[must_use]
-    pub fn with_override(mut self, provider: impl Into<ProviderId>, key: ApiKey) -> Self {
+    pub fn with_override(mut self, provider: impl Into<ProviderId>, key: Secret) -> Self {
         self.set_override(provider, key);
         self
     }
@@ -470,9 +467,10 @@ impl<E: EnvSource> CredentialResolver<E> {
         let mut checked = Vec::new();
 
         if let Some(key) = self.overrides.get(provider) {
-            if let Some(key) = non_blank(key.expose_secret().to_owned()) {
+            let value = key.expose_secret().trim();
+            if !value.is_empty() {
                 return Ok(ResolvedKey {
-                    key,
+                    key: Secret::from(value),
                     source: KeySource::Override,
                 });
             }
@@ -604,12 +602,12 @@ fn not_found(provider: &ProviderId, checked: Vec<KeySource>) -> CredentialError 
 
 /// Trims `raw` and wraps it, or returns `None` if it is blank. When trimming
 /// copies the value, the untrimmed original is zeroed before it is dropped.
-fn non_blank(mut raw: String) -> Option<ApiKey> {
+fn non_blank(mut raw: String) -> Option<Secret> {
     let trimmed = raw.trim();
     if trimmed.len() == raw.len() {
-        return (!raw.is_empty()).then(|| ApiKey::new(raw));
+        return (!raw.is_empty()).then(|| Secret::new(raw));
     }
-    let key = (!trimmed.is_empty()).then(|| ApiKey::new(trimmed));
+    let key = (!trimmed.is_empty()).then(|| Secret::new(trimmed));
     raw.zeroize();
     key
 }
@@ -772,7 +770,7 @@ mod tests {
             env(&[("ANTHROPIC_API_KEY", "from-env")]),
             None,
         )
-        .with_override("anthropic", ApiKey::new("from-override"));
+        .with_override("anthropic", Secret::new("from-override"));
         assert_eq!(
             resolved(&resolver, "anthropic"),
             ("from-override".to_owned(), KeySource::Override)
@@ -845,7 +843,7 @@ mod tests {
             env(&[("ANTHROPIC_API_KEY", "")]),
             None,
         )
-        .with_override("anthropic", ApiKey::new(" "));
+        .with_override("anthropic", Secret::new(" "));
         assert_eq!(
             resolved(&resolver, "anthropic"),
             ("from-helper".to_owned(), KeySource::Helper("sh".into()))
@@ -894,7 +892,7 @@ mod tests {
             env(&[("OPENAI_API_KEY", "  sk-openai \n")]),
             None,
         )
-        .with_override("anthropic", ApiKey::new(" sk-ant\n"));
+        .with_override("anthropic", Secret::new(" sk-ant\n"));
         assert_eq!(resolved(&resolver, "openai").0, "sk-openai");
         assert_eq!(resolved(&resolver, "anthropic").0, "sk-ant");
     }
@@ -925,11 +923,11 @@ mod tests {
         let mut resolver =
             CredentialResolver::with_env(CredentialsConfig::default(), env(&[]), None);
         assert!(!resolver.has_credentials(&"anthropic".into()));
-        resolver.set_override("anthropic", ApiKey::new("k"));
+        resolver.set_override("anthropic", Secret::new("k"));
         assert!(resolver.has_credentials(&"anthropic".into()));
-        resolver.set_override("anthropic", ApiKey::new(""));
+        resolver.set_override("anthropic", Secret::new(""));
         assert!(!resolver.has_credentials(&"anthropic".into()));
-        resolver.set_override("anthropic", ApiKey::new("k"));
+        resolver.set_override("anthropic", Secret::new("k"));
         resolver.clear_override(&"anthropic".into());
         assert!(!resolver.has_credentials(&"anthropic".into()));
     }
@@ -1176,7 +1174,7 @@ mod tests {
             env(&[("ANTHROPIC_API_KEY", "sk-ant-visible")]),
             None,
         )
-        .with_override("openai", ApiKey::new("sk-openai-visible"));
+        .with_override("openai", Secret::new("sk-openai-visible"));
         let key = resolver.resolve(&"anthropic".into()).expect("resolves");
         let debug = format!("{key:?}");
         assert!(debug.contains("[REDACTED]"));

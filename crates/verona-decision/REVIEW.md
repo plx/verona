@@ -26,8 +26,8 @@ to `verona-decision`.
   keeps its `float_roundtrip` feature (`Cargo.toml`), so a stored answer
   stays on the same side of its threshold.
 - A backend that resolves a credential is built outside async code, because the
-  resolver can run helpers (`SubqBackend::from_config`). Today `subq.rs` and
-  `jev.rs` copy the `ApiKey` into a provider `Secret` (#755).
+  resolver can run helpers (`SubqBackend::from_config`). SubQ and Jev pass
+  the same credential to HTTP admission and the request builder.
 - The SubQ cassette (`tests/cassettes/subq/snap.json`) changes only
   through `capture_snap_contract`, an ignored test that needs explicit
   authorization and a new output directory.

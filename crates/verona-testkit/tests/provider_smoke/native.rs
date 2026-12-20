@@ -13,7 +13,7 @@ use verona_decision::{
     subq::SubqBackend,
 };
 use verona_provider::{
-    adapter::{Credentials, ProviderAdapter, Secret},
+    adapter::{Credentials, ProviderAdapter},
     event::{ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
     request::{CanonicalRequest, ReasoningControls, RequestItem},
@@ -21,6 +21,7 @@ use verona_provider::{
 use verona_provider_anthropic::client::AnthropicClient;
 use verona_provider_compat::gemini::GeminiClient;
 use verona_provider_openai::client::OpenAiClient;
+use verona_types::secret::Secret;
 use verona_types::{BilledTokens, ReasoningEffort};
 
 use super::{Anthropic, Check, Failure, Gemini, INPUT, Jev, OUTPUT, OpenAi, Provider, Subq};

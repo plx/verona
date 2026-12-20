@@ -24,13 +24,14 @@ use verona_content::{
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter, Secret, WireDialect},
+    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter, WireDialect},
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
     request::{CanonicalRequest, Provenance, RequestItem},
 };
 use verona_provider_cloud::azure::{Azure, AzureError, DeploymentName, ResourceOrigin};
+use verona_types::secret::Secret;
 use verona_types::{BilledTokens, MediaType, ModelId};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,

@@ -13,7 +13,7 @@ use proptest::prelude::*;
 use serde_json::json;
 use tokio::time::timeout;
 use verona_provider::{
-    adapter::{Credentials, Secret},
+    adapter::Credentials,
     http::{HttpClient, HttpConfig, ProxyConfig},
 };
 use verona_provider_anthropic::client::AnthropicClient;
@@ -22,6 +22,7 @@ use verona_tokens::{
     endpoint::InputEstimate,
     estimator::{CountMessage, CountRequest, TokenEstimator},
 };
+use verona_types::secret::Secret;
 use verona_types::{BilledTokens, ModelId};
 
 use wiremock::{

@@ -41,12 +41,12 @@ fn native_list_reads_only_scoped_names_and_failed_keychain_never_downgrades() {
     let native = Arc::new(Memory::default());
     let a = store(&home, &native, false);
     let b = store(&other, &native, false);
-    assert_eq!(a.get(&n("model")).unwrap().map(|k| k.to_string()), None);
+    assert!(a.get(&n("model")).unwrap().is_none());
     assert_eq!(a.list().unwrap(), Vec::<CredentialName>::new());
     assert!(!a.directory.exists());
-    a.add(&n("model"), &ApiKey::new(" first-token ")).unwrap();
-    b.add(&n("model"), &ApiKey::new("second-token")).unwrap();
-    b.add(&n("assistant"), &ApiKey::new("third-token")).unwrap();
+    a.add(&n("model"), &Secret::new(" first-token ")).unwrap();
+    b.add(&n("model"), &Secret::new("second-token")).unwrap();
+    b.add(&n("assistant"), &Secret::new("third-token")).unwrap();
     assert_eq!(strings(a.list().unwrap()), ["model"]);
     assert_eq!(strings(b.list().unwrap()), ["assistant", "model"]);
     assert_eq!(native.reads.load(Ordering::SeqCst), 0);
@@ -62,7 +62,7 @@ fn native_list_reads_only_scoped_names_and_failed_keychain_never_downgrades() {
     );
     native.locked.store(true, Ordering::SeqCst);
     let err = store(&other, &native, true)
-        .add(&n("model"), &ApiKey::new("private-token"))
+        .add(&n("model"), &Secret::new("private-token"))
         .unwrap_err();
     assert!(!format!("{err:?} {err}").contains("private-token"));
     assert_eq!(
@@ -87,7 +87,7 @@ fn a_headless_session_bus_may_have_a_service_no_service_or_a_locked_collection()
         store.platform = Platform::LinuxHeadless;
         assert_eq!(
             store
-                .add(&n("custom"), &ApiKey::new("synthetic"))
+                .add(&n("custom"), &Secret::new("synthetic"))
                 .map_err(|_| ()),
             expected
         );
@@ -105,7 +105,7 @@ fn file_backend_reopens_without_bus_state_and_requires_private_regular_files() {
     let changed = store(&temp, &native, false);
     assert_eq!(
         files
-            .add(&n("provider"), &ApiKey::new("synthetic-value"))
+            .add(&n("provider"), &Secret::new("synthetic-value"))
             .unwrap(),
         Backend::PrivateFile
     );
@@ -138,7 +138,7 @@ fn file_backend_reopens_without_bus_state_and_requires_private_regular_files() {
     assert!(temp.path().join("extra").exists());
     fs::set_permissions(&files.directory, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(files.get(&n("other")).is_err());
-    assert!(files.add(&n("other"), &ApiKey::new("replacement")).is_err());
+    assert!(files.add(&n("other"), &Secret::new("replacement")).is_err());
     assert!(files.list().is_err());
 }
 
@@ -147,7 +147,7 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
     let temp = TempDir::new().unwrap();
     let native = Arc::new(Memory::default());
     let store = store(&temp, &native, false);
-    store.add(&n("openai"), &ApiKey::new("stored")).unwrap();
+    store.add(&n("openai"), &Secret::new("stored")).unwrap();
     let file = temp.path().join("key");
     fs::write(&file, "file").unwrap();
     let mut config = CredentialsConfig::default();
@@ -182,7 +182,7 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
     ));
     assert_eq!(
         by_env
-            .with_override("openai", ApiKey::new("override"))
+            .with_override("openai", Secret::new("override"))
             .resolve(&"openai".into())
             .unwrap()
             .source,
@@ -209,7 +209,7 @@ fn concurrent_first_writes_preserve_each_credential() {
                 store
                     .add(
                         &n(&format!("key-{i}")),
-                        &ApiKey::new(format!("synthetic-{i}")),
+                        &Secret::new(format!("synthetic-{i}")),
                     )
                     .unwrap()
             });
@@ -233,12 +233,12 @@ fn concurrent_first_writes_preserve_each_credential() {
             "{name:?}"
         );
     }
-    assert!(store.add(&n("blank"), &ApiKey::new("  ")).is_err());
+    assert!(store.add(&n("blank"), &Secret::new("  ")).is_err());
     assert!(
         store
             .add(
                 &n("large"),
-                &ApiKey::new("x".repeat(MAX_CREDENTIAL_BYTES + 1))
+                &Secret::new("x".repeat(MAX_CREDENTIAL_BYTES + 1))
             )
             .is_err()
     );
@@ -254,7 +254,7 @@ proptest! {
         for (op,name,value) in actions {
             let reopened = store(&temp,&native,files);
             match op {
-                0 => { reopened.add(&n(&name),&ApiKey::new(&value)).unwrap(); expected.insert(name,value); }
+                0 => { reopened.add(&n(&name),&Secret::new(&value)).unwrap(); expected.insert(name,value); }
                 1 => prop_assert_eq!(reopened.remove(&n(&name)).unwrap(),expected.remove(&name).is_some()),
                 _ => prop_assert_eq!(reopened.get(&n(&name)).unwrap().map(|k| k.expose_secret().to_owned()),expected.get(&name).cloned()),
             }
@@ -307,7 +307,7 @@ fn a_stored_name_that_is_not_a_credential_name_is_a_name_error() {
     let temp = TempDir::new().unwrap();
     let native = Arc::new(Memory::default());
     let files = store(&temp, &native, true);
-    files.add(&n("valid"), &ApiKey::new("synthetic")).unwrap();
+    files.add(&n("valid"), &Secret::new("synthetic")).unwrap();
     let dir = Directory::open(&files.directory).unwrap().unwrap();
     dir.write(&format!("key.{}", hex::encode("../x")), b"synthetic")
         .unwrap();
@@ -327,7 +327,7 @@ fn a_provider_id_that_is_not_a_credential_name_skips_the_store_and_oauth_steps()
     let temp = TempDir::new().unwrap();
     let native = Arc::new(Memory::default());
     let store = store(&temp, &native, false);
-    store.add(&n("openai"), &ApiKey::new("stored")).unwrap();
+    store.add(&n("openai"), &Secret::new("stored")).unwrap();
     // A store that fails its privacy check stops the chain when it is
     // consulted, so a resolution that ends in `NotFound` never opened it.
     fs::set_permissions(&store.directory, fs::Permissions::from_mode(0o755)).unwrap();

@@ -11,8 +11,8 @@ use verona_config::paths::StorageLayout;
 use verona_credentials::{
     keychain::{Backend, CredentialName, CredentialStore, MAX_CREDENTIAL_BYTES},
     oauth::{OAuthAccount, OAuthClient, OAuthError},
-    secret::ApiKey,
 };
+use verona_types::secret::Secret;
 use verona_types::{HttpEndpoint, endpoint::OAuthUrl};
 
 use crate::args::EndpointParser;
@@ -111,7 +111,7 @@ pub(crate) fn run(args: &CredentialArgs, out: &mut impl Write) -> Result<()> {
                 }
                 value
             };
-            let backend = match store.add(name, &ApiKey::new(raw))? {
+            let backend = match store.add(name, &Secret::new(raw))? {
                 Backend::Keychain => "OS keychain",
                 Backend::PrivateFile => "private Linux credential file",
             };
