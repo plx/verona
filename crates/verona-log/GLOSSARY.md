@@ -25,6 +25,9 @@ The representation traits live in `crates/verona-log/src/lib.rs`.
 - **Correlation input** (`CorrelationInput`) supplies a stable domain and
   writes canonical identity components to a `CorrelationWriter`.
   Both writers return `RenderResult`. A failed write invalidates the value.
+- A **correlation tag** (`src/correlation.rs`) is `tag:` followed by
+  32 lowercase hex digits from keyed BLAKE3. It reveals equality across
+  sessions in the same process. A fresh launch uses a new key.
 - A **logging context** (`Context` in `src/context.rs`) decides whether
   private representations are eligible. An early reader sees the strict
   fallback without reserving the process installation slot.

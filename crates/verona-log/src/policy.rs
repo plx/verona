@@ -1,4 +1,4 @@
-//! The compile-time disclosure rules and their value-only decision table (#1055).
+//! The compile-time disclosure rules and their value-only decision table (#1055, #1057).
 //!
 //! An inherited request preserves both axes. A visibility change preserves the
 //! replacement too, except that a bare `sensitive!` requests [`SensitiveMask`].
@@ -105,13 +105,27 @@
 
 use std::marker::PhantomData;
 
-use crate::{CorrelationInput, Loggable, Placeholder};
+use crate::{Context, CorrelationInput, Loggable, Placeholder};
 
 pub(crate) fn replacement<T: Loggable + ?Sized, R>() -> &'static str
 where
     T::Policy: Permits<T, R>,
 {
     <T::Policy as sealed::Proof<T, R>>::HIDDEN
+}
+
+pub(crate) fn tag<T: Loggable + ?Sized, R>(context: &Context, value: &T) -> Option<String>
+where
+    T::Policy: Permits<T, R>,
+{
+    correlate::<T, R>(&sealed::Access(context), value)
+}
+
+fn correlate<T: Loggable + ?Sized, R>(access: &sealed::Access<'_>, value: &T) -> Option<String>
+where
+    T::Policy: Permits<T, R>,
+{
+    <T::Policy as sealed::Proof<T, R>>::correlate(access, value)
 }
 
 /// A declaration. The type must provide any capabilities it selects.
@@ -148,6 +162,22 @@ impl<T: ?Sized, P: Permits<T, Inherit> + Permits<T, SensitiveMask>> Policy<T> fo
 ///
 /// This relation is sealed for the entire tuple. Callers may put a bound on
 /// a generic function but cannot add exceptions for their own types.
+///
+/// A proof cannot bypass visibility checks to request a tag directly.
+///
+/// ```
+/// use verona_log::{Context, Loggable, policy::Permits};
+/// fn check<T: Loggable<Policy = P>, R, P: Permits<T, R>>(ctx: &Context, value: &T) -> String {
+///     verona_log::render(ctx, value)
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use verona_log::{Context, Loggable, policy::Permits};
+/// fn check<T: Loggable<Policy = P>, R, P: Permits<T, R>>(ctx: &Context, value: &T) -> String {
+///     P::correlate(ctx, value).unwrap()
+/// }
+/// ```
 #[diagnostic::on_unimplemented(
     message = "logging policy `{Self}` does not permit `{R}` for `{T}`",
     note = "inherit the policy or mask the value. Promotions require a nonblank literal reason and a supported strategy. Sensitive values stay hidden"
@@ -313,6 +343,11 @@ mod sealed {
         NoReason, Permits, Placeholder, Request, Rules, Strategy, Visibility, WithReason,
     };
 
+    // Even a generic client with a Permits bound cannot invoke the hook.
+    #[expect(unnameable_types, reason = "only the projection may grant access")]
+    #[derive(Debug)]
+    pub struct Access<'a>(pub(super) &'a crate::Context);
+
     #[expect(
         unnameable_types,
         reason = "seal permissions, including the value and request"
@@ -321,6 +356,10 @@ mod sealed {
         type Output;
         const APPROVED: Classification;
         const HIDDEN: &'static str;
+
+        fn correlate(access: &Access<'_>, value: &T) -> Option<String>
+        where
+            T: Loggable<Policy = Self>;
     }
 
     #[expect(
@@ -346,6 +385,10 @@ mod sealed {
 
     trait Available<T: ?Sized> {
         const HIDDEN: &'static str;
+
+        fn correlate(_: &Access<'_>, _: &T) -> Option<String> {
+            None
+        }
     }
     impl<T: ?Sized> Available<T> for Mask {
         const HIDDEN: &'static str = REDACTED;
@@ -356,6 +399,10 @@ mod sealed {
     impl<T: CorrelationInput + ?Sized> Available<T> for Correlate {
         // Without a process key, fail closed before invoking the encoder.
         const HIDDEN: &'static str = REDACTED;
+
+        fn correlate(access: &Access<'_>, value: &T) -> Option<String> {
+            access.0.key()?.tag(value)
+        }
     }
 
     impl<T: ?Sized, V, S, ToV, ToS, W> Proof<T, Request<ToV, ToS, W>> for Rules<V, S>
@@ -372,6 +419,10 @@ mod sealed {
             visibility: V::End::VALUE,
             strategy: S::End::VALUE,
         };
+
+        fn correlate(access: &Access<'_>, value: &T) -> Option<String> {
+            <S::End as Available<T>>::correlate(access, value)
+        }
     }
 
     macro_rules! forward {
@@ -383,6 +434,10 @@ mod sealed {
                 type Output = <T::Policy as Permits<T, R>>::Applied;
                 const HIDDEN: &'static str = <T::Policy as Proof<T, R>>::HIDDEN;
                 const APPROVED: Classification = <T::Policy as Permits<T, R>>::CLASS;
+
+                fn correlate(access: &Access<'_>, value: &$ty) -> Option<String> {
+                    super::correlate::<T, R>(access, value)
+                }
             }
         };
     }

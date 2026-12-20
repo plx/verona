@@ -1,14 +1,26 @@
-//! Immutable logging privacy for one process (#1056).
+//! Immutable logging privacy and key installation for one process (#1056, #1057).
 
+use std::fmt;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::correlation::ExecutionKey;
 
 static INSTALLED: OnceLock<Context> = OnceLock::new();
 static FALLBACK: Context = Context::strict();
 
 /// The privacy settings used for a projection.
-#[derive(Debug)]
 pub struct Context {
     disclosure: Disclosure,
+    key: Option<ExecutionKey>,
+}
+
+impl fmt::Debug for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Context")
+            .field("disclosure", &self.disclosure)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -23,12 +35,17 @@ enum Disclosure {
 }
 
 impl Context {
-    /// A local context that hides private and sensitive values.
+    /// A local context that hides private and sensitive values without a key.
     #[must_use]
     pub const fn strict() -> Self {
         Self {
             disclosure: Disclosure::Strict,
+            key: None,
         }
+    }
+
+    pub(crate) const fn key(&self) -> Option<&ExecutionKey> {
+        self.key.as_ref()
     }
 
     pub(crate) const fn reveals_private(&self) -> bool {
@@ -57,14 +74,37 @@ pub fn current() -> &'static Context {
 pub struct AlreadyInstalled;
 
 /// Install strict privacy for the process, independently of any subscriber.
+/// Ask the OS for a key once. On failure the installation still succeeds,
+/// with masks in place of tags. See [`take_correlation_warning`].
 ///
 /// # Errors
 /// Returns [`AlreadyInstalled`] if an earlier or concurrent installation won.
 /// The installed context is never replaced.
 pub fn install_strict() -> Result<(), AlreadyInstalled> {
-    INSTALLED
-        .set(Context::strict())
-        .map_err(|_| AlreadyInstalled)
+    install(getrandom::fill)
+}
+
+fn install(
+    fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
+) -> Result<(), AlreadyInstalled> {
+    let mut result = Err(AlreadyInstalled);
+    INSTALLED.get_or_init(|| {
+        result = Ok(());
+        Context {
+            key: ExecutionKey::generate(fill),
+            ..Context::strict()
+        }
+    });
+    result
+}
+
+/// Let a host report degraded initialization once, outside the renderer.
+/// No warning is available before installation or after successful key creation.
+#[must_use]
+pub fn take_correlation_warning() -> Option<&'static str> {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    (INSTALLED.get()?.key.is_none() && !REPORTED.swap(true, Ordering::Relaxed))
+        .then_some("Log correlation unavailable. Identifiers will be masked.")
 }
 
 /// Local contexts for rendering tests. These cannot be installed globally.
@@ -80,12 +120,35 @@ impl TestContext {
         Context::strict()
     }
 
+    /// Use a synthetic key for local, repeatable projections.
+    #[must_use]
+    pub fn strict_with_key(key: [u8; 32]) -> Context {
+        Context {
+            key: Some(ExecutionKey::fixed(key)),
+            ..Self::strict()
+        }
+    }
+
     /// Simulate private disclosure for this context alone.
     #[cfg(all(debug_assertions, feature = "dev-disclosure"))]
     #[must_use]
     pub const fn development() -> Context {
         Context {
             disclosure: Disclosure::Development,
+            key: None,
+        }
+    }
+
+    /// Simulate private disclosure with a synthetic key for this context only.
+    #[cfg(all(debug_assertions, feature = "dev-disclosure"))]
+    #[must_use]
+    pub fn development_with_key(key: [u8; 32]) -> Context {
+        Context {
+            disclosure: Disclosure::Development,
+            ..Self::strict_with_key(key)
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

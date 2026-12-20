@@ -13,7 +13,11 @@ Apply the [root checklist](../../REVIEW.md) first.
   the written rules across all 1,296 cases, including invalid defaults.
 - Can callers construct a writer, read partial output or inspect the value
   while masking it? A placeholder must be constant across instances.
-  Correlation needs a stable domain and an unambiguous component order.
+  For correlation check versioned domains, issuer boundaries, failed
+  encoders and the risk of matching guesses across sessions.
+- Can a key escape, be configured or survive into another process?
+  Check two launches, no encoder call with an inherited or missing key
+  and one warning opportunity on entropy failure.
 - Does the first use leave the host free to install strict privacy once?
   Try a race with independent callers. Check the actual release build
   with all features as well as the default debug build.

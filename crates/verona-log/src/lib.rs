@@ -1,4 +1,4 @@
-//! Typed privacy at the logging boundary (#1055, #1056).
+//! Typed privacy at the logging boundary (#1055–#1057).
 //!
 //! A type opts in by choosing a [policy] and writing its approved representation.
 //! A request for more disclosure must be legal for that exact type. The caller
@@ -10,15 +10,28 @@
 //! Implementations are trusted to use [`Visible::child`] for descendants.
 //! The writer can stop further visits but cannot interrupt arbitrary code
 //! inside a hook.
+//!
+//! # Correlation
+//!
+//! A tag reveals equality and frequency across **all sessions in a process**.
+//! Someone who can supply matching inputs may identify the value. Never tag
+//! credentials, raw content or small vocabularies. Tags are unsuitable for
+//! authorization, uniqueness or durable identity. Restarting, including
+//! resuming a session in a new process, generates a fresh key.
+//!
+//! Start a fresh executable before logging from a fork or cloned image.
+//! A changed process ID disables inherited tags, but a restored image can
+//! retain both the key and the original ID. No isolation is guaranteed there.
 
 mod context;
+mod correlation;
 pub mod policy;
 mod render;
 mod scalar;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use context::TestContext;
-pub use context::{AlreadyInstalled, Context, current, install_strict};
+pub use context::{AlreadyInstalled, Context, current, install_strict, take_correlation_warning};
 pub use render::{Visible, render};
 
 use std::fmt;
@@ -58,11 +71,29 @@ pub trait Placeholder: Loggable {
 ///
 /// Implementations must distinguish issuers and encode every semantic
 /// component separately. Never use this for credentials or raw content.
+/// Plain strings cannot gain an identity through a reasoned request.
+///
+/// ```
+/// use verona_log::{Loggable, policy::{Correlate, Mask, Permits, Request, Sensitive, WithReason}};
+/// fn checked<T: Loggable + ?Sized, R>() where T::Policy: Permits<T, R> {}
+/// checked::<str, Request<Sensitive, Mask, WithReason>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use verona_log::{Loggable, policy::{Correlate, Mask, Permits, Request, Sensitive, WithReason}};
+/// fn checked<T: Loggable + ?Sized, R>() where T::Policy: Permits<T, R> {}
+/// checked::<str, Request<Sensitive, Correlate, WithReason>>();
+/// ```
 pub trait CorrelationInput: Loggable {
-    /// A stable, reviewed, versioned namespace for these components.
+    /// A reviewed namespace ending in `/v` and a positive decimal version
+    /// without leading zeros, e.g. `verona/provider-request/v1`. Limit it to
+    /// 1 KiB without whitespace or controls. Change the version if the
+    /// identity or encoding changes.
     const DOMAIN: &'static str;
 
-    /// Feed the canonical components in order.
+    /// Feed at least one component in canonical order. Preserve exact bytes
+    /// unless the type defines normalization. Include the issuer if IDs are
+    /// unique only within that issuer.
     ///
     /// # Errors
     /// Propagate encoder and writer failures. Never use a prefix as an ID.
