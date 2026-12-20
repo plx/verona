@@ -1,4 +1,4 @@
-//! Local committed spans, OTLP/HTTP flush and MCP propagation (#631, #263).
+//! Local committed spans, OTLP/HTTP flush, MCP propagation and CLI warnings (#631, #263, #1066).
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -77,13 +77,106 @@ async fn only_standalone_terminal_logging_warns_even_when_quiet() {
     assert_eq!(std::fs::read(fixture.root.join("quiet.log")).unwrap(), b"");
 }
 
+pub(super) const PROFILE_WARNINGS: [&str; 3] = [
+    "skipping invalid child agent profile",
+    "skipping invalid Claude subagent",
+    "partially imported Claude subagent",
+];
+
+pub(super) fn profile_fixture() -> Fixture {
+    let fixture = Fixture::new();
+    for (file, header) in [
+        (".verona/agents/fixture-native.md", "description: ' '"),
+        (
+            ".claude/agents/rejected.md",
+            "name: fixture-rejected\ndescription: Test\nmodel: \"fixture\\nWARN fake event\"",
+        ),
+        (
+            ".claude/agents/partial.md",
+            "name: fixture-partial\ndescription: Test\ntools: [Read, FixtureOnly]",
+        ),
+    ] {
+        let path = fixture.root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("---\n{header}\n---\nRead the greeting.")).unwrap();
+    }
+    fixture
+}
+
+fn records(log: &str) -> impl Iterator<Item = Value> {
+    log.lines()
+        .map(|line| serde_json::from_str(line).expect("structured log record"))
+}
+
+#[tokio::test]
+async fn profile_warnings_keep_the_run_answer_separate_and_respect_quiet() {
+    let fixture = profile_fixture();
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(2)
+        .mount(&model)
+        .await;
+    for flag in ["--log-level=warn", "--quiet"] {
+        let output = fixture
+            .command(&model.uri())
+            .env(verona_types::LOG_ENV_VAR, "trace")
+            .args(["Hello", flag, "--log-format", "json"])
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"Hello.\n");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        if flag == "--quiet" {
+            assert!(stderr.is_empty(), "{stderr}");
+            continue;
+        }
+        let warnings: Vec<_> = records(&stderr).collect();
+        assert_eq!(warnings.len(), PROFILE_WARNINGS.len(), "{stderr}");
+        for (warning, message) in warnings.iter().zip(PROFILE_WARNINGS) {
+            assert_eq!(warning["level"], "WARN");
+            assert_eq!(warning["target"], "verona::run::profiles");
+            assert_eq!(warning["fields"]["message"], message);
+        }
+
+        // Before #1071 the paths and full causes are strings, including the
+        // newline from the model name. Replace these with typed cause checks.
+        let native = &warnings[0]["fields"];
+        let rejected = &warnings[1]["fields"];
+        let partial = &warnings[2]["fields"];
+        assert!(
+            native["problem"]
+                .as_str()
+                .unwrap()
+                .ends_with("fixture-native.md: agent description must contain non-whitespace text")
+        );
+        assert!(rejected["problem"].as_str().unwrap().ends_with(
+            "rejected.md: cannot import Claude definition with unsupported model fixture\nWARN fake event"
+        ));
+        assert!(partial["path"].as_str().unwrap().ends_with("partial.md"));
+        assert_eq!(partial["field"], "tools: unknown tool FixtureOnly");
+    }
+    for request in model.received_requests().await.unwrap() {
+        let body: Value = request.body_json().unwrap();
+        let tools = body["tools"].as_array().unwrap();
+        let spawn = tools
+            .iter()
+            .find(|tool| tool["name"] == "child_spawn")
+            .unwrap();
+        let profiles = spawn["description"].as_str().unwrap();
+        assert!(profiles.contains("fixture-partial"), "{profiles}");
+        assert!(!profiles.contains("fixture-rejected"), "{profiles}");
+        assert!(!profiles.contains("fixture-native"), "{profiles}");
+    }
+}
+
 fn events(fixture: &Fixture, name: &str) -> Vec<Value> {
     let log = std::fs::read_to_string(fixture.root.join(name)).expect("local CLI log");
     for private in ["private-", "fixture-only-key"] {
         assert!(!log.contains(private), "{log}");
     }
-    log.lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("structured log record"))
+    records(&log)
         .filter(|event| event["target"] == "verona_telemetry::span")
         .collect()
 }
@@ -106,9 +199,18 @@ async fn logged(f: &Fixture, command: &mut Command, name: &str) -> (Value, Vec<V
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+    let events = events(f, name);
+    for event in &events {
+        assert_eq!(event["level"], "INFO");
+        assert_eq!(event["fields"]["message"], "finished");
+        let spans = event["spans"].as_array().unwrap();
+        assert_eq!(spans.len(), 2, "no enclosing attempt in this CLI run");
+        assert_eq!(spans[0]["name"], "session");
+        assert_eq!(spans[1], event["span"]);
+    }
     (
         serde_json::from_slice(&result.stdout).expect("CLI result JSON"),
-        events(f, name),
+        events,
     )
 }
 

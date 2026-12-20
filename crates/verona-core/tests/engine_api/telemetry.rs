@@ -1,14 +1,16 @@
-//! Scripted command attempts, parent chats, rejected calls and replay (#263, #631).
+//! Scripted command attempts, parent chats, rejected calls and replay (#263, #631, #1066).
 
 use super::*;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
 use tracing::instrument::WithSubscriber;
+use verona_model::{id::OperationId, scope::ScopeAttempt};
 use verona_provider::{
     error::{ErrorDetail, ProviderError},
     event::Usage,
 };
 use verona_telemetry::export::Exporter;
 use verona_telemetry::init::{FileSink, LogConfig};
+use verona_tools::meta::ToolMeta;
 use verona_types::BilledTokens;
 
 async fn locally<T>(fixture: &Fixture, open: impl Future<Output = T>) -> T {
@@ -29,19 +31,40 @@ fn local_events(fixture: &Fixture) -> Vec<Value> {
     let log = std::fs::read_to_string(fixture.root.join("local.jsonl")).expect("local output");
     assert!(!log.contains("private-") && !log.contains("Hello."));
     log.lines()
-        .map(|line| serde_json::from_str(line).expect("structured log record"))
+        .map(|line| {
+            let event: Value = serde_json::from_str(line).expect("structured log record");
+            assert_eq!(event["target"], "verona_telemetry::span");
+            assert_eq!(event["level"], "INFO");
+            assert_eq!(event["fields"], json!({"message": "finished"}));
+            assert_eq!(event["spans"][0]["name"], "session");
+            assert_eq!(
+                event["spans"].as_array().unwrap().last(),
+                Some(&event["span"])
+            );
+            event
+        })
         .collect()
 }
 
-fn assert_local_tree(events: &[Value], session: SessionId, attempt: &SpanData) {
+fn assert_local_tree(
+    events: &[Value],
+    session: SessionId,
+    attempt: &SpanData,
+    recorded: &ScopeAttempt,
+) {
     assert_eq!(events.len(), 5, "{events:#?}");
     let id = attr(attempt, "verona.attempt.id").expect("exported attempt ID");
+    let scope = attr(attempt, "verona.scope.id").expect("exported scope ID");
+    assert_eq!(id, recorded.id.to_string());
+    assert_eq!(scope, recorded.scope_id.to_string());
     for event in &events[..4] {
         assert_eq!(event["spans"][0]["session_id"], session.to_string());
         assert_eq!(event["spans"][1]["attempt_id"], id);
+        assert_eq!(event["spans"][1]["scope_id"], scope);
         assert_eq!(event["span"]["outcome"], "ok");
     }
     assert_eq!(events[0]["span"]["input_tokens"], 18);
+    assert_eq!(events[0]["span"]["output_tokens"], 4);
     assert_eq!(events[1]["span"]["operation_name"], "change");
     assert_eq!(events[3]["span"]["operation_name"], "scope_finish");
     assert_eq!(
@@ -52,6 +75,15 @@ fn assert_local_tree(events: &[Value], session: SessionId, attempt: &SpanData) {
         2
     );
     assert_eq!(events[4]["span"]["name"], "invocation");
+    for index in [0, 2, 4] {
+        // Before #1072 the frozen registration and model labels pass through verbatim.
+        assert_eq!(events[index]["span"]["provider"], "scripted");
+        assert_eq!(events[index]["span"]["model"], "scripted");
+    }
+    for index in [2, 4] {
+        assert!(events[index]["span"].get("input_tokens").is_none());
+        assert!(events[index]["span"].get("output_tokens").is_none());
+    }
 }
 
 fn collector() -> (Exporter, InMemorySpanExporter) {
@@ -153,6 +185,135 @@ fn one<'a>(spans: &'a [SpanData], name: &str) -> &'a SpanData {
     first
 }
 
+// Observe the scheduler's MCP handoff without a server or a transport.
+struct Probe(std::sync::mpsc::Sender<(OperationId, Option<String>)>);
+
+#[async_trait]
+impl Tool for Probe {
+    fn name(&self) -> &'static str {
+        "probe"
+    }
+    fn description(&self) -> &'static str {
+        "Record the operation context"
+    }
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::read_only()
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object"})
+    }
+    async fn call(&self, ctx: &ToolContext, _: Value) -> Result<ToolResult, ToolError> {
+        self.0
+            .send((ctx.operation_id(), ctx.traceparent().map(str::to_owned)))
+            .unwrap();
+        Ok(ToolResult::text("private-result"))
+    }
+}
+
+#[tokio::test]
+async fn resuming_an_unobserved_session_traces_only_new_work_and_propagates_its_operation() {
+    let f = Fixture::new();
+    let (send, received) = std::sync::mpsc::channel();
+    let mut tools = ToolRegistry::new();
+    let name = tools
+        .register(ToolOrigin::mcp("configured"), Arc::new(Probe(send)))
+        .unwrap();
+    let builder = |call: &str| {
+        let script = Script::new()
+            .turn(Turn::new().tool_call(call, &name, json!({"text":"private-argument"})))
+            .turn(Turn::new().text("private-reply"));
+        f.builder_with_tools(
+            ScriptedProvider::new(script),
+            tools.clone(),
+            false,
+            &[],
+            None,
+        )
+    };
+
+    let quiet = builder("first").build();
+    let handle = quiet.open(start()).await.unwrap();
+    let id = handle.id();
+    handle.submit(message(&handle)).await.unwrap();
+    handle.wait_idle().await.unwrap();
+    let (previous, parent) = received.try_recv().unwrap();
+    assert!(parent.is_none());
+    drop((handle, quiet));
+
+    let (exporter, memory) = collector();
+    let engine = builder("second").telemetry(Some(exporter.clone())).build();
+    let resume = ClientCommand::new("resume", Command::ResumeSession { session: id });
+    let next = locally(&f, engine.open(resume)).await.unwrap();
+    assert_eq!(next.id(), id);
+    assert_eq!(memory.get_finished_spans().unwrap(), Vec::<SpanData>::new());
+    assert_eq!(local_events(&f), Vec::<Value>::new());
+    next.submit(ClientCommand::new(
+        "msg/2",
+        Command::SendMessage {
+            session: id,
+            content: vec![InputPart::text("private-prompt")],
+        },
+    ))
+    .await
+    .unwrap();
+    next.wait_idle().await.unwrap();
+    let (operation, parent) = received.try_recv().unwrap();
+    assert_ne!(operation, previous);
+    assert!(received.try_recv().is_err());
+    let state = next.reader().state().unwrap();
+    assert!(state.operations.get(previous).is_some());
+    let invocation = state
+        .operations
+        .get(operation)
+        .unwrap()
+        .origin_invocation_id
+        .unwrap();
+    drop((next, engine));
+
+    let local = local_events(&f);
+    assert_eq!(local.len(), 3);
+    for event in &local {
+        assert_eq!(event["spans"].as_array().unwrap().len(), 2);
+        assert_eq!(event["spans"][0]["session_id"], id.to_string());
+    }
+    assert_eq!(local[0]["span"]["invocation_id"], invocation.to_string());
+    assert_eq!(local[1]["span"]["operation_id"], operation.to_string());
+    assert_eq!(local[1]["span"]["kind"], "tool");
+
+    let spans = memory.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 4, "{spans:#?}");
+    assert!(!format!("{spans:?}").contains("private-"));
+    assert!(spans.iter().all(|span| span.events.is_empty()));
+    let root = one(&spans, "invoke_agent verona");
+    let chats: Vec<_> = spans.iter().filter(|s| s.name == "chat scripted").collect();
+    assert_eq!(chats.len(), 2);
+    for (chat, index) in chats.iter().zip([0, 2]) {
+        assert_eq!(chat.parent_span_id, root.span_context.span_id());
+        let chat_id = attr(chat, "verona.invocation.id").unwrap();
+        assert_eq!(local[index]["span"]["invocation_id"], chat_id);
+    }
+    // Before #1072 and #1073 even configured names pass through on registration.
+    assert_eq!(local[1]["span"]["operation_name"], name);
+    let tool = one(&spans, &format!("execute_tool {name}"));
+    assert_eq!(attr(tool, "gen_ai.tool.name"), Some(name));
+    assert_eq!(attr(tool, "gen_ai.conversation.id"), Some(id.to_string()));
+    assert_eq!(
+        attr(tool, "verona.operation.id"),
+        Some(operation.to_string())
+    );
+    assert_eq!(
+        attr(tool, "verona.invocation.id"),
+        Some(invocation.to_string())
+    );
+    assert_eq!(tool.parent_span_id, root.span_context.span_id());
+    let trace = root.span_context.trace_id();
+    assert_eq!(tool.span_context.trace_id(), trace);
+    assert_eq!(
+        parent.unwrap(),
+        format!("00-{trace}-{}-01", tool.span_context.span_id())
+    );
+}
+
 fn scoped_script() -> Script {
     Script::new()
         .turn(
@@ -194,6 +355,8 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
     handle.submit(command.clone()).await.unwrap();
     handle.wait_idle().await.unwrap();
     provider.assert_finished();
+    let state = handle.reader().state().unwrap();
+    let recorded = state.attempts.attempts().next().unwrap();
     drop((handle, engine));
 
     let spans = memory.get_finished_spans().unwrap();
@@ -201,7 +364,7 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
     let root = one(&spans, "invoke_agent verona");
     let attempt = one(&spans, "attempt");
     let local = local_events(&f);
-    assert_local_tree(&local, id, attempt);
+    assert_local_tree(&local, id, attempt, recorded);
     let change = one(&spans, "execute_tool change");
     let finish = one(&spans, "execute_tool scope_finish");
     assert_eq!(attr(root, "gen_ai.conversation.id"), Some(id.to_string()));
@@ -224,12 +387,18 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
         ("gen_ai.provider.name", "scripted"),
         ("gen_ai.operation.name", "chat"),
         ("gen_ai.request.model", "scripted"),
-        ("gen_ai.usage.input_tokens", "18"),
-        ("gen_ai.usage.output_tokens", "4"),
-        ("gen_ai.usage.cache_read.input_tokens", "6"),
-        ("gen_ai.usage.cache_write.input_tokens", "2"),
     ] {
         assert_eq!(attr(chats[0], key).as_deref(), Some(expected), "{key}");
+    }
+    for (key, count) in [
+        ("gen_ai.usage.input_tokens", 18_i64),
+        ("gen_ai.usage.output_tokens", 4),
+        ("gen_ai.usage.cache_read.input_tokens", 6),
+        ("gen_ai.usage.cache_write.input_tokens", 2),
+    ] {
+        let reported = |i: usize| chats[i].attributes.iter().find(|kv| kv.key.as_str() == key);
+        assert_eq!(reported(0).unwrap().value, count.into(), "{key}");
+        assert!(reported(1).is_none() && reported(2).is_none(), "{key}");
     }
     assert_eq!(
         attr(chats[0], "verona.invocation.id"),
@@ -295,6 +464,11 @@ async fn failed_dispatch_and_rejected_tool_are_closed_without_raw_errors_or_untr
     let local = local_events(&f);
     assert_eq!(local.len(), 3);
     assert_eq!(local[1]["span"]["operation_name"], "unknown");
+    assert_eq!(local[1]["span"]["kind"], "other");
+    assert_eq!(
+        attr(unknown, "gen_ai.tool.name").as_deref(),
+        Some("unknown")
+    );
     assert_eq!(local[1]["span"]["outcome"], "error");
     assert_eq!(local[2]["span"]["outcome"], "error");
     assert_eq!(attr(unknown, "verona.outcome").as_deref(), Some("error"));
