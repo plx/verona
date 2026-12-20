@@ -8,15 +8,17 @@ use verona_catalog::model::Catalog;
 use verona_content::block::{
     ContentBlock, DocumentBlock, MediaSource, ReasoningBlock, ToolResultBlock,
 };
-use verona_provider::adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation};
+use verona_provider::adapter::{
+    AdapterInfo, Capabilities, Change, LoweredRequest, SourceMap, Transformation,
+};
 use verona_provider::error::{LowerError, ProtocolError};
 use verona_provider::request::{
     CanonicalRequest, Provenance, ReasoningSummary, RequestItem, RequestSourceRef, ToolChoice,
     ToolSpec,
 };
 use verona_types::{
-    BilledTokens, BindingNamespace, MediaType, OPENAI_ADAPTER, OPENAI_NAMESPACE, ProviderId,
-    ReasoningEffort, ReasoningItemId,
+    BilledTokens, BindingNamespace, MediaType, ModelId, OPENAI_ADAPTER, OPENAI_NAMESPACE,
+    ProviderId, ReasoningEffort, ReasoningItemId,
 };
 
 use crate::wire::{Body, sdk};
@@ -79,11 +81,23 @@ impl From<Rejection> for LowerError {
 
 struct Sources {
     provider: BindingNamespace,
+    capabilities: Capabilities,
     map: SourceMap,
     changes: Vec<Transformation>,
 }
 
 impl Sources {
+    fn check_image(&self, at: &RequestSourceRef, n: usize) -> Result<(), Rejection> {
+        if self.capabilities.images {
+            return Ok(());
+        }
+        Err(invalid(
+            at,
+            Some(n),
+            "target model does not support image input",
+        ))
+    }
+
     fn changed(&mut self, source: &RequestSourceRef, block: Option<usize>, change: Change) {
         self.changes.push(Transformation {
             source: source.clone(),
@@ -136,10 +150,28 @@ pub(crate) fn bundled_catalog() -> Result<Arc<Catalog>, String> {
     BUNDLED.clone()
 }
 
-pub(crate) fn supports_reasoning(catalog: &Catalog, model: &str) -> bool {
-    catalog
-        .get(ProviderId::OPENAI, model)
-        .is_none_or(|m| m.features.reasoning)
+// The original Responses wire profile. Deployments using lower_for check
+// their own media settings before passing content to the shared lowerer.
+fn responses_profile(reasoning: bool) -> Capabilities {
+    Capabilities {
+        reasoning,
+        images: true,
+        documents: true,
+        parallel_tool_calls: true,
+        ..Capabilities::default()
+    }
+}
+
+pub(crate) fn model_capabilities(catalog: &Catalog, model: &ModelId) -> Capabilities {
+    let Some(entry) = catalog.get(ProviderId::OPENAI, model) else {
+        return responses_profile(true);
+    };
+    let inputs = entry.media_inputs();
+    Capabilities {
+        images: inputs.images,
+        documents: inputs.pdfs,
+        ..responses_profile(entry.features.reasoning)
+    }
 }
 
 /// Lower using the supplied per-model capability catalog. Unknown model IDs
@@ -147,16 +179,16 @@ pub(crate) fn supports_reasoning(catalog: &Catalog, model: &str) -> bool {
 ///
 /// # Errors
 ///
-/// Returns a preparation error for active reasoning controls on a model the
-/// catalog marks as nonreasoning, or for an invalid canonical request.
+/// Rejects invalid requests and attempts to use active reasoning controls,
+/// images or inline PDFs that a known model's catalog entry excludes.
 pub fn lower_with_catalog(
     request: &CanonicalRequest,
     catalog: &Catalog,
 ) -> Result<LoweredRequest, Rejection> {
-    lower_for(
+    lower_request(
         request,
         adapter_info(),
-        supports_reasoning(catalog, request.model.as_str()),
+        model_capabilities(catalog, &request.model),
     )
 }
 
@@ -171,6 +203,14 @@ pub fn lower_for(
     adapter: AdapterInfo,
     supports_reasoning: bool,
 ) -> Result<LoweredRequest, Rejection> {
+    lower_request(request, adapter, responses_profile(supports_reasoning))
+}
+
+fn lower_request(
+    request: &CanonicalRequest,
+    adapter: AdapterInfo,
+    capabilities: Capabilities,
+) -> Result<LoweredRequest, Rejection> {
     let native = adapter.id == *OPENAI_ADAPTER;
     request.validate().map_err(Rejection::Protocol)?;
     if request.model.as_str().is_empty() {
@@ -181,6 +221,7 @@ pub fn lower_for(
     }
     let mut sources = Sources {
         provider: BindingNamespace::for_adapter(&adapter.id),
+        capabilities,
         map: SourceMap::default(),
         changes: Vec::new(),
     };
@@ -188,7 +229,7 @@ pub fn lower_for(
         model: request.model.as_str(),
         stream: true,
         store: false,
-        include: if supports_reasoning {
+        include: if capabilities.reasoning {
             &["reasoning.encrypted_content"]
         } else {
             &[]
@@ -198,7 +239,7 @@ pub fn lower_for(
         tools: Vec::new(),
         parallel_tool_calls: request.parallel_tool_calls,
         max_output_tokens: max_output_tokens(request)?,
-        reasoning: reasoning_controls(request, supports_reasoning)?,
+        reasoning: reasoning_controls(request, capabilities.reasoning)?,
         extras: extras(request, &sources.provider)?,
         tool_choice: tool_choice(request)?,
     };
@@ -252,14 +293,7 @@ pub fn lower_for(
     )?;
     for item in &request.items {
         if !search.includes(item) {
-            lower_item(
-                item,
-                body.model,
-                supports_reasoning,
-                &mut body.input,
-                &mut sources,
-                &search,
-            )?;
+            lower_item(item, body.model, &mut body.input, &mut sources, &search)?;
         }
         sources.cache(&item.source, item.cache_breakpoint.is_some());
     }
@@ -486,7 +520,6 @@ fn flush_message(
 fn lower_item(
     item: &RequestItem,
     model: &str,
-    supports_reasoning: bool,
     input: &mut Vec<Value>,
     sources: &mut Sources,
     search: &search::ClientSearch<'_>,
@@ -547,7 +580,7 @@ fn lower_item(
             }
             ContentBlock::ToolResult(result) => function_output(result, item, n, sources)?,
             ContentBlock::Reasoning(reasoning) => {
-                if !supports_reasoning {
+                if !sources.capabilities.reasoning {
                     sources.omitted(at, n, "target model does not support reasoning");
                     continue;
                 }
@@ -671,6 +704,7 @@ fn content_part(
             Ok(json!({"type":"input_text","text":text.text}))
         }
         ContentBlock::Image(image) => {
+            sources.check_image(at, n)?;
             let mut part = json!({"type":"input_image","detail":"auto"});
             match &image.source {
                 MediaSource::Url { url } => part["image_url"] = json!(url),
@@ -725,6 +759,16 @@ fn document(
             part["file_id"] = json!(file_id);
         }
         MediaSource::Base64 { media_type, data } => {
+            if media_type.is_image() {
+                sources.check_image(&item.source, n)?;
+            } else if !sources.capabilities.documents && media_type.is(&MediaType::APPLICATION_PDF)
+            {
+                return Err(invalid(
+                    &item.source,
+                    Some(n),
+                    "target model does not support PDF input",
+                ));
+            }
             part["file_data"] = json!(format!("data:{media_type};base64,{data}"));
             let name = doc
                 .title

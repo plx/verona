@@ -2075,6 +2075,37 @@ mod tests {
     }
 
     #[test]
+    fn responses_adapts_the_same_tool_pdf_to_each_deployment() {
+        use verona_provider_compat::responses::{Feature, OpenResponsesClient};
+        let native = verona_provider_openai::client::OpenAiClient::new().unwrap();
+        let compatible = OpenResponsesClient::new("lab", "http://127.0.0.1:8080/v1")
+            .unwrap()
+            .with_model("gpt-5", [Feature::Documents]);
+        let (fixture, document) = tool_pdf_fixture();
+        let deployments: [(&dyn ProviderAdapter, _, _); 3] = [
+            (&native, "gpt-5", false),
+            (&native, "gpt-4o-mini", true),
+            (&compatible, "gpt-5", true),
+        ];
+        for (adapter, model, pdf) in deployments {
+            let prepared = fixture.prepare_for(model, &NoHooks, adapter).unwrap();
+            let body: Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
+            let output = &body["input"][2]["output"];
+            if pdf {
+                let ContentBlock::ToolResult(result) = &prepared.request.items[2].item.content[0]
+                else {
+                    panic!("expected tool result")
+                };
+                assert_eq!(result.content[1], document);
+                assert_eq!(output[1]["filename"], "fixture.pdf");
+            } else {
+                assert!(output.to_string().contains("second page text"));
+                assert!(!output.to_string().contains("file_data"));
+            }
+        }
+    }
+
+    #[test]
     fn pdf_tool_receipts_adapt_to_each_invocation_from_the_same_frozen_path() {
         let (fixture, document) = tool_pdf_fixture();
         for documents in [true, false, true] {
@@ -2320,6 +2351,58 @@ mod tests {
         };
         assert_eq!(result.content[2], image);
         assert!(result.is_error);
+    }
+
+    #[test]
+    fn responses_omits_a_titled_tool_image_only_for_the_text_only_invocation() {
+        use verona_provider::adapter::Transformation;
+        use verona_provider_compat::responses::{Feature, OpenResponsesClient};
+
+        let (fixture, receipt, catalog) = tool_image_file(ProviderId::new(ProviderId::OPENAI));
+        let client = verona_provider_openai::client::OpenAiClient::new()
+            .unwrap()
+            .with_catalog(catalog);
+        let output = |prepared: &PreparedInvocation| {
+            let body: Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
+            body["input"][2]["output"][1].clone()
+        };
+        let file = json!({
+            "type": "input_file",
+            "filename": "chart.png",
+            "file_data": format!("data:image/png;base64,{PNG}")
+        });
+        let compatible = OpenResponsesClient::new("lab", "http://127.0.0.1:8080/v1")
+            .unwrap()
+            .with_model("files", [Feature::Documents]);
+        let profile = compatible.capabilities(&ModelId::new("files"));
+        assert!(profile.documents && !profile.images);
+        let files = fixture.prepare_for("files", &NoHooks, &compatible).unwrap();
+        assert_eq!(output(&files), file);
+
+        let prepared = fixture.prepare_for("text", &NoHooks, &client).unwrap();
+        assert_eq!(
+            output(&prepared),
+            json!({
+                "type": "input_text",
+                "text": "[Tool image omitted because this model does not support image input]"
+            })
+        );
+        let report = load_object(
+            &fixture.store,
+            &prepared.input.reported_transformations_ref.unwrap(),
+        );
+        assert!(!std::str::from_utf8(&report).unwrap().contains("PDF"));
+        let changes: Vec<Transformation> = serde_json::from_slice(&report).unwrap();
+        assert!(changes.contains(&Transformation {
+            source: entry_source(receipt),
+            block: Some(0),
+            change: Change::Converted {
+                reason: "Replaced tool image for a model without image input (part 1)".into(),
+            },
+        }));
+
+        let capable = fixture.prepare_for("vision", &NoHooks, &client).unwrap();
+        assert_eq!(output(&capable), file);
     }
 
     #[test]

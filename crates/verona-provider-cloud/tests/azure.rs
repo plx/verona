@@ -31,7 +31,7 @@ use verona_provider::{
     request::{CanonicalRequest, Provenance, RequestItem},
 };
 use verona_provider_cloud::azure::{Azure, AzureError, DeploymentName, ResourceOrigin};
-use verona_types::{BilledTokens, ModelId};
+use verona_types::{BilledTokens, MediaType, ModelId};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_bytes, header, method, path},
@@ -366,7 +366,10 @@ async fn map_azure_response_headers_and_do_not_retry_or_hide_partial_output() {
 
 #[test]
 fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resource() {
-    let client = azure("https://first.openai.azure.com", DEPLOYMENT);
+    // Azure's deployment name can coincide with an OpenAI model whose
+    // bundled catalog entry omits PDF input.
+    let name = "gpt-5";
+    let client = azure("https://first.openai.azure.com", name);
     let document = |source| {
         ContentBlock::Document(DocumentBlock {
             source,
@@ -377,7 +380,8 @@ fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resourc
     };
     let image = "https://example.invalid/test.png";
     let pdf = "https://example.invalid/test.pdf";
-    let mut request = CanonicalRequest::new(DEPLOYMENT);
+    let mut request = CanonicalRequest::new(name);
+    assert!(client.capabilities(&request.model).documents);
     request.items.push(RequestItem::new(
         "attachments",
         Item::user(vec![
@@ -389,6 +393,10 @@ fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resourc
                 provider: verona_types::BindingNamespace::for_adapter(&client.info().id),
                 file_id: "file-fixture".into(),
             }),
+            document(MediaSource::Base64 {
+                media_type: MediaType::APPLICATION_PDF,
+                data: "AA==".into(),
+            }),
         ]),
     ));
     let prepared = client.lower(&request).expect("lower Azure attachments");
@@ -398,7 +406,8 @@ fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resourc
     assert_eq!(parts[0]["image_url"], image);
     assert_eq!(parts[1]["file_url"], pdf);
     assert_eq!(parts[2]["file_id"], "file-fixture");
-    let other = azure("https://second.openai.azure.com", DEPLOYMENT);
+    assert_eq!(parts[3]["file_data"], "data:application/pdf;base64,AA==");
+    let other = azure("https://second.openai.azure.com", name);
     assert!(other.lower(&request).is_err());
 }
 
