@@ -10,7 +10,27 @@ fn masked<T: ::__FACADE__::Loggable>(ctx: &::__FACADE__::Context, value: &T) -> 
     ::__FACADE__::render_as!(ctx, sensitive!(value))
 }
 
+mod aliases {
+    const COUNT: u8 = 17;
+    static OTHER: u8 = 3;
+    use self::COUNT as __verona_context;
+    use self::COUNT as __verona_slot_0;
+    use self::OTHER as __verona_message;
+
+    pub(super) fn check() {
+        let ctx = ::__FACADE__::Context::strict();
+        ::std::assert_eq!(::__FACADE__::render_as!(ctx, __verona_context), "17");
+        ::std::assert_eq!(
+            ::__FACADE__::render_message!(
+                ctx, "{n:04X} {m}", n = __verona_slot_0, m = __verona_message
+            ),
+            "0011 3"
+        );
+    }
+}
+
 fn main() {
+    aliases::check();
     let ctx = ::__FACADE__::Context::strict();
     let code = 42_u16;
     let __verona_context = 2_u16;

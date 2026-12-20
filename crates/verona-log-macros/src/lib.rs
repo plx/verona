@@ -12,13 +12,18 @@ use quote::quote;
 use syn::{
     Error, Expr, Result, Token,
     parse::{Parse, ParseStream},
+    spanned::Spanned,
 };
 
 use binding::Value;
 use message::Message;
 
-fn local(name: &str) -> Ident {
-    Ident::new(name, Span::mixed_site())
+fn local(name: &str, source: Span) -> Ident {
+    // Mixed-site hygiene protects locals. Rust still looks up constants
+    // and statics in patterns, so disambiguate with the input location.
+    let pos = source.start();
+    let name = format!("__verona_log_{name}_{}_{}", pos.line, pos.column);
+    Ident::new(&name, Span::mixed_site().located_at(source))
 }
 
 fn expand(
@@ -44,31 +49,22 @@ fn expand(
         .into()
 }
 
-fn render(
-    input: ParseStream<'_>,
-    facade: &TokenStream,
-    body: impl FnOnce(ParseStream<'_>, &Ident) -> Result<TokenStream>,
-) -> Result<TokenStream> {
-    let context: Expr = input.parse()?;
+fn context(input: ParseStream<'_>) -> Result<Expr> {
+    let context = input.parse()?;
     input.parse::<Token![,]>()?;
-    let cx = local("__verona_context");
-    let result = body(input, &cx)?;
-    if input.peek(Token![,]) {
-        input.parse::<Token![,]>()?;
-    }
-    Ok(quote!({
-        let #cx: &#facade::Context = &(#context);
-        #result
-    }))
+    Ok(context)
 }
 
 /// Implementation of the facade's checked single-value renderer.
 #[proc_macro]
 pub fn render_as(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand(input, |facade, input| {
-        render(input, facade, |input, cx| {
-            Ok(Value::parse(input)?.project(facade, cx, false))
-        })
+        let cx = context(input)?;
+        let value = Value::parse(input)?;
+        if input.peek(Token![,]) {
+            input.parse::<Token![,]>()?;
+        }
+        Ok(value.project(facade, &quote!(&(#cx)), false))
     })
 }
 
@@ -76,8 +72,12 @@ pub fn render_as(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 #[proc_macro]
 pub fn render_message(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand(input, |facade, input| {
-        render(input, facade, |input, cx| {
-            Ok(Message::parse(input)?.expand(facade, cx))
-        })
+        let context = context(input)?;
+        let cx = local("context", context.span());
+        let message = Message::parse(input)?.expand(facade, &cx);
+        Ok(quote!({
+            let #cx: &#facade::Context = &(#context);
+            #message
+        }))
     })
 }

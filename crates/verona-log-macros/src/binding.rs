@@ -235,7 +235,7 @@ impl Value {
     pub(crate) fn project(
         &self,
         facade: &TokenStream,
-        context: &Ident,
+        context: &impl ToTokens,
         numeric: bool,
     ) -> TokenStream {
         let expr = &self.expr;

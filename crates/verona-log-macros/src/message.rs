@@ -23,6 +23,7 @@ struct Argument {
 }
 
 pub(crate) struct Message {
+    buffer: Ident,
     arguments: Vec<Argument>,
     pieces: Vec<Piece>,
     names: BTreeMap<String, usize>,
@@ -50,8 +51,7 @@ impl Parse for Message {
                     format!("duplicate binding `{name}`, use one binding for all occurrences"),
                 ));
             }
-            let mut slot = local(&format!("__verona_slot_{}", args.len()));
-            slot.set_span(slot.span().located_at(binding.name.span()));
+            let slot = local(&format!("slot_{}", args.len()), binding.name.span());
             args.push(Argument {
                 binding,
                 local: slot,
@@ -82,6 +82,7 @@ impl Parse for Message {
         }
 
         Ok(Self {
+            buffer: local("message", literal.span()),
             arguments: args,
             pieces,
             names,
@@ -92,7 +93,7 @@ impl Parse for Message {
 impl Message {
     pub(crate) fn expand(&self, facade: &TokenStream, cx: &Ident) -> TokenStream {
         let buffer = quote!(#facade::__private::Message);
-        let message = local("__verona_message");
+        let message = &self.buffer;
         let bindings = self.arguments.iter().map(|arg| {
             let slot = &arg.local;
             let projection = arg.binding.value.project(facade, cx, arg.numeric);
