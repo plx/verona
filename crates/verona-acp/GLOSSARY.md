@@ -54,7 +54,8 @@ crate's words. The engine side is in the
   has the JSON-RPC id `permission/` followed by another (`Peer::permission`,
   `crates/verona-acp/src/wire.rs`). Neither is the `cmd_` id the engine
   puts on its own events.
-- **Resource link**: a `resource_link` prompt block becomes an
-  `InputPart::Attachment` whose reference is the URI, or for a `file:` URI its
-  path. The reference is then read as mention syntax, so a path with
-  `#L<digit>` changes meaning (#734).
+- **Resource link**: `input` (`crates/verona-acp/src/prompt.rs`) maps a
+  `file:` resource link to `InputPart::AttachmentPath`. The decoded path
+  is literal. A URI fragment can select lines, so `file:///w/notes%23L12#L2`
+  selects line 2 of `/w/notes#L12`. Other `resource_link` blocks become
+  `InputPart::Attachment` with the URI as the reference.

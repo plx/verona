@@ -33,9 +33,10 @@ Shared terms and the Types table are in the
 - **Workspace evidence**: `Evidence`
   (`crates/verona-checkpoint/src/journal.rs`) implements the model's
   `Workspace` trait: it takes a snapshot, stores the `Snapshot` as a JSON
-  descriptor object, and returns a `WorkspaceRef`. Its `capture` returns
-  `None` on any failure, and a skipped path that is not UTF-8 makes every
-  capture fail (#737).
+  descriptor object, and returns a `WorkspaceRef`. On failure `capture`
+  returns `None` and `capture_error` exposes the cause. The descriptor
+  stores skipped paths as UTF-8 strings or, for non-UTF-8 paths,
+  `{"bytes":"<hex>"}` with lowercase hex digits.
 - **Session worktree**: a detached Git worktree for one session, at
   `session-worktrees/<session_id>` in the project data directory
   (`worktree::create_session`, `crates/verona-checkpoint/src/worktree.rs`).

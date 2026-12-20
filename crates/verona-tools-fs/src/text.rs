@@ -18,9 +18,9 @@
 //! Round trips are exact. When [`Decoded::lossy`] is false, encoding
 //! [`Decoded::text`] with [`TextFormat::encode_verbatim`] reproduces the
 //! original bytes, and so does [`TextFormat::encode`] when the file uses one
-//! line-ending style throughout. Tools that edit a file should work on
-//! [`Decoded::normalized`] text, which uses `\n` only, and write it back with
-//! [`TextFormat::encode`], which restores the file's line endings.
+//! line-ending style throughout. Edits can match [`Decoded::normalized`]
+//! text. Splice changes into [`Decoded::text`] and use
+//! [`TextFormat::encode_verbatim`] to preserve untouched line endings.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -284,9 +284,9 @@ impl TextFormat {
     /// Encodes `text` in this format, first rewriting every line ending in it
     /// (`\r\n`, `\n` or a lone `\r`) as [`line_ending`](Self::line_ending).
     ///
-    /// This is how an edited file should be written back. For a file that
-    /// uses one line-ending style throughout it reproduces the original bytes
-    /// exactly; a file with mixed line endings comes out with one style.
+    /// Use this for a whole-file replacement that should have a single
+    /// line-ending style. For edits that retain untouched lines, use
+    /// [`encode_verbatim`](Self::encode_verbatim).
     ///
     /// # Errors
     ///

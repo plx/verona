@@ -20,8 +20,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Every change to a file passes `FileStateTracker::check_write`, then
   records the write. `apply_patch` shares the tracker: test both crates.
-- Edits keep bytes nobody edited: edit `Decoded::normalized`, write with
-  `TextFormat::encode`, and refuse a `lossy` decode.
+- Refuse to edit a `lossy` decode. Match on a normalized view, splice into
+  `Decoded.text` and write with `TextFormat::encode_verbatim` to preserve
+  mixed line endings.
 - Never read or change a path marked `IgnoreStatus::AgentIgnored`. Today
   only `glob`, `list` and `grep` check it (#745).
 - Use `WalkLimit` (`crates/verona-tools-fs/src/glob.rs`) for glob and list

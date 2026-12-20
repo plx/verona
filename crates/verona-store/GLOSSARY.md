@@ -7,20 +7,19 @@ Shared terms and the Types table are in the
 
 - **Journal**: one session's append-only event log, behind the `Journal`
   trait; `SqliteJournal` implements it (`crates/verona-store/src/journal.rs`).
-  It treats payloads as opaque bytes and takes the session as `&str`, which
-  #763 types.
+  It treats payloads as opaque bytes and takes the session as `&SessionId`.
 - **Head and expected head**: a session's head is the `Seq` of its last
   event, or `Seq::ZERO` when it has none. Every append names the head it
   expects and fails with `JournalError::HeadMismatch` if the head moved
   (`crates/verona-store/src/journal.rs`). This is not the context's head
   revision; see
   [Head](../../GLOSSARY.md#other-words-with-more-than-one-meaning).
-- **New event and stored event**: `NewEvent` is an event to append; the
-  journal assigns its `Seq`. `StoredEvent` is a row as the journal holds it:
-  `session`, `id` and `kind` as `String`, and the whole event as `payload`
-  bytes (`crates/verona-store/src/journal.rs`). It is not
-  `verona_model::event::StoredEvent`; `StoredEvent::columns` and
-  `NewEvent::from_stored` convert between the two.
+- **New event and stored event**: `NewEvent.id` is an `EventId`. The
+  journal assigns the `Seq` on append. `StoredEvent` holds `session` as a
+  `SessionId`, `id` and `kind` as `String`, and the whole event as `payload`
+  bytes (`crates/verona-store/src/journal.rs`). `StoredEvent::columns`
+  parses the row's id and kind. `NewEvent::from_stored` takes a
+  `verona_model::event::StoredEvent`.
 - **Object**: immutable bytes stored once under the
   [store digest](../../GLOSSARY.md#digests) of the bytes alone
   (`ObjectStore`, `FsObjectStore`, `crates/verona-store/src/objects.rs`).
