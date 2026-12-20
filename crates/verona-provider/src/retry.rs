@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
 use tokio::time::Instant;
+use verona_log::Loggable;
 
 /// Classifies an error for [`RetryPolicy::run`].
 pub trait Retryable {
@@ -72,7 +73,7 @@ impl Default for RetryPolicy {
 }
 
 /// Where the delay before a retry came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Loggable)]
 #[serde(rename_all = "snake_case")]
 pub enum DelaySource {
     /// The policy's exponential backoff.
@@ -82,7 +83,7 @@ pub enum DelaySource {
 }
 
 /// Why [`RetryPolicy::run`] stopped after a failed attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Loggable)]
 #[serde(rename_all = "snake_case")]
 pub enum GiveUpReason {
     /// The error is not [`Retryable`].
@@ -264,7 +265,7 @@ impl RetryPolicy {
             let elapsed = started.elapsed();
             let error = match result {
                 Ok(value) => {
-                    tracing::debug!(attempt = number, "attempt succeeded");
+                    verona_log::debug!("attempt succeeded"; attempt = number);
                     observer.on_attempt(&AttemptRecord {
                         attempt: number,
                         max_attempts,
@@ -279,12 +280,7 @@ impl RetryPolicy {
             let decision = schedule.after_failure(&error, gate.is_delivered());
             match decision {
                 Ok((delay, source)) => {
-                    tracing::debug!(
-                        attempt = number,
-                        ?delay,
-                        ?source,
-                        "attempt failed, retrying"
-                    );
+                    verona_log::debug!("attempt failed, retrying"; attempt = number, delay, source);
                     observer.on_attempt(&AttemptRecord {
                         attempt: number,
                         max_attempts,
@@ -300,7 +296,7 @@ impl RetryPolicy {
                     number += 1;
                 }
                 Err(reason) => {
-                    tracing::debug!(attempt = number, ?reason, "attempt failed, giving up");
+                    verona_log::debug!("attempt failed, giving up"; attempt = number, reason);
                     observer.on_attempt(&AttemptRecord {
                         attempt: number,
                         max_attempts,

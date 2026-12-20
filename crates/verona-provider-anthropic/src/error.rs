@@ -412,21 +412,6 @@ mod tests {
         .to_string()
     }
 
-    fn variant(error: &ProviderError) -> &'static str {
-        match error {
-            ProviderError::Auth(_) => "auth",
-            ProviderError::RateLimited { .. } => "rate_limited",
-            ProviderError::Overloaded { .. } => "overloaded",
-            ProviderError::InvalidRequest(_) => "invalid_request",
-            ProviderError::ContextTooLong(_) => "context_too_long",
-            ProviderError::Network(_) => "network",
-            ProviderError::Server(_) => "server",
-            ProviderError::StreamInterrupted { .. } => "stream_interrupted",
-            ProviderError::Admission(_) => "admission",
-            ProviderError::Cancelled => "cancelled",
-        }
-    }
-
     #[test]
     fn every_documented_type_maps_by_type() {
         let cases = [
@@ -465,7 +450,7 @@ mod tests {
         ];
         for (status, kind, message, expected) in cases {
             let error = map_status_error(&response(status, api_body(kind, message)));
-            assert_eq!(variant(&error), expected, "{status} {kind}");
+            assert_eq!(error.kind(), expected, "{status} {kind}");
             let detail = error.detail().expect("a detail");
             assert_eq!(detail.message, message);
             assert_eq!(detail.status, Some(status));
@@ -572,8 +557,8 @@ mod tests {
 
         for (status, error, expected, code) in cases {
             let (from_response, from_stream) = both_ways(status, &error);
-            assert_eq!(variant(&from_response), expected, "{status} {error}");
-            assert_eq!(variant(&from_stream), expected, "stream {error}");
+            assert_eq!(from_response.kind(), expected, "{status} {error}");
+            assert_eq!(from_stream.kind(), expected, "stream {error}");
             let response_detail = from_response.detail().expect("a detail");
             let stream_detail = from_stream.detail().expect("a detail");
             assert_eq!(response_detail.code.as_deref(), Some(code), "{error}");
@@ -599,14 +584,14 @@ mod tests {
         // The API sends `timeout_error` with a 500 and `invalid_request_error`
         // with 4xx statuses other than 400.
         let error = map_status_error(&response(500, api_body("timeout_error", "slow")));
-        assert_eq!(variant(&error), "server");
+        assert_eq!(error.kind(), "server");
         let error = map_status_error(&response(422, api_body("invalid_request_error", "no")));
-        assert_eq!(variant(&error), "invalid_request");
+        assert_eq!(error.kind(), "invalid_request");
         let error = map_status_error(&response(
             413,
             api_body("invalid_request_error", "Prompt is too long"),
         ));
-        assert_eq!(variant(&error), "context_too_long");
+        assert_eq!(error.kind(), "context_too_long");
     }
 
     #[test]
@@ -629,13 +614,13 @@ mod tests {
         ];
         for (status, expected) in cases {
             let unknown = map_status_error(&response(status, api_body("brand_new_error", "x")));
-            assert_eq!(variant(&unknown), expected, "{status} with an unknown type");
+            assert_eq!(unknown.kind(), expected, "{status} with an unknown type");
             assert_eq!(
                 unknown.detail().and_then(|d| d.code.as_deref()),
                 Some("brand_new_error")
             );
             let raw = map_status_error(&response(status, "<html>upstream said no</html>"));
-            assert_eq!(variant(&raw), expected, "{status} with a raw body");
+            assert_eq!(raw.kind(), expected, "{status} with a raw body");
             assert_eq!(
                 raw.detail().map(|d| d.message.as_str()),
                 Some("<html>upstream said no</html>")
@@ -646,7 +631,7 @@ mod tests {
     #[test]
     fn a_raw_413_keeps_the_request_too_large_code() {
         let error = map_status_error(&response(413, "<html>413 Request Entity Too Large</html>"));
-        assert_eq!(variant(&error), "invalid_request");
+        assert_eq!(error.kind(), "invalid_request");
         let detail = error.detail().expect("a detail");
         assert_eq!(detail.code.as_deref(), Some(REQUEST_TOO_LARGE));
         assert_eq!(detail.status, Some(413));
@@ -655,7 +640,7 @@ mod tests {
     #[test]
     fn a_raw_400_saying_the_prompt_is_too_long_is_still_recognized() {
         let error = map_status_error(&response(400, "prompt is too long"));
-        assert_eq!(variant(&error), "context_too_long");
+        assert_eq!(error.kind(), "context_too_long");
     }
 
     #[test]
@@ -681,7 +666,7 @@ mod tests {
             "request_id": "req_cap",
         });
         let error = map_status_error(&response(429, body.to_string()));
-        assert_eq!(variant(&error), "rate_limited");
+        assert_eq!(error.kind(), "rate_limited");
         assert_eq!(
             error.detail().and_then(|d| d.code.as_deref()),
             Some("enforced_spend_limit_reached")
@@ -723,14 +708,14 @@ mod tests {
         let error = map_http_error(HttpError::FirstByteTimeout {
             after: Duration::from_secs(5),
         });
-        assert_eq!(variant(&error), "network");
+        assert_eq!(error.kind(), "network");
         assert!(error.is_retryable());
 
         let error = map_http_error(HttpError::IdleTimeout {
             after: Duration::from_secs(5),
             request_id: Some("req_idle".into()),
         });
-        assert_eq!(variant(&error), "network");
+        assert_eq!(error.kind(), "network");
         assert_eq!(
             error.detail().and_then(|d| d.request_id.as_deref()),
             Some("req_idle")
@@ -743,7 +728,7 @@ mod tests {
             401,
             api_body("authentication_error", "invalid x-api-key"),
         ))));
-        assert_eq!(variant(&error), "auth");
+        assert_eq!(error.kind(), "auth");
         assert!(!error.is_retryable());
     }
 }

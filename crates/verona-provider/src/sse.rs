@@ -345,7 +345,7 @@ where
                 Poll::Ready(None) => {
                     this.done = true;
                     if this.parser.finish() {
-                        tracing::debug!("SSE stream ended in the middle of an event");
+                        verona_log::debug!("SSE stream ended in the middle of an event");
                     }
                 }
             }

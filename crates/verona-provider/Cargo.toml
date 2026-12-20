@@ -16,6 +16,7 @@ blocking = ["reqwest/blocking"]
 
 [dependencies]
 verona-content = { workspace = true }
+verona-log = { workspace = true }
 verona-tokens = { workspace = true }
 verona-types = { workspace = true }
 blake3 = { workspace = true }
@@ -33,7 +34,6 @@ jiter = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "test-util"] }

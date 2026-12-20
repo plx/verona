@@ -158,7 +158,7 @@ pub struct ErrorDetail {
     pub status: Option<u16>,
     /// The provider's error type or code, such as `"overloaded_error"`.
     pub code: Option<String>,
-    /// The provider's request id, for support tickets and logs.
+    /// The provider's request id for support tickets. Never log it in clear.
     pub request_id: Option<String>,
 }
 
@@ -248,6 +248,23 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
+    /// The closed failure category, independent of any provider-supplied text.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Auth(_) => "auth",
+            Self::RateLimited { .. } => "rate_limited",
+            Self::Overloaded { .. } => "overloaded",
+            Self::InvalidRequest(_) => "invalid_request",
+            Self::ContextTooLong(_) => "context_too_long",
+            Self::Network(_) => "network",
+            Self::Server(_) => "server",
+            Self::StreamInterrupted { .. } => "stream_interrupted",
+            Self::Admission(_) => "admission",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
     /// Whether sending the same request again may succeed.
     ///
     /// For [`StreamInterrupted`](Self::StreamInterrupted) this follows the

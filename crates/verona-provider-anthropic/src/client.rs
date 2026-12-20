@@ -91,6 +91,7 @@ use reqwest::Url;
 use tokio_util::sync::CancellationToken;
 use verona_catalog::model::Catalog;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource};
+use verona_log::{CorrelationInput, CorrelationWriter, Loggable, ModelLabels, RenderResult};
 use verona_provider::adapter::{
     AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
     WireDialect,
@@ -117,6 +118,36 @@ pub const MESSAGES_PATH: &str = "v1/messages";
 
 /// The header that carries an API key.
 pub const API_KEY_HEADER: &str = "x-api-key";
+
+/// A log-only view of the upstream ID. The decoder keeps the original.
+#[derive(Loggable)]
+#[loggable(
+    sensitive,
+    correlate,
+    reason = "Join Anthropic responses within this run"
+)]
+struct RequestId<'a>(&'a str);
+
+impl CorrelationInput for RequestId<'_> {
+    const DOMAIN: &'static str = "verona/provider-request/v1";
+
+    fn encode(&self, input: &mut CorrelationWriter<'_>) -> RenderResult {
+        input.component(ProviderId::ANTHROPIC.as_bytes())?;
+        input.component(self.0.as_bytes())
+    }
+}
+
+// Omit the field altogether if there was no upstream ID. Logging the
+// Option would expose its shape and give the tag a different spelling.
+macro_rules! response_event {
+    ($message:tt, $id:expr; $($fields:tt)+) => {
+        if let Some(id) = $id {
+            verona_log::debug!($message; request_id = RequestId(id), $($fields)+);
+        } else {
+            verona_log::debug!($message; $($fields)+);
+        }
+    };
+}
 
 /// Why an [`AnthropicClient`] could not be built.
 #[derive(Debug, thiserror::Error)]
@@ -369,7 +400,10 @@ impl ProviderAdapter for AnthropicClient {
             if cancel.is_cancelled() {
                 return Err(ProviderError::Cancelled);
             }
-            tracing::debug!(%model, url = %prepared.url(), "sending Anthropic Messages request");
+            let label =
+                || ModelLabels::new(&ProviderId::new(ProviderId::ANTHROPIC), &model).model();
+            verona_log::debug!("sending Anthropic Messages request";
+                model = label(), operation = public!(MESSAGES_PATH, "Fixed Messages endpoint path"));
             let response = {
                 let quota = QuotaScope::for_adapter(&ANTHROPIC_ADAPTER);
                 let send = pin!(http.execute_model(prepared, quota, credentials, budget));
@@ -379,17 +413,20 @@ impl ProviderAdapter for AnthropicClient {
                     Either::Right(((), _)) => return Err(ProviderError::Cancelled),
                 }
             };
-            let response = response.map_err(|error| {
-                let error = map_http_error(error);
-                tracing::debug!(%model, %error, "Anthropic Messages request failed");
-                error
+            let response = response.map_err(map_http_error).inspect_err(|error| {
+                let detail = error.detail();
+                let id = detail.and_then(|detail| detail.request_id.as_deref());
+                if let Some(status) = detail.and_then(|detail| detail.status) {
+                    response_event!("Anthropic Messages request failed", id; model = label(),
+                        status, kind = public!(error.kind(), "Closed ProviderError variant"));
+                } else {
+                    response_event!("Anthropic Messages request failed", id; model = label(),
+                        kind = public!(error.kind(), "Closed ProviderError variant"));
+                }
             })?;
             let request_id = response.request_id().map(str::to_owned);
-            tracing::debug!(
-                %model,
-                request_id = request_id.as_deref().unwrap_or_default(),
-                "Anthropic Messages response started"
-            );
+            response_event!("Anthropic Messages response started", request_id.as_deref();
+                model = label(), status = response.status());
             let chunks = response
                 .into_byte_stream()
                 .map(|chunk| chunk.map_err(map_http_error));

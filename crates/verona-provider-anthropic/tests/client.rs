@@ -234,21 +234,6 @@ struct ErrorCase {
     retry_after: Option<Duration>,
 }
 
-fn variant(error: &ProviderError) -> &'static str {
-    match error {
-        ProviderError::Auth(_) => "auth",
-        ProviderError::RateLimited { .. } => "rate_limited",
-        ProviderError::Overloaded { .. } => "overloaded",
-        ProviderError::InvalidRequest(_) => "invalid_request",
-        ProviderError::ContextTooLong(_) => "context_too_long",
-        ProviderError::Network(_) => "network",
-        ProviderError::Server(_) => "server",
-        ProviderError::StreamInterrupted { .. } => "stream_interrupted",
-        ProviderError::Admission(_) => "admission",
-        ProviderError::Cancelled => "cancelled",
-    }
-}
-
 #[tokio::test]
 async fn each_api_error_maps_onto_the_taxonomy() {
     let case = |status, kind, message, variant| ErrorCase {
@@ -316,13 +301,7 @@ async fn each_api_error_maps_onto_the_taxonomy() {
         let client = client_for(&server);
 
         let error = only_error(collect(&client, hello(&client), api_key()).await);
-        assert_eq!(
-            variant(&error),
-            case.variant,
-            "{} {}",
-            case.status,
-            case.kind
-        );
+        assert_eq!(error.kind(), case.variant, "{} {}", case.status, case.kind);
         assert_eq!(error.retry_after(), case.retry_after, "{}", case.kind);
         let detail = error.detail().expect("a detail");
         assert_eq!(detail.status, Some(case.status));
@@ -344,7 +323,7 @@ async fn a_proxy_error_page_maps_by_status() {
         .await;
     let client = client_for(&server);
     let error = only_error(collect(&client, hello(&client), api_key()).await);
-    assert_eq!(variant(&error), "invalid_request");
+    assert_eq!(error.kind(), "invalid_request");
     let detail = error.detail().expect("a detail");
     assert_eq!(detail.code.as_deref(), Some(REQUEST_TOO_LARGE));
     assert!(detail.message.contains("413 Request Entity Too Large"));
@@ -414,7 +393,7 @@ async fn a_refused_connection_is_a_network_error() {
         .with_base_url(&format!("http://{address}"))
         .expect("valid base URL");
     let error = only_error(collect(&client, hello(&client), api_key()).await);
-    assert_eq!(variant(&error), "network", "{error}");
+    assert_eq!(error.kind(), "network", "{error}");
     assert!(error.is_retryable());
 }
 
@@ -452,14 +431,14 @@ async fn a_request_lowered_elsewhere_is_refused_before_sending() {
     let mut foreign = hello(&client);
     foreign.adapter.id = verona_types::OPENAI_ADAPTER.clone();
     let error = only_error(collect(&client, foreign, api_key()).await);
-    assert_eq!(variant(&error), "invalid_request");
+    assert_eq!(error.kind(), "invalid_request");
 
     let mut smuggled = hello(&client);
     smuggled
         .headers
         .push(("Authorization".to_owned(), format!("Bearer {SECRET}")));
     let error = only_error(collect(&client, smuggled, api_key()).await);
-    assert_eq!(variant(&error), "invalid_request");
+    assert_eq!(error.kind(), "invalid_request");
     assert!(!format!("{error} {error:?}").contains(SECRET));
 
     for broken in [
@@ -468,7 +447,7 @@ async fn a_request_lowered_elsewhere_is_refused_before_sending() {
         Credentials::BearerToken(Secret::new("")),
     ] {
         let error = only_error(collect(&client, hello(&client), broken).await);
-        assert_eq!(variant(&error), "invalid_request");
+        assert_eq!(error.kind(), "invalid_request");
         assert!(!format!("{error} {error:?}").contains(SECRET));
     }
 }

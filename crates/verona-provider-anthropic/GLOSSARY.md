@@ -8,6 +8,12 @@ Words common to all adapters, such as lowering and extras key, are in the
 
 ## Terms
 
+- **Request ID view** is `RequestId` in
+  `crates/verona-provider-anthropic/src/client.rs`. For the
+  `verona/provider-request/v1` correlation domain, it frames the provider
+  name `anthropic` and the exact upstream request ID separately.
+  The decoder and ordinary errors keep the original ID.
+
 - **Anthropic namespace** is `ANTHROPIC_NAMESPACE` in
   `crates/verona-types/src/provider.rs`. The Messages lowerer and decoder
   use it for extras, native tools and thinking blocks, including on Bedrock

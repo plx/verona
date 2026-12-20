@@ -23,6 +23,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Credentials enter a request only in `AnthropicClient::build_post`, as
   sensitive headers; `crates/verona-provider-anthropic/tests/secrets.rs`
   checks that logs never show them.
+- In `crates/verona-provider-anthropic/src/client.rs`, use `ModelLabels`
+  and `ProviderError::kind`. Keep URLs and response text out of diagnostics.
+  Log a present request ID only through the sensitive `RequestId` view.
 - Compare media types with `verona_types::MediaType::is`, which ignores
   case and parameters, and send the lowercase type the Messages API lists
   (`IMAGE_TYPES` in `crates/verona-provider-anthropic/src/lower/media.rs`).

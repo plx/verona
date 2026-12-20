@@ -13,6 +13,9 @@ every adapter builds on.
 - HTTP and stream paths classify the same provider error alike. Keep the
   recognized code and safe parse diagnostics. Check that a malformed
   response cannot expose credentials or private input through its error.
+- Compare retry events with `AttemptRecord`. Check numeric attempts and
+  nanosecond delays, the selected source and the reason for stopping.
+  Keep errors and partial SSE data out of diagnostics.
 - Retry follows one rule: a status with no error code the adapter recognizes
   maps to the same `ProviderError`, with the same retry class, in every
   adapter. The PR lists each error whose retry class changes. Today each
