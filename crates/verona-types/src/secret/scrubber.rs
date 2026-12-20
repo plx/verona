@@ -450,7 +450,7 @@ mod tests {
             stream.push(&body[..split], &mut save);
             stream.push(&body[split..], &mut save);
             stream.finish(save);
-            assert_eq!(actual, expected, "split at {split}");
+            assert_eq!(actual.as_slice(), expected.as_ref(), "split at {split}");
         }
     }
 
