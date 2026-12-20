@@ -37,7 +37,7 @@ fn post() -> wiremock::MockBuilder {
 #[tokio::test]
 async fn reserves_the_uncapped_output_allowance() {
     crate::admission::check(
-        "openrouter",
+        &QuotaScope::new("openrouter"),
         Some("fixture-only"),
         1024,
         async |server, http, body| {

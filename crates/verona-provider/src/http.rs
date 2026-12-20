@@ -48,7 +48,9 @@ use http::header::{HeaderMap, HeaderName, RETRY_AFTER};
 use http::{Method, StatusCode};
 
 use crate::adapter::Credentials;
-use crate::ratelimit::{RateLimitError, RateLimitKey, RateLimits, Reservation, TokenBudget};
+use crate::ratelimit::{
+    QuotaScope, RateLimitError, RateLimitKey, RateLimits, Reservation, TokenBudget,
+};
 use crate::retry::Retryable;
 use verona_types::time::{Clock, SystemClock, Timestamp};
 
@@ -430,12 +432,8 @@ impl HttpClient {
     /// then observes quota headers before reading a success or error body.
     /// The first-byte timeout starts after admission.
     ///
-    /// `quota` is the quota scope: requests with the same scope, URL origin
-    /// and credential share one queue and one set of learned limits (see
-    /// [`RateLimitKey`]). It is often the adapter's id, but an endpoint with
-    /// limits of its own gets a scope of its own, such as
-    /// `anthropic/count_tokens`, and so does each Vertex project. It is not
-    /// a provider's registration key.
+    /// Requests with the same [`QuotaScope`], URL origin and credential
+    /// share one queue and one set of learned limits (see [`RateLimitKey`]).
     ///
     /// # Errors
     ///
@@ -444,7 +442,7 @@ impl HttpClient {
     pub async fn execute_model(
         &self,
         request: reqwest::Request,
-        quota: &str,
+        quota: QuotaScope,
         credentials: Credentials,
         budget: TokenBudget,
     ) -> Result<HttpResponse, HttpError> {

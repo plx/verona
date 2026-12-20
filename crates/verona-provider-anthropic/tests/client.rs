@@ -28,7 +28,9 @@ use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, Sec
 use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
-use verona_provider::ratelimit::{Limits, RateLimits};
+use verona_provider::ratelimit::{
+    Limits, QuotaScope, RateLimitError, RateLimitKey, RateLimits, TokenBudget,
+};
 use verona_provider::request::{
     CanonicalRequest, ReasoningControls, RequestItem, RequestSourceRef, ToolDefinition,
 };
@@ -699,7 +701,6 @@ async fn live_smoke_test() {
 
 #[tokio::test]
 async fn zero_remaining_request_quota_stops_a_second_messages_post() {
-    use verona_provider::ratelimit::RateLimitError;
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(
@@ -709,9 +710,21 @@ async fn zero_remaining_request_quota_stops_a_second_messages_post() {
         .expect(1)
         .mount(&server)
         .await;
-    let client = client_with_limits(&server, RateLimits::new(Limits::default(), Duration::ZERO));
+    let limits = RateLimits::new(Limits::default(), Duration::ZERO);
+    let client = client_with_limits(&server, limits.clone());
     let first = collect(&client, hello(&client), Credentials::None).await;
     assert!(first.iter().all(Result::is_ok));
+    let key = RateLimitKey::new(
+        QuotaScope::new("anthropic"),
+        client.messages_url(),
+        &Credentials::None,
+    );
+    assert!(matches!(
+        limits
+            .acquire(key, TokenBudget::for_body(b"", Some(0)))
+            .await,
+        Err(RateLimitError::WaitExpired(_))
+    ));
     let second = collect(&client, hello(&client), Credentials::None).await;
     assert!(matches!(
         second.as_slice(),
@@ -762,7 +775,6 @@ async fn invalid_count_responses_do_not_become_zero_or_offline_counts() {
 
 #[tokio::test]
 async fn text_request_counts_share_the_endpoint_and_keep_a_reported_zero() {
-    use verona_provider::ratelimit::{RateLimitKey, TokenBudget};
     use verona_tokens::estimator::{
         CountMessage, CountRequest, Precision, TokenEstimate, TokenEstimator,
     };
@@ -775,7 +787,11 @@ async fn text_request_counts_share_the_endpoint_and_keep_a_reported_zero() {
             "model":"claude-opus-4-7","system":"Be brief",
             "messages":[{"role":"user","content":"hello"}],"tools":[{"name":"label"}]
         })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"input_tokens":0})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("anthropic-ratelimit-requests-remaining", "0")
+                .set_body_json(json!({"input_tokens":0})),
+        )
         .expect(1)
         .mount(&server)
         .await;
@@ -789,14 +805,14 @@ async fn text_request_counts_share_the_endpoint_and_keep_a_reported_zero() {
     );
     let client = client_with_limits(&server, limits.clone());
     let key = RateLimitKey::new(
-        "anthropic/count_tokens",
+        QuotaScope::new("anthropic/count_tokens"),
         client.messages_url(),
         &Credentials::None,
     );
     drop(
         limits
             .acquire(
-                key,
+                key.clone(),
                 TokenBudget {
                     input: 1,
                     output: 0,
@@ -819,6 +835,12 @@ async fn text_request_counts_share_the_endpoint_and_keep_a_reported_zero() {
         estimator.count_request(&request).await.unwrap(),
         Some(TokenEstimate::new(0, Precision::Exact))
     );
+    assert!(matches!(
+        limits
+            .acquire(key, TokenBudget::for_body(b"", Some(0)))
+            .await,
+        Err(RateLimitError::WaitExpired(_))
+    ));
     let received = server.received_requests().await.unwrap();
     assert!(!received[0].headers.contains_key("anthropic-beta"));
     request.tools[0] = "invalid JSON".into();

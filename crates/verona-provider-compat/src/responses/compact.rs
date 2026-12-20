@@ -10,7 +10,7 @@ use verona_provider::{
     adapter::{LoweredRequest, ProviderAdapter},
     error::{ErrorDetail, LowerError, ProviderError},
     http::{BodyError, HttpResponse},
-    ratelimit::TokenBudget,
+    ratelimit::{QuotaScope, TokenBudget},
     request::CanonicalRequest,
 };
 use verona_provider_openai::error::map_http_error;
@@ -145,7 +145,7 @@ impl CompactRequest<'_> {
                 .http
                 .execute_model(
                     post,
-                    lowered.adapter.id.as_str(),
+                    QuotaScope::for_adapter(&lowered.adapter.id),
                     conversation.credentials.clone(),
                     budget,
                 )

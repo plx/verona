@@ -16,7 +16,7 @@ use verona_config::{
 use verona_provider::{
     adapter::Credentials,
     http::{BodyError, HttpClient, HttpConfig, HttpError},
-    ratelimit::TokenBudget,
+    ratelimit::{QuotaScope, TokenBudget},
 };
 use verona_types::{HttpEndpoint, endpoint::ApiRoot};
 
@@ -202,7 +202,12 @@ impl LocalBackend {
             .map_err(|_| invalid("could not build request"))?;
         let response = self
             .http
-            .execute_model(request, "local-decision", Credentials::None, budget)
+            .execute_model(
+                request,
+                QuotaScope::new("local-decision"),
+                Credentials::None,
+                budget,
+            )
             .await
             .map_err(transport)?;
         let bytes =
@@ -361,13 +366,19 @@ mod tests {
 
     #[tokio::test]
     async fn reserves_one_output_token_for_the_label() {
-        crate::admission::check("local-decision", None, 1, async |server, http, body| {
-            let config =
-                serde_json::from_value(json!({"endpoint":server.uri(),"model":"fixture"})).unwrap();
-            let client = LocalBackend::new(config, http).unwrap();
-            let question = DecisionQuestion::yes_no("Continue?").unwrap();
-            drop(client.score(body, &question).await);
-        })
+        crate::admission::check(
+            &QuotaScope::new("local-decision"),
+            None,
+            1,
+            async |server, http, body| {
+                let config =
+                    serde_json::from_value(json!({"endpoint":server.uri(),"model":"fixture"}))
+                        .unwrap();
+                let client = LocalBackend::new(config, http).unwrap();
+                let question = DecisionQuestion::yes_no("Continue?").unwrap();
+                drop(client.score(body, &question).await);
+            },
+        )
         .await;
     }
 
