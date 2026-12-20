@@ -1,16 +1,16 @@
-//! Native scalar projections and the default policies for primitives (#1056).
+//! Native scalar projections and default sequence policies (#1056, #1058).
 
 use std::fmt;
 
 use crate::{
     Loggable, RenderResult, Visible,
-    policy::{Private, Public, Rules},
+    policy::{Mask, Private, Public, Rules, Sensitive},
 };
 
 // Keep the primitive's type until presentation. Widening -1i8 changes its
 // hexadecimal spelling and widening an f32 can add decimal digits.
 macro_rules! scalars {
-    ($($variant:ident($ty:ty)),+ $(,)?) => {
+    ($($variant:ident($ty:ty $(, $buffer:ty)?)),+ $(,)?) => {
         #[derive(Clone, Copy, Debug)]
         pub(crate) enum Scalar {
             $($variant($ty),)+
@@ -26,7 +26,7 @@ macro_rules! scalars {
 
         $(
             impl Loggable for $ty {
-                type Policy = Rules<Public>;
+                type Policy = Rules<Public, Mask $(, $buffer)?>;
 
                 fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
                     out.scalar(Scalar::$variant(*self))
@@ -38,14 +38,14 @@ macro_rules! scalars {
 
 scalars! {
     Bool(bool),
-    I8(i8),
+    I8(i8, Sensitive),
     I16(i16),
     I32(i32),
     I64(i64),
     I128(i128),
     Isize(isize),
-    U8(u8),
-    U16(u16),
+    U8(u8, Sensitive),
+    U16(u16, Sensitive),
     U32(u32),
     U64(u64),
     U128(u128),
@@ -79,7 +79,7 @@ impl Loggable for String {
 }
 
 impl Loggable for char {
-    type Policy = Rules<Private>;
+    type Policy = Rules<Private, Mask, Sensitive>;
 
     fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
         out.character(*self)

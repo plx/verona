@@ -1,4 +1,4 @@
-//! Typed privacy at the logging boundary (#1055–#1057).
+//! Typed privacy at the logging boundary (#1055–#1058).
 //!
 //! A type opts in by choosing a [policy] and writing its approved representation.
 //! A request for more disclosure must be legal for that exact type. The caller
@@ -24,11 +24,14 @@
 //! A changed process ID disables inherited tags, but a restored image can
 //! retain both the key and the original ID. No isolation is guaranteed there.
 
+#![doc = include_str!("../README.md")]
+
 mod context;
 mod correlation;
 pub mod policy;
 mod render;
 mod scalar;
+mod standard;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use context::TestContext;
@@ -37,7 +40,7 @@ pub use render::{Visible, render};
 
 use std::fmt;
 
-use policy::{Forward, Policy};
+use policy::Policy;
 
 /// A successful write, or a refusal to use even partial output.
 pub type RenderResult = fmt::Result;
@@ -137,35 +140,6 @@ impl fmt::Debug for CorrelationWriter<'_> {
     }
 }
 
-// Forward through these exact types only. A blanket Deref implementation
-// would erase the policy of an unrelated wrapper.
-macro_rules! reference {
-    ($ty:ty) => {
-        impl<T: Loggable + ?Sized> Loggable for $ty {
-            type Policy = Forward;
-
-            fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
-                T::write_visible(self, out)
-            }
-        }
-
-        impl<T: Placeholder + ?Sized> Placeholder for $ty {
-            const PLACEHOLDER: &'static str = T::PLACEHOLDER;
-        }
-
-        impl<T: CorrelationInput + ?Sized> CorrelationInput for $ty {
-            const DOMAIN: &'static str = T::DOMAIN;
-
-            fn encode(&self, input: &mut CorrelationWriter<'_>) -> RenderResult {
-                T::encode(self, input)
-            }
-        }
-    };
-}
-
-reference!(&T);
-reference!(&mut T);
-
 mod number;
 pub use number::{Float, Integer, Numeric, Primitive};
 
@@ -217,7 +191,6 @@ pub mod __private {
     #[cfg(feature = "test-support")]
     pub use verona_log_macros::render_message;
 }
-
 #[cfg(test)]
 mod tests {
     use std::fmt;

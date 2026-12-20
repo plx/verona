@@ -1,4 +1,4 @@
-//! The compile-time disclosure rules and their value-only decision table (#1055, #1057).
+//! Disclosure rules and the value-only decision table (#1055, #1057, #1058).
 //!
 //! An inherited request preserves both axes. A visibility change preserves the
 //! replacement too, except that a bare `sensitive!` requests [`SensitiveMask`].
@@ -105,7 +105,7 @@
 
 use std::marker::PhantomData;
 
-use crate::{Context, CorrelationInput, Loggable, Placeholder};
+use crate::{Context, CorrelationInput, Loggable, Placeholder, correlation::Access};
 
 pub(crate) fn replacement<T: Loggable + ?Sized, R>() -> &'static str
 where
@@ -118,10 +118,11 @@ pub(crate) fn tag<T: Loggable + ?Sized, R>(context: &Context, value: &T) -> Opti
 where
     T::Policy: Permits<T, R>,
 {
-    correlate::<T, R>(&sealed::Access(context), value)
+    let domain = <T::Policy as sealed::Proof<T, R>>::DOMAIN?;
+    correlate::<T, R>(&context.key()?.access(domain)?, value)
 }
 
-fn correlate<T: Loggable + ?Sized, R>(access: &sealed::Access<'_>, value: &T) -> Option<String>
+fn correlate<T: Loggable + ?Sized, R>(access: &Access<'_>, value: &T) -> Option<String>
 where
     T::Policy: Permits<T, R>,
 {
@@ -129,8 +130,10 @@ where
 }
 
 /// A declaration. The type must provide any capabilities it selects.
+/// The last parameter selects public structure or a sensitive mask for a
+/// sequence of these elements, independently of a single element's visibility.
 #[derive(Debug)]
-pub struct Rules<V, S = Mask>(PhantomData<(V, S)>);
+pub struct Rules<V, S = Mask, B = Public>(PhantomData<(V, S, B)>);
 
 /// A type-level request for visibility `V` and strategy `S`, with reason state `R`.
 ///
@@ -154,9 +157,14 @@ pub type Inherit = Request;
 pub type SensitiveMask = Request<Sensitive, Mask>;
 
 /// Proof that this type can use its defaults and can always be fully masked.
-pub trait Policy<T: ?Sized>: Permits<T, Inherit> + Permits<T, SensitiveMask> {}
+pub trait Policy<T: ?Sized>: Permits<T, Inherit> + Permits<T, SensitiveMask> {
+    /// The declaration for a homogeneous container of these values.
+    type Sequence<C: ?Sized>: Policy<C>;
+}
 
-impl<T: ?Sized, P: Permits<T, Inherit> + Permits<T, SensitiveMask>> Policy<T> for P {}
+impl<T: ?Sized, P: Permits<T, Inherit> + Permits<T, SensitiveMask>> Policy<T> for P {
+    type Sequence<C: ?Sized> = <P as sealed::Proof<T, Inherit>>::ForSequence<C>;
+}
 
 /// A legal transition for one value type, including the selected capabilities.
 ///
@@ -330,7 +338,7 @@ axis! {
     }
 }
 
-/// Forward the exact request to the referent. Only reviewed reference types
+/// Forward the exact request to the referent. Only reviewed wrappers
 /// can select this policy.
 #[derive(Debug)]
 pub enum Forward {}
@@ -339,14 +347,10 @@ mod sealed {
     use verona_types::secret::REDACTED;
 
     use super::{
-        Classification, Correlate, CorrelationInput, Fixed, Forward, Keep, Loggable, Mask,
-        NoReason, Permits, Placeholder, Request, Rules, Strategy, Visibility, WithReason,
+        Access, Classification, Correlate, CorrelationInput, Fixed, Forward, Keep, Loggable, Mask,
+        NoReason, Permits, Placeholder, Policy, Public, Request, Rules, Sensitive, Strategy,
+        Visibility, WithReason,
     };
-
-    // Even a generic client with a Permits bound cannot invoke the hook.
-    #[expect(unnameable_types, reason = "only the projection may grant access")]
-    #[derive(Debug)]
-    pub struct Access<'a>(pub(super) &'a crate::Context);
 
     #[expect(
         unnameable_types,
@@ -354,8 +358,10 @@ mod sealed {
     )]
     pub trait Proof<T: ?Sized, R> {
         type Output;
+        type ForSequence<C: ?Sized>: Policy<C>;
         const APPROVED: Classification;
         const HIDDEN: &'static str;
+        const DOMAIN: Option<&'static str>;
 
         fn correlate(access: &Access<'_>, value: &T) -> Option<String>
         where
@@ -385,6 +391,7 @@ mod sealed {
 
     trait Available<T: ?Sized> {
         const HIDDEN: &'static str;
+        const DOMAIN: Option<&'static str> = None;
 
         fn correlate(_: &Access<'_>, _: &T) -> Option<String> {
             None
@@ -397,15 +404,21 @@ mod sealed {
         const HIDDEN: &'static str = T::PLACEHOLDER;
     }
     impl<T: CorrelationInput + ?Sized> Available<T> for Correlate {
-        // Without a process key, fail closed before invoking the encoder.
+        // Check the key and domain before following even the first wrapper.
         const HIDDEN: &'static str = REDACTED;
+        const DOMAIN: Option<&'static str> = Some(T::DOMAIN);
 
         fn correlate(access: &Access<'_>, value: &T) -> Option<String> {
-            access.0.key()?.tag(value)
+            access.tag(value)
         }
     }
 
-    impl<T: ?Sized, V, S, ToV, ToS, W> Proof<T, Request<ToV, ToS, W>> for Rules<V, S>
+    // A sensitive sequence remains opaque through further sequence nesting.
+    trait Buffer: Level + Change<Sensitive, NoReason, End = Sensitive> {}
+    impl Buffer for Public {}
+    impl Buffer for Sensitive {}
+
+    impl<T: ?Sized, V, S, B: Buffer, ToV, ToS, W> Proof<T, Request<ToV, ToS, W>> for Rules<V, S, B>
     where
         V: Level + Change<ToV, W>,
         S: Fallback + Change<ToS, W> + Available<T>,
@@ -413,8 +426,10 @@ mod sealed {
         S::End: Fallback + Available<T>,
         W: Reason,
     {
-        type Output = Rules<V::End, S::End>;
+        type Output = Rules<V::End, S::End, B>;
+        type ForSequence<C: ?Sized> = Rules<B, Mask, B>;
         const HIDDEN: &'static str = <S::End as Available<T>>::HIDDEN;
+        const DOMAIN: Option<&'static str> = <S::End as Available<T>>::DOMAIN;
         const APPROVED: Classification = Classification {
             visibility: V::End::VALUE,
             strategy: S::End::VALUE,
@@ -426,22 +441,23 @@ mod sealed {
     }
 
     macro_rules! forward {
-        ($ty:ty) => {
-            impl<T: Loggable + ?Sized, R> Proof<$ty, R> for Forward
+        ($ty:ty, [$($bounds:tt)*], $value:ident => $inner:expr) => {
+            impl<T: Loggable $($bounds)*, R> Proof<$ty, R> for Forward
             where
                 T::Policy: Permits<T, R>,
             {
                 type Output = <T::Policy as Permits<T, R>>::Applied;
+                type ForSequence<C: ?Sized> = <T::Policy as Policy<T>>::Sequence<C>;
                 const HIDDEN: &'static str = <T::Policy as Proof<T, R>>::HIDDEN;
+                const DOMAIN: Option<&'static str> = <T::Policy as Proof<T, R>>::DOMAIN;
                 const APPROVED: Classification = <T::Policy as Permits<T, R>>::CLASS;
 
-                fn correlate(access: &Access<'_>, value: &$ty) -> Option<String> {
-                    super::correlate::<T, R>(access, value)
+                fn correlate(access: &Access<'_>, $value: &$ty) -> Option<String> {
+                    super::correlate::<T, R>(access, $inner)
                 }
             }
         };
     }
 
-    forward!(&T);
-    forward!(&mut T);
+    crate::standard::forwarding!(forward);
 }
