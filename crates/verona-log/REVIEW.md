@@ -8,6 +8,10 @@ Apply the [root checklist](../../REVIEW.md) first.
 - Can a caller change policy through a reference, alias, generic parameter
   or transparent wrapper? Check the effective policy, including a hidden
   strategy on a public value. A reason never grants a missing capability.
+- Does deriving a public structure keep child policies independent?
+  Try a skipped unloggable generic and a hidden view with a counted
+  extraction. Check a promoted newtype, an existing correlation domain
+  and rejection of a fresh encoder around a sensitive field.
 - Does the compiler reject a forbidden request even with logging disabled?
   Check a compiling neighbor for each failure. Compare both axes against
   the written rules across all 1,296 cases, including invalid defaults.

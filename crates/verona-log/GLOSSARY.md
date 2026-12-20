@@ -26,6 +26,10 @@ The representation traits live in `crates/verona-log/src/lib.rs`.
 
 - **Approved text** is what `Loggable::write_visible` writes to `Visible`.
   `Placeholder` provides a separate static sentinel.
+- A **structural derive** (`#[derive(Loggable)]`) renders the variant
+  or type name and the included fields. A **transparent derive** uses
+  the field's representation and inherits its policy unless the
+  declaration specifies a permitted change.
 - A **numeric projection** (`Numeric` in `src/number.rs`) promises one
   native scalar of a specific type. A [numeric directive](../verona-log-macros/GLOSSARY.md#terms)
   applies only when that scalar is visible and matches the promise.

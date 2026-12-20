@@ -48,3 +48,92 @@ The capacity check only reduces scan work. After deletions, the standard
 library may report a small capacity while its iterator still scans many
 empty buckets. Use a count for a potentially large sparse table when
 latency matters.
+
+## Derive an approved representation
+
+`#[derive(Loggable)]` opts a type into logging. Review the structure
+first. By default a struct or enum exposes its name or variant, field
+labels and included values under their individual policies. A private
+parent hides the whole structure in strict mode. Making the parent public
+leaves its children protected. A skipped field contributes no label,
+value or trait bound. Skipping every payload still reveals the variant.
+
+```rust
+use verona_log::{Context, Loggable, render};
+
+#[derive(Loggable)]
+struct Retry<T> {
+    attempt: u32,
+    path: String,
+    #[loggable(sensitive)]
+    detail: String,
+    #[loggable(skip)]
+    response: T,
+}
+
+let retry = Retry {
+    attempt: 2,
+    path: "src/lib.rs".to_owned(),
+    detail: "synthetic detail".to_owned(),
+    response: std::io::Cursor::new(vec![1, 2, 3]),
+};
+assert_eq!(
+    render(&Context::strict(), &retry),
+    "Retry { attempt: 2, path: [REDACTED], detail: [REDACTED] }"
+);
+```
+
+A one-field tuple struct is transparent by default. It forwards the
+field's policy and visible representation. Use `#[loggable(structural)]`
+to show the wrapper and apply child policy, including for a recursive
+newtype. Use `#[loggable(transparent)]` on a one-field named struct to
+forward instead. Put transparent overrides on the type. The approved
+writer runs once, so an intentional promotion also works for a string.
+
+```rust
+use verona_log::{Context, Loggable, render};
+
+#[derive(Loggable)]
+#[loggable(public, reason = "Only these two protocol labels are constructed")]
+struct Protocol(&'static str);
+
+let protocol = Protocol(if cfg!(unix) { "unix" } else { "tcp" });
+assert_eq!(render(&Context::strict(), &protocol), protocol.0);
+```
+
+Choose one visibility (`public`, `private` or `sensitive`) and optionally
+one replacement (`mask`, `placeholder` or `correlate`). A field or
+transparent override checks both changes as a logging request would.
+Use a nonblank literal `reason` to justify making private data public
+or changing to an informative replacement. Promotion applies in release
+builds too. Sensitive data stays sensitive. Generic declarations require
+the relevant bounds where the implementation is used.
+
+A transparent ID can introduce a reviewed `CorrelationInput` for a
+private string by declaring `#[loggable(sensitive, correlate, reason =
+"Link retries for one request")]` and implementing the encoder. A
+sensitive inner value can only forward its existing encoder. Repeating
+a strategy keeps its domain or placeholder. Supply a new fixed sentinel
+with `Placeholder` when declaring a new placeholder strategy. Structural
+derives never compute tags from their fields.
+
+Use `log_view!` for a borrowed summary of a foreign type. The constructor
+borrows the source. Only the named expressions are evaluated, as the
+renderer visits them. Keep extractions bounded and free of side effects.
+
+```rust
+use verona_log::{Context, log_view, render};
+use std::io::Cursor;
+log_view! {
+    struct Position<'a>(&'a Cursor<Vec<u8>>);
+    fields(cursor) { offset = cursor.position() }
+}
+let data = Cursor::new(vec![41, 42, 43]);
+assert_eq!(render(&Context::strict(), &Position::new(&data)), "Position { offset: 0 }");
+```
+
+For a custom representation implement `Loggable::write_visible`, use
+`Visible::child` for every nested value and propagate each error. The
+writer, any encoder and assertions about a value's origin are trusted.
+Review them alongside the call sites. Implement `Numeric` explicitly
+only for a representation that writes one scalar of the promised type.

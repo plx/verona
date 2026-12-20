@@ -19,8 +19,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- Require explicit opt-in, never inferred from formatting, serialization,
-  errors or dereferencing. Preserve the referent's policy through wrappers.
+- Require explicit opt-in. Apply transparent overrides once in
+  `crates/verona-log/src/policy/transparent.rs`. Preserve the inner
+  restrictions, identity domain and sequence rule.
 - Require a reason to make a private value public. This promotion also
   applies in release builds. Keep sensitive values sensitive.
 - Check strategy changes separately, even when restricting visibility.
@@ -28,9 +29,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Check capabilities on defaults and requests.
 - Mask any `T: Loggable` without value hooks. Propagate writer failures
   so the renderer discards partial output.
-- Recurse through `Visible::child` so each value pays for a visit and
-  gets its own policy. Keep replacements and escaped characters whole.
-  Preserve a scalar's exact Rust width until presentation.
+- Recurse via `Visible::child`. Reserve `Child` before view extraction.
+  Keep replacements and escapes whole and preserve scalar widths.
 - Use `Policy::Sequence` for homogeneous collections. Carry byte and
   character buffer protection through references and wrappers. Check
   visibility before reading a length or starting an iterator.
