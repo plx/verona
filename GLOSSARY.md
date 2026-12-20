@@ -570,6 +570,9 @@ converts with `as_digest` and `From`, never by copying bytes.
   The process starts strict. A **log projection** contains only the
   approved text, a native scalar or a replacement. See the
   [logging glossary](crates/verona-log/GLOSSARY.md#terms) for limits.
+- The **content target** (`verona_types::CONTENT_TARGET` in
+  `crates/verona-types/src/logging.rs`) is reserved for telemetry's
+  explicit content path. Checked events cannot select this prefix.
 
 ### Secrets
 

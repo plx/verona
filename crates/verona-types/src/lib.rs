@@ -105,7 +105,7 @@ mod line;
 pub use line::{LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};
 
 mod logging;
-pub use logging::LOG_ENV_VAR;
+pub use logging::{CONTENT_TARGET, LOG_ENV_VAR};
 
 mod media_type;
 pub use media_type::{InvalidMediaType, MediaType};

@@ -15,7 +15,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Rules
 
 - Log content (prompts, model output, tool input and output) only through
-  `record_content`, at `TRACE` on `CONTENT_TARGET`. At `info` and above,
+  `record_content`, at `TRACE` on `verona_types::CONTENT_TARGET`. At `info` and above,
   show it only as `ContentSummary`.
 - Wrap every sink that `LogConfig::build_inner` creates in `Redacting`.
 - Keep `ScopedFilter` in `crates/verona-telemetry/src/init/scoped.rs` on
