@@ -7,10 +7,15 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
+use verona_log::{
+    Loggable, RenderResult, Visible,
+    policy::{Public, Rules},
+};
 use verona_lsp::{
+    client::ClientError,
     diagnostics::{Baseline, CollectionError, EditDiagnostics, Mode, Report},
     manager::ManagerError,
-    registry::Registry,
+    registry::{Registry, RegistryError},
 };
 use verona_model::id::SessionId;
 use verona_tools::{
@@ -19,10 +24,53 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-use verona_types::error::ErrorChain;
 
 /// Name of the tool which delivers the most recent edit report for one file.
 pub const TOOL: &str = "lsp_diagnostics";
+
+#[derive(Clone, Copy)]
+enum EditPhase {
+    Before,
+    After,
+}
+
+impl Loggable for EditPhase {
+    type Policy = Rules<Public>;
+
+    fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+        out.text(match self {
+            Self::Before => "before",
+            Self::After => "after",
+        })
+    }
+}
+
+// Keep the actionable cause even under strict privacy. Paths, commands and
+// arbitrary server replies in the source chain never enter the event.
+struct DiagnosticFailure<'a>(&'a CollectionError);
+
+impl Loggable for DiagnosticFailure<'_> {
+    type Policy = Rules<Public>;
+
+    fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+        use CollectionError::{Client, Metadata, Read, Synchronize, Timeout, Wait};
+        out.text(match self.0 {
+            Metadata(_) => "file_metadata",
+            Read(_) => "file_read",
+            Synchronize(ManagerError::Registry(RegistryError::Missing(_)))
+            | Client(ManagerError::Registry(RegistryError::Missing(_))) => {
+                "server_executable_missing"
+            }
+            Timeout(_)
+            | Wait(ClientError::Timeout(_))
+            | Synchronize(ManagerError::Client(ClientError::Timeout(_)))
+            | Client(ManagerError::Client(ClientError::Timeout(_))) => "timeout",
+            Synchronize(_) => "synchronization",
+            Client(_) => "server_unavailable",
+            Wait(_) => "diagnostics_unsettled",
+        })
+    }
+}
 
 /// Workspace-local LSP processes, with on-request reports isolated by session.
 #[derive(Debug)]
@@ -75,7 +123,7 @@ impl DiagnosticFeedback {
         })
         .await
         .unwrap_or(Err(CollectionError::Timeout(self.timeout)));
-        self.settle(&path, "before", collected)
+        self.settle(&path, EditPhase::Before, collected)
     }
 
     pub(crate) fn invalidate(&self, session: SessionId, path: &Path) {
@@ -100,7 +148,7 @@ impl DiagnosticFeedback {
                 })
                 .await
                 .unwrap_or(Err(CollectionError::Timeout(self.timeout)));
-                self.settle(&path, "after", collected)
+                self.settle(&path, EditPhase::After, collected)
             }
             None => None,
         };
@@ -124,18 +172,13 @@ impl DiagnosticFeedback {
     fn settle<T>(
         &self,
         path: &Path,
-        edit: &'static str,
+        edit: EditPhase,
         collected: Result<Option<T>, CollectionError>,
     ) -> Option<T> {
         collected.unwrap_or_else(|error| {
             let path = path.strip_prefix(&self.root).unwrap_or(path);
-            tracing::warn!(
-                path = %path.display(),
-                edit,
-                // The whole chain, so the cause survives in both the text
-                // and the JSON log format.
-                error = %ErrorChain::new(&error),
-                "could not collect language-server diagnostics"
+            verona_log::warn!("could not collect language-server diagnostics";
+                path, edit, failure = DiagnosticFailure(&error)
             );
             None
         })
@@ -200,28 +243,67 @@ impl Tool for DiagnosticsTool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::time::Duration;
     use verona_lsp::diagnostics::Settings;
     use verona_model::id::{IdGen, SequentialIdGen};
-    use verona_telemetry::{LogConfig, init::LogFormat};
-    use verona_types::Millis;
+    use verona_telemetry::{LogConfig, init::FileSink};
+    use verona_types::{Millis, error::ErrorChain};
 
-    #[derive(Clone, Default)]
-    struct Lines(Arc<Mutex<Vec<u8>>>);
+    // Keep the scoped dispatcher on this thread through the last observation.
+    // Neither sink has a scrubber that could conceal an unsafe field.
+    pub(crate) fn observe(
+        target: &'static str,
+        level: &'static str,
+    ) -> impl FnOnce(&[Value], &[&str]) {
+        let dir = tempfile::tempdir().expect("log directory");
+        let path = dir.path().join("events.jsonl");
+        let messages = dir.path().join("messages.log");
+        let sink = std::fs::File::create(&messages).expect("log sink");
+        let dispatch = LogConfig {
+            filter: Some("verona_core=debug".into()),
+            file: Some(FileSink::json(&path)),
+            ..LogConfig::default()
+        }
+        .build_with_writer(sink, None)
+        .expect("log dispatcher");
+        let logging = tracing::dispatcher::set_default(&dispatch);
+        move |expected, forbidden| {
+            drop(logging);
+            let human = std::fs::read_to_string(messages).expect("human logs");
+            let json = std::fs::read_to_string(path).expect("JSON logs");
+            drop(dir);
+            for text in [&human, &json] {
+                assert_eq!(text.lines().count(), expected.len(), "{text}");
+                for value in forbidden {
+                    assert!(!text.contains(*value), "{text}");
+                }
+            }
+            for ((line, row), fields) in human.lines().zip(json.lines()).zip(expected) {
+                let event: Value = serde_json::from_str(row).expect("JSON event");
+                assert_eq!(event["target"], target);
+                assert_eq!(event["level"], level);
+                assert_eq!(&event["fields"], fields);
+                assert!(line.contains(level) && line.contains(target), "{line}");
+                for (name, value) in fields.as_object().unwrap() {
+                    assert!(
+                        name == "message" || line.contains(&format!("{name}=")),
+                        "{line}"
+                    );
+                    assert!(line.contains(value.as_str().unwrap()), "{line}");
+                }
+            }
+        }
+    }
 
-    impl std::io::Write for Lines {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
+    fn warning(edit: &str, failure: &str) -> Value {
+        json!({
+            "message": "could not collect language-server diagnostics",
+            "path": verona_types::secret::REDACTED,
+            "edit": edit,
+            "failure": failure,
+        })
     }
 
     #[tokio::test]
@@ -241,20 +323,25 @@ mod tests {
         let feedback = DiagnosticFeedback::configured(registry.with_diagnostics(settings), &root)
             .expect("configured")
             .expect("active");
-        let lines = Lines::default();
-        let sink = lines.clone();
-        let dispatch = LogConfig {
-            filter: Some("verona_core::diagnostics=warn".into()),
-            stderr: Some(LogFormat::Json),
-            ..LogConfig::default()
-        }
-        .build_with_writer(move || sink.clone(), None)
-        .expect("log dispatcher");
-        let _logging = tracing::dispatcher::set_default(&dispatch);
-
         std::fs::create_dir(root.join("src")).expect("source directory");
         let existing = root.join("src/main.diag");
         std::fs::write(&existing, "unique_file_body\n").expect("existing file");
+        // The ordinary LSP error still carries the executable and source.
+        let error = feedback
+            .monitor
+            .lock()
+            .await
+            .before(existing.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            ErrorChain::new(&error).to_string(),
+            format!(
+                "could not synchronize the document with its language server: \
+                     language server executable not found: {MISSING}"
+            ),
+        );
+        let check = observe("verona_core::diagnostics", "WARN");
         assert!(feedback.before(existing).await.is_none());
         let created = root.join("src/created.diag");
         let baseline = feedback.before(created.clone()).await;
@@ -271,37 +358,59 @@ mod tests {
                 .is_none()
         );
 
-        let text = String::from_utf8(lines.0.lock().expect("log lines").clone()).expect("UTF-8");
-        let events: Vec<Value> = text
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("JSON log line"))
-            .collect();
-        assert_eq!(events.len(), 2, "{text}");
-        for (event, (file, edit)) in events
-            .iter()
-            .zip([("main.diag", "before"), ("created.diag", "after")])
-        {
-            let fields = &event["fields"];
-            assert_eq!(event["level"], "WARN");
-            assert_eq!(
-                fields["message"],
-                "could not collect language-server diagnostics"
-            );
-            assert_eq!(
-                fields["path"],
-                Path::new("src").join(file).display().to_string()
-            );
-            assert_eq!(fields["edit"], edit);
-            assert_eq!(
-                fields["error"],
-                format!(
-                    "could not synchronize the document with its language server: \
-                     language server executable not found: {MISSING}"
+        check(
+            &[
+                warning("before", "server_executable_missing"),
+                warning("after", "server_executable_missing"),
+            ],
+            &[
+                MISSING,
+                "unique_file_body",
+                "main.diag",
+                "created.diag",
+                "could not synchronize",
+                "language server executable not found",
+                &root.to_string_lossy(),
+            ],
+        );
+    }
+
+    #[test]
+    fn synchronization_keeps_the_source_but_logs_only_the_failure_kind() {
+        let error = CollectionError::Synchronize(ManagerError::Client(ClientError::Protocol(
+            "private protocol detail",
+        )));
+        let chain = ErrorChain::new(&error).to_string();
+        assert!(chain.contains("could not synchronize"));
+        assert!(chain.contains("private protocol detail"));
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::new(BTreeMap::new())
+            .unwrap()
+            .with_diagnostics(Settings {
+                mode: Mode::Auto,
+                ..Settings::default()
+            });
+        let feedback = DiagnosticFeedback::configured(registry, dir.path())
+            .unwrap()
+            .unwrap();
+        let check = observe("verona_core::diagnostics", "WARN");
+        assert!(
+            feedback
+                .settle::<Report>(
+                    &dir.path().join("private.diag"),
+                    EditPhase::After,
+                    Err(error)
                 )
-            );
-        }
-        assert!(!text.contains("unique_file_body"), "{text}");
-        assert!(!text.contains(&*root.to_string_lossy()), "{text}");
+                .is_none()
+        );
+        check(
+            &[warning("after", "synchronization")],
+            &[
+                "private protocol detail",
+                "private.diag",
+                "could not synchronize",
+            ],
+        );
     }
 
     #[tokio::test]
@@ -335,6 +444,7 @@ mod tests {
                 omitted: 0,
             },
         );
+        let check = observe("verona_core::diagnostics", "WARN");
         let _busy = feedback.monitor.lock().await;
         let guard = Duration::from_secs(2);
         assert!(
@@ -353,5 +463,9 @@ mod tests {
                 .is_none()
         );
         assert!(feedback.reports.lock().expect("reports").is_empty());
+        check(
+            &[warning("before", "timeout"), warning("after", "timeout")],
+            &["new.diag", "exceeded its deadline", "old edit"],
+        );
     }
 }

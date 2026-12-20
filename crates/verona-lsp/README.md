@@ -74,4 +74,12 @@ timeout_ms = 5000
 
 In `auto` mode, Verona compares the file's settled language-server diagnostics before and after a successful built-in edit, multi-edit, or write. The next model request receives one harness notice with the new entries, their one-based positions, and a count of excess entries. An existing diagnostic that moved when a line was inserted keeps its identity. Set `mode = "on_request"` to make the last edit report available through the read-only `lsp_diagnostics` tool for that file and session. A newer settled edit with no new findings clears its prior report.
 
-Feedback uses local UTF-8 source files up to 2 MiB and language servers that publish diagnostics. Other files are skipped without a message. If the server cannot start, does not accept the document, disconnects, or misses the deadline, the edit result stays intact and the model receives no notice or report for that edit. Verona logs a warning with the file's path relative to the workspace and the cause, so you can install the server, correct its definition, or raise `timeout_ms`. Reports contain language-server output from the workspace. The real-clangd test introduces a C error, observes its diagnostic, and verifies that moving the line produces no repeat notice.
+Feedback uses local UTF-8 source files up to 2 MiB and language servers that publish diagnostics. Other files are skipped without a message. If the server cannot start, does not accept the document, disconnects, or misses the deadline, the edit result stays intact and the model receives no notice or report for that edit. Each failed collection logs one warning. The `edit` field identifies the phase (`before` or `after`). Check `failure` to decide what to do.
+
+- For `server_executable_missing`, install the server or check its command and search path.
+- For `synchronization`, check the server definition and whether the server accepts the document.
+- For `timeout`, check server responsiveness and consider raising `timeout_ms`.
+
+The `path` field normally reads `[REDACTED]`. [Private logging in development](../../docs/user-guide.md#private-values-in-development) can reveal the workspace-relative path. These warnings omit the executable, error text and file contents in both modes.
+
+Reports contain language-server output from the workspace. The real-clangd test introduces a C error, observes its diagnostic, and verifies that moving the line produces no repeat notice.

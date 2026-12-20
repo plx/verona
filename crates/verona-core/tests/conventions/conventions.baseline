@@ -118,12 +118,6 @@ R9.backend	crates/verona-exec/src/shell_tool.rs	prod impl ShellTool::fn call / m
 R9.dependency	crates/verona-exec/Cargo.toml	tracing normal default	1
 
 # Logging migration #1070
-# introduce	#1070	migrate engine diagnostics	R9.backend	crates/verona-core/src/checkpoints.rs	prod impl Checkpoints::fn observe / macro tracing::warn ba62763955b0c9b0cd2c4a71e12d4dcdb8a6868c013d9b78d111e40e769a5197
-R9.backend	crates/verona-core/src/checkpoints.rs	prod impl Checkpoints::fn observe / macro tracing::warn ba62763955b0c9b0cd2c4a71e12d4dcdb8a6868c013d9b78d111e40e769a5197	1
-# introduce	#1070	migrate engine diagnostics	R9.backend	crates/verona-core/src/diagnostics.rs	prod impl DiagnosticFeedback::fn settle / macro tracing::warn 58aed1aa3f03fa0ff3163578c3778635d28034764d3a2f27bc8b335b07bd6d12
-R9.backend	crates/verona-core/src/diagnostics.rs	prod impl DiagnosticFeedback::fn settle / macro tracing::warn 58aed1aa3f03fa0ff3163578c3778635d28034764d3a2f27bc8b335b07bd6d12	1
-# introduce	#1070	migrate engine diagnostics	R9.backend	crates/verona-core/src/loop.rs	prod impl AgentLoop::fn enter / macro tracing::debug 8d40ca817ca2c1cc4829d9c8326206addb0e6de8cb6bb892e5962bb6a01ad4b0
-R9.backend	crates/verona-core/src/loop.rs	prod impl AgentLoop::fn enter / macro tracing::debug 8d40ca817ca2c1cc4829d9c8326206addb0e6de8cb6bb892e5962bb6a01ad4b0	1
 # introduce	#1070	migrate warnings and loop, #1072 retire worker handoff	R9.dependency	crates/verona-core/Cargo.toml	tracing normal default
 R9.dependency	crates/verona-core/Cargo.toml	tracing normal default	1
 
