@@ -1,4 +1,4 @@
-//! Scripted command attempts, parent chats, rejected calls and replay (#263, #631, #1066, #1072, #1073).
+//! Scripted attempts, retries, rejected calls and replay (#263, #631, #1066, #1072, #1073, #1077).
 
 use super::*;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
@@ -175,6 +175,17 @@ fn attr(span: &SpanData, name: &str) -> Option<String> {
         .iter()
         .find(|kv| kv.key.as_str() == name)
         .map(|kv| kv.value.to_string())
+}
+
+// Compare the SDK's signed wire value directly. Later calls report no usage.
+fn assert_first_chat_usage(chats: &[&SpanData], key: &str, expected: i64) {
+    for (index, chat) in chats.iter().enumerate() {
+        let mut values = chat.attributes.iter().filter(|kv| kv.key.as_str() == key);
+        if index == 0 {
+            assert_eq!(values.next().expect(key).value, expected.into(), "{key}");
+        }
+        assert!(values.next().is_none(), "unexpected {key} on chat {index}");
+    }
 }
 
 fn one<'a>(spans: &'a [SpanData], name: &str) -> &'a SpanData {
@@ -432,9 +443,7 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
         ("gen_ai.usage.cache_read.input_tokens", 6),
         ("gen_ai.usage.cache_write.input_tokens", 2),
     ] {
-        let reported = |i: usize| chats[i].attributes.iter().find(|kv| kv.key.as_str() == key);
-        assert_eq!(reported(0).unwrap().value, count.into(), "{key}");
-        assert!(reported(1).is_none() && reported(2).is_none(), "{key}");
+        assert_first_chat_usage(&chats, key, count);
     }
     assert_eq!(
         attr(chats[0], "verona.invocation.id"),
@@ -473,32 +482,90 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
 }
 
 #[tokio::test]
-async fn failed_dispatch_and_rejected_tool_are_closed_without_raw_errors_or_untrusted_names() {
+async fn a_retry_then_a_rejected_tool_and_failed_dispatch_keep_separate_outcomes() {
     let (exporter, memory) = collector();
     let f = Fixture::new();
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::error(ProviderError::Overloaded {
+                detail: ErrorDetail::new("private-retry"),
+                retry_after: Some(Duration::ZERO),
+            }))
+            .turn(
+                Turn::new()
+                    .tool_call(
+                        "private-call",
+                        "private-tool",
+                        json!({"text":"private-value"}),
+                    )
+                    .tokens(17, 0),
+            )
+            .turn(
+                Turn::error(ProviderError::InvalidRequest(ErrorDetail {
+                    request_id: Some("private-request".into()),
+                    ..ErrorDetail::new("private-error")
+                }))
+                .expect(Matcher::tool_result("private-call")),
+            ),
+    );
     let engine = f
-        .builder(
-            Script::new()
-                .turn(Turn::new().tool_call(
-                    "call",
-                    "private-tool",
-                    json!({"text":"private-value"}),
-                ))
-                .turn(Turn::error(ProviderError::InvalidRequest(
-                    ErrorDetail::new("private-error"),
-                ))),
-        )
+        .builder_with_provider(provider.clone())
         .telemetry(Some(exporter.clone()))
         .build();
     let handle = locally(&f, engine.open(start())).await.unwrap();
     handle.submit(message(&handle)).await.unwrap();
-    assert!(handle.wait_idle().await.is_err());
+    // The client still gets the cause and support ID. Neither belongs in a trace.
+    let error = handle.wait_idle().await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidRequest);
+    assert!(error.message.contains("private-error"));
+    assert_eq!(error.request_id.as_deref(), Some("private-request"));
+    provider.assert_finished();
+    let state = handle.reader().state().unwrap();
+    let rejected = state.operations.records().next().unwrap();
+    let retried = state
+        .invocations
+        .get(rejected.origin_invocation_id.unwrap())
+        .unwrap();
+    let failed = state
+        .invocations
+        .records()
+        .find(|record| record.error_ref.is_some())
+        .expect("failed invocation");
+    assert_eq!(retried.transport_attempts.len(), 2);
     drop((handle, engine));
+
+    // Two sends of the same frozen request settle one successful invocation.
+    // Its reported zero must stay distinct from the failed invocation's missing usage.
     let spans = memory.get_finished_spans().unwrap();
     assert_eq!(spans.len(), 4, "{spans:#?}");
-    let unknown = one(&spans, "execute_tool unknown");
+    let chats: Vec<_> = spans.iter().filter(|s| s.name == "chat unknown").collect();
+    assert_eq!(chats.len(), 2);
     let local = local_events(&f);
     assert_eq!(local.len(), 3);
+    for (index, chat, record, outcome) in
+        [(0, chats[0], retried, "ok"), (2, chats[1], failed, "error")]
+    {
+        let id = record.invocation_id();
+        assert_eq!(local[index]["span"]["invocation_id"], id.to_string());
+        assert_eq!(attr(chat, "verona.invocation.id"), Some(id.to_string()));
+        assert_eq!(local[index]["span"]["outcome"], outcome);
+        assert_eq!(attr(chat, "verona.outcome").as_deref(), Some(outcome));
+    }
+    for (field, count) in [("input_tokens", 17_i64), ("output_tokens", 0)] {
+        assert_eq!(local[0]["span"][field], count);
+        assert!(local[2]["span"].get(field).is_none());
+        assert_first_chat_usage(&chats, &format!("gen_ai.usage.{field}"), count);
+    }
+    let unknown = one(&spans, "execute_tool unknown");
+    assert_eq!(local[1]["span"]["operation_id"], rejected.id.to_string());
+    assert_eq!(
+        attr(unknown, "verona.operation.id"),
+        Some(rejected.id.to_string())
+    );
+    assert_eq!(
+        attr(unknown, "verona.invocation.id"),
+        Some(retried.invocation_id().to_string())
+    );
     assert_eq!(local[1]["span"]["operation_name"], "unknown");
     assert_eq!(local[1]["span"]["kind"], "other");
     assert_eq!(
@@ -506,15 +573,12 @@ async fn failed_dispatch_and_rejected_tool_are_closed_without_raw_errors_or_untr
         Some("unknown")
     );
     assert_eq!(local[1]["span"]["outcome"], "error");
-    assert_eq!(local[2]["span"]["outcome"], "error");
     assert_eq!(attr(unknown, "verona.outcome").as_deref(), Some("error"));
-    assert_eq!(
-        spans
-            .iter()
-            .filter(|s| attr(s, "error.type").is_some())
-            .count(),
-        2
-    );
+    assert_eq!(attr(chats[0], "error.type"), None);
+    for failed in [unknown, chats[1]] {
+        assert_eq!(attr(failed, "error.type").as_deref(), Some("error"));
+    }
+    assert_eq!(attr(one(&spans, "invoke_agent verona"), "error.type"), None);
     let debug = format!("{spans:?}");
     assert!(!debug.contains("private-") && !debug.contains("Hello."));
 }
