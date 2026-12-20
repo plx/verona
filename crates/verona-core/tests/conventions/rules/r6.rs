@@ -168,9 +168,7 @@ fn secret_finding(binding: &Binding) -> Finding {
             "`{}` derives Debug, which prints the secret in `{}: {}`",
             binding.scope, binding.name, binding.text
         ),
-        hint: "hold it in ApiKey or Secret (GLOSSARY.md, Secrets), or write a Debug that \
-               redacts it"
-            .to_owned(),
+        hint: "use Secret (GLOSSARY.md, Secrets) or write a Debug that redacts it".to_owned(),
         allowed: None,
     }
 }

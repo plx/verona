@@ -25,16 +25,14 @@ use oauth2::{
 use secrecy::zeroize::Zeroize;
 use serde::{Deserialize, Serialize};
 use url::Url;
+use verona_types::secret::{ExposeSecret, Secret};
 use verona_types::{
     HttpEndpoint, InvalidEndpoint,
     endpoint::{IntoEndpoint, OAuthUrl},
     time::{Clock, SystemClock, Timestamp},
 };
 
-use crate::{
-    keychain::{CredentialName, CredentialStore, StoreError},
-    secret::{ApiKey, ExposeSecret},
-};
+use crate::keychain::{CredentialName, CredentialStore, StoreError};
 
 /// OAuth failures are safe for logs. They exclude URLs, callbacks, server responses and secrets.
 #[derive(Debug, thiserror::Error)]
@@ -263,7 +261,7 @@ impl OAuthAccount {
     ///
     /// # Errors
     /// Reports an expired grant, refresh failure or keychain error.
-    pub fn access_token(&self) -> Result<Option<ApiKey>, OAuthError> {
+    pub fn access_token(&self) -> Result<Option<Secret>, OAuthError> {
         let Some(record) = self.read()? else {
             return Ok(None);
         };
@@ -303,7 +301,7 @@ impl OAuthAccount {
             self.clock.now(),
         )?;
         self.save(&replacement)?;
-        Ok(Some(ApiKey::new(replacement.access_token.as_str())))
+        Ok(Some(Secret::new(replacement.access_token.as_str())))
     }
 
     fn read(&self) -> Result<Option<Record>, OAuthError> {
@@ -323,7 +321,7 @@ impl OAuthAccount {
 
     fn save(&self, record: &Record) -> Result<(), OAuthError> {
         let value = serde_json::to_string(record).map_err(|_| OAuthError::Record)?;
-        self.store.add(&self.name, &ApiKey::new(value))?;
+        self.store.add(&self.name, &Secret::new(value))?;
         Ok(())
     }
 }
@@ -435,14 +433,14 @@ impl Record {
 
     /// The access token if it is still usable at `now`: before the refresh
     /// time when the grant can refresh, or else before it expires.
-    fn fresh(&self, now: Timestamp) -> Result<Option<ApiKey>, OAuthError> {
+    fn fresh(&self, now: Timestamp) -> Result<Option<Secret>, OAuthError> {
         let deadline = if self.refresh_token.is_some() {
             self.refresh_at
         } else {
             self.expires_at
         };
         if deadline.is_none_or(|due| now < stored_time(due)) {
-            return Ok(Some(ApiKey::new(self.access_token.as_str())));
+            return Ok(Some(Secret::new(self.access_token.as_str())));
         }
         if self.refresh_token.is_none() {
             return Err(OAuthError::Expired);

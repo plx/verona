@@ -12,7 +12,7 @@ use wiremock::{
 };
 
 use super::*;
-use crate::secret::ExposeSecret;
+use verona_types::secret::ExposeSecret;
 
 const DOCUMENT: &str = "https://client.example/metadata.json";
 const AUDIENCE: &str = "https://service.example/projects";

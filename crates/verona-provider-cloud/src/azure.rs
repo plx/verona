@@ -43,7 +43,7 @@ use url::Host;
 use verona_provider::{
     adapter::{
         AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
-        Secret, WireDialect,
+        WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig},
@@ -53,6 +53,7 @@ use verona_provider_openai::{
     client::{ClientError, ResponsesTransport},
     lower,
 };
+use verona_types::secret::Secret;
 use verona_types::{
     HttpEndpoint, InvalidEndpoint, ModelId,
     endpoint::{ApiRoot, IntoEndpoint, TlsOrLoopback},

@@ -21,12 +21,13 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use verona_content::item::{Item, Role};
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
-use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, Secret};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter};
 use verona_provider::error::ProviderError;
 use verona_provider::event::{ProviderEvent, ResponseAccumulator};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
 use verona_provider::request::{CanonicalRequest, RequestItem};
 use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
+use verona_types::secret::Secret;
 use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 

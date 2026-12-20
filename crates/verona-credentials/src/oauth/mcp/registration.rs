@@ -5,13 +5,10 @@ use std::collections::BTreeMap;
 use oauth2::SyncHttpClient;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use verona_types::secret::{ExposeSecret, Secret};
 
 use super::{HttpEndpoint, McpError, OAuthError, OAuthUrl, ServerMetadata, http, identifier, key};
-use crate::{
-    keychain::CredentialStore,
-    oauth::browser::CALLBACK,
-    secret::{ApiKey, ExposeSecret},
-};
+use crate::{keychain::CredentialStore, oauth::browser::CALLBACK};
 
 /// Identity of the host's native MCP client. The host publishes [the document](Self::document)
 /// at its HTTPS client ID URL, which is portable across issuers.
@@ -115,7 +112,7 @@ impl ClientMetadata {
         {
             return Err(McpError::Registration);
         }
-        registrations.add(&name, &ApiKey::new(grant.client_id.as_str()))?;
+        registrations.add(&name, &Secret::new(grant.client_id.as_str()))?;
         Ok(grant.client_id)
     }
 }

@@ -30,8 +30,8 @@ every adapter builds on.
   `LoweredRequest.headers`, which verona-core stores with the model config, or
   into a URL. `HttpStatusError`'s `Display` includes the response body, which
   can echo a credential or private input, so an adapter copies into
-  `ErrorDetail` only what its error mapping documents. Today `Secret`
-  (`src/adapter.rs`) wraps a plain `String` (#755).
+  `ErrorDetail` only what its error mapping documents. Use
+  `CredentialHeader::build` (`src/http.rs`) for raw and bearer credentials.
   ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - `HttpClient` and `BlockingHttpClient` build every `reqwest` client except
   the sandbox proxy's, with rustls, a connect timeout, `USER_AGENT` and the

@@ -15,7 +15,6 @@ use futures::{
     StreamExt, TryStreamExt,
     future::{self, Either},
 };
-use reqwest::header::HeaderValue;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -27,7 +26,7 @@ use verona_provider::{
         WireDialect,
     },
     error::{LowerError, ProviderError},
-    http::{HttpClient, HttpConfig, HttpError, HttpResponse},
+    http::{CredentialHeader, HttpClient, HttpConfig, HttpError, HttpResponse},
     ratelimit::{QuotaScope, TokenBudget},
     request::CanonicalRequest,
     sse::decoded_stream,
@@ -169,11 +168,9 @@ impl GeminiClient {
         let Credentials::ApiKey(key) = credentials else {
             return Err(error::auth());
         };
-        if key.expose().trim().is_empty() {
-            return Err(error::auth());
-        }
-        let mut header = HeaderValue::from_str(key.expose()).map_err(|_| error::auth())?;
-        header.set_sensitive(true);
+        let header = CredentialHeader::Raw
+            .build(key)
+            .map_err(|_| error::auth())?;
         let mut url = self.root.as_url().clone();
         url.path_segments_mut()
             .map_err(|()| error::invalid("invalid Gemini API root"))?

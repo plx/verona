@@ -19,7 +19,7 @@ use std::{io, path::PathBuf, sync::Arc};
 use verona_config::paths::StorageLayout;
 
 use self::{files::Directory, native::Native};
-use crate::secret::{ApiKey, ExposeSecret};
+use verona_types::secret::{ExposeSecret, Secret};
 
 /// The backend in which an added credential was saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +182,7 @@ impl CredentialStore {
     ///
     /// Returns an error for an invalid value, insecure storage, or an
     /// unavailable backend.
-    pub fn add(&self, name: &CredentialName, key: &ApiKey) -> Result<Backend, StoreError> {
+    pub fn add(&self, name: &CredentialName, key: &Secret) -> Result<Backend, StoreError> {
         let value = key.expose_secret().trim();
         if value.is_empty() || value.len() > MAX_CREDENTIAL_BYTES {
             return Err(StoreError::Value);
@@ -203,7 +203,12 @@ impl CredentialStore {
         };
         match backend {
             Backend::PrivateFile => dir.write(&filename(name), value.as_bytes())?,
-            Backend::Keychain => self.native.set(dir.service(), name, &ApiKey::new(value))?,
+            Backend::Keychain => {
+                let trimmed =
+                    (value.len() != key.expose_secret().len()).then(|| Secret::from(value));
+                self.native
+                    .set(dir.service(), name, trimmed.as_ref().unwrap_or(key))?;
+            }
         }
         Ok(backend)
     }
@@ -213,13 +218,13 @@ impl CredentialStore {
     /// # Errors
     ///
     /// Returns an error on insecure files or a backend failure.
-    pub fn get(&self, name: &CredentialName) -> Result<Option<ApiKey>, StoreError> {
+    pub fn get(&self, name: &CredentialName) -> Result<Option<Secret>, StoreError> {
         let Some(dir) = Directory::open(&self.directory)? else {
             return Ok(None);
         };
         match self.backend(&dir)? {
             None => Ok(None),
-            Some(Backend::PrivateFile) => Ok(dir.read(&filename(name))?.map(ApiKey::new)),
+            Some(Backend::PrivateFile) => Ok(dir.read(&filename(name))?.map(Secret::new)),
             Some(Backend::Keychain) => self.native.get(dir.service(), name),
         }
     }

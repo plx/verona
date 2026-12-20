@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
-use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, Secret, WireDialect};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, WireDialect};
 use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
@@ -21,6 +21,7 @@ use verona_provider::request::{
     CanonicalRequest, ReasoningControls, ReasoningSummary, RequestItem, ToolDefinition,
 };
 use verona_provider_openai::client::OpenAiClient;
+use verona_types::secret::Secret;
 use verona_types::{BilledTokens, ReasoningEffort};
 use wiremock::matchers::{body_bytes, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};

@@ -19,8 +19,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Every decoder is an `SseDecoder` run by the reader in
   `crates/verona-provider/src/sse.rs`, which enforces the contract on
   `ProviderAdapter::stream`. Nothing retries inside a stream.
-- A credential goes only into a sensitive header value, never into
-  `LoweredRequest.headers`, a URL or an `ErrorDetail`.
+- Build sensitive headers with `CredentialHeader::build`. Keep credentials
+  out of `LoweredRequest.headers`, URLs and `ErrorDetail`.
 - Keep the serde form of what `verona-core` stores: `AdapterInfo`,
   `SourceMap`, `Transformation`, `DecodedResponse`.
 - Override `ProviderAdapter::uses_inline_media_types` when inline
@@ -33,8 +33,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Use `verona_types::ModelId`, and `Usage`, `verona_types::ReasoningEffort`
-  and `Secret` (a plain `String` until #755).
+- Use `Usage` and `verona_types::{ModelId, ReasoningEffort, secret::Secret}`.
 - Use `AdapterId` for the adapter instance and `BindingNamespace` for
   request extras, native tools and raw events. Share a `QuotaScope`
   across HTTP and WebSocket calls charged to one allowance.

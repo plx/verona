@@ -11,16 +11,14 @@ use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 use verona_config::{load::Config, schema::DECISION};
-use verona_credentials::{
-    resolve::{CredentialResolver, EnvSource},
-    secret::{ApiKey, ExposeSecret},
-};
+use verona_credentials::resolve::{CredentialResolver, EnvSource};
 use verona_provider::{
-    adapter::{Credentials, Secret},
+    adapter::Credentials,
     http::{BodyError, HttpClient, HttpConfig, HttpError},
     ratelimit::{QuotaScope, TokenBudget},
     retry::{RetryPolicy, Retryable},
 };
+use verona_types::secret::{ExposeSecret, Secret};
 use verona_types::{Millis, Usd, UsdPerMTok};
 
 use crate::{
@@ -199,7 +197,7 @@ impl SubqUsage {
 pub struct SubqBackend {
     http: HttpClient,
     endpoint: String,
-    key: ApiKey,
+    key: Secret,
     config: SubqConfig,
 }
 
@@ -209,7 +207,7 @@ impl SubqBackend {
     /// # Errors
     /// Rejects an invalid attempt limit, a blank key or a client
     /// initialization failure.
-    pub fn new(config: SubqConfig, key: ApiKey) -> Result<Self, SubqError> {
+    pub fn new(config: SubqConfig, key: Secret) -> Result<Self, SubqError> {
         if !(1..=3).contains(&config.max_attempts) {
             return Err(SubqError::Limits);
         }
@@ -236,7 +234,7 @@ impl SubqBackend {
     /// Returns an error if the replay transport cannot be constructed.
     #[cfg(feature = "replay")]
     pub fn for_replay(port: u16) -> Result<Self, SubqError> {
-        let mut client = Self::new(SubqConfig::default(), ApiKey::new("replay-only"))?;
+        let mut client = Self::new(SubqConfig::default(), Secret::new("replay-only"))?;
         (client.http, client.endpoint) =
             crate::system_one::replay(ENDPOINT, port).map_err(|_| SubqError::Http)?;
         Ok(client)
@@ -399,7 +397,7 @@ impl SubqBackend {
             .execute_model(
                 request,
                 QuotaScope::new("subq"),
-                Credentials::ApiKey(Secret::new(key)),
+                Credentials::ApiKey(self.key.clone()),
                 budget,
             )
             .await?;

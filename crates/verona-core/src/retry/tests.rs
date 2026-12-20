@@ -848,7 +848,8 @@ async fn explicit_account_quota_failures_switch_provider_without_retrying_the_sa
 
 #[tokio::test]
 async fn resuming_checks_both_the_account_and_deployment_before_restoring_an_outage() {
-    use verona_provider::adapter::{ProviderAdapter, Secret};
+    use verona_provider::adapter::ProviderAdapter;
+    use verona_types::secret::Secret;
     let clock = Arc::new(ManualClock::default());
     let mut h = harness_with_clock(
         vec![Turn::error(overload(Duration::from_secs(90)))],

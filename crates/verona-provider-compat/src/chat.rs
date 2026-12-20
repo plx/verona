@@ -30,7 +30,7 @@ use verona_provider::{
         WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
-    http::{HttpClient, HttpConfig, HttpError},
+    http::{CredentialHeader, HttpClient, HttpConfig, HttpError},
     ratelimit::{QuotaScope, TokenBudget},
     request::CanonicalRequest,
     sse::decoded_stream,
@@ -168,12 +168,7 @@ impl ChatClient {
         headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         if let Credentials::ApiKey(key) | Credentials::BearerToken(key) = credentials {
-            if key.expose().trim().is_empty() {
-                return Err(invalid());
-            }
-            let mut value = HeaderValue::from_str(&format!("Bearer {}", key.expose()))
-                .map_err(|_| invalid())?;
-            value.set_sensitive(true);
+            let value = CredentialHeader::Bearer.build(key).map_err(|_| invalid())?;
             headers.insert(AUTHORIZATION, value);
         }
         self.http

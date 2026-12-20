@@ -13,12 +13,13 @@ use tokio_tungstenite::{
 use tokio_util::sync::CancellationToken;
 use verona_content::item::{Item, Role};
 use verona_provider::{
-    adapter::{Credentials, ProviderAdapter, Secret},
+    adapter::{Credentials, ProviderAdapter},
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator},
     request::{CanonicalRequest, Provenance, RequestItem, SystemBlock, ToolDefinition},
 };
 use verona_provider_compat::responses::{Conversation, Feature, Turn};
+use verona_types::secret::Secret;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_bytes, header, method, path},

@@ -1,10 +1,10 @@
 //! Quota accounting and concurrent, bounded admission (#153).
 
 use super::*;
-use crate::adapter::Secret;
 use futures::future::{join_all, poll_immediate};
 use http::HeaderValue;
 use proptest::prelude::*;
+use verona_types::secret::Secret;
 
 #[test]
 fn frozen_bytes_round_up_and_only_an_absent_reservation_uses_the_default() {

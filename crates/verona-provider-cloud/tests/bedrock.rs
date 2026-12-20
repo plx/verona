@@ -14,12 +14,13 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use verona_content::item::{Item, Role};
 use verona_provider::{
-    adapter::{Credentials, ProviderAdapter, ProviderStream, Secret, WireDialect},
+    adapter::{Credentials, ProviderAdapter, ProviderStream, WireDialect},
     error::ProviderError,
     event::{ProviderEvent, ResponseAccumulator, StopReason},
     request::{CanonicalRequest, RequestItem},
 };
 use verona_provider_cloud::bedrock::Bedrock;
+use verona_types::secret::Secret;
 use verona_types::{BilledTokens, BlockIndex, ModelId};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 

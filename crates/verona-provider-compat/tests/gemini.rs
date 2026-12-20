@@ -12,7 +12,7 @@ use verona_content::{
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter, Secret},
+    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter},
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpConfig, ProxyConfig},
@@ -22,6 +22,7 @@ use verona_provider::{
     },
 };
 use verona_provider_compat::gemini::{self, GeminiClient};
+use verona_types::secret::Secret;
 use verona_types::{BilledTokens, MediaType, ReasoningEffort};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,

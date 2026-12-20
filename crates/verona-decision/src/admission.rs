@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use reqwest::{StatusCode, Url, header::HeaderMap};
 use verona_provider::{
-    adapter::{Credentials, Secret},
+    adapter::Credentials,
     http::{HttpClient, HttpConfig, ProxyConfig},
     ratelimit::{Limits, QuotaScope, RateLimitKey, RateLimits, TokenBudget},
 };
+use verona_types::secret::Secret;
 use verona_types::time::Timestamp;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 

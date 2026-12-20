@@ -22,8 +22,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Never format a secret or copy it into a `String`. Errors and `KeySource`
   name where a key came from, never the key or a keyring payload. Today
-  the OAuth `Record` holds tokens as `String`, and callers copy keys into
-  the provider `Secret` (#755).
+  the OAuth `Record` holds tokens as `String` (#755).
 - Every public operation can block: async callers use `spawn_blocking`.
   `OAuthAccount::access_token` refreshes on a scoped thread, so a call on
   a runtime worker blocks that worker instead of panicking.
@@ -41,8 +40,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Secrets are `ApiKey` until #755. Providers are registration keys,
-  `verona_types::ProviderId`. Credential names are `CredentialName`
+- Use `verona_types::secret::Secret` for keys and tokens. Providers are
+  registration keys, `verona_types::ProviderId`. Credential names are
+  `CredentialName`
   (`crates/verona-credentials/src/keychain.rs`), and variable names
   `String` until #769.
 

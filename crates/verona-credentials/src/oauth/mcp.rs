@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use url::Url;
+use verona_types::secret::Secret;
 use verona_types::{
     HttpEndpoint,
     endpoint::OAuthUrl,
@@ -34,10 +35,7 @@ use verona_types::{
 };
 
 use super::{OAuthAccount, OAuthClient, OAuthError, http};
-use crate::{
-    keychain::{CredentialName, CredentialStore, StoreError},
-    secret::ApiKey,
-};
+use crate::keychain::{CredentialName, CredentialStore, StoreError};
 
 // Issuers and resource indicators are grant identifiers. Unlike the
 // request endpoints, their HTTP spelling must stay an IP literal.
@@ -182,7 +180,7 @@ impl TokenStore {
     ///
     /// # Errors
     /// Reports a failed refresh or access to native storage.
-    pub fn access_token(&self, target: &Target) -> Result<Option<ApiKey>, McpError> {
+    pub fn access_token(&self, target: &Target) -> Result<Option<Secret>, McpError> {
         Ok(self.account(target).access_token()?)
     }
 

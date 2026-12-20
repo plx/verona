@@ -13,7 +13,7 @@ are in the [root glossary](../../GLOSSARY.md).
   configured source that fails stops the chain. The provider is its
   registration key, passed as `&str`.
 - **Key source**: `KeySource`, where a key came from, never the key.
-  `ResolvedKey` pairs it with the `ApiKey`. Errors name sources only.
+  `ResolvedKey` pairs it with the `Secret`. Errors name sources only.
 - **Credentials section**: `CredentialsConfig`, the `[credentials]` table, one
   `ProviderCredentials` (`env`, `file`, `helper`, `helper_timeout_secs`) per
   registration key. `DEFAULT_ENV_VARS` holds the default variable names, such

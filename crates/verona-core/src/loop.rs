@@ -81,6 +81,7 @@ use verona_tokens::endpoint::InputEstimate;
 use verona_tools::context::EnvironmentHandle;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
+use verona_types::secret::ExposeSecret;
 
 use crate::controls::{SessionSettings, SettingsError, read_object};
 use crate::interrupt::RunInput;
@@ -1229,11 +1230,8 @@ impl AgentLoop {
                     "OAuth authorization is unavailable; sign in again",
                 ))
             })?;
-        let access = verona_credentials::secret::ExposeSecret::expose_secret(&token);
-        self.scheduler.secrets.add_credential(access);
-        Ok(Credentials::BearerToken(
-            verona_provider::adapter::Secret::new(access),
-        ))
+        self.scheduler.secrets.add_credential(token.expose_secret());
+        Ok(Credentials::BearerToken(token))
     }
 
     /// Sends the request and rebuilds the response. On failure, returns why

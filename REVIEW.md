@@ -140,11 +140,11 @@ before they ask for review.
 
 ## Secrets
 
-- A secret, such as an API key or an OAuth token, is held in `ApiKey` or
-  `Secret`, never in a `String` or collection field of a type that derives
+- Hold an API key or OAuth token in `verona_types::secret::Secret`,
+  never in a `String` or collection field of a type that derives
   `Debug`. The manual `Debug` for the cassette `Redactor`
   (`crates/verona-testkit/src/cassette.rs`) prints only the secret count
-  for that field. #755 tracks merging the two secret types.
+  for that field.
   ([AGENTS.md](AGENTS.md#types-and-shared-definitions),
   [GLOSSARY.md](GLOSSARY.md#secrets))
 - Code exposes a secret only to send it, as in a request header or a
@@ -267,7 +267,7 @@ back here. A crate with no specific risks says so in one line.
   section, bounded replies, exact stored probabilities, credentials outside
   async code, SubQ cassette, test-only API.
 - [`verona-credentials`](crates/verona-credentials/REVIEW.md): keyless
-  errors that keep their kind, resolution order, keys held in `ApiKey`,
+  errors that keep their kind, resolution order, keys held in `Secret`,
   stored names, fixed backend, owner-only files, blocking calls, OAuth
   endpoints and helpers, test-support feature.
 - [`verona-tokens`](crates/verona-tokens/REVIEW.md): tokenizer family ids,

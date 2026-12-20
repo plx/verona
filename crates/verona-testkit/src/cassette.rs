@@ -67,14 +67,12 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
+use verona_types::secret::REDACTED;
 
 use crate::env;
 
 /// The cassette format version this module reads and writes.
 pub const CASSETTE_VERSION: u32 = 1;
-
-/// The text that replaces every redacted value.
-pub const REDACTED: &str = "[REDACTED]";
 
 /// The environment variable that switches [`CassetteSession`] to recording.
 ///

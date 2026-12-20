@@ -14,13 +14,14 @@ use verona_content::{
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter, Secret, WireDialect},
+    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter, WireDialect},
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
     request::{CanonicalRequest, ReasoningControls, RequestItem, ToolDefinition, ToolLoad},
 };
 use verona_provider_compat::responses::{Feature, OpenResponsesClient};
+use verona_types::secret::Secret;
 use verona_types::{BilledTokens, ReasoningEffort};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,

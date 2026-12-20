@@ -17,7 +17,7 @@ use governor::Quota;
 use http::{HeaderMap, StatusCode};
 use tokio::sync::{Mutex as Queue, watch};
 use tokio::time::Instant;
-use verona_types::{AdapterId, time::Timestamp};
+use verona_types::{AdapterId, secret::ExposeSecret, time::Timestamp};
 
 use crate::adapter::{Credentials, LoweredRequest};
 use crate::http::parse_retry_after;
@@ -187,7 +187,7 @@ impl RateLimitKey {
         let credential = match credentials {
             Credentials::None => None,
             Credentials::ApiKey(secret) | Credentials::BearerToken(secret) => {
-                Some(blake3::hash(secret.expose().as_bytes()))
+                Some(blake3::hash(secret.expose_secret().as_bytes()))
             }
         };
         Self {

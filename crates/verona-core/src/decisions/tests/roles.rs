@@ -9,12 +9,13 @@ use verona_config::{
 };
 use verona_decision::subq::SubqConfig;
 use verona_provider::{
-    adapter::{Credentials, Secret},
+    adapter::Credentials,
     event::{StopReason, Usage},
     request::ToolChoice,
 };
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_types::BilledTokens;
+use verona_types::secret::Secret;
 
 const SETTINGS: &str = r#"
 [decision.points.route]
@@ -300,11 +301,7 @@ proptest! {
 
 #[test]
 fn native_snap_registration_resolves_without_sending_a_request() {
-    let backend = SubqBackend::new(
-        SubqConfig::default(),
-        verona_credentials::secret::ApiKey::new("unused-fixture"),
-    )
-    .unwrap();
+    let backend = SubqBackend::new(SubqConfig::default(), Secret::new("unused-fixture")).unwrap();
     let registry =
         Registry::from_config(&host(SETTINGS), [Backend::Snap(Arc::new(backend))]).unwrap();
     let mut session = fixture();

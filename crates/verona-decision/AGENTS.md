@@ -32,9 +32,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `crates/verona-decision/src/answer.rs`. Keep the raw backend scores'
   label-order sum and `1e-5` tolerance in
   `crates/verona-decision/src/system_one.rs`.
-- Build a backend that resolves a credential outside async code. Never copy
-  a key into a `String`. Today `crates/verona-decision/src/subq.rs` and
-  `jev.rs` copy the `ApiKey` into a provider `Secret` (#755).
+- Build a backend that resolves a credential outside async code. Keep
+  the key in `verona_types::secret::Secret` through admission.
 - Test-only API, such as `ScriptedBackend::then_fail`, sits behind the
   `test-support` feature.
 

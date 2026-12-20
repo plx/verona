@@ -2,9 +2,8 @@
 
 use std::{collections::BTreeSet, process::Command};
 
-use secrecy::ExposeSecret;
-
 use crate::resolve::{CredentialsConfig, DEFAULT_ENV_VARS, EnvSource};
+use verona_types::secret::{ExposeSecret, Secret};
 
 /// Credential variable names recognized by the host, including every
 /// provider's configured aliases. This type contains names only.
@@ -61,7 +60,7 @@ impl SecretEnvironment {
             if let Some(value) = source.var(name)
                 && !value.trim().is_empty()
             {
-                let value = crate::secret::ApiKey::new(value);
+                let value = Secret::new(value);
                 add(value.expose_secret());
                 if value.expose_secret().trim() != value.expose_secret() {
                     add(value.expose_secret().trim());

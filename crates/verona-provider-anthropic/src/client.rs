@@ -91,18 +91,18 @@ use reqwest::Url;
 use tokio_util::sync::CancellationToken;
 use verona_catalog::model::Catalog;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource};
-use verona_credentials::secret::{ApiKey, ExposeSecret};
 use verona_provider::adapter::{
     AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
-    Secret, WireDialect,
+    WireDialect,
 };
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
-use verona_provider::http::{HttpClient, HttpConfig, HttpError};
+use verona_provider::http::{CredentialHeader, HttpClient, HttpConfig, HttpError};
 use verona_provider::ratelimit::{QuotaScope, TokenBudget};
 use verona_provider::request::CanonicalRequest;
 use verona_types::{
     ANTHROPIC_ADAPTER, AdapterId, HttpEndpoint, InvalidEndpoint, ModelId, ProviderId,
     endpoint::{ApiRoot, IntoEndpoint},
+    secret::Secret,
 };
 
 use crate::error::map_http_error;
@@ -234,8 +234,8 @@ impl AnthropicClient {
     ///
     /// [`ProviderError::InvalidRequest`], with no status, when `request` was
     /// lowered by another adapter, when its headers are not valid HTTP
-    /// headers or try to carry credentials, or when the credentials are not
-    /// a valid header value. Error messages never include a credential.
+    /// headers or try to carry credentials, or when an API key or bearer token
+    /// is blank or invalid as a header. Errors never include a credential.
     pub fn build_request(
         &self,
         request: &LoweredRequest,
@@ -285,11 +285,16 @@ impl AnthropicClient {
         match credentials {
             Credentials::None => {}
             Credentials::ApiKey(key) => {
-                headers.insert(API_KEY_HEADER, sensitive(key.expose(), "the API key")?);
+                let value = CredentialHeader::Raw.build(key).map_err(|_| {
+                    invalid_request("the API key is not a valid header value".into())
+                })?;
+                headers.insert(API_KEY_HEADER, value);
             }
             Credentials::BearerToken(token) => {
-                let value = format!("Bearer {}", token.expose());
-                headers.insert(AUTHORIZATION, sensitive(&value, "the bearer token")?);
+                let value = CredentialHeader::Bearer.build(token).map_err(|_| {
+                    invalid_request("the bearer token is not a valid header value".into())
+                })?;
+                headers.insert(AUTHORIZATION, value);
             }
         }
         self.http
@@ -417,18 +422,16 @@ pub fn resolve_credentials<E: EnvSource>(
 ) -> Result<Credentials, CredentialError> {
     let key = resolver.resolve(&ProviderId::new(ProviderId::ANTHROPIC))?;
     if matches!(key.source, verona_credentials::resolve::KeySource::OAuth(_)) {
-        Ok(Credentials::BearerToken(Secret::new(
-            key.key.expose_secret(),
-        )))
+        Ok(Credentials::BearerToken(key.key))
     } else {
-        Ok(api_key_credentials(&key.key))
+        Ok(Credentials::ApiKey(key.key))
     }
 }
 
 /// `key` as API-key [`Credentials`], sent as the `x-api-key` header.
 #[must_use]
-pub fn api_key_credentials(key: &ApiKey) -> Credentials {
-    Credentials::ApiKey(Secret::new(key.expose_secret()))
+pub fn api_key_credentials(key: &Secret) -> Credentials {
+    Credentials::ApiKey(key.clone())
 }
 
 /// The Messages endpoint under `base_url`.
@@ -437,14 +440,6 @@ fn messages_url(base_url: &HttpEndpoint<ApiRoot>) -> Result<Url, ClientError> {
         .clone()
         .append(MESSAGES_PATH.split('/'))?
         .into_url())
-}
-
-/// A header value holding a secret, marked so `Debug` hides it.
-fn sensitive(value: &str, what: &str) -> Result<HeaderValue, ProviderError> {
-    let mut value = HeaderValue::from_str(value)
-        .map_err(|_| invalid_request(format!("{what} is not a valid header value")))?;
-    value.set_sensitive(true);
-    Ok(value)
 }
 
 /// A request this client refused to send.
