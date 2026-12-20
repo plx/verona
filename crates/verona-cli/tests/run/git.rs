@@ -64,7 +64,7 @@ async fn telemetry_distinguishes_unreadable_git_state_from_a_missing_repository(
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
-        .expect(2)
+        .expect(3)
         .mount(&model)
         .await;
     let f = Fixture::new();
@@ -77,6 +77,14 @@ async fn telemetry_distinguishes_unreadable_git_state_from_a_missing_repository(
     assert!(!outside.status.success());
     let stderr = String::from_utf8_lossy(&outside.stderr);
     assert!(stderr.contains("is not in a Git working tree"), "{stderr}");
+    let ordinary = f
+        .command(&model.uri())
+        .args(["Read the greeting.", "--log-level=warn"])
+        .output()
+        .await
+        .unwrap();
+    assert!(ordinary.status.success(), "{ordinary:?}");
+    assert!(ordinary.stderr.is_empty(), "{ordinary:?}");
 
     let init = std::process::Command::new("git")
         .current_dir(&f.root)
@@ -144,7 +152,14 @@ async fn telemetry_distinguishes_unreadable_git_state_from_a_missing_repository(
     assert_eq!(event["fields"]["cwd"], cwd.display().to_string());
     assert_eq!(event["fields"]["error"], cause);
 
-    for request in model.received_requests().await.unwrap() {
+    let requests = model.received_requests().await.unwrap();
+    let outside: Value = requests[0].body_json().unwrap();
+    assert!(
+        outside["system"]
+            .to_string()
+            .contains("<git>not a git repository</git>")
+    );
+    for request in &requests[1..] {
         let body: Value = request.body_json().unwrap();
         let system = body["system"].to_string();
         assert!(system.contains("git state could not be read"), "{system}");

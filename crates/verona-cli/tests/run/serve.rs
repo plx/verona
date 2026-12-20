@@ -73,6 +73,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                     .expect("server closed");
                 let json: Value =
                     serde_json::from_str(&line).expect("stdout is exclusively JSON-RPC");
+                assert_eq!(json["jsonrpc"], "2.0", "{json}");
                 if predicate(&json) {
                     return json;
                 }
@@ -139,12 +140,7 @@ async fn open_stdio_session(command: &mut tokio::process::Command) -> std::proce
     client
         .send(2, "session/start_session", json!({"command_id":"start"}))
         .await;
-    let opened = client
-        .until(|n| {
-            assert_eq!(n["jsonrpc"], "2.0", "{n}");
-            n["id"] == 2
-        })
-        .await;
+    let opened = client.until(|n| n["id"] == 2).await;
     assert!(opened["result"]["session"].is_string(), "{opened}");
     drop(client);
     let output = timeout(DEADLINE, child.wait_with_output())

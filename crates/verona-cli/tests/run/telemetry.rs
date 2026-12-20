@@ -159,11 +159,6 @@ async fn profile_warnings_keep_the_run_answer_separate_and_respect_quiet() {
     }
     for request in model.received_requests().await.unwrap() {
         let body: Value = request.body_json().unwrap();
-        assert!(
-            body["system"]
-                .to_string()
-                .contains("<git>not a git repository</git>")
-        );
         let tools = body["tools"].as_array().unwrap();
         let spawn = tools
             .iter()
