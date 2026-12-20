@@ -400,6 +400,7 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 clap = { version = "4.6", features = ["derive"] }
 
 # Testing (#5, #44).
+stats_alloc = "0.1.10"
 proptest = "1.12.0"
 bolero = "0.12"
 tempfile = "3.27.0"
