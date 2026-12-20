@@ -7,8 +7,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns log setup and the redaction hook
   (`crates/verona-telemetry/src/init.rs`), span names and fields, the OTLP
   export and the usage report.
-- Read `VERONA_LOG` (named by `verona_types::LOG_ENV_VAR`), `RUST_LOG`
-  and `NO_COLOR` only here. A host asks `env_directives` for the log filter.
+- Own `VERONA_LOG`, `RUST_LOG` and `NO_COLOR`. Use `env_directives` for filters.
+- Read `LOG_PRIVATE_ENV_VAR` only in `crates/verona-telemetry/src/init/cli.rs`
+  for CLI terminals. Install and warn before disclosure.
 - Keep the lock and `Redact` hook in `SecretList`. Use
   `verona_types::secret::Scrubber` for matching and replacement.
 
@@ -51,9 +52,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- `init` sets the process-wide subscriber once per process, so a test
-  that calls it gets its own binary, like
-  `crates/verona-telemetry/tests/global_init.rs`. Other tests use
+- Use fresh processes for global setup, as in
+  `crates/verona-telemetry/tests/global_init.rs`. Otherwise use
   `LogConfig::build_with_writer`.
 - Take temporary directories from `tempfile`. Today two tests in
   `crates/verona-telemetry/src/init.rs` build them by hand (#756).

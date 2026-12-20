@@ -108,7 +108,8 @@ impl CredentialsConfig {
 pub struct ProviderCredentials {
     /// Environment variables to check, in order. When set, replaces the
     /// provider's defaults from [`DEFAULT_ENV_VARS`]; an empty list turns
-    /// environment lookup off for the provider.
+    /// environment lookup off for the provider. The resolver skips
+    /// [`verona_types::LOG_PRIVATE_ENV_VAR`], which telemetry owns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<Vec<String>>,
 
@@ -131,6 +132,18 @@ pub struct ProviderCredentials {
 }
 
 impl ProviderCredentials {
+    // Telemetry alone reads the disclosure request, even if a credential
+    // alias names it. Preserve the distinction between no list and an
+    // explicit list with no usable entries.
+    pub(crate) fn env_aliases(&self) -> Option<impl Iterator<Item = &str>> {
+        self.env.as_ref().map(|names| {
+            names
+                .iter()
+                .map(String::as_str)
+                .filter(|name| !verona_types::is_log_private_env_var(name))
+        })
+    }
+
     /// Returns the helper timeout, or the default when none is configured.
     #[must_use]
     pub fn helper_timeout(&self) -> Duration {
@@ -149,7 +162,7 @@ pub trait EnvSource {
     fn var(&self, name: &str) -> Option<String>;
 }
 
-/// The process environment.
+/// The process environment, excluding the reserved disclosure request.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProcessEnv;
 
@@ -159,6 +172,9 @@ impl EnvSource for ProcessEnv {
         reason = "ProcessEnv is how verona-credentials reads the credential variables"
     )]
     fn var(&self, name: &str) -> Option<String> {
+        if verona_types::is_log_private_env_var(name) {
+            return None;
+        }
         std::env::var(name).ok()
     }
 }
@@ -446,8 +462,12 @@ impl<E: EnvSource> CredentialResolver<E> {
     /// order: the configured list if there is one, else the defaults.
     #[must_use]
     pub fn env_var_names(&self, provider: &ProviderId) -> Vec<String> {
-        match self.config.provider(provider).and_then(|p| p.env.as_ref()) {
-            Some(names) => names.clone(),
+        match self
+            .config
+            .provider(provider)
+            .and_then(ProviderCredentials::env_aliases)
+        {
+            Some(names) => names.map(str::to_owned).collect(),
             None => default_env_vars(provider)
                 .iter()
                 .map(|&name| name.to_owned())
@@ -853,12 +873,20 @@ mod tests {
     #[test]
     fn configured_env_list_replaces_defaults_in_order() {
         let settings = ProviderCredentials {
-            env: Some(vec!["FIRST_KEY".into(), "SECOND_KEY".into()]),
+            env: Some(vec![
+                "FIRST_KEY".into(),
+                verona_types::LOG_PRIVATE_ENV_VAR.into(),
+                "SECOND_KEY".into(),
+            ]),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
-            env(&[("ANTHROPIC_API_KEY", "default"), ("SECOND_KEY", "second")]),
+            env(&[
+                ("ANTHROPIC_API_KEY", "default"),
+                (verona_types::LOG_PRIVATE_ENV_VAR, "1"),
+                ("SECOND_KEY", "second"),
+            ]),
             None,
         );
         assert_eq!(
@@ -872,17 +900,42 @@ mod tests {
     }
 
     #[test]
-    fn empty_env_list_disables_env_lookup() {
+    fn disclosure_aliases_follow_the_hosts_environment_rules() {
+        let alias = "verona_log_private";
+        let neighbor = "VERONA_LOG_PRIVATE_OTHER";
         let settings = ProviderCredentials {
-            env: Some(Vec::new()),
+            env: Some(vec![alias.into(), neighbor.into()]),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
-            env(&[("ANTHROPIC_API_KEY", "default")]),
+            env(&[(alias, "case-fixture"), (neighbor, "other-fixture")]),
             None,
         );
-        assert!(!resolver.has_credentials(&"anthropic".into()));
+        let expected = if cfg!(windows) { neighbor } else { alias };
+        assert_eq!(
+            resolved(&resolver, "anthropic").1,
+            KeySource::Env(expected.into())
+        );
+    }
+
+    #[test]
+    fn empty_or_reserved_only_env_list_disables_env_lookup() {
+        for names in [Vec::new(), vec![verona_types::LOG_PRIVATE_ENV_VAR.into()]] {
+            let settings = ProviderCredentials {
+                env: Some(names),
+                ..ProviderCredentials::default()
+            };
+            let resolver = CredentialResolver::with_env(
+                config("anthropic", settings),
+                env(&[
+                    ("ANTHROPIC_API_KEY", "default"),
+                    (verona_types::LOG_PRIVATE_ENV_VAR, "1"),
+                ]),
+                None,
+            );
+            assert!(!resolver.has_credentials(&"anthropic".into()));
+        }
     }
 
     #[test]

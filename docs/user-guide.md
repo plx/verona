@@ -1061,6 +1061,46 @@ dispatchers before any thread begins tracing.
 During concurrent setup, `tracing` can cache a custom subscriber's
 unconditional decision for a new callsite across scopes.
 
+### Private values in development
+
+Log levels only control how many events you see. Checked private fields
+stay hidden by default, including at `trace`. To inspect them during a
+local `verona run` or `verona sessions resume`, use a development build
+with debug assertions and the nondefault `dev-disclosure` feature. Set `VERONA_LOG_PRIVATE=1`
+for that command only, with stderr attached to a terminal you control.
+
+```sh
+VERONA_LOG_PRIVATE=1 cargo run -p verona-cli --features dev-disclosure -- run --log-level debug "Review the README."
+```
+
+Only the exact value `1` works. File logging, redirected stderr and
+`serve` keep strict privacy. Installing a tracing subscriber before CLI
+setup, even temporarily on another thread, also keeps privacy strict.
+A single warning appears on stderr before
+any disclosure, even with `-q`. Configuration, later environment changes
+and the OTLP endpoint cannot enable disclosure. Verona removes the
+switch from child environments. Sensitive fields stay hidden. This
+setting gives no extra access to raw content or exported attributes.
+
+A terminal can be recorded. Every observer in the process can receive
+the same private values before the final line scrubber. Use this mode
+only when you trust all of them.
+
+### Logging from a library host
+
+For strict process-local correlation with scoped subscribers, call
+`verona_log::install_strict()` once before creating workers. Early events
+use a strict fallback and have no correlation key. If key generation
+fails, identifiers are masked and `verona_log::take_correlation_warning`
+returns a fixed diagnostic once. Tags can link activity across sessions
+in the same process.
+
+For strict privacy and a global subscriber in one call, use
+`verona_telemetry::init::init_strict`. The existing `init` installs
+only the global subscriber. Building a scoped dispatcher leaves process
+privacy unchanged. A second privacy installation fails. If subscriber
+setup or the warning fails, the process stays strict.
+
 ## Export session traces
 
 To connect a live session to your OpenTelemetry collector, pass its full

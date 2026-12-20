@@ -50,6 +50,9 @@ pub(crate) struct ServeArgs {
 }
 
 pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
+    // Every connection shares this process. Keep subscriber setup lazy so a
+    // failed first engine build can be retried after credentials are fixed.
+    verona_log::install_strict()?;
     let cwd = settings::working_directory(args.cwd.as_deref())?;
     let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?)?;
     let host = Arc::new(Host {

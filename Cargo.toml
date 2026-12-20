@@ -264,6 +264,7 @@ verona-decision = { path = "crates/verona-decision" }
 verona-exec = { path = "crates/verona-exec" }
 verona-hooks = { path = "crates/verona-hooks" }
 verona-instructions = { path = "crates/verona-instructions" }
+verona-log = { path = "crates/verona-log" }
 verona-log-macros = { path = "crates/verona-log-macros" }
 verona-lsp = { path = "crates/verona-lsp" }
 verona-mcp = { path = "crates/verona-mcp" }

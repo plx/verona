@@ -6,6 +6,10 @@
 //! [`LogConfig::build_with_writer`] return a [`Dispatch`] instead, for tests
 //! and for embedders that must keep stderr free.
 //!
+//! Use [`init_strict`] to initialize privacy and the global subscriber
+//! together. A scoped host can call [`verona_log::install_strict`] once
+//! independently. Building a dispatch never installs process privacy.
+//!
 //! # Sinks
 //!
 //! - **stderr**, in [`LogFormat::Human`] or [`LogFormat::Json`] form. ANSI
@@ -66,6 +70,11 @@ use verona_types::secret::{Scrubber, Secret};
 use verona_types::{CONTENT_TARGET, LOG_ENV_VAR};
 
 mod json;
+
+#[cfg(all(debug_assertions, feature = "dev-disclosure"))]
+mod cli;
+#[cfg(all(debug_assertions, feature = "dev-disclosure"))]
+pub use cli::init_cli_stderr;
 
 #[cfg(test)]
 mod json_tests;
@@ -279,9 +288,16 @@ pub enum InitError {
         /// The I/O error.
         source: io::Error,
     },
-    /// A global subscriber was already installed.
-    #[error("a global tracing subscriber is already installed")]
+    /// The global subscriber or the log bridge could not be installed.
+    #[error("cannot install global logging")]
     AlreadyInitialized(#[from] tracing_subscriber::util::TryInitError),
+    /// Another caller already set the process logging policy.
+    #[error(transparent)]
+    Privacy(#[from] verona_log::AlreadyInstalled),
+    /// A private logging warning could not be delivered.
+    #[cfg(all(debug_assertions, feature = "dev-disclosure"))]
+    #[error("cannot write the private logging warning")]
+    Warning(#[source] io::Error),
 }
 
 mod scoped;
@@ -431,10 +447,24 @@ pub(crate) fn unobserved() -> bool {
 /// # Errors
 ///
 /// [`InitError::InvalidFilter`], [`InitError::OpenFile`], or
-/// [`InitError::AlreadyInitialized`] if a subscriber is already installed.
+/// [`InitError::AlreadyInitialized`] if the subscriber or log bridge is
+/// already occupied. A bridge failure leaves the global subscriber in
+/// place. Installation cannot be retried.
 pub fn init(config: &LogConfig) -> Result<(), InitError> {
     config.build()?.try_init()?;
     Ok(())
+}
+
+/// Install strict process privacy before the global subscriber. Hosts that
+/// already installed privacy separately can still use [`init`].
+///
+/// # Errors
+/// A previous privacy installation or any [`init`] error. A failed
+/// subscriber setup leaves the process strict and cannot be retried with
+/// a more permissive policy.
+pub fn init_strict(config: &LogConfig) -> Result<(), InitError> {
+    verona_log::install_strict()?;
+    init(config)
 }
 
 /// Records content (prompt text, model output, tool input or output) at

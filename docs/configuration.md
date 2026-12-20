@@ -187,7 +187,7 @@ server. Supply an HTTP or HTTPS URL without a user name or password.
 Queries and fragments are allowed. A rejected URL reports the setting
 and the failed rule without printing the value.
 
-Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. Use `url` for a Streamable HTTP endpoint. Verona allows 10 seconds to connect to a Streamable HTTP server, identifies itself with a `verona/<version>` user agent and does not follow redirects.
+Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables and `VERONA_LOG_PRIVATE` from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. Use `url` for a Streamable HTTP endpoint. Verona allows 10 seconds to connect to a Streamable HTTP server, identifies itself with a `verona/<version>` user agent and does not follow redirects.
 
 ```toml
 [mcp.servers.notes]
@@ -630,7 +630,9 @@ The login snapshot and the private file name use the same 64 lowercase hex digit
 
 A double underscore separates nested configuration keys. For example, `VERONA_PROVIDERS__ANTHROPIC__ROLES__MAIN__EFFORT=high` sets `providers.anthropic.roles.main.effort`.
 
-`VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging, and `RUST_LOG` applies when it is unset. The `--log-level`, `-v` and `-q` flags take precedence over both, and an empty value counts as unset. The loader reserves those names and uses `VERONA_PROFILE` to select a named profile. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)
+`VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging, and `RUST_LOG` applies when it is unset. The `--log-level`, `-v` and `-q` flags take precedence over both, and an empty value counts as unset. The loader reserves `VERONA_HOME` and `VERONA_LOG` and uses `VERONA_PROFILE` to select a named profile. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)
+
+`VERONA_LOG_PRIVATE` is reserved for [development disclosure at startup](user-guide.md#private-values-in-development). You cannot enable it through configuration or use it as a provider credential alias. Verona removes it from child environments after applying overrides, including for mounted guests.
 
 Verona finds your home directory one way for the default storage roots, `~` in permission rules and key file paths, `@~/` instruction imports, and the personal Claude and Codex directories. On macOS and Linux it uses `HOME` when that is set and not empty, and otherwise your account's home directory. A relative `HOME` is ignored, and Verona then has no home directory: set `VERONA_HOME` to choose where it keeps its files. Permission rules anchored at `~` are then rejected, and `~` in key file paths and instruction imports is not expanded. `verona doctor` reports the home directory it found.
 

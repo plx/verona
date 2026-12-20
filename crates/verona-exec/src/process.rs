@@ -328,10 +328,10 @@ impl CommandSpec {
 /// language server, that runs in its own process tree.
 ///
 /// `configure` sets the arguments, working directory, environment and any
-/// standard streams. After it runs, every name in `secrets` is removed from
-/// the environment, so a variable that `configure` sets cannot put a
-/// credential back. Pass the caller's own [`SecretEnvironment`], which can
-/// hold configured aliases as well as the built-in names.
+/// standard streams. After it runs, the command drops both
+/// [`verona_types::LOG_PRIVATE_ENV_VAR`] and every name in `secrets` from its
+/// environment. Pass the caller's own [`SecretEnvironment`], which can hold
+/// configured aliases as well as the built-in names.
 ///
 /// The caller spawns the returned [`CommandWrap`] and owns the child.
 /// Dropping the child, or calling [`ChildWrapper::start_kill`] or
@@ -670,15 +670,28 @@ mod tests {
         assert_eq!(lines.next(), Some("from stdin"));
     }
 
+    #[test]
+    fn ordinary_commands_block_inherited_log_disclosure() {
+        let command = CommandSpec::shell("true").to_command();
+        assert!(
+            command.command().as_std().get_envs().any(|(name, value)| {
+                name == verona_types::LOG_PRIVATE_ENV_VAR && value.is_none()
+            })
+        );
+    }
+
     #[tokio::test]
-    async fn explicit_process_environment_overrides_cannot_reintroduce_provider_keys() {
+    async fn explicit_process_environment_overrides_cannot_reintroduce_host_variables() {
         let mut spec = CommandSpec::program("/usr/bin/env", Vec::<OsString>::new()).env_clear();
         for (_, names) in verona_credentials::resolve::DEFAULT_ENV_VARS {
             for name in *names {
                 spec = spec.env(name, "fixture-only");
             }
         }
-        let spec = spec.env("VERONA_FIXTURE_NORMAL", "retained");
+        let spec = spec
+            .env(verona_types::LOG_PRIVATE_ENV_VAR, "1")
+            .env(format!("{}=alias", verona_types::LOG_PRIVATE_ENV_VAR), "1")
+            .env("VERONA_FIXTURE_NORMAL", "retained");
         let output = run(&spec, pending()).await.unwrap();
         assert!(output.success());
         assert_eq!(
@@ -849,6 +862,9 @@ mod tests {
                 command
                     .env("ANTHROPIC_API_KEY", "fixture-only")
                     .env("VERONA_FIXTURE_ALIAS", "fixture-only")
+                    .env(verona_types::LOG_PRIVATE_ENV_VAR, "1")
+                    .env(format!("{}=alias", verona_types::LOG_PRIVATE_ENV_VAR), "1")
+                    .env(verona_types::LOG_ENV_VAR, "debug")
                     .env("VERONA_FIXTURE_NORMAL", "retained");
             },
             &SecretEnvironment::from_config(&config),
@@ -857,6 +873,13 @@ mod tests {
             command.command().as_std().get_envs().collect();
         assert_eq!(envs[OsStr::new("ANTHROPIC_API_KEY")], None);
         assert_eq!(envs[OsStr::new("VERONA_FIXTURE_ALIAS")], None);
+        assert_eq!(envs[OsStr::new(verona_types::LOG_PRIVATE_ENV_VAR)], None);
+        let alias = format!("{}=alias", verona_types::LOG_PRIVATE_ENV_VAR);
+        assert_eq!(envs[OsStr::new(&alias)], None);
+        assert_eq!(
+            envs[OsStr::new(verona_types::LOG_ENV_VAR)],
+            Some(OsStr::new("debug"))
+        );
         assert_eq!(
             envs[OsStr::new("VERONA_FIXTURE_NORMAL")],
             Some(OsStr::new("retained"))

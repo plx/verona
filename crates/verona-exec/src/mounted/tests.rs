@@ -268,6 +268,8 @@ proptest! {
         let Invocation::Program { args, .. } = &c.execute.invocation else { unreachable!() };
         let boundary = args.iter().position(|arg| arg == "--").expect("guest boundary");
         prop_assert_eq!(args[boundary + 1].as_os_str(), OsStr::new("/usr/bin/env"));
+        prop_assert!(args[boundary + 2..].windows(2)
+            .any(|pair| pair[0] == "-u" && pair[1] == verona_types::LOG_PRIVATE_ENV_VAR));
         prop_assert_eq!(args.last().expect("line"), OsStr::new(&line));
         prop_assert_eq!(args[args.len()-2].as_os_str(), OsStr::new("-c"));
         prop_assert!(args.iter().any(|a| a=="EXAMPLE=fixed value"));
@@ -305,6 +307,7 @@ fn docker_uses_one_local_endpoint_and_mount_for_the_whole_guest_lifetime() {
         let spec = CommandSpec::program("cat", ["--", "--mount"])
             .stdin("data")
             .env("ANTHROPIC_API_KEY", "unused")
+            .env(verona_types::LOG_PRIVATE_ENV_VAR, "1")
             .env("GREETING", "test");
         command::Commands::new(&env, root, spec).expect("prepare")
     };
@@ -351,6 +354,8 @@ fn docker_uses_one_local_endpoint_and_mount_for_the_whole_guest_lifetime() {
                     "alpine:3.20",
                     "-u",
                     "ANTHROPIC_API_KEY",
+                    "-u",
+                    verona_types::LOG_PRIVATE_ENV_VAR,
                     "--",
                     "GREETING=test",
                     "cat",

@@ -52,4 +52,5 @@ Shared terms, including the config root, and the Types table are in the
   filter when a flag is given or neither `VERONA_LOG` nor `RUST_LOG` is set.
   This is the only mapping from `-v` and `-q` to a level: one `-v` means
   `info`.
-  `--log-format text` is telemetry's `LogFormat::Human`.
+  `--log-format text` is telemetry's `LogFormat::Human`. The level never
+  requests [private fields](../../docs/user-guide.md#private-values-in-development).

@@ -116,8 +116,9 @@ pub(super) enum Opening {
 
 fn execute(args: &RunArgs, logging: &LoggingArgs, existing: Option<SessionId>) -> Result<Exit> {
     let input = input(args)?;
+    let configured = setup::Configured::headless(args, logging, existing)?;
     crate::runtime::run(async {
-        let (engine, opening, structured) = setup::engine(args, logging, existing).await?;
+        let (engine, opening, structured) = configured.engine().await?;
         drive(
             &engine,
             opening,

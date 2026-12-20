@@ -6,7 +6,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Owns the `verona` binary: arguments (`crates/verona-cli/src/args.rs`),
   exit codes (`Exit`), settings loading and the commands.
-- The only crate that may use `anyhow` or print to stdout or stderr. Today
+- Only this crate may print to stdout or stderr and use `anyhow`. Today
   `verona-checkpoint` and `verona-mcp` also use `anyhow` (#790).
 - Share parsers with `doctor`. Inspect effective servers once with
   `Servers::inspect` (`crates/verona-mcp/src/config.rs`).
@@ -39,8 +39,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Read credentials, provider endpoints, `chat_completions` registrations
   and `instructions.external_imports` from `Config::host_settings`, and
   anything that starts a process from `Config::execution_settings`.
-- Call `add_credential` for every resolved value on `provider_logging`'s
-  single `SecretList` (`crates/verona-cli/src/run/setup.rs`).
+- Register credentials on `provider_logging`'s one `SecretList` before
+  subscriber setup. Only `run` and `sessions resume` may call
+  `init_cli_stderr`. Install strict privacy before `serve` workers.
 
 ## Types
 
@@ -49,9 +50,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- `crates/verona-cli/tests/` runs the binary. `tests/run.rs` holds most
-  scenarios, ACP included. `--help` output is an insta snapshot in
-  `crates/verona-cli/src/snapshots/`.
+- Run binary scenarios, ACP included, in `crates/verona-cli/tests/run.rs`.
+  Check `--help` in `crates/verona-cli/src/snapshots/`.
 - Take temporary directories from `tempfile`. Today most files in
   `crates/verona-cli/tests/` build them by hand (#756).
 - `cargo test -p verona-cli`

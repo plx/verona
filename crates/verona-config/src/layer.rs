@@ -27,7 +27,7 @@ use std::str::FromStr;
 
 use toml::de::{DeTable, DeValue};
 use toml::{Table, Value};
-use verona_types::LOG_ENV_VAR;
+use verona_types::{LOG_ENV_VAR, LOG_PRIVATE_ENV_VAR};
 
 use crate::load::{ConfigError, Warning, WarningKind};
 
@@ -39,14 +39,26 @@ pub const ENV_SEPARATOR: &str = "__";
 
 /// `VERONA_*` variables that are not configuration keys.
 ///
-/// `VERONA_HOME` relocates Verona's storage (#69) and `VERONA_LOG` sets the
-/// log filter. `VERONA_PROFILE` selects a configuration profile. These names
-/// are omitted from ordinary configuration values.
+/// `VERONA_HOME` relocates storage and `VERONA_PROFILE` selects a profile.
+/// Telemetry owns the log filter and development disclosure request.
 pub const RESERVED_ENV_VARS: &[&str] = &[
     crate::paths::HOME_ENV,
     LOG_ENV_VAR,
+    LOG_PRIVATE_ENV_VAR,
     crate::load::PROFILE_ENV,
 ];
+
+// The loader retains its inputs for reloads. Skip disclosure requests
+// before converting the value, whether supplied by the process or a caller.
+pub(crate) fn env_pair(
+    name: String,
+    value: impl FnOnce() -> Option<String>,
+) -> Option<(String, String)> {
+    if verona_types::is_log_private_env_var(&name) {
+        return None;
+    }
+    Some((name, value()?))
+}
 
 /// One configuration layer.
 ///
@@ -426,7 +438,7 @@ impl LayerData {
         );
         let mut vars: Vec<(String, String)> = vars
             .into_iter()
-            .map(|(k, v)| (k.into(), v.into()))
+            .filter_map(|(k, v)| env_pair(k.into(), || Some(v.into())))
             .filter(|(k, _)| k.starts_with(ENV_PREFIX) && !RESERVED_ENV_VARS.contains(&k.as_str()))
             .collect();
         vars.sort();
@@ -974,6 +986,7 @@ mod tests {
             ("VERONA_ROLES__MAIN__MAX_TOKENS", "4096"),
             ("VERONA_HOME", "/somewhere"),
             ("VERONA_LOG", "trace"),
+            (LOG_PRIVATE_ENV_VAR, "1"),
             ("PATH", "/bin"),
             ("VERONA_BAD____KEY", "x"),
         ]);

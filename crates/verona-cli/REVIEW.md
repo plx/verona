@@ -22,6 +22,10 @@ settings, and what it runs and serves.
   scrubs the log sinks and tool output (`SchedulerConfig::secrets`). A new
   credential source the CLI resolves, such as a helper, a variable or a
   header, adds its values there with `add_credential`.
+- Check private logging in a terminal and on redirected stderr, with
+  and without the CLI feature. Exercise quiet mode and both formats.
+  Start services strict before workers and preserve the single scrubber
+  through failed engine builds.
 - `verona serve` on stdio, and with `--acp`, owns standard output for
   protocol frames. Nothing on those paths writes to stdout; diagnostics go
   to standard error or `--log-file`.

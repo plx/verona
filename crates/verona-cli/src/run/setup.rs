@@ -53,13 +53,10 @@ use verona_tools_fs::{
 };
 use verona_types::{ProviderId, RoleId, time::Timestamp};
 
-pub(super) async fn engine(
-    args: &RunArgs,
-    logging: &LoggingArgs,
-    existing: Option<SessionId>,
-) -> Result<(Engine, super::Opening, bool)> {
-    let (builder, opening, structured) = builder(args, logging, existing, false).await?;
-    Ok((builder.build(), opening, structured))
+#[derive(Clone, Copy)]
+enum Launch {
+    Headless,
+    Server,
 }
 
 /// Builds the engine that `verona serve` opens writers with. The server awaits
@@ -67,27 +64,21 @@ pub(super) async fn engine(
 /// other requests while a credential helper runs or configured MCP servers
 /// complete their handshakes.
 pub(crate) async fn server_engine(args: &RunArgs, logging: &LoggingArgs) -> Result<Engine> {
-    let (builder, _, _) = builder(args, logging, None, true).await?;
+    let (args, logging) = (args.clone(), logging.clone());
+    let configured =
+        blocking(move || Configured::load(args, logging, None, Launch::Server)).await?;
+    let (builder, _, _) = builder(configured).await?;
     Ok(builder.interactive_approvals().build())
 }
 
-/// Resolves the configuration, tools and providers an engine is built from.
+/// Finish the engine after credential resolution and subscriber installation.
 ///
-/// Steps that read files, run credential helpers or walk the Git working tree
-/// run on Tokio's blocking pool, in three batches. Between them the calling
-/// task awaits the two asynchronous steps: opening the shell environment and
-/// attaching MCP servers. The steps run in a fixed order, so the first step
+/// Between blocking batches the calling task awaits opening the shell
+/// environment and attaching MCP servers. Steps run in order, so the first step
 /// that fails is the error reported. A caller that stops waiting, as
 /// `verona serve` does on a stop signal, leaves a started batch to finish on
 /// its blocking thread and drops the result. The process may exit first.
-async fn builder(
-    args: &RunArgs,
-    logging: &LoggingArgs,
-    existing: Option<SessionId>,
-    server: bool,
-) -> Result<(EngineBuilder, super::Opening, bool)> {
-    let (args, logging) = (args.clone(), logging.clone());
-    let configured = blocking(move || Configured::load(args, logging, existing)).await?;
+async fn builder(configured: Configured) -> Result<(EngineBuilder, super::Opening, bool)> {
     let (environment, shell_sandbox) = shell_environment(
         &configured.cwd,
         &configured.host,
@@ -107,7 +98,7 @@ async fn builder(
     servers
         .attach(&mut tooling.tools, std::time::Duration::from_secs(30))
         .await?;
-    blocking(move || assemble(configured, tooling, environment, shell_sandbox, server)).await
+    blocking(move || assemble(configured, tooling, environment, shell_sandbox)).await
 }
 
 /// Runs one batch of the build on Tokio's blocking pool and waits for it
@@ -128,7 +119,8 @@ async fn blocking<T: Send + 'static>(
 /// What the build resolves before it opens the shell environment: settings
 /// and workspace trust, the session to resume, the model catalog, provider
 /// credentials and logging.
-struct Configured {
+pub(super) struct Configured {
+    launch: Launch,
     args: RunArgs,
     logging: LoggingArgs,
     cwd: PathBuf,
@@ -148,7 +140,26 @@ struct Configured {
 }
 
 impl Configured {
-    fn load(args: RunArgs, logging: LoggingArgs, existing: Option<SessionId>) -> Result<Self> {
+    /// Populate the scrubber and install logging before starting workers (#1064).
+    pub(super) fn headless(
+        args: &RunArgs,
+        logging: &LoggingArgs,
+        existing: Option<SessionId>,
+    ) -> Result<Self> {
+        Self::load(args.clone(), logging.clone(), existing, Launch::Headless)
+    }
+
+    pub(super) async fn engine(self) -> Result<(Engine, super::Opening, bool)> {
+        let (builder, opening, structured) = builder(self).await?;
+        Ok((builder.build(), opening, structured))
+    }
+
+    fn load(
+        args: RunArgs,
+        logging: LoggingArgs,
+        existing: Option<SessionId>,
+        launch: Launch,
+    ) -> Result<Self> {
         let cwd = settings::working_directory(args.cwd.as_deref())?;
         let output_contract = output_contract(&args, &cwd)?;
         let layout = StorageLayout::from_env()?;
@@ -167,8 +178,9 @@ impl Configured {
             .get(&selection.provider)
             .context("resolved transport is unavailable")?
             .clone();
-        let secrets = provider_logging(&providers, &logging)?;
+        let secrets = provider_logging(&providers, &logging, launch)?;
         Ok(Self {
+            launch,
             args,
             logging,
             cwd,
@@ -236,9 +248,9 @@ fn assemble(
     tooling: Tooling,
     environment: Arc<dyn Environment>,
     shell_sandbox: Option<verona_sandbox::Sandbox>,
-    server: bool,
 ) -> Result<(EngineBuilder, super::Opening, bool)> {
     let Configured {
+        launch,
         args,
         logging,
         cwd,
@@ -306,7 +318,7 @@ fn assemble(
         ..permission_settings(&config, &host, &cwd, &layout)?
     };
     let mut builder = EngineBuilder::new(store, assignment, setup);
-    if server || args.command.is_some() {
+    if matches!(launch, Launch::Server) || args.command.is_some() {
         builder = builder.with_commands(crate::commands::registry(&layout, &cwd, claude));
     }
     Ok((
@@ -506,6 +518,7 @@ static LOG_REDACTOR: OnceLock<Arc<SecretList>> = OnceLock::new();
 fn provider_logging(
     providers: &settings::providers::HeadlessProviders,
     logging: &LoggingArgs,
+    launch: Launch,
 ) -> Result<Arc<SecretList>> {
     let installed = LOG_REDACTOR.get().cloned();
     let secrets = installed.clone().unwrap_or_default();
@@ -516,8 +529,14 @@ fn provider_logging(
         });
     providers.registry.register_secrets(&secrets);
     if installed.is_none() {
-        install_logging(logging, secrets.clone())?;
+        install_logging(logging, secrets.clone(), launch)?;
         LOG_REDACTOR.get_or_init(|| secrets.clone());
+        if let Some(warning) = verona_log::take_correlation_warning() {
+            verona_log::warn!(
+                "{warning}",
+                warning = public!(warning, "Fixed correlation status")
+            );
+        }
     }
     Ok(secrets)
 }
@@ -560,7 +579,7 @@ impl Recorded {
     }
 }
 
-fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {
+fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>, launch: Launch) -> Result<()> {
     let format = match args.log_format {
         args::LogFormat::Text => LogFormat::Human,
         args::LogFormat::Json => LogFormat::Json,
@@ -572,7 +591,14 @@ fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {
         || args.quiet
         || init::env_directives().is_none();
     let filter = use_cli_level.then(|| format!("{:?}", args.level()).to_lowercase());
-    init::init(&LogConfig {
+    #[cfg(all(feature = "dev-disclosure", debug_assertions))]
+    if matches!(launch, Launch::Headless) && args.log_file.is_none() {
+        init::init_cli_stderr(filter, format, secrets, |warning| {
+            warn_disclosure(format, warning)
+        })?;
+        return Ok(());
+    }
+    let config = LogConfig {
         filter,
         stderr: args.log_file.is_none().then_some(format),
         file: args.log_file.as_ref().map(|path| FileSink {
@@ -581,8 +607,26 @@ fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {
         }),
         redactor: Some(secrets),
         ..LogConfig::default()
-    })?;
+    };
+    match launch {
+        Launch::Headless => init::init_strict(&config)?,
+        Launch::Server => init::init(&config)?,
+    }
     Ok(())
+}
+
+// The startup warning must reach stderr even under -q or an off filter.
+#[cfg(all(feature = "dev-disclosure", debug_assertions))]
+fn warn_disclosure(format: LogFormat, warning: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut stderr = std::io::stderr().lock();
+    match format {
+        LogFormat::Human => writeln!(stderr, "verona: {warning}"),
+        LogFormat::Json => {
+            let record = serde_json::json!({"level": "WARN", "fields": {"message": warning}});
+            writeln!(stderr, "{record}")
+        }
+    }
 }
 
 fn tools(egress: bool) -> Result<(ToolRegistry, Arc<FileStateTracker>)> {

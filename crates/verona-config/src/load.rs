@@ -55,7 +55,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
-use crate::layer::{KeyPath, Layer, LayerData, Origin, Override, Source, key_at_offset};
+use crate::layer::{KeyPath, Layer, LayerData, Origin, Override, Source, env_pair, key_at_offset};
 use crate::schema::{CREDENTIALS, Schema, Section, SectionSpec, TopLevel};
 
 /// Selects the named profile when neither the loader nor a flag selected one.
@@ -358,8 +358,10 @@ impl Loader {
         K: Into<String>,
         V: Into<String>,
     {
-        self.env
-            .extend(vars.into_iter().map(|(k, v)| (k.into(), v.into())));
+        self.env.extend(
+            vars.into_iter()
+                .filter_map(|(k, v)| env_pair(k.into(), || Some(v.into()))),
+        );
         self
     }
 
@@ -370,10 +372,12 @@ impl Loader {
         clippy::disallowed_methods,
         reason = "verona-config owns the VERONA_* configuration layer"
     )]
-    pub fn process_env(self) -> Self {
-        let vars = std::env::vars_os()
-            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
-        self.env(vars)
+    pub fn process_env(mut self) -> Self {
+        self.env.extend(
+            std::env::vars_os()
+                .filter_map(|(k, v)| env_pair(k.into_string().ok()?, || v.into_string().ok())),
+        );
+        self
     }
 
     /// Adds one command-line override, `key.path=value`. The loader parses
@@ -869,6 +873,32 @@ mod tests {
 
     fn key(text: &str) -> KeyPath {
         KeyPath::parse(text).expect("valid key")
+    }
+
+    #[test]
+    fn logging_disclosure_never_enters_the_loader_or_configuration() {
+        let vars = [
+            (verona_types::LOG_PRIVATE_ENV_VAR, "disclosure-fixture"),
+            ("VERONA_log_private", "case-fixture"),
+            ("VERONA_LOG_PRIVATE_OTHER", "ordinary"),
+        ];
+        let loader = Loader::new().env(vars);
+        let retained = |value: &str| loader.env.iter().any(|(_, v)| v == value);
+        assert!(!retained("disclosure-fixture"));
+        assert_eq!(retained("case-fixture"), !cfg!(windows));
+        let mut expected = table("log_private_other = 'ordinary'");
+        if !cfg!(windows) {
+            expected.insert("log_private".into(), "case-fixture".into());
+        }
+        assert_eq!(LayerData::from_env(vars).values(), &expected);
+        assert_eq!(loader.load().expect("loads").values(), &expected);
+    }
+
+    #[test]
+    fn disclosure_values_are_skipped_before_conversion() {
+        let name = verona_types::LOG_PRIVATE_ENV_VAR.to_owned();
+        let read = || panic!("converted the disclosure value");
+        assert!(env_pair(name, read).is_none());
     }
 
     #[test]

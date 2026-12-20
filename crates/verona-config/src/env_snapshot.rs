@@ -29,7 +29,8 @@
 //! Other variables have other owners: [`crate::paths`] reads `VERONA_HOME`,
 //! [`crate::load`] reads the `VERONA_*` configuration layer,
 //! `verona-credentials` reads the credential variables, and
-//! `verona-telemetry` reads `VERONA_LOG`, `RUST_LOG` and `NO_COLOR`.
+//! `verona-telemetry` reads `VERONA_LOG`, `VERONA_LOG_PRIVATE`, `RUST_LOG`
+//! and `NO_COLOR`.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -100,7 +101,7 @@ pub struct EnvSnapshot {
 impl EnvSnapshot {
     /// Reads this process's environment: the home directory that
     /// [`paths::home_dir`] resolves, the variables this module names, and
-    /// each variable in `base_url_vars`.
+    /// each variable in `base_url_vars` except the reserved disclosure request.
     #[must_use]
     #[expect(
         clippy::disallowed_methods,
@@ -120,8 +121,8 @@ impl EnvSnapshot {
     ///
     /// The home directory is the value of [`HOME`], with no lookup of the
     /// account's home directory. The base URLs are the values of the
-    /// variables in `base_url_vars`. Pairs with other names are ignored, and
-    /// when a name repeats, the last pair wins.
+    /// variables in `base_url_vars`, excluding the disclosure request.
+    /// Pairs with other names are ignored. The last pair for each name wins.
     #[must_use]
     pub fn from_pairs<K, V>(pairs: impl IntoIterator<Item = (K, V)>, base_url_vars: &[&str]) -> Self
     where
@@ -150,6 +151,7 @@ impl EnvSnapshot {
         });
         let base_urls = base_url_vars
             .iter()
+            .filter(|name| !verona_types::is_log_private_env_var(name))
             .filter_map(|&name| {
                 let value = set(lookup(name))?;
                 let parsed = value
@@ -251,6 +253,37 @@ mod tests {
     /// A temporary directory, whose path is absolute on this platform.
     fn absolute_root() -> tempfile::TempDir {
         tempfile::tempdir().expect("create temp dir")
+    }
+
+    #[test]
+    fn disclosure_is_never_looked_up_as_a_base_url() {
+        let neighbor = "VERONA_LOG_PRIVATE_OTHER";
+        let alias = "verona_log_private";
+        let malformed = format!("{}=alias", verona_types::LOG_PRIVATE_ENV_VAR);
+        let vars = [
+            verona_types::LOG_PRIVATE_ENV_VAR,
+            alias,
+            neighbor,
+            &malformed,
+        ];
+        let snapshot = EnvSnapshot::from_lookup(
+            None,
+            |name| {
+                assert_ne!(name, verona_types::LOG_PRIVATE_ENV_VAR);
+                assert_ne!(name, malformed);
+                if cfg!(windows) {
+                    assert_ne!(name, alias);
+                }
+                vars.contains(&name)
+                    .then(|| "https://fixture.example/v1".into())
+            },
+            &vars,
+        );
+        assert!(snapshot.base_url::<ApiRoot>(neighbor).unwrap().is_some());
+        assert_eq!(
+            snapshot.base_url::<ApiRoot>(alias).unwrap().is_none(),
+            cfg!(windows)
+        );
     }
 
     #[test]

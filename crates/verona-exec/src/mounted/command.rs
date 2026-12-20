@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, ffi::OsString, path::Path, time::Duration};
 use rustix::process::{getegid, geteuid};
 use tempfile::TempDir;
 use uuid::Uuid;
+use verona_types::LOG_PRIVATE_ENV_VAR;
 
 use super::{MountedEnvironment, Runtime, backend};
 use crate::{
@@ -177,6 +178,9 @@ fn guest_args(env: &MountedEnvironment, spec: &CommandSpec) -> EnvResult<Vec<OsS
             value.as_deref().filter(|_| !env.is_secret(key)),
         );
     }
+    // Guest assignments travel in argv, separately from the scrubbed
+    // launcher environment. Unset any image default or command override.
+    changes.insert(std::ffi::OsStr::new(LOG_PRIVATE_ENV_VAR), None);
     let mut args = Vec::new();
     if spec.env_clear {
         args.push("-i".into());
