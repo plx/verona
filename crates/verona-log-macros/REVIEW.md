@@ -20,6 +20,10 @@ Apply the [root checklist](../../REVIEW.md) first.
 - Do explicit and default targets pass through the same constant check?
   Try a disabled generic site, metadata syntax, raw identifiers and
   collisions between slots and fields.
+- Do initial span fields and typed late declarations share names and
+  rules? Try a raw identifier, a duplicate, an inferred type, a missing
+  reason and an invalid setter in an inactive branch. Ensure the parent
+  expression runs once before field-aware filtering.
 - Does filtering see the complete native field set before any expression
   executes? Check one delivery with a scoped subscriber, one with a log
   bridge, and the plain logger's enabled check. Compare file, line, level

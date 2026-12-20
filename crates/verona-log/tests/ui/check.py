@@ -1,4 +1,4 @@
-"""Offline logging UI tests (#1059, #1062). Run via cargo test -p verona-log --test ui.
+"""Offline logging UI tests (#1059, #1062, #1063). Run via cargo test -p verona-log --test ui.
 
 Uses only the Python 3.8+ standard library. A trailing //~ marks an expected
 primary error on that line, with Rust's error code (or -) and message fragment.
@@ -126,7 +126,7 @@ opt-level = 2
 debug = false
 """, encoding="utf-8")
         for action in ("check", "build"):
-            compile_cases(root, target, action, "emit", ["no_support", "emitters", "verona"], None)
+            compile_cases(root, target, action, "emit", ["no_support", "emitters", "verona", "spans"], None)
             compile_cases(root, target, action, "pass", [
                 "syntax", "types", "derive_syntax", "derive_types", "views",
             ], "messages")

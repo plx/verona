@@ -388,6 +388,7 @@ etcetera = "0.11"
 
 # Telemetry (#42).
 log = "0.4.35"
+pin-project-lite = "0.2.19"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }

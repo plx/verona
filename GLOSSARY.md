@@ -954,6 +954,8 @@ by line, so every row keeps this format:
 | Opt-in contract for logging a value | `Loggable` | `crates/verona-log/src/lib.rs` |  |  |  |
 | Approved numeric logging projection | `Numeric` | `crates/verona-log/src/number.rs` |  |  |  |
 | Logging privacy settings | `Context` | `crates/verona-log/src/context.rs` |  |  |  |
+| Checked tracing interval | `Span` | `crates/verona-log/src/span.rs` |  |  |  |
+| Typed setter for an initially empty span field | `Late` | `crates/verona-log/src/span.rs` |  |  |  |
 | Provider registration key | `ProviderId` | `crates/verona-types/src/provider.rs` |  | any string, such as `anthropic` |  |
 | Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` |  | any string, such as `claude-opus-5-5` |  |
 | Role name | `RoleId` | `crates/verona-types/src/role.rs` |  | any string, such as `main` |  |

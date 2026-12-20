@@ -1,15 +1,18 @@
 //! Renamed facade and macro imports, no implicit prelude or test support (#1062).
 #![no_implicit_prelude]
+#![deny(warnings)]
 
 extern crate __FACADE__;
 extern crate core;
 extern crate std;
 
-use ::__FACADE__::{event as report, info as entry, log as text};
-use ::std::{convert::From, marker::Sized};
+use ::__FACADE__::{event as report, info as entry, log as text, span as work};
+use ::std::{clone::Clone, convert::From, marker::Sized};
 
 fn generic<T: ::__FACADE__::Loggable + ?Sized>(value: &T) {
     entry!("{value}", value; hidden = sensitive!(value));
+    let (_, fields) = work!(DEBUG, "detail"; raw: T);
+    fields.raw.record(value);
 }
 
 fn main() {
@@ -27,5 +30,16 @@ fn main() {
     report!(target: r"transport::probe", WARN, "{n} ({n:03})", n; hidden = sensitive!(&label));
     text!(target: "transport", INFO, "{n:04X}", n);
     text!(DEBUG, "{label}", label);
+    let parent = work!(parent: None, INFO, "session");
+    let (span, updates) = work!(target: "retry", parent: &parent, INFO, "work";
+        n, r#type: bool, HTTPStatus: u16, count: u64, detail: sensitive!(str),
+        protocol: public!(str, "Only reviewed synthetic transport labels reach this branch"));
+    updates.r#type.record(&r#type);
+    updates.HTTPStatus.record(&n);
+    updates.count.clone().record(&42);
+    updates.detail.record("diagnostic");
+    updates.protocol.record(label.as_str());
+    span.in_scope(|| entry!("finished"));
+    let _future = span.instrument(async {});
     ::std::assert_eq!(label, "tcp");
 }

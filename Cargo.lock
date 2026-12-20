@@ -7771,6 +7771,7 @@ dependencies = [
  "blake3",
  "getrandom 0.4.4",
  "log",
+ "pin-project-lite",
  "secrecy",
  "serde_json",
  "thiserror 2.0.21",
