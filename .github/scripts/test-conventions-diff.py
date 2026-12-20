@@ -1,4 +1,4 @@
-"""Run the conventions comparison on local Git histories (#1033)."""
+"""Run the conventions comparison on local Git histories (#1033, #1075)."""
 
 import shutil
 import subprocess
@@ -98,6 +98,20 @@ def exercise(root):
     prior = commit(root, old + intro)
     check(root, prior, old + intro + seed, False, "Addition: R2.time")
     check(root, prior, old + intro.replace("#456", "#457") + seed, False, "newly registered")
+
+    # A baseline-only change can retire a site while another caller still
+    # needs the dependency. It cannot trade one call for another or restore it.
+    rules.write_text("R1.id\nR2.time\nR8.source\nR9.backend\nR9.dependency\n", encoding="utf-8")
+    site = "R9.backend\tsrc/lib.rs\tprod fn emit / macro tracing::warn " + "a" * 64 + "\t1\n"
+    edge = "R9.dependency\tCargo.toml\ttracing normal default\t1\n"
+    logging = commit(root, site + edge)
+    check(root, logging, site.replace("::warn", "::info") + edge, False,
+          "Addition: R9.backend", "tracing::info", "Reduction: R9.backend", "tracing::warn")
+    check(root, logging, edge, True, "Reduction: R9.backend")
+    reduced = commit(root, edge)
+    check(root, reduced, site + edge, False, "Addition: R9.backend")
+    check(root, reduced, "", True, "Reduction: R9.dependency")
+
     malformed = commit(root, "not a baseline\n")
     check(root, malformed, old, False, "base:", "four fields")
 

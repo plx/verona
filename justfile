@@ -28,24 +28,9 @@ check *args:
 test *args:
     cargo test --workspace {{ args }}
 
-# Deny warnings in the workspace, optional cloud transports and CI's
-# grammar and script feature subsets. Check clippy.toml paths on the
-# workspace and cloud runs even though unresolved paths only warn.
+# Enforce Clippy on full and partial builds and verify the resolved logging bans.
 clippy *args:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    log="$(mktemp)"
-    trap 'rm -f "$log"' EXIT
-    # Output goes through tee, so keep cargo's colours when it reaches a terminal.
-    if [ -t 1 ]; then export CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-always}"; fi
-    cargo clippy --workspace --all-targets {{ args }} -- -D warnings 2>&1 | tee "$log"
-    cargo clippy -p verona-provider-cloud --all-features --all-targets {{ args }} -- -D warnings 2>&1 | tee -a "$log"
-    if grep -qF 'does not refer to a' "$log"; then
-        echo 'error: a clippy.toml path no longer resolves; fix or remove the entry' >&2
-        exit 1
-    fi
-    # Subsets can omit reqwest::blocking, so keep them out of the path check.
-    bash .github/scripts/clippy-feature-subsets.sh
+    bash .github/scripts/clippy.sh {{ args }}
 
 # Apply clippy's automatic fixes to the workspace and all cloud transports.
 clippy-fix:
@@ -82,6 +67,7 @@ coherence-base base="origin/main":
         exit 1
     }
     just conventions-diff "$revision"
+    python3 -B .github/scripts/test-conventions-diff.py
     command -v npm >/dev/null || {
         echo "Install Node.js and npm for the clone check. The first npm exec needs network access." >&2
         exit 1
@@ -133,8 +119,16 @@ dupes-report:
 doc-open:
     cargo doc --workspace --no-deps --open
 
-# Check formatting, Clippy (including feature subsets), workspace tests and docs.
-ci: fmt-check clippy test doc
+# Exercise isolated logging consumers, scoped sinks and CLI disclosure offline.
+logging-tests:
+    bash .github/scripts/logging-tests.sh
+
+# Check resolved build settings and actual CLI warnings on a private terminal.
+logging-profiles:
+    python3 -B .github/scripts/test-logging-profiles.py
+
+# Check formatting, Clippy, the workspace, logging boundaries and docs.
+ci: fmt-check clippy test logging-tests logging-profiles doc
 
 # Format code, apply Clippy fixes, then run the local ci recipe.
 ready: fmt clippy-fix ci

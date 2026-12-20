@@ -1,8 +1,8 @@
-//! Source-level logging guard and ratchet fixtures (#1067).
+//! Source-level logging guard and ratchet fixtures (#1067, #1075).
 
 use crate::baseline;
 use crate::rules::{Finding, assert_none, enforced_in, run};
-use crate::scan::Facts;
+use crate::scan::{Facts, logging::Route};
 
 const FILE: &str = "crates/verona-client/src/lib.rs";
 
@@ -280,6 +280,71 @@ fn adding_a_lint_expectation_does_not_exchange_an_existing_write_or_its_dispatch
     baseline::compare("R9", &violations(&annotated), &known).unwrap();
     let changed = annotated.replace(r#"s.record("n", n)"#, r#"s.record("n", m)"#);
     assert!(baseline::compare("R9", &violations(&changed), &known).is_err());
+}
+
+// An exception moved up to a whole impl still satisfies Clippy, and the
+// normalized call is unchanged. Check its scope separately from the key.
+fn unscoped_writes(facts: &Facts) -> Vec<String> {
+    facts
+        .logging
+        .iter()
+        .filter(|site| site.route == Route::Native && site.record_without_expectation)
+        .map(|site| {
+            format!(
+                "{}:{}: put the reasoned clippy::disallowed_methods expectation \
+                 directly on the approved native record call",
+                site.path, site.line
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn native_record_exceptions_cover_only_the_write() {
+    let problems = unscoped_writes(&crate::workspace().facts);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn an_enclosing_expectation_cannot_authorize_a_native_update() {
+    let scan = |code: &str| unscoped_writes(&Facts::from_sources(&[("verona-client", FILE, code)]));
+    let attr = r#"#[expect(clippy::disallowed_methods, reason = "native fixture")]"#;
+    // The facade holds its native span in a private field. Its receiver
+    // is identified by the owner file, without an explicit parameter type.
+    let facade = |outer: &str, inner: &str| {
+        let code = format!(
+            "{outer} impl Late {{ fn record(&self) {{ {inner} self.owner.raw.record(k, v); }} }}"
+        );
+        unscoped_writes(&Facts::from_sources(&[(
+            "verona-log",
+            "crates/verona-log/src/span.rs",
+            &code,
+        )]))
+    };
+    assert_eq!(facade("", attr), Vec::<String>::new());
+    assert_eq!(facade(attr, "").len(), 1);
+
+    let write = r#"span.record("count", n);"#;
+    let signature = "fn probe(span: &tracing::Span)";
+    let local = format!("{signature} {{ {attr} {write} }}");
+    let reader =
+        "fn read(event: &tracing::Event, book: &Book) { event.record(v); book.record(k, v); }";
+    for allowed in [local.as_str(), reader] {
+        assert_eq!(scan(allowed), Vec::<String>::new(), "{allowed}");
+    }
+    for code in [
+        format!("{attr}\n{signature} {{ {write} }}"),
+        format!("{signature} {{\n{write} }}"),
+        format!(
+            "{signature} {{\n{} {write} }}",
+            attr.replace("native fixture", " ")
+        ),
+        format!("{signature} {{\n{attr} {write} {write} }}"),
+    ] {
+        let problems = scan(&code);
+        assert_eq!(problems.len(), 1, "{code}");
+        assert!(problems[0].contains("lib.rs:2:"), "{problems:?}");
+    }
 }
 
 #[test]

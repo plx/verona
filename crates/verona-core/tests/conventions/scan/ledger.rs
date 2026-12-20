@@ -56,12 +56,20 @@ fn value(args: &Punctuated<Meta, Token![,]>, key: &str) -> Option<String> {
 }
 
 fn expectation(attr: &Attribute) -> Option<String> {
+    expectation_for(attr, |path| path.is_ident("deprecated"))
+}
+
+/// Read a reason only on the node carrying the requested lint (#1075).
+pub(super) fn expectation_for(
+    attr: &Attribute,
+    lint: impl Fn(&syn::Path) -> bool,
+) -> Option<String> {
     if !attr.path().is_ident("expect") {
         return None;
     }
     let args = arguments(attr);
     args.iter()
-        .any(|meta| meta.path().is_ident("deprecated"))
+        .any(|meta| lint(meta.path()))
         .then(|| value(&args, "reason").unwrap_or_default())
 }
 
