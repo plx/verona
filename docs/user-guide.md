@@ -1053,9 +1053,13 @@ moves to a different thread. Sessions opened outside the scope
 use their own thread's subscriber, if any.
 
 Use `verona_telemetry::init::LogConfig::build` or `build_with_writer`
-for each scope. Their sinks exclude content unless you set `log_content`,
-even when a directive enables trace events inside a span. With no local
-sinks, a session can still export its metadata to an OTLP collector.
+for each scope. Verona keeps prompts, model responses and tool input
+and output out of diagnostics at every log level. All its log sinks
+drop events on targets beginning with `verona::content`, even when a
+directive enables tracing inside a span. Private logging leaves this
+restriction in place. Library callers can use `ContentSummary::new`
+for byte and line counts. With no local sinks, a session can still
+export its metadata to an OTLP collector.
 
 If you build your own subscriber, enforce your own content policy.
 `LogConfig::env_filter` alone lets a span directive enable events on other
