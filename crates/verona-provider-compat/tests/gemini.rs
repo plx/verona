@@ -8,12 +8,15 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use verona_catalog::model::{Catalog, Modality};
 use verona_content::{
-    block::{ContentBlock, DocumentBlock, ImageBlock, MediaSource, ToolCallBlock, ToolResultBlock},
+    block::{
+        Citation, CitationTarget, ContentBlock, DocumentBlock, ImageBlock, MediaSource,
+        ServerToolCallBlock, ServerToolResultBlock, TextBlock, ToolCallBlock, ToolResultBlock,
+    },
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter},
-    error::ProviderError,
+    adapter::{AdapterInfo, Change, Credentials, LoweredRequest, ProviderAdapter},
+    error::{LowerError, ProviderError},
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpConfig, ProxyConfig},
     request::{
@@ -463,6 +466,102 @@ fn native_media_policy_covers_user_parts_and_function_results() {
     assert!(error.to_string().contains("annotation"), "{error}");
 }
 
+#[test]
+fn another_providers_search_is_omitted_and_the_text_that_cites_it_stays() {
+    let search = |provider: &str| {
+        [
+            ContentBlock::from(ServerToolCallBlock {
+                provider: provider.into(),
+                id: "srvtoolu_1".into(),
+                name: "web_search".into(),
+                input: json!({"query":"greeting"}),
+                caller: None,
+            }),
+            ContentBlock::from(ServerToolResultBlock {
+                provider: provider.into(),
+                call_id: "srvtoolu_1".into(),
+                result_type: "web_search_tool_result".into(),
+                content: json!([{"title":"Greetings"}]),
+                caller: None,
+            }),
+        ]
+    };
+    let adapter = GeminiClient::new().unwrap();
+    let mut answer = search("anthropic").to_vec();
+    answer.push(
+        TextBlock {
+            text: "A greeting is polite.".into(),
+            citations: vec![Citation {
+                target: CitationTarget::Url {
+                    url: "https://example.org/greetings".into(),
+                },
+                cited_text: None,
+                title: None,
+                native: None,
+            }],
+        }
+        .into(),
+    );
+    answer.push(ToolCallBlock::new("c1", "read", json!({"path":"greeting.txt"})).into());
+    let result = ToolResultBlock::new("c1", vec![ContentBlock::text("Hello.")]);
+    let mut request = question();
+    request.items.extend([
+        RequestItem::new("a1", Item::assistant(search("anthropic").to_vec())),
+        RequestItem::new("q2", Item::text(Role::User, "Go on.")),
+        RequestItem::new("a2", Item::assistant(answer)),
+        RequestItem::new("r2", Item::user(vec![result.into()])),
+    ]);
+    let (prepared, body) = lower(&adapter, &request);
+    // `a1` held nothing else, so the two questions around it meet.
+    let history = json!([
+        {"role":"user","parts":[{"text":"Read greeting.txt."},{"text":"Go on."}]},
+        {"role":"model","parts":[
+            {"text":"A greeting is polite."},
+            {"functionCall":{"id":"c1","name":"read","args":{"path":"greeting.txt"}}},
+        ]},
+        {"role":"user","parts":[
+            {"functionResponse":{"id":"c1","name":"read","response":{"output":"Hello."}}},
+        ]},
+    ]);
+    assert_eq!(body["contents"], history);
+    let omissions: Vec<_> = prepared
+        .transformations
+        .iter()
+        .map(|t| match &t.change {
+            Change::Omitted { reason } => (t.source.as_str(), t.block, reason.as_str()),
+            other => panic!("unexpected change {other:?}"),
+        })
+        .collect();
+    let call = "anthropic server tool call; only that provider can read it";
+    let found = "anthropic server tool result; only that provider can read it";
+    let citations = "citations with no Gemini form; the text was sent without them";
+    assert_eq!(
+        omissions,
+        [
+            ("a1", Some(0), call),
+            ("a1", Some(1), found),
+            ("a2", Some(0), call),
+            ("a2", Some(1), found),
+            ("a2", Some(2), citations),
+        ]
+    );
+    // Vertex lowers through the same function.
+    let vertex = gemini::lower_request(AdapterInfo::new("vertex", "1"), &request).unwrap();
+    assert_eq!(vertex.transformations, prepared.transformations);
+
+    // This adapter makes no such block, so one of its own is a bug.
+    for block in search("google") {
+        let mut request = question();
+        let item = RequestItem::new("a", Item::assistant(vec![block]));
+        request.items.push(item);
+        assert!(matches!(
+            adapter.lower(&request),
+            Err(LowerError::Unsupported { what })
+                if what == "unsupported Gemini content block or annotation"
+        ));
+    }
+}
+
 #[tokio::test]
 async fn a_catalog_change_keeps_frozen_gemini_bytes_dispatchable() {
     let server = MockServer::start().await;
@@ -558,6 +657,81 @@ fn lowering_maps_native_controls_media_and_cache_evidence() {
     request.parallel_tool_calls = Some(false);
     request.tool_choice = ToolChoice::Required;
     assert!(adapter.lower(&request).is_err());
+}
+
+#[test]
+fn a_token_cap_too_wide_for_the_api_is_refused_not_truncated() {
+    type SetCap = fn(&mut CanonicalRequest, BilledTokens);
+    let fields: [(&str, &str, SetCap); 2] = [
+        (
+            "maxOutputTokens",
+            "/generationConfig/maxOutputTokens",
+            |request, cap| request.output.max_output_tokens = Some(cap),
+        ),
+        (
+            "thinkingBudget",
+            "/generationConfig/thinkingConfig/thinkingBudget",
+            |request, cap| {
+                request.reasoning = Some(ReasoningControls {
+                    budget_tokens: Some(cap),
+                    ..Default::default()
+                });
+            },
+        ),
+    ];
+    let adapter = GeminiClient::new().unwrap();
+    // Vertex lowers through this entry point.
+    let vertex = |request: &CanonicalRequest| {
+        gemini::lower_request(AdapterInfo::new("vertex", "test"), request)
+    };
+    for (field, pointer, set) in fields {
+        let mut request = question();
+        request.model = "gemini-2.5-flash".into();
+        request.reasoning = None;
+
+        let largest = i32::MAX.unsigned_abs();
+        set(&mut request, BilledTokens::new(largest.into()));
+        for prepared in [adapter.lower(&request), vertex(&request)] {
+            let body: Value = serde_json::from_slice(&prepared.expect(field).body).unwrap();
+            assert_eq!(body.pointer(pointer), Some(&json!(largest)), "{field}");
+        }
+
+        for cap in [u64::from(largest) + 1, u64::MAX] {
+            set(&mut request, BilledTokens::new(cap));
+            for refused in [adapter.lower(&request), vertex(&request)] {
+                let error = refused.expect_err(field);
+                assert!(matches!(error, LowerError::Unsupported { .. }), "{error:?}");
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "not supported: {field} of {cap} tokens, \
+                         above the API's limit of 2147483647"
+                    )
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_zero_output_cap_is_refused_and_a_zero_thinking_budget_is_sent() {
+    let adapter = GeminiClient::new().unwrap();
+    let mut request = question();
+    request.model = "gemini-2.5-flash".into();
+    request.reasoning = Some(ReasoningControls {
+        budget_tokens: Some(BilledTokens::ZERO),
+        ..Default::default()
+    });
+    let (_, body) = lower(&adapter, &request);
+    assert_eq!(
+        body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+        0
+    );
+    request.output.max_output_tokens = Some(BilledTokens::ZERO);
+    assert_eq!(
+        adapter.lower(&request).unwrap_err().to_string(),
+        "not supported: zero Gemini output token limit"
+    );
 }
 
 #[tokio::test]

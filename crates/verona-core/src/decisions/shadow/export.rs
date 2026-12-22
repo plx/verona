@@ -6,7 +6,7 @@ use verona_content::block::ToolCallBlock;
 use verona_decision::eval::{
     self, Actor, Assignment, Case, Corpus, Disposition, Label, Manifest, Outcome, Provenance,
     Review, Severity, Split,
-    run::{JobId, Observation, Plan, Status},
+    run::{JobId, NO_MODEL, Observation, Plan, Status},
     score::{Report, report},
 };
 use verona_model::{id::OperationId, operation::OperationState, refs::EventRef};
@@ -44,8 +44,10 @@ pub struct Sampling {
 pub struct Dataset {
     /// Captured experiment settings.
     pub settings: Settings,
-    /// The backend model used in the request identity.
-    pub model: String,
+    /// The backend model used in the request identity. [`NO_MODEL`] if the
+    /// request named none, which [`Config`](super::Config) rules out: it
+    /// binds a backend directly and never a role.
+    pub model: ModelId,
     /// All attempts in journal order within this group.
     pub sampling: Vec<Sampling>,
     /// Independently annotatable inputs and recorded predictions.
@@ -258,7 +260,7 @@ impl Group {
                 || job.identity.rendered_hash != request.state_hash
                 || job.identity.builder_version != request.builder_version
                 || job.policy.questions() != [request.question]
-                || plan_model(request.model.as_ref()) != plan.model
+                || request.model.as_ref().unwrap_or(&NO_MODEL) != &plan.model
             {
                 return Err(mismatch());
             }
@@ -272,12 +274,6 @@ impl Group {
         });
         Ok(self.dataset)
     }
-}
-
-/// The model as an evaluation plan names it, which is empty when no provider
-/// could serve the role.
-fn plan_model(model: Option<&ModelId>) -> &str {
-    model.map_or("", ModelId::as_str)
 }
 
 /// Export private observations up to the applied session head. A cold reopen
@@ -307,12 +303,12 @@ pub fn export(session: &Session) -> Result<Vec<Dataset>, ConsultationError> {
     for (event, mut request) in prepared {
         let capture = request.capture.take().ok_or_else(mismatch)?;
         let operation = request.subject.operation().ok_or_else(mismatch)?;
-        let model = plan_model(request.model.as_ref());
+        let model = request.model.as_ref().unwrap_or(&NO_MODEL);
         let key = hash(&(&capture.settings, model, &request.config))?;
         let group = groups.entry(key).or_insert_with(|| Group {
             dataset: Dataset {
                 settings: capture.settings.clone(),
-                model: model.to_owned(),
+                model: model.clone(),
                 sampling: vec![],
                 evaluation: None,
             },

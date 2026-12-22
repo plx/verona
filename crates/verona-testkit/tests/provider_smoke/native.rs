@@ -78,7 +78,7 @@ pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Chec
     let answer = response.finish();
     if !answer.is_complete()
         || answer.stop != Some(StopReason::EndTurn)
-        || answer.model.as_deref() != Some(provider.model())
+        || answer.model != Some(provider.model().into())
         || answer.response_id.as_ref().is_none_or(String::is_empty)
         || !answer
             .blocks

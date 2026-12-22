@@ -4,7 +4,7 @@ use super::{MIN_THINKING_BUDGET, Violation};
 use crate::wire::{Effort, MessagesRequest, ThinkingParam, ToolChoiceParam};
 use serde_json::Value;
 use verona_catalog::anthropic::{EffortLevels, ModelCapabilities, Reasoning, ThinkingModes};
-use verona_types::ReasoningEffort;
+use verona_types::{ModelId, ReasoningEffort};
 
 pub(super) fn validate(
     body: &MessagesRequest,
@@ -16,7 +16,7 @@ pub(super) fn validate(
         Ok(values) => values,
         Err(problem) => {
             violations.push(Violation::UnsupportedReasoning {
-                model: body.model.clone(),
+                model: ModelId::new(&body.model),
                 problem,
             });
             return;
@@ -51,7 +51,7 @@ pub(super) fn validate(
     }
     if let Err(problem) = supported(&body.model, thinking, effort) {
         violations.push(Violation::UnsupportedReasoning {
-            model: body.model.clone(),
+            model: ModelId::new(&body.model),
             problem,
         });
     }

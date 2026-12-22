@@ -39,6 +39,8 @@ mod prompt_regressions;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "run/sandbox.rs"]
 mod sandbox;
+#[path = "fixtures/saved_catalog.rs"]
+mod saved_catalog;
 #[path = "run/secret_output.rs"]
 mod secret_output;
 #[path = "run/shadow.rs"]

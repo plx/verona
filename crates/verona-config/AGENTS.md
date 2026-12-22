@@ -11,6 +11,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   variables into a child whose environment it cleared.
   `verona-instructions` takes its values from its caller. The snapshot
   is `EnvSnapshot` (`src/env_snapshot.rs`).
+- Owns `FileLock` (`crates/verona-config/src/lock.rs`), which releases an
+  advisory file lock. Wrap a `File` in it as soon as you lock it.
 - `verona-store` owns the names inside a project directory
   (`crates/verona-store/src/layout.rs`); name none of them here.
 
@@ -23,7 +25,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `Config::section_table` and from every warning or error about an unknown
   key. For a wrong value, take the source through `Source::for_value_at`.
 - Only "not found" becomes absence. Propagate `ProjectSource::infer` errors,
-  so an unreadable `.git/config` cannot silently move the project's storage.
+  so an unreadable `.git/config` cannot move the project's storage.
 - Settings a repository must not control come from `Config::host_settings`,
   and settings that run a command or start a server from
   `Config::execution_settings`. Only the host calls `set_workspace_trusted`.
@@ -40,6 +42,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Keep each provider override as a parsed `HttpEndpoint<ApiRoot>` or its
   error. Apply the caller's policy with `EnvSnapshot::base_url` and discard
   rejected values.
+- `Debug` of settings or raw environment values shows keys, names and
+  sources, never a value.
 
 ## Types
 

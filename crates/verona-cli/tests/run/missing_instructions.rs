@@ -88,6 +88,25 @@ async fn a_run_logs_each_skipped_or_cut_file_once_and_a_clean_start_logs_nothing
 }
 
 #[tokio::test]
+async fn a_run_logs_an_unusable_override_and_does_not_send_the_agents_md_it_replaces() {
+    let fixture = Fixture::new();
+    let model = model(2).await;
+    let agents = std::fs::read_to_string(fixture.root.join("AGENTS.md")).unwrap();
+    for expected in [vec![], vec![skipped("project")]] {
+        let mut run = fixture.command(&model.uri());
+        let log = answered(run.args(["Hello", "--log-format=json"])).await;
+        assert_eq!(setup_warnings(&log), expected, "{log}");
+        block(&fixture.root.join("AGENTS.override.md"));
+    }
+    let sent = model.received_requests().await.unwrap();
+    let sent = sent.iter().map(|r| String::from_utf8_lossy(&r.body));
+    assert_eq!(
+        sent.map(|body| body.contains(&agents)).collect::<Vec<_>>(),
+        [true, false]
+    );
+}
+
+#[tokio::test]
 async fn serve_logs_a_skipped_file_outside_the_stdio_protocol() {
     let fixture = Fixture::new();
     block(&fixture.root.join("AGENTS.md"));

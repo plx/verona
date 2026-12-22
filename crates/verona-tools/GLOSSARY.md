@@ -38,7 +38,9 @@ Types table are in the [root glossary](../../GLOSSARY.md).
 - **Result and error**: a `ToolResult` (`crates/verona-tools/src/result.rs`)
   means the call ran; `is_error` marks one that failed on its own terms. A
   `ToolError` means it could not run. The model sees both as a tool result,
-  and reads an error's `Display` text.
+  and reads an error's `Display` text. An error can keep the failure behind
+  it, an `ErrorCause`, as its `source()`. That is for the host, and the
+  model never sees it.
 - **Tool content and client rendering**: `ToolResult.content` holds
   `ToolContent`, this crate's own text, image and document blocks, not
   `verona-content` blocks. `ClientRendering` goes to the client only.

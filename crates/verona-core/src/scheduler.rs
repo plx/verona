@@ -5,6 +5,7 @@
 //! Results are appended in model call order even if reads finish out of order.
 
 mod arguments;
+mod edit_tools;
 mod egress;
 mod escalation;
 mod file_changes;
@@ -15,6 +16,7 @@ mod refusal;
 mod scripts;
 mod skills;
 mod spill_reader;
+mod symbol_failure;
 mod tool_search;
 mod web_search;
 mod web_summary;
@@ -23,7 +25,7 @@ mod patch;
 
 pub(crate) use skills::install_skill_tool;
 pub(crate) use spill_reader::install_spill_reader;
-pub(crate) use web_search::{SearchChange, SentOffers};
+pub(crate) use web_search::{Offer, Sent, ToolChange};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1903,7 +1905,10 @@ fn tool_outcome(op: &Pending<'_>, value: Result<ToolResult, ToolError>) -> (Tool
         }
         Ok(result) => (result, End::Known),
         Err(ToolError::Cancelled) => (ToolError::Cancelled.into_result(), End::Cancelled),
-        Err(error) => (error.into_result(), End::Known),
+        Err(error) => {
+            symbol_failure::log(&error);
+            (error.into_result(), End::Known)
+        }
     }
 }
 

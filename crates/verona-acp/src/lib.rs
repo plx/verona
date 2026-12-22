@@ -22,6 +22,7 @@ use verona_protocol::{
     event::{ErrorInfo, ErrorKind},
     wire::{FeedItem, Subscribe, Subscription, WireEngine, WireSession},
 };
+use verona_types::RoleId;
 use wire::{Error, Peer, Result};
 
 /// ACP's terminal outcome for a complete prompt turn.
@@ -112,7 +113,7 @@ pub trait SessionHost: WireEngine + 'static {
         _session: &Self::Session,
         _through: Seq,
         _invocation: InvocationId,
-        _role: &str,
+        _role: &RoleId,
     ) -> std::result::Result<bool, ErrorInfo> {
         Ok(false)
     }

@@ -52,6 +52,7 @@ use crate::ratelimit::{
     QuotaScope, RateLimitError, RateLimitKey, RateLimits, Reservation, TokenBudget,
 };
 use crate::retry::Retryable;
+use verona_types::ProviderRequestId;
 use verona_types::secret::{ExposeSecret, Secret};
 use verona_types::time::{Clock, SystemClock, Timestamp};
 
@@ -180,7 +181,7 @@ pub struct HttpStatusError {
     /// The response headers, for adapters that read rate-limit headers.
     pub headers: HeaderMap,
     /// The provider's request id, if the response carried one.
-    pub request_id: Option<String>,
+    pub request_id: Option<ProviderRequestId>,
     /// The server's retry hint from `retry-after-ms` or `retry-after`.
     pub retry_after: Option<Duration>,
     /// The `x-should-retry` header, when the server sent `true` or `false`.
@@ -230,7 +231,7 @@ pub enum HttpError {
         /// The timeout that elapsed.
         after: Duration,
         /// The provider's request id, if the response carried one.
-        request_id: Option<String>,
+        request_id: Option<ProviderRequestId>,
     },
     /// The server answered with a non-success status.
     #[error("{0}")]
@@ -243,7 +244,7 @@ pub enum HttpError {
         #[source]
         source: reqwest::Error,
         /// The provider's request id, if a response had arrived.
-        request_id: Option<String>,
+        request_id: Option<ProviderRequestId>,
     },
 }
 
@@ -251,11 +252,11 @@ impl HttpError {
     /// The provider's request id, when the failure happened after a response
     /// arrived and the response carried one.
     #[must_use]
-    pub fn request_id(&self) -> Option<&str> {
+    pub fn request_id(&self) -> Option<&ProviderRequestId> {
         match self {
-            Self::Status(status) => status.request_id.as_deref(),
+            Self::Status(status) => status.request_id.as_ref(),
             Self::IdleTimeout { request_id, .. } | Self::Transport { request_id, .. } => {
-                request_id.as_deref()
+                request_id.as_ref()
             }
             Self::Admission(_)
             | Self::Config(_)
@@ -678,7 +679,7 @@ impl BlockingHttpClient {
 #[derive(Debug)]
 pub struct HttpResponse {
     inner: reqwest::Response,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     idle_timeout: Option<Duration>,
 }
 
@@ -700,8 +701,8 @@ impl HttpResponse {
 
     /// The provider's request id, if the response carried one.
     #[must_use]
-    pub fn request_id(&self) -> Option<&str> {
-        self.request_id.as_deref()
+    pub fn request_id(&self) -> Option<&ProviderRequestId> {
+        self.request_id.as_ref()
     }
 
     /// The body as a stream of chunks. Each chunk must arrive within the
@@ -821,14 +822,14 @@ fn fits(held: usize, chunk: usize, max: usize) -> bool {
     held.checked_add(chunk).is_some_and(|total| total <= max)
 }
 
-/// The first of `names` present in `headers`, as a string.
+/// The provider's request id: the first of `names` present in `headers`.
 #[must_use]
-pub fn find_request_id(headers: &HeaderMap, names: &[HeaderName]) -> Option<String> {
+pub fn find_request_id(headers: &HeaderMap, names: &[HeaderName]) -> Option<ProviderRequestId> {
     names
         .iter()
         .filter_map(|name| headers.get(name))
         .find_map(|value| value.to_str().ok())
-        .map(str::to_owned)
+        .map(ProviderRequestId::from)
 }
 
 /// The `x-should-retry` header as a boolean, if it says `true` or `false`.
@@ -1047,9 +1048,9 @@ mod tests {
     fn request_id_first_match_wins() {
         let names = HttpConfig::default().request_id_headers;
         let h = headers(&[("x-request-id", "b"), ("request-id", "a")]);
-        assert_eq!(find_request_id(&h, &names).as_deref(), Some("a"));
+        assert_eq!(find_request_id(&h, &names), Some("a".into()));
         let h = headers(&[("x-amzn-requestid", "c")]);
-        assert_eq!(find_request_id(&h, &names).as_deref(), Some("c"));
+        assert_eq!(find_request_id(&h, &names), Some("c".into()));
         assert_eq!(find_request_id(&HeaderMap::new(), &names), None);
     }
 
@@ -1164,7 +1165,7 @@ mod tests {
     async fn collect_limited_stops_at_the_chunk_that_crosses_the_limit() {
         let stalled = || HttpError::IdleTimeout {
             after: Duration::from_secs(1),
-            request_id: Some("req_1".to_owned()),
+            request_id: Some("req_1".into()),
         };
         // The read error after the oversized chunk is never reached.
         let stream = futures::stream::iter([Ok(Bytes::from_static(b"abcdef")), Err(stalled())]);
@@ -1179,7 +1180,7 @@ mod tests {
             panic!("expected a read error, got {error:?}");
         };
         assert!(matches!(error, HttpError::IdleTimeout { .. }), "{error:?}");
-        assert_eq!(error.request_id(), Some("req_1"));
+        assert_eq!(error.request_id(), Some(&"req_1".into()));
     }
 
     #[test]

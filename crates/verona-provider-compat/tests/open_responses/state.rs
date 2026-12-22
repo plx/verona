@@ -252,7 +252,7 @@ async fn failed_continuations_lose_their_socket_and_never_retry_silently() {
         let error = result.expect_err("no implicit retry");
         let detail = error.detail().expect("provider error");
         assert_eq!(detail.code.as_deref(), Some(code));
-        assert_eq!(detail.request_id.as_deref(), Some("upgrade-1"));
+        assert_eq!(detail.request_id, Some("upgrade-1".into()));
         let turn = chain.turn(&request, "second").expect("explicit retry");
         let wire = body(turn.lowered());
         assert!(wire.get("previous_response_id").is_none());
@@ -341,7 +341,7 @@ async fn compact_binds_a_window_preserves_unknown_fields_and_rebases_sources() {
         .mount(&server)
         .await;
     let receipt = post.send(CancellationToken::new()).await.expect("window");
-    assert_eq!(receipt.request_id(), Some("request-a"));
+    assert_eq!(receipt.request_id(), Some(&"request-a".into()));
     assert_eq!(receipt.id(), "compact_1");
     assert!(!format!("{receipt:?}").contains("opaque"));
     request
@@ -413,8 +413,8 @@ async fn refused_or_malformed_compaction_does_not_publish_a_window() {
             .await
             .expect_err("reject");
         assert_eq!(
-            err.detail().expect("detail").request_id.as_deref(),
-            Some("rejected")
+            err.detail().expect("detail").request_id,
+            Some("rejected".into())
         );
         request
             .items
@@ -571,7 +571,7 @@ async fn cancelled_compaction_sends_nothing_and_oversize_replies_are_bounded() {
         .await
         .expect_err("too large");
     let detail = error.detail().expect("detail");
-    assert_eq!(detail.request_id.as_deref(), Some("large"));
+    assert_eq!(detail.request_id, Some("large".into()));
     assert!(detail.message.contains("16 MiB"));
 }
 

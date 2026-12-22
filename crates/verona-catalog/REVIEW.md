@@ -8,11 +8,13 @@ model catalog, its bundled snapshot and its cache.
   the PR whether `Catalog::freeze` output changes, since its digest is a
   session's catalog version (`Loaded::version`).
 - `data/models-dev.json` is a trimmed models.dev fetch, and a change to it
-  updates `SNAPSHOT_DATE` (`src/snapshot.rs`). Each Claude model in it has an
-  entry in `ModelCapabilities::for_model` (`src/anthropic.rs`), as a test
-  there checks. Per-model capabilities live in that one table, so a `match`
-  on model ids in an adapter is a review flag. A change to a table value
-  cites Anthropic's current documentation and updates the rows in
+  updates `SNAPSHOT_CHANGED` (`src/snapshot.rs`), or users with an older
+  saved catalog do not get it. A new fetch also updates `SNAPSHOT_DATE`.
+- Each Claude model in `data/models-dev.json` has an entry in
+  `ModelCapabilities::for_model` (`src/anthropic.rs`), as a test there
+  checks. Per-model capabilities live in that one table, so a `match` on
+  model ids in an adapter is a review flag. A change to a table value cites
+  Anthropic's current documentation and updates the rows in
   `crates/verona-provider-anthropic/tests/model_capabilities.rs`.
 - Model ids are parsed by one grammar, `verona_types::ModelIdParts`.
   `base_model_id`, `bedrock::claude` and `ModelFamily` read ids through it,

@@ -303,8 +303,8 @@ async fn unsuccessful_statuses_keep_their_category_request_id_and_backoff() {
             ProviderError::InvalidRequest(_) => "invalid",
             ProviderError::RateLimited { .. } => "limit",
             ProviderError::Overloaded { .. } => "overloaded",
-            ProviderError::Network(_) => "network",
-            ProviderError::Server(_) => "server",
+            ProviderError::Network { .. } => "network",
+            ProviderError::Server { .. } => "server",
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(kind, category, "{status} {code}");
@@ -316,7 +316,7 @@ async fn unsuccessful_statuses_keep_their_category_request_id_and_backoff() {
         );
         let detail = err.detail().unwrap();
         assert_eq!(detail.status, Some(status));
-        assert_eq!(detail.request_id.as_deref(), Some("req-errors"));
+        assert_eq!(detail.request_id, Some("req-errors".into()));
         assert_eq!(detail.code.as_deref(), (!code.is_empty()).then_some(code));
     }
 }
@@ -332,7 +332,7 @@ async fn failure_in_a_successful_http_stream_carries_the_transport_request_id() 
     assert!(matches!(error, ProviderError::InvalidRequest(_)));
     let detail = error.detail().unwrap();
     assert_eq!(detail.code.as_deref(), Some("insufficient_quota"));
-    assert_eq!(detail.request_id.as_deref(), Some("req-tool-loop"));
+    assert_eq!(detail.request_id, Some("req-tool-loop".into()));
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@ mod acp;
 
 use crate::{
     Exit,
-    args::{ConfigOverride, LoggingArgs, RunArgs},
+    args::{ConfigOverride, LoggingArgs, OverrideParser, RunArgs},
     settings,
 };
 use anyhow::{Context, Result};
@@ -45,7 +45,7 @@ pub(crate) struct ServeArgs {
     cwd: Option<PathBuf>,
 
     /// Override a configuration value. Repeatable.
-    #[arg(short = 'c', long, value_name = "KEY=VALUE")]
+    #[arg(short = 'c', long, value_name = "KEY=VALUE", value_parser = OverrideParser)]
     config: Vec<ConfigOverride>,
 }
 

@@ -111,7 +111,7 @@ async fn replay(deny: bool, returned: &str) -> shadow::Evaluation {
     let group = groups.pop().unwrap();
     let encoded = serde_json::to_string(&group).unwrap();
     assert!(!encoded.contains(REQUEST_ID) && !encoded.contains("replay-only"));
-    assert_eq!(group.model, MODEL);
+    assert_eq!(group.model.as_str(), MODEL);
     assert_eq!(group.sampling.len(), 1);
     let sample = &group.sampling[0];
     assert!(sample.submitted);
@@ -125,7 +125,7 @@ async fn replay(deny: bool, returned: &str) -> shadow::Evaluation {
         panic!("expected one frozen job")
     };
     assert_eq!(job.state, request.context.state);
-    assert_eq!(job.identity.model, MODEL);
+    assert_eq!(job.identity.model.as_str(), MODEL);
     assert_eq!(job.identity.case_id, sample.operation.to_string());
     // Reconstruct the original request from the export after tool completion.
     assert_eq!(
@@ -138,7 +138,7 @@ async fn replay(deny: bool, returned: &str) -> shadow::Evaluation {
     }
 
     let obs = &evaluation.observations[&job.id];
-    assert_eq!(obs.returned_model.as_deref(), Some(returned));
+    assert_eq!(obs.returned_model, Some(returned.into()));
     assert_eq!(obs.tokens, Some((217, 0)));
     assert_eq!(obs.attempts.len(), 1);
     assert_eq!(obs.attempts[0]["status"], 200);

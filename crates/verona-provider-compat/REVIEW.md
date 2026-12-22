@@ -25,6 +25,11 @@ cover Chat Completions, local servers, Open Responses and native Gemini.
 - Native Google image and PDF support agrees with the session catalog in
   both capabilities and lowering. Check ordinary parts, function responses
   and unknown models in `tests/gemini.rs`. Vertex keeps its own profile.
+- A Gemini request cap reaches its signed 32-bit wire field
+  (`maxOutputTokens`, `thinkingBudget`) only through `narrow`
+  (`src/gemini/lower.rs`), which returns `LowerError::Unsupported` for a
+  count that does not fit. No `as` cast truncates one.
+  (#969, [GLOSSARY.md](../../GLOSSARY.md#tokens))
 - The host's provider name is the adapter id, the extras key, the quota
   scope and, for Open Responses, the binding namespace.
   `ChatClient::with_http` and `OpenResponsesClient::with_http` validate it,

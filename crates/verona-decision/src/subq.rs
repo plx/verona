@@ -7,10 +7,10 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
-use verona_config::{load::Config, schema::DECISION};
+use verona_config::load::{Config, ConfigError};
 use verona_credentials::resolve::{CredentialResolver, EnvSource};
 use verona_provider::{
     adapter::Credentials,
@@ -19,11 +19,11 @@ use verona_provider::{
     retry::{RetryPolicy, Retryable},
 };
 use verona_types::secret::{ExposeSecret, Secret};
-use verona_types::{BilledTokens, Millis, Usd, UsdPerMTok};
+use verona_types::{BilledTokens, Millis, ProviderRequestId, Usd, UsdPerMTok};
 
 use crate::{
     backend::{DecisionBackend, DecisionError, DecisionResponse, DecisionUsage},
-    local::DecisionSection,
+    local::host_section,
     question::{DecisionQuestion, DecisionState},
 };
 
@@ -59,12 +59,24 @@ impl Default for SubqConfig {
     }
 }
 
+impl SubqConfig {
+    /// The `[decision.subq]` settings, when a host layer supplies them. This
+    /// resolves no credential, so an offline check can call it too.
+    ///
+    /// # Errors
+    /// Reports an unknown key or a value of the wrong type.
+    pub fn from_config(config: &Config) -> Result<Option<Self>, ConfigError> {
+        let section = host_section::<Self, IgnoredAny>(config, "subq")?;
+        Ok(section.and_then(|section| section.subq))
+    }
+}
+
 /// Why the host could not construct a Snap backend.
 #[derive(Debug, thiserror::Error)]
 pub enum SubqError {
     /// Malformed host settings.
     #[error(transparent)]
-    Config(#[from] verona_config::load::ConfigError),
+    Config(#[from] ConfigError),
     /// An attempt limit outside 1–3.
     #[error("expected 1–3 SubQ attempts")]
     Limits,
@@ -127,7 +139,7 @@ pub struct SubqAttempt {
     /// HTTP status if headers arrived.
     pub status: Option<u16>,
     /// Provider correlation ID when supplied.
-    pub request_id: Option<String>,
+    pub request_id: Option<ProviderRequestId>,
     /// Time spent on this attempt including local admission.
     pub elapsed: Duration,
     /// Failure before the next wait, if any.
@@ -249,10 +261,7 @@ impl SubqBackend {
         config: &Config,
         credentials: &CredentialResolver<E>,
     ) -> Result<Option<Self>, SubqError> {
-        let section = config
-            .host_settings()?
-            .section::<DecisionSection<serde::de::IgnoredAny, SubqConfig>>(&DECISION)?;
-        let Some(settings) = section.and_then(|s| s.subq) else {
+        let Some(settings) = SubqConfig::from_config(config)? else {
             return Ok(None);
         };
         let key = credentials
@@ -377,8 +386,9 @@ impl SubqBackend {
         }
     }
 
-    fn safe_id(&self, value: &str) -> Option<String> {
-        (value.len() <= 256 && !value.contains(self.key.expose_secret())).then(|| value.to_owned())
+    fn safe_id(&self, id: &ProviderRequestId) -> Option<ProviderRequestId> {
+        let text = id.as_str();
+        (text.len() <= 256 && !text.contains(self.key.expose_secret())).then(|| id.clone())
     }
 
     async fn send(&self, body: &[u8], attempt: &mut SubqAttempt) -> Result<Vec<u8>, Failed> {

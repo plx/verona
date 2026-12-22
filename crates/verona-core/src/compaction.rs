@@ -361,6 +361,7 @@ impl Pending {
         Ok(BuiltRequest {
             request,
             tool_variants: BTreeMap::new(),
+            edit_style: input.preamble.edit_style(&input.config.model),
             item_entries: entries,
             included_source_refs: refs,
             resume_points: vec![],
@@ -626,7 +627,7 @@ mod tests {
         assert_eq!(key, *verona_types::ANTHROPIC_NAMESPACE);
         for raw in [false, true] {
             for limit in [512, 2048, 4096, 8192] {
-                let mut model = crate::prepare::ModelConfig::new("claude-sonnet-4-5");
+                let mut model = crate::prepare::ModelConfig::new("claude-haiku-4-5");
                 if raw {
                     model.extras.entry(key.clone()).or_default().insert(
                         "thinking".into(),

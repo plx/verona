@@ -12,11 +12,11 @@ use std::path::Path;
 
 use serde::Deserialize;
 use toml::Value;
-use verona_config::layer::{KeyPath, Layer, Location, Origin, Override};
+use verona_config::layer::{KeyPath, Layer, LayerData, Location, Origin, Override};
 use verona_config::load::{
     Config, ConfigError, Loader, PROJECT_DIR, WarningKind, local_file, project_file,
 };
-use verona_config::schema::{CREDENTIALS, PERMISSIONS, ROLES, SANDBOX, Section, SectionSpec};
+use verona_config::schema::{CREDENTIALS, MCP, PERMISSIONS, ROLES, SANDBOX, Section, SectionSpec};
 
 use fixture::{scratch, write};
 
@@ -162,11 +162,7 @@ fn missing_files_are_absent_layers() {
         .load()
         .expect("loads");
     assert!(config.values().is_empty());
-    let layers: Vec<Layer> = config
-        .layers()
-        .iter()
-        .map(verona_config::layer::LayerData::layer)
-        .collect();
+    let layers: Vec<Layer> = config.layers().iter().map(LayerData::layer).collect();
     assert_eq!(layers, [Layer::Default, Layer::Env, Layer::Flags]);
 }
 
@@ -277,10 +273,12 @@ fn a_provider_key_variable_stays_out_of_the_configuration() {
             "{from}: {warnings:?}"
         );
         let host = config.host_settings().expect("host settings");
-        assert!(
-            !format!("{config:?}{host:?}").contains("sentinel"),
-            "{from}"
-        );
+        for config in [&config, &host] {
+            let layers = config.layers().iter().map(LayerData::values);
+            for values in layers.chain([config.values()]) {
+                assert!(!values.to_string().contains("sentinel"), "{from}: {values}");
+            }
+        }
         assert_eq!(
             config.get(&key("roles.main.env")),
             Some(&Value::from("kept")),
@@ -320,6 +318,58 @@ fn a_provider_key_variable_stays_out_of_the_configuration() {
         user(&profile).env(vars).profile("work"),
         "the selected profile",
     );
+}
+
+/// A `Loader` holds the whole environment, and a `-c` override or an MCP
+/// server's `env` table can hold a key. `Debug` may name them but never show
+/// a value.
+#[test]
+fn debug_output_names_variables_and_keys_without_their_values() {
+    fn shown(value: &impl std::fmt::Debug) -> String {
+        let text = format!("{value:?}\n{value:#?}");
+        assert!(!text.contains("sentinel"), "{text}");
+        text
+    }
+
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let user = tmp.path().join("user.toml");
+    write(&user, "[mcp.servers.a.env]\nTOKEN = 'sentinel-file'\n");
+    let parsed = Override::parse("mcp.servers.b.env.TOKEN=sentinel-parsed").expect("valid");
+    assert!(shown(&parsed).contains(r#"["mcp", "servers", "b", "env", "TOKEN"]"#));
+    let loader = Loader::new()
+        .defaults(toml::toml! { mcp.servers.c.env.TOKEN = "sentinel-default" })
+        .user_file(&user)
+        .env([
+            ("PROVIDER_API_KEY", "sentinel-process"),
+            ("VERONA_LAB_KEY", "sentinel-variable"),
+        ])
+        .overrides([parsed])
+        .flag("mcp.servers.d.env.TOKEN=sentinel-text")
+        .flag("mystery=sentinel-unknown");
+
+    let text = shown(&loader);
+    assert!(text.contains("VERONA_LAB_KEY"), "{text}");
+    assert!(!text.contains("PROVIDER_API_KEY"), "{text}");
+    for key in [r#""b""#, r#""d""#, r#""mystery""#] {
+        assert!(text.contains(key), "{key}: {text}");
+    }
+    shown(&loader.clone().flag("not a key=sentinel-malformed"));
+
+    let config = loader.load().expect("loads");
+    let values = config.values().to_string();
+    for value in ["file", "default", "variable", "parsed", "text", "unknown"] {
+        assert!(values.contains(&format!("sentinel-{value}")), "{values}");
+    }
+    for text in [shown(&config), shown(&config.layers())] {
+        assert!(text.contains("VERONA_LAB_KEY"), "{text}");
+        assert!(text.contains("user.toml"), "{text}");
+    }
+    shown(&config.top_level().expect("typed"));
+
+    let error = config
+        .section::<std::collections::BTreeMap<String, bool>>(&MCP)
+        .expect_err("servers is a table");
+    shown(&error);
 }
 
 #[test]
@@ -476,6 +526,54 @@ fn a_host_only_section_warns_in_the_project_file_and_not_in_the_user_file() {
     // Without the project file, the user file's [sandbox] does not warn.
     let config = Loader::new().user_file(&user).load().expect("loads");
     assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+}
+
+#[test]
+fn an_unknown_key_in_a_section_read_key_by_key_warns_from_every_layer() {
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let dir = tmp.path();
+    let user = dir.join("user.toml");
+    write(
+        &user,
+        "[checks]\nafter_edit = 'make'\nafter_edti = 'make'\n\
+         [profiles.lab.prompt_cache]\nttl = '1h'\n",
+    );
+    write(
+        &project_file(dir),
+        "[mcp]\nservers = {}\nserver = 1\n\
+         [decision]\nrules = []\nshadwo = {}\n\
+         [decision.subq]\ntimeout_ms = 1\nmax_attempts = 1\nretries = 1\n",
+    );
+    let config = Loader::new()
+        .user_file(&user)
+        .project_root(dir)
+        .profile("lab")
+        .env([("VERONA_DECISION__JEV__RETRIES", "1")])
+        .flag("prompt_cache={anthropic_ttl='1h', key='private-sentinel'}")
+        .load()
+        .expect("unknown keys do not fail");
+    let (user, project) = (user.display(), project_file(dir));
+    let project = project.display();
+    let warnings: Vec<String> = config.warnings().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        warnings,
+        [
+            format!("{user}:3:1 (user layer): unknown configuration key `checks.after_edti`"),
+            format!("{user}:5:1 (user layer): unknown configuration key `prompt_cache.ttl`"),
+            format!("{project}:6:1 (project layer): unknown configuration key `decision.shadwo`"),
+            format!(
+                "{project}:10:1 (project layer): unknown configuration key `decision.subq.retries`"
+            ),
+            format!("{project}:3:1 (project layer): unknown configuration key `mcp.server`"),
+            "environment variable VERONA_DECISION__JEV__RETRIES (env layer): \
+             unknown configuration key `decision.jev.retries`"
+                .to_owned(),
+            "command-line overrides (flags layer): unknown configuration key `prompt_cache.key`"
+                .to_owned(),
+        ]
+    );
+    // The value is kept, as it is for an unknown section.
+    assert_eq!(config.get(&key("mcp.server")), Some(&Value::from(1)));
 }
 
 #[test]

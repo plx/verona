@@ -21,6 +21,20 @@ fn unsupported(what: &'static str) -> LowerError {
     }
 }
 
+/// Narrows a token count to the 32-bit signed integer that the Gemini API
+/// declares for `field`. A count that does not fit is refused, never truncated
+/// (#969).
+fn narrow(field: &'static str, tokens: BilledTokens) -> Result<i32, LowerError> {
+    // The conversion error says only that the count does not fit, which this
+    // error says with the count and the field.
+    i32::try_from(tokens.get()).map_err(|_| LowerError::Unsupported {
+        what: format!(
+            "{field} of {tokens} tokens, above the API's limit of {}",
+            i32::MAX
+        ),
+    })
+}
+
 pub(super) fn reasoning_supported(model: &str) -> bool {
     model.starts_with("gemini-") || model.starts_with("gemma-4")
 }
@@ -43,7 +57,7 @@ fn thinking(model: &str, controls: &ReasoningControls) -> Result<Value, LowerErr
                 "Gemini thinking budget requires a 2.5 model without a level",
             ));
         }
-        config["thinkingBudget"] = json!(budget);
+        config["thinkingBudget"] = narrow("thinkingBudget", budget)?.into();
     }
     if let Some(level) = controls.effort {
         if model.starts_with("gemini-2.5-") {
@@ -70,7 +84,7 @@ fn generation(request: &CanonicalRequest) -> Result<Value, LowerError> {
         if max == BilledTokens::ZERO {
             return Err(unsupported("zero Gemini output token limit"));
         }
-        options["maxOutputTokens"] = json!(max);
+        options["maxOutputTokens"] = narrow("maxOutputTokens", max)?.into();
     }
     if !request.output.stop_sequences.is_empty() {
         options["stopSequences"] = json!(request.output.stop_sequences);

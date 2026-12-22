@@ -48,7 +48,7 @@ async fn replay(server: LocalServer, name: &str) -> DecodedResponse {
     let output = collect(chat.stream(wire, Credentials::None, CancellationToken::new()))
         .await
         .unwrap();
-    assert_eq!(output.model.as_deref(), Some("recorded"));
+    assert_eq!(output.model, Some("recorded".into()));
     assert_eq!(output.usage.input_tokens, None);
     assert_eq!(output.usage.output_tokens, None);
     assert_eq!(

@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_content::block::{Citation, ContentBlock, NativePayload};
-use verona_types::{BilledTokens, BindingNamespace, BlockIndex, SummaryPartIndex};
+use verona_types::{BilledTokens, BindingNamespace, BlockIndex, ModelId, SummaryPartIndex};
 
 use crate::error::EventSequenceError;
 
@@ -44,7 +44,7 @@ pub enum ProviderEvent {
         response_id: Option<String>,
         /// The model that is answering, as the provider names it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        model: Option<String>,
+        model: Option<ModelId>,
     },
     /// A content block began.
     BlockStart {
@@ -351,7 +351,7 @@ pub struct DecodedResponse {
     pub response_id: Option<String>,
     /// The model that answered, as the provider names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub model: Option<ModelId>,
     /// The content blocks, by index.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<ContentBlock>,
@@ -791,7 +791,7 @@ mod tests {
         assert!(response.started);
         assert!(response.is_complete());
         assert_eq!(response.response_id.as_deref(), Some("msg_1"));
-        assert_eq!(response.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(response.model, Some("claude-opus-5-5".into()));
         assert_eq!(
             response.blocks,
             [
@@ -1230,6 +1230,28 @@ mod tests {
         let old = r#"{"provider":"azure.r.d","event_type":"extension","data":{"raw":1}}"#;
         let event: RawEvent = serde_json::from_str(old).unwrap();
         assert_eq!(serde_json::to_string(&event).unwrap(), old);
+    }
+
+    /// The reported model is typed. Responses journaled while it was a string
+    /// still read, and are written back byte for byte.
+    #[test]
+    fn recorded_responses_keep_their_bytes() {
+        for recorded in [
+            r#"{"started":true,"response_id":"msg_1","model":"model-a","blocks":[{"type":"reasoning","text":"Look.","signature":"sig","binding":{"provider":"anthropic","model":"model-a"}},{"type":"text","text":"Hi"}],"usage":{"input_tokens":10,"output_tokens":2},"stop":"end_turn"}"#,
+            r#"{"started":true,"model":"","usage":{}}"#,
+            r#"{"started":true,"model":" Ω:\n\"/7 ","incomplete":[0],"usage":{}}"#,
+            r#"{"started":false,"usage":{}}"#,
+        ] {
+            let response: DecodedResponse =
+                serde_json::from_str(recorded).expect("a recorded response loads");
+            assert_eq!(
+                serde_json::to_string(&response).expect("serialize"),
+                recorded
+            );
+        }
+        let recorded = r#"{"event":"response_start","response_id":"msg_1","model":"model-a"}"#;
+        let event: ProviderEvent = serde_json::from_str(recorded).expect("a recorded event loads");
+        assert_eq!(serde_json::to_string(&event).expect("serialize"), recorded);
     }
 
     #[test]

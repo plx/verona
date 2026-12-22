@@ -8,7 +8,7 @@
 //! (which cache reports compare), and the effort cap with disabled or
 //! between-tools thinking. They come from one catalog table,
 //! `verona_catalog::anthropic::ModelCapabilities`. This test records what
-//! each answers for every model the table names, plus a retired model, a dated
+//! each answers for every model the table names, plus retired models, a dated
 //! id, a cloud-prefixed id, an unknown `claude-` id and a non-Claude id. It
 //! reads the last two through what the adapter does with them, so the rows
 //! hold however the lookups are arranged. A change to a row is a change in
@@ -48,8 +48,8 @@ const MODELS: [&str; 29] = [
     "claude-opus-4-6",
     "claude-sonnet-4-6",
     "claude-opus-4-5",
-    "claude-sonnet-4-5",
     "claude-haiku-4-5",
+    "claude-sonnet-4-5",
     "claude-opus-4-1",
     "claude-opus-4",
     "claude-sonnet-4",
@@ -90,11 +90,11 @@ claude-mythos-preview | Both WithMax | - | -F- | high | -
 claude-opus-4-6 | Both WithMax disable | - | -F- | high | -
 claude-sonnet-4-6 | Both WithMax disable | interleave | -F- | high | -
 claude-opus-4-5 | Manual Standard disable | interleave | PF- | high | -
-claude-sonnet-4-5 | Manual None disable | interleave | PF- | high | -
 claude-haiku-4-5 | Manual None disable | interleave | PF- | high | -
-claude-opus-4-1 | Manual None disable | interleave | PF- | high | -
-claude-opus-4 | Manual None disable | interleave | PF- | high | -
-claude-sonnet-4 | Manual None disable | interleave | PF- | high | -
+claude-sonnet-4-5 | - | - | --- | high | -
+claude-opus-4-1 | - | - | --- | high | -
+claude-opus-4 | - | - | --- | high | -
+claude-sonnet-4 | - | - | --- | high | -
 claude-3-7-sonnet | - | - | --- | high | -
 claude-haiku-4-5-20251001 | Manual None disable | interleave | PF- | high | -
 us.anthropic.claude-opus-4-6-v1:0 | Both WithMax disable | - | -F- | high | -
@@ -217,9 +217,23 @@ fn refusals(model: &str, extras: &Value) -> Vec<&'static str> {
         .collect()
 }
 
-/// The older models that only a partner platform still serves. Anthropic's
-/// documentation says they accept a prefill and a forced tool choice.
-const OLDER: [&str; 3] = ["claude-opus-4-1", "claude-opus-4", "claude-sonnet-4"];
+/// The problem `lower` reports for an explicit effort or thinking setting on
+/// a model without an entry.
+const NO_ENTRY_PROBLEM: &str = "no catalog entry for explicit reasoning controls";
+
+#[test]
+fn explicit_reasoning_is_refused_as_unknown_exactly_where_the_table_has_no_entry() {
+    for model in MODELS {
+        let no_entry = ModelCapabilities::for_model(model).is_none();
+        for extras in [
+            json!({"output_config": {"effort": "high"}}),
+            json!({"thinking": {"type": "enabled", "budget_tokens": 1024}}),
+        ] {
+            let refused = refusals(model, &extras).contains(&NO_ENTRY_PROBLEM);
+            assert_eq!(refused, no_entry, "{model}: {extras}");
+        }
+    }
+}
 
 #[test]
 fn a_forced_tool_choice_is_refused_exactly_where_the_table_says() {
@@ -240,9 +254,6 @@ fn a_forced_tool_choice_is_refused_exactly_where_the_table_says() {
         let accepted =
             ModelCapabilities::for_model(model).is_some_and(|model| model.forced_tool_choice);
         assert_eq!(refused, !accepted, "{model}");
-        if OLDER.contains(&model) {
-            assert!(accepted, "{model}");
-        }
     }
 }
 
@@ -260,9 +271,6 @@ fn a_prefill_is_refused_exactly_where_the_table_says() {
         let accepted =
             ModelCapabilities::for_model(model).is_some_and(|model| model.assistant_prefill);
         assert_eq!(refused, !accepted, "{model}");
-        if OLDER.contains(&model) {
-            assert!(accepted, "{model}");
-        }
     }
 }
 

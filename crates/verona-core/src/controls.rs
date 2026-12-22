@@ -1322,7 +1322,11 @@ mod tests {
             .flag("permissions.default_mode=unknown")
             .load()
             .expect("raw");
-        assert!(session.apply_config(&invalid).is_err());
+        assert_eq!(
+            session.apply_config(&invalid).unwrap_err().to_string(),
+            "command-line overrides (flags layer): key `permissions.default_mode`: \
+             expected one of `plan`, `default`, `accept-edits`, `bypass`"
+        );
         assert_eq!(session.state(), &before);
         session
             .apply_config(&config("accept-edits"))

@@ -90,11 +90,12 @@ use crate::prepare::{
     build_request, freeze_selection,
 };
 use crate::roles::{RecordedResolution, RoleError, RoleProvider, RoleProviders, model_config};
-use crate::scheduler::{ScheduleError, SchedulerConfig, SearchChange, SentOffers};
+use crate::scheduler::{Offer, ScheduleError, SchedulerConfig, Sent, ToolChange};
 use crate::session::{EventDraft, Session, SessionError};
 use crate::stream::{self, InvocationEvents};
 use crate::structured::{OutputContract, OutputError};
 use verona_tools::validate::{CompiledSchema, SchemaCache};
+use verona_tools_patch::selection::EditStyle;
 
 /// The frozen intent being sent, including the tool or compaction policy
 /// that owns any auxiliary response. A role alone cannot identify its audience.
@@ -406,7 +407,7 @@ pub struct FailureRecord {
     pub kind: ErrorKind,
     /// The provider request id, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_id: Option<String>,
+    pub request_id: Option<verona_types::ProviderRequestId>,
     /// A user interruption ended this invocation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
@@ -419,12 +420,14 @@ fn oauth_failure(error: &verona_credentials::oauth::OAuthError) -> ProviderError
     use verona_credentials::oauth::OAuthError;
     use verona_provider::error::ErrorDetail;
     match error {
-        OAuthError::Transport => {
-            ProviderError::Network(ErrorDetail::new("OAuth connection failed"))
-        }
-        OAuthError::Unavailable => {
-            ProviderError::Server(ErrorDetail::new("OAuth issuer temporarily unavailable"))
-        }
+        OAuthError::Transport => ProviderError::Network {
+            detail: ErrorDetail::new("OAuth connection failed"),
+            should_retry: None,
+        },
+        OAuthError::Unavailable => ProviderError::Server {
+            detail: ErrorDetail::new("OAuth issuer temporarily unavailable"),
+            should_retry: None,
+        },
         OAuthError::Expired | OAuthError::Refresh | OAuthError::Denied => ProviderError::Auth(
             ErrorDetail::new("OAuth authorization expired or was rejected; sign in again"),
         ),
@@ -507,8 +510,8 @@ struct Accepted {
 enum PreparedAt {
     /// A frozen request, its transport and the cache breakpoints it placed.
     Ready(Box<(PreparedInvocation, RoleProvider, Option<CachePlan>)>),
-    /// Nothing yet. The request's `web_search` needs a change first.
-    SearchChanged(SearchChange),
+    /// Nothing yet. The request's tools need a change first.
+    ToolsChanged(ToolChange),
 }
 
 impl PreparedAt {
@@ -545,7 +548,8 @@ pub struct AgentLoop {
     pub(crate) questions: Arc<crate::questions::Broker>,
     pub(crate) budgets: crate::budgets::Meter,
     pub(crate) request_counts: crate::prepare::RequestCounter,
-    pub(crate) search_offers: SentOffers,
+    pub(crate) search_offers: Sent<Offer>,
+    pub(crate) edit_styles: Sent<Option<EditStyle>>,
     pub(crate) family: crate::budgets::family::Family,
     state: LoopState,
     output_schema: Option<CompiledSchema>,
@@ -713,7 +717,8 @@ impl AgentLoop {
             questions: Arc::default(),
             budgets: crate::budgets::Meter::default(),
             request_counts: crate::prepare::RequestCounter::default(),
-            search_offers: SentOffers::default(),
+            search_offers: Sent::default(),
+            edit_styles: Sent::default(),
             family: crate::budgets::family::Family::default(),
         })
     }
@@ -1028,8 +1033,8 @@ impl AgentLoop {
                 preview.as_ref().unwrap_or(state),
             )? {
                 PreparedAt::Ready(ready) => *ready,
-                PreparedAt::SearchChanged(change) => {
-                    self.apply_search_change(change)?;
+                PreparedAt::ToolsChanged(change) => {
+                    self.apply_tool_change(change)?;
                     // A new epoch holds only copies, so this request replays
                     // nothing that could need another one. After a notice, no
                     // paused turn ends the context.
@@ -1184,9 +1189,9 @@ impl AgentLoop {
                 .with_state(state)
                 .with_dialect(dialect),
         )?;
-        let changed = self.select_web_search(&mut selection, &input, choice, &provider, state)?;
+        let changed = self.select_tools(&mut selection, &input, choice, &provider, state)?;
         if let Some(change) = changed {
-            return Ok(PreparedAt::SearchChanged(change));
+            return Ok(PreparedAt::ToolsChanged(change));
         }
         let prepared = freeze_selection(
             &input,
@@ -1285,10 +1290,9 @@ impl AgentLoop {
             .wait(&mut self.session, Some(invocation), refresh)
             .await
             .ok_or(ProviderError::Cancelled)?
-            .map_err(|_| {
-                ProviderError::Server(verona_provider::error::ErrorDetail::new(
-                    "OAuth credential worker stopped",
-                ))
+            .map_err(|_| ProviderError::Server {
+                detail: verona_provider::error::ErrorDetail::new("OAuth credential worker stopped"),
+                should_retry: None,
             })?
             .map_err(|error| oauth_failure(&error))?
             .ok_or_else(|| {
@@ -1729,6 +1733,39 @@ mod tests {
     use super::*;
     use crate::session::SessionEnv;
 
+    /// The journal's record and the client's error keep the bytes they had
+    /// when the request id was a plain string.
+    #[test]
+    fn a_request_id_keeps_its_text_in_the_journal_and_for_the_client() {
+        let failure = InvocationFailure::Provider(ProviderError::Overloaded {
+            detail: ErrorDetail {
+                request_id: Some("req_1".into()),
+                ..ErrorDetail::new("busy")
+            },
+            retry_after: None,
+            should_retry: None,
+        });
+        let stored =
+            r#"{"message":"provider overloaded: busy","kind":"overloaded","request_id":"req_1"}"#;
+        let record = FailureRecord::of(&failure, None);
+        assert_eq!(serde_json::to_string(&record).unwrap(), stored);
+        let read: FailureRecord = serde_json::from_str(stored).unwrap();
+        assert_eq!(read, record);
+        let InvocationOutcome::Failed { error } = read.outcome() else {
+            panic!("expected a failure");
+        };
+        assert_eq!(
+            serde_json::to_string(&error).unwrap(),
+            r#"{"kind":"overloaded","message":"provider overloaded: busy","request_id":"req_1"}"#
+        );
+
+        // A failure without an id writes no key, and reads back without one.
+        let bare = r#"{"message":"provider overloaded: busy","kind":"overloaded"}"#;
+        let read: FailureRecord = serde_json::from_str(bare).unwrap();
+        assert_eq!(read.request_id, None);
+        assert_eq!(serde_json::to_string(&read).unwrap(), bare);
+    }
+
     /// Reads a file that always says hello, in the environment the loop
     /// supplies.
     struct Read;
@@ -2071,8 +2108,9 @@ mod tests {
 
     #[tokio::test]
     async fn loop_events_follow_each_transition_with_the_canonical_session_id() {
+        use crate::diagnostics::tests::{ALL_EVENTS, observe};
         let mut h = Harness::new(two_round_trips(), 10);
-        let check = crate::diagnostics::tests::observe("verona_core::r#loop", "DEBUG");
+        let check = observe(ALL_EVENTS, "verona_core::r#loop", "DEBUG");
         h.agent.enter(LoopState::Idle);
         assert_eq!(h.agent.run().await.expect("run").stop, LoopStop::EndTurn);
         let session = h.agent.session().id().to_string();
@@ -2878,7 +2916,13 @@ mod tests {
                 Turn::new()
                     .text("Partial answer")
                     .chunking(verona_testkit::scripted::Chunking::chars(4))
-                    .interrupt_after(3, ProviderError::Network(ErrorDetail::new("reset"))),
+                    .interrupt_after(
+                        3,
+                        ProviderError::Network {
+                            detail: ErrorDetail::new("reset"),
+                            should_retry: None,
+                        },
+                    ),
             ),
             10,
         );
