@@ -2976,7 +2976,7 @@ mod tests {
     #[test]
     fn forced_tool_choice_cannot_take_a_thinking_budget() {
         let mut request = request(vec![user("e1", "Read a.rs.")]);
-        request.model = "claude-sonnet-4-5".into();
+        request.model = "claude-haiku-4-5".into();
         request.tool_choice = ToolChoice::Required;
         request.reasoning = Some(ReasoningControls {
             effort: None,

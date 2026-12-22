@@ -503,9 +503,9 @@ sets them through `SchedulerConfig::rules`. Managed policy is tracked in
 [#138](https://github.com/plx/verona/issues/138).
 
 Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
-for recognized Opus, Sonnet and Haiku models from 4.5 on, Fable and Mythos 5
-models and Mythos Preview, with up to three searches per request. It
-selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+for recognized Opus and Haiku models from 4.5 on, Sonnet models from 4.6 on,
+Fable and Mythos 5 models and Mythos Preview, with up to three searches per
+request. It selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 for supported GPT models, including GPT-5.4 and GPT-6.2 Astra. Native
 results and citations retain their provider format when a session resumes.
 
@@ -651,7 +651,7 @@ A role’s `effort` setting is checked against the selected Messages model befor
 | Sonnet 5.5 | Adaptive thinking, with the provider-specific `between_tools` alternative at low, medium or high effort. |
 | Opus 5, Haiku 5.5, Sonnet 5, Opus 4.7 and 4.8 | Adaptive thinking. Opus 5 and Haiku 5.5 allow disabled thinking at high effort or below. |
 | Sonnet 4.6 and Opus 4.6 | Adaptive or manual thinking. Both support summarized and omitted display. |
-| Claude 4.5 models | Supply a manual token budget to enable thinking. Opus 4.5 also accepts low, medium or high effort independently. |
+| Opus 4.5 and Haiku 4.5 | Supply a manual token budget to enable thinking. Opus 4.5 also accepts low, medium or high effort independently. |
 
 The models in the last row are the only ones that accept a conversation ending with an assistant turn (prefill), and they accept a forced tool choice, which Opus 5.6, Sonnet 5.6, Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 reject. [Prefill](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#putting-words-in-claudes-mouth) · [Forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use)
 
