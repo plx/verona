@@ -24,7 +24,7 @@ pub struct ProviderCooldown {
     pub registration: Option<String>,
     /// Session that observed the failure.
     pub session: SessionId,
-    /// Invocation whose transport exhausted its policy.
+    /// Invocation whose transport gave up.
     pub invocation: InvocationId,
     /// Provider-level reason, independent of the request's contents.
     pub cause: HealthFailure,
@@ -115,13 +115,9 @@ impl HealthChange {
         let cause = match error {
             _ if HealthFailure::account_quota(error) => HealthFailure::AccountQuota,
             ProviderError::Admission(RateLimitError::WaitExpired(_)) => HealthFailure::RateLimited,
-            _ if !matches!(
-                stop,
-                GiveUpReason::AttemptsExhausted | GiveUpReason::RetryAfterTooLong { .. }
-            ) =>
-            {
-                return None;
-            }
+            _ if matches!(stop, GiveUpReason::OutputDelivered) => return None,
+            // The kinds below are the provider's own failures, also when it
+            // asked for no retry (`GiveUpReason::NotRetryable`).
             ProviderError::RateLimited { .. } => HealthFailure::RateLimited,
             ProviderError::Overloaded { .. } => HealthFailure::Overloaded,
             ProviderError::Network(_) => HealthFailure::Network,

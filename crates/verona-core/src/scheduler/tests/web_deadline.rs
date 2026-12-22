@@ -174,6 +174,7 @@ async fn tool_deadline_can_expire_during_the_server_requested_retry_delay() {
     let busy = Turn::error(ProviderError::Overloaded {
         detail: ErrorDetail::new("busy"),
         retry_after: Some(wait),
+        should_retry: None,
     });
     let (_, outcome) = times_out(busy, |config| {
         config.tool_timeouts.insert(

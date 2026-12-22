@@ -359,7 +359,7 @@ fn a_rejection_without_a_known_tag_takes_the_shared_default_for_its_status() {
 }
 
 #[test]
-fn a_status_tag_or_a_message_wins_over_the_status_and_the_should_retry_header() {
+fn a_status_tag_or_a_message_decides_the_class_whatever_the_status_and_the_header() {
     let too_long = "The input token count (200) exceeds the maximum (100).";
     for (status, tag, message, kind) in [
         (400, "INVALID_ARGUMENT", "private", "invalid_request"),
@@ -380,6 +380,12 @@ fn a_status_tag_or_a_message_wins_over_the_status_and_the_should_retry_header() 
             );
             assert_eq!(error.kind(), kind, "{status} {tag} {should_retry:?}");
             assert_eq!(error.detail().unwrap().code.as_deref(), Some(tag));
+            // The header stops the retry of a rate limit or an overload.
+            let retried = match kind {
+                "rate_limited" | "overloaded" => should_retry != Some(false),
+                kind => kind == "network",
+            };
+            assert_eq!(error.is_retryable(), retried, "{tag} {should_retry:?}");
         }
     }
     // A quota or a capacity limit can also count input tokens.

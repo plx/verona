@@ -285,6 +285,7 @@ async fn a_server_overload_retries_the_same_frozen_input() {
         .turn(Turn::error(ProviderError::Overloaded {
             detail: ErrorDetail::new("busy"),
             retry_after: Some(Duration::ZERO),
+            should_retry: None,
         }))
         .turn(Turn::new().text("Available again."));
     let mut s = Scenario::start(script, vec![]);

@@ -689,6 +689,7 @@ async fn failures_preserve_retry_information_without_echoing_or_retrying() {
             ProviderError::RateLimited {
                 detail,
                 retry_after,
+                ..
             } if status == 429 => {
                 assert_eq!(detail.request_id.as_deref(), Some("req-001"));
                 assert_eq!(retry_after, Some(Duration::from_secs(3)));
