@@ -421,61 +421,91 @@ async fn sigterm_stops_the_server_while_the_first_open_waits_for_an_mcp_handshak
     drop(client);
 }
 
-/// Kills a credential helper's process group when the test ends. The helper
-/// leads its own group, and a stopped server leaves it running.
+/// A credential helper that is still running when a test stops the server.
+/// It leads a process group of its own.
 #[cfg(unix)]
-struct HelperGroup(String);
-
-#[cfg(unix)]
-impl Drop for HelperGroup {
-    fn drop(&mut self) {
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", "--", &format!("-{}", self.0)])
-            .status();
-    }
+struct SlowHelper {
+    /// Holds the helper's process ID once it runs.
+    started: std::path::PathBuf,
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn sigterm_stops_the_server_while_the_first_open_waits_for_a_credential_helper() {
-    let fixture = Fixture::new();
-    let started = fixture.root.join("helper-started");
-    let helper = fixture.root.join("helper.sh");
-    // The helper records its process ID, then sleeps past this test's bound
-    // before it prints a key.
-    std::fs::write(
-        &helper,
-        "echo $$ > \"$1.partial\" && mv \"$1.partial\" \"$1\"\nsleep 60\necho helper-key\n",
-    )
-    .expect("write the credential helper");
-    let config = fixture.root.join("home/config");
-    std::fs::create_dir_all(&config).expect("host configuration directory");
-    std::fs::write(
-        config.join("config.toml"),
-        format!(
-            "[credentials.anthropic]\nhelper=['sh','{}','{}']\nhelper_timeout_secs=120\n",
-            helper.display(),
-            started.display()
-        ),
-    )
-    .expect("configure a slow credential helper");
-    let (mut child, mut client) = stdio(&fixture, "http://127.0.0.1:1", false);
-    client.initialize().await;
-    client
-        .send(2, "session/start_session", json!({"command_id":"start"}))
-        .await;
-    let _helper = HelperGroup(
+impl SlowHelper {
+    /// Configures the helper as the only source of the provider's key.
+    fn configure(fixture: &Fixture) -> Self {
+        let started = fixture.root.join("helper-started");
+        let helper = fixture.root.join("helper.sh");
+        // The helper records its process ID, then sleeps past the tests'
+        // bounds before it prints a key.
+        std::fs::write(
+            &helper,
+            "echo $$ > \"$1.partial\" && mv \"$1.partial\" \"$1\"\nsleep 60\necho helper-key\n",
+        )
+        .expect("write the credential helper");
+        let config = fixture.root.join("home/config");
+        std::fs::create_dir_all(&config).expect("host configuration directory");
+        std::fs::write(
+            config.join("config.toml"),
+            format!(
+                "[credentials.anthropic]\nhelper=['sh','{}','{}']\nhelper_timeout_secs=120\n",
+                helper.display(),
+                started.display()
+            ),
+        )
+        .expect("configure a slow credential helper");
+        Self { started }
+    }
+
+    /// Waits until the helper runs and returns the ID of its process group.
+    async fn group(&self) -> String {
         timeout(DEADLINE, async {
             loop {
-                if let Ok(pid) = std::fs::read_to_string(&started) {
+                if let Ok(pid) = std::fs::read_to_string(&self.started) {
                     break pid.trim().to_owned();
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("the first open runs the credential helper"),
-    );
+        .expect("the first open runs the credential helper")
+    }
+}
+
+/// Waits until every process in `group` has exited. A zombie has: whoever
+/// adopted it has not reaped it yet.
+#[cfg(unix)]
+async fn group_ends(group: &str) {
+    let running = || {
+        let listed = std::process::Command::new("ps")
+            .args(["-A", "-o", "pgid=", "-o", "stat="])
+            .output()
+            .expect("list processes");
+        assert!(listed.status.success(), "{listed:?}");
+        String::from_utf8_lossy(&listed.stdout).lines().any(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next() == Some(group) && fields.next().is_some_and(|stat| !stat.starts_with('Z'))
+        })
+    };
+    timeout(Duration::from_secs(5), async {
+        while running() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the credential helper outlived the server");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_stops_the_server_while_the_first_open_waits_for_a_credential_helper() {
+    let fixture = Fixture::new();
+    let helper = SlowHelper::configure(&fixture);
+    let (mut child, mut client) = stdio(&fixture, "http://127.0.0.1:1", false);
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    let group = helper.group().await;
     // The connection keeps answering while the helper runs.
     let other = verona_model::id::IdGen::next_id::<verona_model::id::SessionId>(
         &verona_model::id::SystemIdGen,
@@ -493,6 +523,72 @@ async fn sigterm_stops_the_server_while_the_first_open_waits_for_a_credential_he
         .expect("SIGTERM stops the server while the credential helper runs")
         .expect("wait for the server");
     assert_eq!(status.code(), Some(0));
+    // The server killed the helper, which has not reached its own deadline.
+    group_ends(&group).await;
+    drop(client);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_an_acp_server_kills_a_running_credential_helper() {
+    let fixture = Fixture::new();
+    let helper = SlowHelper::configure(&fixture);
+    let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
+    command.arg("--acp").env_remove("ANTHROPIC_API_KEY");
+    let (mut child, mut editor) = start_client(&mut command);
+    editor
+        .send(
+            1,
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{}}),
+        )
+        .await;
+    editor.until(|n| n["id"] == 1).await;
+    editor
+        .send(
+            2,
+            "session/new",
+            json!({"cwd":fixture.root.canonicalize().expect("project directory"),"mcpServers":[]}),
+        )
+        .await;
+    let group = helper.group().await;
+    signal(&child, "-TERM");
+    let status = timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("SIGTERM stops the server while the credential helper runs")
+        .expect("wait for the server");
+    assert_eq!(status.code(), Some(0));
+    group_ends(&group).await;
+    drop(editor);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_a_socket_server_kills_a_running_credential_helper() {
+    let fixture = Fixture::new();
+    let helper = SlowHelper::configure(&fixture);
+    let dir = tempfile::tempdir_in("/tmp").expect("socket directory");
+    let path = dir.path().join("verona.sock");
+    let mut child = fixture
+        .subcommand("http://127.0.0.1:1", "serve")
+        .env_remove("ANTHROPIC_API_KEY")
+        .arg("--socket")
+        .arg(&path)
+        .spawn()
+        .expect("start verona serve");
+    let mut client = socket_client(socket_stream(&path).await);
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    let group = helper.group().await;
+    signal(&child, "-INT");
+    let status = timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("SIGINT stops the server while the credential helper runs")
+        .expect("wait for the server");
+    assert_eq!(status.code(), Some(130));
+    group_ends(&group).await;
     drop(client);
 }
 
