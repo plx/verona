@@ -367,11 +367,7 @@ pub enum InvocationFailure {
     Provider(ProviderError),
     /// The provider does not serve the model to an organization that keeps no
     /// data with it (#1258).
-    #[error(
-        "{error}. A new session avoids such models when your user configuration sets \
-         {} = \"zero\"",
-        DataPolicy::key(provider, DataPolicy::RETENTION)
-    )]
+    #[error("{error}. {}", retention_hint(provider))]
     DataRetention {
         /// The provider that refused.
         provider: verona_types::ProviderId,
@@ -389,6 +385,17 @@ pub enum InvocationFailure {
     /// (#1222). The loop prepares another request.
     #[error("hosted web search is no longer allowed")]
     SearchWithdrawn,
+}
+
+/// How a new session avoids the models that `provider` refuses to an
+/// organization without data retention.
+fn retention_hint(provider: &verona_types::ProviderId) -> String {
+    format!(
+        "A new session avoids such models when your user configuration sets {} = \"zero\", \
+         unless {} lists them",
+        DataPolicy::key(provider, DataPolicy::RETENTION),
+        DataPolicy::key(provider, DataPolicy::ZERO_RETENTION_MODELS)
+    )
 }
 
 impl InvocationFailure {
@@ -2406,7 +2413,8 @@ mod tests {
         assert_eq!(
             record.message,
             "invalid request: turn retention on. A new session avoids such models when your \
-             user configuration sets providers.scripted.data_policy.retention = \"zero\""
+             user configuration sets providers.scripted.data_policy.retention = \"zero\", unless \
+             providers.scripted.data_policy.zero_retention_models lists them"
         );
         assert_eq!(record.kind, ErrorKind::InvalidRequest);
         assert_eq!(record.request_id.as_deref(), Some("req_1"));

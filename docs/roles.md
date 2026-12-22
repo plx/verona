@@ -139,7 +139,7 @@ If your organization has zero data retention and you set no policy, Anthropic
 refuses each request to Opus 5.6. The run fails with this error:
 
 ```text
-invalid request: In order to access this model, your organization or workspace must have data retention enabled. (HTTP 400). A new session avoids such models when your user configuration sets providers.anthropic.data_policy.retention = "zero"
+invalid request: In order to access this model, your organization or workspace must have data retention enabled. (HTTP 400). A new session avoids such models when your user configuration sets providers.anthropic.data_policy.retention = "zero", unless providers.anthropic.data_policy.zero_retention_models lists them
 ```
 
 Verona does not try another model or provider after it. Set the policy, or
@@ -272,8 +272,10 @@ none.
 
 An [engine decision point](configuration.md#engine-decision-points) can
 name a role of kind `decision`. Use host settings for both the point and
-its roles. A checkout cannot redirect these consultations. Existing direct
-`backend` settings continue to work. Specify just one of `role` or `backend`.
+its roles. A checkout cannot redirect these consultations, so they follow the
+[data policy](#data-retention) in host settings and not a stricter one in a
+project file. Existing direct `backend` settings continue to work. Specify
+just one of `role` or `backend`.
 
 ```toml
 [decision.points.route]

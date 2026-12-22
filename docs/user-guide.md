@@ -204,7 +204,7 @@ Choose another configured role with `--role`, override its model with `--model`,
 
 `--model` takes the model's id alone, such as `gpt-6.2-astra`, not the `openai/gpt-6.2-astra` form that `verona models list` prints. Verona uses the first provider in the role's priority order that has the model in the catalog and can serve the role with it. If each of those providers is refused, the error gives every reason, such as a missing key or a [data policy](roles.md#data-retention) that rules out the model.
 
-If the catalog lists the model under none of the providers in the order, a role with requirements, such as `main`, refuses it, and a role without requirements sends it to the first available provider. The refusal says which case applies:
+If the catalog lists the model under none of the providers in the order, a role with requirements, such as `main`, refuses it, and a role without requirements sends it to the first available provider. If that provider's [data policy](roles.md#data-retention) rules out the model, the run stops with that reason and no other provider gets the request. In every other case the refusal says which of these applies:
 
 - You passed a provider and an id that the catalog has together. The error gives the id to pass alone.
 - The catalog does not know the model. `verona models refresh` may add it.

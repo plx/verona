@@ -141,16 +141,31 @@ async fn an_explicit_model_that_the_policy_rules_out_is_an_error_that_names_the_
             "{error}"
         );
     }
-    // `title` would take a model that the catalog does not know.
-    let args = ["--role", "title", "--model", "claude-future-9"];
-    let error = failure(&mut run(&fixture, &server, &[ZERO], &args)).await;
-    assert!(
-        error.contains(
-            "anthropic: the catalog does not say whether claude-future-9 needs data retention, \
-             so providers.anthropic.data_policy.retention = \"zero\" rules it out"
+    // `title` takes a model that the catalog does not know, on the first
+    // available provider. OpenAI, the next one, must not get it instead.
+    let unknown = "the catalog does not say whether claude-future-9 needs data retention, so \
+                   providers.anthropic.data_policy.retention = \"zero\" rules it out unless \
+                   providers.anthropic.data_policy.zero_retention_models lists the model";
+    for (model, reason) in [
+        ("claude-future-9", unknown.to_owned()),
+        (
+            "claude-mythos-5-2",
+            format!("claude-mythos-5-2 {RULED_OUT}"),
         ),
-        "{error}"
-    );
+    ] {
+        let args = ["--role", "title", "--model", model];
+        let mut command = run(&fixture, &server, &[ZERO], &args);
+        command
+            .env("OPENAI_API_KEY", "fixture-openai-key")
+            .env("OPENAI_BASE_URL", format!("{}/v1", server.uri()));
+        assert_eq!(
+            failure(&mut command).await,
+            format!(
+                "verona run: no provider can serve `{model}` for role `title`: \
+                 anthropic: {reason}\n"
+            )
+        );
+    }
     assert_eq!(sent(&server).await, []);
 
     let approved = r#"providers.anthropic.data_policy.zero_retention_models=["claude-opus-5-6"]"#;
@@ -177,6 +192,7 @@ async fn a_run_that_no_model_can_serve_under_the_policy_says_why() {
         error,
         format!(
             "verona run: no provider can serve role `main` or its fallbacks: \
+             anthropic: claude-opus-5-6 {RULED_OUT}; \
              anthropic: claude-fable-5-2 {RULED_OUT}\n"
         )
     );
@@ -228,7 +244,8 @@ async fn the_retention_error_of_the_api_names_the_setting_and_other_errors_do_no
     let hint = "invalid request: In order to access this model, your organization or workspace \
                 must have data retention enabled. (HTTP 400). A new session avoids such models \
                 when your user configuration sets \
-                providers.anthropic.data_policy.retention = \"zero\"";
+                providers.anthropic.data_policy.retention = \"zero\", unless \
+                providers.anthropic.data_policy.zero_retention_models lists them";
     let server = refusing(NO_RETENTION).await;
     let out = Fixture::new().run(&server.uri(), "json").await;
     assert_eq!(out.status.code(), Some(1));

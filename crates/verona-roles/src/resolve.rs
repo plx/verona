@@ -589,7 +589,11 @@ pub enum ResolveError {
         trace: Trace,
     },
     /// No provider could serve the role or any role in its fallback chain.
-    #[error("no provider can serve role `{role}` or its fallbacks")]
+    /// The message gives each reason that comes from a data policy.
+    #[error(
+        "no provider can serve role `{role}` or its fallbacks{}",
+        policy_reasons(trace)
+    )]
     Unresolved {
         /// The role that was asked for.
         role: RoleId,
@@ -609,6 +613,16 @@ impl ResolveError {
             | Self::Unresolved { trace, .. } => trace,
         }
     }
+}
+
+/// The data policy reasons of `trace`, to end the message of an error with.
+fn policy_reasons(trace: &Trace) -> String {
+    let reasons = trace.data_policy_reasons();
+    if reasons.is_empty() {
+        return String::new();
+    }
+    let reasons: Vec<_> = reasons.iter().map(ToString::to_string).collect();
+    format!(": {}", reasons.join("; "))
 }
 
 fn unknown_role(role: &RoleId, referenced_by: Option<&RoleId>) -> String {
@@ -1756,7 +1770,14 @@ mod tests {
             err.trace().skipped().next().map(|(_, _, reason)| reason),
             Some(&retention_reason("anthropic", "hidden", DAYS_30))
         );
-        assert_eq!(err.trace().data_policy_reasons().len(), 2);
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "no provider can serve role `draft` or its fallbacks: {}; {}",
+                retention_reason("anthropic", "big", DAYS_30),
+                retention_reason("anthropic", "hidden", DAYS_30)
+            )
+        );
     }
 
     #[test]
