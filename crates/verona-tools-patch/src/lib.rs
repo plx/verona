@@ -468,7 +468,8 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
                         .contents
                         .as_deref()
                         .ok_or_else(|| format!("{} does not exist", path.display()))?;
-                    // Refusals here and below are the edit tools' own (#944).
+                    // A failed decode or encode is refused in the edit
+                    // tools' words (#944).
                     let shown = path.to_string_lossy();
                     let decoded =
                         text::decode_for_edit(&shown, bytes).map_err(|error| error.to_string())?;

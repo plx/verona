@@ -23,9 +23,8 @@
 //! [`TextFormat::encode_verbatim`] to preserve untouched line endings.
 //!
 //! A tool that changes part of a file decodes it with [`decode_for_edit`]
-//! and words an [`EncodeError`] with [`encode_refusal`], so the model gets
-//! the same answer about a file from the edit tools and `apply_patch`
-//! (#944).
+//! and words an [`EncodeError`] with [`encode_refusal`], so the edit tools
+//! and `apply_patch` refuse a file in the same words (#944).
 
 use std::borrow::Cow;
 use std::fmt;
