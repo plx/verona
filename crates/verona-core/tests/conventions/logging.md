@@ -114,7 +114,7 @@ remove. Preserve the level, useful distinctions and non-diagnostic behavior.
 | #1071 | `cli/run/profiles.rs`, `load` | Three WARN events for rejected native and imported profiles and a partial import. They display complete problems or a path and warning text. |
 | #1071 | `cli/run/setup.rs`, `git_state` | One WARN with working directory and cause chain. No repository is a separate, ordinary outcome. |
 | #1072 | `telemetry/span.rs`, `finished` | One INFO event per completed local invocation or operation, under that span. |
-| #1074 | `telemetry/init.rs`, `record_content` | One TRACE event on `verona::content` with kind, byte count and content. Test callers only. The decision belongs to #908. |
+| #1074 | `telemetry/init.rs`, `record_content` | One TRACE event on `verona::content` with kind, byte count and content. Test callers only. [#1170](https://github.com/plx/verona/pull/1170) removed it. |
 
 The proposed #770 replay warning and #942 loader warning were absent.
 The additional `provider_logging` warning in CLI setup already uses

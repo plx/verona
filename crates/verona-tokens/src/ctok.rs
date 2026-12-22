@@ -154,6 +154,8 @@ mod tests {
             ("claude-opus-4-10", "v4.8"),
             ("claude-sonnet-5", "v4.8"),
             ("claude-opus-5-5", "v4.8"),
+            ("claude-opus-5-6", "v4.8"),
+            ("claude-sonnet-5-6", "v4.8"),
             // Platform forms of the same models read with the same grammar.
             ("anthropic.claude-opus-4-7", "v4.7"),
             ("us.anthropic.claude-sonnet-4-6", "v3"),

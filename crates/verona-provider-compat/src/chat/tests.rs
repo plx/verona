@@ -2,6 +2,8 @@
 
 mod profiles;
 
+use std::time::Duration;
+
 use super::*;
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -12,7 +14,6 @@ use verona_content::{
 use verona_provider::{
     adapter::Change,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
-    http::HttpStatusError,
     request::{RequestItem, SystemBlock, ToolChoice, ToolDefinition},
 };
 use verona_types::secret::Secret;
@@ -324,14 +325,52 @@ fn stream_failure(code: Option<&str>) -> ErrorDetail {
 }
 
 fn rejected(status: u16, error: &Value) -> ProviderError {
+    rejected_with(status, error, None)
+}
+
+fn rejected_with(status: u16, error: &Value, should_retry: Option<bool>) -> ProviderError {
     http_error(HttpError::Status(Box::new(HttpStatusError {
         status: reqwest::StatusCode::from_u16(status).unwrap(),
         headers: HeaderMap::new(),
         request_id: Some("req-1".into()),
-        retry_after: None,
-        should_retry: None,
+        retry_after: Some(RETRY_AFTER),
+        should_retry,
         body: json!({ "error": error }).to_string(),
     })))
+}
+
+const RETRY_AFTER: Duration = Duration::from_secs(7);
+
+#[test]
+fn an_unrecognized_rejection_takes_the_shared_default_for_its_status() {
+    let error = json!({"code": "future_code", "message": "private"});
+    for code in 300..=599 {
+        for should_retry in [None, Some(true), Some(false)] {
+            let detail = ErrorDetail {
+                request_id: Some("req-1".into()),
+                ..ErrorDetail::new("Chat Completions request failed")
+            };
+            let status = reqwest::StatusCode::from_u16(code).unwrap();
+            assert_eq!(
+                rejected_with(code, &error, should_retry),
+                ProviderError::from_status(status, detail, Some(RETRY_AFTER), should_retry),
+                "{code} {should_retry:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn transport_failures_keep_the_request_id_and_a_fixed_message() {
+    let error = http_error(HttpError::IdleTimeout {
+        after: RETRY_AFTER,
+        request_id: Some("req-1".into()),
+    });
+    let detail = ErrorDetail {
+        request_id: Some("req-1".into()),
+        ..ErrorDetail::new("Chat Completions request failed")
+    };
+    assert_eq!(error, ProviderError::Network(detail));
 }
 
 #[tokio::test]
@@ -436,7 +475,7 @@ async fn malformed_chunks_report_the_parse_category_and_position() {
             .unwrap_err();
         assert_eq!(
             error,
-            ProviderError::Server(ErrorDetail::new(message)),
+            ProviderError::malformed_stream(message, None),
             "{data}"
         );
     }

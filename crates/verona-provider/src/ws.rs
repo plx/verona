@@ -59,8 +59,7 @@ use crate::{
     error::{ErrorDetail, ProviderError},
     event::{DecodedResponse, ProviderEvent},
     http::{
-        HttpClient, HttpConfig, HttpError, find_request_id, is_retryable_status, parse_retry_after,
-        parse_should_retry,
+        HttpClient, HttpConfig, HttpError, find_request_id, parse_retry_after, parse_should_retry,
     },
     ratelimit::Reservation,
     sse::{
@@ -323,7 +322,9 @@ fn has_token(headers: &HeaderMap, name: HeaderName, expected: &str) -> bool {
         .any(|s| s.trim().eq_ignore_ascii_case(expected))
 }
 
-/// The error for a refused upgrade that arrived at `now`.
+/// The error for a refused upgrade that arrived at `now`, by the
+/// [default mapping](crate::error#status-mapping) alone. No body is read, so
+/// there is no error code to refine it.
 fn rejected(
     status: StatusCode,
     headers: &HeaderMap,
@@ -331,27 +332,15 @@ fn rejected(
     now: Timestamp,
 ) -> ProviderError {
     let detail = ErrorDetail {
-        status: Some(status.as_u16()),
         request_id,
         ..ErrorDetail::new("WebSocket upgrade rejected")
     };
-    let retry_after = parse_retry_after(headers, now);
-    match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ProviderError::Auth(detail),
-        StatusCode::TOO_MANY_REQUESTS if parse_should_retry(headers) != Some(false) => {
-            ProviderError::RateLimited {
-                detail,
-                retry_after,
-            }
-        }
-        _ if parse_should_retry(headers).unwrap_or_else(|| is_retryable_status(status)) => {
-            ProviderError::Overloaded {
-                detail,
-                retry_after,
-            }
-        }
-        _ => ProviderError::InvalidRequest(detail),
-    }
+    ProviderError::from_status(
+        status,
+        detail,
+        parse_retry_after(headers, now),
+        parse_should_retry(headers),
+    )
 }
 
 impl WsConnection {
