@@ -533,7 +533,12 @@ impl AgentLoop {
                 decision.err(),
                 &record,
             );
+            // A refused request starts no cooldown. It streamed no output that
+            // a fallback could repeat.
+            let refused = matches!(&reason, InvocationFailure::Provider(error)
+                if crate::roles::HealthFailure::refused_request(error));
             let can_fallback = health.is_some()
+                || refused
                 || matches!(
                     decision,
                     Err(GiveUpReason::AttemptsExhausted | GiveUpReason::RetryAfterTooLong { .. })

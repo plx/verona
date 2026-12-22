@@ -38,11 +38,9 @@
 //! A server can overrule that column with an `x-should-retry` header
 //! ([`HttpStatusError::should_retry`]):
 //!
-//! - `false` means no retry. A 429, 503 or 529 keeps its variant, which
-//!   carries the `false` and is then not retryable: the provider still has no
-//!   room for the request, so another provider can be tried. Any other status
-//!   that would be retried becomes
-//!   [`InvalidRequest`](ProviderError::InvalidRequest).
+//! - `false` means no retry. A status that would be retried keeps its
+//!   variant, which carries the `false` and is then not retryable: the cause
+//!   is the same, so another provider can still be tried.
 //! - `true` turns a status that would not be retried into
 //!   [`Overloaded`](ProviderError::Overloaded), the variant for a temporary
 //!   refusal that also carries the retry hint.
@@ -52,8 +50,9 @@
 //! An adapter looks first for what its provider documents, such as an error
 //! code in the body or a status with a meaning of its own. Its module docs
 //! list those refinements. A refinement says why the request failed, so
-//! `x-should-retry` does not change its variant. A refinement to a rate limit
-//! or an overload still passes the header on, so `false` stops its retry too.
+//! `x-should-retry` does not change its variant. A refinement of a response to
+//! one of the four retryable variants still passes the header on, so `false`
+//! stops its retry too.
 //! Everything else goes to [`ProviderError::from_status`].
 //!
 //! [`ProviderError::from_http`] maps the failures that have no status, and
@@ -296,11 +295,27 @@ pub enum ProviderError {
     #[error("context too long: {0}")]
     ContextTooLong(ErrorDetail),
     /// The connection failed or timed out.
-    #[error("network error: {0}")]
-    Network(ErrorDetail),
+    #[error("network error: {detail}")]
+    Network {
+        /// What failed.
+        detail: ErrorDetail,
+        /// What the provider said about a retry, as
+        /// [`HttpStatusError::should_retry`] holds it. A failure without a
+        /// rejected response has `None`. The error is retryable unless this
+        /// is `Some(false)`.
+        should_retry: Option<bool>,
+    },
     /// The provider failed on its side.
-    #[error("provider error: {0}")]
-    Server(ErrorDetail),
+    #[error("provider error: {detail}")]
+    Server {
+        /// What the provider said.
+        detail: ErrorDetail,
+        /// What the provider said about a retry, as
+        /// [`HttpStatusError::should_retry`] holds it. A failure without a
+        /// rejected response has `None`. The error is retryable unless this
+        /// is `Some(false)`.
+        should_retry: Option<bool>,
+    },
     /// The stream ended early after some of the response had been decoded.
     #[error("stream interrupted: {cause}")]
     StreamInterrupted {
@@ -321,7 +336,8 @@ impl ProviderError {
     /// `detail` is what the adapter chose to keep of the response; its
     /// [`status`](ErrorDetail::status) becomes `status`. `retry_after` and
     /// `should_retry` are the server's hints, as [`HttpStatusError`] holds
-    /// them. Only a rate limit or an overload carries them on.
+    /// them. Every retryable variant carries `should_retry` on, and only a
+    /// rate limit or an overload carries `retry_after`.
     ///
     /// ```
     /// use http::StatusCode;
@@ -331,12 +347,12 @@ impl ProviderError {
     ///     let detail = ErrorDetail::new("it failed");
     ///     ProviderError::from_status(status, detail, None, should_retry)
     /// };
-    /// let error = map(StatusCode::SERVICE_UNAVAILABLE, None);
-    /// assert!(matches!(error, ProviderError::Overloaded { .. }));
+    /// let error = map(StatusCode::INTERNAL_SERVER_ERROR, None);
+    /// assert!(matches!(error, ProviderError::Server { .. }));
     /// assert!(error.is_retryable());
     /// // The server says that a retry cannot help.
-    /// let error = map(StatusCode::SERVICE_UNAVAILABLE, Some(false));
-    /// assert!(matches!(error, ProviderError::Overloaded { .. }));
+    /// let error = map(StatusCode::INTERNAL_SERVER_ERROR, Some(false));
+    /// assert!(matches!(error, ProviderError::Server { .. }));
     /// assert!(!error.is_retryable());
     /// ```
     #[must_use]
@@ -349,7 +365,6 @@ impl ProviderError {
         let code = status.as_u16();
         detail.status = Some(code);
         let by_status = is_retryable_status(status);
-        let retry = should_retry.unwrap_or(by_status);
         if matches!(code, 401 | 403) {
             Self::Auth(detail)
         } else if code == 429 {
@@ -358,18 +373,24 @@ impl ProviderError {
                 retry_after,
                 should_retry,
             }
-        } else if matches!(code, 503 | 529) || (retry && !by_status) {
+        } else if matches!(code, 503 | 529) || (!by_status && should_retry == Some(true)) {
             Self::Overloaded {
                 detail,
                 retry_after,
                 should_retry,
             }
-        } else if !retry {
+        } else if !by_status {
             Self::InvalidRequest(detail)
         } else if code == 408 {
-            Self::Network(detail)
+            Self::Network {
+                detail,
+                should_retry,
+            }
         } else {
-            Self::Server(detail)
+            Self::Server {
+                detail,
+                should_retry,
+            }
         }
     }
 
@@ -405,7 +426,10 @@ impl ProviderError {
             HttpError::Connect(_)
             | HttpError::FirstByteTimeout { .. }
             | HttpError::IdleTimeout { .. }
-            | HttpError::Transport { .. } => Self::Network(detail(&error)),
+            | HttpError::Transport { .. } => Self::Network {
+                detail: detail(&error),
+                should_retry: None,
+            },
         }
     }
 
@@ -416,11 +440,14 @@ impl ProviderError {
     /// instead.
     #[must_use]
     pub fn malformed_stream(message: impl Into<String>, request_id: Option<String>) -> Self {
-        Self::Server(ErrorDetail {
-            code: Some(MALFORMED_STREAM.to_owned()),
-            request_id,
-            ..ErrorDetail::new(message)
-        })
+        Self::Server {
+            detail: ErrorDetail {
+                code: Some(MALFORMED_STREAM.to_owned()),
+                request_id,
+                ..ErrorDetail::new(message)
+            },
+            should_retry: None,
+        }
     }
 
     /// The closed failure category, independent of any provider-supplied text.
@@ -432,16 +459,17 @@ impl ProviderError {
             Self::Overloaded { .. } => "overloaded",
             Self::InvalidRequest(_) => "invalid_request",
             Self::ContextTooLong(_) => "context_too_long",
-            Self::Network(_) => "network",
-            Self::Server(_) => "server",
+            Self::Network { .. } => "network",
+            Self::Server { .. } => "server",
             Self::StreamInterrupted { .. } => "stream_interrupted",
             Self::Admission(_) => "admission",
             Self::Cancelled => "cancelled",
         }
     }
 
-    /// Whether sending the same request again may succeed. A rate limit or
-    /// an overload may, unless the server said that a retry cannot help.
+    /// Whether sending the same request again may succeed. After a rate
+    /// limit, an overload, a network error or a server error it may, unless
+    /// the server said that a retry cannot help.
     ///
     /// For [`StreamInterrupted`](Self::StreamInterrupted) this follows the
     /// cause. Part of the response has already been handed to the caller,
@@ -453,10 +481,10 @@ impl ProviderError {
     )]
     pub fn is_retryable(&self) -> bool {
         match self {
-            Self::RateLimited { should_retry, .. } | Self::Overloaded { should_retry, .. } => {
-                should_retry.unwrap_or(true)
-            }
-            Self::Network(_) | Self::Server(_) => true,
+            Self::RateLimited { should_retry, .. }
+            | Self::Overloaded { should_retry, .. }
+            | Self::Network { should_retry, .. }
+            | Self::Server { should_retry, .. } => should_retry.unwrap_or(true),
             Self::Admission(_)
             | Self::Auth(_)
             | Self::InvalidRequest(_)
@@ -489,8 +517,8 @@ impl ProviderError {
             Self::Auth(detail)
             | Self::InvalidRequest(detail)
             | Self::ContextTooLong(detail)
-            | Self::Network(detail)
-            | Self::Server(detail)
+            | Self::Network { detail, .. }
+            | Self::Server { detail, .. }
             | Self::RateLimited { detail, .. }
             | Self::Overloaded { detail, .. } => Some(detail),
             Self::StreamInterrupted { cause, .. } => cause.detail(),
@@ -621,19 +649,19 @@ mod tests {
             (402, invalid, "overloaded", invalid),
             (403, "auth", "auth", "auth"),
             (404, invalid, "overloaded", invalid),
-            (408, "network", "network", invalid),
-            (409, "server", "server", invalid),
+            (408, "network", "network", "network"),
+            (409, "server", "server", "server"),
             (413, invalid, "overloaded", invalid),
             (422, invalid, "overloaded", invalid),
             (429, "rate_limited", "rate_limited", "rate_limited"),
-            (500, "server", "server", invalid),
+            (500, "server", "server", "server"),
             (501, invalid, "overloaded", invalid),
-            (502, "server", "server", invalid),
+            (502, "server", "server", "server"),
             (503, "overloaded", "overloaded", "overloaded"),
-            (504, "server", "server", invalid),
+            (504, "server", "server", "server"),
             (505, invalid, "overloaded", invalid),
             (529, "overloaded", "overloaded", "overloaded"),
-            (599, "server", "server", invalid),
+            (599, "server", "server", "server"),
         ];
         for (code, absent, yes, no) in cases {
             assert_eq!(from_status(code, None).kind(), absent, "{code}");
@@ -742,12 +770,15 @@ mod tests {
         let error = ProviderError::malformed_stream("an unknown block", Some("req_1".into()));
         assert_eq!(
             error,
-            ProviderError::Server(ErrorDetail {
-                message: "an unknown block".into(),
-                status: None,
-                code: Some("malformed_stream".into()),
-                request_id: Some("req_1".into()),
-            })
+            ProviderError::Server {
+                detail: ErrorDetail {
+                    message: "an unknown block".into(),
+                    status: None,
+                    code: Some("malformed_stream".into()),
+                    request_id: Some("req_1".into()),
+                },
+                should_retry: None
+            }
         );
         assert!(error.is_retryable());
     }
@@ -765,17 +796,29 @@ mod tests {
             retry_after: Some(Duration::from_secs(1)),
             should_retry,
         };
+        let network = |should_retry| ProviderError::Network {
+            detail: detail("n"),
+            should_retry,
+        };
+        let server = |should_retry| ProviderError::Server {
+            detail: detail("s"),
+            should_retry,
+        };
         let retryable = [
             limited(None),
             limited(Some(true)),
             overloaded(None),
             overloaded(Some(true)),
-            ProviderError::Network(detail("n")),
-            ProviderError::Server(detail("s")),
+            network(None),
+            network(Some(true)),
+            server(None),
+            server(Some(true)),
         ];
         let final_ = [
             limited(Some(false)),
             overloaded(Some(false)),
+            network(Some(false)),
+            server(Some(false)),
             ProviderError::Auth(detail("a")),
             ProviderError::InvalidRequest(detail("i")),
             ProviderError::ContextTooLong(detail("c")),

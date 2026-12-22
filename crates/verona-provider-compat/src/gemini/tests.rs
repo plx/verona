@@ -319,11 +319,11 @@ fn google_rpc_errors_classify_keys_context_and_retry_without_echoing_untrusted_d
     ));
     assert!(matches!(
         classify(json!({"code":500})),
-        ProviderError::Server(_)
+        ProviderError::Server { .. }
     ));
     assert!(matches!(
         classify(json!({"status":"DEADLINE_EXCEEDED"})),
-        ProviderError::Network(_)
+        ProviderError::Network { .. }
     ));
 }
 
@@ -380,11 +380,9 @@ fn a_status_tag_or_a_message_decides_the_class_whatever_the_status_and_the_heade
             );
             assert_eq!(error.kind(), kind, "{status} {tag} {should_retry:?}");
             assert_eq!(error.detail().unwrap().code.as_deref(), Some(tag));
-            // The header stops the retry of a rate limit or an overload.
-            let retried = match kind {
-                "rate_limited" | "overloaded" => should_retry != Some(false),
-                kind => kind == "network",
-            };
+            // The header stops the retry of a temporary failure.
+            let temporary = matches!(kind, "rate_limited" | "overloaded" | "network");
+            let retried = temporary && should_retry != Some(false);
             assert_eq!(error.is_retryable(), retried, "{tag} {should_retry:?}");
         }
     }
@@ -422,7 +420,13 @@ fn transport_failures_keep_the_request_id_and_a_fixed_message() {
         request_id: Some("request".into()),
         ..ErrorDetail::new("Gemini transport failed")
     };
-    assert_eq!(error, ProviderError::Network(detail));
+    assert_eq!(
+        error,
+        ProviderError::Network {
+            detail,
+            should_retry: None
+        }
+    );
 }
 
 #[tokio::test]

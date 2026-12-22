@@ -128,7 +128,10 @@ pub(crate) fn classify(
             response.retry_after,
             response.should_retry,
         ),
-        None => ProviderError::Server(detail),
+        None => ProviderError::Server {
+            detail,
+            should_retry: None,
+        },
     }
 }
 

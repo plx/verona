@@ -211,9 +211,9 @@ pub(crate) fn failure_info(failure: &InvocationFailure) -> ErrorInfo {
             ProviderError::Overloaded { .. } => ErrorKind::Overloaded,
             ProviderError::InvalidRequest(_) => ErrorKind::InvalidRequest,
             ProviderError::ContextTooLong(_) => ErrorKind::ContextTooLong,
-            ProviderError::Network(_) => ErrorKind::Network,
+            ProviderError::Network { .. } => ErrorKind::Network,
             ProviderError::Cancelled
-            | ProviderError::Server(_)
+            | ProviderError::Server { .. }
             | ProviderError::StreamInterrupted { .. } => ErrorKind::Provider,
         };
         info.request_id = cause.detail().and_then(|detail| detail.request_id.clone());

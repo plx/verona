@@ -743,7 +743,13 @@ fn transport_failures_keep_the_request_id_and_a_fixed_message() {
         request_id: Some("req-001".into()),
         ..ErrorDetail::new("Vertex transport failed")
     };
-    assert_eq!(error, ProviderError::Network(detail));
+    assert_eq!(
+        error,
+        ProviderError::Network {
+            detail,
+            should_retry: None
+        }
+    );
 }
 
 #[derive(Debug)]

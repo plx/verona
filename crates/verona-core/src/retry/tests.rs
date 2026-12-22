@@ -600,7 +600,10 @@ async fn partial_responses_record_known_input_and_preserve_missing_counts() {
                 output_tokens: Some(BilledTokens::new(8)),
                 ..Default::default()
             })
-            .fail(ProviderError::Network(ErrorDetail::new("closed")));
+            .fail(ProviderError::Network {
+                detail: ErrorDetail::new("closed"),
+                should_retry: None,
+            });
         let mut h = harness(vec![turn], vec![]);
         h.agent.run().await.unwrap_err();
         let record = h
@@ -865,20 +868,62 @@ async fn explicit_account_quota_failures_switch_provider_without_retrying_the_sa
     }
 }
 
+/// Runs a turn whose first provider refuses the request for good, and checks
+/// that the second one answers after that one send. Returns the refused
+/// attempt and its failure.
+async fn moves_after_one_send(h: &mut Harness) -> (TransportAttempt, FailureRecord) {
+    let outcome = h.agent.run().await.unwrap();
+    let [failed, fallback] = outcome.invocations[..] else {
+        panic!("the refused invocation, then the fallback")
+    };
+    assert_eq!(h.first.requests().len(), 1);
+    assert_eq!(h.next.requests().len(), 1);
+
+    let session = h.agent.session();
+    assert_eq!(attempts(session, fallback).len(), 1);
+    let mut sends = attempts(session, failed);
+    assert_eq!(sends.len(), 1);
+    let attempt = sends.remove(0);
+    let TransportOutcome::GaveUp { error_ref, reason } = attempt.outcome else {
+        panic!("no retry")
+    };
+    assert_eq!(serde_json::to_value(reason).unwrap(), "not_retryable");
+    let record = read_object(session, error_ref).unwrap();
+    (attempt, record)
+}
+
+/// The detail of a response with `status` and no known error code.
+fn status_detail(status: u16) -> ErrorDetail {
+    ErrorDetail {
+        status: Some(status),
+        ..ErrorDetail::new("it failed")
+    }
+}
+
 #[tokio::test]
-async fn a_limit_that_the_server_will_not_retry_changes_provider_after_one_send() {
+async fn a_provider_failure_that_the_server_will_not_retry_starts_a_cooldown_after_one_send() {
     use crate::roles::HealthFailure;
     use verona_protocol::event::ErrorKind;
 
+    let should_retry = Some(false);
     let limited = |retry_after| ProviderError::RateLimited {
-        detail: ErrorDetail::new("slow down"),
+        detail: status_detail(429),
         retry_after,
-        should_retry: Some(false),
+        should_retry,
     };
     let overloaded = |retry_after| ProviderError::Overloaded {
-        detail: ErrorDetail::new("busy"),
+        detail: status_detail(529),
         retry_after,
-        should_retry: Some(false),
+        should_retry,
+    };
+    let server = |status| ProviderError::Server {
+        detail: status_detail(status),
+        should_retry,
+    };
+    // Gemini's `DEADLINE_EXCEEDED`.
+    let deadline = ProviderError::Network {
+        detail: status_detail(504),
+        should_retry,
     };
     let secs = Duration::from_secs;
     for (error, cause, kind, cooldown) in [
@@ -894,34 +939,36 @@ async fn a_limit_that_the_server_will_not_retry_changes_provider_after_one_send(
             ErrorKind::Overloaded,
             secs(45),
         ),
+        (
+            server(500),
+            HealthFailure::Server,
+            ErrorKind::Provider,
+            secs(30),
+        ),
+        (
+            server(504),
+            HealthFailure::Server,
+            ErrorKind::Provider,
+            secs(30),
+        ),
+        (
+            deadline,
+            HealthFailure::Network,
+            ErrorKind::Network,
+            secs(30),
+        ),
     ] {
         let mut h = harness(
             vec![Turn::error(error)],
             vec![Turn::new().text("backup"), Turn::new().text("again")],
         );
-        let outcome = h.agent.run().await.unwrap();
-        let [failed, fallback] = outcome.invocations[..] else {
-            panic!("the refused invocation, then the fallback")
-        };
-        assert_eq!(h.first.requests().len(), 1);
-        assert_eq!(h.next.requests().len(), 1);
-
-        let session = h.agent.session();
-        let [attempt] = &attempts(session, failed)[..] else {
-            panic!("one send")
-        };
-        let TransportOutcome::GaveUp { error_ref, reason } = attempt.outcome else {
-            panic!("no retry")
-        };
-        assert_eq!(serde_json::to_value(reason).unwrap(), "not_retryable");
-        let record: FailureRecord = read_object(session, error_ref).unwrap();
+        let (attempt, record) = moves_after_one_send(&mut h).await;
         assert_eq!(record.kind, kind);
         let Some(HealthChange::CoolingDown(outage)) = &attempt.provider_health else {
             panic!("a cooldown")
         };
         assert_eq!(outage.cause, cause);
         assert_eq!(outage.retry_at, fixture_now().saturating_add(cooldown));
-        assert_eq!(attempts(session, fallback).len(), 1);
 
         // The next turn skips the provider that is cooling down.
         h.agent.submit(&Item::text(Role::User, "more")).unwrap();
@@ -931,13 +978,70 @@ async fn a_limit_that_the_server_will_not_retry_changes_provider_after_one_send(
     }
 
     // Output that already arrived is never replayed on another provider.
+    for error in [overloaded(None), server(500), server(409)] {
+        let mut h = harness(vec![Turn::new().text("already shown").fail(error)], vec![]);
+        h.agent.run().await.unwrap_err();
+        assert_eq!(h.first.requests().len(), 1);
+        assert_eq!(h.next.requests(), []);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_that_the_server_will_not_retry_changes_provider_without_a_cooldown() {
+    use verona_protocol::event::ErrorKind;
+
+    let conflict = ProviderError::Server {
+        detail: status_detail(409),
+        should_retry: Some(false),
+    };
+    let late = ProviderError::Network {
+        detail: status_detail(408),
+        should_retry: Some(false),
+    };
+    for (error, kind) in [
+        (conflict.clone(), ErrorKind::Provider),
+        (late, ErrorKind::Network),
+    ] {
+        let mut h = harness(
+            vec![Turn::error(error), Turn::new().text("preferred again")],
+            vec![Turn::new().text("backup")],
+        );
+        let (attempt, record) = moves_after_one_send(&mut h).await;
+        assert_eq!(record.kind, kind);
+        assert_eq!(attempt.provider_health, None);
+
+        // The next turn goes back to the preferred provider.
+        h.agent.submit(&Item::text(Role::User, "more")).unwrap();
+        h.agent.run().await.unwrap();
+        assert_eq!(h.first.requests().len(), 2);
+        assert_eq!(h.next.requests().len(), 1);
+    }
+
+    // Each provider gets the request once, and then the turn fails.
     let mut h = harness(
-        vec![Turn::new().text("already shown").fail(overloaded(None))],
-        vec![],
+        vec![Turn::error(conflict.clone())],
+        vec![Turn::error(conflict)],
     );
     h.agent.run().await.unwrap_err();
     assert_eq!(h.first.requests().len(), 1);
-    assert_eq!(h.next.requests(), []);
+    assert_eq!(h.next.requests().len(), 1);
+
+    // Without the header, the same status that outlasts the retries is taken
+    // as the provider's trouble.
+    let again = || {
+        Turn::error(ProviderError::Server {
+            detail: status_detail(409),
+            should_retry: None,
+        })
+    };
+    let mut h = harness(
+        vec![again(), again(), again()],
+        vec![Turn::new().text("backup")],
+    );
+    let failed = h.agent.run().await.unwrap().invocations[0];
+    let history = attempts(h.agent.session(), failed);
+    assert_eq!(history.len(), 3);
+    assert!(history[2].provider_health.is_some());
 }
 
 #[tokio::test]

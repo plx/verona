@@ -208,10 +208,10 @@ impl StreamDecoder {
             return Ok(());
         }
         self.phase = Phase::Failed;
-        Err(ProviderError::Network(self.detail(
-            "Responses stream ended before its terminal event",
-            None,
-        )))
+        Err(ProviderError::Network {
+            detail: self.detail("Responses stream ended before its terminal event", None),
+            should_retry: None,
+        })
     }
 
     // jscpd:ignore-start each decoder's entry point wraps the shared decoded_stream, #831

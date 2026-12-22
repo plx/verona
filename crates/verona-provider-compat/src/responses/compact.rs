@@ -194,11 +194,12 @@ fn valid_window(output: &[Value]) -> bool {
 
 async fn read(response: HttpResponse) -> Result<Compaction, ProviderError> {
     let request_id = response.request_id().map(str::to_owned);
-    let fail = |message| {
-        ProviderError::Server(ErrorDetail {
+    let fail = |message| ProviderError::Server {
+        detail: ErrorDetail {
             request_id: request_id.clone(),
             ..ErrorDetail::new(message)
-        })
+        },
+        should_retry: None,
     };
     let body = response
         .bytes_limited(MAX_BYTES)

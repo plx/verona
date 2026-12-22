@@ -73,6 +73,20 @@ impl HealthFailure {
         })
     }
 
+    /// Whether the server refused only this request: a 4xx that is usually
+    /// retried, such as a 408 or a 409, with `x-should-retry: false`. The
+    /// status blames the request and nobody tried it again, so the failure
+    /// says nothing about the provider's next request. Another provider may
+    /// still accept this one.
+    pub(crate) fn refused_request(error: &ProviderError) -> bool {
+        matches!(
+            error,
+            ProviderError::Network { detail, should_retry: Some(false) }
+            | ProviderError::Server { detail, should_retry: Some(false) }
+                if matches!(detail.status, Some(400..=499))
+        )
+    }
+
     fn description(self) -> &'static str {
         match self {
             Self::RateLimited => "rate limited",
@@ -115,13 +129,17 @@ impl HealthChange {
         let cause = match error {
             _ if HealthFailure::account_quota(error) => HealthFailure::AccountQuota,
             ProviderError::Admission(RateLimitError::WaitExpired(_)) => HealthFailure::RateLimited,
-            _ if matches!(stop, GiveUpReason::OutputDelivered) => return None,
+            _ if matches!(stop, GiveUpReason::OutputDelivered)
+                || HealthFailure::refused_request(error) =>
+            {
+                return None;
+            }
             // The kinds below are the provider's own failures, also when it
             // asked for no retry (`GiveUpReason::NotRetryable`).
             ProviderError::RateLimited { .. } => HealthFailure::RateLimited,
             ProviderError::Overloaded { .. } => HealthFailure::Overloaded,
-            ProviderError::Network(_) => HealthFailure::Network,
-            ProviderError::Server(_) => HealthFailure::Server,
+            ProviderError::Network { .. } => HealthFailure::Network,
+            ProviderError::Server { .. } => HealthFailure::Server,
             _ => return None,
         };
         let cooldown = error
