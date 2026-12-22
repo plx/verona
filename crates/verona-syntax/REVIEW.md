@@ -24,8 +24,10 @@ to `verona-syntax`.
   of generated inputs. The coverage-guided run, on a pinned nightly, happens
   only in CI's "Parser fuzzing" workflow
   (`.github/workflows/parser-fuzz.yml`), so a passing `just ci` does not show
-  that the fuzz job passes. Today `fuzz_shell` crashes with SIGSEGV on some
-  random inputs (#720).
+  that the fuzz job passes.
+- Shell source reaches tree-sitter-bash only through `parse_tree`
+  (`src/shell.rs`), which works around a crash in its scanner. #872 removes
+  the workaround once upstream ships a fix.
 - A structural rewrite plan (`Query::plan`, `src/structural.rs`) is
   refused, not applied, when the input or the output does not parse, a
   template names an uncaptured metavariable, or a limit is exceeded. Its

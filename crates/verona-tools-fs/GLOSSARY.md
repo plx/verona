@@ -37,10 +37,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-tools-fs/src/ignore.rs`). `Ignored` (`.gitignore`,
   `.ignore`, hidden files, VCS directories) keeps a path out of walks, but a
   tool may still read it by name. `AgentIgnored` (`.veronaignore`,
-  `DEFAULT_AGENT_IGNORE_FILE`) asks tools never to read or change it. Only
-  grep, glob and list check it; read, edit, write and `apply_patch` do not,
-  though the module doc names read and edit as users of `IgnoreMatcher`. #745
-  makes them check it.
+  `DEFAULT_AGENT_IGNORE_FILE`) asks tools never to read or change it. Walks
+  skip it. Every file tool and `apply_patch` refuse a path it covers with
+  `IgnoreOptions::refuse_agent_ignored`, in an environment with host files.
 - **Near match**: `NearMatch` (`crates/verona-tools-fs/src/edit.rs`), why an
   `old_string` matched nowhere: it carries the read tool's line-number
   prefixes, or differs only in indentation and trailing whitespace.

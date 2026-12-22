@@ -20,9 +20,9 @@ to `verona-permissions`.
   for example, carries outside content and gets `Untrusted(ProviderTool)`.
 - A suggested rule covers exactly the approved call, and `suggest_rule` checks
   it with a fresh `Matcher` before offering it. The fallback (headless,
-  timeout, unavailable approver) never remembers, and it denies a changed MCP
-  description whatever `Fallback` says. Today the timeout and `Fallback::Allow`
-  have no production caller (#799).
+  timeout, unavailable approver) always denies and never remembers
+  (`fall_back`, `src/approval.rs`), so only a person's answer can allow a
+  call that asks.
 - `Rule` and its parts are stored formats. Their serde form is the
   `[[permissions.rules]]` configuration, and `RememberedRule` is stored as
   `ToolGrant.remembered_tool_rule` (`crates/verona-core/src/scheduler.rs`),
