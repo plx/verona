@@ -71,7 +71,8 @@ conversions to the client protocol.
 - A request replays provider-bound content only under the `web_search` offer
   that the content was produced under. `src/scheduler/web_search.rs` keeps an
   earlier offer, and starts a new epoch when that offer is no longer allowed.
-  Hosted search is never offered in plan mode or against a rule.
+  A request is never prepared with hosted search in plan mode or against a
+  rule.
   ([spec 4.3](../../docs/spec/data-model.md#43-epochs-and-the-preamble),
   [spec 4.5](../../docs/spec/data-model.md#45-provider-bound-content))
 - A tool is recognized by its registered instance or its metadata, as

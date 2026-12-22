@@ -87,20 +87,10 @@ fn answer(step: usize, action: &Step, signature: Option<&str>) -> String {
         ),
     };
     let reply = super::super::response_with(&block, &delta, reason);
-    let Some(signature) = signature else {
-        return reply;
-    };
-    let thinking = json!({"type":"thinking","thinking":"","signature":signature});
-    let start = json!({"type":"content_block_start","index":0,"content_block":thinking});
-    let end = json!({"type":"content_block_stop","index":0});
-    reply.replace("\"index\":0", "\"index\":1").replacen(
-        "event: content_block_start",
-        &format!(
-            "event: content_block_start\ndata: {start}\n\n\
-             event: content_block_stop\ndata: {end}\n\nevent: content_block_start"
-        ),
-        1,
-    )
+    match signature {
+        Some(signature) => super::super::thinking_first(&reply, signature),
+        None => reply,
+    }
 }
 
 /// Answers with `steps` in order, then with text. Each answer starts with a
