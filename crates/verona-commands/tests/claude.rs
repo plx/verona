@@ -239,6 +239,10 @@ fn a_field_that_could_be_a_misspelled_tool_limit_rejects_the_agent() {
         ("disallowedTolos", "disallowedTools"),
         ("disallowed-tolls", "disallowedTools"),
         ("deniedTools", "disallowedTools"),
+        // One typo in the first letters still points at the right limit.
+        ("dtools", "tools"),
+        ("isallowedTools", "disallowedTools"),
+        ("idsallowedTools", "disallowedTools"),
     ] {
         // A correct limit in the same file does not make up for the other one.
         for correct in ["", "tools: [Read, Bash]\n"] {

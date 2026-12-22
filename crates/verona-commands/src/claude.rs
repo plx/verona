@@ -52,7 +52,7 @@ pub enum ClaudeImportError {
     #[error("cannot import Claude definition with unsupported {0}")]
     Unsupported(String),
     /// An unrecognized agent field could be a tool limit. Loading the file
-    /// without it would offer the child every tool that its parent has.
+    /// without it could offer the child more tools than its author intended.
     #[error("unrecognized field {field} could be a misspelled tools or disallowedTools")]
     Misspelled {
         /// The field as the file spells it.

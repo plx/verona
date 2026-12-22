@@ -244,20 +244,36 @@ async fn profile_warnings_keep_the_run_answer_separate_and_respect_quiet() {
     }
 }
 
-/// The keys in the files that `agent_field_fixture` writes, in the order that
-/// discovery reads them. Only the first two could be a misspelled tool limit.
-const AGENT_KEYS: [&str; 4] = ["tool", "disalowedTools", "color", "fixture-key"];
+/// How many of `AGENT_KEYS`, from the first, could be a misspelled tool limit.
+const MISSPELLED: usize = 2;
 
-/// Claude agents `fixture-0` to `fixture-3`, each with one of `AGENT_KEYS`.
+/// The keys in the files that `agent_field_fixture` writes, in the order that
+/// discovery reads them, and the field that the log names for each.
+/// Claude Code documents all but the first two and the last.
+const AGENT_KEYS: [(&str, &str); 11] = [
+    ("tool", "Tools"),
+    ("disalowedTools", "DisallowedTools"),
+    ("autoCompactWindow", "AutoCompactWindow"),
+    ("background", "Background"),
+    ("color", "Color"),
+    ("effort", "Effort"),
+    ("experimental", "Experimental"),
+    ("initialPrompt", "InitialPrompt"),
+    ("memory", "Memory"),
+    ("omitClaudeMd", "OmitClaudeMd"),
+    ("fixture-key", "Unrecognized"),
+];
+
+/// Claude agents `fixture-00` to `fixture-10`, each with one of `AGENT_KEYS`.
 fn agent_field_fixture() -> Fixture {
     let fixture = Fixture::new();
     let agents = fixture.root.join(".claude/agents");
     std::fs::create_dir_all(&agents).unwrap();
-    for (index, key) in AGENT_KEYS.iter().enumerate() {
+    for (index, (key, _)) in AGENT_KEYS.iter().enumerate() {
         let text = format!(
-            "---\nname: fixture-{index}\ndescription: Test\n{key}: private-value\n---\nWork."
+            "---\nname: fixture-{index:02}\ndescription: Test\n{key}: private-value\n---\nWork."
         );
-        std::fs::write(agents.join(format!("{index}.md")), text).unwrap();
+        std::fs::write(agents.join(format!("{index:02}.md")), text).unwrap();
     }
     fixture
 }
@@ -288,44 +304,41 @@ async fn a_misspelled_tool_limit_skips_the_agent_and_another_unused_field_only_w
         .find(|tool| tool["name"] == "child_spawn")
         .unwrap();
     let offered = spawn["description"].as_str().unwrap();
-    for (index, key) in AGENT_KEYS.iter().enumerate() {
-        let name = format!("fixture-{index}");
-        assert_eq!(offered.contains(&name), index > 1, "{key}: {offered}");
+    for (index, (key, _)) in AGENT_KEYS.iter().enumerate() {
+        let name = format!("fixture-{index:02}");
+        let loads = index >= MISSPELLED;
+        assert_eq!(offered.contains(&name), loads, "{key}: {offered}");
     }
 
     let hidden = verona_types::secret::REDACTED;
-    let skipped = |field: &str| {
-        json!({
-            "message": "skipping invalid Claude subagent",
-            "source": "Claude",
-            "path": hidden,
-            "field": field,
-            "failure": format!("Misspelled({hidden})"),
-        })
-    };
-    let partial = |field: &str| {
-        json!({
-            "message": "partially imported Claude subagent",
-            "source": "Claude",
-            "path": hidden,
-            "field": field,
-        })
-    };
+    let expected = AGENT_KEYS.iter().enumerate().map(|(index, (_, field))| {
+        if index < MISSPELLED {
+            json!({
+                "message": "skipping invalid Claude subagent",
+                "source": "Claude",
+                "path": hidden,
+                "field": field,
+                "failure": format!("Misspelled({hidden})"),
+            })
+        } else {
+            let field = match *field {
+                "Unrecognized" => format!("Unrecognized({hidden})"),
+                documented => documented.to_owned(),
+            };
+            json!({
+                "message": "partially imported Claude subagent",
+                "source": "Claude",
+                "path": hidden,
+                "field": field,
+            })
+        }
+    });
     let stderr = String::from_utf8(output.stderr).unwrap();
     let logged: Vec<_> = records(&stderr)
         .map(|mut event| event["fields"].take())
         .collect();
     // Discovery reports every skipped file before the first partial one.
-    assert_eq!(
-        logged,
-        [
-            skipped("Tools"),
-            skipped("DisallowedTools"),
-            partial("Color"),
-            partial(&format!("Unrecognized({hidden})")),
-        ],
-        "{stderr}"
-    );
+    assert_eq!(logged, expected.collect::<Vec<_>>(), "{stderr}");
 }
 
 #[cfg(unix)]
@@ -362,20 +375,16 @@ async fn only_a_development_terminal_shows_an_undocumented_agent_field_and_never
             ]
         })
         .collect();
-    let misspelled = |name| json!(format!("Misspelled({})", key(name)));
-    assert_eq!(
-        logged,
-        [
-            [json!("Tools"), misspelled("tool")],
-            [json!("DisallowedTools"), misspelled("disalowedTools")],
-            [json!("Color"), Value::Null],
-            [
-                json!(format!("Unrecognized({})", key("fixture-key"))),
-                Value::Null
-            ],
-        ],
-        "{stderr}"
-    );
+    let expected = AGENT_KEYS.iter().enumerate().map(|(index, (name, field))| {
+        if index < MISSPELLED {
+            [json!(field), json!(format!("Misspelled({})", key(name)))]
+        } else if *field == "Unrecognized" {
+            [json!(format!("Unrecognized({})", key(name))), Value::Null]
+        } else {
+            [json!(field), Value::Null]
+        }
+    });
+    assert_eq!(logged, expected.collect::<Vec<_>>(), "{stderr}");
     assert!(!stderr.contains("private-value"), "{stderr}");
 }
 

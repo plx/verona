@@ -93,27 +93,32 @@ pub(super) fn names(
 
 /// The tool limit that an unrecognized agent field could be meant as.
 ///
-/// Skipping such a field would offer the child every tool its parent has.
-/// Ignoring case and punctuation, it is any field that mentions a tool, such
-/// as `tool`, `allowed-tools` or `denied_tools`, or is one typo away from a
-/// limit, such as `tolls`. Claude Code documented no other field like that on
-/// 22 December 2026.
+/// Skipping such a field could offer the child more tools than the file's
+/// author intended. Ignoring case and punctuation, it is any field that
+/// mentions a tool, such as `tool`, `allowed-tools` or `denied_tools`, or is
+/// one typo away from a limit, such as `tolls`. Claude Code documented no
+/// other field like that on 22 December 2026.
 pub(super) fn misspelled_limit(field: &str) -> Option<&'static str> {
     let word: String = field
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    let close = word.contains("tool")
-        || ["tools", "disallowedtools"]
-            .iter()
-            .any(|limit| one_typo(word.as_bytes(), limit.as_bytes()));
-    // `disalowedTools`, `denied_tools` and `deny-tools` all mean the deny list.
-    close.then_some(if word.starts_with('d') {
-        "disallowedTools"
+    let near = |limit: &str| one_typo(word.as_bytes(), limit.as_bytes());
+    if near("tools") {
+        Some("tools")
+    } else if near("disallowedtools") {
+        Some("disallowedTools")
+    } else if word.contains("tool") {
+        // `denied_tools`, `deny-tools` and `dissalowdTools` mean the deny list.
+        Some(if word.starts_with('d') {
+            "disallowedTools"
+        } else {
+            "tools"
+        })
     } else {
-        "tools"
-    })
+        None
+    }
 }
 
 /// Whether the words are equal, or differ by one added, missing or wrong

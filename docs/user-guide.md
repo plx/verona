@@ -1105,7 +1105,10 @@ If Verona skips a child profile, the warning identifies its source
 `Misspelled` means that a Claude profile has an unrecognized field that
 could be a misspelled `tools` or `disallowedTools`. The field `Tools` or
 `DisallowedTools` says which is closer. Verona skips the profile, because
-its child would otherwise get every tool that the parent has.
+its child could otherwise get more tools than the author intended. The log
+hides the file's path, so look for the field in the project's
+`.claude/agents/` and in the personal
+[Claude directory](configuration.md#other-harness-layouts)'s `agents/`.
 [Fields that could be a tool limit](../crates/verona-commands/README.md#claude-code-compatibility)
 
 A partial Claude import can report a skipped tool or a field that Verona

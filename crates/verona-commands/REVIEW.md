@@ -5,8 +5,8 @@ to `verona-commands`.
 
 - Claude import fails closed. A file that needs dynamic shell injection, an
   unrecognized `disallowedTools` entry, an unsupported runtime restriction
-  or an unresolvable model is reported as a problem and does not load. Only
-  an allowance it cannot map becomes a warning (`src/claude.rs`,
+  or an unresolvable model is reported as a problem and does not load. An
+  allowance it cannot map is only a warning (`src/claude.rs`,
   `src/claude/tools.rs`).
 - An unrecognized agent field that could be a misspelled `tools` or
   `disallowedTools` also rejects the file (`misspelled_limit`,
