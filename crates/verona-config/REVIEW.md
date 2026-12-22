@@ -23,8 +23,10 @@ to `verona-config`.
   reads goes through `escape_toml` (`src/escape.rs`), which keeps the
   values. Use `Escaped::line` for a key, a path or an argument, so that a
   line break in it cannot add a line to the message. The fields of
-  `ConfigError`, `WarningKind` and `Origin` hold the original text. A new
-  variant needs a case in `tests/escape.rs`.
+  `ConfigError`, `WarningKind` and `Origin` hold the original text, except
+  that `deserialize_at` (`src/load.rs`) already escapes `message` when the
+  key or value at fault holds a line break. A new variant needs a case in
+  `tests/escape.rs`.
 - A setting that a repository must never control, such as a credential
   helper, a provider endpoint or `instructions.external_imports`, is read
   from `Config::host_settings`. A setting that runs a command or starts a

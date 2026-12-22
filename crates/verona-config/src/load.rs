@@ -96,7 +96,8 @@ pub(crate) fn is_host_layer(layer: Layer) -> bool {
 ///
 /// The messages escape control characters and direction overrides in text
 /// that comes from a file, a variable or an argument. The fields keep it as
-/// it was written.
+/// it was written, except that a deserializer's `message` is already escaped
+/// when the key or value at fault holds a line break.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     /// A file exists but could not be read.
