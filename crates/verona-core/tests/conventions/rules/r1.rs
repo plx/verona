@@ -10,7 +10,8 @@
 //! [`IDS`] lists exact names and public imports. For example, `role_id`
 //! and `event_id` are ids. A generic `role` and an SSE `last_event_id`
 //! have other meanings. [`crate::ALLOWED`] enumerates the foreign rmcp
-//! session parameters and the raw journal column copied into the catalog.
+//! session parameters, the raw journal column copied into the catalog and
+//! the request id in Anthropic's error wire struct.
 //!
 //! The glossary's Types table gives the definition file for ownership and
 //! dependency checks. A macro row covers the ids generated in that file,
