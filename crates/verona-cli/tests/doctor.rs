@@ -762,6 +762,135 @@ fn layouts_report_loaded_disabled_and_discovery_only_sources_without_printing_co
     }
 }
 
+/// The name, status and message of each instruction file in the report.
+fn instruction_checks(checks: &[Value]) -> Vec<[&str; 3]> {
+    checks
+        .iter()
+        .filter(|c| c["name"].as_str().unwrap().ends_with("instruction"))
+        .map(|c| [&c["name"], &c["status"], &c["message"]].map(|v| v.as_str().unwrap()))
+        .collect()
+}
+
+#[test]
+fn every_instruction_file_a_session_would_skip_or_cut_is_listed_once() {
+    let setup = Setup::new();
+    let user = setup.root.join("store/config/AGENTS.md");
+    fs::create_dir_all(user.parent().unwrap()).unwrap();
+    fs::write(&user, "private prompt text ".repeat(2_000)).unwrap();
+    fs::write(setup.root.join("outside.md"), "private prompt text").unwrap();
+    let project = setup.root.join("project").canonicalize().unwrap();
+    // A directory in place of a file is unusable for every user.
+    for blocked in ["AGENTS.md", ".claude/CLAUDE.md"] {
+        fs::create_dir_all(project.join(blocked)).unwrap();
+    }
+    fs::write(
+        project.join("CLAUDE.md"),
+        "Read @CLAUDE.md, @AGENTS.md and @../outside.md.",
+    )
+    .unwrap();
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let user = user.canonicalize().unwrap();
+    let message = |path: PathBuf, state| format!("{} ({state})", path.display());
+    let capped = "Limited by the instruction byte cap";
+    let claude = "layouts.claude.instruction";
+    let other = "layouts.instruction";
+    let expected = [
+        (claude, "ok", message(project.join("CLAUDE.md"), capped)),
+        (
+            claude,
+            "warning",
+            message(project.join(".claude/CLAUDE.md"), "not a regular file"),
+        ),
+        (
+            other,
+            "warning",
+            message(project.join("AGENTS.md"), "not a regular file"),
+        ),
+        (
+            other,
+            "warning",
+            message(project.join("CLAUDE.md"), "instruction import cycle"),
+        ),
+        (
+            other,
+            "warning",
+            message(
+                project.join("AGENTS.md"),
+                "instruction import is not a regular file",
+            ),
+        ),
+        (
+            other,
+            "warning",
+            message(
+                project.join("../outside.md"),
+                "external import requires host authorization",
+            ),
+        ),
+        (other, "ok", message(user, capped)),
+    ];
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(name, status, message)| [*name, *status, message.as_str()])
+        .collect();
+    assert_eq!(instruction_checks(&checks), expected);
+    assert!(
+        !serde_json::to_string(&checks)
+            .unwrap()
+            .contains("private prompt text")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_override_that_cannot_be_read_is_a_warning() {
+    let setup = Setup::new();
+    let project = setup.root.join("project").canonicalize().unwrap();
+    fs::write(project.join("AGENTS.md"), "replaced rules").unwrap();
+    let path = project.join("AGENTS.override.md");
+    // A regular file that opens but cannot be read, even by root.
+    std::os::unix::fs::symlink("/proc/self/mem", &path).unwrap();
+    let error = fs::read(&path).unwrap_err();
+    // A second name for the same file gets its own warning.
+    let alias = project.join("CLAUDE.md");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let [path, alias] = [path, alias].map(|p| format!("{} ({error})", p.display()));
+    assert_eq!(
+        instruction_checks(&checks),
+        [
+            ["layouts.claude.instruction", "warning", alias.as_str()],
+            ["layouts.codex.instruction", "warning", path.as_str()],
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_home_import_without_a_home_directory_is_a_warning() {
+    let setup = Setup::new();
+    let project = setup.root.join("project").canonicalize().unwrap();
+    let path = project.join("CLAUDE.md");
+    fs::write(&path, "Read @~/notes.md.").unwrap();
+    let mut doctor = setup.doctor();
+    doctor
+        .env("HOME", "relative/home")
+        .env("ANTHROPIC_API_KEY", "fixture");
+    let checks = report(&mut doctor, 0);
+    let loaded = format!("{} (Loaded in prompt)", path.display());
+    assert_eq!(
+        instruction_checks(&checks),
+        [
+            ["layouts.claude.instruction", "ok", loaded.as_str()],
+            [
+                "layouts.instruction",
+                "warning",
+                "~/notes.md (instruction import needs a home directory)"
+            ],
+        ]
+    );
+}
+
 #[test]
 fn claude_state_declarations_are_read_with_the_session_startup_rules() {
     let setup = Setup::new();

@@ -240,7 +240,7 @@ pub fn trace_rounds_complete(items: &[&Item]) -> bool {
 /// which the API rejects (`crate::lower`). Adjacency is judged on the blocks
 /// that are sent, so a dropped block neither starts a message nor counts as
 /// content ahead of a `tool_result`.
-fn lowers_to_nothing(block: &ContentBlock) -> bool {
+pub(crate) fn lowers_to_nothing(block: &ContentBlock) -> bool {
     matches!(block, ContentBlock::Text(text) if text.text.is_empty())
 }
 

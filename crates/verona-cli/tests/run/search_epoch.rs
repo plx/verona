@@ -19,7 +19,7 @@ const ASK: &str = "[[permissions.rules]]\neffect='ask'\ntool={name='web_search'}
 
 /// How a request offers `web_search`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Offer {
+pub(super) enum Offer {
     Absent,
     Local,
     Hosted,
@@ -54,7 +54,7 @@ fn signature(body: &Value, messages: &[Value], previous: Option<&str>) -> String
 
 /// Whether every replayed thinking block passes the check, and the signature
 /// for the next one.
-fn check(body: &Value) -> (bool, String) {
+pub(super) fn check(body: &Value) -> (bool, String) {
     let messages = body["messages"].as_array().expect("messages");
     let mut valid = true;
     let mut previous = None;
@@ -120,18 +120,21 @@ async fn provider(thinks: bool, steps: Vec<Step>) -> MockServer {
     server
 }
 
+pub(super) fn offer(body: &Value) -> Offer {
+    match search_tools(body)[..] {
+        [] => Offer::Absent,
+        [tool] if tool["type"] == "web_search_20250305" => Offer::Hosted,
+        [_] => Offer::Local,
+        ref tools => panic!("several search tools: {tools:?}"),
+    }
+}
+
 async fn sent(server: &MockServer) -> Vec<Sent> {
     let requests = server.received_requests().await.expect("recorded requests");
     requests
         .iter()
         .map(|request| {
             let body: Value = request.body_json().expect("JSON request");
-            let offer = match search_tools(&body)[..] {
-                [] => Offer::Absent,
-                [tool] if tool["type"] == "web_search_20250305" => Offer::Hosted,
-                [_] => Offer::Local,
-                ref tools => panic!("several search tools: {tools:?}"),
-            };
             let thinking = body["messages"]
                 .as_array()
                 .expect("messages")
@@ -139,13 +142,13 @@ async fn sent(server: &MockServer) -> Vec<Sent> {
                 .flat_map(|message| message["content"].as_array().expect("content blocks"))
                 .filter(|block| block["type"] == "thinking")
                 .count();
-            (offer, thinking)
+            (offer(&body), thinking)
         })
         .collect()
 }
 
 /// Why each epoch after the first started, with the bound entries it dropped.
-fn later_epochs(fixture: &Fixture, session: &str) -> Vec<(Value, usize)> {
+pub(super) fn later_epochs(fixture: &Fixture, session: &str) -> Vec<(Value, usize)> {
     super::super::session_events(fixture, session)
         .iter()
         .filter(|event| event.data["rebuild"].is_object())
@@ -168,7 +171,9 @@ async fn resume(fixture: &Fixture, url: &str, session: &str) {
 }
 
 /// Waits for the final text of a run.
-async fn finished<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(client: &mut Client<R, W>) {
+pub(super) async fn finished<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    client: &mut Client<R, W>,
+) {
     client
         .until(|n| {
             n["params"]["event"]["type"] == "invocation_finished"
@@ -179,7 +184,7 @@ async fn finished<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(client: &mut C
         .await;
 }
 
-async fn set_mode<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+pub(super) async fn set_mode<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     client: &mut Client<R, W>,
     id: u32,
     session: &Value,

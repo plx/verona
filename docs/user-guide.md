@@ -364,7 +364,8 @@ outstanding and how close the next request is to the selected model's input
 budget. The status reads `fits` below 80% and `soft` from that threshold
 through the budget. Without catalog limits it reads `unmeasured`. The status
 updates when those facts change. A transport retry uses the same frozen
-request. A finish proposal records the evidence the model saw.
+request, unless it offers [hosted search](configuration.md#web-search) that
+is no longer allowed. A finish proposal records the evidence the model saw.
 
 When a scope result selects a trace, subsequent requests show its archived
 calls and observations in their original order. The source map links native
@@ -1129,6 +1130,29 @@ host-only section. It hides an unknown key or variable name. Run
 `verona config validate` with the same `-C` and `-c` options to see each
 name and where it is set. Use it too when startup fails, because a failure
 before logging starts leaves these warnings out.
+
+Verona also logs each instruction file that a new session skips or cuts:
+
+- an `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md` file that Verona cannot
+  read
+- an [`@` import](configuration.md#instruction-files-and-imports) that is
+  missing, cyclic, too deep, too large or outside the allowed directories, or
+  that starts with `~` when Verona has no home directory
+- a file that the 32 KiB cap on instructions cuts short or leaves out
+
+`verona run` logs these before the session starts. `verona serve` loads the
+files when a client first starts or resumes a session, so it logs them then.
+
+A session records its instructions when it starts. `verona sessions resume`
+uses that record and reads no instruction files, so it logs these only for a
+session without one. To use a file you have fixed, start a new session. With
+`verona serve`, restart the server first, because it keeps the files it
+loaded until it stops.
+
+The log gives the scope, `user` or `project`, and for a cut file its size and
+the bytes kept. It hides the path and the reason. Run `verona doctor` with
+the same `-C` and `-c` options to see both. An `@name` in the plain text of
+`CLAUDE.md` counts as an import. Write it in backticks if it is not one.
 
 `serve --stdio` reserves standard output for protocol frames. Unix socket
 disconnects can produce warnings before the first session starts. The
