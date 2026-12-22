@@ -381,9 +381,10 @@ async fn a_model_missing_beside_a_saved_catalog_comes_with_the_advice_to_refresh
         refusal(&mut run_configured(&fixture, &[NEW_MAIN, order])).await,
         error(NEW_MODEL)
     );
-    // A refresh would not supply a missing key.
+    // A refresh would not supply a missing key for a model that the catalog has.
+    let listed = r#"providers.anthropic.roles.main.model="claude-opus-5-5""#;
     let without_key =
-        refusal(run_configured(&fixture, &[order]).env_remove("ANTHROPIC_API_KEY")).await;
+        refusal(run_configured(&fixture, &[listed, order]).env_remove("ANTHROPIC_API_KEY")).await;
     assert!(
         without_key.contains("ANTHROPIC_API_KEY") && !without_key.contains("models refresh"),
         "{without_key}"
