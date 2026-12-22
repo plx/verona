@@ -54,7 +54,35 @@ Run `verona config show` for the merged TOML. To see which file, environment var
 
 `verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks, the configured after-edit command, question defaults and timeouts, and budgets. It prints warnings for unknown sections, for host-only sections in project or checkout-local files and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. Its section warnings name each file and line, which the [startup log](user-guide.md#understand-startup-warnings) leaves out. These commands read local settings without invoking hooks, credential helpers or provider requests.
 
-All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces, dots or `=`, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the `=` that ends the key. For an unknown section set with `-c`, the warning from `validate` names the key and the `flags` layer without the value. An error about an unknown key inside a known section leaves the value out too, but an error about a wrong value can quote it. Some sections, such as `permissions`, accept unknown keys without a message. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
+All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces, dots or `=`, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the `=` that ends the key. An argument that is not `KEY=VALUE` is a usage error, which leaves the argument out. For an [unknown key](#unknown-keys) set with `-c`, the message from `validate` names the key and the `flags` layer without the value. An error about a wrong value can quote it. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
+
+### Unknown keys
+
+Verona never uses a key that it does not know. `verona config validate`
+reports one in the settings that apply to this checkout, in most sections
+with the layer, the file and the line:
+
+| Where the unknown key is | Result |
+| --- | --- |
+| The top level, `[checks]`, `[prompt_cache]`, or `[mcp]` next to its `servers` table | A warning |
+| Any other section, or `[mcp]` without a `servers` table | An error |
+
+It does not report a key in settings that have no effect, such as a profile
+that is not selected, a disabled MCP server or the hooks of an untrusted
+checkout.
+
+An unknown key in `[permissions]` also stops `verona run`,
+`verona sessions resume` and each session that `verona serve` opens. A
+misspelled `deny` or `ask` list would otherwise leave the session with
+fewer restrictions than you wrote. This applies to every layer, including
+the files of an untrusted checkout, because those can restrict tool calls.
+
+```text
+verona run: /work/app/.verona/config.toml:2:1 (project layer): key `permissions.denny`: unknown key, expected one of `rules`, `deny`, `ask`, `allow`, `default_mode`, `approval_timeout_ms`, `skill_grants`
+```
+
+Correct or remove the key in the file that the error names. You can still
+use `verona config show` and `verona config explain` to inspect it.
 
 ### What validation leaves until runtime
 
@@ -520,6 +548,15 @@ rules and the managed ceiling apply only when a host that embeds Verona
 sets them through `SchedulerConfig::rules`. Managed policy is tracked in
 [#138](https://github.com/plx/verona/issues/138).
 
+Verona checks the mode and the rules before every send, also before a retry.
+If you enter plan mode while a request that offers hosted search still waits
+for a retry, for a [rate limit](roles.md#provider-rate-limits) or for its
+answer to start, Verona stops it and sends a new request without hosted
+search. With a token or cost
+[budget](user-guide.md#set-spending-and-time-limits), the run stops there
+instead, because the usage of the stopped request is unknown. Once an answer
+has started, the provider can still search until the answer ends.
+
 Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
 for recognized Opus, Sonnet and Haiku 4 and 5 models, with up to three
 searches per request. It selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
@@ -559,6 +596,13 @@ the reasoning was produced with:
   whole context again. [Skill allowances](#skill-allowances) in use at that
   point end. Leaving plan mode later does not bring hosted search back.
 
+Claude can also leave a search unfinished, when it pauses a long turn or calls
+one of your tools at the same time. The next request normally finishes that
+search. Verona drops the unfinished search if hosted search is no longer
+allowed, or if your message or a notice from Verona comes first, because the
+provider would reject the request. If hosted search went away while a turn was
+paused, a notice tells the model.
+
 ## Claude Code permission strings
 
 Use Claude Code rule strings in the `allow`, `ask` and `deny` arrays of a Verona configuration file. You can combine them with structured `permissions.rules`. All three use the same matcher, where denying a call takes precedence over asking, and asking takes precedence over allowing. Project and checkout-local files can restrict calls. A host-controlled layer or an explicitly trusted checkout can supply an allowance.
@@ -584,6 +628,8 @@ deny = ["Bash(git clean:*)"]
 | `mcp__issues__list_*` | Registered MCP tool names matching the `list_` prefix on the `issues` server |
 
 A single leading slash anchors at the workspace for project rules and at `~/.claude` for user rules. Plain filenames can match at any depth. Use `./` for a workspace-relative path. Command patterns retain Verona’s shell parsing and argument boundaries.
+
+A path rule sees through symbolic links. An `ask` or `deny` rule applies when it matches the path as written, the file it leads to, or any name the path has in between as its links are followed. An `allow` rule has to match both the path as written and the file it leads to. [Where the file tools may go](user-guide.md#where-the-file-tools-may-go)
 
 The importer reports unsupported entries with the list name, original index and source text. One invalid entry rejects the list. Unsupported forms include negated path exceptions, scalar parameter matches, unpinned tool-name allow globs, and domain or URL rules. Path-scoped `Read` denies also require filtering search results and attachments. The importer reports this limitation. Run `verona config validate` to check a policy offline. [Claude Code permissions](https://code.claude.com/docs/en/permissions)
 
@@ -667,13 +713,15 @@ The login snapshot and the private file name use the same 64 lowercase hex digit
 
 A double underscore separates nested configuration keys. For example, `VERONA_PROVIDERS__ANTHROPIC__ROLES__MAIN__EFFORT=high` sets `providers.anthropic.roles.main.effort`.
 
-`VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging, and `RUST_LOG` applies when it is unset. The `--log-level`, `-v` and `-q` flags take precedence over both, and an empty value counts as unset. The loader reserves `VERONA_HOME` and `VERONA_LOG` and uses `VERONA_PROFILE` to select a named profile. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)
+`VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging, and `RUST_LOG` applies when it is unset. The `--log-level`, `-v` and `-q` flags take precedence over both, and an empty value counts as unset. The loader reserves `VERONA_HOME` and `VERONA_LOG` and uses `VERONA_PROFILE` to select a named profile. It also reserves `VERONA_PROXY`, which Verona sets for a [sandboxed command with network access](user-guide.md#allow-a-domain-for-one-shell-command), so a `verona` that such a command starts does not take it for a setting. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)
+
+A variable that a provider's `credentials.<provider>.env` list names holds a key, so it never becomes a setting, even if its name starts with `VERONA_`. Its value stays out of `verona config show` and `verona config explain`, and Verona does not report the name as an unknown key. The list counts in any [host setting](#host-only-sections), including a profile that is not selected. It has no effect in the tracked project file or the checkout-local file.
 
 `VERONA_LOG_PRIVATE` is reserved for [development disclosure at startup](user-guide.md#private-values-in-development). You cannot enable it through configuration or use it as a provider credential alias. Verona removes it from child environments after applying overrides, including for mounted guests.
 Log levels cannot change a value's privacy or enable raw content logging.
 See [Add a diagnostic](logging.md) for the field policy and checks.
 
-Verona finds your home directory one way for the default storage roots, `~` in permission rules and key file paths, `@~/` instruction imports, and the personal Claude and Codex directories. On macOS and Linux it uses `HOME` when that is set and not empty, and otherwise your account's home directory. A relative `HOME` is ignored, and Verona then has no home directory: set `VERONA_HOME` to choose where it keeps its files. Permission rules anchored at `~` are then rejected, and `~` in key file paths and instruction imports is not expanded. `verona doctor` reports the home directory it found.
+Verona finds your home directory one way for the default storage roots, `~` in permission rules and key file paths, `@~/` instruction imports, and the personal Claude and Codex directories. On macOS and Linux it uses `HOME` when that is set and not empty, and otherwise your account's home directory. A relative `HOME` is ignored, and Verona then has no home directory: set `VERONA_HOME` to choose where it keeps its files. Permission rules anchored at `~` are then rejected, `~` in key file paths is not expanded, and `@~/` instruction imports are skipped. `verona doctor` reports the home directory it found.
 
 Verona reads a few other variables once, when it starts: `CLAUDE_CONFIG_DIR` and `CODEX_HOME` for the other harnesses' directories, `SHELL` for the shell that runs commands, `PATH` to find language servers, and `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and `GEMINI_BASE_URL` for provider endpoints. An empty value counts as unset, so an empty base-URL variable selects the provider's default endpoint. A relative `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `SHELL` is ignored, as a relative `HOME` is, and so is each relative entry in `PATH`. These rules decide only how Verona uses the values. They do not change the environment that commands inherit. [Environment snapshot](../crates/verona-config/src/env_snapshot.rs)
 
@@ -875,7 +923,7 @@ precedence = "agents_last"
 external_imports = ["/absolute/path/to/personal-instructions.md"]
 ```
 
-In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped.
+In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped, and so are `@~/` imports when Verona has no [home directory](#environment-and-storage). `verona run` and `verona serve` [log a warning](user-guide.md#understand-startup-warnings) for each skipped or cut file, and `verona doctor` names it.
 
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
 
@@ -1010,7 +1058,7 @@ follow [SubQ's terms](https://subq.ai/terms) on model development.
 
 ## Other harness layouts
 
-New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. A nonempty `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with absolute paths in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. An empty or relative value is ignored. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.
+New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. An `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory or in `~/.codex`, unless it is blank. An override that Verona cannot read is [skipped with a warning](user-guide.md#understand-startup-warnings). The session then goes without the `AGENTS.md` too, because you chose to replace it. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with absolute paths in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. An empty or relative value is ignored. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.
 
 Headless runs also offer named subagents from the project's `.claude/agents/` and the personal Claude configuration's `agents/` directory. The personal directory defaults to `~/.claude` and follows `CLAUDE_CONFIG_DIR`. When agent names overlap, precedence runs from project Verona to project Claude, then personal Verona and personal Claude. Setting `instructions.sources.claude=false` disables discovery of Claude instructions, subagents and slash commands. [Subagent profile format](../crates/verona-commands/README.md#claude-code-compatibility)
 
@@ -1031,7 +1079,7 @@ agents = true
 
 For skills, each switch applies to both project and user directories. Native Verona skills stay enabled. The first valid manifest for each name wins in [skill discovery order](../crates/verona-skills/README.md#discovery-order).
 
-Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
+Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. A `layouts.instruction` check names every other instruction file or import that a new session would skip or cut. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
 
 Doctor reports one `server.<name>` check after merging Claude’s state file, the project `.mcp.json` and native `mcp.servers` settings in startup order. Either `enabled = false` or `disabled = true` turns a server off. A non-boolean flag fails the check for a native or project declaration and produces a warning for Claude’s state file. Doctor also identifies project servers awaiting checkout approval. An unapproved declaration cannot hide an active server of the same name. Doctor starts no servers and leaves other projects’ entries and configuration values out of the report.
 

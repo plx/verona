@@ -451,12 +451,20 @@ impl ModelCatalog for RoleProviders {
             tools: found.features.tools,
             reasoning: found.features.reasoning,
             vision: found.modalities.accepts(&Modality::Image),
-            context_window: Some(found.context_window.get()),
+            context_window: Some(found.context_window),
         })
     }
 }
 
-fn resolver_input(settings: &SessionSettings) -> Result<ResolverInput, RoleError> {
+/// The role definitions, preferences, priority and pins that `settings`
+/// records, as [`RoleProviders::candidates`] resolves them. A host can resolve
+/// them again with its own availability check, such as one that says why a
+/// provider is not registered.
+///
+/// # Errors
+///
+/// When the recorded configuration does not define valid roles.
+pub fn resolver_input(settings: &SessionSettings) -> Result<ResolverInput, RoleError> {
     let config = Config::from_layers(
         Schema::builtin(),
         vec![LayerData::defaults(settings.ambient.clone())],

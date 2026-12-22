@@ -95,8 +95,7 @@ before they ask for review.
   observation. Marginal conversions apply only to differences. Wire fields
   keep their integer widths and convert at the boundary, rejecting overflow.
   Preserve the model spec's numeric records and the `u128` sums in
-  `UsageTotals`. Today role context limits still use integers (#969).
-  #969 also covers narrowing Gemini caps.
+  `UsageTotals`.
   ([GLOSSARY.md](GLOSSARY.md#tokens))
 - Code picks behavior from what a thing declares, such as adapter metadata,
   tool metadata or a catalog entry, not by comparing its id or name with a
@@ -137,6 +136,23 @@ before they ask for review.
   ([engine blocking helpers](crates/verona-core/src/api/engine/blocking.rs)).
   Check other callers separately
   ([#793](https://github.com/plx/verona/issues/793)).
+
+## Paths
+
+- A policy that decides whether a tool may touch a path checks every hop of
+  symbolic-link resolution. It drives
+  [`LinkWalk`](crates/verona-types/src/links.rs), so there is one walk and one
+  limit on links. It refuses a path whose hops it cannot all check. Its tests
+  include a chain of links that passes through a place it guards and leads
+  back out, and a workspace that is itself reached through a link.
+  Today `LocalEnvironment::confine` (`crates/verona-exec/src/local.rs`), which
+  keeps file operations in the roots, follows dangling links by itself and
+  checks only where a path ends.
+  ([AGENTS.md](AGENTS.md#types-and-shared-definitions),
+  [#869](https://github.com/plx/verona/issues/869))
+- A permission rule on a path is held against the path as given, the
+  canonical path and [`CheckedPath::route`](crates/verona-permissions/src/paths.rs).
+  On the route only deny and ask rules count.
 
 ## Secrets
 
@@ -266,8 +282,8 @@ back here. A crate with no specific risks says so in one line.
   classifier, wire indices, media types, 32-bit request caps.
 - [`verona-provider-compat`](crates/verona-provider-compat/REVIEW.md):
   error redaction, Chat Completions stream errors, adapter versions,
-  provider names, conversation state, loopback local servers, Open
-  Responses acceptance tests.
+  Gemini's 32-bit request caps, provider names, conversation state,
+  loopback local servers, Open Responses acceptance tests.
 - [`verona-provider-cloud`](crates/verona-provider-cloud/REVIEW.md):
   feature-gated checks, SDK error text, one request per dispatch, SDK
   credentials, envelope versions, extras key, Claude error classes.

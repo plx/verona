@@ -124,7 +124,7 @@ mod tests {
                     tools: model.features.tools,
                     vision: model.modalities.accepts(&Modality::Image),
                     reasoning: model.features.reasoning,
-                    context_window: Some(model.context_window.get()),
+                    context_window: Some(model.context_window),
                 };
                 ((model.provider.clone(), model.id.clone()), info)
             })

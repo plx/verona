@@ -7,10 +7,10 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
-use verona_config::{load::Config, schema::DECISION};
+use verona_config::load::{Config, ConfigError};
 use verona_credentials::resolve::{CredentialResolver, EnvSource};
 use verona_provider::{
     adapter::Credentials,
@@ -19,11 +19,11 @@ use verona_provider::{
     retry::{RetryPolicy, Retryable},
 };
 use verona_types::secret::{ExposeSecret, Secret};
-use verona_types::{Millis, Usd, UsdPerMTok};
+use verona_types::{BilledTokens, Millis, Usd, UsdPerMTok};
 
 use crate::{
     backend::{DecisionBackend, DecisionError, DecisionResponse, DecisionUsage},
-    local::DecisionSection,
+    local::host_section,
     question::{DecisionQuestion, DecisionState},
 };
 
@@ -59,12 +59,24 @@ impl Default for SubqConfig {
     }
 }
 
+impl SubqConfig {
+    /// The `[decision.subq]` settings, when a host layer supplies them. This
+    /// resolves no credential, so an offline check can call it too.
+    ///
+    /// # Errors
+    /// Reports an unknown key or a value of the wrong type.
+    pub fn from_config(config: &Config) -> Result<Option<Self>, ConfigError> {
+        let section = host_section::<Self, IgnoredAny>(config, "subq")?;
+        Ok(section.and_then(|section| section.subq))
+    }
+}
+
 /// Why the host could not construct a Snap backend.
 #[derive(Debug, thiserror::Error)]
 pub enum SubqError {
     /// Malformed host settings.
     #[error(transparent)]
-    Config(#[from] verona_config::load::ConfigError),
+    Config(#[from] ConfigError),
     /// An attempt limit outside 1–3.
     #[error("expected 1–3 SubQ attempts")]
     Limits,
@@ -187,7 +199,7 @@ impl SubqUsage {
     )]
     pub fn estimated_normal_usd(self) -> Usd {
         Self::REFERENCE_RATE
-            .cost(u128::from(self.input_tokens))
+            .cost(BilledTokens::new(self.input_tokens.into()))
             .expect("a u32 count at the reference rate is finite")
     }
 }
@@ -249,10 +261,7 @@ impl SubqBackend {
         config: &Config,
         credentials: &CredentialResolver<E>,
     ) -> Result<Option<Self>, SubqError> {
-        let section = config
-            .host_settings()?
-            .section::<DecisionSection<serde::de::IgnoredAny, SubqConfig>>(&DECISION)?;
-        let Some(settings) = section.and_then(|s| s.subq) else {
+        let Some(settings) = SubqConfig::from_config(config)? else {
             return Ok(None);
         };
         let key = credentials

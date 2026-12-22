@@ -4,6 +4,8 @@
 
 Use `open`, `replace` and `close` to synchronize a document. Full-sync servers receive the full text. Incremental servers receive a range covering the previous text in UTF-16 positions. Typed requests use `verona_lsp::protocol`. Dropping a pending request future or reaching its deadline sends a cancellation for that request’s ID. Graceful shutdown sends the protocol’s shutdown request and exit notification and waits for the process.
 
+When the connection ends, pending requests and later calls that need it return `ClientError::Closed`. Its source is a `CloseReason`, the first failure that ended the connection. It tells apart a server that closed its output, one that broke the protocol, and a pipe that could not be read or written. A server that exits closes its output, but a write to it can fail first.
+
 `wait_for_idle` waits for reported work tokens to finish and for a quiet interval. `wait_for_diagnostics` also waits for a diagnostic publication for the document, including an empty result after a successful repair. Both have a deadline. Servers determine when they announce indexing and publish diagnostics.
 
 The independent stdio fixture runs with the normal test suite. With `clangd` on PATH, run the real-server check locally using the same command as CI.
@@ -60,6 +62,17 @@ Verona checks the `lsp` and `read` rules for the requested file. It filters retu
 
 Source files must be UTF-8 and at most 2 MiB. Queries have a 30-second deadline. Lists report truncation beyond 200 items. Oversized edits and results above 128 KiB fail without returning a partial edit.
 
+When the server cannot answer, the model learns only that it was unavailable or did not support the request, or that the query timed out. Verona also logs one warning, `the language server failed a symbol query`. Check its `failure` field to decide what to do.
+
+- For `server_executable_missing`, install the server or check its command and search path.
+- For `server_unavailable`, check that the command runs on its own.
+- For `server_disconnected`, check why the server exited. It may print the reason to its standard error.
+- For `server_protocol_error`, check that the command and its arguments start a language server on stdio. Verona could not use something the server sent.
+- For `timeout`, check whether the server is still indexing the workspace, then ask again.
+- For `request_rejected`, check whether the server supports the operation. It answered with an error.
+
+The warning omits the path, the symbol and the server's own text.
+
 ## Feedback after edits
 
 Enable diagnostics in your user settings, or in the project settings of a checkout you have trusted, as for server commands. An untrusted checkout cannot change them. The default mode is `off`.
@@ -78,6 +91,7 @@ Feedback uses local UTF-8 source files up to 2 MiB and language servers that pub
 
 - For `server_executable_missing`, install the server or check its command and search path.
 - For `synchronization`, check the server definition and whether the server accepts the document.
+- For `server_protocol_error`, check that the command and its arguments start a language server on stdio, and that nothing else prints to its standard output. Verona could not read something the server sent as a protocol message, so it closed the connection.
 - For `timeout`, check server responsiveness and consider raising `timeout_ms`.
 
 The `path` field normally reads `[REDACTED]`. [Private logging in development](../../docs/user-guide.md#private-values-in-development) can reveal the workspace-relative path. These warnings omit the executable, error text and file contents in both modes.

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use verona_model::id::InvocationId;
 use verona_provider::event::Usage;
-use verona_types::{ModelId, ProviderId, RoleId, Usd};
+use verona_types::{BilledTokens, ModelId, ProviderId, RoleId, Usd};
 
 use crate::model::{Catalog, Pricing};
 
@@ -20,24 +20,23 @@ impl Pricing {
     /// A missing input or output count leaves the total unknown. Optional
     /// cache counts are unused unless reported. Each used category needs a
     /// price, and a cost too large for `f64` is unknown too. An explicitly
-    /// free model can cost zero.
+    /// free model can cost zero. When only the two cache-write lifetimes are
+    /// reported and their sum passes `u64::MAX` tokens, that many are priced
+    /// and the cost is a lower bound.
     #[must_use]
     pub fn token_cost_usd(self, usage: &Usage) -> Option<Usd> {
         let input = usage.input_tokens?;
         let output = usage.output_tokens?;
         let writes = write_tokens(usage)?;
         let prices = [
-            (u128::from(input.get()), Some(self.input)),
-            (u128::from(output.get()), Some(self.output)),
-            (
-                u128::from(usage.cache_read_tokens.unwrap_or_default().get()),
-                self.cache_read,
-            ),
+            (input, Some(self.input)),
+            (output, Some(self.output)),
+            (usage.cache_read_tokens.unwrap_or_default(), self.cache_read),
             (writes, self.cache_write),
         ];
         let mut usd = Usd::ZERO;
         for (tokens, rate) in prices {
-            if tokens > 0 {
+            if tokens > BilledTokens::ZERO {
                 usd = usd.checked_add(rate?.cost(tokens)?)?;
             }
         }
@@ -47,16 +46,17 @@ impl Pricing {
 
 // A provider can send the aggregate and its lifetime breakdown together.
 // When only part of that breakdown is known, its complete price is unknown.
-fn write_tokens(usage: &Usage) -> Option<u128> {
+// The sum of both lifetimes saturates at `u64::MAX` tokens.
+fn write_tokens(usage: &Usage) -> Option<BilledTokens> {
     if let Some(total) = usage.cache_write_tokens {
-        return Some(u128::from(total.get()));
+        return Some(total);
     }
     match (
         usage.cache_write_default_ttl_tokens,
         usage.cache_write_extended_ttl_tokens,
     ) {
-        (Some(short), Some(long)) => Some(u128::from(short.get()) + u128::from(long.get())),
-        (None, None) => Some(0),
+        (Some(short), Some(long)) => Some(short.saturating_add(long)),
+        (None, None) => Some(BilledTokens::ZERO),
         _ => None,
     }
 }
@@ -131,10 +131,14 @@ impl UsageTotals {
         self.input_tokens += u128::from(u.input_tokens.unwrap_or_default().get());
         self.output_tokens += u128::from(u.output_tokens.unwrap_or_default().get());
         self.cache_read_tokens += u128::from(u.cache_read_tokens.unwrap_or_default().get());
-        self.cache_write_tokens += write_tokens(u).unwrap_or_else(|| {
-            u128::from(u.cache_write_default_ttl_tokens.unwrap_or_default().get())
-                + u128::from(u.cache_write_extended_ttl_tokens.unwrap_or_default().get())
-        });
+        // `write_tokens` saturates at `u64::MAX`, so this sums the lifetimes itself.
+        self.cache_write_tokens += u.cache_write_tokens.map_or_else(
+            || {
+                u128::from(u.cache_write_default_ttl_tokens.unwrap_or_default().get())
+                    + u128::from(u.cache_write_extended_ttl_tokens.unwrap_or_default().get())
+            },
+            |total| u128::from(total.get()),
+        );
         self.reasoning_tokens += u128::from(u.reasoning_tokens.unwrap_or_default().get());
         self.cost_usd = self
             .cost_usd
@@ -198,7 +202,6 @@ mod tests {
     use super::*;
     use crate::model::rate;
     use crate::snapshot::from_models_dev_value;
-    use verona_types::BilledTokens;
 
     const PRICES: Pricing = Pricing {
         input: rate(4.0),
@@ -272,6 +275,22 @@ mod tests {
         let mut counts = usage();
         counts.output_tokens = Some(BilledTokens::ZERO);
         assert_eq!(cost(rates, &counts), Some(3.0));
+    }
+
+    #[test]
+    fn a_cache_write_sum_beyond_u64_is_priced_as_u64_max() {
+        let maximum = BilledTokens::new(u64::MAX);
+        let mut counts = Usage {
+            input_tokens: Some(BilledTokens::ZERO),
+            output_tokens: Some(BilledTokens::ZERO),
+            cache_write_default_ttl_tokens: Some(maximum),
+            cache_write_extended_ttl_tokens: Some(maximum),
+            ..Usage::default()
+        };
+        let lower_bound = rate(6.0).cost(maximum);
+        assert_eq!(PRICES.token_cost_usd(&counts), lower_bound);
+        counts.cache_write_tokens = Some(maximum);
+        assert_eq!(PRICES.token_cost_usd(&counts), lower_bound);
     }
 
     #[test]

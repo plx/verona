@@ -12,6 +12,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use verona_catalog::model::ModelKind;
+use verona_types::BilledTokens;
 
 use crate::prefs::Params;
 
@@ -30,7 +31,7 @@ pub struct RoleRequirements {
     pub reasoning: bool,
     /// The model's context window must hold at least this many tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub min_context: Option<u64>,
+    pub min_context: Option<BilledTokens>,
 }
 
 impl RoleRequirements {
@@ -108,17 +109,17 @@ mod tests {
     fn union_takes_the_stricter_of_each_requirement() {
         let a = RoleRequirements {
             tools: true,
-            min_context: Some(100_000),
+            min_context: Some(BilledTokens::new(100_000)),
             ..RoleRequirements::default()
         };
         let b = RoleRequirements {
             vision: true,
-            min_context: Some(200_000),
+            min_context: Some(BilledTokens::new(200_000)),
             ..RoleRequirements::default()
         };
         let both = a.union(&b);
         assert!(both.tools && both.vision && !both.reasoning);
-        assert_eq!(both.min_context, Some(200_000));
+        assert_eq!(both.min_context, Some(BilledTokens::new(200_000)));
         assert_eq!(a.union(&RoleRequirements::default()), a);
     }
 
@@ -136,7 +137,10 @@ mod tests {
         assert_eq!(def.kind, ModelKind::Llm);
         assert_eq!(def.fallback, Some(RoleId::from("main")));
         assert!(def.requirements.tools);
-        assert_eq!(def.requirements.min_context, Some(64_000));
+        assert_eq!(
+            def.requirements.min_context,
+            Some(BilledTokens::new(64_000))
+        );
         assert_eq!(def.params.len(), 1);
     }
 
