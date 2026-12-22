@@ -5,9 +5,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Ownership
 
 - Owns shared test tooling: cassettes and replay, golden snapshots and
-  `Fixtures`, the scripted provider and simulation. A test helper that
-  several crates need lives here, or behind a `test-support` feature in a
-  lower crate this one cannot reach, never in a copy per crate (#756).
+  `Fixtures`, the scripted provider, simulation and `write_executable`.
+  A test helper that several crates need lives here, or behind a
+  `test-support` feature in a lower crate this one cannot reach, never in
+  a copy per crate (#756).
 - Some sources here compile only in other crates. `tests/e2e/` and
   `tests/decision-evaluation/contexts.rs` build as `verona-core` tests;
   `tests/decision-evaluation/runner.rs`, `tests/prompt-regressions/` and
