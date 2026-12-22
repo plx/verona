@@ -630,7 +630,7 @@ async fn vertex_context_limits_are_distinct_from_other_bad_requests_and_never_ec
             other => panic!("unexpected {model} error {other:?}"),
         };
         assert_eq!(detail.status, Some(400));
-        assert_eq!(detail.request_id.as_deref(), Some("req-context"));
+        assert_eq!(detail.request_id, Some("req-context".into()));
     }
 }
 
@@ -689,8 +689,9 @@ async fn failures_preserve_retry_information_without_echoing_or_retrying() {
             ProviderError::RateLimited {
                 detail,
                 retry_after,
+                ..
             } if status == 429 => {
-                assert_eq!(detail.request_id.as_deref(), Some("req-001"));
+                assert_eq!(detail.request_id, Some("req-001".into()));
                 assert_eq!(retry_after, Some(Duration::from_secs(3)));
             }
             ProviderError::InvalidRequest(detail) if status == 307 => {
@@ -742,7 +743,13 @@ fn transport_failures_keep_the_request_id_and_a_fixed_message() {
         request_id: Some("req-001".into()),
         ..ErrorDetail::new("Vertex transport failed")
     };
-    assert_eq!(error, ProviderError::Network(detail));
+    assert_eq!(
+        error,
+        ProviderError::Network {
+            detail,
+            should_retry: None
+        }
+    );
 }
 
 #[derive(Debug)]

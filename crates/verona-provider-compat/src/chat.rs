@@ -53,7 +53,7 @@ use verona_provider::{
     sse::decoded_stream,
 };
 use verona_types::{
-    AdapterId, InvalidEndpoint, ModelId,
+    AdapterId, InvalidEndpoint, ModelId, ProviderRequestId,
     endpoint::{ApiRoot, IntoEndpoint},
 };
 
@@ -245,7 +245,7 @@ impl ProviderAdapter for ChatClient {
                     Either::Right((result, _)) => result.map_err(http_error)?,
                 }
             };
-            let decoder = decode::Decoder::new(response.request_id().map(str::to_owned), local);
+            let decoder = decode::Decoder::new(response.request_id().cloned(), local);
             Ok(decoded_stream(
                 decoder,
                 response.into_byte_stream().map_err(http_error),
@@ -277,7 +277,7 @@ fn http_error(error: HttpError) -> ProviderError {
 fn classify(
     error: &Value,
     response: Option<&HttpStatusError>,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
 ) -> ProviderError {
     let code = error["code"]
         .as_str()
@@ -311,6 +311,9 @@ fn classify(
             response.retry_after,
             response.should_retry,
         ),
-        (_, None) => ProviderError::Server(detail),
+        (_, None) => ProviderError::Server {
+            detail,
+            should_retry: None,
+        },
     }
 }

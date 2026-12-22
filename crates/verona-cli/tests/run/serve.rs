@@ -3,6 +3,8 @@
 mod approval_timeout;
 #[path = "catalog_resume.rs"]
 pub(super) mod catalog_resume;
+#[path = "edit_epoch.rs"]
+mod edit_epoch;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "sandbox/network.rs"]
 mod egress_sandbox;

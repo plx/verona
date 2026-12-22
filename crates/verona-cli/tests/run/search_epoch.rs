@@ -73,7 +73,7 @@ pub(super) fn check(body: &Value) -> (bool, String) {
 }
 
 /// One answer: a call to the named tool, or the final text.
-type Step = Option<(&'static str, Value)>;
+pub(super) type Step = Option<(&'static str, Value)>;
 
 fn answer(step: usize, action: &Step, signature: Option<&str>) -> String {
     let (block, delta, reason) = match action {
@@ -97,7 +97,7 @@ fn answer(step: usize, action: &Step, signature: Option<&str>) -> String {
 
 /// Answers with `steps` in order, then with text. Each answer starts with a
 /// thinking block if `thinks`.
-async fn provider(thinks: bool, steps: Vec<Step>) -> MockServer {
+pub(super) async fn provider(thinks: bool, steps: Vec<Step>) -> MockServer {
     let server = MockServer::start().await;
     let next = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -131,20 +131,24 @@ pub(super) fn offer(body: &Value) -> Offer {
     }
 }
 
+/// How many thinking blocks a request replays.
+pub(super) fn thinking(body: &Value) -> usize {
+    body["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .flat_map(|message| message["content"].as_array().expect("content blocks"))
+        .filter(|block| block["type"] == "thinking")
+        .count()
+}
+
 async fn sent(server: &MockServer) -> Vec<Sent> {
     let requests = server.received_requests().await.expect("recorded requests");
     requests
         .iter()
         .map(|request| {
             let body: Value = request.body_json().expect("JSON request");
-            let thinking = body["messages"]
-                .as_array()
-                .expect("messages")
-                .iter()
-                .flat_map(|message| message["content"].as_array().expect("content blocks"))
-                .filter(|block| block["type"] == "thinking")
-                .count();
-            (offer(&body), thinking)
+            (offer(&body), thinking(&body))
         })
         .collect()
 }
@@ -162,7 +166,7 @@ pub(super) fn later_epochs(fixture: &Fixture, session: &str) -> Vec<(Value, usiz
         .collect()
 }
 
-async fn resume(fixture: &Fixture, url: &str, session: &str) {
+pub(super) async fn resume(fixture: &Fixture, url: &str, session: &str) {
     let output = fixture
         .subcommand(url, "sessions")
         .args(["resume", session, "--prompt", "Continue.", "--json"])
@@ -192,12 +196,26 @@ pub(super) async fn set_mode<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     session: &Value,
     mode: &str,
 ) {
-    let control = json!({"kind":"permission_mode","mode":mode});
+    set_control(
+        client,
+        id,
+        session,
+        json!({"kind":"permission_mode","mode":mode}),
+    )
+    .await;
+}
+
+pub(super) async fn set_control<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    client: &mut Client<R, W>,
+    id: u32,
+    session: &Value,
+    control: Value,
+) {
     client
         .send(
             id,
             "session/set_control",
-            json!({"session":session,"command_id":format!("mode-{id}"),"control":control}),
+            json!({"session":session,"command_id":format!("control-{id}"),"control":control}),
         )
         .await;
     client.until(|frame| frame["id"] == id).await;

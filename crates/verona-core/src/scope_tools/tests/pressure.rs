@@ -252,6 +252,7 @@ async fn blocked_closure(name: &str, args: Value, kind: ProposalKind) {
         .turn(Turn::error(ProviderError::Overloaded {
             detail: ErrorDetail::new("busy"),
             retry_after: Some(Duration::ZERO),
+            should_retry: None,
         }))
         .turn(
             Turn::new()

@@ -8,7 +8,7 @@ use verona_provider::{
     request::CanonicalRequest,
 };
 use verona_provider_anthropic::lower;
-use verona_types::ModelId;
+use verona_types::{ModelId, ProviderRequestId};
 
 use super::error::malformed;
 
@@ -119,7 +119,10 @@ fn check_media(blocks: &Value, images: &mut usize) -> Result<(), LowerError> {
 
 /// Each SDK chunk carries one JSON event. Reframe validated JSON as a
 /// single data line for the shared decoder, even when the chunk spans lines.
-pub(super) fn frame(payload: &[u8], request_id: Option<&str>) -> Result<Vec<u8>, ProviderError> {
+pub(super) fn frame(
+    payload: &[u8],
+    request_id: Option<&ProviderRequestId>,
+) -> Result<Vec<u8>, ProviderError> {
     let event: Value = serde_json::from_slice(payload).map_err(|_| malformed(request_id))?;
     if event["type"].as_str().is_none() {
         return Err(malformed(request_id));
@@ -152,7 +155,7 @@ mod tests {
     fn untyped_events_and_unsupported_media_fail_locally() {
         for payload in [b"{}".as_slice(), b"not-json"] {
             assert_eq!(
-                frame(payload, Some("request-1")),
+                frame(payload, Some(&"request-1".into())),
                 Err(ProviderError::malformed_stream(
                     "invalid Bedrock stream event",
                     Some("request-1".into())

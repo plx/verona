@@ -72,8 +72,10 @@ conversions to the client protocol.
   recorded without one.
   ([spec 13.1](../../docs/spec/data-model.md))
 - A request replays provider-bound content only under the `web_search` offer
-  that the content was produced under. `src/scheduler/web_search.rs` keeps an
-  earlier offer, and starts a new epoch when that offer is no longer allowed.
+  and the edit tools that the content was produced under. `select_tools`
+  (`src/scheduler/web_search.rs`) keeps an earlier choice, and starts a new
+  epoch when that choice is no longer allowed or the content comes from two of
+  them. Any new choice of tools per request goes through it.
   A request is never prepared with hosted search in plan mode or against a
   rule.
   ([spec 4.3](../../docs/spec/data-model.md#43-epochs-and-the-preamble),

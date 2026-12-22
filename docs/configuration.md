@@ -390,6 +390,8 @@ claude = "exact-replace"
 
 A family matches the model ID on a hyphen boundary after any provider prefix, such as `openai/`, and any platform prefix, such as the `us.anthropic.` of the Bedrock inference profile `us.anthropic.claude-sonnet-4-6`, so `claude` applies to that profile too. A more specific family such as `claude-opus` overrides `claude`. The longest matching family takes precedence over `default`. A patch can add, update, move or delete multiple files. Protected paths and permission rules apply to every source and destination. Read existing files before patching them.
 
+Some providers tie a model's reasoning to the tools it was offered. While Verona sends earlier reasoning back, it therefore keeps the edit tools that the reasoning was produced with. For example, with `claude-sonnet = "patch"`, a session that starts on a Sonnet model keeps `apply_patch` when you switch to an Opus model. The Opus model gets `edit` and `multi_edit` once none of that reasoning is left to send, for example after compaction. To use them right away, start a new session.
+
 ## Anthropic prompt cache
 
 Set `prompt_cache.anthropic_ttl` to `"5m"` (the default) or `"1h"` for the marked prefixes in Messages requests. This includes Claude on Amazon Bedrock and Vertex AI. Vertex AI rejects the one-hour lifetime for some Claude 3 models. The longer setting changes the lifetime and the provider’s cache-write price. Each request retains the lifetime that was actually sent.
@@ -558,10 +560,17 @@ instead, because the usage of the stopped request is unknown. Once an answer
 has started, the provider can still search until the answer ends.
 
 Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
-for recognized Opus, Sonnet and Haiku 4 and 5 models, with up to three
-searches per request. It selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+for recognized Opus and Haiku models from 4.5 on, Sonnet models from 4.6 on,
+Fable and Mythos 5 models and Mythos Preview, with up to three searches per
+request. It selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 for supported GPT models, including GPT-5.4 and GPT-6.2 Astra. Native
 results and citations retain their provider format when a session resumes.
+
+A session can continue on another provider after a hosted search, for
+example when Verona falls back to it. A provider with a different message
+format cannot read the search. It receives the text of the answer, but not
+the query, the results or the links of the citations. Those stay in the
+session.
 
 When hosted search is off or unavailable for the selected model or policy,
 Verona can offer the ordinary `web_search` tool. It sends one GET request
@@ -739,7 +748,7 @@ A role’s `effort` setting is checked against the selected Messages model befor
 | Sonnet 5.5 | Adaptive thinking, with the provider-specific `between_tools` alternative at low, medium or high effort. |
 | Opus 5, Haiku 5.5, Sonnet 5, Opus 4.7 and 4.8 | Adaptive thinking. Opus 5 and Haiku 5.5 allow disabled thinking at high effort or below. |
 | Sonnet 4.6 and Opus 4.6 | Adaptive or manual thinking. Both support summarized and omitted display. |
-| Claude 4.5 models, Opus 4.1, Opus 4 and Sonnet 4 | Supply a manual token budget to enable thinking. Opus 4.5 also accepts low, medium or high effort independently. |
+| Opus 4.5 and Haiku 4.5 | Supply a manual token budget to enable thinking. Opus 4.5 also accepts low, medium or high effort independently. |
 
 The models in the last row are the only ones that accept a conversation ending with an assistant turn (prefill), and they accept a forced tool choice, which Opus 5.6, Sonnet 5.6, Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 reject. [Prefill](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#putting-words-in-claudes-mouth) · [Forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use)
 

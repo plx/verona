@@ -17,7 +17,7 @@ use super::policy::{Policy, Strategy};
 use super::{Corpus, EvalError, Split, valid_id};
 use crate::backend::{DecisionBackend, DecisionError, DecisionResponse};
 use crate::question::{DEFAULT_STATE_CHARS, DecisionQuestion, DecisionState};
-use crate::subq::{SubqFailure, SubqObservation};
+use crate::subq::{SubqAttempt, SubqFailure, SubqObservation};
 
 #[cfg(test)]
 mod tests;
@@ -445,6 +445,42 @@ pub struct Observation<Id = String> {
     pub wire: Option<serde_json::Value>,
 }
 
+/// A [`SubqAttempt`] as the ledger stores it: the same keys and values in the
+/// same order, but with a digest in place of the provider's request id. The
+/// digest correlates attempts without publishing an id that can be traced to
+/// an account.
+#[derive(Serialize)]
+struct LedgerAttempt {
+    status: Option<u16>,
+    /// The digest of the id's text.
+    request_id: Option<Blake3Digest>,
+    elapsed: Duration,
+    failure: Option<SubqFailure>,
+    retry_after: Option<Duration>,
+    retry_in: Option<Duration>,
+}
+
+impl From<SubqAttempt> for LedgerAttempt {
+    fn from(attempt: SubqAttempt) -> Self {
+        let SubqAttempt {
+            status,
+            request_id,
+            elapsed,
+            failure,
+            retry_after,
+            retry_in,
+        } = attempt;
+        Self {
+            status,
+            request_id: request_id.map(|id| Blake3Digest::of(id.as_str().as_bytes())),
+            elapsed,
+            failure,
+            retry_after,
+            retry_in,
+        }
+    }
+}
+
 impl Job {
     /// Use any decision backend with identical question and answer validation.
     /// The deterministic baseline never invokes the backend. A different
@@ -530,11 +566,8 @@ impl<Id> Observation<Id> {
             record.tokens = Some((usage.input_tokens, usage.output_tokens));
             record.estimated_usd = Some(usage.estimated_normal_usd());
         }
-        for mut attempt in evidence.attempts {
-            // Retain correlation without publishing account-specific request IDs.
-            attempt.request_id = attempt
-                .request_id
-                .map(|id| Blake3Digest::of(id.as_bytes()).to_hex());
+        for attempt in evidence.attempts {
+            let attempt = LedgerAttempt::from(attempt);
             record.attempts.push(serde_json::to_value(attempt)?);
         }
         match evidence.result {

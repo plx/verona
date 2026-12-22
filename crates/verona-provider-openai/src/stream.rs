@@ -47,8 +47,8 @@ use verona_provider::{
     sse::{SseDecoder, SseEvent, decoded_stream},
 };
 use verona_types::{
-    AdapterId, BilledTokens, BindingNamespace, BlockIndex, OPENAI_ADAPTER, ServerToolCallId,
-    SummaryPartIndex,
+    AdapterId, BilledTokens, BindingNamespace, BlockIndex, OPENAI_ADAPTER, ProviderRequestId,
+    ServerToolCallId, SummaryPartIndex,
 };
 
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
@@ -64,7 +64,7 @@ enum Phase {
 #[derive(Debug, Default)]
 pub struct StreamDecoder {
     adapter: Option<AdapterId>,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     response_id: Option<String>,
     terminal_failure: Option<ProviderError>,
     phase: Phase,
@@ -157,7 +157,7 @@ impl StreamDecoder {
 
     /// Attach the HTTP request identifier to transport and protocol errors.
     #[must_use]
-    pub fn with_request_id(mut self, request_id: Option<String>) -> Self {
+    pub fn with_request_id(mut self, request_id: Option<ProviderRequestId>) -> Self {
         self.request_id = request_id;
         self
     }
@@ -208,10 +208,10 @@ impl StreamDecoder {
             return Ok(());
         }
         self.phase = Phase::Failed;
-        Err(ProviderError::Network(self.detail(
-            "Responses stream ended before its terminal event",
-            None,
-        )))
+        Err(ProviderError::Network {
+            detail: self.detail("Responses stream ended before its terminal event", None),
+            should_retry: None,
+        })
     }
 
     // jscpd:ignore-start each decoder's entry point wraps the shared decoded_stream, #831

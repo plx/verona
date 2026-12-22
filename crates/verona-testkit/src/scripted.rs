@@ -393,10 +393,11 @@ enum Ending {
 /// let calling = Turn::new().tool_call("call_1", "list", json!({"path": "."}));
 /// let cut_short = Turn::new()
 ///     .text("Half an ans")
-///     .fail(ProviderError::Network(ErrorDetail::new("reset")));
+///     .fail(ProviderError::Network { detail: ErrorDetail::new("reset"), should_retry: None });
 /// let rejected = Turn::error(ProviderError::Overloaded {
 ///     detail: ErrorDetail::new("busy"),
 ///     retry_after: None,
+///     should_retry: None,
 /// });
 /// # let _ = (thinking, calling, cut_short, rejected);
 /// ```
@@ -1335,7 +1336,10 @@ mod tests {
     }
 
     fn network() -> ProviderError {
-        ProviderError::Network(ErrorDetail::new("connection reset"))
+        ProviderError::Network {
+            detail: ErrorDetail::new("connection reset"),
+            should_retry: None,
+        }
     }
 
     #[test]
@@ -1614,6 +1618,7 @@ mod tests {
         let overloaded = ProviderError::Overloaded {
             detail: ErrorDetail::new("busy"),
             retry_after: Some(Duration::from_secs(2)),
+            should_retry: None,
         };
         let provider = one(Turn::error(overloaded.clone()));
         let events = events(&provider, &request()).await;

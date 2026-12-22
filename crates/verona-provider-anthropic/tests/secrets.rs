@@ -227,7 +227,7 @@ async fn secrets_stay_out_of_debug_output_and_logs() {
         panic!("expected an authentication error, got {failed:?}");
     };
     assert_eq!(detail.message, "invalid x-api-key");
-    assert_eq!(detail.request_id.as_deref(), Some("req_denied"));
+    assert_eq!(detail.request_id, Some("req_denied".into()));
 
     let shown = format!(
         "{client:?}\n{with_key:?}\n{with_token:?}\n{credentials:?}\n{bearer:?}\n\
