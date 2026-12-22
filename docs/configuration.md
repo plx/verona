@@ -539,8 +539,25 @@ returns up to eight untrusted titles, URLs and snippets. In default mode
 it requires approval or a matching allow rule. Plan mode denies the call.
 
 An error from hosted search does not trigger a second search through the
-API. Changing either setting disables search on resume for the old epoch.
+API. Changing either setting disables search when the session resumes.
 Start a new session to use the new settings.
+
+Some providers tie a model's reasoning to the tools it was offered. While
+Verona sends earlier reasoning back, it therefore keeps the search tool that
+the reasoning was produced with:
+
+- **Hosted search becomes available later:** the session does not gain it. For
+  example, a session that starts in plan mode has no hosted search after you
+  accept the plan, and a resumed session keeps the search tool it had. To use
+  hosted search, start a new session.
+- **Hosted search stops being allowed:** Verona withdraws it before the next
+  request. This happens when you enter plan mode, add an ask or deny rule that
+  can match `web_search`, change either setting before you resume, or switch to
+  a model without it. Verona copies the conversation into a new epoch of the
+  same session. The messages and tool results stay, but the earlier reasoning
+  and any Responses search items are no longer sent, and the provider bills the
+  whole context again. [Skill allowances](#skill-allowances) in use at that
+  point end. Leaving plan mode later does not bring hosted search back.
 
 ## Claude Code permission strings
 
@@ -601,7 +618,9 @@ A slash command listing a manual as a capability
 grants no additional skill permissions. The allowance applies to subsequent
 calls from the agent while that exact activation remains in
 context. Closing its scope ends the grant. A top-level activation can last
-for the session. On resume, removing your approval disables the allowance.
+for the session. [Withdrawing hosted search](#web-search) also ends it: the
+manual stays in context as a copy, and loading the skill again does not renew
+the allowance. On resume, removing your approval disables the allowance.
 Ask and deny rules, plan mode and path protections still apply. So does
 managed policy when a host sets it through `SchedulerConfig::rules`. The
 `verona` CLI has no managed settings source
