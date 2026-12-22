@@ -311,7 +311,7 @@ impl ModelCapabilities {
                 default_effort: High,
                 effort_cap_without_thinking: None,
             },
-            "claude-sonnet-4-5" | "claude-haiku-4-5" => Self {
+            "claude-haiku-4-5" => Self {
                 reasoning: Reasoning {
                     modes: Manual,
                     can_disable: true,
@@ -337,7 +337,7 @@ mod tests {
     use crate::{bedrock, family::ModelFamily};
 
     /// Every base id the table names.
-    const NAMED: [&str; 21] = [
+    const NAMED: [&str; 20] = [
         "claude-fable-5-2",
         "claude-mythos-5-2",
         "claude-fable-5-1",
@@ -357,7 +357,6 @@ mod tests {
         "claude-opus-4-6",
         "claude-sonnet-4-6",
         "claude-opus-4-5",
-        "claude-sonnet-4-5",
         "claude-haiku-4-5",
     ];
 
@@ -400,6 +399,8 @@ mod tests {
         for id in [
             "claude-3-7-sonnet",
             "claude-3-7-sonnet-20250219",
+            "claude-sonnet-4-5",
+            "claude-sonnet-4-5@20250929",
             "claude-opus-4-1",
             "claude-opus-4-1@20250805",
             "claude-opus-4",
