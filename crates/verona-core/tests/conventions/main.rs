@@ -42,7 +42,8 @@
 //!   written backend uses, including tests, and exact Cargo declarations.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
 //!   table of the root `GLOSSARY.md` is defined only in that row's files,
-//!   and the table matches the code.
+//!   and the table matches the code. Every backticked `crates/...` path in
+//!   the root and crate glossaries exists (#986).
 //!
 //! A rule whose code starts with `~` is measured but never enforced,
 //! because too many of its hits are false positives. The `report` test
@@ -375,6 +376,30 @@ fn the_glossary_types_table_matches_the_code() {
         .unwrap_or_else(|errors| panic!("the Types table does not parse:\n{}", errors.join("\n")));
     let root = load::workspace_root();
     let problems = glossary::stale(rows, &workspace().facts, |path| root.join(path).is_file());
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn the_glossaries_name_only_paths_that_exist() {
+    let root = load::workspace_root();
+    let mut files = vec![glossary::PATH.to_owned()];
+    // A crate without words of its own has no glossary.
+    files.extend(
+        workspace()
+            .facts
+            .deps
+            .keys()
+            .map(|name| format!("crates/{name}/{}", glossary::PATH))
+            .filter(|file| root.join(file).is_file()),
+    );
+    assert!(files.len() > 1, "found no crate glossary");
+    let mut problems = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(root.join(file)).expect("read a glossary");
+        problems.extend(glossary::missing_paths(file, &text, |path| {
+            root.join(path).exists()
+        }));
+    }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 

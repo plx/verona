@@ -16,9 +16,10 @@ to `verona-tools-fs`.
   Docker test that only CI's Linux job runs:
   `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`.
 - A tool that walks a tree builds its walker with
-  `IgnoreOptions::filtered_walk` and the call's `ToolContext::read_filter`, and
-  refuses an agent-ignored start. Today read, edit and write do not check the
-  agent ignore file (#745).
+  `IgnoreOptions::filtered_walk` and the call's `ToolContext::read_filter`.
+  Every tool that takes a path, a walk's start included, refuses one the agent
+  ignore file excludes with `IgnoreOptions::refuse_agent_ignored`, which checks
+  each symbolic link on the way.
 - `verona-core` picks behavior by tool name: the read-rule filter for `list`,
   `glob` and `grep` (`authorize`), path arguments (`tool_info`), the after-edit
   check (`changed_file`, `checks.rs`) and the file watch

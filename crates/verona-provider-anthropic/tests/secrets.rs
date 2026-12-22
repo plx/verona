@@ -294,7 +294,7 @@ fn check_diagnostics(logs: &str) {
             }),
             sending(MODEL),
             json!({
-                "message": "Anthropic Messages request failed", "model": MODEL, "kind": "server",
+                "message": "Anthropic Messages request failed", "model": MODEL, "kind": "overloaded",
                 "status": 503
             }),
             sending(MODEL),

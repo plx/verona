@@ -16,7 +16,9 @@
 //!
 //! Each section has a [`SectionScope`]. A [`SectionScope::HostOnly`]
 //! section, such as [`SANDBOX`], is read only from host settings, and the
-//! loader warns when a project or checkout-local file sets it.
+//! loader warns when a project or checkout-local file sets it. A
+//! [`SectionScope::Trusted`] section, such as [`HOOKS`], takes effect from
+//! those two files only in a trusted checkout.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -42,14 +44,27 @@ pub struct SectionSpec {
 /// The scope describes how the section's owner reads it; the loader does
 /// not filter values by scope. It warns instead when a project or
 /// checkout-local file sets a [`SectionScope::HostOnly`] section (see
-/// [`crate::load::WarningKind::HostOnlySection`]).
+/// [`crate::load::WarningKind::HostOnlySection`]). The command line asks
+/// for checkout trust when either file sets a [`SectionScope::Trusted`]
+/// section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SectionScope {
-    /// Every layer can set the section, subject to its owner's own rules:
-    /// executable settings such as `[hooks]` need a trusted checkout, and
-    /// an owner may take individual keys, such as `lsp.tools`, from host
-    /// settings only.
+    /// Every layer can set the section, subject to its owner's own rules
+    /// for single keys: allow rules and a wider default mode in
+    /// `[permissions]` need a trusted checkout, and
+    /// `instructions.external_imports` comes from host settings only.
     Any,
+    /// Every layer can set the section, but the owner ignores what the
+    /// project file and the checkout-local file set until the host trusts
+    /// the checkout ([`crate::load::Config::workspace_trusted`]). Use this
+    /// scope for a section that runs commands or starts servers and that a
+    /// repository may supply.
+    ///
+    /// Trust makes those two files count, which it never does for a
+    /// [`SectionScope::HostOnly`] section, so the loader does not warn
+    /// about them. An owner may still take single keys, such as
+    /// `lsp.tools`, from host settings only.
+    Trusted,
     /// The owner reads the section only from
     /// [`crate::load::Config::host_settings`], so the project file and the
     /// checkout-local file cannot set it, even in a trusted checkout.
@@ -57,8 +72,12 @@ pub enum SectionScope {
 }
 
 impl SectionScope {
-    /// Whether a value that `layer` sets for a section of this scope takes
-    /// effect.
+    /// Whether a value that `layer` sets for a section of this scope can
+    /// take effect.
+    ///
+    /// Trust is decided for a checkout, not for a layer, so
+    /// [`SectionScope::Trusted`] admits every layer, as
+    /// [`SectionScope::Any`] does. The section's owner checks the trust.
     ///
     /// ```
     /// use verona_config::layer::Layer;
@@ -67,11 +86,12 @@ impl SectionScope {
     /// assert!(SectionScope::HostOnly.admits(Layer::Personal));
     /// assert!(!SectionScope::HostOnly.admits(Layer::Project));
     /// assert!(SectionScope::Any.admits(Layer::Local));
+    /// assert!(SectionScope::Trusted.admits(Layer::Local));
     /// ```
     #[must_use]
     pub fn admits(self, layer: Layer) -> bool {
         match self {
-            Self::Any => true,
+            Self::Any | Self::Trusted => true,
             Self::HostOnly => crate::load::is_host_layer(layer),
         }
     }
@@ -167,7 +187,7 @@ builtin_sections! {
     pub const CHECKS: SectionSpec = SectionSpec {
         name: "checks",
         owner: "verona-core",
-        scope: SectionScope::Any,
+        scope: SectionScope::Trusted,
         summary: "Check commands to run after file edits.",
     };
 
@@ -175,7 +195,7 @@ builtin_sections! {
     pub const HOOKS: SectionSpec = SectionSpec {
         name: "hooks",
         owner: "verona-hooks",
-        scope: SectionScope::Any,
+        scope: SectionScope::Trusted,
         summary: "Lifecycle handlers and their execution limits.",
     };
 
@@ -191,7 +211,7 @@ builtin_sections! {
     pub const LSP: SectionSpec = SectionSpec {
         name: "lsp",
         owner: "verona-lsp",
-        scope: SectionScope::Any,
+        scope: SectionScope::Trusted,
         summary: "Language server commands and file detection.",
     };
 
@@ -247,7 +267,7 @@ builtin_sections! {
     pub const MCP: SectionSpec = SectionSpec {
         name: "mcp",
         owner: "verona-mcp",
-        scope: SectionScope::Any,
+        scope: SectionScope::Trusted,
         summary: "MCP server transports, enablement and tool filters.",
     };
 
@@ -495,6 +515,22 @@ mod tests {
             Layer::ALL
                 .into_iter()
                 .all(|layer| SectionScope::Any.admits(layer))
+        );
+    }
+
+    #[test]
+    fn the_sections_that_run_code_need_a_trusted_checkout() {
+        let trusted: Vec<&str> = BUILTIN_SECTIONS
+            .iter()
+            .filter(|spec| spec.scope == SectionScope::Trusted)
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(trusted, ["checks", "hooks", "lsp", "mcp"]);
+        // A layer does not know whether its checkout is trusted.
+        assert!(
+            Layer::ALL
+                .into_iter()
+                .all(|layer| SectionScope::Trusted.admits(layer))
         );
     }
 
