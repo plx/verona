@@ -119,13 +119,13 @@ fn check_media(blocks: &Value, images: &mut usize) -> Result<(), LowerError> {
 
 /// Each SDK chunk carries one JSON event. Reframe validated JSON as a
 /// single data line for the shared decoder, even when the chunk spans lines.
-pub(super) fn frame(payload: &[u8]) -> Result<Vec<u8>, ProviderError> {
-    let event: Value = serde_json::from_slice(payload).map_err(|_| malformed())?;
+pub(super) fn frame(payload: &[u8], request_id: Option<&str>) -> Result<Vec<u8>, ProviderError> {
+    let event: Value = serde_json::from_slice(payload).map_err(|_| malformed(request_id))?;
     if event["type"].as_str().is_none() {
-        return Err(malformed());
+        return Err(malformed(request_id));
     }
     let mut data = b"data: ".to_vec();
-    serde_json::to_writer(&mut data, &event).map_err(|_| malformed())?;
+    serde_json::to_writer(&mut data, &event).map_err(|_| malformed(request_id))?;
     data.extend_from_slice(b"\n\n");
     Ok(data)
 }
@@ -140,7 +140,7 @@ mod tests {
         fn a_chunk_preserves_arbitrary_text_in_one_event(text in "(?s).{0,384}") {
             let payload = json!({"type":"content_block_delta","delta":{"type":"text_delta","text":text}});
             let json = serde_json::to_vec_pretty(&payload).unwrap();
-            let data = frame(&json).unwrap();
+            let data = frame(&json, None).unwrap();
             let mut parser = SseParser::new();
             let events = parser.feed(&data).collect::<Vec<_>>();
             assert_eq!(events.len(), 1);
@@ -150,8 +150,15 @@ mod tests {
 
     #[test]
     fn untyped_events_and_unsupported_media_fail_locally() {
-        assert!(frame(b"{}").is_err());
-        assert!(frame(b"not-json").is_err());
+        for payload in [b"{}".as_slice(), b"not-json"] {
+            assert_eq!(
+                frame(payload, Some("request-1")),
+                Err(ProviderError::malformed_stream(
+                    "invalid Bedrock stream event",
+                    Some("request-1".into())
+                ))
+            );
+        }
         let image = json!({"type":"image","source":{"type":"base64","data":"AAAA"}});
         let mut count = 19;
         check_media(&json!([image]), &mut count).unwrap();

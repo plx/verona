@@ -639,6 +639,61 @@ pub(crate) mod tests {
         }
     }
 
+    // Both sinks once hid these built-in names as `unknown` (#1193).
+    #[test]
+    fn registered_archive_skill_and_script_tools_keep_their_names_in_both_sinks() {
+        use crate::init::{LogConfig, LogFormat, tests::capture};
+        use serde_json::json;
+
+        let tools = [
+            "archive_load",
+            "archive_search",
+            "load_skill",
+            "run_script",
+            "script_tools",
+        ];
+        let ids = SequentialIdGen::new();
+        let ended = Ended::default();
+        let config = LogConfig {
+            stderr: Some(LogFormat::Json),
+            ..LogConfig::default()
+        };
+        let log = capture(&config, None, || {
+            let exporter = ended.exporter();
+            let mut writer =
+                Writer::for_session(Some(&exporter), ids.next_id(), tools.into_iter()).unwrap();
+            for tool in tools {
+                let id = ids.next_id();
+                writer.commit(
+                    Batch(vec![
+                        Change::Requested {
+                            id,
+                            request: ObjectRef::of(b"request"),
+                            attempt: None,
+                            invocation: None,
+                        },
+                        Change::Settled(id, Outcome::Ok),
+                    ]),
+                    |_| Some(serde_json::to_vec(&json!({ "name": tool })).unwrap()),
+                );
+            }
+        });
+
+        let logged: Vec<serde_json::Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let mut spans = ended.take();
+        assert_eq!(spans.pop().unwrap().name, "invoke_agent verona");
+        assert_eq!([logged.len(), spans.len()], [tools.len(); 2]);
+        for ((tool, event), span) in tools.into_iter().zip(&logged).zip(&spans) {
+            assert_eq!(event["span"]["operation_name"], tool);
+            assert_eq!(event["span"]["kind"], "tool");
+            assert_eq!(span.name, format!("execute_tool {tool}"));
+            assert_eq!(attribute(span, "gen_ai.tool.name"), Some(tool.into()));
+        }
+    }
+
     fn check_tree([chat, op, work, root]: [&SpanData; 4], parent: &str, expected: [&str; 3]) {
         let [_, model_label, tool_label] = expected;
         assert_eq!(root.name, "invoke_agent verona");

@@ -299,6 +299,41 @@ async fn invalid_handshake_and_provider_status_do_not_echo_bodies_or_follow_redi
 }
 
 #[tokio::test]
+async fn a_refused_upgrade_maps_like_any_other_rejected_request() {
+    for (status, header, kind) in [
+        ("403 Forbidden", "X-Should-Retry: true", "auth"),
+        ("408 Request Timeout", "X-Test: 1", "network"),
+        ("409 Conflict", "X-Test: 1", "server"),
+        ("426 Upgrade Required", "X-Test: 1", "invalid_request"),
+        ("426 Upgrade Required", "X-Should-Retry: true", "overloaded"),
+        (
+            "429 Too Many Requests",
+            "X-Should-Retry: false",
+            "invalid_request",
+        ),
+        ("500 Internal Server Error", "X-Test: 1", "server"),
+        ("501 Not Implemented", "X-Test: 1", "invalid_request"),
+        ("503 Service Unavailable", "X-Test: 1", "overloaded"),
+        (
+            "503 Service Unavailable",
+            "X-Should-Retry: false",
+            "invalid_request",
+        ),
+    ] {
+        let reply = format!(
+            "HTTP/1.1 {status}\r\n{header}\r\nX-Request-Id: r1\r\nRetry-After: 13\r\nContent-Length: 0\r\n\r\n"
+        );
+        let error = reject(&reply).await;
+        assert_eq!(error.kind(), kind, "{status} {header}");
+        let detail = error.detail().expect("a detail");
+        assert_eq!(detail.status, status[..3].parse().ok());
+        assert_eq!(detail.request_id.as_deref(), Some("r1"));
+        let hint = (kind == "overloaded").then_some(Duration::from_secs(13));
+        assert_eq!(error.retry_after(), hint, "{status} {header}");
+    }
+}
+
+#[tokio::test]
 async fn a_refused_upgrade_measures_its_retry_after_date_from_the_client_clock() {
     // Thirty seconds after the client's clock, and long before the system's.
     let clock = verona_types::time::ManualClock::new(Timestamp::from_unix_secs(784_111_747));

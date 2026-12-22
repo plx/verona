@@ -188,14 +188,19 @@ async fn reject(p: Provider, response: ResponseTemplate, timeout: Duration) -> F
         .probe(&server.uri(), || NOW, timeout)
         .await
         .expect_err("must fail");
-    assert_eq!(
-        server
-            .received_requests()
-            .await
-            .expect("recorded requests")
-            .len(),
-        1
-    );
+    let received = server
+        .received_requests()
+        .await
+        .expect("recorded requests")
+        .len();
+    if failure == Failure::Timeout {
+        // The timeout also covers sending the request. On a loaded machine it
+        // can pass before the server reads the request, so none may arrive. A
+        // second one would be a retry.
+        assert!(received <= 1, "received {received} requests");
+    } else {
+        assert_eq!(received, 1);
+    }
     failure
 }
 

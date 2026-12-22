@@ -23,8 +23,9 @@
 //!
 //! The filter is chosen from the first of these that is present:
 //!
-//! 1. [`LogConfig::filter`], directives that a binary derives from its
-//!    command-line flags, such as `verona_core=debug,info`.
+//! 1. [`LogConfig::filter`], directives that the binary chose, such as
+//!    `verona_core=debug,info`. They come from its command-line flags or its
+//!    own default level. A blank value counts as absent.
 //! 2. The [`LOG_ENV_VAR`] environment variable, then `RUST_LOG`, as
 //!    [`env_directives`] reads them. A value that is empty, only whitespace,
 //!    or not valid Unicode counts as unset.
@@ -242,7 +243,9 @@ impl Redact for SecretList {
     }
 }
 
-/// Logging configuration, normally filled in from flags and config files.
+/// Logging configuration, which a binary fills in from its own command-line
+/// flags. [`LOG_ENV_VAR`] and then [`FALLBACK_ENV_VAR`] set the filter only
+/// when [`LogConfig::filter`] is `None` or blank.
 ///
 /// A trace directive can show a [size summary](ContentSummary). The raw
 /// content switch and emitter were retired together (#908, #1074).
@@ -266,15 +269,17 @@ impl Redact for SecretList {
 /// ```
 #[derive(Clone, Debug)]
 pub struct LogConfig {
-    /// Filter directives from a command-line flag. These win over everything
-    /// else.
+    /// Filter directives that the binary chose, such as a level from its
+    /// flags or its own default level. They win over the environment
+    /// variables, so a binary that wants its default to yield to them checks
+    /// [`env_directives`] first.
     pub filter: Option<String>,
     /// The stderr format, or `None` to write nothing to stderr.
     pub stderr: Option<LogFormat>,
     /// Force ANSI colour on or off for human stderr output. `None` detects a
     /// terminal and honours `NO_COLOR`.
     pub ansi: Option<bool>,
-    /// An optional file that receives every line too.
+    /// An optional file that receives every line, whether or not stderr does.
     pub file: Option<FileSink>,
     /// A hook applied to every line before it is written.
     pub redactor: Option<Arc<dyn Redact>>,

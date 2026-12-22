@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use verona_content::item::{Item, Role};
 use verona_core::session::{Session, SessionEnv};
+use verona_permissions::provenance::TOOL_NOTICE;
 use verona_tokens::estimator::{EstimatorRegistry, TokenizerFamily};
+use verona_tokens::heuristic::MESSAGE_OVERHEAD_TOKENS;
 use verona_types::MediaType;
 
 const GOAL: &str = "Check the local greeting report.";
@@ -574,8 +576,9 @@ async fn exercise_scope(text_first: bool) {
         .expect("archived revision");
     let earlier = inspect(&fixture, &session, &["context", "--revision", revision]).await;
     assert!(earlier["entries"].to_string().contains(EVIDENCE));
+    check_result_costs(&earlier, after_denial);
 
-    let (scopes, display) = check_views(&fixture, &session, &calls[0]).await;
+    let (scopes, display) = check_views(&fixture, &session, &calls[0], &messages[4]).await;
     let resumed = timeout(
         DEADLINE,
         fixture
@@ -602,12 +605,50 @@ async fn exercise_scope(text_first: bool) {
     check_closed(&last["messages"]);
     assert_eq!(inspect(&fixture, &session, &archived).await, input);
     assert_eq!(
-        check_views(&fixture, &session, &calls[0]).await,
+        check_views(&fixture, &session, &calls[0], &messages[4]).await,
         (scopes, display)
     );
 }
 
-async fn check_views(fixture: &Fixture, session: &str, opening: &str) -> (Value, String) {
+/// What a context view should estimate for a tool result: the text the
+/// model received, the untrusted-output notice included, plus the message
+/// framing.
+fn sent_cost(context: &Value, result: &Value) -> u64 {
+    let family = TokenizerFamily::new(context["estimator"].as_str().expect("estimator name"));
+    let estimator = EstimatorRegistry::default()
+        .estimator(&family)
+        .expect("known estimator");
+    let texts = result["content"].as_array().expect("result blocks");
+    assert_eq!(texts[0]["text"], TOOL_NOTICE);
+    texts
+        .iter()
+        .map(|block| {
+            let text = block["text"].as_str().expect("text block");
+            estimator.count_text(text).tokens.get()
+        })
+        .fold(MESSAGE_OVERHEAD_TOKENS, u64::saturating_add)
+}
+
+fn check_result_costs(context: &Value, messages: &Value) {
+    let mut checked = Vec::new();
+    for row in context["entries"].as_array().expect("context entries") {
+        let block = &row["content"]["content"][0];
+        if block["type"] == "tool_result" {
+            let id = block["call_id"].as_str().expect("answered call");
+            let sent = result_for(messages, id);
+            assert_eq!(row["estimated_tokens"], sent_cost(context, sent), "{id}");
+            checked.push(id);
+        }
+    }
+    assert_eq!(checked, ["open", "search", "draft"]);
+}
+
+async fn check_views(
+    fixture: &Fixture,
+    session: &str,
+    opening: &str,
+    closed: &Value,
+) -> (Value, String) {
     let scopes = inspect(fixture, session, &["scopes"]).await;
     let attempts = scopes["attempts"].as_array().expect("attempts");
     assert_eq!(attempts.len(), 1);
@@ -629,14 +670,10 @@ async fn check_views(fixture: &Fixture, session: &str, opening: &str) -> (Value,
         attempt["attempt"]["id"]
     );
     assert_eq!(selected["entry"]["outcome_id"], attempt["outcome"]["id"]);
-    let family = TokenizerFamily::new(context["estimator"].as_str().expect("estimator name"));
-    let estimator = EstimatorRegistry::default()
-        .estimator(&family)
-        .expect("known estimator");
-    let raw = selected["content"].as_str().expect("raw projection");
+    // The result answers the call that opened the scope.
     assert_eq!(
         selected["estimated_tokens"],
-        estimator.count_text(raw).tokens.get()
+        sent_cost(&context, result_for(closed, "open"))
     );
     let display = check_display(fixture, session, attempt, selected).await;
     (scopes, display)

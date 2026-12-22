@@ -16,12 +16,14 @@ mod scripts;
 mod skills;
 mod spill_reader;
 mod tool_search;
+mod web_search;
 mod web_summary;
 
 mod patch;
 
 pub(crate) use skills::install_skill_tool;
 pub(crate) use spill_reader::install_spill_reader;
+pub(crate) use web_search::{ChangedOffer, SentOffers};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,7 +66,7 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
 use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
-use verona_types::{AdapterId, McpDescriptionId, PermissionMode, ToolCallId};
+use verona_types::{McpDescriptionId, PermissionMode, ToolCallId};
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
@@ -269,6 +271,7 @@ impl Pending<'_> {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ToolGrant {
     pub(crate) remembered_tool_rule: RememberedRule,
 }
@@ -291,6 +294,25 @@ struct Authorization<'a> {
     /// compile.
     #[serde(skip_serializing_if = "Option::is_none")]
     argument_validation_skipped: Option<&'a str>,
+}
+
+/// The part of a recorded [`Decision`] that says what happened to the call.
+///
+/// It leaves out the rule that matched. That rule is evidence here and
+/// authorizes nothing, and one from a newer version can hold a field that
+/// this version refuses to read (#1227).
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct RecordedDecision {
+    pub(crate) effect: Effect,
+    pub(crate) tool: String,
+}
+
+/// The part of a recorded [`ApprovalOutcome`] that says who answered and how,
+/// without the remembered rule, for the reason [`RecordedDecision`] gives.
+#[derive(Deserialize)]
+pub(crate) struct RecordedApproval {
+    pub(crate) decision: verona_permissions::approval::ApprovalDecision,
+    pub(crate) source: verona_permissions::approval::ApprovalSource,
 }
 
 #[derive(Serialize)]
@@ -491,33 +513,6 @@ impl TurnPolicy {
 }
 
 impl AgentLoop {
-    pub(crate) fn select_web_search(
-        &self,
-        request: &mut CanonicalRequest,
-        adapter: &AdapterId,
-    ) -> Result<(), LoopError> {
-        let Some(search) = self.setup.preamble.web_search else {
-            return Ok(());
-        };
-        if !self.setup.tools.contains(WEB_SEARCH) {
-            request
-                .preamble
-                .tools
-                .retain(|tool| tool.spec.name() != WEB_SEARCH);
-            return Ok(());
-        }
-        let permitted = if search.hosted() && self.permission_mode()? != PermissionMode::Plan {
-            let paths = self.tool_paths().map_err(ScheduleError::from)?;
-            Matcher::new(&self.tool_rules()?, self.rule_path_bases(paths.as_deref()))
-                .map_err(ScheduleError::from)?
-                .permits_hosted(WEB_SEARCH)
-        } else {
-            false
-        };
-        search.select(request, adapter, permitted);
-        Ok(())
-    }
-
     /// Sets the rules, approver and limits for subsequent tool batches.
     pub fn set_scheduler(&mut self, config: SchedulerConfig) {
         self.approval_shadow = config.approval_shadow.clone().map(shadow::Queue::new);
@@ -938,6 +933,10 @@ impl AgentLoop {
                 .store()
                 .get(grant.permits_ref.as_digest())
                 .map_err(SessionError::from)?;
+            // A grant only allows, so one that no branch can read adds nothing
+            // and its calls ask again. That covers the one-time permit of a
+            // sandbox retry, and a grant from a newer version with a field
+            // that could narrow it (#1227). The session stays usable.
             if let Ok(rule) = serde_json::from_slice::<ToolGrant>(&object.bytes) {
                 rule.remembered_tool_rule.apply(&mut rules);
             } else if let Ok(grant) =

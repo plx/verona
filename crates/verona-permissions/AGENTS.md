@@ -30,6 +30,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `Rule`, `RememberedRule` and the trust record are stored: a new field is
   `#[serde(default)]`. `ApprovalFiles::persist` blocks on a file lock, so
   async code calls it from `spawn_blocking`.
+- Keep `deny_unknown_fields` on `Rule`, each of its parts and
+  `RememberedRule`: an ignored field can widen an allow rule. Code that only
+  reports a recorded decision reads it without the rule, as
+  `RecordedDecision` does (`crates/verona-core/src/scheduler.rs`).
 - A new `RememberScope`, `Layer` or `ApprovalSource` variant also changes
   its `verona-protocol` mirror and the `verona-core` conversions.
 - Keep the Claude tool groups in `crates/verona-permissions/src/claude.rs`.

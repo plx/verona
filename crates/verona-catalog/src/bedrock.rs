@@ -19,12 +19,14 @@ const FOUNDATION_IDS: &[&str] = &[
     "anthropic.claude-fable-5-2",
     "anthropic.claude-fable-5-1",
     "anthropic.claude-fable-5",
+    "anthropic.claude-opus-5-6",
     "anthropic.claude-opus-5-5",
     "anthropic.claude-opus-5",
     "anthropic.claude-opus-4-8",
     "anthropic.claude-opus-4-7",
     "anthropic.claude-opus-4-6-v1",
     "anthropic.claude-opus-4-5-20251101-v1:0",
+    "anthropic.claude-sonnet-5-6",
     "anthropic.claude-sonnet-5-5",
     "anthropic.claude-sonnet-5",
     "anthropic.claude-sonnet-4-6",
@@ -99,6 +101,18 @@ mod tests {
             claude("claude-opus-4-6").unwrap().deployment,
             "anthropic.claude-opus-4-6-v1"
         );
+        for messages in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            for prefix in ["", "global.", "us."] {
+                let deployment = &format!("{prefix}anthropic.{messages}");
+                assert_eq!(
+                    claude(deployment),
+                    Some(Claude {
+                        deployment,
+                        messages
+                    })
+                );
+            }
+        }
         assert!(claude("other.claude-opus-4-6").is_none());
         assert!(claude("unknown.anthropic.claude-sonnet-4-6").is_none());
         assert!(claude("us.claude-sonnet-4-6").is_none());
