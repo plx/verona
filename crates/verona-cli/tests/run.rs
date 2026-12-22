@@ -468,7 +468,7 @@ async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
 #[tokio::test]
 async fn provider_failure_returns_a_structured_result_and_exit_one() {
     let server = MockServer::start().await;
-    Mock::given(method("POST")).respond_with(ResponseTemplate::new(401).set_body_json(json!({"type":"error","error":{"type":"authentication_error","message":"Fixture rejected the key."}}))).mount(&server).await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(401).set_body_json(json!({"type":"error","error":{"type":"authentication_error","message":"Fixture rejected \u{1b}[2J\u{9b}\u{202e}é."}}))).mount(&server).await;
     let out = Fixture::new().run(&server.uri(), "json").await;
     assert_eq!(out.status.code(), Some(1));
     let result: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -477,9 +477,14 @@ async fn provider_failure_returns_a_structured_result_and_exit_one() {
         result["error"]
             .as_str()
             .unwrap()
-            .contains("Fixture rejected")
+            .contains("Fixture rejected \u{1b}[2J\u{9b}\u{202e}é.")
     );
-    assert!(!String::from_utf8_lossy(&out.stderr).contains("fixture-only-key"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(r"Fixture rejected \u001B[2J\u009B\u202Eé."),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("fixture-only-key"));
 }
 
 #[test]

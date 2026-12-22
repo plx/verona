@@ -56,6 +56,12 @@ Run `verona config show` for the merged TOML. To see which file, environment var
 
 All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces, dots or `=`, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the `=` that ends the key. An argument that is not `KEY=VALUE` is a usage error, which leaves the argument out. For an [unknown key](#unknown-keys) set with `-c`, the message from `validate` names the key and the `flags` layer without the value. An error about a wrong value can quote it. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
 
+A file in a checkout can hold characters that control a terminal or change
+the direction of the text around them. These commands, `verona doctor` and
+configuration errors show such a character as an escape, for example
+`\u001B`. The output of `show` is still TOML with the same values, and
+`--json` output still holds the original values.
+
 ### Unknown keys
 
 Verona never uses a key that it does not know. `verona config validate`
