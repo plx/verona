@@ -557,6 +557,10 @@ allowed, or if your message or a notice from Verona comes first, because the
 provider would reject the request. If hosted search went away while a turn was
 paused, a notice tells the model.
 
+If you interrupt an answer that already has a finished call to one of your
+tools, the finished part of that answer stays in the conversation. This
+includes the results of a finished search.
+
 ## Claude Code permission strings
 
 Use Claude Code rule strings in the `allow`, `ask` and `deny` arrays of a Verona configuration file. You can combine them with structured `permissions.rules`. All three use the same matcher, where denying a call takes precedence over asking, and asking takes precedence over allowing. Project and checkout-local files can restrict calls. A host-controlled layer or an explicitly trusted checkout can supply an allowance.
