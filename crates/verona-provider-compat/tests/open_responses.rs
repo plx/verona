@@ -97,6 +97,7 @@ fn portable_history_preserves_roles_and_uses_only_the_deployments_options() {
     assert_eq!(dialect, WireDialect::Responses);
     assert_eq!(dialect.extras_key(&client.info().id).as_str(), "lab");
     let frozen = client.lower(&request).unwrap();
+    assert_eq!(frozen.adapter.version, "open-responses-v2");
     assert_eq!(frozen.unaccounted_sources(&request).len(), 0);
     let wire = body(&frozen);
     assert_eq!(wire["store"], false);

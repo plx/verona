@@ -13,7 +13,8 @@ const WARNING: &str = "Private logging is enabled. All observers can see private
 /// This entry point takes neither an arbitrary writer nor a custom line hook.
 /// Services, file logging and library hosts must use strict privacy instead.
 ///
-/// Use only in a standalone CLI before starting any workers. Any prior
+/// Use only in a standalone CLI before any other work can log. Runtime
+/// threads that have had no work yet do no harm (#1181). Any prior
 /// default dispatcher, even a temporary one, rules out disclosure. Every
 /// observer must be trusted. The CLI must write the fixed warning to
 /// stderr even under quiet filters, returning any failure to this function.
