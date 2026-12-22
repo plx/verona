@@ -48,11 +48,19 @@
 //! and any other error in the stream is [`Server`](ProviderError::Server). A
 //! request that the SDK could not sign is [`Auth`](ProviderError::Auth). A
 //! timeout or a failed connection is [`Network`](ProviderError::Network).
+//!
+//! `RateLimited` and `Overloaded` carry the delay that the response names.
+//! `x-amz-retry-after`, a whole number of milliseconds, wins. The AWS SDK
+//! reads no other header for this. Without a valid one, the adapter reads
+//! the headers that
+//! [`parse_retry_after`](verona_provider::http::parse_retry_after) does and
+//! measures a date against its clock ([`Bedrock::with_clock`]). It reports
+//! the delay as sent and leaves any limit to the caller's retry policy.
 
 mod error;
 mod messages;
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use aws_sdk_bedrockruntime::{
     Client, Config, config::retry::RetryConfig, operation::RequestId, primitives::Blob,
@@ -70,7 +78,10 @@ use verona_provider::{
     request::CanonicalRequest,
 };
 use verona_provider_anthropic::{lower, stream::StreamDecoder};
-use verona_types::ModelId;
+use verona_types::{
+    ModelId,
+    time::{Clock, SystemClock},
+};
 
 /// A Bedrock runtime client for Anthropic Messages requests.
 ///
@@ -78,7 +89,10 @@ use verona_types::ModelId;
 /// credentials. Registration cooldowns stay local because a credential
 /// chain may change accounts without changing the configured endpoint.
 #[derive(Clone)]
-pub struct Bedrock(Client);
+pub struct Bedrock {
+    client: Client,
+    clock: Arc<dyn Clock>,
+}
 
 impl fmt::Debug for Bedrock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -102,7 +116,18 @@ impl Bedrock {
             .behavior_version_latest()
             .retry_config(RetryConfig::disabled())
             .build();
-        Self(Client::from_conf(config))
+        Self {
+            client: Client::from_conf(config),
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    /// Reads the wall-clock time from `clock` instead of the system's. The
+    /// adapter measures a `retry-after` date against it.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     async fn open(
@@ -125,7 +150,7 @@ impl Bedrock {
             )));
         }
         let send = self
-            .0
+            .client
             .invoke_model_with_response_stream()
             .model_id(request.model.as_str())
             .content_type("application/json")
@@ -135,7 +160,7 @@ impl Bedrock {
         let output = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            output = send => output.map_err(|e| error::opening(&e))?,
+            output = send => output.map_err(|e| error::opening(&e, self.clock.now()))?,
         };
         let request_id = output.request_id().map(str::to_owned);
         let decoder = StreamDecoder::new().with_request_id(request_id.clone());

@@ -7457,6 +7457,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "verona-config",
  "verona-model",
  "verona-provider",
  "verona-types",

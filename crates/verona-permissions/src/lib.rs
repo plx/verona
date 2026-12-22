@@ -11,4 +11,5 @@ pub mod paths;
 pub mod provenance;
 pub mod remember;
 pub mod rule;
+pub mod section;
 pub mod trust;

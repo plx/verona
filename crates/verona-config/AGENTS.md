@@ -11,6 +11,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   variables into a child whose environment it cleared.
   `verona-instructions` takes its values from its caller. The snapshot
   is `EnvSnapshot` (`src/env_snapshot.rs`).
+- Owns `FileLock` (`crates/verona-config/src/lock.rs`), which releases an
+  advisory file lock. Wrap a `File` in it as soon as you lock it.
 - `verona-store` owns the names inside a project directory
   (`crates/verona-store/src/layout.rs`); name none of them here.
 

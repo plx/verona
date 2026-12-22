@@ -7,6 +7,13 @@ to `verona-config`.
   `Schema::register`, with its owner and summary, and is read through its
   `SectionSpec`. `just config-reference` regenerates the table in
   `docs/configuration.md`. ([GLOSSARY.md](GLOSSARY.md))
+- An unknown key in a section gets a message. An owner that decodes the
+  section refuses it. An owner that looks up single keys lists them in
+  `SectionSpec::known_keys` (`src/schema.rs`), so that the loader warns, or
+  refuses the rest itself, as `check_keys` does for `[permissions]`
+  (`crates/verona-permissions/src/section.rs`). The test
+  `no_section_accepts_an_unknown_key_without_a_message`
+  (`crates/verona-cli/tests/config/sections.rs`) checks each section.
 - Callers keep the `ConfigError::Invalid` that `Config::section` returns, which
   names the key, the file and the line. Use `ConfigError::redact_value` for
   sensitive input. Today some callers, including the credential check in

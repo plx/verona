@@ -9,6 +9,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use verona_config::lock::FileLock;
 use verona_model::id::{IdGen, ObjectRef, SessionId, SystemIdGen};
 use verona_provider::http::{BodyError, HttpClient, HttpError};
 use verona_types::{
@@ -172,6 +173,21 @@ impl CatalogCache {
         validate(&bytes)
     }
 
+    /// Takes the lock that one refresh holds, or fails at once.
+    fn lock(&self) -> Result<FileLock, RefreshError> {
+        fs::create_dir_all(&self.dir)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join("refresh.lock"))?;
+        lock.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => RefreshError::Busy,
+            TryLockError::Error(error) => RefreshError::Io(error),
+        })?;
+        Ok(FileLock::new(lock))
+    }
+
     /// Fetches and validates the full response before atomically replacing
     /// the cache. When supplied, `max_age` skips the fetch for a fresh, valid
     /// cache: one modified less than `max_age` before the cache's clock
@@ -188,16 +204,7 @@ impl CatalogCache {
         url: &str,
         max_age: Option<Duration>,
     ) -> Result<Loaded, RefreshError> {
-        fs::create_dir_all(&self.dir)?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.dir.join("refresh.lock"))?;
-        lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => RefreshError::Busy,
-            TryLockError::Error(error) => RefreshError::Io(error),
-        })?;
+        let _lock = self.lock()?;
         let destination = self.dir.join(CACHE_FILE);
         let now = self.clock.now();
         if let Some(max_age) = max_age
@@ -438,6 +445,30 @@ mod tests {
         assert_eq!(cache.load().unwrap().source, Source::Bundled);
         first.await.unwrap();
         assert_eq!(cache.load().unwrap().source, Source::Cached);
+    }
+
+    #[tokio::test]
+    async fn an_inherited_descriptor_cannot_keep_the_next_refresh_busy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = CatalogCache::new(tmp.path());
+        let server = MockServer::start().await;
+        let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(feed(1)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let owner = cache.lock().unwrap();
+        // Model a launch between fork and exec without depending on its timing.
+        let inherited = owner.file().try_clone().unwrap();
+        assert!(matches!(
+            cache.refresh(&http, &server.uri(), None).await,
+            Err(RefreshError::Busy)
+        ));
+        drop(owner);
+        let refreshed = cache.refresh(&http, &server.uri(), None).await.unwrap();
+        assert_eq!(refreshed.source, Source::Fetched);
+        drop(inherited);
     }
 
     #[test]

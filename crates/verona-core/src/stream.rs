@@ -194,7 +194,10 @@ pub(crate) fn completed(stop: &event::StopReason) -> InvocationOutcome {
 }
 
 pub(crate) fn failure_info(failure: &InvocationFailure) -> ErrorInfo {
-    if matches!(failure, InvocationFailure::ToolTimeout) {
+    if matches!(
+        failure,
+        InvocationFailure::ToolTimeout | InvocationFailure::SearchWithdrawn
+    ) {
         return ErrorInfo::new(ErrorKind::Internal, failure.to_string());
     }
     let mut info = ErrorInfo::new(ErrorKind::Provider, failure.to_string());
