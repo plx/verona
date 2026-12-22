@@ -33,8 +33,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   root, never the working directory (PR #487).
 - `project_key`, `ProjectSource::project_id` and their hash contexts name
   every user's directories; `project_key_is_stable` pins them.
-- A `VERONA_*` variable read directly or set for a child goes in
-  `RESERVED_ENV_VARS` (`crates/verona-config/src/layer.rs`).
+- Keep a variable that a host layer names in `credentials.<provider>.env`
+  out of the environment layer (`provider_key_vars` in
+  `crates/verona-config/src/load.rs`). Ignore that list in project and
+  checkout-local files, or a repository could switch off a user's setting.
 - Keep each provider override as a parsed `HttpEndpoint<ApiRoot>` or its
   error in `crates/verona-config/src/env_snapshot.rs`. Apply the caller's
   policy with `EnvSnapshot::base_url` and discard rejected values.
