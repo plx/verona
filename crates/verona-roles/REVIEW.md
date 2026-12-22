@@ -11,6 +11,13 @@ definitions, provider preferences and the resolver.
   serve its role is an error, the requirements of every role down the
   fallback chain apply, and a model the catalog does not know serves only
   a role with no requirements.
+- A data policy rules out a model before the model is chosen, for a
+  preference, its `policy_substitute` and a session override alike. A
+  checkout's value may only be stricter (`check_data_policies`,
+  `src/config.rs`), an unknown value is an error, and a model without a record
+  is never allowed silently. The skip reason names the setting.
+  `anthropic_alone_serves_every_role_with_zero_data_retention`
+  (`src/defaults.rs`) keeps the built-in preferences usable. (#1258)
 - A change to `defaults/roles.toml` updates the built-in roles table in
   [docs/roles.md](../../docs/roles.md#built-in-roles). Every model it names
   stays in the bundled catalog, not deprecated and fit for its role (tests

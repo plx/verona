@@ -66,6 +66,7 @@ pub fn builtin_table() -> Result<Table, toml::de::Error> {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::time::Duration;
 
     use toml::Value;
     use verona_catalog::anthropic::{EffortLevels, Reasoning};
@@ -76,8 +77,8 @@ mod tests {
     use verona_types::{ModelId, ProviderId, ReasoningEffort, RoleId};
 
     use super::*;
-    use crate::prefs::{ProviderPreferences, ProviderPriority};
-    use crate::resolve::{ModelInfo, Resolver, ResolverInput};
+    use crate::prefs::{ProviderPreferences, ProviderPriority, RetentionPolicy};
+    use crate::resolve::{ModelCatalog, ModelInfo, Resolver, ResolverInput};
     use crate::role::RoleDef;
 
     /// Reads the resolver's input from merged configuration, in the shape
@@ -205,26 +206,28 @@ mod tests {
                 prefs.default.is_none(),
                 "{provider} sets a default preference, which would bypass every fallback"
             );
-            for (role_id, pref) in &prefs.roles {
+            let named = prefs.roles.iter().flat_map(|(role_id, pref)| {
+                let models = std::iter::once(&pref.model).chain(&pref.policy_substitute);
+                models.map(move |model| (role_id, pref, model))
+            });
+            for (role_id, pref, named) in named {
                 let role = input
                     .roles
                     .get(role_id)
                     .unwrap_or_else(|| panic!("{provider} prefers an undefined role {role_id}"));
-                let model = catalog.get(provider, &pref.model).unwrap_or_else(|| {
-                    panic!("{provider}/{} is not in the bundled catalog", pref.model)
-                });
+                let model = catalog
+                    .get(provider, named)
+                    .unwrap_or_else(|| panic!("{provider}/{named} is not in the bundled catalog"));
                 assert_eq!(
-                    model.id.as_str(),
-                    pref.model.as_str(),
-                    "{provider}/{} is an alias; name the model by its id",
-                    pref.model
+                    &model.id, named,
+                    "{provider}/{named} is an alias; name the model by its id"
                 );
                 assert!(
                     !model.is_deprecated(),
                     "{provider}/{} is deprecated",
                     model.id
                 );
-                let info = catalog_table(&catalog)[&(provider.clone(), pref.model.clone())];
+                let info = catalog_table(&catalog)[&(provider.clone(), named.clone())];
                 let unmet = info.unmet(role.kind, &role.requirements);
                 assert!(
                     unmet.is_empty(),
@@ -261,6 +264,66 @@ mod tests {
             // The Messages adapter refuses an effort that the model lacks.
             let reasoning = Reasoning::for_model(model).expect("a capability entry");
             assert_eq!(reasoning.efforts, EffortLevels::All, "{role}: {model}");
+            if let Some(substitute) = &pref.policy_substitute {
+                let reasoning = Reasoning::for_model(substitute.as_str()).expect("an entry");
+                assert_eq!(reasoning.efforts, EffortLevels::All, "{role}: {substitute}");
+            }
+        }
+    }
+
+    /// The bundled catalog, with its records of data retention.
+    struct Recorded(Catalog);
+
+    impl ModelCatalog for Recorded {
+        fn model_info(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelInfo> {
+            let key = (provider.clone(), model.clone());
+            catalog_table(&self.0).get(&key).copied()
+        }
+
+        fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {
+            self.0.data_retention(provider, model)
+        }
+    }
+
+    #[test]
+    fn anthropic_alone_serves_every_role_with_zero_data_retention() {
+        let catalog = Recorded(bundled_catalog());
+        let anthropic = ProviderId::from("anthropic");
+        let available = BTreeSet::from([anthropic.clone()]);
+        let mut input = builtin_input();
+        let standard: BTreeMap<_, _> = input
+            .roles
+            .keys()
+            .map(|role| {
+                let choice = Resolver::new(&input, &available, &catalog).resolve(role);
+                (role.clone(), choice.expect("served"))
+            })
+            .collect();
+        input
+            .providers
+            .get_mut(&anthropic)
+            .expect("Anthropic has preferences")
+            .data_policy
+            .retention = RetentionPolicy::Zero;
+        let resolver = Resolver::new(&input, &available, &catalog);
+        for (role, standard) in &standard {
+            let zero = resolver
+                .resolve(role)
+                .unwrap_or_else(|err| panic!("{role}: {err}"));
+            // Each role keeps its own preference, with its effort.
+            assert_eq!(&zero.served_by, role);
+            assert_eq!(zero.settings, standard.settings, "{role}");
+            assert_eq!(
+                catalog.data_retention(&anthropic, &zero.model),
+                Some(Duration::ZERO),
+                "{role}: {}",
+                zero.model
+            );
+            if role.as_str() == "main" {
+                assert_eq!(zero.model.as_str(), "claude-opus-5-5");
+            } else {
+                assert_eq!(zero.model, standard.model, "{role}");
+            }
         }
     }
 

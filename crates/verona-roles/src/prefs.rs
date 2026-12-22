@@ -7,11 +7,23 @@
 //! roles it does not list. The provider priority order decides which
 //! provider's preference is tried first, globally or for one role. Session
 //! overrides pin a role to a provider and model at runtime.
+//!
+//! # Data policy
+//!
+//! A provider's [`DataPolicy`] states what the provider may do with the user's
+//! data (#1258). The resolver chooses no model that the policy rules out. The
+//! policy has one property, how long the provider keeps data. Another one,
+//! such as use for training or the region of processing, would be a field of
+//! [`DataPolicy`] with its own line in [`DataPolicy::looser_key`] and its own
+//! [`SkipReason`](crate::resolve::SkipReason).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use verona_config::layer::KeyPath;
+use verona_config::schema::PROVIDERS;
 use verona_types::{ModelId, ProviderId, ReasoningEffort, RoleId};
 
 /// A request parameter value, such as a temperature or an output limit.
@@ -59,6 +71,10 @@ pub struct Settings {
 pub struct RolePreference {
     /// The model that serves the role on this provider.
     pub model: ModelId,
+    /// The model to use instead, at the same effort and with the same
+    /// parameters, when the provider's [`DataPolicy`] rules out `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_substitute: Option<ModelId>,
     /// The reasoning effort to request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ReasoningEffort>,
@@ -72,8 +88,94 @@ impl RolePreference {
     pub fn new(model: impl Into<ModelId>) -> Self {
         Self {
             model: model.into(),
+            policy_substitute: None,
             effort: None,
             params: Params::new(),
+        }
+    }
+}
+
+/// How long a provider keeps the prompts and output of the user's
+/// organization.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RetentionPolicy {
+    /// As long as the provider's standard terms say. Every model is allowed.
+    #[default]
+    Standard,
+    /// The organization has zero data retention. A model that the provider
+    /// serves only with retention is ruled out, and so is a model without a
+    /// record in [`Catalog::data_retention`].
+    ///
+    /// [`Catalog::data_retention`]: verona_catalog::model::Catalog::data_retention
+    Zero,
+}
+
+/// What a provider may do with the data of the user's organization.
+///
+/// A project can only make the policy of the user's own layers stricter, which
+/// [`load_roles`](crate::config::load_roles) checks.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DataPolicy {
+    /// How long the provider keeps prompts and output.
+    pub retention: RetentionPolicy,
+    /// Models that the provider serves to this organization with zero data
+    /// retention, whatever the catalog records, because the provider has
+    /// approved it. Each is named as `model` in a preference names it.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub zero_retention_models: BTreeSet<ModelId>,
+}
+
+impl DataPolicy {
+    /// The key of the policy's table inside a provider's table.
+    const TABLE: &str = "data_policy";
+    /// The key of [`Self::retention`].
+    pub const RETENTION: &str = "retention";
+    /// The key of [`Self::zero_retention_models`].
+    pub const ZERO_RETENTION_MODELS: &str = "zero_retention_models";
+
+    /// The configuration key `name` of the policy for `provider`, such as
+    /// `providers.anthropic.data_policy.retention`.
+    #[must_use]
+    pub fn key(provider: &ProviderId, name: &str) -> KeyPath {
+        PROVIDERS.key([provider.as_str(), Self::TABLE, name])
+    }
+
+    /// Whether nothing is ruled out.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether the policy allows a model that the provider serves with
+    /// `retention`, or that has no record of it.
+    #[must_use]
+    pub fn allows_retention(&self, model: &ModelId, retention: Option<Duration>) -> bool {
+        match self.retention {
+            RetentionPolicy::Standard => true,
+            RetentionPolicy::Zero => {
+                retention == Some(Duration::ZERO) || self.zero_retention_models.contains(model)
+            }
+        }
+    }
+
+    /// The key in this policy that allows a model which `host` rules out, or
+    /// `None` when this policy is at least as strict.
+    #[must_use]
+    pub fn looser_key(&self, host: &Self) -> Option<&'static str> {
+        if self.retention < host.retention {
+            Some(Self::RETENTION)
+        } else if host.retention == RetentionPolicy::Zero
+            && !self
+                .zero_retention_models
+                .is_subset(&host.zero_retention_models)
+        {
+            Some(Self::ZERO_RETENTION_MODELS)
+        } else {
+            None
         }
     }
 }
@@ -110,6 +212,9 @@ pub struct ProviderPreferences {
     /// The preference for any role not listed in `roles`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<RolePreference>,
+    /// What the provider may do with the user's data.
+    #[serde(skip_serializing_if = "DataPolicy::is_default")]
+    pub data_policy: DataPolicy,
 }
 
 impl ProviderPreferences {
@@ -235,6 +340,50 @@ mod tests {
                 .for_role(&RoleId::from("main"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn only_a_policy_that_allows_another_model_is_looser() {
+        let policy = |text: &str| toml::from_str::<DataPolicy>(text).expect("policy parses");
+        let standard = policy("");
+        let zero = policy("retention = 'zero'");
+        let one = policy("retention = 'zero'\nzero_retention_models = ['a']");
+        let two = policy("retention = 'zero'\nzero_retention_models = ['a', 'b']");
+        for (project, host, expected) in [
+            (&standard, &standard, None),
+            (&zero, &standard, None),
+            // The host allows every model, so an exception allows no more.
+            (&two, &standard, None),
+            (&one, &two, None),
+            (&zero, &two, None),
+            (&standard, &zero, Some("retention")),
+            (&standard, &two, Some("retention")),
+            (&one, &zero, Some("zero_retention_models")),
+            (&two, &one, Some("zero_retention_models")),
+        ] {
+            assert_eq!(
+                project.looser_key(host),
+                expected,
+                "{project:?} over {host:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_data_policy_is_rejected() {
+        for text in [
+            "data_policy = { retention = 'none' }",
+            "data_policy = { retention = 0 }",
+            "data_policy = { training = 'never' }",
+        ] {
+            assert!(
+                toml::from_str::<ProviderPreferences>(text).is_err(),
+                "{text}"
+            );
+        }
+        // Preferences without a policy keep their serialized form.
+        let plain = toml::to_string(&ProviderPreferences::default()).expect("serializes");
+        assert_eq!(plain, "");
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub use health::{HealthChange, HealthFailure, ProviderCooldown};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use verona_catalog::model::{Catalog, CatalogError, Modality};
@@ -453,6 +454,10 @@ impl ModelCatalog for RoleProviders {
             vision: found.modalities.accepts(&Modality::Image),
             context_window: Some(found.context_window.get()),
         })
+    }
+
+    fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {
+        self.catalog.data_retention(provider, model)
     }
 }
 

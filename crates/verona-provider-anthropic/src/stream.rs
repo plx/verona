@@ -664,7 +664,7 @@ impl StreamDecoder {
         let detail = ErrorDetail {
             message: message.to_owned(),
             status: None,
-            code: error_code(kind, field("details")).map(str::to_owned),
+            code: error_code(kind, field("details"), message).map(str::to_owned),
             request_id,
         };
         class.unwrap_or(Class::Server).error(detail, None)

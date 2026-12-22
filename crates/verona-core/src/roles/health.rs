@@ -109,9 +109,7 @@ impl HealthChange {
         if record.interrupted || record.partial.is_some() {
             return None;
         }
-        let InvocationFailure::Provider(error) = reason else {
-            return None;
-        };
+        let error = reason.provider_error()?;
         let cause = match error {
             _ if HealthFailure::account_quota(error) => HealthFailure::AccountQuota,
             ProviderError::Admission(RateLimitError::WaitExpired(_)) => HealthFailure::RateLimited,

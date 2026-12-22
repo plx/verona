@@ -500,7 +500,8 @@ impl HeadlessProviders {
             model: model.clone(),
             reasons,
         };
-        if known {
+        // A policy refuses an uncataloged model that the role itself would take.
+        if known || refused.reasons.iter().any(|(_, r)| r.is_data_policy()) {
             return Err(refused.into());
         }
         // An available provider refuses an uncataloged model only because the

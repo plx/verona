@@ -75,10 +75,21 @@
 //! current models: the response stops with
 //! [`ContextWindowExceeded`](verona_provider::event::StopReason::ContextWindowExceeded).
 //!
+//! # Data retention
+//!
+//! An organization with zero data retention gets an `invalid_request_error`
+//! for a model that Anthropic serves only with retention
+//! ([data retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)).
+//! The API has no code for it, so the message is read for one phrase, and the
+//! error gets the code [`DATA_RETENTION_REQUIRED`]. For the Claude Mythos
+//! models the API sends a `not_found_error` instead, which can also mean that
+//! the organization has no access to the model. That error stays as it is.
+//!
 //! # Detail
 //!
 //! Every mapped error carries an [`ErrorDetail`] with the API's message and
-//! a code: the error's `details.error_code` when it has one, such as
+//! a code: [`DATA_RETENTION_REQUIRED`] as above, the error's
+//! `details.error_code` when it has one, such as
 //! `enforced_spend_limit_reached` on a 429 for a monthly spend cap, and
 //! otherwise `error.type`. An error response adds its HTTP status and the
 //! request id from the `request-id` header, or from the body's `request_id`
@@ -115,7 +126,7 @@
 use std::time::Duration;
 
 use serde_json::Value;
-use verona_provider::error::{ErrorDetail, ProviderError};
+use verona_provider::error::{DATA_RETENTION_REQUIRED, ErrorDetail, ProviderError};
 use verona_provider::http::{HttpError, HttpStatusError};
 
 use crate::wire::ErrorResponse;
@@ -124,6 +135,11 @@ use verona_types::error::ErrorChain;
 /// The phrase in the message of an `invalid_request_error` whose input is
 /// longer than the model's context window.
 const PROMPT_TOO_LONG: &str = "prompt is too long";
+
+/// The phrase in the message of an `invalid_request_error` for a model that
+/// the organization's data retention does not allow, as documented on
+/// 22 December 2026.
+const NEEDS_DATA_RETENTION: &str = "must have data retention enabled";
 
 /// The [`ErrorDetail::code`] of a request over the API's size limit in bytes:
 /// the API's `request_too_large` error type, kept when the body lacks it.
@@ -260,7 +276,7 @@ pub fn map_status_error(response: &HttpStatusError) -> ProviderError {
     let details = parsed
         .as_ref()
         .and_then(|body| body.error.extra.get("details"));
-    let code = error_code(kind, details)
+    let code = error_code(kind, details, &message)
         .map(str::to_owned)
         .or_else(|| (status == 413).then(|| REQUEST_TOO_LARGE.to_owned()));
     let request_id = response.request_id.clone().or_else(|| {
@@ -349,10 +365,19 @@ pub(crate) fn classify(
     }
 }
 
-/// The [`ErrorDetail::code`] of an error object with type `kind` and
-/// `details`: the details' `error_code` when there is one, and otherwise the
-/// type.
-pub(crate) fn error_code<'a>(kind: Option<&'a str>, details: Option<&'a Value>) -> Option<&'a str> {
+/// The [`ErrorDetail::code`] of an error object with type `kind`, `details`
+/// and `message`: [`DATA_RETENTION_REQUIRED`] when the message says so, the
+/// details' `error_code` when there is one, and otherwise the type.
+pub(crate) fn error_code<'a>(
+    kind: Option<&'a str>,
+    details: Option<&'a Value>,
+    message: &str,
+) -> Option<&'a str> {
+    if kind.map(AnthropicErrorType::parse) == Some(AnthropicErrorType::InvalidRequest)
+        && message.contains(NEEDS_DATA_RETENTION)
+    {
+        return Some(DATA_RETENTION_REQUIRED);
+    }
     details
         .and_then(|details| details.get("error_code"))
         .and_then(Value::as_str)
@@ -547,6 +572,16 @@ mod tests {
             "rate_limited",
             "enforced_spend_limit_reached",
         ));
+        let no_retention = "In order to access this model, your organization or workspace must \
+                            have data retention enabled.";
+        for (status, kind, code) in [
+            (400, "invalid_request_error", DATA_RETENTION_REQUIRED),
+            // Only the documented type has the meaning.
+            (404, "not_found_error", "not_found_error"),
+        ] {
+            let error = json!({"type": kind, "message": no_retention});
+            cases.push((status, error, "invalid_request", code));
+        }
 
         for (status, error, expected, code) in cases {
             let (from_response, from_stream) = both_ways(status, &error);

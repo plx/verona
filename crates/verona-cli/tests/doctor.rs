@@ -130,6 +130,49 @@ fn healthy_install_resolves_every_role_offline_and_keeps_secrets_out_of_both_for
 }
 
 #[test]
+fn a_role_says_which_model_the_data_policy_rules_out_and_why() {
+    const REASON: &str = "claude-opus-5-6 needs 30-day data retention, which \
+        providers.anthropic.data_policy.retention = \"zero\" rules out unless \
+        providers.anthropic.data_policy.zero_retention_models lists the model";
+    let setup = Setup::new();
+    let doctor = |config: &[&str], expected| {
+        let mut command = setup.doctor();
+        command.env("ANTHROPIC_API_KEY", "fixture");
+        for value in config {
+            command.args(["-c", value]);
+        }
+        report(&mut command, expected)
+    };
+    let zero = "providers.anthropic.data_policy.retention=zero";
+    let checks = doctor(&[], 0);
+    assert_eq!(
+        check(&checks, "role.main")["message"],
+        "anthropic / claude-opus-5-6 (role main)"
+    );
+    let checks = doctor(&[zero], 0);
+    let main = check(&checks, "role.main");
+    assert_eq!(main["status"], "ok");
+    assert_eq!(
+        main["message"],
+        format!("anthropic / claude-opus-5-5 (role main). {REASON}")
+    );
+    assert_eq!(
+        check(&checks, "role.title")["message"],
+        "anthropic / claude-haiku-5-5 (role title)"
+    );
+    let fable = "providers.anthropic.roles.main.policy_substitute=claude-fable-5-2";
+    let checks = doctor(&[zero, fable], 1);
+    let main = check(&checks, "role.main");
+    assert_eq!(main["status"], "failed");
+    let message = main["message"].as_str().expect("message");
+    assert!(message.contains(REASON), "{message}");
+    assert!(
+        message.contains("claude-fable-5-2 needs 30-day"),
+        "{message}"
+    );
+}
+
+#[test]
 fn doctor_reports_the_missing_host_sandbox_worker() {
     let setup = Setup::new();
     setup.user_file("sandbox.enabled = true\n");

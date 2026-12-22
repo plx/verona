@@ -22,7 +22,7 @@ use verona_credentials::resolve::{CredentialError, CredentialResolver, Credentia
 use verona_model::id::{EventId, IdGen, SystemIdGen};
 use verona_roles::{
     config::{RolesConfig, load_roles},
-    resolve::Resolver,
+    resolve::{Resolver, Trace},
 };
 use verona_store::layout::{catalog_file, objects_dir, objects_staging_dir, sessions_dir};
 use verona_types::error::ErrorChain;
@@ -441,20 +441,25 @@ fn check_roles(
     let resolver = Resolver::new(&roles.input, available, &catalog);
     for role in roles.input.roles.keys() {
         let name = format!("role.{role}");
+        // The policy can change the choice, so give its reasons either way.
+        let with_policy = |message: String, trace: &Trace| {
+            trace
+                .data_policy_reasons()
+                .iter()
+                .fold(message, |text, reason| format!("{text}. {reason}"))
+        };
         match resolver.resolve(role) {
-            Ok(choice) => report.add(
-                name,
-                Status::Ok,
-                format!(
+            Ok(choice) => {
+                let message = format!(
                     "{} / {} (role {})",
                     choice.provider, choice.model, choice.served_by
-                ),
-                None,
-            ),
+                );
+                report.add(name, Status::Ok, with_policy(message, &choice.trace), None);
+            }
             Err(err) => report.failed(
                 name,
-                err,
-                "Check the provider credentials, model preferences and role requirements.",
+                with_policy(err.to_string(), err.trace()),
+                "Check the provider credentials, model preferences, data policies and role requirements.",
             ),
         }
     }

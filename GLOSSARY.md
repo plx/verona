@@ -753,6 +753,11 @@ See [Add a diagnostic](docs/logging.md) for the contributor workflow.
   derived from the journal and rebuilt from it, such as the session state
   (`crates/verona-model/src/state.rs`), the store's projection tables
   (`crates/verona-store/src/projections.rs`) and the project catalog.
+- **Retention**: how long a context entry stays on the path (`Retention`,
+  `crates/verona-model/src/entry.rs`); or data retention, how long a provider
+  keeps prompts and output to serve a model (`Catalog::data_retention`,
+  `crates/verona-catalog/src/model.rs`), and the user's policy on it
+  (`RetentionPolicy`, `crates/verona-roles/src/prefs.rs`).
 - **Role**: the author of an item, `user`, `assistant` or `system` (`Role`,
   `crates/verona-content/src/item.rs`, with other `Role` enums in
   `crates/verona-provider-anthropic/src/wire.rs` and
@@ -826,10 +831,12 @@ defined once, in its module docs.
   SDK credentials.
 - [`verona-catalog`](crates/verona-catalog/GLOSSARY.md): model entry, model
   kind, limits, features, pricing, snapshot, overrides, catalog cache, frozen
-  catalog, base model id, model capabilities, reasoning capabilities.
+  catalog, base model id, model capabilities, data retention, reasoning
+  capabilities.
 - [`verona-roles`](crates/verona-roles/GLOSSARY.md): role definition, role
-  kind, requirements, fallback chain, preference, provider priority, session
-  override, params, effort, resolution, availability and model info.
+  kind, requirements, fallback chain, preference, data policy, provider
+  priority, session override, params, effort, resolution, availability and
+  model info.
 - [`verona-decision`](crates/verona-decision/GLOSSARY.md): decision model,
   decision point, question and state, answer and confidence, decision mode
   and threshold, resolution and escalation, backend, approval evaluation.
