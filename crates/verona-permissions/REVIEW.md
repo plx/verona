@@ -29,6 +29,12 @@ to `verona-permissions`.
   which replay reads back. The trust record JSON
   (`<state>/workspace-trust/<project key>.json`) is stored too. A new field
   has `#[serde(default, skip_serializing_if = ..)]`.
+- `Rule`, each struct or struct variant inside it and `RememberedRule` have
+  `deny_unknown_fields`, because an ignored field can only make an allow rule
+  wider (#1227). A new part of a rule has it too, with a case in
+  `an_unknown_field_in_a_rule_or_a_part_of_one_is_an_error` (`src/rule.rs`).
+  A PR that adds a field says that older versions refuse a configuration
+  that uses it and ignore a stored grant that has it.
 - A new variant of `RememberScope`, `Layer` or `ApprovalSource` also
   changes its `verona-protocol` mirror and the conversions in `verona-core`.
   Today the protocol-to-permissions `RememberScope` match in `answer`

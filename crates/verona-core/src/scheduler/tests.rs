@@ -8,6 +8,7 @@ mod refusals;
 mod scripts;
 mod search;
 mod shadow_capture;
+mod stored_grants;
 mod web_deadline;
 
 use std::sync::Mutex;
