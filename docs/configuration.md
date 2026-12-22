@@ -520,6 +520,15 @@ rules and the managed ceiling apply only when a host that embeds Verona
 sets them through `SchedulerConfig::rules`. Managed policy is tracked in
 [#138](https://github.com/plx/verona/issues/138).
 
+Verona checks the mode and the rules before every send, also before a retry.
+If you enter plan mode while a request that offers hosted search still waits
+for a retry, for a [rate limit](roles.md#provider-rate-limits) or for its
+answer to start, Verona stops it and sends a new request without hosted
+search. With a token or cost
+[budget](user-guide.md#set-spending-and-time-limits), the run stops there
+instead, because the usage of the stopped request is unknown. Once an answer
+has started, the provider can still search until the answer ends.
+
 Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
 for recognized Opus, Sonnet and Haiku 4 and 5 models, with up to three
 searches per request. It selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
@@ -558,6 +567,13 @@ the reasoning was produced with:
   and any Responses search items are no longer sent, and the provider bills the
   whole context again. [Skill allowances](#skill-allowances) in use at that
   point end. Leaving plan mode later does not bring hosted search back.
+
+Claude can also leave a search unfinished, when it pauses a long turn or calls
+one of your tools at the same time. The next request normally finishes that
+search. Verona drops the unfinished search if hosted search is no longer
+allowed, or if your message or a notice from Verona comes first, because the
+provider would reject the request. If hosted search went away while a turn was
+paused, a notice tells the model.
 
 ## Claude Code permission strings
 

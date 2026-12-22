@@ -23,7 +23,7 @@ mod patch;
 
 pub(crate) use skills::install_skill_tool;
 pub(crate) use spill_reader::install_spill_reader;
-pub(crate) use web_search::{ChangedOffer, SentOffers};
+pub(crate) use web_search::{SearchChange, SentOffers};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -147,6 +147,9 @@ pub enum ScheduleError {
     /// The diagnostics notice template could not be rendered.
     #[error("could not render diagnostic notice")]
     DiagnosticNotice(#[source] verona_prompt::template::TemplateError),
+    /// The notice that ends a paused hosted search could not be rendered.
+    #[error("could not render web search notice")]
+    SearchNotice(#[source] verona_prompt::template::TemplateError),
     /// A permission rule could not be compiled.
     #[error(transparent)]
     Rules(#[from] MatcherError),
