@@ -25,8 +25,7 @@ use verona_roles::{
     resolve::Resolver,
 };
 use verona_store::layout::{catalog_file, objects_dir, objects_staging_dir, sessions_dir};
-use verona_types::error::ErrorChain;
-use verona_types::{ByteSize, ProviderId};
+use verona_types::{ByteSize, ProviderId, error::ErrorChain, escape::Escaped};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -106,19 +105,19 @@ pub(crate) fn run(args: &DoctorArgs, mut out: impl Write + Send + 'static) -> an
 
 fn write_report(report: &Report, json: bool, out: &mut impl Write) -> anyhow::Result<Exit> {
     if json {
-        serde_json::to_writer_pretty(&mut *out, report)?;
-        writeln!(out)?;
+        crate::config::write_json(out, report)?;
     } else {
+        // A name or message can quote a file from an untrusted checkout.
         for check in &report.checks {
             writeln!(
                 out,
                 "[{}] {}: {}",
                 check.status.label(),
-                check.name,
-                check.message
+                Escaped::line(&check.name),
+                Escaped::line(&check.message)
             )?;
             if let Some(fix) = &check.fix {
-                writeln!(out, "  {fix}")?;
+                writeln!(out, "  {}", Escaped::line(fix))?;
             }
         }
     }
