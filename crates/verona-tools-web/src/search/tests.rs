@@ -78,6 +78,12 @@ fn only_supported_adapters_with_a_surviving_approved_tool_offer_native_search() 
             "claude-sonnet-4-5-20250929",
             Some("web_search_20250305"),
         ),
+        ("anthropic", "claude-opus-5-6", Some("web_search_20250305")),
+        (
+            "anthropic",
+            "claude-sonnet-5-6",
+            Some("web_search_20250305"),
+        ),
         ("openai", "claude-sonnet-4-5", None),
         ("bedrock", "claude-sonnet-4-5", None),
         ("vertex", "claude-sonnet-4-5", None),

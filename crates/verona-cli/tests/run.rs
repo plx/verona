@@ -164,7 +164,7 @@ fn stop_sequence_response() -> String {
 
 fn response_with(block: &Value, delta: &Value, stop: &str) -> String {
     let events = [
-        json!({"type":"message_start","message":{"id":"m1","model":"claude-opus-5-5","role":"assistant","content":[],"usage":{"input_tokens":8,"output_tokens":1}}}),
+        json!({"type":"message_start","message":{"id":"m1","model":"claude-opus-5-6","role":"assistant","content":[],"usage":{"input_tokens":8,"output_tokens":1}}}),
         json!({"type":"content_block_start","index":0,"content_block":block}),
         json!({"type":"content_block_delta","index":0,"delta":delta}),
         json!({"type":"content_block_stop","index":0}),
@@ -1157,7 +1157,7 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
     assert!(aggregate["total"]["cost_usd"].as_f64().unwrap() > 0.0);
     assert_eq!(aggregate["roles"]["main"], aggregate["total"]);
     assert_eq!(
-        aggregate["models"]["anthropic"]["claude-opus-5-5"],
+        aggregate["models"]["anthropic"]["claude-opus-5-6"],
         aggregate["total"]
     );
     assert_eq!(aggregate["providers"]["anthropic"], aggregate["total"]);
@@ -1223,7 +1223,7 @@ async fn usage_prices_each_session_from_its_pinned_catalog_after_refresh() {
     for price in [1_000_000, 2_000_000] {
         let mut feed: Value =
             serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
-        feed["anthropic"]["models"]["claude-opus-5-5"]["cost"] = json!({"input":price,"output":0});
+        feed["anthropic"]["models"]["claude-opus-5-6"]["cost"] = json!({"input":price,"output":0});
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_json(feed))
             .expect(1)
