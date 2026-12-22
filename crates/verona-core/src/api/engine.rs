@@ -47,6 +47,7 @@ use verona_store::{
     layout::ProjectStore,
     projections::{open_read_only, session_creation},
     schema::StoreOptions,
+    sessions::SessionLease,
 };
 use verona_telemetry::export::{Exporter, Writer};
 use verona_types::error::ErrorChain;
@@ -345,7 +346,7 @@ impl Engine {
                     .open(store.dir().join("session-start.lock"))
                     .map_err(storage)?;
                 file.lock().map_err(storage)?;
-                let _start = EngineLock(file);
+                let _start = StartLock(file);
                 let mut existing = None;
                 for session in store.session_ids().map_err(storage)? {
                     let db =
@@ -415,22 +416,18 @@ impl Engine {
         Ok(self.attach(agent, lease))
     }
 
-    fn lease(&self, id: SessionId) -> Result<EngineLock, ErrorInfo> {
-        self.builder
-            .store
-            .try_session_writer(id)
-            .map(EngineLock)
-            .map_err(|error| {
-                use verona_store::sessions::SessionError;
-                match error {
-                    SessionError::ActiveWriter(_) => invalid(error.to_string()),
-                    SessionError::NotFound(_)
-                    | SessionError::Lease(_)
-                    | SessionError::Object(_)
-                    | SessionError::Journal(_)
-                    | SessionError::Projection(_) => storage(error),
-                }
-            })
+    fn lease(&self, id: SessionId) -> Result<SessionLease, ErrorInfo> {
+        self.builder.store.try_session_writer(id).map_err(|error| {
+            use verona_store::sessions::SessionError;
+            match error {
+                SessionError::ActiveWriter(_) => invalid(error.to_string()),
+                SessionError::NotFound(_)
+                | SessionError::Lease(_)
+                | SessionError::Object(_)
+                | SessionError::Journal(_)
+                | SessionError::Projection(_) => storage(error),
+            }
+        })
     }
 
     fn create(
@@ -439,7 +436,7 @@ impl Engine {
         command: &ClientCommand,
         child: Option<&children::Reservation>,
         client: Option<LoopSetup>,
-    ) -> Result<(AgentLoop, EngineLock), ErrorInfo> {
+    ) -> Result<(AgentLoop, SessionLease), ErrorInfo> {
         let Command::StartSession { cwd, controls } = &command.command else {
             return Err(invalid("expected start_session"));
         };
@@ -554,7 +551,7 @@ impl Engine {
         Ok(agent)
     }
 
-    fn attach(&self, agent: AgentLoop, lease: EngineLock) -> SessionHandle {
+    fn attach(&self, agent: AgentLoop, lease: SessionLease) -> SessionHandle {
         // On unwind, drop the agent before the lease parameter.
         let mut agent = agent;
         // From here on, the writer commits only on blocking threads.
@@ -653,16 +650,33 @@ enum RunState {
     Idle(Result<Option<RunOutcome>, ErrorInfo>),
 }
 
-/// Keep the same lock file in place across normal releases and crashes.
+/// The locked `session-start.lock`. Keep the same lock file in place across
+/// normal releases and crashes.
 #[derive(Debug)]
-struct EngineLock(File);
+struct StartLock(File);
 
-impl Drop for EngineLock {
+impl Drop for StartLock {
     fn drop(&mut self) {
         // A concurrent launch can inherit a duplicate before exec. Closing
-        // our file alone would then keep a finished writer's lock alive.
+        // our file alone would then keep a finished start's lock alive.
         let _ = self.0.unlock();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn an_inherited_descriptor_cannot_delay_the_next_session_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let locked = || {
+        let file = File::create(dir.path().join("session-start.lock")).unwrap();
+        file.try_lock().map(|()| StartLock(file))
+    };
+    let first = locked().unwrap();
+    let inherited = first.0.try_clone().unwrap();
+    assert!(matches!(locked(), Err(std::fs::TryLockError::WouldBlock)));
+    drop(first);
+    locked().unwrap();
+    drop(inherited);
 }
 
 #[cfg(test)]
@@ -673,9 +687,9 @@ fn an_inherited_descriptor_cannot_delay_or_release_the_next_writer() {
     let dir = tempfile::tempdir().unwrap();
     let store = ProjectStore::open(dir.path(), Arc::new(ModelIndexer)).unwrap();
     let id = SystemIdGen.next_id::<SessionId>();
-    let owner = EngineLock(store.try_session_writer(id).unwrap());
+    let owner = store.try_session_writer(id).unwrap();
     // Model a launch between fork and exec without depending on its timing.
-    let inherited = owner.0.try_clone().unwrap();
+    let inherited = owner.duplicate_descriptor().unwrap();
     let busy = || {
         assert!(matches!(
             store.try_session_writer(id),
@@ -684,7 +698,7 @@ fn an_inherited_descriptor_cannot_delay_or_release_the_next_writer() {
     };
     busy();
     drop(owner);
-    let successor = EngineLock(store.try_session_writer(id).unwrap());
+    let successor = store.try_session_writer(id).unwrap();
     drop(inherited);
     busy();
     drop(successor);
@@ -704,7 +718,7 @@ struct Active {
     submissions: Arc<Submissions>,
     received: Mutex<Receipts>,
     // Drop last so the writer stays exclusive through cleanup.
-    _lease: EngineLock,
+    _lease: SessionLease,
 }
 
 /// Cloneable handle for one session. When the last handle and its active run

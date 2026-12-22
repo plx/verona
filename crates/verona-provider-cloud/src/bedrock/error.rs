@@ -8,12 +8,13 @@ use aws_sdk_bedrockruntime::{
     types::error::ResponseStreamError,
 };
 use aws_smithy_types::event_stream::RawMessage;
+use http::StatusCode;
 use verona_provider::error::{ErrorDetail, ProviderError};
 use verona_provider_anthropic::error::is_prompt_too_long;
 
 pub(super) fn opening(error: &SdkError<InvokeModelWithResponseStreamError>) -> ProviderError {
     let response = error.raw_response();
-    let status = response.map(|r| r.status().as_u16());
+    let status = response.and_then(|r| StatusCode::from_u16(r.status().as_u16()).ok());
     let header = |key: &str| response.and_then(|r| r.headers().get(key));
     let request_id = header("x-amzn-requestid").map(str::to_owned);
     let retry_after = header("retry-after")
@@ -40,9 +41,11 @@ pub(super) fn reading(
     classify(error, None, request_id, None, kind)
 }
 
+/// Classify by the documented exception names, then by the shared default for
+/// the status. See the [parent docs](super#errors).
 fn classify<E: ProvideErrorMetadata, R>(
     error: &SdkError<E, R>,
-    status: Option<u16>,
+    status: Option<StatusCode>,
     request_id: Option<String>,
     retry_after: Option<Duration>,
     kind: Option<&str>,
@@ -58,27 +61,20 @@ fn classify<E: ProvideErrorMetadata, R>(
         message: "Bedrock inference failed".into(),
         code: (!code.is_empty()).then(|| code.to_owned()),
         request_id,
-        status,
+        status: status.map(|status| status.as_u16()),
     };
-    if matches!(status, Some(401 | 403))
-        || is("AccessDeniedException")
+    if is("AccessDeniedException")
         || is("UnrecognizedClientException")
         || is("ExpiredTokenException")
         || matches!(error, SdkError::ConstructionFailure(_))
     {
         ProviderError::Auth(detail)
-    } else if is("ModelNotReadyException")
-        || is("ServiceUnavailableException")
-        || status == Some(503)
-    {
+    } else if is("ModelNotReadyException") || is("ServiceUnavailableException") {
         ProviderError::Overloaded {
             detail,
             retry_after,
         }
-    } else if status == Some(429)
-        || is("ThrottlingException")
-        || is("ServiceQuotaExceededException")
-    {
+    } else if is("ThrottlingException") || is("ServiceQuotaExceededException") {
         ProviderError::RateLimited {
             detail,
             retry_after,
@@ -89,19 +85,99 @@ fn classify<E: ProvideErrorMetadata, R>(
     ) || is("ModelTimeoutException")
     {
         ProviderError::Network(detail)
-    } else if is("ValidationException")
-        && service
+    } else if is("ValidationException") {
+        if service
             .and_then(ProvideErrorMetadata::message)
             .is_some_and(is_prompt_too_long)
-    {
-        ProviderError::ContextTooLong(detail)
-    } else if matches!(status, Some(400 | 404 | 413)) || is("ValidationException") {
-        ProviderError::InvalidRequest(detail)
+        {
+            ProviderError::ContextTooLong(detail)
+        } else {
+            ProviderError::InvalidRequest(detail)
+        }
+    } else if is("ModelErrorException") || is("ModelStreamErrorException") {
+        ProviderError::Server(detail)
+    } else if let Some(status) = status.filter(|status| !status.is_success()) {
+        // AWS documents no `x-should-retry` header.
+        ProviderError::from_status(status, detail, retry_after, None)
     } else {
+        // A stream event, or a response that succeeded but was not readable.
         ProviderError::Server(detail)
     }
 }
 
-pub(super) fn malformed() -> ProviderError {
-    ProviderError::Server(ErrorDetail::new("invalid Bedrock stream event"))
+pub(super) fn malformed(request_id: Option<&str>) -> ProviderError {
+    ProviderError::malformed_stream(
+        "invalid Bedrock stream event",
+        request_id.map(str::to_owned),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use aws_sdk_bedrockruntime::{config::http::HttpResponse, error::ErrorMetadata};
+    use aws_smithy_types::body::SdkBody;
+
+    use super::*;
+
+    type OpenError = InvokeModelWithResponseStreamError;
+
+    fn response(status: u16) -> HttpResponse {
+        let mut response = HttpResponse::new(status.try_into().unwrap(), SdkBody::empty());
+        response.headers_mut().insert("x-amzn-requestid", "req-1");
+        response.headers_mut().insert("retry-after", "7");
+        response
+    }
+
+    /// A service error with `code`, or one that names no exception.
+    fn service(status: u16, code: Option<&str>) -> ProviderError {
+        let mut meta = ErrorMetadata::builder();
+        if let Some(code) = code {
+            meta = meta.code(code);
+        }
+        let error = OpenError::generic(meta.build());
+        opening(&SdkError::service_error(error, response(status)))
+    }
+
+    #[test]
+    fn an_unnamed_failure_takes_the_shared_default_for_its_status() {
+        for status in 300..=599 {
+            for code in [None, Some("FutureException")] {
+                let error = service(status, code);
+                let detail = error.detail().unwrap().clone();
+                assert_eq!(detail.status, Some(status));
+                assert_eq!(detail.code.as_deref(), code);
+                assert_eq!(detail.request_id.as_deref(), Some("req-1"));
+                let expected = ProviderError::from_status(
+                    StatusCode::from_u16(status).unwrap(),
+                    detail,
+                    Some(Duration::from_secs(7)),
+                    None,
+                );
+                assert_eq!(error, expected, "{status} {code:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_documented_exception_wins_over_its_status() {
+        for (status, code, kind) in [
+            (400, "ServiceQuotaExceededException", "rate_limited"),
+            (400, "ExpiredTokenException", "auth"),
+            (408, "ModelTimeoutException", "network"),
+            (424, "ModelErrorException", "server"),
+            (424, "ModelStreamErrorException", "server"),
+            (429, "ModelNotReadyException", "overloaded"),
+        ] {
+            assert_eq!(service(status, Some(code)).kind(), kind, "{code}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_success_is_a_server_error() {
+        let error = opening(&SdkError::response_error("truncated", response(200)));
+        assert_eq!(error.kind(), "server");
+        let detail = error.detail().unwrap();
+        assert_eq!(detail.status, Some(200));
+        assert_eq!(detail.request_id.as_deref(), Some("req-1"));
+    }
 }

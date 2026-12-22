@@ -24,8 +24,7 @@ Responses also use.
   `just ci` does not.
 - `classify` (`src/error.rs`) is the one classifier for HTTP and stream errors,
   and it drops the message of an authentication error, whose body can echo the
-  credential. Today its status fallbacks differ from the other adapters'
-  (#748).
+  credential.
 - The decoder assigns block indices itself: a Responses `output_index` or
   `content_index` is never used as one. An event it does not map passes
   through as `ProviderEvent::Passthrough`. ([GLOSSARY.md](GLOSSARY.md))
