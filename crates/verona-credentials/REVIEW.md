@@ -43,5 +43,4 @@ to `verona-credentials`.
   runs without a shell through `verona_process::run`, in its own process
   group, and the group is killed when the helper exits or its timeout passes.
 - Test-only API, such as `CredentialStore::simulated` and the in-memory
-  keychain, stays behind `cfg(any(test, feature = "test-support"))`. #798
-  applies the same pattern to `verona-decision`.
+  keychain, stays behind `cfg(any(test, feature = "test-support"))`.

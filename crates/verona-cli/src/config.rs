@@ -4,8 +4,10 @@ use std::{io::Write, path::PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
+use serde::Serialize;
 use serde_json::{Value, json};
 use verona_config::{
+    escape::escape_toml,
     layer::{KeyPath, Origin, Source},
     paths::StorageLayout,
     schema::EDITING,
@@ -19,7 +21,7 @@ use crate::{
     args::{ConfigOverride, OverrideParser},
     settings,
 };
-use verona_types::error::ErrorChain;
+use verona_types::{error::ErrorChain, escape::Escaped};
 
 /// Options shared by configuration inspection commands.
 #[derive(Debug, Args)]
@@ -83,7 +85,8 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
                     &config_json(&toml::Value::Table(config.values().clone())),
                 )
             } else {
-                write!(out, "{}", toml::to_string_pretty(config.values())?)?;
+                let text = toml::to_string_pretty(config.values())?;
+                write!(out, "{}", escape_toml(&text))?;
                 Ok(())
             }
         }
@@ -101,7 +104,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
                         "effective":origin(&provenance.effective),
                         "overridden":provenance.overridden.iter().map(origin).collect::<Vec<_>>() }));
                 } else {
-                    writeln!(out, "{leaf} = {value}")?;
+                    writeln!(out, "{leaf} = {}", escape_toml(&value.to_string()))?;
                     writeln!(out, "  Set by {}", source_label(&provenance.effective))?;
                     for source in &provenance.overridden {
                         writeln!(out, "  Overrides {}", source_label(source))?;
@@ -150,7 +153,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
                 write_json(out, &json!({"valid":true, "warnings":warnings}))
             } else {
                 for warning in warnings {
-                    writeln!(out, "Warning: {warning}")?;
+                    writeln!(out, "Warning: {}", Escaped::line(warning))?;
                 }
                 writeln!(out, "Configuration is valid.")?;
                 Ok(())
@@ -261,9 +264,12 @@ fn config_json(value: &toml::Value) -> Value {
     }
 }
 
-fn write_json(out: &mut impl Write, value: &Value) -> Result<()> {
-    serde_json::to_writer_pretty(&mut *out, value)?;
-    writeln!(out)?;
+/// Writes indented JSON for a person or a program. Apart from the layout, only
+/// a string can hold a control character, and a JSON parser reads its escape
+/// back as that character.
+pub(crate) fn write_json(out: &mut impl Write, value: &impl Serialize) -> Result<()> {
+    let text = serde_json::to_string_pretty(value)?;
+    writeln!(out, "{}", Escaped::block(text))?;
     Ok(())
 }
 

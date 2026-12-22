@@ -26,7 +26,7 @@ use verona_roles::{
 use verona_types::{HttpEndpoint, ModelId, ProviderId, RoleId, endpoint::LocalApiRoot};
 
 /// Options for catalog and role inspection.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub(crate) struct ModelsArgs {
     /// Print machine-readable JSON.
     #[arg(long, global = true)]
@@ -44,7 +44,7 @@ pub(crate) struct ModelsArgs {
     view: View,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 enum View {
     /// Read model IDs and serving windows from a loopback server without running a model.
     Discover {
@@ -78,9 +78,9 @@ enum View {
     },
 }
 
-pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
+pub(crate) fn run(args: &ModelsArgs, mut out: impl Write + Send + 'static) -> Result<Exit> {
     if let View::Discover { server, base_url } = &args.view {
-        return discover(*server, base_url, args.json, out);
+        return discover(*server, base_url, args.json, &mut out);
     }
     let layout = StorageLayout::from_env();
     if let View::Refresh {
@@ -88,7 +88,7 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
         if_older_than,
     } = &args.view
     {
-        return refresh(&layout?, source, *if_older_than, args.json, out);
+        return refresh(&layout?, source, *if_older_than, args.json, &mut out);
     }
     let catalog = match layout {
         Ok(layout) => CatalogCache::new(layout.cache_dir()).load()?.catalog,
@@ -98,7 +98,7 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
     if matches!(args.view, View::List) {
         if args.json {
             write_json(
-                out,
+                &mut out,
                 &json!({"models": catalog.models().collect::<Vec<_>>() }),
             )?;
         } else {
@@ -112,7 +112,21 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
         }
         return Ok(Exit::Success);
     }
-    let (config, providers, roles) = match load(args, catalog) {
+    let args = args.clone();
+    crate::runtime::offline(
+        move || {
+            let loaded = load(&args, catalog);
+            Ok((args, loaded))
+        },
+        move |(args, loaded)| write_roles(&args, loaded, &mut out),
+    )
+}
+
+type Loaded = (Config, HeadlessProviders, ResolverInput);
+
+/// Writes the resolution of one role, or every role with its resolution.
+fn write_roles(args: &ModelsArgs, loaded: Result<Loaded>, out: &mut impl Write) -> Result<Exit> {
+    let (config, providers, roles) = match loaded {
         Ok(settings) => settings,
         Err(error) if args.json => {
             write_json(out, &json!({"error":format!("{error:#}")}))?;
@@ -229,10 +243,7 @@ fn refresh(
     Ok(Exit::Success)
 }
 
-fn load(
-    args: &ModelsArgs,
-    catalog: verona_catalog::model::Catalog,
-) -> Result<(Config, HeadlessProviders, ResolverInput)> {
+fn load(args: &ModelsArgs, catalog: verona_catalog::model::Catalog) -> Result<Loaded> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
     let (config, host) = settings::load(&cwd, &StorageLayout::from_env()?, &args.config)?;
     let roles = load_roles(&config)?.input;

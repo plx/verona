@@ -16,10 +16,12 @@ use verona_protocol::{
     command::{ClientCommand, Command, Control, InputPart},
     event::{ClientEvent, Durable, ErrorInfo, OutputPart, Rejection},
 };
+use verona_types::escape::Escaped;
 
 use crate::{
     Exit,
     args::{LoggingArgs, OutputFormat, PromptSource, RunArgs},
+    runtime::Interrupt,
 };
 mod profiles;
 mod setup;
@@ -128,10 +130,18 @@ pub(super) enum Opening {
 }
 
 fn execute(args: &RunArgs, logging: &LoggingArgs, existing: Option<SessionId>) -> Result<Exit> {
+    // Both can wait for the terminal, so they come before the runtime takes
+    // over Ctrl-C. Until then its default action ends the command.
     let input = input(args)?;
-    let configured = setup::Configured::headless(args, logging, existing)?;
-    crate::runtime::run(async {
-        let (engine, opening, structured) = configured.engine().await?;
+    let checkout = setup::Checkout::headless(args, logging, existing)?;
+    crate::runtime::run(async |interrupt| {
+        let Some(configured) = interrupt.resolving(move || checkout.configure()).await? else {
+            return Ok(Exit::Interrupted);
+        };
+        let engine = Box::pin(configured.engine());
+        let Some((engine, opening, structured)) = interrupt.until(engine).await? else {
+            return Ok(Exit::Interrupted);
+        };
         drive(
             &engine,
             opening,
@@ -139,10 +149,10 @@ fn execute(args: &RunArgs, logging: &LoggingArgs, existing: Option<SessionId>) -
             args.output_format,
             structured,
             &mut std::io::stdout().lock(),
-            tokio::signal::ctrl_c(),
+            interrupt,
         )
         .await
-    })?
+    })
 }
 
 fn command(body: Command) -> ClientCommand {
@@ -160,43 +170,53 @@ async fn drive(
     format: OutputFormat,
     require_structured: bool,
     out: &mut impl Write,
-    interrupt: impl Future<Output = std::io::Result<()>>,
+    interrupt: &mut Interrupt,
 ) -> Result<Exit> {
-    let (handle, after) = match opening {
-        Opening::New(controls) => (
-            engine
-                .open(command(Command::StartSession {
-                    cwd: None,
-                    controls,
-                }))
-                .await
-                .map_err(|e| rejection(&e))?,
-            Seq::ZERO,
-        ),
-        Opening::Resume(session) => {
-            let handle = engine
-                .open(command(Command::ResumeSession { session }))
-                .await
-                .map_err(|e| rejection(&e))?;
-            let head = handle.reader().head()?;
-            (handle, head)
-        }
+    let open = async {
+        Ok(match opening {
+            Opening::New(controls) => (
+                engine
+                    .open(command(Command::StartSession {
+                        cwd: None,
+                        controls,
+                    }))
+                    .await
+                    .map_err(|e| rejection(&e))?,
+                Seq::ZERO,
+            ),
+            Opening::Resume(session) => {
+                let handle = engine
+                    .open(command(Command::ResumeSession { session }))
+                    .await
+                    .map_err(|e| rejection(&e))?;
+                let head = handle.reader().head()?;
+                (handle, head)
+            }
+        })
+    };
+    let Some((handle, after)) = interrupt.until(open).await? else {
+        return Ok(Exit::Interrupted);
     };
     let session = handle.id();
     let is_command = matches!(&input, RunInput::Command { .. });
     let reader = handle.reader();
     let mut stream = reader.subscribe(after)?;
-    handle
-        .submit(command(input.into_command(session)))
-        .await
-        .map_err(|e| rejection(&e))?;
+    // Submitting reads the prompt's attachments, which can be URLs. If the
+    // turn has just started when Ctrl-C comes, it is cut off as by a crash,
+    // and resuming the session settles it.
+    let submit = async {
+        let submitted = handle.submit(command(input.into_command(session))).await;
+        submitted.map_err(|e| rejection(&e))
+    };
+    if interrupt.until(submit).await?.is_none() {
+        return Ok(Exit::Interrupted);
+    }
     let mut reply = None;
     let done = async {
         let turn = async {
             tokio::select! {
                 result = handle.wait_idle() => Ok(result),
-                signal = interrupt => {
-                    signal.context("listening for Ctrl-C")?;
+                () = interrupt.pressed() => {
                     let receipt = handle.submit(command(Command::Interrupt {session})).await;
                     // A completed turn can race the signal. Its existing
                     // outcome decides the exit code in that case.
@@ -362,7 +382,8 @@ fn render_result(
     }
     out.flush()?;
     if let Some(message) = error {
-        eprintln!("verona run: {message}");
+        // A provider or a file can supply part of the message.
+        eprintln!("verona run: {}", Escaped::block(message));
     }
     Ok(exit)
 }
@@ -508,7 +529,7 @@ mod tests {
             format,
             false,
             &mut bytes,
-            std::future::pending(),
+            &mut Interrupt::never(),
         )
         .await
         .unwrap();
