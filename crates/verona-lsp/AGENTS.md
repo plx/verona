@@ -25,6 +25,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   display. LSP counts from 0 and output from 1, with UTF-16 columns.
   Use `diagnostic_intersects` for code actions. The model names a symbol,
   never a position.
+- Read `[lsp]` only through `Section::read`
+  (`crates/verona-lsp/src/registry.rs`), which keeps rejected values and
+  `-c` arguments out of errors. Leave a server's `settings` and arguments
+  out of `Debug`.
 - Model-facing limits fail whole, never return part of a result.
 - Keep the cause of every failure, even when the model sees "unavailable".
   Today diagnostics' `snapshot` and the symbol tool drop client errors

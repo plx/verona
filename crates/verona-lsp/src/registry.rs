@@ -1,6 +1,7 @@
 //! Host language-server definitions, file detection and executable discovery (#182).
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
@@ -12,7 +13,7 @@ use verona_config::{
 };
 
 /// A server command and the file extensions handled by each LSP language ID.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     /// Absolute executable path or program name on the host search path.
@@ -30,12 +31,48 @@ pub struct Definition {
     pub install: Vec<String>,
 }
 
+/// Leaves out `settings` and the arguments, which can hold a token.
+impl fmt::Debug for Definition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Definition")
+            .field("command", &self.command)
+            .field("languages", &self.languages)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Section {
     servers: BTreeMap<String, Definition>,
     diagnostics: crate::diagnostics::Settings,
     tools: bool,
+}
+
+impl Section {
+    /// Reads `[lsp]`, or its defaults when no layer sets it.
+    ///
+    /// An error keeps the key, its source and what was expected there, but
+    /// not the rejected value, which can hold a token. When a `-c` argument
+    /// or a variable lacks a closing brace, that value is its whole text.
+    fn read(config: &Config) -> Result<Self, ConfigError> {
+        let section = config.section(&LSP).map_err(|error| {
+            let mut error = error.without_override_value();
+            if let ConfigError::Invalid { message, .. } = &mut error
+                // These two messages name fields and quote no value.
+                && !message.starts_with("missing field `")
+                && !message.starts_with("unknown field `")
+            {
+                // Serde puts what it expected last, after the value.
+                *message = match message.rsplit_once(", expected ") {
+                    Some((_, expected)) => format!("invalid value, expected {expected}"),
+                    None => "invalid value".into(),
+                };
+            }
+            error
+        })?;
+        Ok(section.unwrap_or_default())
+    }
 }
 
 /// Invalid configuration, an unavailable program or a failed installation.
@@ -78,10 +115,8 @@ impl Registry {
         let credentials = host
             .get_section::<verona_credentials::resolve::CredentialsConfig>()?
             .unwrap_or_default();
-        let custom = config
-            .execution_settings()?
-            .section::<Section>(&LSP)?
-            .unwrap_or_default();
+        let execution = config.execution_settings()?;
+        let custom = Section::read(&execution)?;
         let mut definitions = BTreeMap::new();
         for (server, languages) in [
             ("rust-analyzer", vec![("rust", vec!["rs"])]),
@@ -111,7 +146,7 @@ impl Registry {
         }
         definitions.extend(custom.servers);
         let mut registry = Self::new(definitions)?;
-        registry.tools = host.section::<Section>(&LSP)?.is_some_and(|s| s.tools);
+        registry.tools = Section::read(&host)?.tools;
         registry.diagnostics = custom.diagnostics;
         registry.secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);

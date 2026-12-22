@@ -23,6 +23,8 @@ args = ["--stdio"]
 languages = { python = ["py", "pyi"] }
 ```
 
+An optional `settings` table holds the values the server asks for in its configuration requests. An error in `[lsp]` names the key, where it was set and what was expected. It leaves out the rejected value and the text of a `-c` argument, because `settings` and `args` can hold a token.
+
 Construct a `Registry` from the layered Verona config and pass it with the workspace directories to `Manager::new`. The first document or client lookup starts the server under the closest containing root. Files in that root using the same server share its process. After a disconnect the next lookup kills what is left of the old server's process group, starts a fresh process, repeats initialization, and reopens the current in-memory text of each open document. Closed buffers stay closed. An interrupted request returns its error to the caller.
 
 Executables are located by absolute path or by name in the absolute directories of the search path the host passes to `Registry::with_search_path`, normally its `PATH`. The crate does not read `PATH` itself, so a registry with no search path finds only absolute commands. Project and checkout-local server commands require an explicit trust decision for that checkout. If a binary is missing, a host can provide an `install` array of program and arguments and explicitly enable `with_installation(true)` on its manager. The installer runs without a terminal, with its output discarded, and the manager's timeout stops it together with every process it started. A successful installer must leave the configured binary discoverable. Ordinary lookups use preinstalled binaries by default.
