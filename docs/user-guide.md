@@ -202,10 +202,11 @@ The default output is the validated JSON value. With `-o json`, the result envel
 
 Choose another configured role with `--role`, override its model with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
 
-`--model` takes the model's id alone, such as `gpt-6.2-astra`, not the `openai/gpt-6.2-astra` form that `verona models list` prints. If you pass that form, the error gives the id to use. Verona uses the first provider in the role's priority order that has the model in the catalog and can serve the role with it. If each of those providers is refused, the error gives every reason, such as a missing key.
+`--model` takes the model's id alone, such as `gpt-6.2-astra`, not the `openai/gpt-6.2-astra` form that `verona models list` prints. Verona uses the first provider in the role's priority order that has the model in the catalog and can serve the role with it. If each of those providers is refused, the error gives every reason, such as a missing key.
 
 If the catalog lists the model under none of the providers in the order, a role with requirements, such as `main`, refuses it, and a role without requirements sends it to the first available provider. The refusal says which case applies:
 
+- You passed a provider and an id that the catalog has together. The error gives the id to pass alone.
 - The catalog does not know the model. `verona models refresh` may add it.
 - Providers outside the order have the model. The error names those that Verona has a transport for.
 - Verona has no transport for any provider that has the model. A refreshed catalog lists many such providers.
@@ -495,7 +496,7 @@ verona sessions resume "$SESSION_ID" --prompt "Continue reviewing the release no
 printf '%s\n' 'Summarize the remaining work.' | verona sessions resume --latest --json
 ```
 
-A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. A session started with `--model` needs a key for the provider that it recorded. Any other session can use another provider in its recorded priority order. If no provider that it can use has a key, the error says which environment variables and other sources Verona checked. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
+A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. A session whose model was chosen with `--model`, or later by a client, can use only the provider recorded with that choice. Any other session can use each provider in its recorded priority order. If no provider that it can use has a key, the error says which environment variables and other sources Verona checked. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
 
 ## Confine the local shell
 
