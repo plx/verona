@@ -362,8 +362,9 @@ impl HeadlessProviders {
             };
             registry.register_resolved(id, transport, key);
         }
-        // An engine builds these transports once. A session it resumes swaps
-        // in the catalog it recorded, and the built-in clients follow.
+        // All the sessions of an engine share these transports. A session it
+        // resumes swaps in the catalog it recorded, and the built-in clients
+        // follow.
         for (provider, rebuild) in rebuilds {
             registry.bind_catalog(provider, rebuild);
         }
