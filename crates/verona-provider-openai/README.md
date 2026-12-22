@@ -26,7 +26,7 @@ Responses matches each function output to an earlier call by its call ID. A cut 
 
 ## Media inputs
 
-`OpenAiClient` uses each session's catalog for image and PDF inputs in messages and tool results. The adapter accepts both kinds for unknown models. An inline file's media type identifies images and PDFs even when a document carries a filename. Text documents become input text, and a document URL or file ID keeps its usual wire form. Already frozen requests retain their original bytes after a catalog change. Azure and compatible Responses deployments use their own profiles. [OpenAI file inputs](https://developers.openai.com/api/docs/guides/file-inputs)
+`OpenAiClient` uses each session's catalog for image and PDF inputs in messages and tool results. The adapter accepts both kinds for unknown models. An inline file's media type identifies images and PDFs even when a document carries a filename. Text documents become text parts, and a document URL or file ID keeps its usual wire form. Already frozen requests retain their original bytes after a catalog change. Azure and compatible Responses deployments use their own profiles. [OpenAI file inputs](https://developers.openai.com/api/docs/guides/file-inputs)
 
 ## Reasoning controls and replay
 
