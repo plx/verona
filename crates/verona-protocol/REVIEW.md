@@ -40,8 +40,8 @@ bindings that clients outside the workspace build against.
   Answers and interrupts take `steering` permits, apart from `submissions`, so
   queued commands cannot block them
   (`a_batch_of_pending_requests_leaves_capacity_for_an_interrupt`). Today
-  `WireEngine::open` is synchronous, and the CLI host builds an engine, takes a
-  file lock and replays a journal in it (#792, #793).
+  the engine's `subscribe` reads the journal's head inline, and first opens the
+  journal if the session has no writer (#793).
 - `LocalListener::accept` (`src/wire/local.rs`) drops a peer whose
   effective user id differs before reading a byte. Only Linux also binds
   the socket with mode `0o600`, so elsewhere that check is the only guard.

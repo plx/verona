@@ -19,8 +19,12 @@ to `verona-mcp`.
 - A stdio server runs without a shell, and `SecretEnvironment::scrub` runs
   after the declaration's `env` is applied, so a declaration cannot put back a
   scrubbed name. Today `env` keys are not validated, so a key such as
-  `ANTHROPIC_API_KEY=x` gets past the scrub (#769), and `kill_on_drop` kills
-  the server but not its children (#750).
+  `ANTHROPIC_API_KEY=x` gets past the scrub (#769). Dropping or shutting down
+  a stdio source kills the server's process group, so a background job the
+  server started stops with it
+  (`dropping_a_stdio_source_kills_the_servers_process_tree` and
+  `shutting_down_a_stdio_source_kills_the_servers_process_tree`,
+  `tests/source.rs`).
 - The Streamable HTTP client (`http_client`, `src/connection.rs`) follows no
   redirects and has the shared connect timeout but no total timeout, since SSE
   responses stay open; the source timeout or the tool's execution deadline

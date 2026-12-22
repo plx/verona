@@ -139,10 +139,7 @@ impl Decoder {
     }
 
     fn broken(&self, reason: &'static str) -> ProviderError {
-        ProviderError::Network(ErrorDetail {
-            request_id: self.request_id.clone(),
-            ..ErrorDetail::new(reason)
-        })
+        ProviderError::malformed_stream(reason, self.request_id.clone())
     }
 
     fn start(
@@ -320,12 +317,7 @@ impl SseDecoder for Decoder {
         let chunk: Chunk = serde_json::from_str(&frame.data)
             .map_err(|_| self.broken("malformed Gemini stream frame"))?;
         if let Some(payload) = chunk.error {
-            return Err(error::response(
-                &payload,
-                None,
-                self.request_id.clone(),
-                None,
-            ));
+            return Err(error::response(&payload, None, self.request_id.clone()));
         }
         if chunk.candidates.len() > 1 {
             return Err(self.broken("multiple Gemini candidates"));
@@ -386,7 +378,10 @@ impl SseDecoder for Decoder {
         if self.done {
             Ok(())
         } else {
-            Err(self.broken("Gemini stream ended before finishReason"))
+            Err(ProviderError::Network(ErrorDetail {
+                request_id: self.request_id.clone(),
+                ..ErrorDetail::new("Gemini stream ended before finishReason")
+            }))
         }
     }
 
@@ -411,15 +406,51 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_block_past_the_last_block_index_fails_the_stream() {
+    fn decoder(request_id: Option<String>) -> Decoder {
         let frozen = LoweredRequest::new(
             AdapterInfo::new(verona_types::GOOGLE_ADAPTER.clone(), "test"),
             ModelId::new("gemini-4-carbon"),
             b"{}".as_slice(),
             SourceMap::new(),
         );
-        let mut decoder = Decoder::new(&frozen, None);
+        Decoder::new(&frozen, request_id)
+    }
+
+    #[test]
+    fn a_broken_stream_is_malformed_and_a_cut_short_one_is_a_network_error() {
+        let id = || Some("request".to_owned());
+        for (data, message) in [
+            ("{", "malformed Gemini stream frame"),
+            (
+                r#"{"candidates":[{"index":1}]}"#,
+                "unexpected Gemini candidate index",
+            ),
+            (
+                r#"{"candidates":[{"finishReason":"STOP"}]}"#,
+                "Gemini candidate has no visible answer",
+            ),
+        ] {
+            let frame = SseEvent {
+                data: data.into(),
+                ..thought("")
+            };
+            assert_eq!(
+                decoder(id()).decode(&frame),
+                Err(ProviderError::malformed_stream(message, id()))
+            );
+        }
+        assert_eq!(
+            decoder(id()).finish(),
+            Err(ProviderError::Network(ErrorDetail {
+                request_id: id(),
+                ..ErrorDetail::new("Gemini stream ended before finishReason")
+            }))
+        );
+    }
+
+    #[test]
+    fn a_block_past_the_last_block_index_fails_the_stream() {
+        let mut decoder = decoder(None);
         decoder.next = BlockIndex::new(u32::MAX - 1);
         let events = decoder.decode(&thought("a")).expect("a valid chunk");
         assert!(events.iter().any(|event| matches!(

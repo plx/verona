@@ -10,8 +10,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   compat's `gemini` for Vertex Gemini, OpenAI's `lower_for` for Azure.
 - Classify Claude errors as `verona-provider-anthropic` does. Reuse
   `is_prompt_too_long` in `crates/verona-provider-anthropic/src/error.rs`.
-  Today Bedrock's and Vertex's status fallbacks differ from Anthropic's
-  (#748).
+  Status fallbacks come from `verona-provider`.
 
 ## Rules
 

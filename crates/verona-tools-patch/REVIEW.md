@@ -28,9 +28,10 @@ to `verona-tools-patch`.
   so on the issue. ([AGENTS.md](../../AGENTS.md#working-agreement))
 - Patch updates and edits use `LineEndingCounts::dominant` from
   `verona_tools_fs::text` for inserted lines (`SourceFile::parse` in
-  `src/text_file.rs`). `decode_for_update` (`src/lib.rs`) refuses a lossy
-  decode. `TextFormat::encode_verbatim` preserves the file's encoding,
-  byte order mark and unchanged line endings.
+  `src/text_file.rs`). Both decode with `decode_for_edit`, which refuses a
+  lossy decode, and word an encoding failure with `encode_refusal`, so both
+  refuse in the same words. `TextFormat::encode_verbatim` preserves the
+  file's encoding, byte order mark and unchanged line endings.
 - `MAX_BYTES` (16 MiB) bounds the patch text and each file, in bytes, and files
   are read with `read_prefix` so a growing file cannot pass it. Messages state
   the limit by formatting `MAX_BYTES` as a `ByteSize`, never as a literal.

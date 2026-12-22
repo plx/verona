@@ -1,10 +1,6 @@
 //! Offline tests for mounted execution, including cancellation during creation (#189).
 
-use std::{
-    fs,
-    os::unix::fs::{PermissionsExt, symlink},
-    time::Duration,
-};
+use std::{fs, os::unix::fs::symlink, time::Duration};
 
 use proptest::prelude::*;
 use tempfile::TempDir;
@@ -15,6 +11,7 @@ use crate::{
     output::{CaptureMode, CapturedStreams, OutputLimit},
     process::{Invocation, Outcome},
 };
+use verona_testkit::executable::write_executable;
 use verona_types::error::ErrorChain;
 
 struct Fixture {
@@ -33,7 +30,7 @@ impl Fixture {
         fs::create_dir(&root).expect("workspace");
         fs::create_dir(&state).expect("state");
         let cli = parent.path().join("launcher");
-        fs::write(
+        write_executable(
             &cli,
             r#"#!/bin/sh
 set -eu
@@ -60,7 +57,6 @@ esac
 "#,
         )
         .expect("launcher");
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("mode");
         let alias = parent.path().join("msb");
         symlink(&cli, &alias).expect("launcher alias");
         let env = MountedEnvironment::new(
@@ -418,7 +414,7 @@ async fn a_lost_docker_removal_reply_requires_independent_confirmation() {
     let socket = f.state.join("docker.sock");
     let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("socket");
     let executable = f.temp.path().join("launcher");
-    fs::write(
+    write_executable(
         &executable,
         r#"#!/bin/sh
 set -eu
