@@ -14,7 +14,11 @@ use verona_credentials::resolve::CredentialsConfig;
 use verona_hooks::{Point, Registry};
 use verona_roles::config::load_roles;
 
-use crate::{Exit, args::ConfigOverride, settings};
+use crate::{
+    Exit,
+    args::{ConfigOverride, OverrideParser},
+    settings,
+};
 use verona_types::error::ErrorChain;
 
 /// Options shared by configuration inspection commands.
@@ -27,7 +31,7 @@ pub(crate) struct ConfigArgs {
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     cwd: Option<PathBuf>,
     /// Override a configuration value. Later overrides win.
-    #[arg(short = 'c', long = "config", global = true, value_name = "KEY=VALUE")]
+    #[arg(short = 'c', long = "config", global = true, value_name = "KEY=VALUE", value_parser = OverrideParser)]
     overrides: Vec<ConfigOverride>,
     #[command(subcommand)]
     view: View,
@@ -121,6 +125,8 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             verona_decision::rules::RulesBackend::from_config(&config)?;
             verona_core::decisions::shadow::Config::local_rules(&host)?;
             verona_decision::local::LocalBackend::from_config(&host)?;
+            verona_decision::subq::SubqConfig::from_config(&host)?;
+            verona_decision::jev::JevConfig::from_config(&host)?;
             let execution = config.execution_settings()?;
             verona_lsp::registry::Registry::from_config(&config)?;
             verona_core::controls::anthropic_cache_ttl(config.values())?;
