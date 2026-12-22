@@ -16,12 +16,16 @@ pub(crate) enum Source {
     Unsupported,
 }
 
+/// Why a source file that may exist could not be read.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum SourceError {
+pub enum SourceError {
+    /// The metadata lookup failed for a reason other than a missing file.
     #[error("could not inspect the source file")]
     Metadata(#[source] io::Error),
+    /// The file could not be opened.
     #[error("could not open the source file")]
     Open(#[source] io::Error),
+    /// The file was opened, but reading it failed.
     #[error("could not read the source file")]
     Read(#[source] io::Error),
 }
