@@ -6,7 +6,8 @@ use serde_json::{Map, Value, json};
 use thiserror::Error;
 use verona_catalog::model::Catalog;
 use verona_content::block::{
-    ContentBlock, DocumentBlock, MediaSource, ReasoningBlock, ToolResultBlock,
+    ContentBlock, DocumentBlock, MediaSource, ReasoningBlock, ServerToolCallBlock,
+    ServerToolResultBlock, ToolResultBlock,
 };
 use verona_provider::adapter::{
     AdapterInfo, Capabilities, Change, LoweredRequest, SourceMap, Transformation,
@@ -602,7 +603,14 @@ fn lower_item(
                 }
                 opaque.raw.clone()
             }
-            ContentBlock::ServerToolCall(_) | ContentBlock::ServerToolResult(_) => {
+            ContentBlock::ServerToolCall(ServerToolCallBlock { provider, .. })
+            | ContentBlock::ServerToolResult(ServerToolResultBlock { provider, .. }) => {
+                if *provider != sources.provider {
+                    let omission = Change::other_provider(provider, block.kind());
+                    sources.changed(at, Some(n), omission);
+                    continue;
+                }
+                // The decoder keeps this provider's own tools as opaque items.
                 return Err(invalid(
                     at,
                     Some(n),

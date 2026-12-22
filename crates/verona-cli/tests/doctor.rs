@@ -345,6 +345,43 @@ fn flags_can_make_roles_unavailable_and_invalid_permissions_fail_independently()
 }
 
 #[test]
+fn an_unknown_permission_key_fails_and_other_unknown_keys_warn() {
+    let setup = Setup::new();
+    for (setting, name, status, message) in [
+        (
+            "permissions.denny=['private-sentinel']",
+            "permissions",
+            "failed",
+            "The [permissions] section has an unknown key",
+        ),
+        (
+            "checks.after_edti='private-sentinel'",
+            "config",
+            "warning",
+            "Unknown configuration key checks.after_edti.",
+        ),
+    ] {
+        let checks = report(
+            setup
+                .doctor()
+                .env("ANTHROPIC_API_KEY", "fixture")
+                .args(["-c", setting]),
+            i32::from(status == "failed"),
+        );
+        assert!(
+            checks.iter().any(|row| row["name"] == name
+                && row["status"] == status
+                && row["message"].as_str().unwrap().starts_with(message)),
+            "{checks:?}"
+        );
+        assert!(
+            !format!("{checks:?}").contains("private-sentinel"),
+            "{checks:?}"
+        );
+    }
+}
+
+#[test]
 fn project_helpers_and_servers_are_diagnosed_without_execution() {
     let setup = Setup::new();
     let marker = setup.root.join("did-run");

@@ -5,14 +5,7 @@ use super::{
 };
 use verona_config::layer::Source;
 use verona_config::schema::{CHECKS, PERMISSIONS, default_permission_mode_key};
-
-pub(super) fn mode(config: &Config) -> Result<PermissionMode, SettingsError> {
-    Ok(config
-        .get(&default_permission_mode_key())
-        .map(parse_mode)
-        .transpose()?
-        .unwrap_or_default())
-}
+use verona_permissions::section::default_mode;
 
 /// Preserve source order for effective policy leaves. Untrusted checkout rules
 /// may request an approval or deny it. Only the host can supply allowances.
@@ -21,8 +14,9 @@ pub(super) fn policy(config: &Config, host: &Config) -> Result<Vec<toml::Table>,
     let mut values = vec![toml::Table::new(); layers.len()];
     let mode_path = default_permission_mode_key();
     let allow = PERMISSIONS.key(["allow"]);
-    let requested = mode(config)?;
-    let clipped = !config.workspace_trusted() && requested.limited_by(mode(host)?) != requested;
+    let requested = default_mode(config)?;
+    let clipped =
+        !config.workspace_trusted() && requested.limited_by(default_mode(host)?) != requested;
     let privileged = |key: &KeyPath| {
         (clipped && key == &mode_path) || (!config.workspace_trusted() && key == &allow)
     };

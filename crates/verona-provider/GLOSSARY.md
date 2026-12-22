@@ -28,6 +28,8 @@ are in the [root glossary](../../GLOSSARY.md).
 - **Transformation**: a `Transformation` holding a `Change`
   (`crates/verona-provider/src/adapter.rs`). Lowering records one for every
   truncation, omission, dropped cache breakpoint or conversion.
+  `Change::other_provider` words the omission of content that only another
+  provider can read.
 - **Provenance**: `Provenance::Original` or `Provenance::Copy` on a
   `RequestItem` (`crates/verona-provider/src/request.rs`). Only an original
   item replays its provider-bound blocks (spec 4.5).
