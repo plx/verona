@@ -704,10 +704,14 @@ async fn failures_preserve_retry_information_without_echoing_or_retrying() {
 
 #[test]
 fn a_rejection_takes_the_shared_default_for_its_status() {
-    // The message would be too long a prompt, but only with status 400.
-    let body = json!({"error":{"message":"prompt is too long: private"}}).to_string();
     let retry_after = Some(Duration::from_secs(3));
-    for code in (300..=599).filter(|code| *code != 400) {
+    for code in 300..=599 {
+        // Only a 400 can mean that the prompt is too long.
+        let message = match code {
+            400 => "private",
+            _ => "prompt is too long: private",
+        };
+        let body = json!({"error": {"message": message}}).to_string();
         for should_retry in [None, Some(true), Some(false)] {
             let status = http::StatusCode::from_u16(code).unwrap();
             let error = protocol::http(HttpError::Status(Box::new(HttpStatusError {

@@ -51,6 +51,13 @@
 //! stream's `error` event has no status of its own, so when its type does not
 //! decide it is [`Server`](ProviderError::Server).
 //!
+//! The header does not change a type that decides. In particular, a
+//! `rate_limit_error` or an `overloaded_error` is still retried with
+//! `x-should-retry: false`, although the documentation asks clients not to.
+//! The taxonomy has no rate limit or overload that is not retried, and as an
+//! [`InvalidRequest`](ProviderError::InvalidRequest) the error would hide its
+//! cause and keep a role from moving to another provider.
+//!
 //! The taxonomy has no variant for a request over the API's size limit in
 //! bytes, so that is an [`InvalidRequest`](ProviderError::InvalidRequest)
 //! whose [`ErrorDetail::code`] is [`REQUEST_TOO_LARGE`].
@@ -629,7 +636,7 @@ mod tests {
             assert!(retried(status, kind, Some(true)), "{kind}");
             assert!(!retried(status, kind, Some(false)), "{kind}");
         }
-        // The other types say why the request failed.
+        // The other types decide, so the header does not change them.
         for (status, kind, expected) in [
             (400, "invalid_request_error", false),
             (401, "authentication_error", false),

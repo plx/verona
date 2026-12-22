@@ -11,11 +11,11 @@
 //! | `context_length_exceeded`, `context_window_exceeded` | [`ContextTooLong`](ProviderError::ContextTooLong) |
 //! | `server_overloaded`, `overloaded`, `engine_overloaded` | [`Overloaded`](ProviderError::Overloaded) |
 //! | `rate_limit_exceeded`, `rate_limit_error` | [`RateLimited`](ProviderError::RateLimited) |
-//! | `invalid_request_error`, `invalid_prompt`, `model_not_found`, `invalid_value` | [`InvalidRequest`](ProviderError::InvalidRequest), if the status is a 5xx other than 503 and 529, or there is none |
+//! | `invalid_request_error`, `invalid_prompt`, `model_not_found`, `invalid_value` | [`InvalidRequest`](ProviderError::InvalidRequest), unless the status is 408, 409, 429, 503 or 529 |
 //!
 //! The last row is limited because compatible servers put
 //! `invalid_request_error` on failures of any kind, so a status that names a
-//! cause says more. Any other error response takes the
+//! temporary cause says more. Any other error response takes the
 //! [shared default](verona_provider::error#status-mapping) for its status,
 //! and any other stream error is [`Server`](ProviderError::Server). No status
 //! has a meaning of its own here, but an error with a 401 or 403 is always
@@ -105,9 +105,9 @@ pub(crate) fn classify(
         };
     }
     // Compatible servers use these for failures of any kind, so a status that
-    // names a cause says more than they do.
-    let vague_status = matches!(status, None | Some(500..=502 | 504..=528 | 530..=599));
-    if vague_status
+    // names a temporary cause says more than they do.
+    let temporary = matches!(status, Some(408 | 409 | 429 | 503 | 529));
+    if !temporary
         && matches!(
             code,
             "invalid_request_error" | "invalid_prompt" | "model_not_found" | "invalid_value"
@@ -194,6 +194,8 @@ mod tests {
             (500, "engine_overloaded", "overloaded"),
             (400, "rate_limit_exceeded", "rate_limited"),
             (503, "rate_limit_exceeded", "rate_limited"),
+            (400, "invalid_prompt", "invalid_request"),
+            (404, "model_not_found", "invalid_request"),
             (500, "invalid_prompt", "invalid_request"),
             (502, "invalid_request_error", "invalid_request"),
         ] {
@@ -207,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vague_code_does_not_hide_a_status_that_names_a_cause() {
+    fn a_vague_code_does_not_hide_a_status_that_names_a_temporary_cause() {
         for (status, kind) in [
             (408, "network"),
             (409, "server"),
