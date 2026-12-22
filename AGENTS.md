@@ -100,11 +100,16 @@ dependencies for `verona-types` and for the two pure crates.
   [owner search](.agents/skills/verona-coherence/SKILL.md) with
   `just owners <term>` and search by behavior too.
 - A PR that adds, moves, renames or retires a type in the glossary's Types
-  table updates its row in the same PR.
+  table updates its row in the same PR. A PR that moves or deletes a file
+  updates each glossary that names it.
 - Never copy a definition from another crate. Move it down instead.
 - Use `verona_types::layout` for shared path components. Keep the Git
   remote suffix separate from the checkout marker. Codex and each
   Verona settings layer own their configuration filenames independently.
+- A path policy checks every hop of symbolic-link resolution: the path as
+  spelled, each link, where each one points and the final file. Drive the
+  one walk, `verona_types::links::LinkWalk`. Never check only the two ends,
+  and never follow links by hand (#869).
 - Ids that the data-model spec names come from `verona_model::id`. Other
   shared vocabulary comes from `verona-types`, whose crate documentation
   describes the two kinds of string newtype: tagging names and validated
@@ -132,7 +137,9 @@ dependencies for `verona-types` and for the two pure crates.
   for a child process in `RESERVED_ENV_VARS`
   (`crates/verona-config/src/layer.rs`). The configuration loader takes any
   other `VERONA_*` name for a setting.
-- Convert a wire mirror of a type with one `From` impl, not field by field.
+- Convert a wire mirror in one place whose match names every variant, not
+  field by field: a `From` impl where the orphan rule allows one, otherwise
+  one function in the crate that converts.
 - A secret never sits in a `String` field, or a collection of strings, of a
   type that derives `Debug`.
 - Use `#[non_exhaustive]` only on types that Rust code outside the workspace

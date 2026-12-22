@@ -16,12 +16,14 @@ mod scripts;
 mod skills;
 mod spill_reader;
 mod tool_search;
+mod web_search;
 mod web_summary;
 
 mod patch;
 
 pub(crate) use skills::install_skill_tool;
 pub(crate) use spill_reader::install_spill_reader;
+pub(crate) use web_search::{ChangedOffer, SentOffers};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,7 +66,7 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
 use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
-use verona_types::{AdapterId, McpDescriptionId, PermissionMode, ToolCallId};
+use verona_types::{McpDescriptionId, PermissionMode, ToolCallId};
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
@@ -211,20 +213,28 @@ impl ReadPathFilter for WalkPolicy {
                         .effect
                         == Effect::Allow
             };
-            return [path, checked.canonical()].into_iter().all(|p| {
-                permitted(p) && p.strip_prefix(self.paths.workspace()).is_ok_and(permitted)
-            });
+            return checked.route().iter().all(|hop| permitted(hop))
+                && [path, checked.canonical()].into_iter().all(|p| {
+                    permitted(p) && p.strip_prefix(self.paths.workspace()).is_ok_and(permitted)
+                });
         }
-        let mut args = self.args.clone();
-        let Some(path) = checked.canonical().to_str() else {
-            return false;
-        };
-        args["path"] = Value::String(path.to_owned());
-        let decision = self
-            .matcher
-            .decide(&self.info, &args, self.decision.requested_mode);
-        decision.effect == Effect::Allow
-            || (decision.effect == Effect::Ask && decision.reason == self.decision.reason)
+        let mut names = checked
+            .route()
+            .iter()
+            .map(PathBuf::as_path)
+            .chain([checked.canonical()]);
+        names.all(|name| {
+            let Some(path) = name.to_str() else {
+                return false;
+            };
+            let mut args = self.args.clone();
+            args["path"] = Value::from(path);
+            let decision = self
+                .matcher
+                .decide(&self.info, &args, self.decision.requested_mode);
+            decision.effect == Effect::Allow
+                || (decision.effect == Effect::Ask && decision.reason == self.decision.reason)
+        })
     }
 }
 
@@ -261,6 +271,7 @@ impl Pending<'_> {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ToolGrant {
     pub(crate) remembered_tool_rule: RememberedRule,
 }
@@ -283,6 +294,25 @@ struct Authorization<'a> {
     /// compile.
     #[serde(skip_serializing_if = "Option::is_none")]
     argument_validation_skipped: Option<&'a str>,
+}
+
+/// The part of a recorded [`Decision`] that says what happened to the call.
+///
+/// It leaves out the rule that matched. That rule is evidence here and
+/// authorizes nothing, and one from a newer version can hold a field that
+/// this version refuses to read (#1227).
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct RecordedDecision {
+    pub(crate) effect: Effect,
+    pub(crate) tool: String,
+}
+
+/// The part of a recorded [`ApprovalOutcome`] that says who answered and how,
+/// without the remembered rule, for the reason [`RecordedDecision`] gives.
+#[derive(Deserialize)]
+pub(crate) struct RecordedApproval {
+    pub(crate) decision: verona_permissions::approval::ApprovalDecision,
+    pub(crate) source: verona_permissions::approval::ApprovalSource,
 }
 
 #[derive(Serialize)]
@@ -483,33 +513,6 @@ impl TurnPolicy {
 }
 
 impl AgentLoop {
-    pub(crate) fn select_web_search(
-        &self,
-        request: &mut CanonicalRequest,
-        adapter: &AdapterId,
-    ) -> Result<(), LoopError> {
-        let Some(search) = self.setup.preamble.web_search else {
-            return Ok(());
-        };
-        if !self.setup.tools.contains(WEB_SEARCH) {
-            request
-                .preamble
-                .tools
-                .retain(|tool| tool.spec.name() != WEB_SEARCH);
-            return Ok(());
-        }
-        let permitted = if search.hosted() && self.permission_mode()? != PermissionMode::Plan {
-            let paths = self.tool_paths().map_err(ScheduleError::from)?;
-            Matcher::new(&self.tool_rules()?, self.rule_path_bases(paths.as_deref()))
-                .map_err(ScheduleError::from)?
-                .permits_hosted(WEB_SEARCH)
-        } else {
-            false
-        };
-        search.select(request, adapter, permitted);
-        Ok(())
-    }
-
     /// Sets the rules, approver and limits for subsequent tool batches.
     pub fn set_scheduler(&mut self, config: SchedulerConfig) {
         self.approval_shadow = config.approval_shadow.clone().map(shadow::Queue::new);
@@ -930,6 +933,10 @@ impl AgentLoop {
                 .store()
                 .get(grant.permits_ref.as_digest())
                 .map_err(SessionError::from)?;
+            // A grant only allows, so one that no branch can read adds nothing
+            // and its calls ask again. That covers the one-time permit of a
+            // sandbox retry, and a grant from a newer version with a field
+            // that could narrow it (#1227). The session stays usable.
             if let Ok(rule) = serde_json::from_slice::<ToolGrant>(&object.bytes) {
                 rule.remembered_tool_rule.apply(&mut rules);
             } else if let Ok(grant) =
@@ -1482,10 +1489,12 @@ impl AgentLoop {
         if verona_permissions::paths::resolve(&resolved).ok()?.0 != path {
             return None;
         }
-        let readable = check_argument_path(&read, &mut canonical, paths?, Some(env)).is_ok()
-            && [&canonical, args]
-                .iter()
-                .all(|args| matcher.decide(&read, args, mode).effect == Effect::Allow);
+        let readable =
+            check_argument_path(&read, &mut canonical, paths?, Some(env)).is_ok_and(|checked| {
+                let decision = matcher.decide(&read, args, mode);
+                decide_paths(matcher, &read, &canonical, checked.as_ref(), decision, mode).effect
+                    == Effect::Allow
+            });
         Some(DiagnosticTarget {
             named: resolved,
             path,
@@ -2050,19 +2059,59 @@ fn stricter(current: Decision, other: Decision) -> Decision {
     }
 }
 
+/// Holds `decision`, which is about the arguments as given, to what the rules
+/// say about the resolved path in `canonical` and about each name the path had
+/// on the way there, so that a chain of links cannot lead around a rule (#869).
+///
+/// Only a deny or ask rule counts for a name on the way. The mode and the
+/// allow rules judge the path as given and the file it leads to.
+fn decide_paths(
+    matcher: &Matcher,
+    info: &ToolInfo,
+    canonical: &Value,
+    checked: Option<&CheckedPath>,
+    decision: Decision,
+    mode: PermissionMode,
+) -> Decision {
+    let decision = stricter(matcher.decide(info, canonical, mode), decision);
+    let route = checked.map_or(&[][..], CheckedPath::route);
+    info.path_args
+        .first()
+        .into_iter()
+        .flat_map(|field| {
+            route
+                .iter()
+                .map(move |name| matcher.decide(info, &with_path(canonical, field, name), mode))
+        })
+        .filter(|on_the_way| on_the_way.matched_rule().is_some())
+        .fold(decision, stricter)
+}
+
+/// `args` with `path` in `field`. [`check_argument_path`] refuses a path that
+/// is not UTF-8, so nothing is lost here.
+fn with_path(args: &Value, field: &str, path: &Path) -> Value {
+    let mut args = args.clone();
+    if let Some(fields) = args.as_object_mut() {
+        fields.insert(field.to_owned(), path.to_string_lossy().into());
+    }
+    args
+}
+
 // Aliases that reveal the same file bytes honor both the named tool rule
-// and the underlying read rule at the lexical and resolved paths.
+// and the underlying read rule, at every hop of the path's resolution.
 fn call_decision(
     matcher: &Matcher,
     info: &ToolInfo,
     call: &ToolCallBlock,
     canonical: &Value,
+    checked: Option<&CheckedPath>,
     mode: PermissionMode,
 ) -> Decision {
-    let named = stricter(
-        matcher.decide(info, canonical, mode),
-        matcher.decide(info, &call.arguments, mode),
-    );
+    let decide = |info: &ToolInfo| {
+        let given = matcher.decide(info, &call.arguments, mode);
+        decide_paths(matcher, info, canonical, checked, given, mode)
+    };
+    let named = decide(info);
     if call.name == "scope_enter"
         && let Some(skill) = canonical.get("skill")
     {
@@ -2075,20 +2124,19 @@ fn call_decision(
     if !matches!(call.name.as_str(), "view_image" | LSP) {
         return named;
     }
-    let read = ToolInfo::new("read").read_only().path_arg("path");
-    let underlying = stricter(
-        matcher.decide(&read, canonical, mode),
-        matcher.decide(&read, &call.arguments, mode),
-    );
-    stricter(named, underlying)
+    stricter(
+        named,
+        decide(&ToolInfo::new("read").read_only().path_arg("path")),
+    )
 }
 
 /// Check the tool's first path argument against the path policy.
 ///
 /// On success the argument is rewritten to the canonical path, because the
 /// permission matcher works on the JSON arguments, and the policy's
-/// [`CheckedPath`] is returned for code that acts on the file. A tool with no
-/// path argument returns `None`.
+/// [`CheckedPath`] is returned for code that acts on the file and for the
+/// rules on the names it had on the way. A tool with no path argument returns
+/// `None`.
 fn check_argument_path(
     info: &ToolInfo,
     args: &mut Value,
@@ -2118,14 +2166,22 @@ fn check_argument_path(
     let checked = paths
         .check(&target, access)
         .map_err(|e| Refusal::path(&e))?;
-    let path = checked
-        .canonical()
-        .to_str()
-        .ok_or_else(|| Refusal::other(format!("{field} does not resolve to a UTF-8 path")))?;
-    if let Some(fields) = args.as_object_mut() {
-        fields.insert(field.clone(), Value::String(path.to_owned()));
-    }
+    require_utf8(field, &checked)?;
+    *args = with_path(args, field, checked.canonical());
     Ok(Some(checked))
+}
+
+/// Refuses a path that is not UTF-8 at some hop of its resolution, since the
+/// rules match JSON strings.
+fn require_utf8(field: &str, checked: &CheckedPath) -> Result<(), Refusal> {
+    let mut names = checked.route().iter().map(PathBuf::as_path);
+    if checked.canonical().to_str().is_some() && names.all(|name| name.to_str().is_some()) {
+        Ok(())
+    } else {
+        Err(Refusal::other(format!(
+            "{field} does not resolve to a UTF-8 path"
+        )))
+    }
 }
 
 #[cfg(test)]

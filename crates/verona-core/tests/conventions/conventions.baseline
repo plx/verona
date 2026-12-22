@@ -72,9 +72,6 @@ R2.tokens	crates/verona-provider-anthropic/src/wire.rs	impl MessagesRequest::fn 
 R2.tokens	crates/verona-provider-anthropic/src/wire.rs	struct MessagesRequest.max_tokens	1
 R2.tokens	crates/verona-provider-openai/src/wire.rs	struct Body.max_output_tokens	1
 R2.tokens	crates/verona-provider/src/ratelimit.rs	struct Limits.tokens	1
-R2.tokens	crates/verona-types/src/money.rs	impl UsdPerMTok::fn cost.tokens	1
-R5.const	MALFORMED_STREAM	verona-provider-anthropic	1
-R5.const	MALFORMED_STREAM	verona-provider-openai	1
 R5.id	ApprovalId	verona-permissions	1
 R5.id	ApprovalId	verona-protocol	1
 R5.id	CommandId	verona-model	1

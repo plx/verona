@@ -244,6 +244,155 @@ async fn profile_warnings_keep_the_run_answer_separate_and_respect_quiet() {
     }
 }
 
+/// The complete fields of the warning for `section` in a checkout's file.
+pub(super) fn host_only(layer: &str, section: &str) -> Value {
+    json!({
+        "message": "ignored host-only section; run `verona config validate` for details",
+        "layer": layer,
+        "section": section,
+    })
+}
+
+/// The fields of each warning from session setup. Startup logs nothing else here.
+pub(super) fn setup_warnings(log: &str) -> Vec<Value> {
+    records(log)
+        .map(|mut event| {
+            assert_eq!(event["level"], "WARN", "{log}");
+            assert_eq!(event["target"], "verona::run::setup", "{log}");
+            event["fields"].take()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_run_and_a_resume_log_each_unused_setting_without_its_private_text() {
+    let fixture = Fixture::new();
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(4)
+        .mount(&model)
+        .await;
+    let url = model.uri();
+    let clean = fixture
+        .command(&url)
+        .args(["Hello", "-o", "json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        clean.status.success() && clean.stderr.is_empty(),
+        "{clean:?}"
+    );
+    let answer: Value = serde_json::from_slice(&clean.stdout).unwrap();
+    let session = answer["session"].as_str().unwrap();
+
+    let project = fixture.root.join(".verona");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("config.toml"),
+        "[private-section]\nkey = 'private-value'\n[sandbox]\nworker = '/private-worker'\n",
+    )
+    .unwrap();
+    std::fs::write(project.join("config.local.toml"), "[web_search]\n").unwrap();
+    let overridden = ["-c", "private-flag='private-value'"];
+    let configured = |subcommand| {
+        let mut command = fixture.subcommand(&url, subcommand);
+        command.env("VERONA_PRIVATE____VARIABLE", "private-value");
+        command
+    };
+    let unknown = |layer: &str| {
+        json!({
+            "message": "unknown configuration key; run `verona config validate` for details",
+            "layer": layer,
+            "key": verona_types::secret::REDACTED,
+        })
+    };
+    let shared = [
+        unknown("project"),
+        host_only("project", "sandbox"),
+        host_only("local", "web_search"),
+        json!({
+            "message": "ignored environment variable; run `verona config validate` for details",
+            "layer": "env",
+            "variable": verona_types::secret::REDACTED,
+        }),
+    ];
+    let mut run = configured("run");
+    run.arg("Hello").args(overridden);
+    let mut quiet = configured("run");
+    quiet.args(["Hello", "--quiet"]).args(overridden);
+    let mut resume = configured("sessions");
+    resume.args(["resume", session, "--prompt", "Again."]);
+    for (mut command, expected) in [
+        (run, [&shared[..], &[unknown("flags")]].concat()),
+        (quiet, vec![]),
+        (resume, shared.to_vec()),
+    ] {
+        let output = command
+            .args(["--log-format", "json"])
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"Hello.\n");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(setup_warnings(&stderr), expected, "{stderr}");
+        assert!(!stderr.contains("private"), "{stderr}");
+    }
+
+    // The log sends the reader here for the text it leaves out.
+    let details = configured("config")
+        .arg("validate")
+        .args(overridden)
+        .output()
+        .await
+        .unwrap();
+    let details = String::from_utf8(details.stdout).unwrap();
+    for name in [
+        "`private-section`",
+        "[sandbox]",
+        "[web_search]",
+        "VERONA_PRIVATE____VARIABLE",
+        "`private-flag`",
+    ] {
+        assert!(details.contains(name), "{details}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_a_development_terminal_shows_an_unknown_key_and_never_its_value() {
+    let fixture = Fixture::new();
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(2)
+        .mount(&model)
+        .await;
+    let enabled = cfg!(all(debug_assertions, feature = "dev-disclosure"));
+    for format in ["text", "json"] {
+        let output = terminal(&fixture, &model.uri())
+            .args(["run", "Hello", "--log-format", format])
+            .args(["-c", "private-flag='private-value'"])
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        // The disclosure warning takes the other line.
+        assert_eq!(stderr.lines().count(), 1 + usize::from(enabled), "{stderr}");
+        assert!(stderr.contains("unknown configuration key"), "{stderr}");
+        assert_eq!(stderr.contains("private-flag"), enabled, "{stderr}");
+        assert_eq!(
+            stderr.contains(verona_types::secret::REDACTED),
+            !enabled,
+            "{stderr}"
+        );
+        assert!(!stderr.contains("private-value"), "{stderr}");
+    }
+}
+
 fn checked_log(fixture: &Fixture, name: &str) -> String {
     let log = std::fs::read_to_string(fixture.root.join(name)).expect("local CLI log");
     for private in ["private-", "fixture-only-key", "Hello."] {

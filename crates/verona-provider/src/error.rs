@@ -11,16 +11,70 @@
 //! - [`EventSequenceError`]: a stream of [`ProviderEvent`]s broke the event
 //!   contract, which points at a bug in an adapter.
 //!
+//! # Status mapping
+//!
+//! Owned by #748: Map HTTP status to `ProviderError` in one place.
+//!
+//! [`ProviderError::from_status`] maps a non-success HTTP status that no
+//! error code explains. Every adapter uses it, so the same status gets the
+//! same variant, and the same decision about a retry, from every provider:
+//!
+//! | Status | [`ProviderError`] | Retried | Why |
+//! | --- | --- | --- | --- |
+//! | 401, 403 | [`Auth`](ProviderError::Auth) | no | The same credential fails again. |
+//! | 408 | [`Network`](ProviderError::Network) | yes | The request did not arrive in time, as when a connection stalls. |
+//! | 409 | [`Server`](ProviderError::Server) | yes | A model call changes no resource of the caller's, so the conflict is the provider's own and can clear. |
+//! | 413 | [`InvalidRequest`](ProviderError::InvalidRequest) | no | The body is over a limit in bytes, which says nothing about the context window. |
+//! | 429 | [`RateLimited`](ProviderError::RateLimited) | yes | The account sent too much. Carries the server's retry hint. |
+//! | 501, 505 | [`InvalidRequest`](ProviderError::InvalidRequest) | no | The server does not support the request, so it fails again. |
+//! | 503, 529 | [`Overloaded`](ProviderError::Overloaded) | yes | The provider is short of capacity. Carries the server's retry hint. |
+//! | 504 | [`Server`](ProviderError::Server) | yes | A gateway answered, so the connection works and the failure is behind it. |
+//! | any other 4xx | [`InvalidRequest`](ProviderError::InvalidRequest) | no | The request itself is at fault. |
+//! | any other 5xx | [`Server`](ProviderError::Server) | yes | The provider failed on its side. |
+//! | anything else, such as a redirect | [`InvalidRequest`](ProviderError::InvalidRequest) | no | The client does not follow it, so it happens again. |
+//!
+//! The Retried column is [`is_retryable_status`] for every status.
+//!
+//! A server can overrule that column with an `x-should-retry` header
+//! ([`HttpStatusError::should_retry`]):
+//!
+//! - `false` turns a status that would be retried into
+//!   [`InvalidRequest`](ProviderError::InvalidRequest).
+//! - `true` turns a status that would not be retried into
+//!   [`Overloaded`](ProviderError::Overloaded), the variant for a temporary
+//!   refusal that also carries the retry hint.
+//! - 401 and 403 stay [`Auth`](ProviderError::Auth) either way, because a
+//!   retry sends the same credential.
+//!
+//! An adapter looks first for what its provider documents, such as an error
+//! code in the body or a status with a meaning of its own. Its module docs
+//! list those refinements. A refinement says why the request failed, so it
+//! also wins over `x-should-retry`. Everything else goes to
+//! [`ProviderError::from_status`].
+//!
+//! [`ProviderError::from_http`] maps the failures that have no status, and
+//! [`ProviderError::malformed_stream`] a stream that breaks its protocol.
+//! None of the three reads a response body or the text of an [`HttpError`].
+//! The adapter chooses the message, because some providers echo private
+//! input and an [`HttpError`]'s causes can contain the request URL.
+//!
 //! [`ProviderEvent`]: crate::event::ProviderEvent
 
 use std::fmt;
 use std::time::Duration;
 
+use http::StatusCode;
 use verona_content::item::Role;
 use verona_types::{BlockIndex, SummaryPartIndex, ToolCallId};
 
 use crate::event::DecodedResponse;
+use crate::http::{HttpError, HttpStatusError, is_retryable_status};
 use crate::request::RequestSourceRef;
+
+/// The [`ErrorDetail::code`] of a stream that breaks its provider's
+/// protocol, such as a delta for a block that never started.
+/// [`ProviderError::malformed_stream`] sets it.
+pub const MALFORMED_STREAM: &str = "malformed_stream";
 
 /// A provider-neutral protocol rule the request breaks.
 ///
@@ -248,6 +302,110 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
+    /// The error for a non-success `status` that the adapter has no better
+    /// explanation for, by the [default mapping](self#status-mapping).
+    ///
+    /// `detail` is what the adapter chose to keep of the response; its
+    /// [`status`](ErrorDetail::status) becomes `status`. `retry_after` and
+    /// `should_retry` are the server's hints, as [`HttpStatusError`] holds
+    /// them. Only a rate limit or an overload carries `retry_after`.
+    ///
+    /// ```
+    /// use http::StatusCode;
+    /// use verona_provider::error::{ErrorDetail, ProviderError};
+    ///
+    /// let map = |status, should_retry| {
+    ///     let detail = ErrorDetail::new("it failed");
+    ///     ProviderError::from_status(status, detail, None, should_retry)
+    /// };
+    /// let error = map(StatusCode::SERVICE_UNAVAILABLE, None);
+    /// assert!(matches!(error, ProviderError::Overloaded { .. }));
+    /// // The server says that a retry cannot help.
+    /// let error = map(StatusCode::SERVICE_UNAVAILABLE, Some(false));
+    /// assert!(matches!(error, ProviderError::InvalidRequest(_)));
+    /// ```
+    #[must_use]
+    pub fn from_status(
+        status: StatusCode,
+        mut detail: ErrorDetail,
+        retry_after: Option<Duration>,
+        should_retry: Option<bool>,
+    ) -> Self {
+        let code = status.as_u16();
+        detail.status = Some(code);
+        let by_status = is_retryable_status(status);
+        if matches!(code, 401 | 403) {
+            Self::Auth(detail)
+        } else if !should_retry.unwrap_or(by_status) {
+            Self::InvalidRequest(detail)
+        } else if code == 429 {
+            Self::RateLimited {
+                detail,
+                retry_after,
+            }
+        } else if matches!(code, 503 | 529) || !by_status {
+            // Without `by_status`, only the server's `true` gets this far.
+            Self::Overloaded {
+                detail,
+                retry_after,
+            }
+        } else if code == 408 {
+            Self::Network(detail)
+        } else {
+            Self::Server(detail)
+        }
+    }
+
+    /// The error for a failure to send a request or to read its response.
+    ///
+    /// - A rejected response ([`HttpError::Status`]) is what `status` makes
+    ///   of it: the adapter's refinements, then
+    ///   [`from_status`](Self::from_status).
+    /// - A request that local admission refused stays
+    ///   [`Admission`](Self::Admission).
+    /// - An invalid client configuration, or a request that could not be
+    ///   built, is [`InvalidRequest`](Self::InvalidRequest). Nothing was
+    ///   sent, and sending again cannot help.
+    /// - A failed connection, a timeout and a broken response are
+    ///   [`Network`](Self::Network).
+    ///
+    /// The last two carry the request id, when a response had arrived, and
+    /// the text that `message` returns.
+    #[must_use]
+    pub fn from_http<M: Into<String>>(
+        error: HttpError,
+        status: impl FnOnce(&HttpStatusError) -> Self,
+        message: impl FnOnce(&HttpError) -> M,
+    ) -> Self {
+        let detail = |error: &HttpError| ErrorDetail {
+            request_id: error.request_id().map(str::to_owned),
+            ..ErrorDetail::new(message(error))
+        };
+        match error {
+            HttpError::Status(response) => status(&response),
+            HttpError::Admission(error) => Self::Admission(error),
+            HttpError::Config(_) | HttpError::Request(_) => Self::InvalidRequest(detail(&error)),
+            HttpError::Connect(_)
+            | HttpError::FirstByteTimeout { .. }
+            | HttpError::IdleTimeout { .. }
+            | HttpError::Transport { .. } => Self::Network(detail(&error)),
+        }
+    }
+
+    /// The error for a stream that breaks its provider's protocol:
+    /// [`Server`](Self::Server) with the code [`MALFORMED_STREAM`].
+    ///
+    /// A stream that ends too early is a [`Network`](Self::Network) error
+    /// instead.
+    #[must_use]
+    pub fn malformed_stream(message: impl Into<String>, request_id: Option<String>) -> Self {
+        Self::Server(ErrorDetail {
+            code: Some(MALFORMED_STREAM.to_owned()),
+            request_id,
+            ..ErrorDetail::new(message)
+        })
+    }
+
     /// The closed failure category, independent of any provider-supplied text.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
@@ -403,6 +561,178 @@ pub enum EventSequenceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::{HttpClient, HttpConfig, ProxyConfig};
+    use crate::ratelimit::RateLimitError;
+
+    fn status(code: u16) -> StatusCode {
+        StatusCode::from_u16(code).expect("a valid status")
+    }
+
+    /// Maps `code` with a retry hint, and checks that the detail and the hint
+    /// arrive.
+    fn from_status(code: u16, should_retry: Option<bool>) -> ProviderError {
+        let after = Some(Duration::from_secs(7));
+        let detail = ErrorDetail {
+            code: Some("future_code".into()),
+            request_id: Some("req_1".into()),
+            ..ErrorDetail::new("it failed")
+        };
+        let error = ProviderError::from_status(status(code), detail.clone(), after, should_retry);
+        assert_eq!(
+            error.detail(),
+            Some(&ErrorDetail {
+                status: Some(code),
+                ..detail
+            })
+        );
+        let hinted = matches!(error.kind(), "rate_limited" | "overloaded");
+        assert_eq!(error.retry_after(), after.filter(|_| hinted), "{code}");
+        error
+    }
+
+    #[test]
+    fn each_status_has_one_default_and_the_server_can_overrule_its_retry() {
+        // The status, and its kind without `x-should-retry`, with `true` and
+        // with `false`.
+        let invalid = "invalid_request";
+        let cases = [
+            (302, invalid, "overloaded", invalid),
+            (307, invalid, "overloaded", invalid),
+            (400, invalid, "overloaded", invalid),
+            (401, "auth", "auth", "auth"),
+            (402, invalid, "overloaded", invalid),
+            (403, "auth", "auth", "auth"),
+            (404, invalid, "overloaded", invalid),
+            (408, "network", "network", invalid),
+            (409, "server", "server", invalid),
+            (413, invalid, "overloaded", invalid),
+            (422, invalid, "overloaded", invalid),
+            (429, "rate_limited", "rate_limited", invalid),
+            (500, "server", "server", invalid),
+            (501, invalid, "overloaded", invalid),
+            (502, "server", "server", invalid),
+            (503, "overloaded", "overloaded", invalid),
+            (504, "server", "server", invalid),
+            (505, invalid, "overloaded", invalid),
+            (529, "overloaded", "overloaded", invalid),
+            (599, "server", "server", invalid),
+        ];
+        for (code, absent, yes, no) in cases {
+            assert_eq!(from_status(code, None).kind(), absent, "{code}");
+            assert_eq!(from_status(code, Some(true)).kind(), yes, "{code} true");
+            assert_eq!(from_status(code, Some(false)).kind(), no, "{code} false");
+        }
+    }
+
+    #[test]
+    fn the_default_retries_exactly_the_retryable_statuses() {
+        for code in 100..=999 {
+            assert_eq!(
+                from_status(code, None).is_retryable(),
+                is_retryable_status(status(code)),
+                "{code}"
+            );
+            // The header decides, except for a rejected credential.
+            let auth = matches!(code, 401 | 403);
+            assert_eq!(from_status(code, Some(true)).is_retryable(), !auth);
+            assert!(!from_status(code, Some(false)).is_retryable(), "{code}");
+        }
+    }
+
+    #[test]
+    fn failures_without_a_status_keep_the_request_id_and_the_adapters_message() {
+        let client = HttpClient::new(HttpConfig {
+            proxy: ProxyConfig::Disabled,
+            ..HttpConfig::default()
+        })
+        .expect("a client");
+        let source = || client.post("not a URL").build().expect_err("a bad URL");
+        let after = Duration::from_secs(5);
+        let request_id = || Some("req_1".to_owned());
+        let cases = [
+            (HttpError::Config(source()), "invalid_request", None),
+            (HttpError::Request(source()), "invalid_request", None),
+            (HttpError::Connect(source()), "network", None),
+            (HttpError::FirstByteTimeout { after }, "network", None),
+            (
+                HttpError::IdleTimeout {
+                    after,
+                    request_id: request_id(),
+                },
+                "network",
+                request_id(),
+            ),
+            (
+                HttpError::Transport {
+                    source: source(),
+                    request_id: request_id(),
+                },
+                "network",
+                request_id(),
+            ),
+        ];
+        for (failure, kind, request_id) in cases {
+            let name = format!("{failure:?}");
+            let error = ProviderError::from_http(
+                failure,
+                |_| unreachable!("no response was rejected"),
+                |_| "the call failed",
+            );
+            assert_eq!(error.kind(), kind, "{name}");
+            let expected = ErrorDetail {
+                request_id,
+                ..ErrorDetail::new("the call failed")
+            };
+            assert_eq!(error.detail(), Some(&expected), "{name}");
+        }
+
+        let refused = RateLimitError::WaitExpired(after);
+        let error = ProviderError::from_http(
+            HttpError::Admission(refused.clone()),
+            |_| unreachable!("nothing was sent"),
+            |_| -> String { unreachable!("local admission has its own message") },
+        );
+        assert_eq!(error, ProviderError::Admission(refused));
+    }
+
+    #[test]
+    fn a_rejected_response_goes_to_the_adapters_status_mapping() {
+        let response = HttpStatusError {
+            status: status(503),
+            headers: http::HeaderMap::new(),
+            request_id: None,
+            retry_after: None,
+            should_retry: None,
+            body: "private".into(),
+        };
+        let error = ProviderError::from_http(
+            HttpError::Status(Box::new(response)),
+            |response| {
+                assert_eq!(response.body, "private");
+                ProviderError::ContextTooLong(ErrorDetail::new("refined"))
+            },
+            |_| -> String { unreachable!("the status mapping writes the message") },
+        );
+        assert_eq!(
+            error,
+            ProviderError::ContextTooLong(ErrorDetail::new("refined"))
+        );
+    }
+
+    #[test]
+    fn a_malformed_stream_is_a_retryable_server_error_with_one_code() {
+        let error = ProviderError::malformed_stream("an unknown block", Some("req_1".into()));
+        assert_eq!(
+            error,
+            ProviderError::Server(ErrorDetail {
+                message: "an unknown block".into(),
+                status: None,
+                code: Some("malformed_stream".into()),
+                request_id: Some("req_1".into()),
+            })
+        );
+        assert!(error.is_retryable());
+    }
 
     #[test]
     fn retryability_follows_the_taxonomy() {

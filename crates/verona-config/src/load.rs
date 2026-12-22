@@ -58,6 +58,7 @@ use toml::{Table, Value};
 
 use crate::layer::{
     ENV_PREFIX, KeyPath, Layer, LayerData, Origin, Override, Source, env_pair, key_at_offset,
+    key_starts_at,
 };
 use crate::schema::{CREDENTIALS, Schema, Section, SectionSpec, TopLevel};
 
@@ -186,12 +187,8 @@ impl ConfigError {
     /// diagnostic is safe to display.
     #[must_use]
     pub fn without_override_value(mut self) -> Self {
-        if let Self::Invalid {
-            at: Some(source), ..
-        } = &mut self
-            && let Origin::Flag { text } = &mut source.origin
-        {
-            text.clear();
+        if let Self::Invalid { at, .. } = &mut self {
+            *at = at.take().map(Source::without_override_value);
         }
         self
     }
@@ -209,7 +206,9 @@ pub struct Warning {
 /// The kinds of [`Warning`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WarningKind {
-    /// A top-level key that no known section claims. Its value is kept.
+    /// A top-level key that no known section claims. Its value is kept in
+    /// [`Config::values`]. The warning's source names the layer without the
+    /// text of a `-c` argument, which can hold a misplaced credential.
     UnknownKey {
         /// The key.
         key: KeyPath,
@@ -617,7 +616,7 @@ impl Config {
                         None => {
                             let key = KeyPath::new([key.as_str()]);
                             warnings.push(Warning {
-                                source: piece.source_of(&key),
+                                source: piece.source_of(&key).without_override_value(),
                                 kind: WarningKind::UnknownKey { key },
                             });
                         }
@@ -808,9 +807,11 @@ impl Config {
     ///
     /// [`ConfigError::Invalid`] when the section does not deserialize as
     /// `T`, naming the innermost key at fault and the file and line that set
-    /// it. The deserializer's message can quote configured values. This
-    /// method redacts [`CREDENTIALS`] errors for every reader. Callers of
-    /// other sensitive sections should use [`ConfigError::redact_value`].
+    /// it. The source quotes a `-c` argument only when the argument sets
+    /// nothing but the value at fault, and never when the key is unknown.
+    /// The deserializer's message can quote configured values. This method
+    /// redacts [`CREDENTIALS`] errors for every reader. Callers of other
+    /// sensitive sections should use [`ConfigError::redact_value`].
     pub fn section<T: DeserializeOwned>(
         &self,
         spec: &'static SectionSpec,
@@ -858,22 +859,28 @@ impl Config {
         };
         let mut key = prefix.clone();
         let mut message = err.message().to_owned();
+        let mut unknown_key = false;
         if let Ok(text) = toml::to_string(table)
             && let Err(spanned) = toml::from_str::<T>(&text)
         {
             spanned.message().clone_into(&mut message);
-            if let Some(relative) = spanned
-                .span()
-                .and_then(|span| key_at_offset(&text, span.start))
+            if let Some(offset) = spanned.span().map(|span| span.start)
+                && let Some(relative) = key_at_offset(&text, offset)
             {
                 key = prefix.join(&relative);
+                unknown_key = key_starts_at(&text, offset);
             }
         }
-        Err(ConfigError::Invalid {
-            at: self.locate(&key),
-            key,
-            message,
-        })
+        // Only a wrong value is part of the problem. The value of an unknown
+        // key can be anything, such as a credential under a mistyped name.
+        let at = self.locate(&key).map(|source| {
+            if unknown_key {
+                source.without_override_value()
+            } else {
+                source.for_value_at(&key)
+            }
+        });
+        Err(ConfigError::Invalid { at, key, message })
     }
 }
 

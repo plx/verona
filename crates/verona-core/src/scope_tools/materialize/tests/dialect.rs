@@ -20,7 +20,7 @@ fn adapter(id: &str, dialect: WireDialect) -> ScriptedProvider {
 }
 
 /// The round, appended after `after`, and the ids of its entries.
-fn split_round(s: &mut Session) -> (ProtocolGroupId, EntryId, Vec<EntryId>) {
+pub(super) fn split_round(s: &mut Session) -> (ProtocolGroupId, EntryId, Vec<EntryId>) {
     let after = s.state().context.head().unwrap().head_id().unwrap();
     let group = s.next_id();
     let call = Item::assistant(vec![ToolCallBlock::new("a", "read", json!({})).into()]);

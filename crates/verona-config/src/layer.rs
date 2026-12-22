@@ -186,8 +186,9 @@ pub enum Origin {
     },
     /// A command-line override.
     Flag {
-        /// The override as it was given, such as `model.effort=high`, or
-        /// empty for the layer as a whole.
+        /// The override as it was given, such as `model.effort=high`. Empty
+        /// for the layer as a whole, and in a diagnostic that leaves out the
+        /// value.
         text: String,
     },
 }
@@ -234,6 +235,46 @@ pub struct Source {
     pub layer: Layer,
     /// Where in that layer it was written.
     pub origin: Origin,
+}
+
+impl Source {
+    /// Keep the layer without the text of a `-c` argument, which holds the
+    /// value as well as the key. Other sources pass through unchanged.
+    #[must_use]
+    pub fn without_override_value(mut self) -> Self {
+        if let Origin::Flag { text } = &mut self.origin {
+            text.clear();
+        }
+        self
+    }
+
+    /// The source to name in an error about the value at `key`. Keep a `-c`
+    /// argument that sets only this value, directly or in a profile. Leave
+    /// out the text of any other, such as an inline table, because it can
+    /// hold an unknown key too.
+    #[must_use]
+    pub(crate) fn for_value_at(self, key: &KeyPath) -> Self {
+        fn has_table(value: &Value) -> bool {
+            match value {
+                Value::Array(items) => items.iter().any(has_table),
+                other => other.is_table(),
+            }
+        }
+        let Origin::Flag { text } = &self.origin else {
+            return self;
+        };
+        let sets_only_key = parse_override(text).is_ok_and(|(set, raw)| {
+            let path = set.segments();
+            let in_profile = path.first().is_some_and(|name| name == "profiles")
+                && path.get(2..) == Some(key.segments());
+            (set == *key || in_profile) && !has_table(&parse_override_value(raw))
+        });
+        if sets_only_key {
+            self
+        } else {
+            self.without_override_value()
+        }
+    }
 }
 
 impl fmt::Display for Source {
@@ -599,7 +640,7 @@ impl LayerData {
 
     pub(crate) fn take_profile_selector(&mut self) -> Result<Option<String>, ConfigError> {
         let key = KeyPath::new(["profile"]);
-        let source = self.source_of(&key);
+        let source = self.source_of(&key).for_value_at(&key);
         match self.values.remove("profile") {
             None => Ok(None),
             Some(Value::String(name)) if !name.is_empty() => Ok(Some(name)),
@@ -622,7 +663,7 @@ impl LayerData {
             return Ok((self, None));
         };
         let invalid = |key: KeyPath, message: &str| ConfigError::Invalid {
-            at: Some(self.source_of(&key)),
+            at: Some(self.source_of(&key).for_value_at(&key)),
             key,
             message: message.into(),
         };
@@ -942,6 +983,19 @@ pub(crate) fn key_at_offset(text: &str, offset: usize) -> Option<KeyPath> {
     }
     let parsed = DeTable::parse(text).ok()?;
     search(parsed.get_ref(), offset).map(KeyPath)
+}
+
+/// Whether a key starts at the byte `offset` of `text`. The span of a
+/// deserialization error starts there when the key itself is wrong, as an
+/// unknown field is, and not at the value.
+pub(crate) fn key_starts_at(text: &str, offset: usize) -> bool {
+    let mut found = false;
+    if let Ok(table) = DeTable::parse(text) {
+        record_key_locations(table.get_ref(), &KeyPath::root(), &mut |_, start| {
+            found |= start == offset;
+        });
+    }
+    found
 }
 
 #[cfg(test)]

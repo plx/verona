@@ -43,6 +43,9 @@ session model; this file points to it instead of repeating it.
   when the table does not parse, when a row's file is gone or no longer
   defines its type, and when a type that has a row is defined with `pub`
   anywhere other than the row's file and its allowed mirrors.
+- It also fails when this file or a crate's `GLOSSARY.md` gives a path in
+  backticks that starts with `crates/` and does not exist. It skips a path
+  that holds a `*` or a placeholder such as `<crate>`.
 
 ## Terms
 
@@ -391,6 +394,11 @@ Given and resolved paths are `PathBuf` or `&Path`.
   patch tool holds a physical target as `Physical`
   (`crates/verona-tools-patch/src/lib.rs`), so it cannot take a given path's
   place.
+- **Link hop**: one path that resolving a path passes through, a `Hop`
+  (`crates/verona-types/src/links.rs`): the path as spelled, each symbolic
+  link, where each link points, and where the path finally leads. `LinkWalk`
+  reports them, and every path policy checks each one. `CheckedPath::route`
+  holds the names they gave a path that the permission policy allowed.
 - **Display path**: the path shown to the model, from `Roots::display`
   (`crates/verona-exec/src/env.rs`). A path under the primary root is shown
   relative to it with `/` separators, the root itself as `.`, and any other
@@ -491,7 +499,7 @@ converts with `as_digest` and `From`, never by copying bytes.
   (`crates/verona-decision/src/eval/run.rs`), holds a `Timestamp` and
   keeps its name and its number. A value stored in whole seconds, such as
   the OAuth record's `expires_at` (`crates/verona-credentials/src/oauth.rs`)
-  and `--stop-unix` (`crates/verona-cli/src/decision_eval/mod.rs`), stays
+  and `--stop-unix` (`crates/verona-cli/src/decision_eval.rs`), stays
   seconds where it is stored and becomes a `Timestamp` where it is read.
 - **Clock**: the `Clock` trait (`crates/verona-types/src/time.rs`). Code
   that records or compares instants takes a `&dyn Clock` or
@@ -549,7 +557,7 @@ converts with `as_digest` and `From`, never by copying bytes.
   unknown, or too large for an `f64`, is `None`, never zero.
 - **Rate**: a price in US dollars per million tokens, `UsdPerMTok`, also
   finite and not negative. `Pricing` (`crates/verona-catalog/src/model.rs`)
-  holds rates, `UsdPerMTok::cost` prices a token count, and
+  holds rates, `UsdPerMTok::cost` prices a billed token count, and
   `SubqUsage::REFERENCE_RATE` (`crates/verona-decision/src/subq.rs`) is
   SubQ's reference price.
 - **Micro-USD**: whole millionths of a US dollar, `MicroUsd`, the unit of the
@@ -732,7 +740,7 @@ See [Add a diagnostic](docs/logging.md) for the contributor workflow.
   (`Outcome`, `crates/verona-hooks/src/handler.rs`); how a telemetry span
   ended (`Outcome`, `crates/verona-telemetry/src/span.rs`); or what later
   happened to a tool call in a decision-evaluation case (`Outcome`,
-  `crates/verona-decision/src/eval/mod.rs`).
+  `crates/verona-decision/src/eval.rs`).
 - **Plan**: the session's task list (`Plan`,
   `crates/verona-tools-session/src/plan.rs`), which `update_plan` replaces;
   plan mode, the permission mode that denies every tool that is not
@@ -849,8 +857,8 @@ defined once, in its module docs.
   environment handle, tool timeouts, validation and repair, inline limit.
 - [`verona-tools-fs`](crates/verona-tools-fs/GLOSSARY.md): file state
   tracker, read before write, file snapshot, text format, dominant line
-  ending, binary, agent-ignored, near match, structural pattern, file
-  watch.
+  ending, binary, not editable, agent-ignored, near match, structural
+  pattern, file watch.
 - [`verona-tools-patch`](crates/verona-tools-patch/GLOSSARY.md): patch,
   hunk, environment ID line, planned path, patch access, change and
   failure, context match, preferred line ending, edit style.
@@ -894,7 +902,7 @@ defined once, in its module docs.
   fingerprint, tool name constants.
 - [`verona-lsp`](crates/verona-lsp/GLOSSARY.md): server definition,
   language id, registry, root and instance, authorized file, symbol tool,
-  position, edit diagnostics.
+  close reason, position, edit diagnostics.
 - [`verona-protocol`](crates/verona-protocol/GLOSSARY.md): client event,
   resume point, client command, session control, output index, wire mirror,
   approval shapes, capability, feed, session end, bindings.
@@ -1015,6 +1023,8 @@ by line, so every row keeps this format:
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
 | Captured workspace state | `WorkspaceRef` | `crates/verona-model/src/workspace.rs` |  |  |  |
 | Path that the permission policy allowed | `CheckedPath` | `crates/verona-permissions/src/paths.rs` |  |  |  |
+| Walk over the symbolic links in a path | `LinkWalk` | `crates/verona-types/src/links.rs` |  |  |  |
+| One path that resolving a path passes through | `Hop` | `crates/verona-types/src/links.rs` |  |  |  |
 | BLAKE3 digest of a stored object, cached input, file state or complete attachment source | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits, optionally prefixed with `blake3:` by name |  |
 | Private login capture for a session and working directory | `LoginCaptureDigest` | `crates/verona-exec/src/login.rs` |  | 64 lowercase hex digits |  |
 | Checkpoint key for one offline decision experiment | `JobId` | `crates/verona-decision/src/eval/run.rs` |  | 64 lowercase hex digits |  |

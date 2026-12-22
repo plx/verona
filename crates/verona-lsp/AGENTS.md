@@ -6,8 +6,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Owns server definitions (`Registry`), the per-root `Manager`, the stdio
   `Client`, the `lsp` symbol tool and edit diagnostics.
-- Spawning and killing process trees is `verona-exec`'s. Today `Client`
-  and the installer use `kill_on_drop`, which leaves grandchildren (#750).
+- Spawning and killing process trees is `verona-exec`'s. `Manager` builds
+  each server's command with `verona_exec::process::long_lived_command`,
+  and the installer runs through `verona_exec::process::run` with the
+  manager's timeout (`crates/verona-lsp/src/manager.rs`).
 - The process environment is `verona-config`'s. The host passes the
   search path to `Registry::with_search_path`.
 - Path authorization is `verona-permissions`': `AuthorizedFile::new`
@@ -31,8 +33,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   out of `Debug`.
 - Model-facing limits fail whole, never return part of a result.
 - Keep the cause of every failure, even when the model sees "unavailable".
-  Today diagnostics' `snapshot` and the symbol tool drop client errors
-  with `.ok()`, and the crate logs nothing (a follow-up that #791 lists).
+  Today the symbol tool drops client and manager errors with
+  `map_err(|_| ..)`, and the crate logs nothing (a follow-up that #791
+  lists).
 
 ## Types
 
