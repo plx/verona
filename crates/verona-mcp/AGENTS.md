@@ -24,6 +24,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   secrets. Today public functions return `anyhow::Result` (#790).
 - Apply a declaration's `env` before `SecretEnvironment::scrub`. Today `env`
   keys are unchecked, so `ANTHROPIC_API_KEY=x` passes the scrub (#769).
+- Check a declared `command` and `args` with `validate_command_line`
+  (`crates/verona-mcp/src/config.rs`) before building `Endpoint::Stdio`.
 - Never replay a tool call on a new connection, and resend a request only
   after an HTTP authentication rejection.
 - Server text is untrusted: keep the `NOTICE` prefix and

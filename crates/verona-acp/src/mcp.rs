@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use verona_credentials::environment::SecretEnvironment;
-use verona_mcp::{Endpoint, Lifecycle, McpSource};
+use verona_mcp::{Endpoint, Lifecycle, McpSource, config::validate_command_line};
 use verona_tools::{registry::validate_namespace, source::ToolSource};
 
 #[derive(Deserialize)]
@@ -65,10 +65,7 @@ impl McpServers {
                 return Err(invalid("invalid or duplicate MCP server name"));
             }
             let args = decl.args.unwrap_or_default();
-            if !decl.command.is_absolute()
-                || decl.command.as_os_str().as_encoded_bytes().contains(&0)
-                || args.iter().any(|arg| arg.contains('\0'))
-            {
+            if !decl.command.is_absolute() || validate_command_line(&decl.command, &args).is_err() {
                 return Err(invalid(
                     "MCP servers require an absolute executable path and valid arguments",
                 ));
@@ -145,6 +142,18 @@ mod tests {
         fn invalid_variables_never_enter_the_child_environment(name in ".*[=\u{0}].*") {
             let value = json!({"name":"server","command":"/bin/fixture","env":[{"name":name,"value":"secret"}]});
             prop_assert!(McpServers::parse(vec![value]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_nul_in_a_command_line_is_refused_without_quoting_it() {
+        for (command, arg) in [("/bin/SENTINEL\0", "serve"), ("/bin/fixture", "SENTINEL\0")] {
+            let value = json!({"name":"server","command":command,"args":["--stdio",arg]});
+            let err = McpServers::parse(vec![value]).unwrap_err();
+            assert_eq!(
+                serde_json::to_value(err).unwrap(),
+                json!({"code":-32602,"message":"MCP servers require an absolute executable path and valid arguments"})
+            );
         }
     }
 
