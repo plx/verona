@@ -2,7 +2,7 @@
 
 use super::{
     AgentLoop, Effect, LoopError, Matcher, Path, ScheduleError, SharedEnvironment, ToolCallBlock,
-    ToolInfo, check_argument_path,
+    ToolInfo, check_argument_path, decide_paths, stricter,
 };
 use verona_prompt::notices::Notice;
 use verona_tools::registry::ToolOrigin;
@@ -100,10 +100,12 @@ impl AgentLoop {
             let absolute = serde_json::json!({"path":path});
             let mut canonical = absolute.clone();
             let checked = check_argument_path(&read, &mut canonical, &paths, Some(env)).ok()??;
-            [&original, &absolute, &canonical]
-                .iter()
-                .all(|args| matcher.decide(&read, args, mode).effect == Effect::Allow)
-                .then(|| checked.canonical().to_path_buf())
+            let given = stricter(
+                matcher.decide(&read, &original, mode),
+                matcher.decide(&read, &absolute, mode),
+            );
+            let decision = decide_paths(&matcher, &read, &canonical, Some(&checked), given, mode);
+            (decision.effect == Effect::Allow).then(|| checked.canonical().to_path_buf())
         };
         let Some(watch) = self.file_watch.as_mut() else {
             return Ok(());

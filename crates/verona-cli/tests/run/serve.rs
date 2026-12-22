@@ -10,6 +10,8 @@ mod egress_sandbox;
 mod elicitation;
 #[path = "mcp_provenance.rs"]
 mod mcp_provenance;
+#[path = "missing_instructions.rs"]
+mod missing_instructions;
 #[path = "plan_handoff.rs"]
 mod plan_handoff;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -29,7 +31,7 @@ mod web_summary_events;
 
 use super::{
     Fixture, Mock, MockServer, ResponseTemplate, method, response,
-    telemetry::{config_warnings, host_only},
+    telemetry::{host_only, setup_warnings},
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -142,11 +144,19 @@ fn start_client(
 }
 
 async fn open_stdio_session(command: &mut tokio::process::Command) -> std::process::Output {
+    let start = json!({"command_id":"start"});
+    open_stdio(command, "session/start_session", start).await
+}
+
+/// Serves one client that opens a session with `method` and then leaves.
+async fn open_stdio(
+    command: &mut tokio::process::Command,
+    method: &str,
+    params: Value,
+) -> std::process::Output {
     let (child, mut client) = start_client(command);
     client.initialize().await;
-    client
-        .send(2, "session/start_session", json!({"command_id":"start"}))
-        .await;
+    client.send(2, method, params).await;
     let opened = client.until(|n| n["id"] == 2).await;
     assert!(opened["result"]["session"].is_string(), "{opened}");
     drop(client);
@@ -156,6 +166,35 @@ async fn open_stdio_session(command: &mut tokio::process::Command) -> std::proce
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     output
+}
+
+/// Serves one client whose first session fails to open and whose second opens
+/// after `fix`, and returns the JSON log.
+async fn retried_build(fixture: &Fixture, fix: impl FnOnce()) -> String {
+    let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
+    let (child, mut client) = start_client(command.args(["--stdio", "--log-format=json"]));
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    let failed = client.reply(2).await;
+    assert_eq!(
+        failed["error"]["data"]["error"]["kind"], "internal",
+        "{failed}"
+    );
+    fix();
+    client
+        .send(3, "session/start_session", json!({"command_id":"retry"}))
+        .await;
+    let opened = client.until(|n| n["id"] == 3).await;
+    assert!(opened["result"]["session"].is_string(), "{opened}");
+    drop(client);
+    let output = timeout(DEADLINE, child.wait_with_output())
+        .await
+        .expect("the server exits when its input closes")
+        .expect("wait for the server");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stderr).unwrap()
 }
 
 #[tokio::test]
@@ -273,7 +312,7 @@ async fn a_host_only_section_in_the_project_file_is_logged_outside_the_stdio_pro
     let output = open_stdio_session(command.args(["--stdio", "--log-format=json"])).await;
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(
-        config_warnings(&stderr),
+        setup_warnings(&stderr),
         [host_only("project", "sandbox")],
         "{stderr}"
     );
@@ -290,35 +329,15 @@ async fn a_retried_build_logs_only_the_configuration_warnings_the_process_has_no
         "[web_search]\nhosted = true\n[editing]\ndefault = 1\n",
     )
     .unwrap();
-    let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
-    let (child, mut client) = start_client(command.args(["--stdio", "--log-format=json"]));
-    client.initialize().await;
-    client
-        .send(2, "session/start_session", json!({"command_id":"start"}))
-        .await;
-    let failed = client.reply(2).await;
+    let stderr = retried_build(&fixture, || {
+        // The edit moves the section to another line and adds a second one.
+        // One build warns in name order, so `web_search` leads only if the
+        // failed build logged it.
+        std::fs::write(&config, "[sandbox]\n\n[web_search]\nhosted = true\n").unwrap();
+    })
+    .await;
     assert_eq!(
-        failed["error"]["data"]["error"]["kind"], "internal",
-        "{failed}"
-    );
-    // The edit moves the section to another line and adds a second one. One
-    // build warns in name order, so `web_search` leads only if the failed
-    // build logged it.
-    std::fs::write(&config, "[sandbox]\n\n[web_search]\nhosted = true\n").unwrap();
-    client
-        .send(3, "session/start_session", json!({"command_id":"retry"}))
-        .await;
-    let opened = client.until(|n| n["id"] == 3).await;
-    assert!(opened["result"]["session"].is_string(), "{opened}");
-    drop(client);
-    let output = timeout(DEADLINE, child.wait_with_output())
-        .await
-        .expect("the server exits when its input closes")
-        .expect("wait for the server");
-    assert!(output.status.success(), "{output:?}");
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(
-        config_warnings(&stderr),
+        setup_warnings(&stderr),
         [
             host_only("project", "web_search"),
             host_only("project", "sandbox")
@@ -696,6 +715,30 @@ async fn an_open_that_failed_on_invalid_project_configuration_succeeds_once_it_i
         .expect("the server exits when its input closes")
         .expect("wait for the server");
     assert!(status.success());
+}
+
+#[tokio::test]
+async fn an_open_that_no_provider_can_serve_gives_the_reason_for_each_one() {
+    let fixture = Fixture::new();
+    let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
+    command.args([
+        "-c",
+        r#"providers.anthropic.roles.main.model="no-such-model""#,
+    ]);
+    let (_child, mut client) = start_client(&mut command);
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    let failed = client.reply(2).await;
+    let message = failed["error"]["data"]["error"]["message"].as_str();
+    assert!(
+        message.is_some_and(|message| {
+            message.contains("anthropic: no-such-model is not in the catalog")
+                && message.contains("; openai: unavailable (no credentials for provider `openai`")
+        }),
+        "{failed}"
+    );
 }
 
 #[cfg(unix)]

@@ -13,12 +13,23 @@
 //! The crate that owns the name defines it once as a `pub const`, and the
 //! others import it. The subject is the literal, and the key is the crate.
 //!
+//! `R7.reserved` (#1206): an environment variable that starts with
+//! `VERONA_` is in [`RESERVED_ENV_VARS`] when production code names it, to
+//! read it or to set it for a child process. The configuration loader takes
+//! any other `VERONA_*` variable for a setting. The sandbox worker sets one
+//! too, so this rule also reads the separate projects that ship
+//! ([`Facts::separate_literals`]). It does not see a name that is put
+//! together at run time, sits inside a longer string such as a shell
+//! command, or has the `__` that separates configuration keys.
+//!
 //! Literals in attributes are skipped, and so are literals inside
 //! [`COMPILE_TIME_MACROS`] and `include_*`, whose values are fixed when the
 //! crate compiles. A name that is spelled more than once within one crate
 //! is not a finding.
 
 use std::collections::BTreeMap;
+
+use verona_config::layer::{ENV_PREFIX, RESERVED_ENV_VARS};
 
 use crate::rules::Finding;
 use crate::scan::{Facts, Literal};
@@ -81,6 +92,35 @@ pub(crate) fn is_candidate(value: &str) -> bool {
 }
 
 pub(crate) fn check(facts: &Facts, out: &mut Vec<Finding>) {
+    check_spelling(facts, out);
+    check_reserved(facts, out);
+}
+
+fn check_reserved(facts: &Facts, out: &mut Vec<Finding>) {
+    let literals = facts.literals.iter().chain(&facts.separate_literals);
+    for literal in literals.filter(|l| !l.test) {
+        let value = &literal.value;
+        if !is_env_var(value)
+            || !value.starts_with(ENV_PREFIX)
+            || RESERVED_ENV_VARS.contains(&value.as_str())
+        {
+            continue;
+        }
+        out.push(Finding {
+            rule: "R7.reserved",
+            path: literal.path.clone(),
+            line: literal.line,
+            test: false,
+            subject: value.clone(),
+            key: literal.krate.clone(),
+            message: format!("the configuration loader takes {value} for a setting"),
+            hint: "add it to RESERVED_ENV_VARS in crates/verona-config/src/layer.rs".to_owned(),
+            allowed: None,
+        });
+    }
+}
+
+fn check_spelling(facts: &Facts, out: &mut Vec<Finding>) {
     let mut by_value: BTreeMap<&str, BTreeMap<&str, Vec<&Literal>>> = BTreeMap::new();
     for literal in facts.literals.iter().filter(|l| !l.test) {
         by_value
@@ -127,7 +167,8 @@ pub(crate) fn check(facts: &Facts, out: &mut Vec<Finding>) {
 #[cfg(test)]
 mod tests {
     use super::{is_env_var, is_file_name};
-    use crate::rules::{assert_none, enforced_in};
+    use crate::rules::{assert_none, enforced, enforced_in};
+    use crate::scan::Facts;
 
     #[test]
     fn names_are_classified_by_their_shape() {
@@ -213,6 +254,46 @@ mod tests {
         for other in [in_test, in_attribute, at_compile_time] {
             assert_none(&enforced_in(&[telemetry, other]));
         }
+    }
+
+    #[test]
+    fn a_verona_variable_that_the_loader_does_not_reserve_is_reported() {
+        let source = |name: &str| {
+            format!(
+                "fn start(command: &mut Command) {{ command.env(\"{name}\", \"1\"); }}\n\
+                 #[cfg(test)]\nmod tests {{ const CHILD: &str = \"VERONA_CHILD\"; }}\n"
+            )
+        };
+        let path = "crates/verona-exec/src/process.rs";
+        for name in ["VERONA_PROXY", "VERONA_LOG", "OTHER_LEASE"] {
+            assert_none(&enforced_in(&[("verona-exec", path, &source(name))]));
+        }
+        let scan = |separate: bool| {
+            let mut facts = Facts::from_sources(&[("verona-exec", path, &source("VERONA_LEASE"))]);
+            if separate {
+                facts.separate_literals = std::mem::take(&mut facts.literals);
+            }
+            enforced(&facts)
+        };
+        for separate in [false, true] {
+            let found = scan(separate);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(
+                found[0].identity(),
+                ("R7.reserved", "VERONA_LEASE", "verona-exec")
+            );
+        }
+    }
+
+    #[test]
+    fn the_sandbox_worker_is_read_for_the_variables_it_sets() {
+        let literals = &crate::workspace().facts.separate_literals;
+        assert!(
+            literals.iter().any(|l| !l.test
+                && l.path.starts_with("crates/verona-sandbox/nono/src/")
+                && l.value == "VERONA_PROXY"),
+            "{literals:?}"
+        );
     }
 
     #[test]
