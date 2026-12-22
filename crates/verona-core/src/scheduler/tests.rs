@@ -3,12 +3,15 @@
 mod arguments;
 mod assessments;
 mod handoff;
+#[cfg(unix)]
+mod links;
 mod progress;
 mod refusals;
 mod scripts;
 mod search;
 mod shadow_capture;
 mod stored_grants;
+mod symbols;
 mod web_deadline;
 mod web_search;
 

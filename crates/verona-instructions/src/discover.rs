@@ -14,10 +14,12 @@
 //! is read as more specific, `CLAUDE.md` takes precedence over `AGENTS.md`
 //! in the same directory, and a closer directory takes precedence over an
 //! outer one. The loader can reverse the two families with its precedence setting.
-//! With compatibility enabled, a nonblank `AGENTS.override.md` takes the
-//! AGENTS position. Claude project files can also live in `.claude`, and
-//! `CLAUDE.local.md` follows the other Claude files at its level. See
-//! [`crate::layouts`] for the recognized sources.
+//! With compatibility enabled, an `AGENTS.override.md` takes the AGENTS
+//! position unless it is blank. One that cannot be read is recorded as
+//! skipped, and the `AGENTS.md` it replaces stays unused (#1213). Claude
+//! project files can also live in `.claude`, and `CLAUDE.local.md` follows
+//! the other Claude files at its level. See [`crate::layouts`] for the
+//! recognized sources.
 //!
 //! # Project root
 //!
@@ -89,7 +91,8 @@ pub struct Candidate {
 /// An instruction file name that exists but could not be used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedFile {
-    /// The path that was probed.
+    /// The path that was probed. An import from `~` without a home directory
+    /// has none, so this is the import as written.
     pub path: PathBuf,
     /// Where the file would have come from.
     pub scope: InstructionScope,
@@ -379,29 +382,32 @@ fn probe(path: &Path) -> Probe {
     }
 }
 
+/// The name that takes the AGENTS position in `dir`.
+///
+/// An override that cannot be inspected or read still takes it, because a
+/// session must not follow the `AGENTS.md` that the user replaced. The caller
+/// then finds the same problem in the override and reports it.
 fn agents_name(dir: &Path) -> &'static str {
     let path = dir.join("AGENTS.override.md");
-    if path.is_file()
-        && std::fs::File::open(path)
-            .and_then(|f| {
-                let mut reader = io::BufReader::new(f);
-                loop {
-                    let bytes = reader.fill_buf()?;
-                    if bytes.is_empty() {
-                        return Ok(false);
-                    }
-                    if bytes.iter().any(|b| !b.is_ascii_whitespace()) {
-                        return Ok(true);
-                    }
-                    let len = bytes.len();
-                    reader.consume(len);
-                }
-            })
-            .unwrap_or(false)
-    {
-        "AGENTS.override.md"
-    } else {
-        AGENTS_MD
+    match probe(&path) {
+        Probe::Absent => AGENTS_MD,
+        Probe::File(_) if matches!(is_blank(&path), Ok(true)) => AGENTS_MD,
+        Probe::File(_) | Probe::Skip(_) => "AGENTS.override.md",
+    }
+}
+
+fn is_blank(path: &Path) -> io::Result<bool> {
+    let mut reader = io::BufReader::new(std::fs::File::open(path)?);
+    loop {
+        let bytes = reader.fill_buf()?;
+        if bytes.is_empty() {
+            return Ok(true);
+        }
+        if bytes.iter().any(|b| !b.is_ascii_whitespace()) {
+            return Ok(false);
+        }
+        let len = bytes.len();
+        reader.consume(len);
     }
 }
 

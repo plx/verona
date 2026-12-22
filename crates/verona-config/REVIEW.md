@@ -56,7 +56,10 @@ to `verona-config`.
   cannot read another project's settings. Storage stays owner-only:
   `create_dir` makes directories `0o700`, and `ensure_personal_file`
   creates the personal file `0o600`.
-- A `VERONA_*` variable that Verona reads directly is in `RESERVED_ENV_VARS`
-  (`src/layer.rs`); any other `VERONA_*` name sets a configuration key. The
+- A `VERONA_*` variable that Verona reads directly or sets for a child
+  process is in `RESERVED_ENV_VARS` (`src/layer.rs`), which `R7.reserved`
+  of the conventions test checks. A variable that a host layer names as a
+  provider key stays out of the environment layer (`provider_key_vars` in
+  `src/load.rs`). Any other `VERONA_*` name sets a configuration key. The
   home directory comes from one resolver in `verona_config::paths`, and the
   other variables Verona interprets from one `EnvSnapshot`.

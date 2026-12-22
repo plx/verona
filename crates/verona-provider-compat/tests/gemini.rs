@@ -12,8 +12,8 @@ use verona_content::{
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter},
-    error::ProviderError,
+    adapter::{AdapterInfo, Change, Credentials, LoweredRequest, ProviderAdapter},
+    error::{LowerError, ProviderError},
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpConfig, ProxyConfig},
     request::{
@@ -558,6 +558,81 @@ fn lowering_maps_native_controls_media_and_cache_evidence() {
     request.parallel_tool_calls = Some(false);
     request.tool_choice = ToolChoice::Required;
     assert!(adapter.lower(&request).is_err());
+}
+
+#[test]
+fn a_token_cap_too_wide_for_the_api_is_refused_not_truncated() {
+    type SetCap = fn(&mut CanonicalRequest, BilledTokens);
+    let fields: [(&str, &str, SetCap); 2] = [
+        (
+            "maxOutputTokens",
+            "/generationConfig/maxOutputTokens",
+            |request, cap| request.output.max_output_tokens = Some(cap),
+        ),
+        (
+            "thinkingBudget",
+            "/generationConfig/thinkingConfig/thinkingBudget",
+            |request, cap| {
+                request.reasoning = Some(ReasoningControls {
+                    budget_tokens: Some(cap),
+                    ..Default::default()
+                });
+            },
+        ),
+    ];
+    let adapter = GeminiClient::new().unwrap();
+    // Vertex lowers through this entry point.
+    let vertex = |request: &CanonicalRequest| {
+        gemini::lower_request(AdapterInfo::new("vertex", "test"), request)
+    };
+    for (field, pointer, set) in fields {
+        let mut request = question();
+        request.model = "gemini-2.5-flash".into();
+        request.reasoning = None;
+
+        let largest = i32::MAX.unsigned_abs();
+        set(&mut request, BilledTokens::new(largest.into()));
+        for prepared in [adapter.lower(&request), vertex(&request)] {
+            let body: Value = serde_json::from_slice(&prepared.expect(field).body).unwrap();
+            assert_eq!(body.pointer(pointer), Some(&json!(largest)), "{field}");
+        }
+
+        for cap in [u64::from(largest) + 1, u64::MAX] {
+            set(&mut request, BilledTokens::new(cap));
+            for refused in [adapter.lower(&request), vertex(&request)] {
+                let error = refused.expect_err(field);
+                assert!(matches!(error, LowerError::Unsupported { .. }), "{error:?}");
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "not supported: {field} of {cap} tokens, \
+                         above the API's limit of 2147483647"
+                    )
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_zero_output_cap_is_refused_and_a_zero_thinking_budget_is_sent() {
+    let adapter = GeminiClient::new().unwrap();
+    let mut request = question();
+    request.model = "gemini-2.5-flash".into();
+    request.reasoning = Some(ReasoningControls {
+        budget_tokens: Some(BilledTokens::ZERO),
+        ..Default::default()
+    });
+    let (_, body) = lower(&adapter, &request);
+    assert_eq!(
+        body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+        0
+    );
+    request.output.max_output_tokens = Some(BilledTokens::ZERO);
+    assert_eq!(
+        adapter.lower(&request).unwrap_err().to_string(),
+        "not supported: zero Gemini output token limit"
+    );
 }
 
 #[tokio::test]

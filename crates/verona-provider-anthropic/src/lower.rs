@@ -23,6 +23,9 @@
 //!   and signature alike, but only from an item in its original entry and
 //!   epoch and to a model that can read them (spec section 4.5). Every
 //!   omission is recorded.
+//! - **Unfinished server tool calls.** The API runs a server tool call that
+//!   has no result yet only while its turn is open and its tool is declared,
+//!   and rejects the request otherwise. Such a call is left out, recorded.
 //! - **Cache breakpoints** become `cache_control` on the last block of the
 //!   marked element that can carry one. At most [`MAX_CACHE_BREAKPOINTS`]
 //!   are sent, and one-hour breakpoints come before five-minute ones; extra
@@ -91,9 +94,11 @@ use verona_provider::request::{
     RequestItem, RequestSourceRef, ToolChoice, ToolSpec,
 };
 use verona_types::{
-    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, BilledTokens, ReasoningEffort, ToolCallId,
+    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, BilledTokens, ReasoningEffort, ServerToolCallId,
+    ToolCallId,
 };
 
+use crate::cuts::lowers_to_nothing;
 use crate::wire::{
     API_VERSION, CacheControl, Caller, ContentBlockParam, CustomToolParam, Effort, MessageParam,
     MessagesRequest, OutputConfigParam, Role, ServerToolUseParam, SystemBlockParam, TextParam,
@@ -105,7 +110,7 @@ pub use media::MediaError;
 
 /// The lowering version recorded in [`AdapterInfo`]. It changes whenever the
 /// same canonical request would lower to a different body.
-pub const ADAPTER_VERSION: &str = "4";
+pub const ADAPTER_VERSION: &str = "5";
 
 /// `max_tokens` when the request does not set a limit. Every current model
 /// accepts it; responses stream, so a large value does not risk a timeout.
@@ -502,6 +507,8 @@ struct Lowering<'a> {
     /// The toolset of every toolset member call in the request, by call id,
     /// for its result to echo.
     toolsets: HashMap<&'a ToolCallId, &'a str>,
+    /// The server tool calls that the API could not finish.
+    abandoned: HashSet<&'a ServerToolCallId>,
 }
 
 impl<'a> Lowering<'a> {
@@ -527,6 +534,7 @@ impl<'a> Lowering<'a> {
                     _ => None,
                 })
                 .collect(),
+            abandoned: abandoned_server_calls(request),
         }
     }
 
@@ -1220,6 +1228,14 @@ impl<'a> Lowering<'a> {
             );
             return None;
         }
+        if self.abandoned.contains(&call.id) {
+            self.omit(
+                source,
+                Some(position),
+                "server tool call with no result, which the API can no longer run",
+            );
+            return None;
+        }
         Some(ContentBlockParam::ServerToolUse(ServerToolUseParam {
             id: call.id.to_string(),
             name: call.name.clone(),
@@ -1572,6 +1588,51 @@ fn tool_result_ids(draft: &Draft) -> impl Iterator<Item = &str> {
         ContentBlockParam::ToolResult(result) => Some(result.tool_use_id.as_str()),
         _ => None,
     })
+}
+
+/// The server tool calls that have no result and that the API cannot run on
+/// this request. It would answer with a 400 error if one were sent. [1]
+///
+/// The API runs a waiting call at the start of a request that continues the
+/// call's turn. Anything other than a tool result ends that turn. The request
+/// must also declare the server tool. The two are not matched by name, because
+/// `code_execution` also serves calls named `bash_code_execution`, so only a
+/// request without any server tool counts as one that does not declare it.
+///
+/// A program that already called a client tool is not waiting to start. Its
+/// call is left alone.
+///
+/// [1]: https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons#when-a-server-tool-is-still-waiting
+fn abandoned_server_calls(request: &CanonicalRequest) -> HashSet<&ServerToolCallId> {
+    let declared = request.preamble.tools.iter().any(|tool| {
+        matches!(&tool.spec, ToolSpec::Native { provider, .. } if *provider == *ANTHROPIC_NAMESPACE)
+    });
+    let ends_turn = |item: &RequestItem| {
+        item.item.role != ItemRole::Assistant
+            && item.item.content.iter().any(|block| {
+                !matches!(block, ContentBlock::ToolResult(_)) && !lowers_to_nothing(block)
+            })
+    };
+    let ended = if declared {
+        request.items.iter().rposition(ends_turn).unwrap_or(0)
+    } else {
+        request.items.len()
+    };
+    let mut abandoned = HashSet::new();
+    for (index, item) in request.items.iter().enumerate() {
+        for block in &item.item.content {
+            match block {
+                ContentBlock::ServerToolCall(call) if index < ended => abandoned.insert(&call.id),
+                ContentBlock::ServerToolResult(result) => abandoned.remove(&result.call_id),
+                ContentBlock::ToolCall(ToolCallBlock {
+                    caller: Some(caller),
+                    ..
+                }) => abandoned.remove(&caller.call_id),
+                _ => false,
+            };
+        }
+    }
+    abandoned
 }
 
 /// Whether `draft` ends a server-tool turn the API paused, which may be sent
@@ -2085,6 +2146,96 @@ mod tests {
         assert_eq!(messages[2]["content"][1]["toolset_name"], "computer");
         assert_eq!(messages[3]["content"][0]["caller"], from_code);
         assert_eq!(messages[3]["content"][1]["caller"], from_code);
+    }
+
+    #[test]
+    fn a_waiting_server_call_is_sent_only_where_the_api_can_run_it() {
+        let call: ContentBlock = ServerToolCallBlock {
+            provider: ANTHROPIC_NAMESPACE.clone(),
+            id: "srvtoolu_1".into(),
+            name: "web_search".into(),
+            input: json!({"query": "serde"}),
+            caller: None,
+        }
+        .into();
+        let found: ContentBlock = ServerToolResultBlock {
+            provider: ANTHROPIC_NAMESPACE.clone(),
+            call_id: "srvtoolu_1".into(),
+            result_type: "web_search_tool_result".into(),
+            content: json!([]),
+            caller: None,
+        }
+        .into();
+        let text = ContentBlock::text("I search and read.");
+        let paused = vec![
+            user("e1", "Search."),
+            assistant("e2", vec![text.clone(), call.clone()]),
+        ];
+        let mixed = vec![
+            user("e1", "Search."),
+            assistant("e2", vec![text, call, self::call("toolu_1", "a.rs")]),
+            results("e3", vec![result("toolu_1", "fn a() {}")]),
+        ];
+        let answered = vec![assistant("e4", vec![found, ContentBlock::text("Done.")])];
+        let more = vec![user("e5", "Go on.")];
+        let empty = vec![user("e5", "")];
+
+        // What follows the call, and whether the request can include it with
+        // the server tool declared and without.
+        for (items, declared, undeclared) in [
+            (paused.clone(), true, None),
+            ([paused.clone(), more.clone()].concat(), false, Some(false)),
+            (mixed.clone(), true, Some(false)),
+            ([mixed.clone(), empty].concat(), true, Some(false)),
+            ([mixed.clone(), more.clone()].concat(), false, Some(false)),
+            ([mixed, answered, more].concat(), true, Some(true)),
+        ] {
+            let mut request = request(items);
+            // The harness's own function of the same name does not count.
+            request
+                .preamble
+                .tools
+                .push(function_tool("tool-search", "web_search"));
+            let sends = |request: &CanonicalRequest| {
+                let lowered = checked(request);
+                let sent = body(&lowered)["messages"]
+                    .to_string()
+                    .contains("srvtoolu_1");
+                let reason = "server tool call with no result, which the API can no longer run";
+                let omitted = lowered.transformations.contains(&Transformation {
+                    source: "e2".into(),
+                    block: Some(1),
+                    change: Change::Omitted {
+                        reason: reason.into(),
+                    },
+                });
+                assert_eq!(sent, !omitted);
+                sent
+            };
+            if let Some(expected) = undeclared {
+                assert_eq!(sends(&request), expected, "{:?}", request.items);
+            } else {
+                // Without the call, the paused turn is an ordinary prefill.
+                assert_eq!(
+                    violations(&request),
+                    [Violation::AssistantPrefill {
+                        at: "e2".into(),
+                        model: MODEL.into(),
+                    }]
+                );
+            }
+            request.preamble.tools.pop();
+            request.preamble.tools.push(ToolDefinition {
+                source: "tool-search".into(),
+                spec: ToolSpec::Native {
+                    provider: ANTHROPIC_NAMESPACE.clone(),
+                    name: "web_search".into(),
+                    definition: json!({"type": "web_search_20250305", "name": "web_search"}),
+                },
+                cache_breakpoint: None,
+            });
+            assert_eq!(sends(&request), declared, "{:?}", request.items);
+        }
     }
 
     #[test]

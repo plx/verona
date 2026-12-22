@@ -25,6 +25,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Authorize file access only with `PathPolicy::check` or
   `check_after_unlink`; the matcher does no I/O. Only they make a
   `CheckedPath`, whose fields stay private.
+- Whoever asks the matcher about a checked path also asks about each name in
+  `CheckedPath::route`, where a deny or ask rule counts.
 - Keep `Authority::of` (`crates/verona-permissions/src/provenance.rs`)
   exhaustive over `ContentBlock`. Check new opaque provider items for
   outside content too.

@@ -19,6 +19,11 @@ to `verona-permissions`.
   (`src/paths.rs`), which resolve symlinks. `CheckedPath`'s fields are
   private, so holding one proves the check allowed it.
   ([GLOSSARY.md](GLOSSARY.md))
+- `PathPolicy` checks the workspace boundary and the protected patterns at
+  every hop. A link outside every root passes only when it leads to a root or
+  to a directory above one, since it is then part of another name for the
+  root. A change here keeps the tests for such names passing, macOS's `/var`
+  among them, and the tests for links that stay inside the workspace.
 - `Authority::of` (`src/provenance.rs`) labels every `ContentBlock` variant
   by shape. Check new opaque items separately. OpenAI's `web_search_call`,
   for example, carries outside content and gets `Untrusted(ProviderTool)`.

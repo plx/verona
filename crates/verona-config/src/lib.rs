@@ -7,6 +7,7 @@ pub mod env_snapshot;
 pub mod escape;
 pub mod layer;
 pub mod load;
+pub mod lock;
 pub mod paths;
 pub mod personal;
 pub mod schema;

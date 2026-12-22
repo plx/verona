@@ -8,7 +8,9 @@
 //! # Environment variables
 //!
 //! Every variable named `VERONA_*` sets one key, except the names in
-//! [`RESERVED_ENV_VARS`], which other parts of Verona read directly. The rest
+//! [`RESERVED_ENV_VARS`], which other parts of Verona read directly or set
+//! for a child process. [`crate::load::Loader`] also leaves out a variable
+//! that a provider's `env` list names, because it holds a key. The rest
 //! of the name is lowercased and split on double underscores, so
 //! `VERONA_PERMISSIONS__DEFAULT_MODE=ask` sets `permissions.default_mode`.
 //! A single underscore stays part of the key name.
@@ -43,11 +45,18 @@ pub const ENV_SEPARATOR: &str = "__";
 ///
 /// `VERONA_HOME` relocates storage and `VERONA_PROFILE` selects a profile.
 /// Telemetry owns the log filter and development disclosure request.
+/// The sandbox worker sets `VERONA_PROXY` to the egress socket of a
+/// sandboxed command. It links no Verona crate, so it spells the name itself
+/// (`crates/verona-sandbox/nono/src/platform.rs`).
+///
+/// The conventions test (`R7.reserved`) fails when production code names a
+/// `VERONA_*` variable that is not listed here.
 pub const RESERVED_ENV_VARS: &[&str] = &[
     crate::paths::HOME_ENV,
     LOG_ENV_VAR,
     LOG_PRIVATE_ENV_VAR,
     crate::load::PROFILE_ENV,
+    "VERONA_PROXY",
 ];
 
 // The loader retains its inputs for reloads. Skip disclosure requests
@@ -1052,6 +1061,7 @@ mod tests {
             ("VERONA_HOME", "/somewhere"),
             ("VERONA_LOG", "trace"),
             (LOG_PRIVATE_ENV_VAR, "1"),
+            ("VERONA_PROXY", "/run/egress.sock"),
             ("PATH", "/bin"),
             ("VERONA_BAD____KEY", "x"),
         ]);

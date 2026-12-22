@@ -2,6 +2,8 @@
 
 #![cfg(test)]
 
+use std::{sync::Arc, time::Duration};
+
 use aws_sdk_bedrockruntime::{
     Config,
     config::{Credentials as AwsCredentials, Region},
@@ -21,6 +23,7 @@ use verona_provider::{
 };
 use verona_provider_cloud::bedrock::Bedrock;
 use verona_types::secret::Secret;
+use verona_types::time::{ManualClock, Timestamp};
 use verona_types::{BilledTokens, BlockIndex, ModelId};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -270,6 +273,33 @@ async fn service_failures_are_classified_once_without_leaking_signed_requests() 
             503 => assert!(matches!(failure, ProviderError::Overloaded { .. })),
             _ => unreachable!(),
         }
+    }
+}
+
+#[tokio::test]
+async fn a_throttled_request_reports_the_delay_that_the_response_names() {
+    // Thirty seconds before the date below.
+    let clock = Arc::new(ManualClock::new(Timestamp::from_unix_secs(784_111_747)));
+    let date = ("retry-after", "Sun, 06 Nov 1994 08:49:37 GMT");
+    for (headers, expected) in [
+        (&[date][..], Duration::from_secs(30)),
+        (
+            &[date, ("x-amz-retry-after", "1500")],
+            Duration::from_millis(1_500),
+        ),
+    ] {
+        let reply = headers.iter().fold(
+            ResponseTemplate::new(429)
+                .insert_header("x-amzn-errortype", "ThrottlingException")
+                .set_body_json(json!({"message": "fixture-private"})),
+            |reply, (name, value)| reply.insert_header(*name, *value),
+        );
+        let server = server(reply).await;
+        let client = client(&server.uri()).with_clock(clock.clone());
+        let mut frames = stream(&client, CancellationToken::new());
+        let failure = frames.next().await.unwrap().unwrap_err();
+        assert!(matches!(failure, ProviderError::RateLimited { .. }));
+        assert_eq!(failure.retry_after(), Some(expected), "{headers:?}");
     }
 }
 
