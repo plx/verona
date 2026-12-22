@@ -23,8 +23,8 @@ to `verona-content`.
   writer recorded: values are checked where they enter, such as client input,
   adapters and MCP results, not when a block is read. `media_type` reads
   through `MediaType::deserialize_recorded`, which keeps a recorded value that
-  does not validate. Binding namespaces and the ids of calls, reasoning
-  items and provider files accept any string. The recorded key for
+  does not validate. Binding namespaces, model ids and the ids of calls,
+  reasoning items and provider files accept any string. The recorded key for
   `ReasoningBlock.item_id` stays `provider_id`. ([GLOSSARY.md](GLOSSARY.md))
 - Only `ReasoningBlock` and `OpaqueBlock` carry a `ProviderBinding`: a
   copy keeps its text and tool calls, so those are never bound.

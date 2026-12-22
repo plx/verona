@@ -300,16 +300,20 @@ The spec defines these. Their ids are in `verona_model::id`.
   the provider's own units: what it reports in usage, what it bills, and what
   its limits are stated in, such as the catalog's `context_window`,
   `input_limit` and `output_limit` (`crates/verona-catalog/src/model.rs`),
-  the pressure thresholds built from them, and the request caps
+  the pressure thresholds built from them, a role's `min_context`
+  (`crates/verona-roles/src/role.rs`), and the request caps
   `OutputLimits.max_output_tokens` and `ReasoningControls.budget_tokens`
   (`crates/verona-provider/src/request.rs`). A count the provider did not
   report is `None`, not zero.
 - **Request caps on the wire**: the Anthropic and OpenAI APIs take the
-  request caps as 32-bit numbers. Each lowerer narrows a cap once and refuses
-  a count that does not fit (`Violation::TokensOutOfRange` and
-  `Rejection::TokensOutOfRange`) rather than truncate it. A role's
-  `max_output_tokens` above `u32::MAX` is already a configuration error
-  (`crates/verona-core/src/roles.rs`).
+  request caps as 32-bit numbers, and the Gemini API takes them as signed
+  32-bit numbers. Each lowerer narrows a cap once and refuses a count that
+  does not fit rather than truncate it: `Violation::TokensOutOfRange`,
+  `Rejection::TokensOutOfRange` and, for Gemini, `LowerError::Unsupported`.
+  A role's `max_output_tokens` above `u32::MAX` is already a configuration
+  error (`crates/verona-core/src/roles.rs`). A value between `i32::MAX` and
+  `u32::MAX` passes that check, and a Gemini request that carries it is
+  refused when it lowers.
 - **Estimated tokens**: `InputEstimate.estimated`, a billed count. It
   predicts what the provider will bill: the baseline plus the overhead
   observed on a compatible earlier request, which is that request's reported
@@ -329,9 +333,7 @@ The spec defines these. Their ids are in `verona_model::id`.
 - `verona-model`'s `TokenCosts`, `Measurement`, `PressureThresholds` and
   `TransitionCost.tokens_billed_again` stay `u64`, because spec 10.1 and 17
   give them as numbers and do not say which kind they hold; `verona-core`
-  converts with `get()`. `verona-roles` reads the context window as a `u64`
-  (`ModelInfo.context_window`, `crates/verona-roles/src/resolve.rs`), which
-  `verona-core` fills with `get()`.
+  converts with `get()`.
 
 ### Bytes, characters and lines
 
@@ -484,6 +486,10 @@ converts with `as_digest` and `From`, never by copying bytes.
   ledger line checksum use `Blake3Digest`. Each uses 64 lowercase hex digits.
   A shadow observation keeps its event id until export verifies the request
   and joins it to an offline job.
+- **Request id digest**: the `Blake3Digest` of a `ProviderRequestId`'s text.
+  An evaluation ledger writes it as bare hex under the key `request_id` of a
+  SubQ attempt, in place of the id (`LedgerAttempt`,
+  `crates/verona-decision/src/eval/run.rs`).
 
 ### Time
 
@@ -511,9 +517,9 @@ converts with `as_digest` and `From`, never by copying bytes.
   is the fixture clock. A `SessionEnv` and a `ProjectStore` each hold one,
   and `SessionEnv::for_project` shares the store's. So do the leaf types
   that read the time, each defaulting to `SystemClock`: `HttpClient` for
-  `retry-after` dates and rate-limit resets, `OAuthAccount` and the MCP
-  `TokenStore` for token freshness, and `CatalogCache` for the cached
-  catalog's age.
+  `retry-after` dates and rate-limit resets, `Bedrock` for `retry-after`
+  dates, `OAuthAccount` and the MCP `TokenStore` for token freshness, and
+  `CatalogCache` for the cached catalog's age.
 - **Duration**: `std::time::Duration` in code.
 - **Configured duration**: a duration that configuration or a tool argument
   writes as a whole number, with the unit in the key: `Millis<MIN, MAX>`
@@ -716,6 +722,10 @@ See [Add a diagnostic](docs/logging.md) for the contributor workflow.
   records for it (`ConfigLayer`, `crates/verona-model/src/control.rs`),
   mapped in `crates/verona-core/src/controls.rs`; or the layer a permission
   rule came from (`Layer`, `crates/verona-permissions/src/rule.rs`).
+- **Lock**: an advisory lock on an open file, which other processes see,
+  held as a `FileLock` (`crates/verona-config/src/lock.rs`) that unlocks the
+  file when dropped; or a mutex inside one process. A session's
+  [writer lease](crates/verona-store/GLOSSARY.md) is a file lock.
 - **Mode**: the permission mode, `default`, `accept-edits`, `plan` or
   `bypass` (`PermissionMode`, `crates/verona-types/src/permission.rs`, which
   the client protocol and the `--permission-mode` flag mirror); the approval
@@ -996,6 +1006,7 @@ by line, so every row keeps this format:
 | Binding namespace of provider-bound content | `BindingNamespace` | `crates/verona-types/src/provider.rs` |  | any string, such as `openai` |  |
 | Id of a provider's reasoning item | `ReasoningItemId` | `crates/verona-types/src/provider.rs` |  | any string, such as `rs_1` |  |
 | Id of a file in a provider's store | `ProviderFileId` | `crates/verona-types/src/provider.rs` |  | any string, such as `file_1` |  |
+| Id a provider gave one request | `ProviderRequestId` | `crates/verona-types/src/provider.rs` |  | any string, such as `req_1` |  |
 | Quota scope for rate limits | `QuotaScope` | `crates/verona-provider/src/ratelimit.rs` |  | any string, such as `anthropic/count_tokens` |  |
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Image and PDF inputs declared for a model | `MediaInputs` | `crates/verona-catalog/src/model.rs` |  |  |  |
@@ -1025,6 +1036,7 @@ by line, so every row keeps this format:
 | Project key, which names the state directory | `String` | `crates/verona-config/src/paths.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone | #784 |
 | Stage at which a Git inspection failed | `InspectionStage` | `crates/verona-checkpoint/src/git.rs` |  | in memory only |  |
 | A project's data paths | `ProjectDataPaths` | `crates/verona-config/src/paths.rs` |  |  |  |
+| Advisory lock held on an open file | `FileLock` | `crates/verona-config/src/lock.rs` |  |  |  |
 | Project catalog of sessions | `Catalog` | `crates/verona-store/src/catalog.rs` |  |  |  |
 | Configuration key path | `KeyPath` | `crates/verona-config/src/layer.rs` |  | a TOML dotted key, such as `roles."my role".model` |  |
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |

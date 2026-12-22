@@ -28,7 +28,8 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   count or price is missing. See Money in the
   [root glossary](../../GLOSSARY.md#money).
 - **Snapshot**: the trimmed models.dev copy compiled into the crate,
-  `SNAPSHOT_JSON` dated `SNAPSHOT_DATE` and loaded by `bundled`
+  `SNAPSHOT_JSON` fetched on `SNAPSHOT_DATE`, last changed at
+  `SNAPSHOT_CHANGED` and loaded by `bundled`
   (`crates/verona-catalog/src/snapshot.rs`). The loader also reads four Verona
   fields: `aliases`, `kind`, `caching` and `deprecation_date`.
 - **Overrides**: `Overrides` (`crates/verona-catalog/src/overrides.rs`), a
@@ -36,8 +37,9 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   before loading. `null` removes a key, so it can drop a model.
 - **Catalog cache**: `CatalogCache` (`crates/verona-catalog/src/refresh.rs`),
   the last validated models.dev download under the host's cache root.
-  `CatalogCache::load` falls back to the snapshot and reports a `Source`. It
-  is not the token count cache or the prompt cache.
+  `CatalogCache::load` falls back to the snapshot, also when the download is
+  older than it, and reports a `Source` and any `PassedOver` reason. It is not
+  the token count cache or the prompt cache.
 - **Frozen catalog**: the bytes of `Catalog::freeze`, overrides included. A
   session stores them as an object and reopens them with `Catalog::thaw`
   (`crates/verona-core/src/loop.rs`), so a refresh never changes a running
@@ -55,8 +57,8 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   Messages API accepts from each Claude model: its reasoning capabilities,
   assistant prefill, forced tool choice, `system` messages, manual
   interleaving, the default effort and the effort cap with thinking off. It
-  also holds how long Anthropic keeps data to serve the model. A model no
-  platform serves has no entry.
+  also holds how long Anthropic keeps data to serve the model. A model can
+  leave the table once no route Verona supports can call it.
 - **Data retention**: how long a provider keeps prompts and output to serve a
   model, `Catalog::data_retention` (`crates/verona-catalog/src/model.rs`).
   Zero means that an organization with zero data retention can use the model,

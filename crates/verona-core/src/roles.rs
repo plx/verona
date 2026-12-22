@@ -452,7 +452,7 @@ impl ModelCatalog for RoleProviders {
             tools: found.features.tools,
             reasoning: found.features.reasoning,
             vision: found.modalities.accepts(&Modality::Image),
-            context_window: Some(found.context_window.get()),
+            context_window: Some(found.context_window),
         })
     }
 

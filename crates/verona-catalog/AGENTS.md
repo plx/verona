@@ -27,7 +27,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   changes the serde form of `Model` says whether `Catalog::freeze` output
   changes, since its digest is the session's catalog version.
 - A change to `crates/verona-catalog/data/models-dev.json` updates
-  `SNAPSHOT_DATE`.
+  `SNAPSHOT_CHANGED`, and `SNAPSHOT_DATE` if it comes from a new fetch.
+  `CatalogCache::load` passes over a catalog that was saved before
+  `SNAPSHOT_CHANGED`.
 - `CatalogCache::refresh` publishes only a validated document, atomically
   under `refresh.lock`, and measures the cache's age by its `Clock`
   (`CatalogCache::with_clock`). Pass `MAX_BYTES` to

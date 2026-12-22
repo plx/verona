@@ -16,7 +16,7 @@ use verona_roles::config::{RolesConfig, RolesConfigError, load_roles};
 use verona_roles::defaults::{BUILTIN_ROLES, builtin_table};
 use verona_roles::prefs::ParamValue;
 use verona_roles::resolve::{ModelInfo, Resolver};
-use verona_types::{ModelId, ProviderId, ReasoningEffort, RoleId};
+use verona_types::{BilledTokens, ModelId, ProviderId, ReasoningEffort, RoleId};
 
 use fixture::{scratch, write};
 
@@ -171,7 +171,10 @@ model = "local-a"
     // A project role needs no code change.
     let reviewer = &input.roles[&role("reviewer")];
     assert!(reviewer.requirements.tools);
-    assert_eq!(reviewer.requirements.min_context, Some(100_000));
+    assert_eq!(
+        reviewer.requirements.min_context,
+        Some(BilledTokens::new(100_000))
+    );
 
     // Arrays replace: the project's global order wins outright.
     assert_eq!(input.priority.global, [provider("anthropic")]);

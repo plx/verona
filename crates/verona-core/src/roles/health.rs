@@ -24,7 +24,7 @@ pub struct ProviderCooldown {
     pub registration: Option<String>,
     /// Session that observed the failure.
     pub session: SessionId,
-    /// Invocation whose transport exhausted its policy.
+    /// Invocation whose transport gave up.
     pub invocation: InvocationId,
     /// Provider-level reason, independent of the request's contents.
     pub cause: HealthFailure,
@@ -73,6 +73,21 @@ impl HealthFailure {
         })
     }
 
+    /// Whether the server refused only this request: a 4xx that is usually
+    /// retried, such as a 408 or a 409, with `x-should-retry: false`. Without
+    /// the header, such a status counts as trouble that can clear. With it,
+    /// the server says that this request will not pass, and a 4xx does not
+    /// say that the provider failed. So the next request may still succeed
+    /// there, and another provider may accept this one.
+    pub(crate) fn refused_request(error: &ProviderError) -> bool {
+        matches!(
+            error,
+            ProviderError::Network { detail, should_retry: Some(false) }
+            | ProviderError::Server { detail, should_retry: Some(false) }
+                if matches!(detail.status, Some(400..=499))
+        )
+    }
+
     fn description(self) -> &'static str {
         match self {
             Self::RateLimited => "rate limited",
@@ -113,17 +128,17 @@ impl HealthChange {
         let cause = match error {
             _ if HealthFailure::account_quota(error) => HealthFailure::AccountQuota,
             ProviderError::Admission(RateLimitError::WaitExpired(_)) => HealthFailure::RateLimited,
-            _ if !matches!(
-                stop,
-                GiveUpReason::AttemptsExhausted | GiveUpReason::RetryAfterTooLong { .. }
-            ) =>
+            _ if matches!(stop, GiveUpReason::OutputDelivered)
+                || HealthFailure::refused_request(error) =>
             {
                 return None;
             }
+            // The kinds below are the provider's own failures, also when it
+            // asked for no retry (`GiveUpReason::NotRetryable`).
             ProviderError::RateLimited { .. } => HealthFailure::RateLimited,
             ProviderError::Overloaded { .. } => HealthFailure::Overloaded,
-            ProviderError::Network(_) => HealthFailure::Network,
-            ProviderError::Server(_) => HealthFailure::Server,
+            ProviderError::Network { .. } => HealthFailure::Network,
+            ProviderError::Server { .. } => HealthFailure::Server,
             _ => return None,
         };
         let cooldown = error

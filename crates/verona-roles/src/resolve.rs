@@ -52,7 +52,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use verona_catalog::model::ModelKind;
-use verona_types::{ModelId, ProviderId, RoleId};
+use verona_types::{BilledTokens, ModelId, ProviderId, RoleId};
 
 use crate::prefs::{
     DataPolicy, Params, PreferenceSource, PrioritySource, ProviderPreferences, ProviderPriority,
@@ -121,9 +121,9 @@ pub struct ModelInfo {
     pub vision: bool,
     /// The model supports extended reasoning.
     pub reasoning: bool,
-    /// The context window in tokens, when known.
+    /// The context window, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_window: Option<u64>,
+    pub context_window: Option<BilledTokens>,
 }
 
 impl ModelInfo {
@@ -221,9 +221,9 @@ pub enum Unmet {
     /// The model's context window is too small or unknown.
     Context {
         /// The minimum the role needs.
-        required: u64,
+        required: BilledTokens,
         /// The model's context window, when known.
-        found: Option<u64>,
+        found: Option<BilledTokens>,
     },
 }
 
@@ -1008,7 +1008,7 @@ mod tests {
             tools,
             vision,
             reasoning,
-            context_window: Some(context),
+            context_window: Some(BilledTokens::new(context)),
         };
         BTreeMap::from([
             (
@@ -1229,8 +1229,8 @@ mod tests {
                     unmet: vec![
                         Unmet::Vision,
                         Unmet::Context {
-                            required: 120_000,
-                            found: Some(100_000)
+                            required: BilledTokens::new(120_000),
+                            found: Some(BilledTokens::new(100_000))
                         }
                     ],
                 }
@@ -1242,6 +1242,29 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("select openai/big for describer"), "{text}");
+    }
+
+    #[test]
+    fn context_windows_serialize_as_bare_numbers() {
+        let info = catalog()[&("openai".into(), "small".into())];
+        let text = "kind = \"llm\"\ntools = true\nvision = true\nreasoning = false\n\
+                    context_window = 32000\n";
+        assert_eq!(toml::to_string(&info).expect("serializes"), text);
+        assert_eq!(toml::from_str::<ModelInfo>(text).expect("parses"), info);
+
+        let requirements = RoleRequirements {
+            min_context: Some(BilledTokens::new(150_000)),
+            ..RoleRequirements::default()
+        };
+        let text = "tools = false\nvision = false\nreasoning = false\nmin_context = 150000\n";
+        assert_eq!(toml::to_string(&requirements).expect("serializes"), text);
+
+        let [unmet] = info.unmet(ModelKind::Llm, &requirements)[..] else {
+            panic!("only the context falls short");
+        };
+        let text = "requirement = \"context\"\nrequired = 150000\nfound = 32000\n";
+        assert_eq!(toml::to_string(&unmet).expect("serializes"), text);
+        assert_eq!(toml::from_str::<Unmet>(text).expect("parses"), unmet);
     }
 
     #[test]

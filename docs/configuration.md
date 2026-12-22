@@ -54,7 +54,35 @@ Run `verona config show` for the merged TOML. To see which file, environment var
 
 `verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks, the configured after-edit command, question defaults and timeouts, and budgets. It prints warnings for unknown sections, for host-only sections in project or checkout-local files and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. Its section warnings name each file and line, which the [startup log](user-guide.md#understand-startup-warnings) leaves out. These commands read local settings without invoking hooks, credential helpers or provider requests.
 
-All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces, dots or `=`, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the `=` that ends the key. For an unknown section set with `-c`, the warning from `validate` names the key and the `flags` layer without the value. An error about an unknown key inside a known section leaves the value out too, but an error about a wrong value can quote it. Some sections, such as `permissions`, accept unknown keys without a message. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
+All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces, dots or `=`, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the `=` that ends the key. An argument that is not `KEY=VALUE` is a usage error, which leaves the argument out. For an [unknown key](#unknown-keys) set with `-c`, the message from `validate` names the key and the `flags` layer without the value. An error about a wrong value can quote it. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
+
+### Unknown keys
+
+Verona never uses a key that it does not know. `verona config validate`
+reports one in the settings that apply to this checkout, in most sections
+with the layer, the file and the line:
+
+| Where the unknown key is | Result |
+| --- | --- |
+| The top level, `[checks]`, `[prompt_cache]`, or `[mcp]` next to its `servers` table | A warning |
+| Any other section, or `[mcp]` without a `servers` table | An error |
+
+It does not report a key in settings that have no effect, such as a profile
+that is not selected, a disabled MCP server or the hooks of an untrusted
+checkout.
+
+An unknown key in `[permissions]` also stops `verona run`,
+`verona sessions resume` and each session that `verona serve` opens. A
+misspelled `deny` or `ask` list would otherwise leave the session with
+fewer restrictions than you wrote. This applies to every layer, including
+the files of an untrusted checkout, because those can restrict tool calls.
+
+```text
+verona run: /work/app/.verona/config.toml:2:1 (project layer): key `permissions.denny`: unknown key, expected one of `rules`, `deny`, `ask`, `allow`, `default_mode`, `approval_timeout_ms`, `skill_grants`
+```
+
+Correct or remove the key in the file that the error names. You can still
+use `verona config show` and `verona config explain` to inspect it.
 
 ### What validation leaves until runtime
 
@@ -363,6 +391,8 @@ claude = "exact-replace"
 
 A family matches the model ID on a hyphen boundary after any provider prefix, such as `openai/`, and any platform prefix, such as the `us.anthropic.` of the Bedrock inference profile `us.anthropic.claude-sonnet-4-6`, so `claude` applies to that profile too. A more specific family such as `claude-opus` overrides `claude`. The longest matching family takes precedence over `default`. A patch can add, update, move or delete multiple files. Protected paths and permission rules apply to every source and destination. Read existing files before patching them.
 
+Some providers tie a model's reasoning to the tools it was offered. While Verona sends earlier reasoning back, it therefore keeps the edit tools that the reasoning was produced with. For example, with `claude-sonnet = "patch"`, a session that starts on a Sonnet model keeps `apply_patch` when you switch to an Opus model. The Opus model gets `edit` and `multi_edit` once none of that reasoning is left to send, for example after compaction. To use them right away, start a new session.
+
 ## Anthropic prompt cache
 
 Set `prompt_cache.anthropic_ttl` to `"5m"` (the default) or `"1h"` for the marked prefixes in Messages requests. This includes Claude on Amazon Bedrock and Vertex AI. Vertex AI rejects the one-hour lifetime for some Claude 3 models. The longer setting changes the lifetime and the provider’s cache-write price. Each request retains the lifetime that was actually sent.
@@ -531,10 +561,17 @@ instead, because the usage of the stopped request is unknown. Once an answer
 has started, the provider can still search until the answer ends.
 
 Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
-for recognized Opus, Sonnet and Haiku 4 and 5 models, with up to three
-searches per request. It selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+for recognized Opus and Haiku models from 4.5 on, Sonnet models from 4.6 on,
+Fable and Mythos 5 models and Mythos Preview, with up to three searches per
+request. It selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 for supported GPT models, including GPT-5.4 and GPT-6.2 Astra. Native
 results and citations retain their provider format when a session resumes.
+
+A session can continue on another provider after a hosted search, for
+example when Verona falls back to it. A provider with a different message
+format cannot read the search. It receives the text of the answer, but not
+the query, the results or the links of the citations. Those stay in the
+session.
 
 When hosted search is off or unavailable for the selected model or policy,
 Verona can offer the ordinary `web_search` tool. It sends one GET request
@@ -575,6 +612,10 @@ search. Verona drops the unfinished search if hosted search is no longer
 allowed, or if your message or a notice from Verona comes first, because the
 provider would reject the request. If hosted search went away while a turn was
 paused, a notice tells the model.
+
+If you interrupt an answer that already has a finished call to one of your
+tools, the finished part of that answer stays in the conversation. This
+includes the results of a finished search.
 
 ## Claude Code permission strings
 
@@ -694,7 +735,7 @@ A variable that a provider's `credentials.<provider>.env` list names holds a key
 Log levels cannot change a value's privacy or enable raw content logging.
 See [Add a diagnostic](logging.md) for the field policy and checks.
 
-Verona finds your home directory one way for the default storage roots, `~` in permission rules and key file paths, `@~/` instruction imports, and the personal Claude and Codex directories. On macOS and Linux it uses `HOME` when that is set and not empty, and otherwise your account's home directory. A relative `HOME` is ignored, and Verona then has no home directory: set `VERONA_HOME` to choose where it keeps its files. Permission rules anchored at `~` are then rejected, and `~` in key file paths and instruction imports is not expanded. `verona doctor` reports the home directory it found.
+Verona finds your home directory one way for the default storage roots, `~` in permission rules and key file paths, `@~/` instruction imports, and the personal Claude and Codex directories. On macOS and Linux it uses `HOME` when that is set and not empty, and otherwise your account's home directory. A relative `HOME` is ignored, and Verona then has no home directory: set `VERONA_HOME` to choose where it keeps its files. Permission rules anchored at `~` are then rejected, `~` in key file paths is not expanded, and `@~/` instruction imports are skipped. `verona doctor` reports the home directory it found.
 
 Verona reads a few other variables once, when it starts: `CLAUDE_CONFIG_DIR` and `CODEX_HOME` for the other harnesses' directories, `SHELL` for the shell that runs commands, `PATH` to find language servers, and `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and `GEMINI_BASE_URL` for provider endpoints. An empty value counts as unset, so an empty base-URL variable selects the provider's default endpoint. A relative `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `SHELL` is ignored, as a relative `HOME` is, and so is each relative entry in `PATH`. These rules decide only how Verona uses the values. They do not change the environment that commands inherit. [Environment snapshot](../crates/verona-config/src/env_snapshot.rs)
 
@@ -708,7 +749,7 @@ A role’s `effort` setting is checked against the selected Messages model befor
 | Sonnet 5.5 | Adaptive thinking, with the provider-specific `between_tools` alternative at low, medium or high effort. |
 | Opus 5, Haiku 5.5, Sonnet 5, Opus 4.7 and 4.8 | Adaptive thinking. Opus 5 and Haiku 5.5 allow disabled thinking at high effort or below. |
 | Sonnet 4.6 and Opus 4.6 | Adaptive or manual thinking. Both support summarized and omitted display. |
-| Claude 4.5 models, Opus 4.1, Opus 4 and Sonnet 4 | Supply a manual token budget to enable thinking. Opus 4.5 also accepts low, medium or high effort independently. |
+| Opus 4.5 and Haiku 4.5 | Supply a manual token budget to enable thinking. Opus 4.5 also accepts low, medium or high effort independently. |
 
 The models in the last row are the only ones that accept a conversation ending with an assistant turn (prefill), and they accept a forced tool choice, which Opus 5.6, Sonnet 5.6, Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 reject. [Prefill](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#putting-words-in-claudes-mouth) · [Forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use)
 
@@ -896,7 +937,7 @@ precedence = "agents_last"
 external_imports = ["/absolute/path/to/personal-instructions.md"]
 ```
 
-In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped. `verona run` and `verona serve` [log a warning](user-guide.md#understand-startup-warnings) for each skipped or cut file, and `verona doctor` names it.
+In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped, and so are `@~/` imports when Verona has no [home directory](#environment-and-storage). `verona run` and `verona serve` [log a warning](user-guide.md#understand-startup-warnings) for each skipped or cut file, and `verona doctor` names it.
 
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
 
@@ -1031,7 +1072,7 @@ follow [SubQ's terms](https://subq.ai/terms) on model development.
 
 ## Other harness layouts
 
-New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. A nonempty `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with absolute paths in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. An empty or relative value is ignored. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.
+New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. An `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory or in `~/.codex`, unless it is blank. An override that Verona cannot read is [skipped with a warning](user-guide.md#understand-startup-warnings). The session then goes without the `AGENTS.md` too, because you chose to replace it. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with absolute paths in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. An empty or relative value is ignored. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.
 
 Headless runs also offer named subagents from the project's `.claude/agents/` and the personal Claude configuration's `agents/` directory. The personal directory defaults to `~/.claude` and follows `CLAUDE_CONFIG_DIR`. When agent names overlap, precedence runs from project Verona to project Claude, then personal Verona and personal Claude. Setting `instructions.sources.claude=false` disables discovery of Claude instructions, subagents and slash commands. [Subagent profile format](../crates/verona-commands/README.md#claude-code-compatibility)
 

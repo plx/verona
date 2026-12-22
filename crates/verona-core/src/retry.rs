@@ -536,7 +536,13 @@ impl AgentLoop {
                 decision.err(),
                 &record,
             );
+            // A refused request starts no cooldown, so `health` says nothing
+            // about it. A fallback must not repeat output that already arrived.
+            let refused = record.partial.is_none()
+                && matches!(&reason, InvocationFailure::Provider(error)
+                    if crate::roles::HealthFailure::refused_request(error));
             let can_fallback = health.is_some()
+                || refused
                 || matches!(
                     decision,
                     Err(GiveUpReason::AttemptsExhausted | GiveUpReason::RetryAfterTooLong { .. })

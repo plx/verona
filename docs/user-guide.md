@@ -152,7 +152,7 @@ verona doctor
 verona doctor -C ./example --json
 ```
 
-Each check names the setting or component it examined. The `home` check shows the home directory Verona uses for its default storage roots and for `~` in permission rules, key file paths and instruction imports, and warns when there is none. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog, your [data policies](roles.md#data-retention) and the transports present in this build. It makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent. If Verona cannot read the Git metadata that identifies the project, such as `.git/config`, commands stop with an error that names the file, and `verona doctor` reports it under `storage.project`.
+Each check names the setting or component it examined. The `home` check shows the home directory Verona uses for its default storage roots and for `~` in permission rules, key file paths and instruction imports, and warns when there is none. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog, your [data policies](roles.md#data-retention) and the transports present in this build. The `catalog` check says whether that is the saved or the bundled catalog, and warns when Verona passed over a saved one. The command makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent. If Verona cannot read the Git metadata that identifies the project, such as `.git/config`, commands stop with an error that names the file, and `verona doctor` reports it under `storage.project`.
 
 The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning. Session startup connects enabled servers.
 
@@ -211,7 +211,7 @@ If the catalog lists the model under none of the providers in the order, a role 
 - Providers outside the order have the model. The error names those that Verona has a transport for.
 - Verona has no transport for any provider that has the model. A refreshed catalog lists many such providers.
 
-Without `--model`, Verona tries each provider in the order with the model that the configuration names for the role, and then does the same for the roles it falls back to. If no provider can serve the role, the error gives the reason for each one it tried, such as a model that the catalog does not know. It mentions a missing key only for a provider that could serve the role with one.
+Without `--model`, Verona tries each provider in the order with the model that the configuration names for the role, and then does the same for the roles it falls back to. If no provider can serve the role, the error gives the reason for each one it tried, such as a model that the catalog does not know. It mentions a missing key only for a provider that could serve the role with one. If you have refreshed the catalog before and it lacks one of those models, the error suggests `verona models refresh`.
 
 Verona removes its built-in provider credential variables and configured credential-variable aliases from child commands. Tool output, including structured results and spilled text, is checked for known provider credentials before it enters the journal or the next model request. Log sinks replace those values with `[REDACTED]`.
 
@@ -221,7 +221,7 @@ A completed turn exits with code 0. A setup error, model failure or iteration li
 
 Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the active offline catalog. [Roles and model selection](roles.md)
 
-`verona models refresh` updates the catalog for new sessions. Role resolution and OpenAI requests use it to check reasoning support. Anthropic, native OpenAI and Google Gemini requests use it to check image and PDF support. Anthropic also uses it to set the image and page limits for the whole request. A resumed session keeps its original catalog, whether `verona sessions resume`, `verona serve` or an ACP editor reopens it. [Refresh the model catalog](roles.md#refresh-the-model-catalog)
+`verona models refresh` updates the catalog for new sessions. After an upgrade that brings a newer catalog, new sessions use that one until you refresh again. Role resolution and OpenAI requests use it to check reasoning support. Anthropic, native OpenAI and Google Gemini requests use it to check image and PDF support. Anthropic also uses it to set the image and page limits for the whole request. A resumed session keeps its original catalog, whether `verona sessions resume`, `verona serve` or an ACP editor reopens it. [Refresh the model catalog](roles.md#refresh-the-model-catalog)
 
 For text files, `read` returns numbered lines. If the byte limit stops a page early, use the `offset` in the notice to continue at the first omitted line. The notice about shortened lines and the structured `lines_cut` count cover only the lines shown on this page. A read is complete only when it returns every line in full.
 
@@ -249,11 +249,11 @@ When a provider rejects a model request, Verona looks first for an error code it
 | 501, 505 | Invalid request | No |
 | 400, 404, 413 and any other status | Invalid request | No |
 
-An `x-should-retry` response header replaces the Retried column. With `false`, Verona reports an invalid request and does not retry it. With `true`, it retries a status that it otherwise would not, and reports an overload. The header does not change a 401 or 403 and never causes a retry of a 402. Verona does not read it from Bedrock.
+An `x-should-retry` response header replaces the Retried column. With `false`, Verona does not retry the request but still reports the error as the table shows. With `true`, it retries a status that it otherwise would not, and reports an overload. The header does not change a 401 or 403 and never causes a retry of a 402. Verona does not read it from Bedrock.
 
 A failed connection, a timeout or a response stream that breaks its protocol is also retried. Verona makes at most three attempts for one request. If a rate limit or an overload names a delay, Verona waits that long, or gives up when the delay is over 60 seconds. It does not retry once part of the answer has arrived.
 
-These rules are the same for every provider, but a provider can give a code, a message or a status its own meaning. For example, OpenAI reports a spent quota with status 429, and Verona does not retry it. Anthropic uses 402 for a billing problem, which Verona reports as an authentication error. A known error code also wins over `x-should-retry`. The source documents the [shared rules](../crates/verona-provider/src/error.rs) and the codes for [Anthropic](../crates/verona-provider-anthropic/src/error.rs), [OpenAI, Azure and Open Responses](../crates/verona-provider-openai/src/error.rs), [Chat Completions](../crates/verona-provider-compat/src/chat.rs), [Gemini](../crates/verona-provider-compat/src/gemini.rs), [Vertex](../crates/verona-provider-cloud/src/vertex.rs) and [Bedrock](../crates/verona-provider-cloud/src/bedrock.rs). When the retries run out, a role can [move to another provider](roles.md#runtime-provider-health).
+These rules are the same for every provider, but a provider can give a code, a message or a status its own meaning. For example, OpenAI reports a spent quota with status 429, and Verona does not retry it. Anthropic uses 402 for a billing problem, which Verona reports as an authentication error. A known error code also wins over `x-should-retry`, except that `false` still stops a retry. The source documents the [shared rules](../crates/verona-provider/src/error.rs) and the codes for [Anthropic](../crates/verona-provider-anthropic/src/error.rs), [OpenAI, Azure and Open Responses](../crates/verona-provider-openai/src/error.rs), [Chat Completions](../crates/verona-provider-compat/src/chat.rs), [Gemini](../crates/verona-provider-compat/src/gemini.rs), [Vertex](../crates/verona-provider-cloud/src/vertex.rs) and [Bedrock](../crates/verona-provider-cloud/src/bedrock.rs). When the retries run out, a role can [move to another provider](roles.md#runtime-provider-health). When `x-should-retry: false` stops a retry, the role can move at once.
 
 ### Diagnose provider requests
 
@@ -1118,6 +1118,9 @@ Verona also logs these settings, which it loads but does not use:
 
 - a top-level configuration key that no section claims, including one from
   a `VERONA_*` variable or a `-c` option
+- an unknown key in `[checks]`, `[prompt_cache]`, `[mcp]` or `[decision]`
+  ([Unknown keys](configuration.md#unknown-keys) lists the sections where one
+  is an error)
 - a `VERONA_*` variable whose name is not a valid key
 - a [host-only section](configuration.md#host-only-sections) in the project
   or checkout-local file
@@ -1133,9 +1136,11 @@ before logging starts leaves these warnings out.
 
 Verona also logs each instruction file that a new session skips or cuts:
 
-- an `AGENTS.md` or `CLAUDE.md` file that Verona cannot read
+- an `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md` file that Verona cannot
+  read
 - an [`@` import](configuration.md#instruction-files-and-imports) that is
-  missing, cyclic, too deep, too large or outside the allowed directories
+  missing, cyclic, too deep, too large or outside the allowed directories, or
+  that starts with `~` when Verona has no home directory
 - a file that the 32 KiB cap on instructions cuts short or leaves out
 
 `verona run` logs these before the session starts. `verona serve` loads the

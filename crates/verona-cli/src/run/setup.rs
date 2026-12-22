@@ -173,9 +173,10 @@ impl Configured {
         let paths = layout.project_data(&project)?;
         let recorded = existing.map(|id| Recorded::open(id, &paths)).transpose()?;
         let chat = settings::providers::chat::Clients::load(&host)?;
-        let catalog = catalog(&layout, &paths, recorded.as_ref(), &chat)?;
+        let (catalog, refreshable) = catalog(&layout, &paths, recorded.as_ref(), &chat)?;
         let aliases = super::profiles::aliases(&catalog);
-        let providers = settings::providers::HeadlessProviders::load(&host, catalog, &chat)?;
+        let providers =
+            settings::providers::HeadlessProviders::load(&host, catalog, refreshable, &chat)?;
         let selection = startup_model(&providers, &config, &args, recorded.as_ref())?;
         let selected = providers
             .registry
@@ -485,12 +486,13 @@ fn output_contract(args: &RunArgs, cwd: &Path) -> Result<Option<OutputContract>>
         .transpose()
 }
 
+/// The session's model catalog, and whether a refresh may add a model to it.
 fn catalog(
     layout: &StorageLayout,
     paths: &ProjectDataPaths,
     recorded: Option<&Recorded>,
     chat: &settings::providers::chat::Clients,
-) -> Result<verona_catalog::model::Catalog> {
+) -> Result<(verona_catalog::model::Catalog, bool)> {
     Ok(
         if let Some(reference) = recorded.and_then(|r| r.settings.catalog_ref()) {
             let objects = verona_store::layout::objects_dir(paths.dir());
@@ -498,13 +500,11 @@ fn catalog(
                 &objects,
                 reference.as_digest(),
             )?;
-            verona_catalog::model::Catalog::thaw(&object.bytes)?
+            (verona_catalog::model::Catalog::thaw(&object.bytes)?, false)
         } else {
-            chat.catalog(
-                verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
-                    .load()?
-                    .catalog,
-            )?
+            let loaded = verona_catalog::refresh::CatalogCache::new(layout.cache_dir()).load()?;
+            let refreshable = loaded.has_saved();
+            (chat.catalog(loaded.catalog)?, refreshable)
         },
     )
 }

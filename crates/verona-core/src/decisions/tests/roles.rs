@@ -133,10 +133,7 @@ async fn missing_decision_providers_use_the_configured_language_role_and_freeze_
         .commit(&mut session, &Subject::Session)
         .unwrap();
     assert_eq!(result.answer().unwrap().top(), "yes");
-    assert_eq!(
-        result.observation.returned_model.as_deref(),
-        Some("reader-v1")
-    );
+    assert_eq!(result.observation.returned_model, Some("reader-v1".into()));
     assert_eq!(result.observation.tokens, Some((51, 6)));
     assert_eq!(model.requests()[0].body.as_ref(), frozen.body);
     let sent = &model.canonical_requests()[0];
@@ -432,10 +429,7 @@ async fn language_answers_that_end_on_a_stop_sequence_are_validated_like_finishe
         if answered {
             assert_eq!(result.observation.status, Status::Answered);
             assert_eq!(result.observation.wire, Some(json!([0.99, 0.01])));
-            assert_eq!(
-                result.observation.returned_model.as_deref(),
-                Some("reader-v1")
-            );
+            assert_eq!(result.observation.returned_model, Some("reader-v1".into()));
             assert_eq!(result.answer().unwrap().top(), "yes");
         } else {
             assert_eq!(result.observation.status, Status::Invalid);

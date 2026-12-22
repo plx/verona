@@ -35,6 +35,8 @@ use verona_types::{
     error::ErrorChain,
 };
 
+use super::catalog::refresh_advice;
+
 /// A provider whose transport is built into this binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuiltinProvider {
@@ -241,13 +243,16 @@ pub(crate) enum SelectModelError {
     /// Without `--model`, every provider tried for the role or for a role it
     /// falls back to was skipped.
     #[error(
-        "no provider can serve role `{role}` or its fallbacks: {}",
-        skips(role, skipped)
+        "no provider can serve role `{role}` or its fallbacks: {}{}",
+        skips(role, skipped),
+        .advice.map_or_default(|advice| format!("; {advice}"))
     )]
     Unserved {
         role: RoleId,
         /// Each provider with the role it was tried for, in the order tried.
         skipped: Vec<(RoleId, ProviderId, SkipReason)>,
+        /// From [`refresh_advice`].
+        advice: Option<&'static str>,
     },
     /// The role definitions cannot be resolved for any provider, or a
     /// resumed session pins the role to a provider that cannot serve it.
@@ -288,11 +293,22 @@ pub(crate) struct HeadlessProviders {
     pub(crate) registry: RoleProviders,
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
     catalog: Arc<Catalog>,
+    /// Whether a refresh may add a model to `catalog`, for [`refresh_advice`].
+    pub(crate) refreshable: bool,
     unavailable: BTreeMap<ProviderId, String>,
 }
 
 impl HeadlessProviders {
-    pub(crate) fn load(host: &Config, catalog: Catalog, chat: &chat::Clients) -> Result<Self> {
+    /// `refreshable` is [`Loaded::has_saved`] for a new session's catalog. It
+    /// is false for one that a session recorded, which a refresh never changes.
+    ///
+    /// [`Loaded::has_saved`]: verona_catalog::refresh::Loaded::has_saved
+    pub(crate) fn load(
+        host: &Config,
+        catalog: Catalog,
+        refreshable: bool,
+        chat: &chat::Clients,
+    ) -> Result<Self> {
         let credentials = host
             .get_section::<CredentialsConfig>()
             .map_err(|_| anyhow!("invalid host credential configuration"))?
@@ -354,6 +370,7 @@ impl HeadlessProviders {
             registry,
             secret_env,
             catalog: shared,
+            refreshable,
             unavailable,
         })
     }
@@ -434,7 +451,12 @@ impl HeadlessProviders {
         Err(if skipped.is_empty() {
             SelectModelError::NoPriority { role }
         } else {
-            SelectModelError::Unserved { role, skipped }
+            let reasons = skipped.iter().map(|(_, _, reason)| reason);
+            SelectModelError::Unserved {
+                advice: refresh_advice(self.refreshable, reasons),
+                role,
+                skipped,
+            }
         })
     }
 

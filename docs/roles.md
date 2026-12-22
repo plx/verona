@@ -20,7 +20,7 @@ verona models roles -C ./example
 verona models resolve main --explain --json
 ```
 
-`list` reads the active model catalog offline and requires no credentials. `roles` lists the merged role definitions and the model each role could use in a new headless run. `resolve` reports one choice and exits with code 1 if the role cannot be served. Add `--explain` to see the providers tried, reasons for skipping them, fallback roles, and the effective configuration layer for each preference. All three views support `--json`.
+`list` reads the active model catalog offline and requires no credentials. `roles` lists the merged role definitions and the model each role could use in a new headless run. `resolve` reports one choice and exits with code 1 if the role cannot be served. Add `--explain` to see the providers tried, reasons for skipping them, fallback roles, and the effective configuration layer for each preference. All three views support `--json`. Each one also says [which model catalog](#which-catalog-is-in-use) it used: on standard error, or under `catalog` with `--json`.
 
 The role views use the same host credential sources, registered transports and model catalog as `verona run`. They make no model requests. A catalog entry can describe a provider whose transport is unavailable in the current build. Pass the same working directory and `-c KEY=VALUE` overrides as the run you want to inspect.
 
@@ -51,12 +51,6 @@ Google defaults to Gemini 4 Carbon for `main`, Gemini 4 Neon for `child` and
 [native Gemini API](user-guide.md#run-a-prompt) when it can resolve a Google
 credential. Use `GEMINI_API_KEY` or a host `[credentials.google]` setting.
 Model listing and role inspection work without sending a prompt.
-
-A default model must be in the active model catalog. A catalog that you
-refreshed before 21 December 2026 lacks Opus 5.6 and Sonnet 5.6, so
-Anthropic cannot serve `main`, `child` or `compaction` from it. A new session
-then uses the next provider that you have a key for, or fails if there is
-none. Run `verona models refresh` again to add the models.
 
 ### Data retention
 
@@ -179,7 +173,7 @@ model = "claude-sonnet-5-5"
 
 ## Runtime provider health
 
-If a provider exhausts its transport retries for an overload, quota, network or server error, Verona skips that registration when it next resolves a role. An account credit or spend-limit error switches providers immediately. A local rate-limit queue timeout also permits fallback. The cooldown lasts at least 30 seconds and honors a longer server retry delay. Each role keeps its usual requirements, order and hard model pins.
+If a provider exhausts its transport retries for an overload, quota, network or server error, Verona skips that registration when it next resolves a role. An account credit or spend-limit error switches providers immediately. So does an overload, rate limit, network or server error that the provider [asks clients not to retry](user-guide.md#provider-errors-and-retries). If that error has status 408 or 409, the role changes provider for that request only, and Verona does not skip the first provider afterward. A local rate-limit queue timeout also permits fallback. The cooldown lasts at least 30 seconds and honors a longer server retry delay. Each role keeps its usual requirements, order and hard model pins.
 
 The failed transport attempt records the cause, originating session and invocation, and the earliest retry time. The next resolution trace explains why it skipped that provider. A successful call after the cooldown records recovery. Shared registrations carry these observations between active sessions, and reopening a session restores observations for the same account and deployment. A replacement account or endpoint starts eligible. Adapters without a stable deployment identity share health only through their live registration. Request-specific errors and partial output keep their existing handling.
 
@@ -509,7 +503,7 @@ A missing model, a missing price for a used category, or a missing input or outp
 
 `verona models refresh` retrieves the public models.dev feed, validates it and atomically replaces the model catalog in Verona’s cache. It prints the effective catalog’s content digest and model count. Pass `--json` for machine-readable output or `--source URL` for a models.dev-compatible mirror.
 
-To schedule refreshes, invoke `verona models refresh --if-older-than 86400` from a periodic job. A fresh, valid cache avoids the download. Failed downloads and invalid feeds leave the previous catalog in place. Model listing, role resolution, diagnostics and headless runs read the cache offline, falling back to the bundled catalog if the cache is missing or damaged. The OpenAI transport checks reasoning support against the same catalog. A model that a refresh marks as reasoning gets encrypted reasoning history and accepts effort and summary settings in the next session. A model that a refresh marks as nonreasoning gets neither. The Anthropic transport checks image and PDF input against the same catalog, along with the request-wide limit on images and PDF pages: 600 each for a model whose context window is at least 1,000,000 tokens, and 100 otherwise.
+To schedule refreshes, invoke `verona models refresh --if-older-than 86400` from a periodic job. A fresh, valid cache avoids the download, unless it is older than the bundled catalog. Failed downloads and invalid feeds leave the previous catalog in place. Model listing, role resolution, diagnostics and headless runs read the cache offline, or use [the bundled catalog](#which-catalog-is-in-use). The OpenAI transport checks reasoning support against the same catalog. A model that a refresh marks as reasoning gets encrypted reasoning history and accepts effort and summary settings in the next session. A model that a refresh marks as nonreasoning gets neither. The Anthropic transport checks image and PDF input against the same catalog, along with the request-wide limit on images and PDF pages: 600 each for a model whose context window is at least 1,000,000 tokens, and 100 otherwise.
 
 Native OpenAI Responses and Google Gemini check image and PDF inputs against the session catalog for attachments and function results. The bundled catalog lists PDF input for `gpt-4o-mini`. It lists images and omits PDFs for `gpt-5` and `gemma-4-31b-it`. For those two models Verona rejects a PDF attachment before dispatch and sends extracted text for a PDF returned by a tool. A text document stays text.
 
@@ -520,3 +514,11 @@ When a model is absent from the catalog, OpenAI keeps support for reasoning, ima
 The refresh skips upstream placeholder models with unusable token limits and rejects an empty replacement. It also rejects a feed in which any model, including one it would skip, has a negative price.
 
 Each new session stores its effective catalog as an immutable project object and records that object’s reference in its starting loop configuration. Resuming restores the original catalog. Usage reports price each session from its recorded version, even after a refresh. Older sessions that predate versioning use bundled pricing.
+
+### Which catalog is in use
+
+A new session uses the saved catalog, which the last `verona models refresh` downloaded, unless the catalog bundled with Verona is newer. An upgrade can therefore bring new models without another refresh. Verona compares the time of the saved file with the time the bundled data last changed. It also uses the bundled catalog if the saved one is missing or damaged.
+
+When Verona passes over an older or damaged saved catalog, `verona doctor` shows a warning, and `verona models list`, `roles` and `resolve` say so too. The file stays in place until the next refresh replaces it. It is `model-catalog/models-dev.json` in the cache directory that `verona doctor` prints. With `--json`, those three `verona models` commands set `catalog.source` to `bundled` or `cached`, and `catalog.passed_over` to the reason or `null`.
+
+The bundled catalog has fewer models than a refreshed one. If you configured a model that only a refreshed catalog has, run `verona models refresh` after each upgrade. Until then, a role with that model uses the next provider that can serve the role. If none can, the run fails, and the error suggests the refresh. The error suggests it too when the saved catalog is in use and lacks the role's model.

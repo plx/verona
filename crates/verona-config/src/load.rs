@@ -37,7 +37,8 @@
 //!
 //! Loading fails with the file and line on invalid TOML, and when a known
 //! section is not a table. Unknown top-level keys only warn
-//! ([`Config::warnings`]) and stay in [`Config::values`]. So does a
+//! ([`Config::warnings`]) and stay in [`Config::values`]. So do unknown keys
+//! in the tables that [`SectionSpec::known_keys`] lists, and so does a
 //! [host-only](crate::schema::SectionScope::HostOnly) section set in the
 //! project or checkout-local file, which its owner ignores there because it
 //! reads [`Config::host_settings`]. A section's contents are checked when its
@@ -57,7 +58,8 @@ use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
 use crate::layer::{
-    KeyPath, Layer, LayerData, Origin, Override, Source, env_pair, key_at_offset, key_starts_at,
+    ENV_PREFIX, KeyPath, Layer, LayerData, Origin, Override, Source, env_pair, key_at_offset,
+    key_starts_at,
 };
 use crate::schema::{CREDENTIALS, Schema, Section, SectionSpec, TopLevel};
 
@@ -205,7 +207,9 @@ pub struct Warning {
 /// The kinds of [`Warning`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WarningKind {
-    /// A top-level key that no known section claims. Its value is kept in
+    /// A key that nothing reads: a top-level key that no known section
+    /// claims, or a key missing from the section's
+    /// [`SectionSpec::known_keys`]. Its value is kept in
     /// [`Config::values`]. The warning's source names the layer without the
     /// text of a `-c` argument, which can hold a misplaced credential.
     UnknownKey {
@@ -297,7 +301,7 @@ pub fn merge(base: &mut Table, overlay: &Table) {
 /// );
 /// # Ok::<(), verona_config::load::ConfigError>(())
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Loader {
     schema: Schema,
     defaults: Table,
@@ -309,13 +313,45 @@ pub struct Loader {
     flags: Vec<Flag>,
 }
 
+/// Leaves out the values of variables and overrides, which can be API keys.
+/// Of the variables, names only the `VERONA_*` ones, which are all the loader
+/// reads.
+impl fmt::Debug for Loader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self.env.iter().map(|(name, _)| name);
+        let env: Vec<_> = names.filter(|name| name.starts_with(ENV_PREFIX)).collect();
+        f.debug_struct("Loader")
+            .field("profile", &self.profile)
+            .field("user_file", &self.user_file)
+            .field("project_root", &self.project_root)
+            .field("personal_file", &self.personal_file)
+            .field("env", &env)
+            .field("flags", &self.flags)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A command-line override given to a [`Loader`], kept in the order given.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum Flag {
     /// Text that the loader parses when it loads.
     Text(String),
     /// An override that was parsed already.
     Parsed(Override),
+}
+
+impl fmt::Debug for Flag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(text) => match Override::parse(text) {
+                Ok(parsed) => fmt::Debug::fmt(&parsed, f),
+                // Nothing marks where the value starts, so show none of the
+                // text. `Loader::load` reports the error.
+                Err(_) => f.debug_struct("Override").finish_non_exhaustive(),
+            },
+            Self::Parsed(parsed) => fmt::Debug::fmt(parsed, f),
+        }
+    }
 }
 
 impl Loader {
@@ -519,7 +555,7 @@ impl Loader {
 }
 
 /// Merged configuration, with the provenance of every value.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     workspace_trusted: bool,
     selected_profile: Option<String>,
@@ -528,6 +564,19 @@ pub struct Config {
     values: Table,
     provenance: BTreeMap<KeyPath, Provenance>,
     warnings: Vec<Warning>,
+}
+
+/// Shows each key and where it was set. Leaves out the values, which can be
+/// secrets, such as the `env` table of an MCP server.
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("workspace_trusted", &self.workspace_trusted)
+            .field("selected_profile", &self.selected_profile)
+            .field("provenance", &self.provenance)
+            .field("warnings", &self.warnings)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Config {
@@ -568,21 +617,22 @@ impl Config {
                 for key in piece.values().keys() {
                     match schema.section(key) {
                         None => {
-                            let key = KeyPath::new([key.as_str()]);
-                            warnings.push(Warning {
-                                source: piece.source_of(&key).without_override_value(),
-                                kind: WarningKind::UnknownKey { key },
-                            });
+                            warnings.push(unknown_key(piece, KeyPath::new([key.as_str()])));
                         }
-                        Some(spec)
-                            if !spec.scope.admits(piece.layer()) && host_only.insert(spec.name) =>
-                        {
-                            warnings.push(Warning {
-                                source: piece.source_of(&spec.path()),
-                                kind: WarningKind::HostOnlySection { section: *spec },
-                            });
+                        Some(spec) if spec.scope.admits(piece.layer()) => {
+                            warnings.extend(
+                                unknown_section_keys(spec, piece.values())
+                                    .map(|key| unknown_key(piece, key)),
+                            );
                         }
-                        Some(_) => {}
+                        Some(spec) => {
+                            if host_only.insert(spec.name) {
+                                warnings.push(Warning {
+                                    source: piece.source_of(&spec.path()),
+                                    kind: WarningKind::HostOnlySection { section: *spec },
+                                });
+                            }
+                        }
                     }
                 }
                 merge_layer(
@@ -836,6 +886,32 @@ impl Config {
         });
         Err(ConfigError::Invalid { at, key, message })
     }
+}
+
+/// The warning for a key of `piece` that nothing reads. It leaves out the text
+/// of a `-c` argument, which holds the value.
+fn unknown_key(piece: &LayerData, key: KeyPath) -> Warning {
+    Warning {
+        source: piece.source_of(&key).without_override_value(),
+        kind: WarningKind::UnknownKey { key },
+    }
+}
+
+/// The keys that `values` sets in the tables that [`SectionSpec::known_keys`]
+/// lists and that those lists leave out.
+fn unknown_section_keys<'a>(
+    spec: &'a SectionSpec,
+    values: &'a Table,
+) -> impl Iterator<Item = KeyPath> + 'a {
+    spec.known_keys.iter().flat_map(move |known| {
+        let path = spec.key(known.table.iter().copied());
+        path.lookup(values)
+            .and_then(Value::as_table)
+            .into_iter()
+            .flat_map(Table::keys)
+            .filter(|name| !known.keys.contains(&name.as_str()))
+            .map(move |name| path.child(name))
+    })
 }
 
 /// Merges one layer's table into `dst`, updating provenance. See the

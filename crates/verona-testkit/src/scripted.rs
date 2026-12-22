@@ -393,10 +393,11 @@ enum Ending {
 /// let calling = Turn::new().tool_call("call_1", "list", json!({"path": "."}));
 /// let cut_short = Turn::new()
 ///     .text("Half an ans")
-///     .fail(ProviderError::Network(ErrorDetail::new("reset")));
+///     .fail(ProviderError::Network { detail: ErrorDetail::new("reset"), should_retry: None });
 /// let rejected = Turn::error(ProviderError::Overloaded {
 ///     detail: ErrorDetail::new("busy"),
 ///     retry_after: None,
+///     should_retry: None,
 /// });
 /// # let _ = (thinking, calling, cut_short, rejected);
 /// ```
@@ -409,7 +410,7 @@ pub struct Turn {
     interrupt: Option<(usize, ProviderError)>,
     chunking: Option<Chunking>,
     response_id: Option<String>,
-    model: Option<String>,
+    model: Option<ModelId>,
 }
 
 impl Default for Turn {
@@ -593,7 +594,7 @@ impl Turn {
 
     /// The model to report as answering. By default the request's model.
     #[must_use]
-    pub fn model(mut self, model: impl Into<String>) -> Self {
+    pub fn model(mut self, model: impl Into<ModelId>) -> Self {
         self.model = Some(model.into());
         self
     }
@@ -617,7 +618,7 @@ impl Turn {
                 self.response_id
                     .unwrap_or_else(|| format!("scripted-{number}")),
             ),
-            model: Some(self.model.unwrap_or_else(|| model.as_str().to_owned())),
+            model: Some(self.model.unwrap_or_else(|| model.clone())),
         }));
 
         let mut next_index = BlockIndex::FIRST;
@@ -1335,7 +1336,10 @@ mod tests {
     }
 
     fn network() -> ProviderError {
-        ProviderError::Network(ErrorDetail::new("connection reset"))
+        ProviderError::Network {
+            detail: ErrorDetail::new("connection reset"),
+            should_retry: None,
+        }
     }
 
     #[test]
@@ -1614,6 +1618,7 @@ mod tests {
         let overloaded = ProviderError::Overloaded {
             detail: ErrorDetail::new("busy"),
             retry_after: Some(Duration::from_secs(2)),
+            should_retry: None,
         };
         let provider = one(Turn::error(overloaded.clone()));
         let events = events(&provider, &request()).await;
@@ -1750,12 +1755,12 @@ mod tests {
         );
         let first = respond(&provider, &request()).await.expect("ok");
         assert_eq!(first.response_id.as_deref(), Some("scripted-1"));
-        assert_eq!(first.model.as_deref(), Some("scripted-model"));
+        assert_eq!(first.model, Some("scripted-model".into()));
         assert!(first.is_complete());
         assert_eq!(first.blocks.len(), 0);
         let second = respond(&provider, &request()).await.expect("ok");
         assert_eq!(second.response_id.as_deref(), Some("msg_x"));
-        assert_eq!(second.model.as_deref(), Some("other-model"));
+        assert_eq!(second.model, Some("other-model".into()));
     }
 
     #[tokio::test]

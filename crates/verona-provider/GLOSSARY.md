@@ -28,6 +28,8 @@ are in the [root glossary](../../GLOSSARY.md).
 - **Transformation**: a `Transformation` holding a `Change`
   (`crates/verona-provider/src/adapter.rs`). Lowering records one for every
   truncation, omission, dropped cache breakpoint or conversion.
+  `Change::other_provider` words the omission of content that only another
+  provider can read.
 - **Provenance**: `Provenance::Original` or `Provenance::Copy` on a
   `RequestItem` (`crates/verona-provider/src/request.rs`). Only an original
   item replays its provider-bound blocks (spec 4.5).
@@ -59,7 +61,9 @@ are in the [root glossary](../../GLOSSARY.md).
   response, `ProviderEvent::ResponseStart.response_id`. The request id comes
   from a header in `DEFAULT_REQUEST_ID_HEADERS`
   (`crates/verona-provider/src/http.rs`) and travels in
-  `ErrorDetail.request_id`. Both are `Option<String>`. For diagnostics
+  `ErrorDetail.request_id`. It is a `ProviderRequestId`
+  (`crates/verona-types/src/provider.rs`), also in the journal and in the
+  client's `ErrorInfo`. The response id is a `String`. For diagnostics
   the [Anthropic adapter](../verona-provider-anthropic/src/client.rs)
   uses a separate `RequestId` view. It tags the issuer and ID together
   for [correlation](../verona-log/GLOSSARY.md#terms) or masks the value.
