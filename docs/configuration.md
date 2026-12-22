@@ -104,17 +104,17 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[permissions]` | `verona-permissions` | All | Permission rules, modes and approvals. |
 | `[login_environment]` | `verona-exec` | Host only | Host-approved login shell and toolchain paths for trusted Unix sessions. |
 | `[ask_user]` | `verona-tools-session` | Host only | Default numbered answer and interactive question timeout. |
-| `[checks]` | `verona-core` | All | Check commands to run after file edits. |
-| `[hooks]` | `verona-hooks` | All | Lifecycle handlers and their execution limits. |
+| `[checks]` | `verona-core` | Host and trusted checkout | Check commands to run after file edits. |
+| `[hooks]` | `verona-hooks` | Host and trusted checkout | Lifecycle handlers and their execution limits. |
 | `[decision]` | `verona-decision` | All | Configured rules for answering typed decision questions. |
-| `[lsp]` | `verona-lsp` | All | Language server commands and file detection. |
+| `[lsp]` | `verona-lsp` | Host and trusted checkout | Language server commands and file detection. |
 | `[instructions]` | `verona-instructions` | All | Instruction file precedence and external imports. |
 | `[editing]` | `verona-tools-patch` | All | Per-model selection of patch or exact-replace editing. |
 | `[budgets]` | `verona-core` | Host only | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
 | `[prompt_cache]` | `verona-provider-anthropic` | All | Cache lifetime for Anthropic prompt breakpoints. |
 | `[chat_completions]` | `verona-provider-compat` | Host only | Chat Completions deployments, headers and model limits. |
 | `[web_search]` | `verona-tools-web` | Host only | Host permission for provider search and an optional SearXNG endpoint. |
-| `[mcp]` | `verona-mcp` | All | MCP server transports, enablement and tool filters. |
+| `[mcp]` | `verona-mcp` | Host and trusted checkout | MCP server transports, enablement and tool filters. |
 | `[sandbox]` | `verona-sandbox` | Host only | Shell confinement: the worker path, network domain rules and the write retry directory. |
 | `[credentials]` | `verona-credentials` | Host only | API key sources for each provider: environment variables, files and helper commands. |
 
@@ -252,6 +252,8 @@ Use `with_sampling` with a resolved [Verona role](roles.md), a nonzero token lim
 ### Checkout approval
 
 A checkout starts untrusted. Its project and checkout-local files can restrict tool calls, while grants, wider default modes, project language servers, and automatic post-edit commands require an explicit trust decision. Host credentials, provider endpoints and spending limits keep their original authority rules. Your user settings and private per-project settings apply across the same worktrees as before.
+
+Sections marked "Host and trusted checkout" in the [section table](#built-in-sections), such as `[hooks]` and `[checks]`, need this decision. The project and checkout-local files can set them, but those values take effect only once you trust the checkout.
 
 Run `verona trust -C <checkout>` to review the exact directory and answer the prompt. Use `--status` to inspect the decision, `--yes` to grant it explicitly, and `--revoke` to withdraw it. Interactive text runs prompt the first time a checkout requests executable settings or wider permissions. Piped input and machine-readable runs use the recorded decision without reading an answer from the prompt stream.
 

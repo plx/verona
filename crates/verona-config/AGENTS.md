@@ -29,6 +29,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Settings a repository must not control come from `Config::host_settings`,
   and settings that run a command or start a server from
   `Config::execution_settings`. Only the host calls `set_workspace_trusted`.
+  Mark a section that holds only such settings `SectionScope::HostOnly`
+  or `SectionScope::Trusted`.
 - `Loader::project_root` and `ProjectIdentity::resolve` take the config
   root, never the working directory (PR #487).
 - `project_key`, `ProjectSource::project_id` and their hash contexts name

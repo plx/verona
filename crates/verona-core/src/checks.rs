@@ -9,6 +9,7 @@ use crate::r#loop::LoopError;
 use crate::scope_tools::{artifacts, materialize::StoreMaterializer, separate_decision};
 use crate::session::{EventDraft, Session};
 use serde_json::{Value, json};
+use verona_config::schema::CHECKS;
 use verona_content::block::ToolCallBlock;
 use verona_content::item::{Item, Role};
 use verona_model::apply::Payload;
@@ -67,9 +68,9 @@ pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
 ///
 /// Returns an error if the configured command is not a nonempty string.
 pub fn command(values: &toml::Table) -> Result<Option<&str>, SettingsError> {
-    values
-        .get("checks")
-        .and_then(|section| section.get("after_edit"))
+    CHECKS
+        .key(["after_edit"])
+        .lookup(values)
         .map(|value| {
             value
                 .as_str()
