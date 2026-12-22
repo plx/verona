@@ -248,8 +248,8 @@ dependents, so test each consumer on its own.
 | `uuid` | `Uuid` | Private with fixed `<uuid>` replacement. When visible, lowercase with hyphens. No correlation domain. |
 
 `ModelLabels::new(&provider, &model)` checks the pair against the
-explicit list in `src/labels.rs`, reviewed against the 76 names bundled
-on 2026-12-12. Both inputs are limited to 64 bytes for lookup. It keeps
+explicit list in `src/labels.rs`, reviewed against the 78 names bundled
+on 2026-12-22. Both inputs are limited to 64 bytes for lookup. It keeps
 only static spellings. A recognized provider paired with a different
 provider's model keeps its name and gets `unknown` for the model. Without
 a recognized provider, both fields are `unknown`. Use `ModelLabels::UNKNOWN`
