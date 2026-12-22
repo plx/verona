@@ -206,9 +206,12 @@ Choose another configured role with `--role`, override its model with `--model`,
 
 If the catalog lists the model under none of the providers in the order, a role with requirements, such as `main`, refuses it, and a role without requirements sends it to the first available provider. The refusal says which case applies:
 
+- You passed a provider and an id that the catalog has together. The error gives the id to pass alone.
 - The catalog does not know the model. `verona models refresh` may add it.
 - Providers outside the order have the model. The error names those that Verona has a transport for.
 - Verona has no transport for any provider that has the model. A refreshed catalog lists many such providers.
+
+Without `--model`, Verona tries each provider in the order with the model that the configuration names for the role, and then does the same for the roles it falls back to. If no provider can serve the role, the error gives the reason for each one it tried, such as a model that the catalog does not know. It mentions a missing key only for a provider that could serve the role with one.
 
 Verona removes its built-in provider credential variables and configured credential-variable aliases from child commands. Tool output, including structured results and spilled text, is checked for known provider credentials before it enters the journal or the next model request. Log sinks replace those values with `[REDACTED]`.
 
@@ -513,7 +516,7 @@ verona sessions resume "$SESSION_ID" --prompt "Continue reviewing the release no
 printf '%s\n' 'Summarize the remaining work.' | verona sessions resume --latest --json
 ```
 
-A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
+A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. A session whose model was chosen with `--model`, or later by a client, can use only the provider recorded with that choice. Any other session can use each provider in its recorded priority order. If no provider that it can use has a key, the error says which environment variables and other sources Verona checked. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
 
 ## Confine the local shell
 
