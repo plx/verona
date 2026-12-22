@@ -1755,6 +1755,49 @@ mod tests {
         assert_eq!(s.replay(), s.state);
     }
 
+    /// A resolution that names no receiver still records the ancestors it
+    /// considered, whether it escalates the signal or resumes the raiser.
+    #[test]
+    fn a_resolution_without_a_receiver_lists_the_ancestors_considered() {
+        let mut s = Session::new();
+        let task = s.enter("task", &[SignalKind::GOAL_MOOT]);
+        let strategy = s.enter("strategy", &[]);
+        let discovery = s.enter("discovery", &[]);
+        let signal = s.signal(discovery, SignalKind::GOAL_MOOT, None);
+        let signal_id = signal.id;
+        s.commit(Payload::SignalRaised(signal)).unwrap();
+
+        let considered = [(strategy, false), (task, true)]
+            .map(|(attempt_id, hint_matched)| ConsideredAttempt {
+                attempt_id,
+                hint_matched,
+                chosen: false,
+                reason_ref: None,
+            })
+            .to_vec();
+        for verdict in [
+            ResolutionVerdict::Escalate,
+            ResolutionVerdict::Resume {
+                guidance_ref: obj("keep going"),
+            },
+        ] {
+            let resolution = SignalResolution {
+                signal_id,
+                resolver: model(),
+                policy_id: policy(),
+                considered: considered.clone(),
+                verdict,
+                defined_by: s.next_at(),
+            };
+            s.commit(Payload::SignalResolved(resolution.clone()))
+                .unwrap();
+            let record = s.state.signals.get(signal_id).unwrap();
+            assert_eq!(record.resolution.as_ref(), Some(&resolution));
+        }
+        assert_eq!(s.stack(), vec![task, strategy, discovery]);
+        assert_eq!(s.replay(), s.state);
+    }
+
     /// The reducer checks a signal and its resolution against the stack.
     #[test]
     fn raises_and_resolutions_are_checked() {
