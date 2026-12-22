@@ -65,6 +65,13 @@ impl Loggable for DiagnosticFailure<'_> {
             | Wait(ClientError::Timeout(_))
             | Synchronize(ManagerError::Client(ClientError::Timeout(_)))
             | Client(ManagerError::Client(ClientError::Timeout(_))) => "timeout",
+            Synchronize(ManagerError::Client(ClientError::Closed(Some(reason))))
+            | Client(ManagerError::Client(ClientError::Closed(Some(reason))))
+            | Wait(ClientError::Closed(Some(reason)))
+                if reason.broke_protocol() =>
+            {
+                "server_protocol_error"
+            }
             Synchronize(_) => "synchronization",
             Client(_) => "server_unavailable",
             Wait(_) => "diagnostics_unsettled",
@@ -246,7 +253,7 @@ impl Tool for DiagnosticsTool {
 pub(crate) mod tests {
     use super::*;
     use std::time::Duration;
-    use verona_lsp::diagnostics::Settings;
+    use verona_lsp::{client::CloseReason, diagnostics::Settings};
     use verona_model::id::{IdGen, SequentialIdGen};
     use verona_telemetry::{LogConfig, init::FileSink};
     use verona_types::{Millis, error::ErrorChain};
@@ -409,6 +416,107 @@ pub(crate) mod tests {
                 "private protocol detail",
                 "private.diag",
                 "could not synchronize",
+            ],
+        );
+    }
+
+    fn auto_feedback(registry: Registry, root: &Path) -> Arc<DiagnosticFeedback> {
+        let settings = Settings {
+            mode: Mode::Auto,
+            ..registry.diagnostics()
+        };
+        DiagnosticFeedback::configured(registry.with_diagnostics(settings), root)
+            .expect("configured")
+            .expect("active")
+    }
+
+    #[test]
+    fn a_closed_connection_logs_a_protocol_error_apart_from_other_endings() {
+        const TEXT: &str = "private server text";
+        fn undecodable() -> CloseReason {
+            CloseReason::Decode(serde_json::from_value::<u8>(json!(TEXT)).unwrap_err())
+        }
+        let closed = |reason| ClientError::Closed(Some(Arc::new(reason)));
+        let io_error = || std::io::Error::other(TEXT);
+        let synchronize = |error| CollectionError::Synchronize(ManagerError::Client(error));
+        let client = |error| CollectionError::Client(ManagerError::Client(error));
+        let cases = [
+            (synchronize(closed(undecodable())), "server_protocol_error"),
+            (client(closed(undecodable())), "server_protocol_error"),
+            (
+                CollectionError::Wait(closed(undecodable())),
+                "server_protocol_error",
+            ),
+            (
+                CollectionError::Wait(closed(CloseReason::Protocol(TEXT))),
+                "server_protocol_error",
+            ),
+            (
+                synchronize(closed(CloseReason::OutputClosed)),
+                "synchronization",
+            ),
+            (
+                client(closed(CloseReason::Read(io_error()))),
+                "server_unavailable",
+            ),
+            (
+                CollectionError::Wait(closed(CloseReason::Write(io_error()))),
+                "diagnostics_unsettled",
+            ),
+            (client(ClientError::Closed(None)), "server_unavailable"),
+            // These protocol errors did not close the connection.
+            (synchronize(ClientError::Protocol(TEXT)), "synchronization"),
+            (
+                CollectionError::Wait(ClientError::Protocol(TEXT)),
+                "diagnostics_unsettled",
+            ),
+        ];
+        let dir = tempfile::tempdir().expect("workspace");
+        let registry = Registry::new(BTreeMap::new()).expect("valid registry");
+        let feedback = auto_feedback(registry, dir.path());
+        let path = dir.path().join("private.diag");
+        let check = observe("verona_core::diagnostics", "WARN");
+        let mut expected = Vec::new();
+        for (error, failure) in cases {
+            assert!(
+                feedback
+                    .settle::<Report>(&path, EditPhase::After, Err(error))
+                    .is_none()
+            );
+            expected.push(warning("after", failure));
+        }
+        check(
+            &expected,
+            &[TEXT, "private.diag", "disconnected", "could not decode"],
+        );
+    }
+
+    // `/bin/sh` stands in for a program that is not a language server.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_that_prints_ordinary_text_is_logged_as_a_protocol_error() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let root = dir.path().canonicalize().expect("resolve workspace");
+        let definitions = serde_json::from_value(json!({"test":{
+            "command":"/bin/sh",
+            "args":["-c", "echo private server text; exec sleep 60"],
+            "languages":{"fixture":["diag"]},
+        }}))
+        .expect("server definition");
+        let registry = Registry::new(definitions).expect("valid registry");
+        let feedback = auto_feedback(registry, &root);
+        let path = root.join("private.diag");
+        std::fs::write(&path, "unique_file_body\n").expect("source file");
+        let check = observe("verona_core::diagnostics", "WARN");
+        assert!(feedback.before(path).await.is_none());
+        check(
+            &[warning("before", "server_protocol_error")],
+            &[
+                "private",
+                "/bin/sh",
+                "unique_file_body",
+                "invalid or oversized",
+                &root.to_string_lossy(),
             ],
         );
     }
