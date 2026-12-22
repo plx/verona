@@ -391,7 +391,7 @@ pub struct FailureRecord {
     pub kind: ErrorKind,
     /// The provider request id, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_id: Option<String>,
+    pub request_id: Option<verona_types::ProviderRequestId>,
     /// A user interruption ended this invocation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
@@ -1637,6 +1637,39 @@ mod tests {
 
     use super::*;
     use crate::session::SessionEnv;
+
+    /// The journal's record and the client's error keep the bytes they had
+    /// when the request id was a plain string.
+    #[test]
+    fn a_request_id_keeps_its_text_in_the_journal_and_for_the_client() {
+        let failure = InvocationFailure::Provider(ProviderError::Overloaded {
+            detail: ErrorDetail {
+                request_id: Some("req_1".into()),
+                ..ErrorDetail::new("busy")
+            },
+            retry_after: None,
+            should_retry: None,
+        });
+        let stored =
+            r#"{"message":"provider overloaded: busy","kind":"overloaded","request_id":"req_1"}"#;
+        let record = FailureRecord::of(&failure, None);
+        assert_eq!(serde_json::to_string(&record).unwrap(), stored);
+        let read: FailureRecord = serde_json::from_str(stored).unwrap();
+        assert_eq!(read, record);
+        let InvocationOutcome::Failed { error } = read.outcome() else {
+            panic!("expected a failure");
+        };
+        assert_eq!(
+            serde_json::to_string(&error).unwrap(),
+            r#"{"kind":"overloaded","message":"provider overloaded: busy","request_id":"req_1"}"#
+        );
+
+        // A failure without an id writes no key, and reads back without one.
+        let bare = r#"{"message":"provider overloaded: busy","kind":"overloaded"}"#;
+        let read: FailureRecord = serde_json::from_str(bare).unwrap();
+        assert_eq!(read.request_id, None);
+        assert_eq!(serde_json::to_string(&read).unwrap(), bare);
+    }
 
     /// Reads a file that always says hello, in the environment the loop
     /// supplies.

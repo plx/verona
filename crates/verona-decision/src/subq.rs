@@ -19,7 +19,7 @@ use verona_provider::{
     retry::{RetryPolicy, Retryable},
 };
 use verona_types::secret::{ExposeSecret, Secret};
-use verona_types::{Millis, Usd, UsdPerMTok};
+use verona_types::{Millis, ProviderRequestId, Usd, UsdPerMTok};
 
 use crate::{
     backend::{DecisionBackend, DecisionError, DecisionResponse, DecisionUsage},
@@ -127,7 +127,7 @@ pub struct SubqAttempt {
     /// HTTP status if headers arrived.
     pub status: Option<u16>,
     /// Provider correlation ID when supplied.
-    pub request_id: Option<String>,
+    pub request_id: Option<ProviderRequestId>,
     /// Time spent on this attempt including local admission.
     pub elapsed: Duration,
     /// Failure before the next wait, if any.
@@ -377,8 +377,9 @@ impl SubqBackend {
         }
     }
 
-    fn safe_id(&self, value: &str) -> Option<String> {
-        (value.len() <= 256 && !value.contains(self.key.expose_secret())).then(|| value.to_owned())
+    fn safe_id(&self, id: &ProviderRequestId) -> Option<ProviderRequestId> {
+        let text = id.as_str();
+        (text.len() <= 256 && !text.contains(self.key.expose_secret())).then(|| id.clone())
     }
 
     async fn send(&self, body: &[u8], attempt: &mut SubqAttempt) -> Result<Vec<u8>, Failed> {

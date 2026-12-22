@@ -519,7 +519,7 @@ async fn a_retry_then_a_rejected_tool_and_failed_dispatch_keep_separate_outcomes
     let error = handle.wait_idle().await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::InvalidRequest);
     assert!(error.message.contains("private-error"));
-    assert_eq!(error.request_id.as_deref(), Some("private-request"));
+    assert_eq!(error.request_id, Some("private-request".into()));
     provider.assert_finished();
     let state = handle.reader().state().unwrap();
     let rejected = state.operations.records().next().unwrap();

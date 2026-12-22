@@ -15,6 +15,7 @@ use verona_provider::{
     http::parse_retry_after,
 };
 use verona_provider_anthropic::error::is_prompt_too_long;
+use verona_types::ProviderRequestId;
 use verona_types::time::Timestamp;
 
 /// Header in which some AWS services name a retry delay in milliseconds.
@@ -30,7 +31,7 @@ pub(super) fn opening(
     let status = response.and_then(|r| StatusCode::from_u16(r.status().as_u16()).ok());
     let request_id = response
         .and_then(|r| r.headers().get("x-amzn-requestid"))
-        .map(str::to_owned);
+        .map(ProviderRequestId::from);
     let retry_after = response.and_then(|r| retry_after(r, now));
     classify(error, status, request_id, retry_after, None)
 }
@@ -57,7 +58,7 @@ fn retry_after(response: &HttpResponse, now: Timestamp) -> Option<Duration> {
 
 pub(super) fn reading(
     error: &SdkError<ResponseStreamError, RawMessage>,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
 ) -> ProviderError {
     // The event-stream exception header determines the typed variant. The
     // service payload may contain only a message with no error code.
@@ -78,7 +79,7 @@ pub(super) fn reading(
 fn classify<E: ProvideErrorMetadata, R>(
     error: &SdkError<E, R>,
     status: Option<StatusCode>,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     retry_after: Option<Duration>,
     kind: Option<&str>,
 ) -> ProviderError {
@@ -149,11 +150,8 @@ fn classify<E: ProvideErrorMetadata, R>(
     }
 }
 
-pub(super) fn malformed(request_id: Option<&str>) -> ProviderError {
-    ProviderError::malformed_stream(
-        "invalid Bedrock stream event",
-        request_id.map(str::to_owned),
-    )
+pub(super) fn malformed(request_id: Option<&ProviderRequestId>) -> ProviderError {
+    ProviderError::malformed_stream("invalid Bedrock stream event", request_id.cloned())
 }
 
 #[cfg(test)]
@@ -245,7 +243,7 @@ mod tests {
                 let detail = error.detail().unwrap().clone();
                 assert_eq!(detail.status, Some(status));
                 assert_eq!(detail.code.as_deref(), code);
-                assert_eq!(detail.request_id.as_deref(), Some("req-1"));
+                assert_eq!(detail.request_id, Some("req-1".into()));
                 let expected = ProviderError::from_status(
                     StatusCode::from_u16(status).unwrap(),
                     detail,
@@ -280,6 +278,6 @@ mod tests {
         assert_eq!(error.kind(), "server");
         let detail = error.detail().unwrap();
         assert_eq!(detail.status, Some(200));
-        assert_eq!(detail.request_id.as_deref(), Some("req-1"));
+        assert_eq!(detail.request_id, Some("req-1".into()));
     }
 }

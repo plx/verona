@@ -105,7 +105,7 @@
 //! assert_eq!(error.retry_after(), Some(Duration::from_secs(3)));
 //! let detail = error.detail().expect("a detail");
 //! assert_eq!(detail.code.as_deref(), Some("overloaded_error"));
-//! assert_eq!(detail.request_id.as_deref(), Some("req_1"));
+//! assert_eq!(detail.request_id, Some("req_1".into()));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -118,6 +118,7 @@ use verona_provider::error::{ErrorDetail, ProviderError};
 use verona_provider::http::{HttpError, HttpStatusError};
 
 use crate::wire::ErrorResponse;
+use verona_types::ProviderRequestId;
 use verona_types::error::ErrorChain;
 
 /// The phrase in the message of an `invalid_request_error` whose input is
@@ -267,6 +268,7 @@ pub fn map_status_error(response: &HttpStatusError) -> ProviderError {
             .as_ref()
             .and_then(|body| body.request_id.clone())
             .filter(|id| !id.is_empty())
+            .map(ProviderRequestId::from)
     });
     let detail = ErrorDetail {
         message,
@@ -457,7 +459,7 @@ mod tests {
             assert_eq!(detail.message, message);
             assert_eq!(detail.status, Some(status));
             assert_eq!(detail.code.as_deref(), Some(kind));
-            assert_eq!(detail.request_id.as_deref(), Some("req_body"));
+            assert_eq!(detail.request_id, Some("req_body".into()));
         }
     }
 
@@ -566,8 +568,8 @@ mod tests {
             assert_eq!(response_detail.code.as_deref(), Some(code), "{error}");
             assert_eq!(stream_detail.code.as_deref(), Some(code), "stream {error}");
             assert_eq!(response_detail.message, stream_detail.message);
-            assert_eq!(response_detail.request_id.as_deref(), Some("req_both"));
-            assert_eq!(stream_detail.request_id.as_deref(), Some("req_both"));
+            assert_eq!(response_detail.request_id, Some("req_both".into()));
+            assert_eq!(stream_detail.request_id, Some("req_both".into()));
             assert_eq!(response_detail.status, Some(status));
             assert_eq!(stream_detail.status, None);
         }
@@ -732,8 +734,8 @@ mod tests {
         failed.request_id = Some("req_header".into());
         let error = map_status_error(&failed);
         assert_eq!(
-            error.detail().and_then(|d| d.request_id.as_deref()),
-            Some("req_header")
+            error.detail().and_then(|d| d.request_id.as_ref()),
+            Some(&"req_header".into())
         );
     }
 
@@ -770,8 +772,8 @@ mod tests {
         });
         assert_eq!(error.kind(), "network");
         assert_eq!(
-            error.detail().and_then(|d| d.request_id.as_deref()),
-            Some("req_idle")
+            error.detail().and_then(|d| d.request_id.as_ref()),
+            Some(&"req_idle".into())
         );
     }
 

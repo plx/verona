@@ -258,7 +258,7 @@ impl ResponsesTransport {
             };
             let decoder = StreamDecoder::new()
                 .with_provider(&adapter)
-                .with_request_id(response.request_id().map(str::to_owned));
+                .with_request_id(response.request_id().cloned());
             let chunks = response.into_byte_stream().map_err(map_http_error);
             Ok(decoder.into_stream(chunks, cancel))
         };

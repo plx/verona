@@ -476,6 +476,10 @@ converts with `as_digest` and `From`, never by copying bytes.
   ledger line checksum use `Blake3Digest`. Each uses 64 lowercase hex digits.
   A shadow observation keeps its event id until export verifies the request
   and joins it to an offline job.
+- **Request id digest**: the `Blake3Digest` of a `ProviderRequestId`'s text.
+  An evaluation ledger writes it as bare hex under the key `request_id` of a
+  SubQ attempt, in place of the id (`LedgerAttempt`,
+  `crates/verona-decision/src/eval/run.rs`).
 
 ### Time
 
@@ -981,6 +985,7 @@ by line, so every row keeps this format:
 | Binding namespace of provider-bound content | `BindingNamespace` | `crates/verona-types/src/provider.rs` |  | any string, such as `openai` |  |
 | Id of a provider's reasoning item | `ReasoningItemId` | `crates/verona-types/src/provider.rs` |  | any string, such as `rs_1` |  |
 | Id of a file in a provider's store | `ProviderFileId` | `crates/verona-types/src/provider.rs` |  | any string, such as `file_1` |  |
+| Id a provider gave one request | `ProviderRequestId` | `crates/verona-types/src/provider.rs` |  | any string, such as `req_1` |  |
 | Quota scope for rate limits | `QuotaScope` | `crates/verona-provider/src/ratelimit.rs` |  | any string, such as `anthropic/count_tokens` |  |
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Image and PDF inputs declared for a model | `MediaInputs` | `crates/verona-catalog/src/model.rs` |  |  |  |

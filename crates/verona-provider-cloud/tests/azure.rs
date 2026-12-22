@@ -345,8 +345,8 @@ async fn map_azure_response_headers_and_do_not_retry_or_hide_partial_output() {
         .expect_err("incomplete response");
         assert!(!format!("{error:?}").contains(KEY));
         assert_eq!(
-            error.detail().and_then(|d| d.request_id.as_deref()),
-            Some("req-azure")
+            error.detail().and_then(|d| d.request_id.as_ref()),
+            Some(&"req-azure".into())
         );
         match status {
             400 if code == "context_length_exceeded" => {

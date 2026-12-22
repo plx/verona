@@ -90,8 +90,8 @@ use verona_model::id::{
 };
 use verona_model::scope::ClosureDisposition;
 use verona_types::{
-    BilledTokens, BlockIndex, MediaType, ModelId, ProviderId, RoleId, SummaryPartIndex,
-    time::Timestamp,
+    BilledTokens, BlockIndex, MediaType, ModelId, ProviderId, ProviderRequestId, RoleId,
+    SummaryPartIndex, time::Timestamp,
 };
 
 use crate::command::{CommandId, Control, Effort, InputPart};
@@ -1167,7 +1167,9 @@ pub struct ErrorInfo {
     pub message: String,
     /// The provider's request id, for a provider failure that has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_id: Option<String>,
+    #[cfg_attr(test, ts(as = "Option<String>"))]
+    #[schemars(with = "Option<String>")]
+    pub request_id: Option<ProviderRequestId>,
 }
 
 impl ErrorInfo {
@@ -1183,7 +1185,7 @@ impl ErrorInfo {
 
     /// Sets the provider's request id.
     #[must_use]
-    pub fn with_request_id(mut self, request_id: impl Into<String>) -> Self {
+    pub fn with_request_id(mut self, request_id: impl Into<ProviderRequestId>) -> Self {
         self.request_id = Some(request_id.into());
         self
     }
