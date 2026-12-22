@@ -62,7 +62,7 @@ fn waiting(body: &Value) -> Vec<&Value> {
 }
 
 /// Why the API rejects `body`, if it does.
-fn refusal(body: &Value) -> Option<&'static str> {
+pub(super) fn refusal(body: &Value) -> Option<&'static str> {
     let calls = |message: &Value| {
         blocks(message)
             .iter()
@@ -91,7 +91,7 @@ fn refusal(body: &Value) -> Option<&'static str> {
 }
 
 /// An answer that streams each of `blocks` whole.
-fn reply(blocks: &[Value], reason: &str) -> ResponseTemplate {
+pub(super) fn stream(blocks: &[Value], reason: &str) -> String {
     let mut events = vec![json!({"type":"message_start","message":{"id":"m1",
         "model":"claude-opus-5-5","role":"assistant","content":[],
         "usage":{"input_tokens":8,"output_tokens":1}}})];
@@ -110,7 +110,7 @@ fn reply(blocks: &[Value], reason: &str) -> ResponseTemplate {
         let kind = data["type"].as_str().expect("event type");
         write!(stream, "event: {kind}\ndata: {data}\n\n").expect("write SSE");
     }
-    ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+    stream
 }
 
 /// Answers with `steps` in order, then with text. If `thinks`, each new turn
@@ -169,7 +169,8 @@ async fn provider(thinks: bool, steps: Vec<Step>) -> MockServer {
                     "end_turn"
                 }
             };
-            let reply = reply(&content, reason);
+            let reply = ResponseTemplate::new(200)
+                .set_body_raw(stream(&content, reason), "text/event-stream");
             if step == Step::ReadToLimit {
                 let reset = SystemClock.now().saturating_add(BUSY).as_millis();
                 let reset = jiff::Timestamp::from_millisecond(reset).expect("reset time");
@@ -199,7 +200,7 @@ async fn received(server: &MockServer, count: usize) -> Vec<wiremock::Request> {
     .expect("the provider received the requests")
 }
 
-async fn bodies(server: &MockServer) -> Vec<Value> {
+pub(super) async fn bodies(server: &MockServer) -> Vec<Value> {
     let requests = server.received_requests().await.expect("recorded requests");
     requests
         .iter()
@@ -223,22 +224,25 @@ async fn send_message<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     finished(client).await;
 }
 
+/// The JSON object that `reference`, from a recorded event, names.
+pub(super) fn recorded(fixture: &Fixture, reference: &Value) -> Value {
+    use verona_store::objects::ObjectStore;
+    let reference: verona_model::id::ObjectRef =
+        serde_json::from_value(reference.clone()).expect("object reference");
+    let object = crate::project_store(fixture)
+        .objects()
+        .get(reference.as_digest())
+        .expect("recorded object");
+    serde_json::from_slice(&object.bytes).expect("JSON object")
+}
+
 /// The errors of the invocations that failed, in order.
 fn failures(fixture: &Fixture, session: &str) -> Vec<String> {
-    use verona_store::objects::ObjectStore;
-    let store = crate::project_store(fixture);
     crate::session_events(fixture, session)
         .iter()
         .filter(|event| event.kind.as_str() == "invocation.failed")
         .map(|event| {
-            let reference: verona_model::id::ObjectRef =
-                serde_json::from_value(event.data["progress"]["error_ref"].clone())
-                    .expect("error reference");
-            let object = store
-                .objects()
-                .get(reference.as_digest())
-                .expect("error record");
-            let record: Value = serde_json::from_slice(&object.bytes).expect("JSON record");
+            let record = recorded(fixture, &event.data["progress"]["error_ref"]);
             record["message"].as_str().expect("message").to_owned()
         })
         .collect()

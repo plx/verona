@@ -36,7 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   the spill store sees it.
 - Convert a wire mirror in one function whose match names every variant.
 - Decide whether a run completed in one place: `StopReason::ends_turn`.
-- Log edit and capture failure kinds. Keep paths private and omit causes.
+- Log edit, capture and symbol-query failure kinds. Keep paths private and
+  omit causes.
 - Carry `verona_log::Span::current()` across task and worker hops.
 - Keep a failure's cause. Today `edit_denial` reports a failed object read
   as "was not offered" (#791).

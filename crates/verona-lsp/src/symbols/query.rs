@@ -21,7 +21,7 @@ const LIMIT: usize = 200;
 async fn ask<R: request::Request>(client: &Client, params: Value) -> Result<R::Result, ToolError> {
     let params =
         serde_json::from_value(params).map_err(|_| ToolError::failed("Invalid LSP request."))?;
-    client.request::<R>(params).await.map_err(|_| unavailable())
+    client.request::<R>(params).await.map_err(unavailable)
 }
 
 pub(super) async fn run(

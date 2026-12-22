@@ -28,14 +28,10 @@ pub(super) enum Offer {
 /// What one request offered, and how many thinking blocks it replayed.
 type Sent = (Offer, usize);
 
-/// Removes what the prefix check does not compare: cache markers and the
-/// thinking blocks themselves.
+/// Removes what the prefix check does not compare: cache markers.
 fn compared(value: &mut Value) {
     match value {
-        Value::Array(items) => {
-            items.retain(|item| item["type"] != "thinking");
-            items.iter_mut().for_each(compared);
-        }
+        Value::Array(items) => items.iter_mut().for_each(compared),
         Value::Object(fields) => {
             fields.remove("cache_control");
             fields.values_mut().for_each(compared);
@@ -44,30 +40,36 @@ fn compared(value: &mut Value) {
     }
 }
 
-/// The signature of a thinking block that follows `messages` and the
-/// thinking block signed `previous`.
-fn signature(body: &Value, messages: &[Value], previous: Option<&str>) -> String {
-    let mut prefix = json!([body["system"], body["tools"], messages]);
+/// The signature of a thinking block that follows the content `before` it and
+/// the thinking block signed `previous`.
+fn signature(body: &Value, before: &[Value], previous: Option<&str>) -> String {
+    let mut prefix = json!([body["system"], body["tools"], before]);
     compared(&mut prefix);
     Blake3Digest::of(json!([prefix, previous]).to_string().as_bytes()).to_string()
 }
 
 /// Whether every replayed thinking block passes the check, and the signature
-/// for the next one.
+/// for the next one. A redacted block carries its signature in `data`.
 pub(super) fn check(body: &Value) -> (bool, String) {
-    let messages = body["messages"].as_array().expect("messages");
     let mut valid = true;
+    let mut before = Vec::new();
     let mut previous = None;
-    for (at, message) in messages.iter().enumerate() {
+    for message in body["messages"].as_array().expect("messages") {
         for block in message["content"].as_array().expect("content blocks") {
-            if block["type"] == "thinking" {
-                let sent = block["signature"].as_str().expect("signature");
-                valid &= sent == signature(body, &messages[..at], previous);
-                previous = Some(sent);
-            }
+            let sent = match block["type"].as_str() {
+                Some("thinking") => &block["signature"],
+                Some("redacted_thinking") => &block["data"],
+                _ => {
+                    before.push(json!([message["role"], block]));
+                    continue;
+                }
+            };
+            let sent = sent.as_str().expect("signature");
+            valid &= sent == signature(body, &before, previous);
+            previous = Some(sent);
         }
     }
-    (valid, signature(body, messages, previous))
+    (valid, signature(body, &before, previous))
 }
 
 /// One answer: a call to the named tool, or the final text.

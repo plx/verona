@@ -450,7 +450,7 @@ pub(crate) mod tests {
 
         let ctx = ctx.with_environment(EnvironmentHandle::new(7_u32));
         assert_eq!(ctx.environment_as::<u32>(), Ok(&7));
-        let Err(ToolError::Failed { message }) = ctx.environment_as::<String>() else {
+        let Err(ToolError::Failed { message, .. }) = ctx.environment_as::<String>() else {
             panic!("expected a type mismatch");
         };
         assert!(message.contains("u32"), "{message}");

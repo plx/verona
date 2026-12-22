@@ -27,6 +27,7 @@ use verona_tools::{
 };
 
 use crate::{
+    client::ClientError,
     manager::{Manager, ManagerError},
     registry::Registry,
     source::{self, Source},
@@ -82,6 +83,10 @@ impl AuthorizedFile {
 }
 
 /// A lazy language-server pool and a symbol-level tool for one local workspace.
+///
+/// When the server fails a query, the model sees only a fixed text. The
+/// [`ToolError`]'s `source()` is then the [`ManagerError`], which can name host
+/// paths and quote the server.
 #[derive(Debug)]
 pub struct SymbolTool {
     root: PathBuf,
@@ -230,16 +235,12 @@ impl SymbolTool {
         let uri = manager
             .synchronize(approved, text.clone())
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(unavailable)?;
         let opened = OpenBuffer {
             manager: &mut manager,
             path: approved,
         };
-        let client = opened
-            .manager
-            .client(approved)
-            .await
-            .map_err(|_| unavailable())?;
+        let client = opened.manager.client(approved).await.map_err(unavailable)?;
         let result = query::run(client, args, &scope, uri, &text).await?;
         let body = result.to_string();
         if body.len() > RESULT_BYTES {
@@ -263,8 +264,22 @@ impl Drop for OpenBuffer<'_> {
     }
 }
 
-fn unavailable() -> ToolError {
-    ToolError::failed("The language server was unavailable or did not support this request.")
+// The model sees a fixed text, because the error can name host paths and
+// quote the server. The source keeps the error for the host.
+fn unavailable(error: impl Into<ManagerError>) -> ToolError {
+    ToolError::failed_with_cause(
+        "The language server was unavailable or did not support this request.",
+        error.into(),
+    )
+}
+
+// A server that never answers normally meets this deadline before the
+// client's, which is as long and starts later.
+fn timed_out() -> ToolError {
+    ToolError::timeout_with_cause(
+        DEADLINE,
+        ManagerError::from(ClientError::Timeout("a symbol query")),
+    )
 }
 
 fn too_many() -> ToolError {
@@ -307,7 +322,96 @@ impl Tool for SymbolTool {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
             result = tokio::time::timeout(DEADLINE, self.execute(ctx, &args)) =>
-                result.map_err(|_| ToolError::timeout(DEADLINE))?,
+                result.map_err(|_| timed_out())?,
         }
+    }
+}
+
+// Two attributes, not cfg(all(test, unix)): clippy recognizes test code only
+// by a plain `cfg(test)`.
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::{fs, os::unix::fs::symlink, sync::Arc};
+
+    use verona_permissions::paths::{Access, PathPolicy};
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
+
+    use super::*;
+    use crate::registry::RegistryError;
+
+    #[derive(Debug)]
+    struct EveryPath;
+    impl ReadPathFilter for EveryPath {
+        fn allows(&self, _: &Path) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn a_query_error_keeps_the_failed_restart_of_a_server_that_had_the_file_open() {
+        const TEXT: &str = "🚩 def greet():\n";
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("source.sym");
+        fs::write(&file, TEXT).unwrap();
+        let program = root.join("server");
+        symlink("/bin/sh", &program).unwrap();
+        // The server exits as soon as the file is open.
+        let definitions = serde_json::from_value(json!({"fixture":{
+            "command": program,
+            "args": [
+                "-c",
+                r#"exec python3 "$1" --exit=textDocument/didOpen"#,
+                "sh",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/symbols.py"),
+            ],
+            "languages": {"example": ["sym"]},
+        }}))
+        .unwrap();
+        let tool = SymbolTool::new(Registry::new(definitions).unwrap(), &root).unwrap();
+        // With the file already open, the query first reaches the server when
+        // it looks the server up again.
+        {
+            let mut manager = tool.manager.lock().await;
+            manager.open(&file, TEXT.into()).await.unwrap();
+            fs::remove_file(&program).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while manager.client(&file).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the server exits");
+        }
+
+        let checked = PathPolicy::new(&root)
+            .unwrap()
+            .check(&file, Access::Read)
+            .unwrap();
+        let ctx = ToolContext::new(test_operation_id(1))
+            .with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)))
+            .with_read_filter(Arc::new(EveryPath));
+        let error = tool
+            .call(
+                &ctx,
+                json!({"operation":"document_symbols","path":"source.sym"}),
+            )
+            .await
+            .unwrap_err();
+        let source = std::error::Error::source(&error).and_then(|source| source.downcast_ref());
+        assert!(
+            matches!(
+                source,
+                Some(ManagerError::Registry(RegistryError::Missing(path))) if *path == program
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.into_result(),
+            ToolResult::error(
+                "The language server was unavailable or did not support this request."
+            )
+        );
     }
 }
