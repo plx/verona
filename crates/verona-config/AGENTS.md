@@ -40,6 +40,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Keep each provider override as a parsed `HttpEndpoint<ApiRoot>` or its
   error in `crates/verona-config/src/env_snapshot.rs`. Apply the caller's
   policy with `EnvSnapshot::base_url` and discard rejected values.
+- `Debug` for a type that holds configuration values or the environment
+  shows keys, variable names and sources, never a value.
 
 ## Types
 

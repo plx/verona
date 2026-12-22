@@ -12,11 +12,11 @@ use std::path::Path;
 
 use serde::Deserialize;
 use toml::Value;
-use verona_config::layer::{KeyPath, Layer, Location, Origin, Override};
+use verona_config::layer::{KeyPath, Layer, LayerData, Location, Origin, Override};
 use verona_config::load::{
     Config, ConfigError, Loader, PROJECT_DIR, WarningKind, local_file, project_file,
 };
-use verona_config::schema::{CREDENTIALS, PERMISSIONS, ROLES, SANDBOX, Section, SectionSpec};
+use verona_config::schema::{CREDENTIALS, MCP, PERMISSIONS, ROLES, SANDBOX, Section, SectionSpec};
 
 use fixture::{scratch, write};
 
@@ -162,11 +162,7 @@ fn missing_files_are_absent_layers() {
         .load()
         .expect("loads");
     assert!(config.values().is_empty());
-    let layers: Vec<Layer> = config
-        .layers()
-        .iter()
-        .map(verona_config::layer::LayerData::layer)
-        .collect();
+    let layers: Vec<Layer> = config.layers().iter().map(LayerData::layer).collect();
     assert_eq!(layers, [Layer::Default, Layer::Env, Layer::Flags]);
 }
 
@@ -277,10 +273,12 @@ fn a_provider_key_variable_stays_out_of_the_configuration() {
             "{from}: {warnings:?}"
         );
         let host = config.host_settings().expect("host settings");
-        assert!(
-            !format!("{config:?}{host:?}").contains("sentinel"),
-            "{from}"
-        );
+        for config in [&config, &host] {
+            let layers = config.layers().iter().map(LayerData::values);
+            for values in layers.chain([config.values()]) {
+                assert!(!values.to_string().contains("sentinel"), "{from}: {values}");
+            }
+        }
         assert_eq!(
             config.get(&key("roles.main.env")),
             Some(&Value::from("kept")),
@@ -320,6 +318,58 @@ fn a_provider_key_variable_stays_out_of_the_configuration() {
         user(&profile).env(vars).profile("work"),
         "the selected profile",
     );
+}
+
+/// A `Loader` holds the whole environment, and a `-c` override or an MCP
+/// server's `env` table can hold a key. `Debug` may name them but never show
+/// a value.
+#[test]
+fn debug_output_names_variables_and_keys_without_their_values() {
+    fn shown(value: &impl std::fmt::Debug) -> String {
+        let text = format!("{value:?}\n{value:#?}");
+        assert!(!text.contains("sentinel"), "{text}");
+        text
+    }
+
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let user = tmp.path().join("user.toml");
+    write(&user, "[mcp.servers.a.env]\nTOKEN = 'sentinel-file'\n");
+    let parsed = Override::parse("mcp.servers.b.env.TOKEN=sentinel-parsed").expect("valid");
+    assert!(shown(&parsed).contains(r#"["mcp", "servers", "b", "env", "TOKEN"]"#));
+    let loader = Loader::new()
+        .defaults(toml::toml! { mcp.servers.c.env.TOKEN = "sentinel-default" })
+        .user_file(&user)
+        .env([
+            ("PROVIDER_API_KEY", "sentinel-process"),
+            ("VERONA_LAB_KEY", "sentinel-variable"),
+        ])
+        .overrides([parsed])
+        .flag("mcp.servers.d.env.TOKEN=sentinel-text")
+        .flag("mystery=sentinel-unknown");
+
+    let text = shown(&loader);
+    assert!(text.contains("VERONA_LAB_KEY"), "{text}");
+    assert!(!text.contains("PROVIDER_API_KEY"), "{text}");
+    for key in [r#""b""#, r#""d""#, r#""mystery""#] {
+        assert!(text.contains(key), "{key}: {text}");
+    }
+    shown(&loader.clone().flag("not a key=sentinel-malformed"));
+
+    let config = loader.load().expect("loads");
+    let values = config.values().to_string();
+    for value in ["file", "default", "variable", "parsed", "text", "unknown"] {
+        assert!(values.contains(&format!("sentinel-{value}")), "{values}");
+    }
+    for text in [shown(&config), shown(&config.layers())] {
+        assert!(text.contains("VERONA_LAB_KEY"), "{text}");
+        assert!(text.contains("user.toml"), "{text}");
+    }
+    shown(&config.top_level().expect("typed"));
+
+    let error = config
+        .section::<std::collections::BTreeMap<String, bool>>(&MCP)
+        .expect_err("servers is a table");
+    shown(&error);
 }
 
 #[test]

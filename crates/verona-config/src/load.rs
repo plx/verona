@@ -56,7 +56,9 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
-use crate::layer::{KeyPath, Layer, LayerData, Origin, Override, Source, env_pair, key_at_offset};
+use crate::layer::{
+    ENV_PREFIX, KeyPath, Layer, LayerData, Origin, Override, Source, env_pair, key_at_offset,
+};
 use crate::schema::{CREDENTIALS, Schema, Section, SectionSpec, TopLevel};
 
 /// Selects the named profile when neither the loader nor a flag selected one.
@@ -297,7 +299,7 @@ pub fn merge(base: &mut Table, overlay: &Table) {
 /// );
 /// # Ok::<(), verona_config::load::ConfigError>(())
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Loader {
     schema: Schema,
     defaults: Table,
@@ -309,13 +311,45 @@ pub struct Loader {
     flags: Vec<Flag>,
 }
 
+/// Leaves out the values of variables and overrides, which can be API keys.
+/// Of the variables, names only the `VERONA_*` ones, which are all the loader
+/// reads.
+impl fmt::Debug for Loader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self.env.iter().map(|(name, _)| name);
+        let env: Vec<_> = names.filter(|name| name.starts_with(ENV_PREFIX)).collect();
+        f.debug_struct("Loader")
+            .field("profile", &self.profile)
+            .field("user_file", &self.user_file)
+            .field("project_root", &self.project_root)
+            .field("personal_file", &self.personal_file)
+            .field("env", &env)
+            .field("flags", &self.flags)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A command-line override given to a [`Loader`], kept in the order given.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum Flag {
     /// Text that the loader parses when it loads.
     Text(String),
     /// An override that was parsed already.
     Parsed(Override),
+}
+
+impl fmt::Debug for Flag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(text) => match Override::parse(text) {
+                Ok(parsed) => fmt::Debug::fmt(&parsed, f),
+                // Nothing marks where the value starts, so show none of the
+                // text. `Loader::load` reports the error.
+                Err(_) => f.debug_struct("Override").finish_non_exhaustive(),
+            },
+            Self::Parsed(parsed) => fmt::Debug::fmt(parsed, f),
+        }
+    }
 }
 
 impl Loader {
@@ -519,7 +553,7 @@ impl Loader {
 }
 
 /// Merged configuration, with the provenance of every value.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     workspace_trusted: bool,
     selected_profile: Option<String>,
@@ -528,6 +562,19 @@ pub struct Config {
     values: Table,
     provenance: BTreeMap<KeyPath, Provenance>,
     warnings: Vec<Warning>,
+}
+
+/// Shows each key and where it was set. Leaves out the values, which can be
+/// secrets, such as the `env` table of an MCP server.
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("workspace_trusted", &self.workspace_trusted)
+            .field("selected_profile", &self.selected_profile)
+            .field("provenance", &self.provenance)
+            .field("warnings", &self.warnings)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Config {

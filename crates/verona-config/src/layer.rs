@@ -168,7 +168,7 @@ impl fmt::Display for Location {
 }
 
 /// Where a value was written.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Origin {
     /// Compiled into Verona.
     Builtin,
@@ -190,6 +190,22 @@ pub enum Origin {
         /// empty for the layer as a whole.
         text: String,
     },
+}
+
+/// Leaves out the text of an override, whose value can be a secret.
+impl fmt::Debug for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Builtin => f.write_str("Builtin"),
+            Self::File { path, location } => f
+                .debug_struct("File")
+                .field("path", path)
+                .field("location", location)
+                .finish(),
+            Self::Env { var } => f.debug_struct("Env").field("var", var).finish(),
+            Self::Flag { .. } => f.debug_struct("Flag").finish_non_exhaustive(),
+        }
+    }
 }
 
 impl fmt::Display for Origin {
@@ -331,7 +347,7 @@ impl fmt::Display for KeyPath {
 }
 
 /// The values one layer contributes, and where each key came from.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LayerData {
     layer: Layer,
     origin: Origin,
@@ -342,6 +358,19 @@ pub struct LayerData {
     // an earlier table. Keep both contributions for filtered remerges, while
     // values() continues to expose the one effective array per authority.
     profile_parts: Option<Box<[Self; 2]>>,
+}
+
+/// Shows each key and where it was written, without the values, which can be
+/// secrets.
+impl fmt::Debug for LayerData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LayerData")
+            .field("layer", &self.layer)
+            .field("origin", &self.origin)
+            .field("key_origins", &self.key_origins)
+            .field("warnings", &self.warnings)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LayerData {
@@ -776,11 +805,20 @@ fn split_override(text: &str) -> Result<(KeyPath, usize), ConfigError> {
 /// assert_eq!(parsed.to_string(), "roles.'a=b'.model= fast");
 /// # Ok::<(), verona_config::load::ConfigError>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Override {
     key: KeyPath,
     written_key: String,
     value: String,
+}
+
+/// Leaves out the value, which can be a secret.
+impl fmt::Debug for Override {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Override")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Override {
