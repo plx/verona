@@ -720,11 +720,11 @@ impl Config {
     ///
     /// [`ConfigError::Invalid`] when the section does not deserialize as
     /// `T`, naming the innermost key at fault and the file and line that set
-    /// it. The source quotes a `-c` argument only when its value is at fault,
-    /// not when its key is unknown. The deserializer's message can quote
-    /// configured values. This method redacts [`CREDENTIALS`] errors for
-    /// every reader. Callers of other sensitive sections should use
-    /// [`ConfigError::redact_value`].
+    /// it. The source quotes a `-c` argument only when the argument sets
+    /// nothing but the value at fault, and never when the key is unknown.
+    /// The deserializer's message can quote configured values. This method
+    /// redacts [`CREDENTIALS`] errors for every reader. Callers of other
+    /// sensitive sections should use [`ConfigError::redact_value`].
     pub fn section<T: DeserializeOwned>(
         &self,
         spec: &'static SectionSpec,
@@ -772,7 +772,7 @@ impl Config {
         };
         let mut key = prefix.clone();
         let mut message = err.message().to_owned();
-        let mut wrong_value = false;
+        let mut unknown_key = false;
         if let Ok(text) = toml::to_string(table)
             && let Err(spanned) = toml::from_str::<T>(&text)
         {
@@ -781,23 +781,19 @@ impl Config {
                 && let Some(relative) = key_at_offset(&text, offset)
             {
                 key = prefix.join(&relative);
-                // A table has no provenance. `locate` gives the source of
-                // some key inside it, which may be the unknown one.
-                wrong_value = self.provenance.contains_key(&key) && !key_starts_at(&text, offset);
+                unknown_key = key_starts_at(&text, offset);
             }
         }
-        let error = ConfigError::Invalid {
-            at: self.locate(&key),
-            key,
-            message,
-        };
         // Only a wrong value is part of the problem. The value of an unknown
         // key can be anything, such as a credential under a mistyped name.
-        Err(if wrong_value {
-            error
-        } else {
-            error.without_override_value()
-        })
+        let at = self.locate(&key).map(|source| {
+            if unknown_key {
+                source.without_override_value()
+            } else {
+                source.for_value_at(&key)
+            }
+        });
+        Err(ConfigError::Invalid { at, key, message })
     }
 }
 

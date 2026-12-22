@@ -220,6 +220,22 @@ fn validation_names_an_unknown_override_without_its_value() {
             1,
             invalid("lsp.tools"),
         ),
+        (
+            "providers.priority.global=[{mystery='private-sentinel'}]",
+            1,
+            invalid("providers.priority.global"),
+        ),
+        // Another key in the same argument has the wrong value.
+        (
+            "lsp.servers.x={command=['a'], mystery='private-sentinel'}",
+            1,
+            invalid("lsp.servers.x.command"),
+        ),
+        (
+            "profiles={lab={mystery='private-sentinel'}, other=1}",
+            1,
+            invalid("profiles.other"),
+        ),
         ("profile.mystery=private-sentinel", 1, invalid("profile")),
         (
             "permissions.rules.mystery=private-sentinel",
@@ -234,7 +250,7 @@ fn validation_names_an_unknown_override_without_its_value() {
     ] {
         for json in [false, true] {
             let mut cmd = project.run(&["validate"]);
-            if setting.starts_with("profiles.") {
+            if setting.starts_with("profiles") {
                 cmd.args(["-c", "profile=lab"]);
             }
             cmd.args(["-c", setting]);

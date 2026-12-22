@@ -222,6 +222,34 @@ impl Source {
         }
         self
     }
+
+    /// The source to name in an error about the value at `key`. Keep a `-c`
+    /// argument that sets only this value, directly or in a profile. Leave
+    /// out the text of any other, such as an inline table, because it can
+    /// hold an unknown key too.
+    #[must_use]
+    pub(crate) fn for_value_at(self, key: &KeyPath) -> Self {
+        fn has_table(value: &Value) -> bool {
+            match value {
+                Value::Array(items) => items.iter().any(has_table),
+                other => other.is_table(),
+            }
+        }
+        let Origin::Flag { text } = &self.origin else {
+            return self;
+        };
+        let sets_only_key = parse_override(text).is_ok_and(|(set, raw)| {
+            let path = set.segments();
+            let in_profile = path.first().is_some_and(|name| name == "profiles")
+                && path.get(2..) == Some(key.segments());
+            (set == *key || in_profile) && !has_table(&parse_override_value(raw))
+        });
+        if sets_only_key {
+            self
+        } else {
+            self.without_override_value()
+        }
+    }
 }
 
 impl fmt::Display for Source {
@@ -573,7 +601,7 @@ impl LayerData {
 
     pub(crate) fn take_profile_selector(&mut self) -> Result<Option<String>, ConfigError> {
         let key = KeyPath::new(["profile"]);
-        let source = self.source_of(&key);
+        let source = self.source_of(&key).for_value_at(&key);
         match self.values.remove("profile") {
             None => Ok(None),
             Some(Value::String(name)) if !name.is_empty() => Ok(Some(name)),
@@ -581,8 +609,7 @@ impl LayerData {
                 key,
                 at: Some(source),
                 message: "expected a nonempty profile name".into(),
-            }
-            .without_override_value()),
+            }),
         }
     }
 
@@ -597,7 +624,7 @@ impl LayerData {
             return Ok((self, None));
         };
         let invalid = |key: KeyPath, message: &str| ConfigError::Invalid {
-            at: Some(self.source_of(&key)),
+            at: Some(self.source_of(&key).for_value_at(&key)),
             key,
             message: message.into(),
         };
@@ -614,8 +641,7 @@ impl LayerData {
                 return Err(invalid(
                     prefix.child("profiles"),
                     "a profile cannot define nested profiles",
-                )
-                .without_override_value());
+                ));
             }
             if selected == Some(&name) {
                 let mut overlay = Self::empty(self.layer, self.origin.clone());
