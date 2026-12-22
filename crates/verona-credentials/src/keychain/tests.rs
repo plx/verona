@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
+    fs::{self, TryLockError},
     os::unix::fs::{PermissionsExt, symlink},
     sync::atomic::Ordering,
 };
@@ -300,6 +300,26 @@ fn a_credential_name_follows_the_store_rule_everywhere_it_is_built() {
     let derived = CredentialName::from_hash(&hash);
     assert_eq!(derived.as_str().len(), 64);
     assert_eq!(CredentialName::new(derived.as_str()), Ok(derived));
+}
+
+#[test]
+fn an_inherited_descriptor_cannot_delay_the_next_credential_operation() {
+    let temp = TempDir::new().unwrap();
+    let store = store(&temp, &Arc::new(Memory::default()), true);
+    let account = store.account_lock(&n("openai")).unwrap();
+    let dir = Directory::open(&store.directory).unwrap().unwrap();
+    let next_account = dir.account_lock(&n("openai")).unwrap();
+    let next_dir = fs::File::open(&store.directory).unwrap();
+    for next in [&next_account, &next_dir] {
+        assert!(matches!(next.try_lock(), Err(TryLockError::WouldBlock)));
+    }
+    // Model a launch between fork and exec without depending on its timing.
+    let inherited = [account.file(), dir.lock.file()].map(|file| file.try_clone().unwrap());
+    drop((account, dir));
+    for next in [&next_account, &next_dir] {
+        next.try_lock().unwrap();
+    }
+    drop(inherited);
 }
 
 #[test]
