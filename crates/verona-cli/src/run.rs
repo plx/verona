@@ -16,6 +16,7 @@ use verona_protocol::{
     command::{ClientCommand, Command, Control, InputPart},
     event::{ClientEvent, Durable, ErrorInfo, OutputPart, Rejection},
 };
+use verona_types::escape::Escaped;
 
 use crate::{
     Exit,
@@ -382,7 +383,8 @@ fn render_result(
     }
     out.flush()?;
     if let Some(message) = error {
-        eprintln!("verona run: {message}");
+        // A provider or a file can supply part of the message.
+        eprintln!("verona run: {}", Escaped::block(message));
     }
     Ok(exit)
 }
