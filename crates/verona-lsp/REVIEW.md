@@ -29,10 +29,11 @@ to `verona-lsp`.
   manager reopens open buffers from their last accepted text, and an
   interrupted request returns its error instead of being retried. Today
   dropping a `Client` kills the server but not its children (#750).
-- The model may see a generic "unavailable", but the cause is not lost. Today
-  `snapshot` and the symbol tool drop the client and manager errors with
-  `.ok()` and `map_err(|_| ..)`, and the crate logs nothing; #791 files the
-  follow-up. A diagnostics failure leaves the edit result intact.
+- The model may see a generic "unavailable", but the cause is not lost.
+  Edit diagnostics return a `CollectionError`, and the symbol tool's
+  `ToolError` has the `ManagerError` as its source. `verona-core` logs only a
+  category for each, never server text or a path. A diagnostics failure
+  leaves the edit result intact.
 - A change to the client or the server protocol runs the clangd test,
   which is `#[ignore]`d and runs only in CI:
   `cargo test -p verona-lsp --locked --test client -- --ignored`.

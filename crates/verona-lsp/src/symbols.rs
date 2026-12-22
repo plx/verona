@@ -27,6 +27,7 @@ use verona_tools::{
 };
 
 use crate::{
+    client::ClientError,
     manager::{Manager, ManagerError},
     registry::Registry,
     source::{self, Source},
@@ -82,6 +83,10 @@ impl AuthorizedFile {
 }
 
 /// A lazy language-server pool and a symbol-level tool for one local workspace.
+///
+/// When the server fails a query, the model sees only a fixed text. The
+/// [`ToolError`]'s `source()` is then the [`ManagerError`], which can name host
+/// paths and quote the server.
 #[derive(Debug)]
 pub struct SymbolTool {
     root: PathBuf,
@@ -230,16 +235,12 @@ impl SymbolTool {
         let uri = manager
             .synchronize(approved, text.clone())
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(unavailable)?;
         let opened = OpenBuffer {
             manager: &mut manager,
             path: approved,
         };
-        let client = opened
-            .manager
-            .client(approved)
-            .await
-            .map_err(|_| unavailable())?;
+        let client = opened.manager.client(approved).await.map_err(unavailable)?;
         let result = query::run(client, args, &scope, uri, &text).await?;
         let body = result.to_string();
         if body.len() > RESULT_BYTES {
@@ -263,8 +264,22 @@ impl Drop for OpenBuffer<'_> {
     }
 }
 
-fn unavailable() -> ToolError {
-    ToolError::failed("The language server was unavailable or did not support this request.")
+// The model sees a fixed text, because the error can name host paths and
+// quote the server. The source keeps the error for the host.
+fn unavailable(error: impl Into<ManagerError>) -> ToolError {
+    ToolError::failed_with_cause(
+        "The language server was unavailable or did not support this request.",
+        error.into(),
+    )
+}
+
+// A server that never answers normally meets this deadline before the
+// client's, which is as long and starts later.
+fn timed_out() -> ToolError {
+    ToolError::timeout_with_cause(
+        DEADLINE,
+        ManagerError::from(ClientError::Timeout("a symbol query")),
+    )
 }
 
 fn too_many() -> ToolError {
@@ -307,7 +322,7 @@ impl Tool for SymbolTool {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
             result = tokio::time::timeout(DEADLINE, self.execute(ctx, &args)) =>
-                result.map_err(|_| ToolError::timeout(DEADLINE))?,
+                result.map_err(|_| timed_out())?,
         }
     }
 }

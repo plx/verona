@@ -52,6 +52,11 @@ symbol = {"name": "greet", "kind": 12, "range": span(0, 0), "selectionRange": se
 while (msg := receive()) is not None:
     method = msg.get("method")
     params = msg.get("params")
+    if f"--exit={method}" in sys.argv:
+        break
+    if f"--reject={method}" in sys.argv:
+        write(id=msg["id"], error={"code": -32601, "message": "private server text"})
+        continue
     if method == "initialize":
         assert params["capabilities"]["textDocument"]["documentSymbol"]["hierarchicalDocumentSymbolSupport"]
         send({"capabilities": {"textDocumentSync": 2, "documentSymbolProvider": True}})

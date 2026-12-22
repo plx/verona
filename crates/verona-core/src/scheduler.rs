@@ -15,6 +15,7 @@ mod refusal;
 mod scripts;
 mod skills;
 mod spill_reader;
+mod symbol_failure;
 mod tool_search;
 mod web_summary;
 
@@ -1891,7 +1892,10 @@ fn tool_outcome(op: &Pending<'_>, value: Result<ToolResult, ToolError>) -> (Tool
         }
         Ok(result) => (result, End::Known),
         Err(ToolError::Cancelled) => (ToolError::Cancelled.into_result(), End::Cancelled),
-        Err(error) => (error.into_result(), End::Known),
+        Err(error) => {
+            symbol_failure::log(&error);
+            (error.into_result(), End::Known)
+        }
     }
 }
 
