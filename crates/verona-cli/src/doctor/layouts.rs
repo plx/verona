@@ -110,8 +110,9 @@ fn describe(
         shown.insert(message.clone());
         report.add(name, status, message, None);
     }
-    // The layouts leave out imports and the `AGENTS.md` files that Verona
-    // reads as its own. Startup logs point here for all of them (#1180).
+    // The layouts leave out imports, project `AGENTS.md` files and Verona's
+    // own configuration directory. Startup logs point here for all of them
+    // (#1180).
     let skipped = snapshot
         .skipped
         .iter()

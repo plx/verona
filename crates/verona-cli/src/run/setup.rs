@@ -616,9 +616,8 @@ fn report_config_warnings(config: &verona_config::load::Config) {
     }
 }
 
-/// Loads the instruction files for a new session. Logs each one that the
-/// session goes without, in whole or in part, unless this process has logged
-/// it already (#1180).
+/// Loads the instruction files for new sessions. Logs each one that it skips
+/// or cuts, unless this process has logged it already (#1180).
 ///
 /// The reason for a skip is free text that can hold a path, so it is private
 /// like the path. `verona doctor` prints both.

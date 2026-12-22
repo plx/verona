@@ -117,6 +117,24 @@ async fn a_resume_logs_a_skipped_file_only_when_the_session_has_no_recorded_inst
 }
 
 #[tokio::test]
+async fn a_server_logs_a_skipped_file_even_when_it_resumes_a_recorded_session() {
+    let fixture = Fixture::new();
+    let model = model(1).await;
+    let mut run = fixture.command(&model.uri());
+    let run = run.args(["Hello", "-o", "json"]).output().await.unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let answer: Value = serde_json::from_slice(&run.stdout).unwrap();
+    block(&fixture.root.join("AGENTS.md"));
+    // The server loads the files for the sessions it may start later.
+    let mut serve = fixture.subcommand("http://127.0.0.1:1", "serve");
+    let resume = json!({"command_id": "resume", "session": answer["session"]});
+    let serve = serve.args(["--stdio", "--log-format=json"]);
+    let output = open_stdio(serve, "session/resume_session", resume).await;
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(setup_warnings(&log), [skipped("project")], "{log}");
+}
+
+#[tokio::test]
 async fn a_retried_build_logs_only_the_instruction_files_the_process_has_not_shown() {
     let fixture = Fixture::new();
     block(&fixture.root.join("AGENTS.md"));

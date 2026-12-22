@@ -142,11 +142,19 @@ fn start_client(
 }
 
 async fn open_stdio_session(command: &mut tokio::process::Command) -> std::process::Output {
+    let start = json!({"command_id":"start"});
+    open_stdio(command, "session/start_session", start).await
+}
+
+/// Serves one client that opens a session with `method` and then leaves.
+async fn open_stdio(
+    command: &mut tokio::process::Command,
+    method: &str,
+    params: Value,
+) -> std::process::Output {
     let (child, mut client) = start_client(command);
     client.initialize().await;
-    client
-        .send(2, "session/start_session", json!({"command_id":"start"}))
-        .await;
+    client.send(2, method, params).await;
     let opened = client.until(|n| n["id"] == 2).await;
     assert!(opened["result"]["session"].is_string(), "{opened}");
     drop(client);
