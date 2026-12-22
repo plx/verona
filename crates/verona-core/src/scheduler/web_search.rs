@@ -121,7 +121,7 @@ impl SentTools {
     }
 }
 
-/// What each invocation was sent with. An invocation from before this process
+/// What each invocation was sent with. An invocation that is not recorded here
 /// is read from its stored objects, once.
 #[derive(Debug)]
 pub(crate) struct Sent<T>(Mutex<BTreeMap<InvocationId, T>>);
