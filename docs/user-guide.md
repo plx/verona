@@ -202,7 +202,13 @@ The default output is the validated JSON value. With `-o json`, the result envel
 
 Choose another configured role with `--role`, override its model with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
 
-`--model` takes the model's id alone, such as `gpt-6.2-astra`, not the `openai/gpt-6.2-astra` form that `verona models list` prints. Verona uses the first provider in the role's priority order that has the model in the catalog and can serve the role with it. If each of those providers is refused, the error gives every reason, such as a missing key. If the catalog has the model only under providers outside the priority order, the error names them. A role with requirements, such as `main`, refuses a model that the catalog does not know. The error says so, and `verona models refresh` may add the model.
+`--model` takes the model's id alone, such as `gpt-6.2-astra`, not the `openai/gpt-6.2-astra` form that `verona models list` prints. Verona uses the first provider in the role's priority order that has the model in the catalog and can serve the role with it. If each of those providers is refused, the error gives every reason, such as a missing key.
+
+If the catalog lists the model under none of the providers in the order, a role with requirements, such as `main`, refuses it, and a role without requirements sends it to the first available provider. The refusal says which case applies:
+
+- The catalog does not know the model. `verona models refresh` may add it.
+- Providers outside the order have the model. The error names those that Verona has a transport for.
+- Verona has no transport for any provider that has the model. A refreshed catalog lists many such providers.
 
 Verona removes its built-in provider credential variables and configured credential-variable aliases from child commands. Tool output, including structured results and spilled text, is checked for known provider credentials before it enters the journal or the next model request. Log sinks replace those values with `[REDACTED]`.
 

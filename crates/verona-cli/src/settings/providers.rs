@@ -197,8 +197,22 @@ pub(crate) enum SelectModelError {
         #[source]
         unavailable: Option<Box<Refused>>,
     },
-    /// The catalog has the model only under providers that the role's
-    /// priority order leaves out.
+    /// The catalog has the model, but this build and its host settings have
+    /// no transport for any provider that offers it. A refreshed catalog
+    /// lists many such providers.
+    #[error(
+        "the model catalog lists `{model}` only under providers that Verona has no transport for; \
+         `verona models refresh` may add it under another"
+    )]
+    NoTransport {
+        model: ModelId,
+        /// Set when every provider in the role's order is unavailable,
+        /// whatever the model.
+        #[source]
+        unavailable: Option<Box<Refused>>,
+    },
+    /// The catalog has the model under providers with a transport, but the
+    /// role's priority order leaves all of them out.
     #[error(
         "no provider in the priority order of role `{role}` offers `{model}`; \
          the model catalog lists it under {}",
@@ -207,6 +221,7 @@ pub(crate) enum SelectModelError {
     OutsidePriority {
         role: RoleId,
         model: ModelId,
+        /// The providers with a transport that have the model.
         providers: Vec<ProviderId>,
         /// Set when every provider in the order is unavailable, whatever the
         /// model.
@@ -347,8 +362,12 @@ impl HeadlessProviders {
         // When an ID is cataloged, only its providers can serve it. A custom
         // deployment can still serve an uncataloged ID under normal role checks.
         let known = order.iter().any(|provider| holders.contains(provider));
+        let mut tried = BTreeSet::new();
         let mut reasons = Vec::new();
-        for provider in order.iter().filter(|p| !known || holders.contains(p)) {
+        for provider in order
+            .iter()
+            .filter(|&p| (!known || holders.contains(p)) && tried.insert(p))
+        {
             input.overrides.insert(
                 role.clone(),
                 SessionOverride::new(provider.clone(), model.clone()),
@@ -384,19 +403,32 @@ impl HeadlessProviders {
         // role has requirements. The others would then refuse it with a key
         // too, so why they are unavailable helps only when all of them are.
         let unavailable = none_available.then(|| Box::new(refused));
-        Err(if holders.is_empty() {
-            SelectModelError::UnknownModel {
-                model: model.clone(),
-                unavailable,
-            }
+        let model = model.clone();
+        if holders.is_empty() {
+            return Err(SelectModelError::UnknownModel { model, unavailable });
+        }
+        // Adding a provider without a transport to the order would not help.
+        let providers: Vec<_> = holders
+            .into_iter()
+            .filter(|&provider| self.has_transport(provider))
+            .cloned()
+            .collect();
+        Err(if providers.is_empty() {
+            SelectModelError::NoTransport { model, unavailable }
         } else {
             SelectModelError::OutsidePriority {
                 role: role.clone(),
-                model: model.clone(),
-                providers: holders.into_iter().cloned().collect(),
+                model,
+                providers,
                 unavailable,
             }
         })
+    }
+
+    /// Whether [`load`](Self::load) considered `provider`, even if its
+    /// credentials or settings then made it unavailable.
+    fn has_transport(&self, provider: &ProviderId) -> bool {
+        self.registry.get(provider).is_some() || self.unavailable.contains_key(provider)
     }
 
     pub(crate) fn unavailable_reasons(&self) -> String {

@@ -103,11 +103,16 @@ global = {priority}
 #[tokio::test]
 async fn each_provider_that_has_the_model_gives_its_own_reason_in_priority_order() {
     let fixture = Fixture::new();
-    lab(&fixture, r#"["anthropic", "openai", "google", "lab"]"#);
+    // Role resolution ignores a repeated provider, and so does the error.
+    lab(
+        &fixture,
+        r#"["anthropic", "openai", "google", "lab", "openai"]"#,
+    );
     let error = refusal(&mut run(&fixture, OPENAI_MODEL)).await;
     let openai = error.find("openai: unavailable (no credentials");
     let lab = error.find("lab: gpt-6.2-astra has no tool calls");
     assert!(openai.is_some() && openai < lab, "{error}");
+    assert_eq!(error.matches("openai: ").count(), 1, "{error}");
     for absent in ["anthropic", "google"] {
         assert!(!error.contains(absent), "{absent}: {error}");
     }
@@ -124,6 +129,34 @@ async fn a_model_known_only_outside_the_priority_order_gives_the_providers_that_
         format!("{error}\n")
     );
     let without_key = refusal(run(&fixture, OPENAI_MODEL).env_remove("ANTHROPIC_API_KEY")).await;
+    assert!(
+        without_key.starts_with(&format!("{error}: ")) && without_key.contains("ANTHROPIC_API_KEY"),
+        "{without_key}"
+    );
+}
+
+#[tokio::test]
+async fn a_model_listed_only_under_providers_without_a_transport_is_not_blamed_on_the_priority_order()
+ {
+    let fixture = Fixture::new();
+    // A refreshed catalog lists every provider in the feed.
+    let mut feed: Value = serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
+    let mut model = feed["openai"]["models"][OPENAI_MODEL].clone();
+    model["id"] = json!(UNKNOWN);
+    feed["elsewhere"] = json!({"id": "elsewhere", "models": {UNKNOWN: model}});
+    serve::catalog_resume::refresh(
+        fixture.subcommand("http://127.0.0.1:1", "models"),
+        &MockServer::start().await,
+        feed,
+    )
+    .await;
+    let error = "verona run: the model catalog lists `no-such-model` only under providers that \
+                 Verona has no transport for; `verona models refresh` may add it under another";
+    assert_eq!(
+        refusal(&mut run(&fixture, UNKNOWN)).await,
+        format!("{error}\n")
+    );
+    let without_key = refusal(run(&fixture, UNKNOWN).env_remove("ANTHROPIC_API_KEY")).await;
     assert!(
         without_key.starts_with(&format!("{error}: ")) && without_key.contains("ANTHROPIC_API_KEY"),
         "{without_key}"
