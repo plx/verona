@@ -479,6 +479,54 @@ fn a_host_only_section_warns_in_the_project_file_and_not_in_the_user_file() {
 }
 
 #[test]
+fn an_unknown_key_in_a_section_read_key_by_key_warns_from_every_layer() {
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let dir = tmp.path();
+    let user = dir.join("user.toml");
+    write(
+        &user,
+        "[checks]\nafter_edit = 'make'\nafter_edti = 'make'\n\
+         [profiles.lab.prompt_cache]\nttl = '1h'\n",
+    );
+    write(
+        &project_file(dir),
+        "[mcp]\nservers = {}\nserver = 1\n\
+         [decision]\nrules = []\nshadwo = {}\n\
+         [decision.subq]\ntimeout_ms = 1\nmax_attempts = 1\nretries = 1\n",
+    );
+    let config = Loader::new()
+        .user_file(&user)
+        .project_root(dir)
+        .profile("lab")
+        .env([("VERONA_DECISION__JEV__RETRIES", "1")])
+        .flag("prompt_cache={anthropic_ttl='1h', key='private-sentinel'}")
+        .load()
+        .expect("unknown keys do not fail");
+    let (user, project) = (user.display(), project_file(dir));
+    let project = project.display();
+    let warnings: Vec<String> = config.warnings().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        warnings,
+        [
+            format!("{user}:3:1 (user layer): unknown configuration key `checks.after_edti`"),
+            format!("{user}:5:1 (user layer): unknown configuration key `prompt_cache.ttl`"),
+            format!("{project}:6:1 (project layer): unknown configuration key `decision.shadwo`"),
+            format!(
+                "{project}:10:1 (project layer): unknown configuration key `decision.subq.retries`"
+            ),
+            format!("{project}:3:1 (project layer): unknown configuration key `mcp.server`"),
+            "environment variable VERONA_DECISION__JEV__RETRIES (env layer): \
+             unknown configuration key `decision.jev.retries`"
+                .to_owned(),
+            "command-line overrides (flags layer): unknown configuration key `prompt_cache.key`"
+                .to_owned(),
+        ]
+    );
+    // The value is kept, as it is for an unknown section.
+    assert_eq!(config.get(&key("mcp.server")), Some(&Value::from(1)));
+}
+
+#[test]
 fn a_host_only_section_warns_in_the_checkout_local_file_and_not_in_the_personal_file() {
     let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();

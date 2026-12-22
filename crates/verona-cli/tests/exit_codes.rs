@@ -67,16 +67,23 @@ fn usage_errors_exit_usage() {
     for args in [
         &["frobnicate"][..],
         &["run", "--bogus"],
-        &["run", "-c", "novalue"],
-        &["run", "-c", " =x"],
-        &["run", "-c", "a b=x"],
-        &["run", "-c", r#""a=b""#],
         &["config", "explain", "a b"],
     ] {
         let output = invoke(args, 2);
         assert_eq!(output.stdout, b"");
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(args.last().unwrap()), "{args:?} {error}");
+    }
+    // The argument can hold a credential, so the error names only the flag.
+    for text in ["novalue", " =x", "a b=x", r#""a=b""#] {
+        let output = invoke(&["run", "-c", text], 2);
+        assert_eq!(output.stdout, b"");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains("'--config <KEY=VALUE>': expected KEY=VALUE: "),
+            "{text}: {error}"
+        );
+        assert!(!error.contains(text), "{text}: {error}");
     }
 }
 

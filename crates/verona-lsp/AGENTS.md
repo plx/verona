@@ -29,9 +29,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   never a position.
 - Model-facing limits fail whole, never return part of a result.
 - Keep the cause of every failure, even when the model sees "unavailable".
-  Today the symbol tool drops client and manager errors with
-  `map_err(|_| ..)`, and the crate logs nothing (a follow-up that #791
-  lists).
+  Return it to `verona-core`, which logs its category.
 
 ## Types
 

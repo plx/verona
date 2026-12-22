@@ -228,6 +228,7 @@ fn a_rewind_keeps_edits_and_an_explicit_restore_preserves_the_rewound_context() 
 
 #[test]
 fn missing_capture_preserves_the_cut_and_records_a_failed_restore() {
+    use crate::diagnostics::tests::{ALL_EVENTS, observe};
     let project = Project::new();
     let file = project.root.join("drawing");
     fs::write(&file, "circle").unwrap();
@@ -235,7 +236,7 @@ fn missing_capture_preserves_the_cut_and_records_a_failed_restore() {
     fs::create_dir(&rules).unwrap();
     let mut host = project.files();
     let mut s = project.start();
-    let check = crate::diagnostics::tests::observe("verona_core::checkpoints", "WARN");
+    let check = observe(ALL_EVENTS, "verona_core::checkpoints", "WARN");
     let head = s.head();
     let cut = host.checkpoint(&mut s, None).unwrap();
     assert!(cut.workspace_ref.is_none());

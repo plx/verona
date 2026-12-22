@@ -362,6 +362,25 @@ fn two_names_for_one_file_load_once() {
     assert_eq!(snapshot.text.matches("shared").count(), 1);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn two_names_for_one_unreadable_file_are_both_reported() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempRoot::new();
+    // A regular file that opens but cannot be read, even by root.
+    symlink("/proc/self/mem", tmp.path().join("AGENTS.override.md")).unwrap();
+    symlink("AGENTS.override.md", tmp.path().join("CLAUDE.md")).unwrap();
+
+    let snapshot = InstructionLoader::new(tmp.path()).load().unwrap();
+
+    let skipped: Vec<_> = snapshot.skipped.into_iter().map(|file| file.path).collect();
+    assert_eq!(
+        skipped,
+        ["AGENTS.override.md", "CLAUDE.md"].map(|name| tmp.path().join(name))
+    );
+}
+
 #[test]
 fn a_directory_named_agents_md_is_skipped() {
     let tmp = TempRoot::new();
@@ -548,13 +567,21 @@ fn home_imports_expand_against_the_host_supplied_home_only() {
     // test process's own home directory is.
     let without = loader.load().unwrap();
     assert!(!without.contains(&rules));
-    assert!(without.skipped.is_empty(), "{:?}", without.skipped);
+    assert_eq!(
+        without.skipped,
+        [SkippedFile {
+            path: PathBuf::from("~/notes/rules.md"),
+            scope: InstructionScope::Project,
+            reason: "instruction import needs a home directory".into(),
+        }]
+    );
     let with = loader
         .with_harness_homes(HarnessHomes::under(tmp.path().join("home")))
         .load()
         .unwrap();
     assert!(with.contains(&rules));
     assert!(with.text.contains("Home rules fixture"));
+    assert_eq!(with.skipped, []);
 }
 
 #[test]
@@ -863,6 +890,64 @@ fn override_selection_user_import_roots_and_disabled_sources_apply_to_initial_an
             .unwrap()
             .is_none()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_override_that_cannot_be_used_is_reported_and_agents_md_stays_unused() {
+    use verona_instructions::{
+        imports::InstructionSettings,
+        layouts::{HarnessHomes, HarnessSources},
+    };
+    let mut targets = vec![
+        ("missing", Some("dangling symbolic link")),
+        (".", Some("not a regular file")),
+        // The link itself.
+        ("AGENTS.override.md", None),
+    ];
+    if cfg!(target_os = "linux") {
+        // A regular file that opens but cannot be read, even by root.
+        targets.push(("/proc/self/mem", None));
+    }
+    let places = [
+        ("home/.codex", InstructionScope::User),
+        ("repo", InstructionScope::Project),
+    ];
+    for (target, reason) in targets {
+        for (dir, scope) in places {
+            let tmp = TempRoot::new();
+            let repo = tmp.mkdir("repo");
+            let ordinary = tmp.write(&format!("{dir}/AGENTS.md"), "replaced rules");
+            let path = tmp.path().join(dir).join("AGENTS.override.md");
+            std::os::unix::fs::symlink(target, &path).unwrap();
+            let error = fs::read(&path).unwrap_err().to_string();
+            let loader = InstructionLoader::new(repo)
+                .with_harness_homes(HarnessHomes::under(tmp.path().join("home")));
+            let snapshot = loader.load().unwrap();
+            let skipped = SkippedFile {
+                path,
+                scope,
+                reason: reason.map_or(error, str::to_owned),
+            };
+            assert_eq!(snapshot.skipped, [skipped], "{target}");
+            assert!(snapshot.is_empty(), "{target}: {:?}", snapshot.files);
+
+            // With the Codex layout off, the override does not count and the
+            // user's Codex directory is not read.
+            let sources = HarnessSources {
+                codex: false,
+                ..Default::default()
+            };
+            let settings = InstructionSettings {
+                sources,
+                ..Default::default()
+            };
+            let snapshot = loader.with_settings(settings).load().unwrap();
+            assert_eq!(snapshot.skipped, [], "{target}");
+            let project = scope == InstructionScope::Project;
+            assert_eq!(snapshot.contains(&ordinary), project, "{target}");
+        }
+    }
 }
 
 #[test]

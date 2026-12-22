@@ -49,7 +49,9 @@ settings, and what it runs and serves.
   handles it as `LoopStop::EndTurn`, including the incomplete command check.
 - An argument with a rule parses into its type through clap (`FromStr` or a
   `value_parser`, as `ConfigOverride` in `src/args.rs` does), so a bad value
-  exits with code 2 before any work starts. `ConfigOverride` aliases
+  exits with code 2 before any work starts. Clap's own error quotes the
+  value, so a flag that can hold a secret uses `EndpointParser` or
+  `OverrideParser` (`src/args.rs`). `ConfigOverride` aliases
   `verona_config::layer::Override`. `settings::loader` passes it to
   `Loader::overrides` without splitting or reparsing quoted keys.
 - `verona doctor` uses the same parsers and tables as startup.

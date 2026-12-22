@@ -13,7 +13,8 @@ also use.
   breakpoint as a `Transformation`, and its tests assert that
   `LoweredRequest::unaccounted_sources` is empty. Signed thinking replays
   unchanged, and only from an original item in its epoch to a model that
-  can read it.
+  can read it. A server tool call with no result is sent only where the API
+  can still run it (`abandoned_server_calls`).
   ([spec 4.5](../../docs/spec/data-model.md#45-provider-bound-content))
 - HTTP failures and `StreamDecoder::api_error` use the same
   [`classify` and `error_code`](src/error.rs). Check both paths for a
