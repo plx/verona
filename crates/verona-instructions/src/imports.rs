@@ -51,7 +51,7 @@ pub struct InstructionSettings {
 
 /// Reads the discovered files and expands their `@` imports. A leading `~`
 /// in an import expands to `home`, the host's home directory; with no home,
-/// such an import is ignored.
+/// such an import is skipped.
 pub(crate) fn read(
     plan: &SearchPlan,
     discovery: Discovery,
@@ -210,6 +210,13 @@ impl Reader {
         for import in paths {
             let path = if let Ok(relative) = import.strip_prefix("~") {
                 let Some(home) = &self.home else {
+                    self.skip(
+                        Candidate {
+                            path: import,
+                            scope,
+                        },
+                        "instruction import needs a home directory".into(),
+                    );
                     continue;
                 };
                 home.join(relative)

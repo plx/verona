@@ -1053,9 +1053,11 @@ before logging starts leaves these warnings out.
 
 Verona also logs each instruction file that a new session skips or cuts:
 
-- an `AGENTS.md` or `CLAUDE.md` file that Verona cannot read
+- an `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md` file that Verona cannot
+  read
 - an [`@` import](configuration.md#instruction-files-and-imports) that is
-  missing, cyclic, too deep, too large or outside the allowed directories
+  missing, cyclic, too deep, too large or outside the allowed directories, or
+  that starts with `~` when Verona has no home directory
 - a file that the 32 KiB cap on instructions cuts short or leaves out
 
 `verona run` logs these before the session starts. `verona serve` loads the
