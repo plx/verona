@@ -126,8 +126,6 @@ dependencies for `verona-types` and for the two pure crates.
   [glossary's conversions](GLOSSARY.md#tokens)
   for whole requests and differences. Keep raw wire integers at the
   boundary. Convert on input and check narrowing on output.
-  #939 covers spill counts and #969 covers role context limits and
-  Gemini cap checks.
 - Convert a wire mirror of a type with one `From` impl, not field by field.
 - A secret never sits in a `String` field, or a collection of strings, of a
   type that derives `Debug`.

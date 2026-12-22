@@ -95,8 +95,7 @@ before they ask for review.
   observation. Marginal conversions apply only to differences. Wire fields
   keep their integer widths and convert at the boundary, rejecting overflow.
   Preserve the model spec's numeric records and the `u128` sums in
-  `UsageTotals`. Today role context limits still use integers (#969).
-  #969 also covers narrowing Gemini caps.
+  `UsageTotals`.
   ([GLOSSARY.md](GLOSSARY.md#tokens))
 - Code picks behavior from what a thing declares, such as adapter metadata,
   tool metadata or a catalog entry, not by comparing its id or name with a
@@ -266,8 +265,8 @@ back here. A crate with no specific risks says so in one line.
   classifier, wire indices, media types, 32-bit request caps.
 - [`verona-provider-compat`](crates/verona-provider-compat/REVIEW.md):
   error redaction, Chat Completions stream errors, adapter versions,
-  provider names, conversation state, loopback local servers, Open
-  Responses acceptance tests.
+  Gemini's 32-bit request caps, provider names, conversation state,
+  loopback local servers, Open Responses acceptance tests.
 - [`verona-provider-cloud`](crates/verona-provider-cloud/REVIEW.md):
   feature-gated checks, SDK error text, one request per dispatch, SDK
   credentials, envelope versions, extras key, Claude error classes.

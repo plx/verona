@@ -297,16 +297,20 @@ The spec defines these. Their ids are in `verona_model::id`.
   the provider's own units: what it reports in usage, what it bills, and what
   its limits are stated in, such as the catalog's `context_window`,
   `input_limit` and `output_limit` (`crates/verona-catalog/src/model.rs`),
-  the pressure thresholds built from them, and the request caps
+  the pressure thresholds built from them, a role's `min_context`
+  (`crates/verona-roles/src/role.rs`), and the request caps
   `OutputLimits.max_output_tokens` and `ReasoningControls.budget_tokens`
   (`crates/verona-provider/src/request.rs`). A count the provider did not
   report is `None`, not zero.
 - **Request caps on the wire**: the Anthropic and OpenAI APIs take the
-  request caps as 32-bit numbers. Each lowerer narrows a cap once and refuses
-  a count that does not fit (`Violation::TokensOutOfRange` and
-  `Rejection::TokensOutOfRange`) rather than truncate it. A role's
-  `max_output_tokens` above `u32::MAX` is already a configuration error
-  (`crates/verona-core/src/roles.rs`).
+  request caps as 32-bit numbers, and the Gemini API takes them as signed
+  32-bit numbers. Each lowerer narrows a cap once and refuses a count that
+  does not fit rather than truncate it: `Violation::TokensOutOfRange`,
+  `Rejection::TokensOutOfRange` and, for Gemini, `LowerError::Unsupported`.
+  A role's `max_output_tokens` above `u32::MAX` is already a configuration
+  error (`crates/verona-core/src/roles.rs`). A value between `i32::MAX` and
+  `u32::MAX` passes that check, and a Gemini request that carries it is
+  refused when it lowers.
 - **Estimated tokens**: `InputEstimate.estimated`, a billed count. It
   predicts what the provider will bill: the baseline plus the overhead
   observed on a compatible earlier request, which is that request's reported
@@ -326,9 +330,7 @@ The spec defines these. Their ids are in `verona_model::id`.
 - `verona-model`'s `TokenCosts`, `Measurement`, `PressureThresholds` and
   `TransitionCost.tokens_billed_again` stay `u64`, because spec 10.1 and 17
   give them as numbers and do not say which kind they hold; `verona-core`
-  converts with `get()`. `verona-roles` reads the context window as a `u64`
-  (`ModelInfo.context_window`, `crates/verona-roles/src/resolve.rs`), which
-  `verona-core` fills with `get()`.
+  converts with `get()`.
 
 ### Bytes, characters and lines
 
