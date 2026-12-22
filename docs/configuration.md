@@ -503,8 +503,9 @@ sets them through `SchedulerConfig::rules`. Managed policy is tracked in
 [#138](https://github.com/plx/verona/issues/138).
 
 Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
-for recognized Opus, Sonnet and Haiku 4 and 5 models, with up to three
-searches per request. It selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+for recognized Opus, Sonnet and Haiku 4 and 5 models, Fable and Mythos 5
+models and Mythos Preview, with up to three searches per request. It
+selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 for supported GPT models, including GPT-5.4 and GPT-6.2 Astra. Native
 results and citations retain their provider format when a session resumes.
 
