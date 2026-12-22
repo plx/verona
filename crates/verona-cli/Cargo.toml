@@ -68,6 +68,7 @@ clap = { workspace = true }
 tokio = { workspace = true, features = ["signal"] }
 tokio-util = { workspace = true }
 anyhow = { workspace = true }
+thiserror = { workspace = true }
 rpassword = { workspace = true }
 
 [dev-dependencies]

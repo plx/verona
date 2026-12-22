@@ -2,7 +2,7 @@
 #[path = "approval_timeout.rs"]
 mod approval_timeout;
 #[path = "catalog_resume.rs"]
-mod catalog_resume;
+pub(super) mod catalog_resume;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "sandbox/network.rs"]
 mod egress_sandbox;
@@ -17,6 +17,8 @@ mod plan_handoff;
 mod sandbox;
 #[path = "scope_inspection.rs"]
 pub(super) mod scope_inspection;
+#[path = "search_epoch.rs"]
+mod search_epoch;
 #[path = "telemetry/content.rs"]
 mod telemetry_content;
 #[cfg(unix)]
@@ -25,7 +27,10 @@ mod tool_progress;
 #[path = "web_summary_events.rs"]
 mod web_summary_events;
 
-use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response};
+use super::{
+    Fixture, Mock, MockServer, ResponseTemplate, method, response,
+    telemetry::{config_warnings, host_only},
+};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{
@@ -253,6 +258,73 @@ async fn automatic_discovery_respects_the_service_sink_and_explicit_inspection_k
             assert!(!log.contains(hidden), "{log}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_host_only_section_in_the_project_file_is_logged_outside_the_stdio_protocol() {
+    let fixture = Fixture::new();
+    std::fs::create_dir_all(fixture.root.join(".verona")).unwrap();
+    std::fs::write(
+        fixture.root.join(".verona/config.toml"),
+        "[sandbox]\nenabled = true\n",
+    )
+    .unwrap();
+    let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
+    let output = open_stdio_session(command.args(["--stdio", "--log-format=json"])).await;
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        config_warnings(&stderr),
+        [host_only("project", "sandbox")],
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+async fn a_retried_build_logs_only_the_configuration_warnings_the_process_has_not_shown() {
+    let fixture = Fixture::new();
+    let config = fixture.root.join(".verona/config.toml");
+    std::fs::create_dir_all(fixture.root.join(".verona")).unwrap();
+    // The build reads `editing` after it installs the log.
+    std::fs::write(
+        &config,
+        "[web_search]\nhosted = true\n[editing]\ndefault = 1\n",
+    )
+    .unwrap();
+    let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
+    let (child, mut client) = start_client(command.args(["--stdio", "--log-format=json"]));
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    let failed = client.reply(2).await;
+    assert_eq!(
+        failed["error"]["data"]["error"]["kind"], "internal",
+        "{failed}"
+    );
+    // The edit moves the section to another line and adds a second one. One
+    // build warns in name order, so `web_search` leads only if the failed
+    // build logged it.
+    std::fs::write(&config, "[sandbox]\n\n[web_search]\nhosted = true\n").unwrap();
+    client
+        .send(3, "session/start_session", json!({"command_id":"retry"}))
+        .await;
+    let opened = client.until(|n| n["id"] == 3).await;
+    assert!(opened["result"]["session"].is_string(), "{opened}");
+    drop(client);
+    let output = timeout(DEADLINE, child.wait_with_output())
+        .await
+        .expect("the server exits when its input closes")
+        .expect("wait for the server");
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        config_warnings(&stderr),
+        [
+            host_only("project", "web_search"),
+            host_only("project", "sandbox")
+        ],
+        "{stderr}"
+    );
 }
 
 #[tokio::test]
@@ -624,6 +696,30 @@ async fn an_open_that_failed_on_invalid_project_configuration_succeeds_once_it_i
         .expect("the server exits when its input closes")
         .expect("wait for the server");
     assert!(status.success());
+}
+
+#[tokio::test]
+async fn an_open_that_no_provider_can_serve_gives_the_reason_for_each_one() {
+    let fixture = Fixture::new();
+    let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
+    command.args([
+        "-c",
+        r#"providers.anthropic.roles.main.model="no-such-model""#,
+    ]);
+    let (_child, mut client) = start_client(&mut command);
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    let failed = client.reply(2).await;
+    let message = failed["error"]["data"]["error"]["message"].as_str();
+    assert!(
+        message.is_some_and(|message| {
+            message.contains("anthropic: no-such-model is not in the catalog")
+                && message.contains("; openai: unavailable (no credentials for provider `openai`")
+        }),
+        "{failed}"
+    );
 }
 
 #[cfg(unix)]
