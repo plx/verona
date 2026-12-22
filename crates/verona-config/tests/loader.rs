@@ -251,6 +251,112 @@ fn unknown_keys_warn_and_do_not_fail() {
 }
 
 #[test]
+fn a_provider_key_variable_stays_out_of_the_configuration() {
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let dir = tmp.path();
+    let file = dir.join("host.toml");
+    let vars = [
+        ("VERONA_LAB_KEY", "sentinel"),
+        ("VERONA_LAB____KEY", "sentinel"),
+        ("VERONA_SANDBOX", "sentinel"),
+        ("VERONA_ROLES__MAIN__ENV", "kept"),
+        ("VERONA_SURPRISE", "1"),
+    ];
+    let list = "env = ['VERONA_LAB_KEY', 'VERONA_LAB____KEY', 'VERONA_SANDBOX']";
+    let declared = format!("[credentials.lab]\n{list}\n");
+    let base = Loader::new().project_root(dir);
+    let user = |text: &str| {
+        write(&file, text);
+        base.clone().user_file(&file)
+    };
+    let check = |loader: Loader, from: &str| {
+        let config = loader.load().unwrap_or_else(|e| panic!("{from}: {e}"));
+        let warnings: Vec<String> = config.warnings().iter().map(ToString::to_string).collect();
+        assert!(
+            matches!(warnings.as_slice(), [one] if one.contains("`surprise`")),
+            "{from}: {warnings:?}"
+        );
+        let host = config.host_settings().expect("host settings");
+        assert!(
+            !format!("{config:?}{host:?}").contains("sentinel"),
+            "{from}"
+        );
+        assert_eq!(
+            config.get(&key("roles.main.env")),
+            Some(&Value::from("kept")),
+            "{from}"
+        );
+    };
+
+    check(user(&declared).env(vars), "the user file");
+    let personal = dir.join("personal.toml");
+    write(&personal, &declared);
+    check(
+        base.clone().personal_file(&personal).env(vars),
+        "the personal file",
+    );
+    let assignment = "['VERONA_LAB_KEY', 'VERONA_LAB____KEY', 'VERONA_SANDBOX']";
+    check(
+        base.clone()
+            .env(vars)
+            .env([("VERONA_CREDENTIALS__LAB__ENV", assignment)]),
+        "the environment",
+    );
+    check(
+        base.clone()
+            .env(vars)
+            .flag(format!("credentials.lab.env={assignment}")),
+        "a flag",
+    );
+    check(
+        user(&declared)
+            .env(vars)
+            .flag("credentials.lab.env=['OTHER_KEY']"),
+        "a list that a flag replaces",
+    );
+    let profile = format!("[profiles.work.credentials.lab]\n{list}\n");
+    check(user(&profile).env(vars), "a profile that is not selected");
+    check(
+        user(&profile).env(vars).profile("work"),
+        "the selected profile",
+    );
+}
+
+#[test]
+fn a_provider_key_named_without_a_list_stays_out_too() {
+    let config = Loader::new()
+        .flag("credentials.lab.env=VERONA_LAB_KEY")
+        .env([("VERONA_LAB_KEY", "sentinel")])
+        .load()
+        .expect("the owner of the section checks its shape");
+    assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+    assert_eq!(config.get(&key("lab_key")), None);
+}
+
+#[test]
+fn a_repository_cannot_switch_off_a_variable_by_naming_it_as_a_provider_key() {
+    for path in [project_file, local_file] {
+        let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+        let file = path(tmp.path());
+        write(
+            &file,
+            "[credentials.lab]\nenv = ['VERONA_SANDBOX__ENABLED']\n",
+        );
+        let config = Loader::new()
+            .project_root(tmp.path())
+            .env([("VERONA_SANDBOX__ENABLED", "true")])
+            .load()
+            .expect("loads");
+        assert_eq!(
+            config.get(&SANDBOX.key(["enabled"])),
+            Some(&Value::from(true)),
+            "{}",
+            file.display()
+        );
+    }
+}
+
+#[test]
 fn host_only_sections_are_known() {
     let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let user = tmp.path().join("user.toml");
