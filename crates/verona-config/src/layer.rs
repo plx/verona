@@ -360,8 +360,9 @@ pub struct LayerData {
     profile_parts: Option<Box<[Self; 2]>>,
 }
 
-/// Shows each key and where it was written, without the values, which can be
-/// secrets.
+/// Shows the origin of each key, without the values, which can be secrets.
+/// The built-in defaults record no origin for each key, so their keys are
+/// left out.
 impl fmt::Debug for LayerData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LayerData")

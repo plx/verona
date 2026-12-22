@@ -31,10 +31,12 @@ to `verona-config`.
 - `Override::parse` (`src/layer.rs`) keeps the parsed `KeyPath` even when
   a quoted key contains `=`. `Loader::overrides` accepts those parsed
   values in order. A later override of the same key wins.
-- A type that holds configuration values or the environment, such as
-  `Loader`, `Override`, `LayerData` or `Config`, has a hand-written `Debug`
-  that shows keys, variable names and sources, never a value. A test that
-  checks what one of them holds reads the values, not its `Debug` output.
+- A type that holds settings or raw environment values, such as `Loader`,
+  `Override`, `LayerData` or `Config`, has a hand-written `Debug` that shows
+  keys, variable names and sources, never a value. A test that checks what
+  one of them holds reads the values, not its `Debug` output. `EnvSnapshot`
+  derives `Debug`, because it holds only paths and checked endpoints, which
+  reject a user name, password or query.
 - The root passed to `Loader::project_root` or `ProjectIdentity::resolve` is
   the config root, not the working directory; PR #487 fixed a lookup that used
   the working directory. #770 adds `ConfigRoot` so the compiler checks it.
