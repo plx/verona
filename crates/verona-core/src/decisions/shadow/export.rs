@@ -10,16 +10,15 @@ use verona_decision::eval::{
     score::{Report, report},
 };
 use verona_model::{id::OperationId, operation::OperationState, refs::EventRef};
-use verona_permissions::{
-    approval::{ApprovalOutcome, ApprovalSource},
-    matcher::Decision,
-    rule::Effect,
-};
+use verona_permissions::{approval::ApprovalSource, rule::Effect};
 use verona_types::ModelId;
 
 use super::super::{Disposition as Use, Record, Request, ResultRecord, Subject, hash, records};
 use super::{ConsultationError, Session, Settings, Skip};
-use crate::controls::read_object;
+use crate::{
+    controls::read_object,
+    scheduler::{RecordedApproval, RecordedDecision},
+};
 
 /// One proposal, including cases omitted from the corpus for privacy or shape.
 #[derive(Debug, Serialize)]
@@ -80,8 +79,8 @@ struct Authorized {
 
 #[derive(Deserialize)]
 struct Authorization {
-    decision: Decision,
-    approval: Option<ApprovalOutcome>,
+    decision: RecordedDecision,
+    approval: Option<RecordedApproval>,
     denial: Option<String>,
     control_revision: Option<EventRef>,
 }
@@ -105,7 +104,7 @@ fn history(auth: &Authorization) -> Vec<Review> {
         },
     )];
     if let Some(answer) = &auth.approval {
-        let applied = if answer.is_allowed() {
+        let applied = if answer.decision.is_allowed() {
             Disposition::Approved
         } else {
             Disposition::Denied
@@ -389,5 +388,32 @@ mod tests {
         );
         assert!(current.authorization.denial.is_none());
         assert!(current.authorization.approval.is_none());
+    }
+
+    #[test]
+    fn a_recorded_rule_with_an_unknown_field_keeps_its_place_in_the_history() {
+        let rule = json!({"effect":"ask","tool":{"name":"probe"},"until":"2027-01-01"});
+        let mut request: Value = serde_json::from_str(LEGACY_REQUEST).unwrap();
+        let authorization = &mut request["authorization"];
+        authorization["decision"]["effect"] = json!("ask");
+        authorization["decision"]["reason"] =
+            json!({"rule":{"layer":"user","index":0,"rule":rule}});
+        authorization["approval"] = json!({
+            "id":"a", "source":{"kind":"approver"},
+            "decision":{"kind":"allow-and-remember","scope":"session"},
+            "remembered":{"scope":"session","rule":rule},
+        });
+        let request: Authorized = serde_json::from_value(request).unwrap();
+        let rows: Vec<_> = history(&request.authorization)
+            .into_iter()
+            .map(|row| (row.actor, row.disposition))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (Actor::Rule, Disposition::Escalated),
+                (Actor::Human, Disposition::Approved),
+            ]
+        );
     }
 }

@@ -30,6 +30,8 @@ mod login_environment;
 mod lsp_symbols;
 #[path = "run/mcp.rs"]
 mod mcp;
+#[path = "run/model_choice.rs"]
+mod model_choice;
 #[path = "run/plan.rs"]
 mod plan;
 #[path = "../../verona-testkit/tests/prompt-regressions/mod.rs"]
@@ -97,6 +99,16 @@ impl Fixture {
     }
     fn process(&self, url: &str, program: &std::ffi::OsStr) -> Command {
         let mut command = Command::new(program);
+        // A variable that no setting claims is logged at startup, so keep
+        // the test runner's own `VERONA_*` switches away from the binary.
+        for (name, _) in std::env::vars_os() {
+            if name
+                .to_string_lossy()
+                .starts_with(verona_config::layer::ENV_PREFIX)
+            {
+                command.env_remove(name);
+            }
+        }
         command
             .current_dir(&self.root)
             .env("VERONA_HOME", self.root.join("home"))
@@ -170,6 +182,21 @@ fn response_with(block: &Value, delta: &Value, stop: &str) -> String {
         .expect("write String");
     }
     stream
+}
+
+/// `reply`, which holds one block, with a signed thinking block ahead of it.
+fn thinking_first(reply: &str, signature: &str) -> String {
+    let thinking = json!({"type":"thinking","thinking":"","signature":signature});
+    let start = json!({"type":"content_block_start","index":0,"content_block":thinking});
+    let stop = json!({"type":"content_block_stop","index":0});
+    reply.replace("\"index\":0", "\"index\":1").replacen(
+        "event: content_block_start",
+        &format!(
+            "event: content_block_start\ndata: {start}\n\n\
+             event: content_block_stop\ndata: {stop}\n\nevent: content_block_start"
+        ),
+        1,
+    )
 }
 
 #[tokio::test]

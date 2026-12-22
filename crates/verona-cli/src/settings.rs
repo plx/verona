@@ -282,6 +282,21 @@ pub(crate) fn validate_permissions(
     Ok(())
 }
 
+/// Decode one layer's `permissions.rules`, naming a rule that does not decode
+/// as `MatcherError` names one that does not compile (#1227).
+fn read_rules(layer: RuleLayer, raw: &toml::Value) -> Result<Vec<Rule>> {
+    let entries: Vec<toml::Value> = raw.clone().try_into()?;
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            entry
+                .try_into()
+                .with_context(|| format!("rule {index} of the {layer} rules"))
+        })
+        .collect()
+}
+
 pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
     let mut rules = RuleSet::new();
     for layer in config.layers() {
@@ -296,9 +311,12 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
         let key = PERMISSIONS.key(["rules"]);
         let mut entries: Vec<Rule> = key
             .lookup(layer.values())
-            .map(|raw| raw.clone().try_into())
+            .map(|raw| read_rules(source, raw))
             .transpose()
-            .with_context(|| format!("reading {key} from {}", layer.source_of(&key)))?
+            .with_context(|| {
+                let source = layer.source_of(&key).without_override_value();
+                format!("reading {key} from {source}")
+            })?
             .unwrap_or_default();
         let anchors = if layer.layer() == Layer::User {
             SettingsSource::User
@@ -435,6 +453,7 @@ mod shell_tests {
 #[cfg(test)]
 mod rule_tests {
     use super::*;
+    use verona_permissions::matcher::ToolInfo;
 
     /// A remembered MCP grant as the code before #761 wrote it.
     const STORED: &str = r#"[permissions]
@@ -447,6 +466,79 @@ mcp_description_id = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77
 
     fn read(text: &str) -> Result<RuleSet> {
         rules(&user_config(text))
+    }
+
+    /// What the rules that load from `text` say about one `shell` command.
+    fn decide(text: &str, command: &str) -> Result<Effect> {
+        let matcher = Matcher::new(&read(text)?, PathBases::new("/work"))?;
+        let shell = ToolInfo::new("shell").command_arg("command");
+        let args = serde_json::json!({ "command": command });
+        Ok(matcher
+            .decide(&shell, &args, verona_types::PermissionMode::Default)
+            .effect)
+    }
+
+    #[test]
+    fn a_misspelled_args_never_widens_an_allow_rule() {
+        const NARROW: &str = r#"
+[[permissions.rules]]
+effect = "deny"
+tool = { name = "write" }
+
+[[permissions.rules]]
+effect = "allow"
+tool = { name = "shell" }
+args = [{ command = "git status" }]
+"#;
+        assert_eq!(decide(NARROW, "git status").unwrap(), Effect::Allow);
+        assert_eq!(decide(NARROW, "git push").unwrap(), Effect::Ask);
+
+        let error = decide(&NARROW.replace("args", "arg"), "git push").unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.starts_with(
+                "reading permissions.rules from config.toml:2:15 (user layer): \
+                 rule 1 of the user rules: unknown field `arg`"
+            ),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_field_in_a_part_of_a_rule_names_the_rule_and_the_field_or_part() {
+        for (rest, expected) in [
+            ("tool={nme='edit'}", "unknown variant `nme`"),
+            // A second key is refused by its count, so only the part is named.
+            ("tool={name='edit',exact=true}", "in `tool`"),
+            (
+                "tool={name='edit'},args=[{command='pwd',exact=true}]",
+                "in `args`",
+            ),
+            (
+                "tool={name='edit'},args=[{path={anchor='home',glob='a',exact=true}}]",
+                "unknown field `exact`",
+            ),
+            (
+                "tool={name='edit'},args=[{field={name='mode',pattern='a',exact=true}}]",
+                "unknown field `exact`",
+            ),
+            (
+                "tool={name='edit'},examples={not_match=[]}",
+                "unknown field `not_match`",
+            ),
+            (
+                "tool={name='edit'},examples={matches=[{tool='edit',args={},paths=[]}]}",
+                "unknown field `paths`",
+            ),
+        ] {
+            let error = read(&format!("permissions.rules=[{{effect='allow',{rest}}}]"));
+            let message = format!("{:#}", error.unwrap_err());
+            assert!(
+                message.contains("(user layer): rule 0 of the user rules: ")
+                    && message.contains(expected),
+                "{rest}: {message}"
+            );
+        }
     }
 
     #[test]

@@ -34,8 +34,9 @@ struct CheckedTarget {
     given: PathBuf,
     /// The path resolved lexically inside the environment's roots.
     absolute: PathBuf,
-    /// The canonical path that the path policy allowed.
-    canonical: PathBuf,
+    /// The canonical path that the path policy allowed, and the names the
+    /// path had on the way there.
+    checked: CheckedPath,
 }
 
 fn evaluate(
@@ -67,19 +68,17 @@ fn evaluate(
                 Some(removed) => paths.check_after_unlink(target, removed, Access::Write),
                 None => paths.check(target, Access::Write),
             };
-            let canonical = checked
-                .map_err(|e| Refusal::path(&e))?
-                .canonical()
-                .to_path_buf();
+            let checked = checked.map_err(|e| Refusal::path(&e))?;
+            super::require_utf8("patch", &checked)?;
             targets.push(CheckedTarget {
                 given: planned.given.to_owned(),
                 absolute: planned.absolute,
-                canonical,
+                checked,
             });
         }
         let allowed = targets
             .iter()
-            .map(|t| (t.given.clone(), t.canonical.clone()))
+            .map(|t| (t.given.clone(), t.checked.canonical().to_path_buf()))
             .collect::<BTreeMap<_, _>>();
         Ok((PatchAccess::new(env.clone(), allowed), targets))
     };
@@ -87,20 +86,30 @@ fn evaluate(
         Ok((access, targets)) => {
             // Allow rules must cover every path. A deny on either spelling or
             // either of the underlying file editing tools applies to the call.
+            // A name the path only had on the way through links counts for
+            // deny and ask rules alone, as in `decide_paths`.
             let spelled = |spelling: fn(&CheckedTarget) -> &Path| -> Vec<&Path> {
                 targets.iter().map(spelling).collect()
             };
             let arguments =
                 |paths: &[&Path]| json!({"patch":call.arguments["patch"],"paths":paths});
-            let args = arguments(&spelled(|t| &t.canonical));
+            let args = arguments(&spelled(|t| t.checked.canonical()));
             let mut decision = matcher.decide(info, &args, mode);
-            for paths in [
-                spelled(|t| &t.given),
-                spelled(|t| &t.absolute),
-                spelled(|t| &t.canonical),
+            let on_the_way: Vec<&Path> = targets
+                .iter()
+                .flat_map(|t| t.checked.route())
+                .map(PathBuf::as_path)
+                .collect();
+            for (paths, only_rules) in [
+                (spelled(|t| &t.given), false),
+                (spelled(|t| &t.absolute), false),
+                (spelled(|t| t.checked.canonical()), false),
+                (on_the_way, true),
             ] {
-                let named = arguments(&paths);
-                decision = stricter(decision, matcher.decide(info, &named, mode));
+                let named = matcher.decide(info, &arguments(&paths), mode);
+                if !only_rules || named.matched_rule().is_some() {
+                    decision = stricter(decision, named);
+                }
                 let underlying = json!({"path":paths});
                 for tool in ["edit", "write"] {
                     let info = ToolInfo::new(tool).path_arg("path").edits_files();
@@ -154,7 +163,7 @@ impl AgentLoop {
                 Some(Ok(path)) => (path, None),
                 Some(Err(denied)) => (None, Some(denied)),
             };
-        let decision = super::call_decision(matcher, info, call, &args, mode);
+        let decision = super::call_decision(matcher, info, call, &args, path.as_ref(), mode);
         Arguments {
             args,
             decision,

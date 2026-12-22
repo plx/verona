@@ -27,7 +27,16 @@ use crate::model::{
 };
 
 /// The day the bundled snapshot was fetched, as `YYYY-MM-DD`.
-pub const SNAPSHOT_DATE: &str = "2026-12-12";
+///
+/// Eleven entries differ from that fetch on purpose (#1189):
+///
+/// - `gemini-2.5-pro`, `gemini-3.6-flash`, `gemini-3.7-flash`,
+///   `gemini-3.8-flash` and `gemini-flash-latest` keep the prices Google
+///   charges through 31 December 2026. models.dev already lists the doubled
+///   prices that start on 1 January 2027.
+/// - `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro`, `o3` and `o3-pro` stay
+///   as they were, although models.dev no longer lists them.
+pub const SNAPSHOT_DATE: &str = "2026-12-22";
 
 /// Where the bundled snapshot was fetched from.
 pub const SNAPSHOT_SOURCE: &str = "https://models.dev/api.json";
@@ -235,6 +244,8 @@ mod tests {
     fn bundled_snapshot_has_current_anthropic_models() {
         let catalog = bundled().unwrap();
         for id in [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-haiku-5-5",
@@ -246,21 +257,36 @@ mod tests {
             assert!(model.features.tools && model.features.reasoning && model.features.caching);
             assert!(!model.is_deprecated(), "{id}");
         }
-        let opus = catalog.get("anthropic", "claude-opus-5-5").unwrap();
-        assert_eq!(opus.name, "Claude Opus 5.5");
-        assert_eq!(opus.context_window.get(), 1_000_000);
-        assert_eq!(opus.output_limit.get(), 128_000);
-        assert!(opus.modalities.accepts(&Modality::Pdf));
-        assert_eq!(
-            opus.pricing,
-            Some(Pricing {
-                input: rate(4.0),
-                output: rate(20.0),
-                cache_read: Some(rate(0.2)),
-                cache_write: Some(rate(5.0)),
-            })
-        );
-        assert_eq!(opus.release_date.as_deref(), Some("2026-09-22"));
+        let opus = Pricing {
+            input: rate(4.0),
+            output: rate(20.0),
+            cache_read: Some(rate(0.2)),
+            cache_write: Some(rate(5.0)),
+        };
+        let sonnet = Pricing {
+            input: rate(2.0),
+            output: rate(10.0),
+            cache_read: Some(rate(0.1)),
+            cache_write: Some(rate(2.5)),
+        };
+        for (id, name, pricing, released) in [
+            ("claude-opus-5-6", "Claude Opus 5.6", opus, "2026-12-21"),
+            (
+                "claude-sonnet-5-6",
+                "Claude Sonnet 5.6",
+                sonnet,
+                "2026-12-21",
+            ),
+            ("claude-opus-5-5", "Claude Opus 5.5", opus, "2026-09-22"),
+        ] {
+            let model = catalog.get("anthropic", id).unwrap();
+            assert_eq!(model.name, name);
+            assert_eq!(model.context_window.get(), 1_000_000, "{id}");
+            assert_eq!(model.output_limit.get(), 128_000, "{id}");
+            assert!(model.modalities.accepts(&Modality::Pdf), "{id}");
+            assert_eq!(model.pricing, Some(pricing), "{id}");
+            assert_eq!(model.release_date.as_deref(), Some(released), "{id}");
+        }
     }
 
     #[test]

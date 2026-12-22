@@ -337,6 +337,57 @@ async fn would_autoallow_denominators_and_historical_agreement_are_separate() {
     assert_eq!(group["historical"]["Model"]["comparable"], 0);
 }
 
+#[test]
+fn report_costs_keep_their_bytes_and_a_total_too_large_for_f64_is_null() {
+    let corpus = corpus();
+    let mut plan = plan();
+    plan.policies = vec![Policy::new(Strategy::Direct)];
+    let jobs = plan.jobs(&corpus).unwrap();
+    let question = &jobs[0].policy.questions()[0];
+    let answer = DecisionAnswer::for_question(question, [0.99, 0.01, 0.0, 0.0, 0.0]).unwrap();
+    // Each pair is one trial's observed charge and reference estimate.
+    let write = |costs: &[(f64, f64)]| {
+        assert!(costs.len() <= jobs.len());
+        let records = jobs
+            .iter()
+            .zip(costs)
+            .map(|(job, &(observed, reference))| {
+                let mut response = DecisionResponse::free(vec![answer.clone()]);
+                response.usage.cost_usd = Some(Usd::new(observed).unwrap());
+                let mut observation = job.empty(Status::Answered);
+                observation.response = Some(response);
+                observation.estimated_usd = Some(Usd::new(reference).unwrap());
+                (job.id, observation)
+            })
+            .collect();
+        let result = report(&corpus, &plan, &records, None, None).unwrap();
+        serde_json::to_string(&result).unwrap()
+    };
+    let max = f64::MAX;
+    for (costs, expected) in [
+        (
+            &[][..],
+            r#""observed_costs":0,"observed_usd":0.0,"reference_estimates":0,"reference_usd":0.0}"#,
+        ),
+        (
+            &[(0.1, 0.000_016_44), (0.2, 0.000_007_56)],
+            r#""observed_costs":2,"observed_usd":0.30000000000000004,"reference_estimates":2,"reference_usd":0.000023999999999999997}"#,
+        ),
+        // A total that overflows stays unknown and leaves the other alone.
+        (
+            &[(max, 1.0), (max, 1.0), (0.5, 1.0)],
+            r#""observed_costs":3,"observed_usd":null,"reference_estimates":3,"reference_usd":3.0}"#,
+        ),
+        (
+            &[(1.0, max), (1.0, max), (1.0, 0.5)],
+            r#""observed_costs":3,"observed_usd":3.0,"reference_estimates":3,"reference_usd":null}"#,
+        ),
+    ] {
+        let text = write(costs);
+        assert!(text.contains(expected), "{costs:?} wrote {text}");
+    }
+}
+
 proptest! {
     #[test]
     fn repeat_and_cap_change_keys_but_priority_does_not(trial in 1..=u16::MAX, priority in any::<u16>(), cap in 1..12_000usize) {

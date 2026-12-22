@@ -57,9 +57,10 @@ pub enum ClientError {
     /// The server returned a JSON-RPC error response.
     #[error(transparent)]
     Response(#[from] ResponseError),
-    /// The language server disconnected.
+    /// The language server disconnected. The source says why, and is absent
+    /// when there was no connection to begin with.
     #[error("language server disconnected")]
-    Closed,
+    Closed(#[source] Option<Arc<CloseReason>>),
     /// The outbound queue is full.
     #[error("language server message queue is full")]
     Busy,
@@ -69,6 +70,42 @@ pub enum ClientError {
     /// The server or caller violated the protocol.
     #[error("{0}")]
     Protocol(&'static str),
+}
+
+/// The first failure that ended the connection to a server.
+///
+/// Every request it interrupts, and every later call that fails because the
+/// connection is closed, returns it as the source of [`ClientError::Closed`].
+#[derive(Debug, Error)]
+pub enum CloseReason {
+    /// The server closed its output, between messages or inside one. A server
+    /// that exits also ends the connection this way.
+    #[error("the server closed its output")]
+    OutputClosed,
+    /// The server broke the framing or JSON-RPC rules.
+    #[error("{0}")]
+    Protocol(&'static str),
+    /// The server sent a message that does not decode.
+    #[error("could not decode a message from the server")]
+    Decode(#[from] serde_json::Error),
+    /// Reading the server's output failed.
+    #[error("could not read the server's output")]
+    Read(#[source] std::io::Error),
+    /// Writing to the server's input failed.
+    #[error("could not write to the server's input")]
+    Write(#[source] std::io::Error),
+}
+
+impl CloseReason {
+    /// Whether the server ended the connection by sending something that
+    /// breaks the protocol, rather than by exiting or losing a pipe.
+    #[must_use]
+    pub fn broke_protocol(&self) -> bool {
+        match self {
+            Self::Protocol(_) | Self::Decode(_) => true,
+            Self::OutputClosed | Self::Read(_) | Self::Write(_) => false,
+        }
+    }
 }
 
 /// An initialized stdio session. Dropping it kills the server's process
@@ -117,29 +154,36 @@ impl Client {
             .stdout()
             .take()
             .ok_or(ClientError::Protocol("missing server stdout"))?;
-        let (connection, outgoing) = Connection::new();
+        let (connection, mut outgoing) = Connection::new();
         let (activity, _) = watch::channel(Activity::default());
         let tx = connection.clone();
         let status = activity.clone();
         let writer = tokio::spawn(async move {
-            let _ = write_frames(stdin, outgoing).await;
-            tx.close();
-            status.send_modify(|a| a.closed = true);
+            // `tx` keeps the queue open, so only a failed write ends this task.
+            // Record the failure before dropping `outgoing`, so that a sender
+            // that finds the queue closed also finds the reason.
+            if let Err(error) = write_frames(stdin, &mut outgoing).await {
+                tx.close(CloseReason::Write(error));
+                status.send_modify(|a| a.closed = true);
+            }
         });
         let rx = connection.clone();
         let status = activity.clone();
         let folders = options.folders.clone();
         let reader = tokio::spawn(async move {
             let mut input = BufReader::new(stdout);
-            while let Ok(message) = read_frame(&mut input).await {
-                if incoming::dispatch(&rx, &status, &folders, &options.settings, message)
-                    .await
-                    .is_err()
+            let reason = loop {
+                let message = match read_frame(&mut input).await {
+                    Ok(message) => message,
+                    Err(reason) => break reason,
+                };
+                if let Err(reason) =
+                    incoming::dispatch(&rx, &status, &folders, &options.settings, message).await
                 {
-                    break;
+                    break reason;
                 }
-            }
-            rx.close();
+            };
+            rx.close(reason);
             status.send_modify(|a| a.closed = true);
         });
         let mut client = Self {
@@ -349,7 +393,7 @@ impl Client {
         let mut sent = Ok(());
         self.activity.send_if_modified(|activity| {
             if activity.closed {
-                sent = Err(ClientError::Closed);
+                sent = Err(self.connection.closed());
                 return false;
             }
             if let Some(params) = params {
@@ -408,7 +452,7 @@ impl Client {
                 let deadline = {
                     let a = events.borrow_and_update();
                     if a.closed {
-                        return Err(ClientError::Closed);
+                        return Err(self.connection.closed());
                     }
                     let now = Instant::now();
                     if a.active.is_empty()
@@ -423,11 +467,14 @@ impl Client {
                 };
                 if let Some(deadline) = deadline {
                     tokio::select! {
-                        changed = events.changed() => changed.map_err(|_| ClientError::Closed)?,
+                        changed = events.changed() => changed.map_err(|_| self.connection.closed())?,
                         () = sleep_until(deadline) => {},
                     }
                 } else {
-                    events.changed().await.map_err(|_| ClientError::Closed)?;
+                    events
+                        .changed()
+                        .await
+                        .map_err(|_| self.connection.closed())?;
                 }
             }
         })

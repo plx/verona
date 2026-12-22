@@ -34,7 +34,9 @@
 //!   a type that derives `Debug` holds no secret in a string field or a
 //!   collection of strings.
 //! - R7 ([`rules::r7`]): an environment variable or a well-known file name
-//!   is spelled as a string literal in one crate only.
+//!   is spelled as a string literal in one crate only. The configuration
+//!   loader reserves each `VERONA_*` variable that Verona reads directly or
+//!   sets for a child process (#1206).
 //! - R8 ([`rules::r8`], #739): an error's `#[error("..")]` message does not
 //!   interpolate the field that `source()` returns, which a printed error
 //!   chain shows anyway.
@@ -42,7 +44,8 @@
 //!   written backend uses, including tests, and exact Cargo declarations.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
 //!   table of the root `GLOSSARY.md` is defined only in that row's files,
-//!   and the table matches the code.
+//!   and the table matches the code. Every backticked `crates/...` path in
+//!   the root and crate glossaries exists (#986).
 //!
 //! A rule whose code starts with `~` is measured but never enforced,
 //! because too many of its hits are false positives. The `report` test
@@ -58,7 +61,8 @@
 //!
 //! - The separate projects on [`load::OUTSIDE_WORKSPACE`] and the Rust
 //!   files that tests read as text, on [`load::SOURCE_DATA`]. They are not
-//!   scanned.
+//!   scanned, except that `R7.reserved` reads the variables that a shipped
+//!   separate project names.
 //! - Test code, except where a rule says otherwise.
 //! - Meaning. The rules match names and literals, not resolved types: a
 //!   `pub use` re-export is not a definition, and two types with different
@@ -203,6 +207,11 @@ const ALLOWED: &[Exception] = &[
         identity: ("R7.env", "XDG_CONFIG_HOME", "verona-exec"),
         count: 1,
         reason: "login::probe passes the operating-system variable through to the login shell",
+    },
+    Exception {
+        identity: ("R7.reserved", "VERONA_RECORD", "verona-testkit"),
+        count: 1,
+        reason: "a switch for tests, in a crate that only dev-dependencies name",
     },
     Exception {
         identity: ("R7.file", ".git", "verona-types"),
@@ -384,6 +393,30 @@ fn the_glossary_types_table_matches_the_code() {
         .unwrap_or_else(|errors| panic!("the Types table does not parse:\n{}", errors.join("\n")));
     let root = load::workspace_root();
     let problems = glossary::stale(rows, &workspace().facts, |path| root.join(path).is_file());
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn the_glossaries_name_only_paths_that_exist() {
+    let root = load::workspace_root();
+    let mut files = vec![glossary::PATH.to_owned()];
+    // A crate without words of its own has no glossary.
+    files.extend(
+        workspace()
+            .facts
+            .deps
+            .keys()
+            .map(|name| format!("crates/{name}/{}", glossary::PATH))
+            .filter(|file| root.join(file).is_file()),
+    );
+    assert!(files.len() > 1, "found no crate glossary");
+    let mut problems = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(root.join(file)).expect("read a glossary");
+        problems.extend(glossary::missing_paths(file, &text, |path| {
+            root.join(path).exists()
+        }));
+    }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
