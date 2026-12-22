@@ -184,6 +184,21 @@ fn response_with(block: &Value, delta: &Value, stop: &str) -> String {
     stream
 }
 
+/// `reply`, which holds one block, with a signed thinking block ahead of it.
+fn thinking_first(reply: &str, signature: &str) -> String {
+    let thinking = json!({"type":"thinking","thinking":"","signature":signature});
+    let start = json!({"type":"content_block_start","index":0,"content_block":thinking});
+    let stop = json!({"type":"content_block_stop","index":0});
+    reply.replace("\"index\":0", "\"index\":1").replacen(
+        "event: content_block_start",
+        &format!(
+            "event: content_block_start\ndata: {start}\n\n\
+             event: content_block_stop\ndata: {stop}\n\nevent: content_block_start"
+        ),
+        1,
+    )
+}
+
 #[tokio::test]
 async fn stdin_tools_instructions_and_all_three_outputs_use_the_real_binary() {
     let server = MockServer::start().await;
