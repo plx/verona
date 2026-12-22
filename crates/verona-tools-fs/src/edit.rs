@@ -50,7 +50,7 @@ use crate::detect::FileLimits;
 use crate::ignore::IgnoreOptions;
 use crate::state::{FileStateTracker, StaleFile, WriteCheck};
 use crate::structural::Dialect;
-use crate::text::{self, DecodeError, LineEnding, convert_line_endings, normalize_line_endings};
+use crate::text::{self, LineEnding, convert_line_endings, normalize_line_endings};
 use crate::write::{self, Target, plural, unified_diff};
 
 /// One exact replacement in a file.
@@ -920,24 +920,8 @@ async fn edit_file(
         Err(error) => return Err(write::stale_error(&target, &error)),
     };
 
-    let decoded = text::decode(&existing.bytes).map_err(|error| {
-        ToolError::failed(match error {
-            DecodeError::Binary(info) => format!(
-                "{} is a binary file ({info}), so it cannot be edited as text.",
-                target.display
-            ),
-            DecodeError::UnsupportedEncoding(encoding) => format!(
-                "{} is encoded as {encoding}, which the edit tools cannot write.",
-                target.display
-            ),
-        })
-    })?;
-    if decoded.lossy {
-        return Err(ToolError::failed(format!(
-            "{} has bytes that are not valid {}, and editing it as text would change them. Change it another way, such as with a shell command.",
-            target.display, decoded.format.encoding
-        )));
-    }
+    let decoded = text::decode_for_edit(&target.display, &existing.bytes)
+        .map_err(|error| ToolError::failed(error.to_string()))?;
 
     let structural = matches!(changes, Changes::Structural(..));
     let (decoded, applied) = match changes {

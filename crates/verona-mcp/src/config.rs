@@ -715,6 +715,26 @@ impl std::error::Error for ServerError {
     }
 }
 
+/// Check a stdio server's command line where it is declared.
+///
+/// No operating system can start a process whose program or arguments
+/// contain a NUL byte. The host's configuration and an editor's own
+/// declarations both pass through this check.
+///
+/// # Errors
+/// Names the field that holds a NUL byte, never its value.
+pub fn validate_command_line(command: &Path, args: &[String]) -> Result<(), ServerError> {
+    if command.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(ServerError::Declaration(
+            "command must not contain a NUL byte",
+        ));
+    }
+    if args.iter().any(|arg| arg.contains('\0')) {
+        return Err(ServerError::Declaration("args must not contain a NUL byte"));
+    }
+    Ok(())
+}
+
 fn server(
     cwd: &Path,
     obj: &Map<String, Value>,
@@ -733,12 +753,16 @@ fn server(
         .map_err(|_| ServerError::Declaration("unsupported transport field or invalid value"))?;
     let filter = Filter::parse(obj)?;
     let endpoint = match (decl.command, decl.url, decl.transport.as_deref()) {
-        (Some(command), None, None | Some("stdio")) if !command.is_empty() => Endpoint::Stdio {
-            program: command.into(),
-            args: decl.args.into_iter().map(Into::into).collect(),
-            cwd: cwd.to_owned(),
-            secrets: secrets.clone(),
-        },
+        (Some(command), None, None | Some("stdio")) if !command.is_empty() => {
+            let program = PathBuf::from(command);
+            validate_command_line(&program, &decl.args)?;
+            Endpoint::Stdio {
+                program,
+                args: decl.args.into_iter().map(Into::into).collect(),
+                cwd: cwd.to_owned(),
+                secrets: secrets.clone(),
+            }
+        }
         (None, Some(url), None | Some("http")) if decl.env.is_empty() && decl.args.is_empty() => {
             Endpoint::Http(url.map_err(ServerError::Endpoint)?)
         }
@@ -923,6 +947,70 @@ mod tests {
             );
             let err = result.err().expect("invalid transport rejected");
             assert!(!format!("{err:#}").contains(secret));
+        }
+    }
+
+    #[test]
+    fn a_nul_in_a_command_line_rejects_the_declaration_and_names_the_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (user, manifest) = (root.join("user.toml"), root.join(PROJECT_MCP_MANIFEST));
+        let load = || {
+            let mut config = Loader::new()
+                .user_file(&user)
+                .project_root(root)
+                .load()
+                .unwrap();
+            config.set_workspace_trusted(true);
+            config
+        };
+        let discover = |config: &Config| {
+            let secrets = SecretEnvironment::default();
+            Servers::discover(config, root, root, true, None, &secrets)
+        };
+        for (field, native, project) in [
+            (
+                "command",
+                r#"command = "PRIVATE\u0000SENTINEL""#,
+                json!({"command":"PRIVATE\0SENTINEL"}),
+            ),
+            (
+                "args",
+                r#"command = "notes"
+args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
+                json!({"command":"notes","args":["serve","PRIVATE\0SENTINEL"]}),
+            ),
+        ] {
+            let native = format!("[mcp.servers.notes]\n{native}\n");
+            let project = json!({"mcpServers":{"notes":project}}).to_string();
+            let expected = format!("{field} must not contain a NUL byte");
+            for (settings, imports, source) in [
+                (
+                    native.as_str(),
+                    r#"{"mcpServers":{}}"#,
+                    ServerSource::Native,
+                ),
+                ("", project.as_str(), ServerSource::Project),
+            ] {
+                std::fs::write(&user, settings).unwrap();
+                std::fs::write(&manifest, imports).unwrap();
+                let config = load();
+                let failure = format!("{:#}", discover(&config).unwrap_err());
+                assert_eq!(
+                    failure,
+                    format!("invalid MCP server notes: {expected}"),
+                    "{source:?}"
+                );
+                let inspection = Servers::inspect(&config, root, root, true, None).unwrap();
+                let (reported, error) = inspection.servers["notes"].enabled.as_ref().unwrap_err();
+                assert_eq!(*reported, source);
+                assert_eq!(error.to_string(), expected);
+                assert!(!format!("{inspection:?}").contains("SENTINEL"));
+            }
+            // A disabled server never starts, so its command line is not checked.
+            std::fs::write(&user, format!("{native}enabled = false\n")).unwrap();
+            std::fs::write(&manifest, r#"{"mcpServers":{}}"#).unwrap();
+            assert_eq!(discover(&load()).unwrap().names().count(), 0);
         }
     }
 

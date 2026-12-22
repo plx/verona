@@ -47,6 +47,7 @@ verona-instructions = { workspace = true }
 verona-skills = { workspace = true }
 verona-prompt = { workspace = true }
 verona-permissions = { workspace = true }
+verona-process = { workspace = true }
 verona-sandbox = { workspace = true }
 verona-exec = { workspace = true }
 verona-tools = { workspace = true }
@@ -67,6 +68,7 @@ clap = { workspace = true }
 tokio = { workspace = true, features = ["signal"] }
 tokio-util = { workspace = true }
 anyhow = { workspace = true }
+thiserror = { workspace = true }
 rpassword = { workspace = true }
 
 [dev-dependencies]

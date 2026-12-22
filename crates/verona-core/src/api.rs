@@ -60,7 +60,7 @@ mod preview;
 mod transcript;
 mod usage;
 pub use invocation::FrozenInvocation;
-pub use preview::{ContextPreview, PreviewError};
+pub use preview::{ContextPreview, PreviewError, entry_costs};
 pub(crate) use usage::invocation_usage;
 
 /// Whether a model scope tool wrote this goal and its optional brief as

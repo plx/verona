@@ -208,7 +208,7 @@ async fn recorded_image(
 }
 
 /// Replaces the cached catalog with `feed`, served from `models`.
-async fn refresh(mut command: Command, models: &MockServer, feed: Value) {
+pub(crate) async fn refresh(mut command: Command, models: &MockServer, feed: Value) {
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_json(feed))
         .expect(1)

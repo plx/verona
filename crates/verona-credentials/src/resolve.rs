@@ -31,6 +31,7 @@ use std::hash::BuildHasher;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use secrecy::zeroize::Zeroize;
@@ -40,6 +41,7 @@ use crate::keychain::{CredentialName, CredentialStore, StoreError};
 use verona_config::paths::{PathsError, StorageLayout, home_dir};
 use verona_config::schema::{CREDENTIALS, Section, SectionSpec};
 use verona_types::secret::{ExposeSecret, Secret};
+use verona_types::time::{Clock, SystemClock};
 use verona_types::{ProviderId, Secs};
 
 /// Default environment variable names, by provider registration key.
@@ -366,6 +368,7 @@ pub struct CredentialResolver<E = ProcessEnv> {
     env: E,
     home: Option<PathBuf>,
     store: StoreLookup,
+    clock: Arc<dyn Clock>,
     overrides: BTreeMap<ProviderId, Secret>,
 }
 
@@ -378,6 +381,10 @@ enum StoreLookup {
 
 /// Shows the configuration and which providers have overrides. The
 /// environment source is omitted, because a map source holds plain values.
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the clock is left out because it is not configuration"
+)]
 impl<E> fmt::Debug for CredentialResolver<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CredentialResolver")
@@ -423,6 +430,7 @@ impl<E: EnvSource> CredentialResolver<E> {
             env,
             home,
             store: StoreLookup::None,
+            clock: Arc::new(SystemClock),
             overrides: BTreeMap::new(),
         }
     }
@@ -431,6 +439,16 @@ impl<E: EnvSource> CredentialResolver<E> {
     #[must_use]
     pub fn with_store(mut self, store: CredentialStore) -> Self {
         self.store = StoreLookup::Provided(store);
+        self
+    }
+
+    /// Decides whether an OAuth grant is fresh, and stamps refreshed grants,
+    /// by the time `clock` reads instead of the system's. The account in a
+    /// returned [`KeySource::OAuth`] keeps this clock
+    /// ([`OAuthAccount::with_clock`](crate::oauth::OAuthAccount::with_clock)).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
         self
     }
 
@@ -573,7 +591,8 @@ impl<E: EnvSource> CredentialResolver<E> {
             });
         }
         checked.push(KeySource::Stored);
-        let account = crate::oauth::OAuthAccount::new(store, name);
+        let account =
+            crate::oauth::OAuthAccount::new(store, name).with_clock(Arc::clone(&self.clock));
         let token = account.access_token()?;
         let source = KeySource::OAuth(account);
         if let Some(key) = token {
@@ -1236,6 +1255,13 @@ mod tests {
         assert!(!resolver_debug.contains("sk-openai-visible"));
         assert!(!resolver_debug.contains("sk-ant-visible"));
         assert!(resolver_debug.contains("overrides: [\"openai\"]"));
+        assert_eq!(
+            resolver_debug,
+            concat!(
+                "CredentialResolver { config: CredentialsConfig { providers: {} }, ",
+                "env: <omitted>, home: None, store: None, overrides: [\"openai\"] }"
+            )
+        );
     }
 
     #[test]

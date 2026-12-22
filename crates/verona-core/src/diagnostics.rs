@@ -521,7 +521,11 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
+    // The paused clock stands still while the first collection looks for the
+    // file on the blocking pool, so a slow runner cannot use up its 30 ms
+    // (#963). With the monitor locked nothing else runs, and the clock jumps
+    // to the deadline of each later collection.
+    #[tokio::test(start_paused = true)]
     async fn locking_is_bounded_and_a_cancelled_collection_cannot_restore_old_findings() {
         let definitions = serde_json::from_value(
             json!({"test":{"command":"unused","languages":{"fixture":["diag"]}}}),

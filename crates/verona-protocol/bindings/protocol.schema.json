@@ -880,7 +880,7 @@
           "type": "object"
         },
         {
-          "description": "A scope attempt closed. When a transition closes several attempts at\nonce, each closure is its own journal event and its own client event.",
+          "description": "A scope attempt closed. Sent only when a context transition closes\nexactly one attempt and opens none. A transition that closes several\nattempts, or closes one and opens another, is one journal event and\nsends no `scope_closed` or `scope_entered`.",
           "properties": {
             "attempt": {
               "$ref": "#/$defs/AttemptId",
