@@ -7,7 +7,12 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use verona_config::{layer::Layer, load::Config, paths::StorageLayout};
+use verona_config::{
+    layer::Layer,
+    load::Config,
+    paths::StorageLayout,
+    schema::{BUILTIN_SECTIONS, PERMISSIONS, SectionScope},
+};
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
 use verona_types::layout::PROJECT_MCP_MANIFEST;
 
@@ -109,6 +114,8 @@ fn has_project_manifest(workspace: &WorkspaceTrust) -> bool {
     workspace.root().join(PROJECT_MCP_MANIFEST).is_file()
 }
 
+/// Whether the project file or the checkout-local file sets a section or a
+/// permission allow rule that takes effect only in a trusted checkout.
 fn requests_authority(config: &Config) -> bool {
     config
         .layers()
@@ -116,27 +123,26 @@ fn requests_authority(config: &Config) -> bool {
         .filter(|layer| matches!(layer.layer(), Layer::Project | Layer::Local))
         .any(|layer| {
             let data = layer.values();
-            if ["hooks", "mcp", "lsp", "checks"]
-                .iter()
-                .any(|key| data.contains_key(*key))
-            {
+            if BUILTIN_SECTIONS.iter().any(|section| {
+                section.scope == SectionScope::Trusted && data.contains_key(section.name)
+            }) {
                 return true;
             }
-            let Some(permissions) = data.get("permissions") else {
-                return false;
-            };
-            permissions
-                .get("allow")
-                .and_then(toml::Value::as_array)
-                .is_some_and(|rules| !rules.is_empty())
-                || permissions
-                    .get("rules")
+            // `permissions` has the scope `Any`, because only its allow rules
+            // and a wider default mode need trust. `before_run` compares the
+            // mode.
+            let array = |key| {
+                PERMISSIONS
+                    .key([key])
+                    .lookup(data)
                     .and_then(toml::Value::as_array)
-                    .is_some_and(|rules| {
-                        rules.iter().any(|rule| {
-                            rule.get("effect").and_then(toml::Value::as_str) == Some("allow")
-                        })
+            };
+            array("allow").is_some_and(|rules| !rules.is_empty())
+                || array("rules").is_some_and(|rules| {
+                    rules.iter().any(|rule| {
+                        rule.get("effect").and_then(toml::Value::as_str) == Some("allow")
                     })
+                })
         })
 }
 
@@ -152,7 +158,7 @@ fn ask(
 ) -> io::Result<Option<bool>> {
     writeln!(
         out,
-        "Trust checkout {} to configure hooks, servers, and tool permissions?",
+        "Trust checkout {} to configure hooks, servers, after-edit check commands, and tool permissions?",
         quoted_root(workspace)
     )?;
     loop {
@@ -183,4 +189,48 @@ fn the_trust_prompt_checks_only_for_a_manifest_at_the_checkout_root() {
     assert!(!has_project_manifest(&workspace));
     std::fs::write(root.join(".mcp.json"), "unparsed until trusted").unwrap();
     assert!(has_project_manifest(&workspace));
+}
+
+#[test]
+fn a_checkout_asks_for_trust_when_it_sets_a_section_that_needs_it() {
+    use verona_config::{layer::LayerData, schema::Schema};
+
+    let asks = |layer, text: &str| {
+        let data = LayerData::from_toml(layer, "config.toml", text).unwrap();
+        requests_authority(&Config::from_layers(Schema::builtin(), vec![data]).unwrap())
+    };
+    for layer in [Layer::Project, Layer::Local] {
+        for text in ["[checks]\nafter_edit = 'make'", "[hooks]", "[lsp]", "[mcp]"] {
+            assert!(asks(layer, text), "{layer:?}: {text}");
+        }
+        // These take effect without trust, or never from a checkout.
+        for text in ["[roles]", "[permissions]\ndeny = ['Bash']", "[sandbox]"] {
+            assert!(!asks(layer, text), "{layer:?}: {text}");
+        }
+        assert!(asks(layer, "[permissions]\nallow = ['Bash']"));
+        assert!(asks(layer, "[[permissions.rules]]\neffect = 'allow'"));
+        assert!(!asks(layer, "[[permissions.rules]]\neffect = 'deny'"));
+    }
+    assert!(!asks(Layer::User, "[checks]\nafter_edit = 'make'"));
+}
+
+#[test]
+fn the_trust_prompt_names_what_trust_turns_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = StorageLayout::under_home(dir.path().join("host"));
+    let workspace = settings::workspace_trust(dir.path(), &layout).unwrap();
+    let mut prompt = Vec::new();
+    assert_eq!(
+        ask(&workspace, &mut &b"y\n"[..], &mut prompt).unwrap(),
+        Some(true)
+    );
+    let prompt = String::from_utf8(prompt).unwrap();
+    for kind in [
+        "hooks",
+        "servers",
+        "after-edit check commands",
+        "tool permissions",
+    ] {
+        assert!(prompt.contains(kind), "{kind}: {prompt}");
+    }
 }

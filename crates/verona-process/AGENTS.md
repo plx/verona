@@ -6,9 +6,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Owns the process tree: `wrap`, `Leader`, `terminate` and `main_process`
   (`crates/verona-process/src/tree.rs`) for Tokio children, and the
-  blocking `run` (`crates/verona-process/src/blocking.rs`). `verona-exec`
-  builds its commands with `wrap`; credential helpers, the Monty version
-  probe and checkpoint Git call `run`.
+  blocking `run` (`crates/verona-process/src/blocking.rs`), which
+  `stop_runs` (`crates/verona-process/src/running.rs`) shuts down.
+  `verona-exec` builds its commands with `wrap`; credential helpers, the
+  Monty version probe and checkpoint Git call `run`.
 - Depends on nothing in the workspace, so that `verona-credentials`, which
   `verona-exec` depends on, can use it. Keep it that way.
 
@@ -17,6 +18,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A child's whole tree dies when it exits, times out or is dropped. Keep
   `run`'s kill after the main process exits and the group kill on drop
   (`KillGroupOnDrop`).
+- Record a command in `Runs` until its tree is killed, and drop the record
+  before its main process is reaped. A reaped group's ID can be reused.
+- Call `stop_runs` before the harness exits without waiting for its
+  blocking threads, as `runtime::serve` in `verona-cli` does. It lasts for
+  the rest of the process, so test it in a test binary of its own.
 - Add no `pre_exec` hook where a child should keep `posix_spawn`: on macOS
   a forked child can abort before `exec` (#676). `Leader::Group` and `run`
   set the group with `CommandExt::process_group`; only `Leader::Session`
@@ -31,8 +37,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- `crates/verona-process/tests/run.rs` and
-  `crates/verona-process/tests/tree.rs`, on Unix only.
+- `crates/verona-process/tests/` and the unit tests in
+  `crates/verona-process/src/`, on Unix only.
 - `cargo test -p verona-process`
 - `cargo clippy -p verona-process --all-targets -- -D warnings`
 - A change also passes `cargo test -p verona-exec`,

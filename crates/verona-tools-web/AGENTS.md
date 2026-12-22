@@ -32,6 +32,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Keep `Registration` frozen across epochs. `SearchEndpointDigest` in
   `crates/verona-tools-web/src/search.rs` hashes the parsed URL text.
   Preserve its 32-integer array and `null` for no fallback.
+- Do not change a definition in `hosted_tool` for running sessions.
+  `crates/verona-core/src/scheduler/web_search.rs` tells hosted, local and
+  absent search apart, but not two hosted definitions, so it would replay
+  reasoning ahead of the new one.
 - `hosted_tool` matches the adapter ids `anthropic` and `openai` on
   purpose: hosted search is per provider, not per dialect, and #731 leaves
   this match alone. A model added to `claude_search` or `responses_search`

@@ -5,9 +5,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Ownership
 
 - Owns shared test tooling: cassettes and replay, golden snapshots and
-  `Fixtures`, the scripted provider and simulation. A test helper that
-  several crates need lives here, or behind a `test-support` feature in a
-  lower crate this one cannot reach, never in a copy per crate (#756).
+  `Fixtures`, the scripted provider, simulation and `write_executable`.
+  A test helper that several crates need lives here, or behind a
+  `test-support` feature in a lower crate this one cannot reach, never in
+  a copy per crate (#756).
 - Some sources here compile only in other crates. `tests/e2e/` and
   `tests/decision-evaluation/contexts.rs` build as `verona-core` tests;
   `tests/decision-evaluation/runner.rs`, `tests/prompt-regressions/` and
@@ -33,9 +34,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - End a `ScriptedProvider` test with `assert_finished`, and a
   `ReplayServer` or `CassetteSession` test with `finish()`. Nothing checks
   on drop.
-- Take temporary directories from `tempfile`. Today
-  `crates/verona-testkit/src/cassette.rs` and `tests/e2e/scenarios.rs`
-  build them by hand (#756).
+- Take temporary directories from `tempfile`.
 
 ## Types
 
@@ -53,9 +52,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   fixture runs with `cargo test -p verona-config --test loader --test profiles`
   and `cargo test -p verona-roles --test config`.
 - `cargo clippy -p verona-testkit --all-targets -- -D warnings`
-- `cargo test -p verona-testkit --test parser_fuzz_shell` crashes with
-  SIGSEGV about one run in ten. Rerun it before you blame your change
-  (#720).
 - Long fuzzing and live provider smoke run only in
   `.github/workflows/parser-fuzz.yml` and `provider-smoke.yml`.
 
