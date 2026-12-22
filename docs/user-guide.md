@@ -1051,6 +1051,24 @@ host-only section. It hides an unknown key or variable name. Run
 name and where it is set. Use it too when startup fails, because a failure
 before logging starts leaves these warnings out.
 
+A new session also logs each instruction file that it goes without:
+
+- an `AGENTS.md` or `CLAUDE.md` file that Verona cannot read
+- an [`@` import](configuration.md#instruction-files-and-imports) that is
+  missing, cyclic, too deep, too large or outside the allowed directories
+- a file that the 32 KiB cap on instructions cuts short or leaves out
+
+`verona run` logs these before the session starts, and `verona serve` when a
+client first opens a session. A session records its instructions when it
+starts. `verona sessions resume` uses that record and reads no instruction
+files, so it logs these only for a session without one. Start a new session
+to use a file you have fixed.
+
+The log gives the scope, `user` or `project`, and for a cut file its size and
+the bytes kept. It hides the path and the reason. Run `verona doctor` with
+the same `-C` and `-c` options to see both. An `@name` in the plain text of
+`CLAUDE.md` counts as an import. Write it in backticks if it is not one.
+
 `serve --stdio` reserves standard output for protocol frames. Unix socket
 disconnects can produce warnings before the first session starts. The
 listener keeps accepting clients while a log destination is slow. If
