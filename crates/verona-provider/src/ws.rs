@@ -116,10 +116,13 @@ impl fmt::Debug for WsResponse {
 type Result<T> = std::result::Result<T, ProviderError>;
 
 fn network(message: &'static str, id: Option<&str>) -> ProviderError {
-    ProviderError::Network(ErrorDetail {
-        request_id: id.map(str::to_owned),
-        ..ErrorDetail::new(message)
-    })
+    ProviderError::Network {
+        detail: ErrorDetail {
+            request_id: id.map(str::to_owned),
+            ..ErrorDetail::new(message)
+        },
+        should_retry: None,
+    }
 }
 
 fn invalid(message: &'static str) -> ProviderError {

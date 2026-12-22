@@ -398,10 +398,13 @@ impl SseDecoder for Decoder {
         if self.done {
             Ok(())
         } else {
-            Err(ProviderError::Network(ErrorDetail {
-                request_id: self.request_id.clone(),
-                ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
-            }))
+            Err(ProviderError::Network {
+                detail: ErrorDetail {
+                    request_id: self.request_id.clone(),
+                    ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
+                },
+                should_retry: None,
+            })
         }
     }
 
@@ -449,10 +452,13 @@ mod tests {
 
         assert_eq!(
             decoder().finish(),
-            Err(ProviderError::Network(ErrorDetail {
-                request_id: Some("req-1".into()),
-                ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
-            }))
+            Err(ProviderError::Network {
+                detail: ErrorDetail {
+                    request_id: Some("req-1".into()),
+                    ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
+                },
+                should_retry: None
+            })
         );
     }
 

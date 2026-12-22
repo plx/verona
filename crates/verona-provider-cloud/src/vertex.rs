@@ -188,9 +188,10 @@ impl Vertex {
             .await
             .map_err(|e| {
                 if e.is_transient() {
-                    ProviderError::Network(ErrorDetail::new(
-                        "Vertex credential service unavailable",
-                    ))
+                    ProviderError::Network {
+                        detail: ErrorDetail::new("Vertex credential service unavailable"),
+                        should_retry: None,
+                    }
                 } else {
                     auth()
                 }
@@ -251,8 +252,9 @@ impl Vertex {
             .map_err(|_| protocol::invalid())?;
         let headers = tokio::time::timeout(Duration::from_secs(30), self.authorize())
             .await
-            .map_err(|_| {
-                ProviderError::Network(ErrorDetail::new("Vertex authentication timed out"))
+            .map_err(|_| ProviderError::Network {
+                detail: ErrorDetail::new("Vertex authentication timed out"),
+                should_retry: None,
             })??;
         post.headers_mut().extend(headers);
         let budget = match publisher {

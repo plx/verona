@@ -120,7 +120,10 @@ fn classify<E: ProvideErrorMetadata, R>(
         SdkError::TimeoutError(_) | SdkError::DispatchFailure(_)
     ) || is("ModelTimeoutException")
     {
-        ProviderError::Network(detail)
+        ProviderError::Network {
+            detail,
+            should_retry,
+        }
     } else if is("ValidationException") {
         if service
             .and_then(ProvideErrorMetadata::message)
@@ -131,12 +134,18 @@ fn classify<E: ProvideErrorMetadata, R>(
             ProviderError::InvalidRequest(detail)
         }
     } else if is("ModelErrorException") || is("ModelStreamErrorException") {
-        ProviderError::Server(detail)
+        ProviderError::Server {
+            detail,
+            should_retry,
+        }
     } else if let Some(status) = status.filter(|status| !status.is_success()) {
         ProviderError::from_status(status, detail, retry_after, should_retry)
     } else {
         // A stream event, or a response that succeeded but was not readable.
-        ProviderError::Server(detail)
+        ProviderError::Server {
+            detail,
+            should_retry,
+        }
     }
 }
 

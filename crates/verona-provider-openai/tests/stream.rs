@@ -164,7 +164,7 @@ fn failures_preserve_partial_output_and_request_id_and_end_the_stream() {
         panic!("partial error")
     };
     assert!(
-        matches!(*cause,ProviderError::Server(ErrorDetail{ref request_id,..}) if request_id.as_deref()==Some("req_fixture"))
+        matches!(*cause,ProviderError::Server { detail: ErrorDetail{ref request_id,..}, .. } if request_id.as_deref()==Some("req_fixture"))
     );
     assert_eq!(decoded.blocks, [ContentBlock::text("Partial")]);
     assert!(!decoded.is_complete());
@@ -177,9 +177,10 @@ fn failures_preserve_partial_output_and_request_id_and_end_the_stream() {
     );
     for tail in [
         vec![],
-        vec![Err(ProviderError::Network(ErrorDetail::new(
-            "fixture disconnect",
-        )))],
+        vec![Err(ProviderError::Network {
+            detail: ErrorDetail::new("fixture disconnect"),
+            should_retry: None,
+        })],
     ] {
         let events = collect([vec![Ok([prefix.clone(), b"\n".to_vec()].concat())], tail].concat());
         assert!(
@@ -209,7 +210,7 @@ fn rejects_bad_indices_and_preserves_unknown_events() {
     .unwrap();
     let err=d.decode(&frame(&json!({"type":"response.output_text.delta","output_index":7,"item_id":"missing","content_index":0,"delta":"x"}))).unwrap_err();
     assert!(
-        matches!(err,ProviderError::Server(ErrorDetail{ref code,..}) if code.as_deref()==Some(MALFORMED_STREAM))
+        matches!(err,ProviderError::Server { detail: ErrorDetail{ref code,..}, .. } if code.as_deref()==Some(MALFORMED_STREAM))
     );
     assert!(d.decode(&frame(&extra)).is_err());
 }
