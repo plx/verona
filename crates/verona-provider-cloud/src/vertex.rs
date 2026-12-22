@@ -271,7 +271,7 @@ impl Vertex {
             .map_err(protocol::http)?;
         Ok(match publisher {
             Publisher::Claude => StreamDecoder::new()
-                .with_request_id(response.request_id().map(str::to_owned))
+                .with_request_id(response.request_id().cloned())
                 .into_stream(
                     response.into_byte_stream().map_err(protocol::http),
                     cancel.clone(),

@@ -164,7 +164,7 @@ fn failures_preserve_partial_output_and_request_id_and_end_the_stream() {
         panic!("partial error")
     };
     assert!(
-        matches!(*cause,ProviderError::Server { detail: ErrorDetail{ref request_id,..}, .. } if request_id.as_deref()==Some("req_fixture"))
+        matches!(*cause,ProviderError::Server { detail: ErrorDetail{ref request_id,..}, .. } if request_id.as_ref()==Some(&"req_fixture".into()))
     );
     assert_eq!(decoded.blocks, [ContentBlock::text("Partial")]);
     assert!(!decoded.is_complete());

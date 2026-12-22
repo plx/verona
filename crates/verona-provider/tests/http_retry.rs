@@ -368,7 +368,7 @@ async fn client_errors_are_not_retried() {
     let log = Mutex::new(Vec::new());
     let error = call(&client, &url, &log).await.expect_err("400 fails");
 
-    assert_eq!(error.request_id(), Some("req_bad"));
+    assert_eq!(error.request_id(), Some(&"req_bad".into()));
     let HttpError::Status(status) = &error else {
         panic!("expected a status error, got {error:?}");
     };
@@ -397,7 +397,7 @@ async fn sends_user_agent_and_captures_request_id() {
         .send(client.post(format!("{}/v1/messages", server.uri())))
         .await
         .expect("request succeeds");
-    assert_eq!(response.request_id(), Some("req_ok"));
+    assert_eq!(response.request_id(), Some(&"req_ok".into()));
 }
 
 #[tokio::test]
@@ -432,6 +432,6 @@ async fn stalled_body_hits_idle_timeout() {
         matches!(&error, HttpError::IdleTimeout { after, .. } if *after == Duration::from_millis(200)),
         "{error:?}"
     );
-    assert_eq!(error.request_id(), Some("req_stall"));
+    assert_eq!(error.request_id(), Some(&"req_stall".into()));
     assert!(stream.next().await.is_none(), "stream ends after an error");
 }

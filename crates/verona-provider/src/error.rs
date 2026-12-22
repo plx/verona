@@ -68,7 +68,7 @@ use std::time::Duration;
 
 use http::StatusCode;
 use verona_content::item::Role;
-use verona_types::{BlockIndex, SummaryPartIndex, ToolCallId};
+use verona_types::{BlockIndex, ProviderRequestId, SummaryPartIndex, ToolCallId};
 
 use crate::event::DecodedResponse;
 use crate::http::{HttpError, HttpStatusError, is_retryable_status};
@@ -216,7 +216,7 @@ pub struct ErrorDetail {
     /// The provider's error type or code, such as `"overloaded_error"`.
     pub code: Option<String>,
     /// The provider's request id for support tickets. Never log it in clear.
-    pub request_id: Option<String>,
+    pub request_id: Option<ProviderRequestId>,
 }
 
 impl ErrorDetail {
@@ -416,7 +416,7 @@ impl ProviderError {
         message: impl FnOnce(&HttpError) -> M,
     ) -> Self {
         let detail = |error: &HttpError| ErrorDetail {
-            request_id: error.request_id().map(str::to_owned),
+            request_id: error.request_id().cloned(),
             ..ErrorDetail::new(message(error))
         };
         match error {
@@ -439,7 +439,10 @@ impl ProviderError {
     /// A stream that ends too early is a [`Network`](Self::Network) error
     /// instead.
     #[must_use]
-    pub fn malformed_stream(message: impl Into<String>, request_id: Option<String>) -> Self {
+    pub fn malformed_stream(
+        message: impl Into<String>,
+        request_id: Option<ProviderRequestId>,
+    ) -> Self {
         Self::Server {
             detail: ErrorDetail {
                 code: Some(MALFORMED_STREAM.to_owned()),
@@ -694,7 +697,7 @@ mod tests {
         .expect("a client");
         let source = || client.post("not a URL").build().expect_err("a bad URL");
         let after = Duration::from_secs(5);
-        let request_id = || Some("req_1".to_owned());
+        let request_id = || Some(ProviderRequestId::new("req_1"));
         let cases = [
             (HttpError::Config(source()), "invalid_request", None),
             (HttpError::Request(source()), "invalid_request", None),
@@ -851,8 +854,8 @@ mod tests {
         assert!(overloaded.is_retryable());
         assert_eq!(overloaded.retry_after(), Some(Duration::from_secs(2)));
         assert_eq!(
-            overloaded.detail().and_then(|d| d.request_id.as_deref()),
-            Some("req_1")
+            overloaded.detail().and_then(|d| d.request_id.as_ref()),
+            Some(&"req_1".into())
         );
         assert_eq!(
             overloaded.to_string(),

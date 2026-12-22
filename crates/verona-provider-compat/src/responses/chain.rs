@@ -199,7 +199,7 @@ impl<'a> Turn<'a> {
             let response = conversation.send(&lowered, cancel).await?;
             let decoder = StreamDecoder::new()
                 .with_provider(&lowered.adapter.id)
-                .with_request_id(response.request_id().map(str::to_owned));
+                .with_request_id(response.request_id().cloned());
             Ok::<_, ProviderError>(response.decode_turn(decoder, move |socket, result| {
                 conversation.socket = Some(socket);
                 conversation.prefix = completed(request, reply, result);
