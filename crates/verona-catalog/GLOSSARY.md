@@ -55,7 +55,7 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   Messages API accepts from each Claude model: its reasoning capabilities,
   assistant prefill, forced tool choice, `system` messages, manual
   interleaving, the default effort and the effort cap with thinking off. A
-  model no platform serves has no entry.
+  model can leave the table once no route Verona supports can call it.
 - **Reasoning capabilities**: `Reasoning`, with `ThinkingModes` and
   `EffortLevels` (`crates/verona-catalog/src/anthropic.rs`), the Messages
   thinking and effort settings a Claude model accepts, read from its model
