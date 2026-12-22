@@ -7730,6 +7730,7 @@ dependencies = [
  "verona-log",
  "verona-model",
  "verona-process",
+ "verona-testkit",
  "verona-tools",
  "verona-types",
 ]
@@ -8138,6 +8139,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "verona-process",
+ "verona-testkit",
  "verona-tools",
  "verona-types",
 ]

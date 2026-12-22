@@ -8,6 +8,8 @@
 
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
+#[cfg(unix)]
+use verona_testkit::executable::write_executable;
 
 #[path = "fixtures/permission_rules.rs"]
 mod permission_rules;
@@ -66,11 +68,8 @@ impl Project {
 
     #[cfg(unix)]
     fn marker_program(&self, name: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-
         let path = self.root.join(name);
-        self.write(name, "#!/bin/sh\n: > \"$0.ran\"\nexit 1\n");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&path, "#!/bin/sh\n: > \"$0.ran\"\nexit 1\n").unwrap();
         path
     }
 
