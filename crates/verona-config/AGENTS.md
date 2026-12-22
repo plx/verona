@@ -25,7 +25,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `Config::section_table` and from every warning or error about an unknown
   key. For a wrong value, take the source through `Source::for_value_at`.
 - Only "not found" becomes absence. Propagate `ProjectSource::infer` errors,
-  so an unreadable `.git/config` cannot silently move the project's storage.
+  so an unreadable `.git/config` cannot move the project's storage.
 - Settings a repository must not control come from `Config::host_settings`,
   and settings that run a command or start a server from
   `Config::execution_settings`. Only the host calls `set_workspace_trusted`.
@@ -42,8 +42,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Keep each provider override as a parsed `HttpEndpoint<ApiRoot>` or its
   error. Apply the caller's policy with `EnvSnapshot::base_url` and discard
   rejected values.
-- `Debug` for a type that holds settings or raw environment values shows
-  keys, variable names and sources, never a value.
+- `Debug` of settings or raw environment values shows keys, names and
+  sources, never a value.
 
 ## Types
 
