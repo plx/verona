@@ -94,6 +94,29 @@ fn a_timeout_kills_a_grandchild_and_keeps_the_output() {
 }
 
 #[test]
+fn a_stopped_command_is_still_running() {
+    let error = run(
+        sh("kill -STOP $$; echo resumed"),
+        Some(Duration::from_millis(300)),
+    )
+    .expect_err("times out");
+    assert!(matches!(error, RunError::TimedOut { .. }), "{error:?}");
+
+    // Without a timeout, the run waits until another process resumes it.
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let resumed = dir.path().join("resumed");
+    let mut command = sh(r#"
+        (sleep 0.5; touch "$RESUMED"; kill -CONT $$) &
+        kill -STOP $$
+        [ -e "$RESUMED" ] && echo resumed
+    "#);
+    command.env("RESUMED", &resumed);
+    let output = run(command, None).expect("run");
+    assert!(output.status.success(), "{:?}", output.status);
+    assert_eq!(output.stdout, b"resumed\n");
+}
+
+#[test]
 fn a_zero_timeout_still_kills_the_command() {
     let started = Instant::now();
     let error = run(sh("sleep 30"), Some(Duration::ZERO)).expect_err("times out");

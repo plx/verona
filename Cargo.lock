@@ -7519,6 +7519,7 @@ dependencies = [
  "verona-mcp",
  "verona-model",
  "verona-permissions",
+ "verona-process",
  "verona-prompt",
  "verona-protocol",
  "verona-provider",
