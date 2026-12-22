@@ -100,7 +100,8 @@ dependencies for `verona-types` and for the two pure crates.
   [owner search](.agents/skills/verona-coherence/SKILL.md) with
   `just owners <term>` and search by behavior too.
 - A PR that adds, moves, renames or retires a type in the glossary's Types
-  table updates its row in the same PR.
+  table updates its row in the same PR. A PR that moves or deletes a file
+  updates each glossary that names it.
 - Never copy a definition from another crate. Move it down instead.
 - Use `verona_types::layout` for shared path components. Keep the Git
   remote suffix separate from the checkout marker. Codex and each
@@ -128,7 +129,9 @@ dependencies for `verona-types` and for the two pure crates.
   boundary. Convert on input and check narrowing on output.
   #939 covers spill counts and #969 covers role context limits and
   Gemini cap checks.
-- Convert a wire mirror of a type with one `From` impl, not field by field.
+- Convert a wire mirror in one place whose match names every variant, not
+  field by field: a `From` impl where the orphan rule allows one, otherwise
+  one function in the crate that converts.
 - A secret never sits in a `String` field, or a collection of strings, of a
   type that derives `Debug`.
 - Use `#[non_exhaustive]` only on types that Rust code outside the workspace
