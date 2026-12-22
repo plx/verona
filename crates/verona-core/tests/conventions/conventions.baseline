@@ -7,9 +7,6 @@ R1.id	crates/verona-catalog/src/anthropic.rs	fn base_model_id.model	1
 R1.id	crates/verona-catalog/src/family.rs	impl ModelFamily::fn select.model	1
 R1.id	crates/verona-catalog/src/model.rs	enum CatalogError::InvalidModel.model	1
 R1.id	crates/verona-catalog/src/model.rs	enum CatalogError::InvalidModel.provider	1
-R1.id	crates/verona-content/src/block.rs	impl ProviderBinding::fn model.model	1
-R1.id	crates/verona-content/src/block.rs	impl ProviderBinding::fn readable_by.model	1
-R1.id	crates/verona-content/src/block.rs	struct ProviderBinding.model	1
 R1.id	crates/verona-core/src/decisions/shadow/export.rs	struct Dataset.model	1
 R1.id	crates/verona-decision/src/eval/input.rs	struct Input.session_id	1
 R1.id	crates/verona-decision/src/eval/run.rs	struct Identity.model	1
@@ -19,9 +16,6 @@ R1.id	crates/verona-decision/src/local.rs	struct LocalConfig.model	1
 R1.id	crates/verona-decision/src/subq/wire.rs	struct Response.model	1
 R1.id	crates/verona-decision/src/system_one.rs	fn request.model	1
 R1.id	crates/verona-decision/src/system_one.rs	struct Request.model	1
-R1.id	crates/verona-provider-anthropic/src/lower.rs	enum Violation::AssistantPrefill.model	1
-R1.id	crates/verona-provider-anthropic/src/lower.rs	enum Violation::ForcedToolChoice.model	1
-R1.id	crates/verona-provider-anthropic/src/lower.rs	enum Violation::UnsupportedReasoning.model	1
 R1.id	crates/verona-provider-anthropic/src/lower.rs	impl ModelRules::fn for_model.model	1
 R1.id	crates/verona-provider-anthropic/src/lower/media.rs	fn support.model	1
 R1.id	crates/verona-provider-anthropic/src/lower/reasoning.rs	fn supported.model	1
@@ -35,20 +29,12 @@ R1.id	crates/verona-provider-cloud/src/azure.rs	struct Target.model	1
 R1.id	crates/verona-provider-compat/src/chat/decode.rs	struct Chunk.model	1
 R1.id	crates/verona-provider-compat/src/gemini/lower.rs	fn reasoning_supported.model	1
 R1.id	crates/verona-provider-compat/src/gemini/lower.rs	fn thinking.model	1
-R1.id	crates/verona-provider-compat/src/gemini/lower/content.rs	impl History::fn item.model	1
-R1.id	crates/verona-provider-compat/src/gemini/stream.rs	struct Decoder.model	1
-R1.id	crates/verona-provider-openai/src/lower.rs	fn lower_item.model	1
 R1.id	crates/verona-provider-openai/src/lower/search.rs	fn supported.model	1
 R1.id	crates/verona-provider-openai/src/wire.rs	struct Body.model	1
-R1.id	crates/verona-provider/src/event.rs	enum ProviderEvent::ResponseStart.model	1
-R1.id	crates/verona-provider/src/event.rs	struct DecodedResponse.model	1
 R1.id	crates/verona-store/src/catalog.rs	struct RawSession.session_id	1
-R1.id	crates/verona-testkit/src/scripted.rs	impl Turn::fn model.model	1
-R1.id	crates/verona-testkit/src/scripted.rs	struct Turn.model	1
 R1.id	crates/verona-tokens/src/ctok.rs	impl ClaudeEstimator::fn for_model.model	1
 R1.id	crates/verona-tokens/src/estimator.rs	impl EstimatorRegistry::fn estimator_for.model	1
 R1.id	crates/verona-tokens/src/estimator.rs	impl EstimatorRegistry::fn family_for.model	1
-R1.id	crates/verona-tokens/src/estimator.rs	struct CountRequest.model	1
 R1.id	crates/verona-tokens/src/tiktoken.rs	impl TiktokenEstimator::fn for_model.model	1
 R1.id	crates/verona-tools-patch/src/selection.rs	impl EditPolicy::fn select.model	1
 R1.id	crates/verona-tools-web/src/search.rs	fn claude_search.model	1

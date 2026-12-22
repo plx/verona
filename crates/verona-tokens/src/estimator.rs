@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use verona_types::{AdapterId, BaselineTokens};
+use verona_types::{AdapterId, BaselineTokens, ModelId};
 
 use crate::heuristic::HeuristicEstimator;
 
@@ -127,10 +127,10 @@ pub struct CountMessage {
 /// drift check (`crates/verona-tokens/tests/token_drift.rs`), which sends
 /// fixed messages to a provider's count endpoint through
 /// [`TokenEstimator::count_request`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountRequest {
     /// The provider's model id.
-    pub model: String,
+    pub model: ModelId,
     /// The system prompt, if any.
     pub system: Option<String>,
     /// The conversation, oldest first.
@@ -486,7 +486,12 @@ mod tests {
     #[test]
     fn default_request_count_is_unsupported() {
         let est = PerChar::new(TokenizerFamily::from_static("c"));
-        let request = CountRequest::default();
+        let request = CountRequest {
+            model: "claude-opus-4-7".into(),
+            system: None,
+            messages: vec![],
+            tools: vec![],
+        };
         let result = futures::executor::block_on(est.count_request(&request));
         assert!(matches!(result, Ok(None)));
     }

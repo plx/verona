@@ -13,7 +13,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent},
 };
-use verona_types::{BilledTokens, BlockIndex, GOOGLE_NAMESPACE, ProviderRequestId};
+use verona_types::{BilledTokens, BlockIndex, GOOGLE_NAMESPACE, ModelId, ProviderRequestId};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,7 +111,7 @@ impl Tokens {
 
 pub(super) struct Decoder {
     request_id: Option<ProviderRequestId>,
-    model: String,
+    model: ModelId,
     request_hash: blake3::Hash,
     calls: BTreeSet<String>,
     tokens: Tokens,
@@ -126,7 +126,7 @@ impl Decoder {
     pub(super) fn new(request: &LoweredRequest, request_id: Option<ProviderRequestId>) -> Self {
         Self {
             request_id,
-            model: request.model.as_str().to_owned(),
+            model: request.model.clone(),
             request_hash: blake3::hash(&request.body),
             calls: BTreeSet::new(),
             tokens: Tokens::default(),
@@ -177,7 +177,7 @@ impl Decoder {
             }),
             binding: Some(ProviderBinding::model(
                 GOOGLE_NAMESPACE.clone(),
-                &self.model,
+                self.model.clone(),
             )),
             ..ReasoningBlock::default()
         };
@@ -327,7 +327,7 @@ impl SseDecoder for Decoder {
             self.started = true;
             events.push(ProviderEvent::ResponseStart {
                 response_id: chunk.response_id,
-                model: chunk.model_version,
+                model: chunk.model_version.map(ModelId::from),
             });
         }
         let mut finish = None;
@@ -397,7 +397,6 @@ impl SseDecoder for Decoder {
 mod tests {
     use super::*;
     use verona_provider::adapter::{AdapterInfo, SourceMap};
-    use verona_types::ModelId;
 
     fn thought(text: &str) -> SseEvent {
         let part = json!({"text": text, "thought": true});

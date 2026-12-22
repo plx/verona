@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use verona_types::time::Timestamp;
-use verona_types::{Blake3Digest, Usd};
+use verona_types::{Blake3Digest, ModelId, Usd};
 
 use super::policy::{Policy, Strategy};
 use super::{Corpus, EvalError, Split, valid_id};
@@ -434,7 +434,7 @@ pub struct Observation<Id = String> {
     /// Complete normalized answer, or no distribution on failure.
     pub response: Option<DecisionResponse>,
     /// Returned label if reported.
-    pub returned_model: Option<String>,
+    pub returned_model: Option<ModelId>,
     /// Request attempts including retry details, without credentials.
     pub attempts: Vec<serde_json::Value>,
     /// Provider-reported usage.
@@ -560,7 +560,7 @@ impl<Id> Observation<Id> {
     ) -> Result<Self, serde_json::Error> {
         let mut record = Self::empty(id.to_owned(), Status::Answered);
         record.elapsed = evidence.elapsed;
-        record.returned_model = evidence.returned_model;
+        record.returned_model = evidence.returned_model.map(ModelId::from);
         record.wire = evidence.wire;
         if let Some(usage) = evidence.usage {
             record.tokens = Some((usage.input_tokens, usage.output_tokens));

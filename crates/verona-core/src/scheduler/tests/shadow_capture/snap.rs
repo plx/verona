@@ -138,7 +138,7 @@ async fn replay(deny: bool, returned: &str) -> shadow::Evaluation {
     }
 
     let obs = &evaluation.observations[&job.id];
-    assert_eq!(obs.returned_model.as_deref(), Some(returned));
+    assert_eq!(obs.returned_model, Some(returned.into()));
     assert_eq!(obs.tokens, Some((217, 0)));
     assert_eq!(obs.attempts.len(), 1);
     assert_eq!(obs.attempts[0]["status"], 200);

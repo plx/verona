@@ -35,7 +35,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_types::{
-    BindingNamespace, MediaType, ProviderFileId, ReasoningItemId, ServerToolCallId, ToolCallId,
+    BindingNamespace, MediaType, ModelId, ProviderFileId, ReasoningItemId, ServerToolCallId,
+    ToolCallId,
 };
 
 /// One unit of canonical content.
@@ -182,7 +183,7 @@ pub struct ProviderBinding {
     pub provider: BindingNamespace,
     /// The model that produced the block, when only that model can read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub model: Option<ModelId>,
 }
 
 impl ProviderBinding {
@@ -197,7 +198,7 @@ impl ProviderBinding {
 
     /// A binding to one model of `provider`.
     #[must_use]
-    pub fn model(provider: impl Into<BindingNamespace>, model: impl Into<String>) -> Self {
+    pub fn model(provider: impl Into<BindingNamespace>, model: impl Into<ModelId>) -> Self {
         Self {
             provider: provider.into(),
             model: Some(model.into()),
@@ -209,8 +210,8 @@ impl ProviderBinding {
     /// This checks only the reader. Whether the block is still in its original
     /// entry and epoch is the caller's half of the rule.
     #[must_use]
-    pub fn readable_by(&self, provider: &BindingNamespace, model: &str) -> bool {
-        &self.provider == provider && self.model.as_deref().is_none_or(|bound| bound == model)
+    pub fn readable_by(&self, provider: &BindingNamespace, model: &ModelId) -> bool {
+        &self.provider == provider && self.model.as_ref().is_none_or(|bound| bound == model)
     }
 }
 
@@ -926,6 +927,19 @@ mod tests {
     }
 
     #[test]
+    fn recorded_bindings_keep_their_bytes() {
+        for json in [
+            r#"{"type":"reasoning","binding":{"provider":"anthropic"}}"#,
+            r#"{"type":"reasoning","binding":{"provider":"anthropic","model":"claude-opus-5-5"}}"#,
+            r#"{"type":"reasoning","binding":{"provider":"openai","model":""}}"#,
+            r#"{"type":"opaque","provider":"openai","raw":{},"binding":{"provider":"openai","model":" Ω:\n\"/7 "}}"#,
+        ] {
+            let block: ContentBlock = serde_json::from_str(json).expect("a recorded block loads");
+            assert_eq!(serde_json::to_string(&block).expect("serialize"), json);
+        }
+    }
+
+    #[test]
     fn recorded_media_types_keep_their_bytes() {
         let recorded = [
             r#"{"type":"image","source":{"kind":"base64","media_type":"image/PNG","data":"iVBORw0KGgo="}}"#,
@@ -986,12 +1000,14 @@ mod tests {
 
     #[test]
     fn binding_readers() {
+        let opus = ModelId::new("claude-opus-5-5");
         let any_model = ProviderBinding::provider("anthropic");
-        assert!(any_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, "claude-opus-5-5"));
-        assert!(!any_model.readable_by(&verona_types::OPENAI_NAMESPACE, "claude-opus-5-5"));
+        assert!(any_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, &opus));
+        assert!(!any_model.readable_by(&verona_types::OPENAI_NAMESPACE, &opus));
 
-        let one_model = ProviderBinding::model("anthropic", "claude-opus-5-5");
-        assert!(one_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, "claude-opus-5-5"));
-        assert!(!one_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, "claude-sonnet-5-5"));
+        let one_model = ProviderBinding::model("anthropic", opus.clone());
+        assert!(one_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, &opus));
+        let sonnet = ModelId::new("claude-sonnet-5-5");
+        assert!(!one_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, &sonnet));
     }
 }

@@ -200,7 +200,7 @@ async fn replay_exact_prepared_bytes_through_key_and_sdk_authentication() {
             usize::from(with_identity)
         );
         assert!(response.is_complete());
-        assert_eq!(response.model.as_deref(), Some("gpt-fixture-snapshot"));
+        assert_eq!(response.model, Some("gpt-fixture-snapshot".into()));
         assert_eq!(response.stop, Some(StopReason::EndTurn));
         assert_eq!(response.blocks.last(), Some(&ContentBlock::text("42")));
         // Responses includes the four cached tokens in its input total.

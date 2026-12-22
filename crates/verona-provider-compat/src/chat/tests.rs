@@ -134,7 +134,7 @@ async fn streams_parallel_tool_calls_and_trailing_usage_over_the_shared_transpor
     assert_eq!(sent["stream_options"]["include_usage"], true);
     assert!(!sent.to_string().contains("fixture-"));
     assert_eq!(output.stop, Some(StopReason::ToolUse));
-    assert_eq!(output.model.as_deref(), Some("returned"));
+    assert_eq!(output.model, Some("returned".into()));
     assert_eq!(output.usage.input_tokens, Some(BilledTokens::new(10)));
     assert_eq!(output.usage.cache_read_tokens, Some(BilledTokens::new(3)));
     assert_eq!(output.usage.output_tokens, Some(BilledTokens::new(5)));

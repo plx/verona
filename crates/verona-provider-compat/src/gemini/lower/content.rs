@@ -14,7 +14,7 @@ use verona_provider::{
     error::LowerError,
     request::{CanonicalRequest, Provenance, RequestItem},
 };
-use verona_types::{MediaType, ToolCallId};
+use verona_types::{MediaType, ModelId, ToolCallId};
 
 use super::{Evidence, unsupported};
 use crate::gemini::{GENERATED_ID, valid_function};
@@ -231,7 +231,7 @@ impl History {
     fn item(
         &mut self,
         item: &RequestItem,
-        model: &str,
+        model: &ModelId,
         evidence: &mut Evidence,
     ) -> Result<(), LowerError> {
         let source = &item.source;
@@ -311,7 +311,7 @@ pub(super) fn contents(
         ..History::default()
     };
     for item in &request.items {
-        history.item(item, request.model.as_str(), evidence)?;
+        history.item(item, &request.model, evidence)?;
     }
     if history.rows.is_empty() || !history.pending.is_empty() {
         return Err(unsupported("empty or incomplete Gemini conversation"));

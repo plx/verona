@@ -91,7 +91,7 @@ use verona_provider::request::{
     RequestItem, RequestSourceRef, ToolChoice, ToolSpec,
 };
 use verona_types::{
-    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, BilledTokens, ReasoningEffort, ToolCallId,
+    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, BilledTokens, ModelId, ReasoningEffort, ToolCallId,
 };
 
 use crate::wire::{
@@ -174,7 +174,7 @@ pub enum Violation {
     #[error("{model} does not accept a forced tool choice")]
     ForcedToolChoice {
         /// The model.
-        model: String,
+        model: ModelId,
     },
     /// The tool choice is `Required` or names a tool while reasoning has a
     /// token budget. The API rejects forced tool use with manual extended
@@ -188,7 +188,7 @@ pub enum Violation {
         /// The last item.
         at: RequestSourceRef,
         /// The model.
-        model: String,
+        model: ModelId,
     },
     /// A tool result follows other content in its user message. Tool results
     /// must come first.
@@ -293,7 +293,7 @@ pub enum Violation {
     #[error("{model}: {problem}")]
     UnsupportedReasoning {
         /// Selected deployment.
-        model: String,
+        model: ModelId,
         /// The rejected setting.
         problem: &'static str,
     },
@@ -530,8 +530,8 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn model(&self) -> &'a str {
-        self.request.model.as_str()
+    fn model(&self) -> &'a ModelId {
+        &self.request.model
     }
 
     fn run(mut self) -> Result<LoweredRequest, Rejection> {
@@ -756,7 +756,7 @@ impl<'a> Lowering<'a> {
         };
         if !self.rules.forced_tool_choice {
             self.violations.push(Violation::ForcedToolChoice {
-                model: self.model().to_owned(),
+                model: self.model().clone(),
             });
         }
         Some(forced)
@@ -807,7 +807,7 @@ impl<'a> Lowering<'a> {
                     display,
                 })
         } else if display.is_none()
-            && Reasoning::for_model(self.model())
+            && Reasoning::for_model(self.model().as_str())
                 .is_some_and(|profile| profile.modes == ThinkingModes::Manual)
         {
             None
@@ -839,7 +839,7 @@ impl<'a> Lowering<'a> {
     fn intended_role(&self, item: &RequestItem) -> ItemRole {
         if self.inline_tools
             && self.rules.system_messages
-            && self.model().starts_with("claude-")
+            && self.model().as_str().starts_with("claude-")
             && item
                 .tool_load
                 .as_ref()
@@ -1344,7 +1344,7 @@ impl<'a> Lowering<'a> {
         {
             self.violations.push(Violation::AssistantPrefill {
                 at: source(*origin),
-                model: self.model().to_owned(),
+                model: self.model().clone(),
             });
         }
     }

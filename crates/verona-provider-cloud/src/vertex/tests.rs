@@ -180,7 +180,7 @@ async fn exchange(model: &str, operation: &str, call: &str, answer: &str) {
         assert_eq!(value["tools"][0]["functionDeclarations"][0]["name"], "read");
     }
     let reply = send(&client, first.clone()).await.expect("call response");
-    assert_eq!(reply.model.as_deref(), Some(model));
+    assert_eq!(reply.model, Some(model.into()));
     assert_eq!(reply.stop, Some(StopReason::ToolUse));
     assert_eq!(reply.usage.input_tokens, Some(BilledTokens::new(40)));
     assert_eq!(reply.usage.output_tokens, Some(BilledTokens::new(10)));
