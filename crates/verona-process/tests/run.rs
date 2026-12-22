@@ -102,11 +102,12 @@ fn a_stopped_command_is_still_running() {
     .expect_err("times out");
     assert!(matches!(error, RunError::TimedOut { .. }), "{error:?}");
 
-    // Without a timeout, the run waits until another process resumes it.
+    // Without a timeout, the run waits until another process resumes it. That
+    // process keeps trying, in case the shell stops only after the first try.
     let dir = tempfile::tempdir().expect("scratch dir");
     let resumed = dir.path().join("resumed");
     let mut command = sh(r#"
-        (sleep 0.5; touch "$RESUMED"; kill -CONT $$) &
+        (sleep 0.5; touch "$RESUMED"; while kill -CONT $$; do sleep 0.1; done) &
         kill -STOP $$
         [ -e "$RESUMED" ] && echo resumed
     "#);

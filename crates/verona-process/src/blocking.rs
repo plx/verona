@@ -7,7 +7,7 @@
 use std::any::Any;
 use std::fmt;
 use std::io::{self, Read};
-use std::process::{Command, Output};
+use std::process::{Command, ExitStatus, Output};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ use process_wrap::std::{ChildWrapper, CommandWrap};
 
 #[cfg(unix)]
 use crate::running::process_id;
-use crate::running::{RUNS, Runs};
+use crate::running::{RUNS, Running, Runs};
 
 /// How long capture keeps reading after the process tree has ended. Pipes
 /// normally close at once; this bounds the wait when a process that left the
@@ -148,19 +148,10 @@ fn run_among(runs: &Runs, command: Command, timeout: Option<Duration>) -> Result
     let (mut child, running) = runs.start(&mut command).map_err(RunError::Spawn)?;
 
     let watched = watch(child.as_mut(), deadline);
-    // Kill what is left of the tree whether or not the main process exited
-    // on its own, so a background job stops and closes the pipes it holds.
-    // An empty tree is not an error.
-    let _ = child.start_kill();
-    // The tree is killed, so `stop_runs` need not see it, and must not once
-    // the main process is reaped: another group could then get its ID.
-    drop(running);
-    let status = child.wait();
+    // End the tree whether or not that failed.
+    let status = end(child, running);
     let (stdout, stderr, exited) = watched.map_err(RunError::Io)?;
     let status = status.map_err(RunError::Io)?;
-    // The tree is gone and the main process reaped. Remove the kill-on-drop
-    // layer so dropping the child does not signal the group again.
-    drop(child.into_inner());
 
     let until = Instant::now() + DRAIN_GRACE;
     let output = Output {
@@ -172,6 +163,22 @@ fn run_among(runs: &Runs, command: Command, timeout: Option<Duration>) -> Result
         (false, Some(timeout)) => Err(RunError::TimedOut { timeout, output }),
         _ => Ok(output),
     }
+}
+
+/// Kill what is left of `child`'s tree, reap its main process and return its
+/// status. Nothing signals the group once the main process is reaped, because
+/// another group could then get its ID.
+fn end(mut child: Box<dyn ChildWrapper>, running: Running<'_>) -> io::Result<ExitStatus> {
+    // Kill whether or not the main process exited on its own, so a background
+    // job stops and closes the pipes it holds. An empty tree is not an error.
+    let _ = child.start_kill();
+    // The tree is killed, so `stop_runs` need not see it any more.
+    drop(running);
+    let status = child.wait();
+    // Remove the kill-on-drop layer, so that dropping the child does not
+    // signal the group again.
+    drop(child.into_inner());
+    status
 }
 
 /// Capture `child`'s output and wait for its main process to exit until
@@ -457,7 +464,69 @@ fn read_into(
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
+    use process_wrap::std::{CommandWrapper, KillOnDrop, ProcessGroup};
+
     use super::*;
+
+    /// The commands of [`ending_a_command_never_signals_its_group_after_the_reap`],
+    /// which its [`Spy`] also reads.
+    static SPIED: Runs = Runs::new();
+
+    /// Notes how a command's group is signalled and reaped.
+    #[derive(Clone, Debug, Default)]
+    struct Spy(Arc<Mutex<Vec<&'static str>>>);
+
+    impl Spy {
+        fn note(&self, event: &'static str) {
+            self.0.lock().expect("notes").push(event);
+        }
+    }
+
+    impl CommandWrapper for Spy {
+        fn wrap_child(
+            &mut self,
+            child: Box<dyn ChildWrapper>,
+            _core: &CommandWrap,
+        ) -> io::Result<Box<dyn ChildWrapper>> {
+            Ok(Box::new(SpiedChild {
+                inner: child,
+                spy: self.clone(),
+            }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct SpiedChild {
+        inner: Box<dyn ChildWrapper>,
+        spy: Spy,
+    }
+
+    impl ChildWrapper for SpiedChild {
+        fn inner(&self) -> &dyn ChildWrapper {
+            self.inner.as_ref()
+        }
+
+        fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
+            self.inner.as_mut()
+        }
+
+        fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
+            self.inner
+        }
+
+        fn start_kill(&mut self) -> io::Result<()> {
+            self.spy.note("kill");
+            self.inner.start_kill()
+        }
+
+        fn wait(&mut self) -> io::Result<ExitStatus> {
+            self.spy.note(match SPIED.recorded() {
+                0 => "reap",
+                _ => "reap while recorded",
+            });
+            self.inner.wait()
+        }
+    }
 
     #[expect(
         clippy::disallowed_methods,
@@ -483,6 +552,23 @@ mod tests {
     }
 
     #[test]
+    fn ending_a_command_never_signals_its_group_after_the_reap() {
+        let spy = Spy::default();
+        let mut command = CommandWrap::from(sh("sleep 30"));
+        command
+            .wrap(ProcessGroup::leader())
+            .wrap(spy.clone())
+            .wrap(KillOnDrop);
+        let (child, running) = SPIED.start(&mut command).expect("start");
+        assert_eq!(SPIED.recorded(), 1);
+        let status = end(child, running).expect("end");
+        assert!(!status.success());
+        // Neither `stop_runs` nor dropping the child can signal the group
+        // after the reap.
+        assert_eq!(*spy.0.lock().expect("notes"), ["kill", "reap"]);
+    }
+
+    #[test]
     #[expect(
         clippy::disallowed_methods,
         reason = "the test gives a wait on a real process a deadline on std's clock"
@@ -491,7 +577,7 @@ mod tests {
         for deadline in [None, Some(Instant::now() + Duration::from_secs(10))] {
             let runs = Runs::new();
             let mut command = CommandWrap::from(sh("exit 3"));
-            command.wrap(process_wrap::std::ProcessGroup::leader());
+            command.wrap(ProcessGroup::leader());
             let (mut child, running) = runs.start(&mut command).expect("start");
             assert!(wait_until(child.as_mut(), deadline).expect("wait"));
             // The process still holds its ID, so the recorded group cannot
