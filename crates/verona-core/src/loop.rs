@@ -420,12 +420,14 @@ fn oauth_failure(error: &verona_credentials::oauth::OAuthError) -> ProviderError
     use verona_credentials::oauth::OAuthError;
     use verona_provider::error::ErrorDetail;
     match error {
-        OAuthError::Transport => {
-            ProviderError::Network(ErrorDetail::new("OAuth connection failed"))
-        }
-        OAuthError::Unavailable => {
-            ProviderError::Server(ErrorDetail::new("OAuth issuer temporarily unavailable"))
-        }
+        OAuthError::Transport => ProviderError::Network {
+            detail: ErrorDetail::new("OAuth connection failed"),
+            should_retry: None,
+        },
+        OAuthError::Unavailable => ProviderError::Server {
+            detail: ErrorDetail::new("OAuth issuer temporarily unavailable"),
+            should_retry: None,
+        },
         OAuthError::Expired | OAuthError::Refresh | OAuthError::Denied => ProviderError::Auth(
             ErrorDetail::new("OAuth authorization expired or was rejected; sign in again"),
         ),
@@ -1288,10 +1290,9 @@ impl AgentLoop {
             .wait(&mut self.session, Some(invocation), refresh)
             .await
             .ok_or(ProviderError::Cancelled)?
-            .map_err(|_| {
-                ProviderError::Server(verona_provider::error::ErrorDetail::new(
-                    "OAuth credential worker stopped",
-                ))
+            .map_err(|_| ProviderError::Server {
+                detail: verona_provider::error::ErrorDetail::new("OAuth credential worker stopped"),
+                should_retry: None,
             })?
             .map_err(|error| oauth_failure(&error))?
             .ok_or_else(|| {
@@ -2882,7 +2883,13 @@ mod tests {
                 Turn::new()
                     .text("Partial answer")
                     .chunking(verona_testkit::scripted::Chunking::chars(4))
-                    .interrupt_after(3, ProviderError::Network(ErrorDetail::new("reset"))),
+                    .interrupt_after(
+                        3,
+                        ProviderError::Network {
+                            detail: ErrorDetail::new("reset"),
+                            should_retry: None,
+                        },
+                    ),
             ),
             10,
         );

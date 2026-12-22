@@ -393,7 +393,7 @@ enum Ending {
 /// let calling = Turn::new().tool_call("call_1", "list", json!({"path": "."}));
 /// let cut_short = Turn::new()
 ///     .text("Half an ans")
-///     .fail(ProviderError::Network(ErrorDetail::new("reset")));
+///     .fail(ProviderError::Network { detail: ErrorDetail::new("reset"), should_retry: None });
 /// let rejected = Turn::error(ProviderError::Overloaded {
 ///     detail: ErrorDetail::new("busy"),
 ///     retry_after: None,
@@ -1336,7 +1336,10 @@ mod tests {
     }
 
     fn network() -> ProviderError {
-        ProviderError::Network(ErrorDetail::new("connection reset"))
+        ProviderError::Network {
+            detail: ErrorDetail::new("connection reset"),
+            should_retry: None,
+        }
     }
 
     #[test]

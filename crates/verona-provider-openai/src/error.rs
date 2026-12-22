@@ -128,7 +128,10 @@ pub(crate) fn classify(
             response.retry_after,
             response.should_retry,
         ),
-        None => ProviderError::Server(detail),
+        None => ProviderError::Server {
+            detail,
+            should_retry: None,
+        },
     }
 }
 
@@ -230,8 +233,11 @@ mod tests {
             (529, "overloaded"),
         ] {
             let body = json!({"error": {"type": "invalid_request_error"}});
-            let (_, error, _) = rejected(status, None, &body);
-            assert_eq!(error.kind(), kind, "{status}");
+            for should_retry in [None, Some(false)] {
+                let (_, error, _) = rejected(status, should_retry, &body);
+                assert_eq!(error.kind(), kind, "{status} {should_retry:?}");
+                assert_eq!(error.is_retryable(), should_retry.is_none(), "{status}");
+            }
         }
     }
 }

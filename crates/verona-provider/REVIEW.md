@@ -21,9 +21,9 @@ every adapter builds on.
   adapter, through `ProviderError::from_status` (`src/error.rs`), which also
   applies `x-should-retry`. An adapter lists its refinements in its module
   docs and tests every other status against the default. One that builds
-  `RateLimited` or `Overloaded` passes the header on, unless its provider
-  documents none, as for Bedrock. The PR lists each error whose retry class
-  changes.
+  `RateLimited`, `Overloaded`, `Network` or `Server` from a rejected
+  response passes the header on, unless its provider documents none, as for
+  Bedrock. The PR lists each error whose retry class changes.
 - What verona-core stores for each invocation still reads: the serde form
   of `AdapterInfo`, `SourceMap`, `Transformation`, and `DecodedResponse`
   with `Usage`, `StopReason` and `RawEvent`

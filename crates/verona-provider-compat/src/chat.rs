@@ -311,6 +311,9 @@ fn classify(
             response.retry_after,
             response.should_retry,
         ),
-        (_, None) => ProviderError::Server(detail),
+        (_, None) => ProviderError::Server {
+            detail,
+            should_retry: None,
+        },
     }
 }

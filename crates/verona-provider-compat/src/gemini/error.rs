@@ -29,7 +29,10 @@ pub(super) fn terminal(reason: &str, request_id: Option<&str>) -> Option<Provide
         )),
         "PUP_LIMITED_DISABLED" => ProviderError::Auth(detail("Gemini account restricted")),
         "MALFORMED_RESPONSE" | "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" => {
-            ProviderError::Server(detail("Gemini returned an invalid candidate"))
+            ProviderError::Server {
+                detail: detail("Gemini returned an invalid candidate"),
+                should_retry: None,
+            }
         }
         _ => return None,
     })
@@ -119,13 +122,19 @@ pub(super) fn response(
         {
             ProviderError::ContextTooLong(detail)
         }
-        (_, Some("DEADLINE_EXCEEDED")) => ProviderError::Network(detail),
+        (_, Some("DEADLINE_EXCEEDED")) => ProviderError::Network {
+            detail,
+            should_retry,
+        },
         (_, Some("INVALID_ARGUMENT" | "NOT_FOUND" | "FAILED_PRECONDITION")) => {
             ProviderError::InvalidRequest(detail)
         }
         _ => match status {
             Some(status) => ProviderError::from_status(status, detail, retry_after, should_retry),
-            None => ProviderError::Server(detail),
+            None => ProviderError::Server {
+                detail,
+                should_retry: None,
+            },
         },
     }
 }

@@ -47,9 +47,10 @@
 //! [shared default](verona_provider::error#status-mapping), which also
 //! follows the response's `x-should-retry` header, as the API's
 //! [documentation](https://platform.claude.com/docs/en/api/errors#retries)
-//! asks. So an `api_error` with `x-should-retry: false` is not retried. A
-//! stream's `error` event has no status of its own, so when its type does not
-//! decide it is [`Server`](ProviderError::Server).
+//! asks. So an `api_error` with `x-should-retry: false` is still
+//! [`Server`](ProviderError::Server) but is not retried. A stream's `error`
+//! event has no status of its own, so when its type does not decide it is
+//! [`Server`](ProviderError::Server).
 //!
 //! The header does not change the variant that a type decides. A
 //! `rate_limit_error` or an `overloaded_error` carries the header, so with
@@ -296,8 +297,8 @@ pub(crate) enum Class {
 }
 
 impl Class {
-    /// The error of this class. Only rate limits and overloads carry
-    /// `retry_after` and `should_retry`.
+    /// The error of this class. Only the retryable classes carry
+    /// `should_retry`, and only rate limits and overloads `retry_after`.
     pub(crate) fn error(
         self,
         detail: ErrorDetail,
@@ -318,7 +319,10 @@ impl Class {
             },
             Self::ContextTooLong => ProviderError::ContextTooLong(detail),
             Self::InvalidRequest => ProviderError::InvalidRequest(detail),
-            Self::Server => ProviderError::Server(detail),
+            Self::Server => ProviderError::Server {
+                detail,
+                should_retry,
+            },
         }
     }
 }
@@ -637,6 +641,9 @@ mod tests {
             (500, "timeout_error"),
             (409, "conflict_error"),
         ] {
+            let mut failed = response(status, api_body(kind, "x"));
+            failed.should_retry = Some(false);
+            assert_eq!(map_status_error(&failed).kind(), "server", "{kind}");
             assert!(retried(status, kind, None), "{kind}");
             assert!(retried(status, kind, Some(true)), "{kind}");
             assert!(!retried(status, kind, Some(false)), "{kind}");

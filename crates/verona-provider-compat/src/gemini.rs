@@ -12,8 +12,7 @@
 //!   key, which Google sends as an `INVALID_ARGUMENT`, are
 //!   [`Auth`](ProviderError::Auth).
 //! - `RESOURCE_EXHAUSTED` is [`RateLimited`](ProviderError::RateLimited) and
-//!   `UNAVAILABLE` is [`Overloaded`](ProviderError::Overloaded). With
-//!   `x-should-retry: false` neither is retried.
+//!   `UNAVAILABLE` is [`Overloaded`](ProviderError::Overloaded).
 //! - A message saying that the input token count exceeds the limit is
 //!   [`ContextTooLong`](ProviderError::ContextTooLong), unless the status is
 //!   429 or 503.
@@ -21,6 +20,10 @@
 //!   ran out of time, as when the client's own timeout ends it.
 //! - `INVALID_ARGUMENT`, `NOT_FOUND` and `FAILED_PRECONDITION` are
 //!   [`InvalidRequest`](ProviderError::InvalidRequest).
+//!
+//! With `x-should-retry: false`, a rejected request with
+//! `RESOURCE_EXHAUSTED`, `UNAVAILABLE` or `DEADLINE_EXCEEDED` keeps its
+//! variant and is not retried.
 //!
 //! Anything else takes the
 //! [shared default](verona_provider::error#status-mapping) for its HTTP
