@@ -21,11 +21,11 @@
 //! protected directory is refused even when it leads back out to an ordinary
 //! file, and so is one that leaves the workspace and returns.
 //!
-//! A symlink outside every root is still allowed when it leads to a root
-//! itself or to a directory above one, because it is then part of another
-//! name for that root. A checkout under `/var/folders` on macOS has its real
-//! path under `/private/var`, and a workspace can be opened through a link to
-//! it. A path, or an absolute link inside the workspace, may use such a name.
+//! A symlink may still lead to a root itself or to a directory above one, and
+//! may then lie outside every root, because it is part of another name for
+//! that root. A checkout under `/var/folders` on macOS has its real path under
+//! `/private/var`, and a workspace can be opened through a link to it. A path,
+//! or an absolute link inside the workspace, may use such a name.
 //!
 //! # Missing paths
 //!
@@ -651,36 +651,41 @@ impl PathPolicy {
     /// spelled. The target can go through another name for a root, or through
     /// a link that a `..` then leaves.
     fn check_link(&self, link: &Path, access: Access) -> Result<(), PathViolation> {
-        let leads_to = std::fs::canonicalize(link).ok();
+        // The same walk as for the whole path, and not `canonicalize`, which
+        // on macOS gives up after 32 links and so before the walk does.
+        let leads_to = self.follow(link)?.canonical;
+        let at = self.location(link)?;
         // A root, or a directory above one, is on the way to that root.
-        let is_the_way = leads_to.as_deref().is_some_and(|real| {
-            self.workspace.starts_with(real)
-                || self.allowed.iter().any(|root| root.path.starts_with(real))
-        });
-        let at = self.location(link);
-        if is_the_way && self.root_of(&at).is_none() {
-            return Ok(());
+        let is_the_way = self.workspace.starts_with(&leads_to)
+            || self
+                .allowed
+                .iter()
+                .any(|root| root.path.starts_with(&leads_to));
+        if is_the_way {
+            return match self.root_of(&at) {
+                Some(_) => self.check_boundary(&at, access),
+                None => Ok(()),
+            };
         }
         self.check_boundary(&at, access)?;
-        match leads_to {
-            Some(real) if !is_the_way => self.check_boundary(&real, access),
-            // A link to something missing ends the path there, so the
-            // canonical path has answered for it.
-            _ => Ok(()),
-        }
+        self.check_boundary(&leads_to, access)
     }
 
     /// Where `link` really is. The walk has already followed every link above
     /// it, so this differs only where one directory has several spellings
     /// without links, as letter case gives it on macOS.
-    fn location(&self, link: &Path) -> PathBuf {
-        if self.root_of(link).is_none()
-            && let (Some(parent), Some(name)) = (link.parent(), link.file_name())
-            && let Ok(parent) = std::fs::canonicalize(parent)
-        {
-            return parent.join(name);
-        }
-        link.to_path_buf()
+    fn location(&self, link: &Path) -> Result<PathBuf, PathViolation> {
+        let (None, Some(parent), Some(name)) =
+            (self.root_of(link), link.parent(), link.file_name())
+        else {
+            return Ok(link.to_path_buf());
+        };
+        let parent =
+            std::fs::canonicalize(parent).map_err(|source| PathViolation::Unresolvable {
+                path: link.to_path_buf(),
+                source,
+            })?;
+        Ok(parent.join(name))
     }
 
     fn check_boundary(&self, path: &Path, access: Access) -> Result<(), PathViolation> {
@@ -766,13 +771,17 @@ fn follow(path: &Path, root: Option<&Path>) -> Result<Followed, PathViolation> {
     };
     let mut walk = LinkWalk::new(path, root);
     while let Some(entry) = walk.entry() {
-        let target = match std::fs::symlink_metadata(entry) {
-            Ok(meta) if meta.file_type().is_symlink() => std::fs::read_link(entry).map(Some),
-            Ok(_) => Ok(None),
-            Err(err) => Err(err),
-        };
-        match target {
-            Ok(target) => {
+        let found = std::fs::symlink_metadata(entry).and_then(|meta| {
+            let target = meta.is_symlink().then(|| std::fs::read_link(entry));
+            Ok((target.transpose()?, meta.is_dir()))
+        });
+        match found {
+            // No directory to leave. Any other name below a file fails when
+            // the walk asks about it.
+            Ok((None, false)) if walk.rest().starts_with("..") => {
+                return Err(unresolvable(io::ErrorKind::NotADirectory.into()));
+            }
+            Ok((target, _)) => {
                 walk.found(target)
                     .map_err(|TooManyLinks| PathViolation::SymlinkLoop {
                         path: path.to_path_buf(),
@@ -892,10 +901,19 @@ mod tests {
     #[test]
     fn refuses_a_path_below_a_regular_file() {
         let (_tmp, ws, _) = fixture();
-        let err = policy(&ws)
-            .check(Path::new("src/main.rs/new.rs"), Access::Write)
-            .expect_err("not a directory");
-        assert!(matches!(err, PathViolation::Unresolvable { .. }), "{err}");
+        for path in ["src/main.rs/new.rs", "src/main.rs/..", "src/main.rs/../new"] {
+            let err = policy(&ws)
+                .check(Path::new(path), Access::Write)
+                .expect_err(path);
+            assert!(
+                matches!(
+                    &err,
+                    PathViolation::Unresolvable { source, .. }
+                        if source.kind() == io::ErrorKind::NotADirectory
+                ),
+                "{path}: {err}"
+            );
+        }
     }
 
     /// Only an entry that is not there counts as missing. One that cannot be
@@ -1417,6 +1435,36 @@ mod tests {
             }
         }
 
+        /// macOS itself follows at most 32 links in a path, fewer than the
+        /// walk does. Beyond that, a link is still checked where it leads.
+        #[test]
+        fn a_long_chain_is_still_checked_where_it_leads() {
+            let (_tmp, ws, outside) = fixture();
+            fs::create_dir_all(outside.join("deep")).expect("mkdir");
+            symlink("src", ws.join("hop-1")).expect("symlink");
+            for n in 2..=MAX_LINK_HOPS - 4 {
+                symlink(format!("hop-{}", n - 1), ws.join(format!("hop-{n}"))).expect("symlink");
+            }
+            // No link is outside, and none but `far` leads there.
+            let long = format!("hop-{}", MAX_LINK_HOPS - 4);
+            symlink(format!("{long}/../../outside/deep"), ws.join("far")).expect("symlink");
+            symlink("far/../../ws/src/main.rs", ws.join("climb")).expect("symlink");
+            symlink(format!("{long}/main.rs"), ws.join("near")).expect("symlink");
+            let policy = policy(&ws);
+
+            let err = policy
+                .check(Path::new("climb"), Access::Write)
+                .expect_err("climbs back from outside");
+            assert!(
+                matches!(&err, PathViolation::OutsideWorkspace { path } if *path == outside.join("deep")),
+                "{err}"
+            );
+            let checked = policy
+                .check(Path::new("near"), Access::Write)
+                .expect("stays inside");
+            assert_eq!(checked.canonical(), ws.join("src/main.rs"));
+        }
+
         /// macOS volumes ignore case by default, so an absolute link can
         /// spell the workspace in another case without a link to blame.
         #[cfg(target_os = "macos")]
@@ -1442,6 +1490,9 @@ mod tests {
             let (_tmp, ws, outside) = fixture();
             symlink(ws.join("src/main.rs"), outside.join("back")).expect("symlink back");
             symlink(outside.join("back"), ws.join("chain")).expect("symlink out");
+            // Even one that is only another name for the workspace.
+            symlink(&ws, outside.join("project")).expect("symlink back");
+            symlink(outside.join("project/src/main.rs"), ws.join("named")).expect("symlink out");
             let policy = |access| {
                 PathPolicy::builder(&ws)
                     .allow_root(&outside, access)
@@ -1454,16 +1505,21 @@ mod tests {
                 .check(Path::new("chain"), Access::Read)
                 .expect("read");
             assert_eq!(read.route(), [ws.join("chain"), outside.join("back")]);
-            let err = read_only
-                .check(Path::new("chain"), Access::Write)
-                .expect_err("write");
-            assert!(
-                matches!(&err, PathViolation::ReadOnlyRoot { path, .. } if *path == outside.join("back")),
-                "{err}"
-            );
-            policy(RootAccess::ReadWrite)
-                .check(Path::new("chain"), Access::Write)
-                .expect("read-write root");
+            for (target, hop) in [("chain", "back"), ("named", "project")] {
+                read_only
+                    .check(Path::new(target), Access::Read)
+                    .expect(target);
+                let err = read_only
+                    .check(Path::new(target), Access::Write)
+                    .expect_err(target);
+                assert!(
+                    matches!(&err, PathViolation::ReadOnlyRoot { path, .. } if *path == outside.join(hop)),
+                    "{target}: {err}"
+                );
+                policy(RootAccess::ReadWrite)
+                    .check(Path::new(target), Access::Write)
+                    .expect(target);
+            }
         }
 
         /// A patch can replace a file with a directory. The links on the way

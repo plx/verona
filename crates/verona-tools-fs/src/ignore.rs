@@ -38,9 +38,10 @@
 //!   leads to. So a link into an excluded directory is refused, and so is a
 //!   chain of links that passes through one on the way back out.
 //!
-//! Every path policy checks every hop of symbolic-link resolution, not only
-//! the two ends of a path. They share one walk, [`verona_types::links`], and
-//! [`link_hops`] drives it over an [`Environment`].
+//! A path policy checks every hop of symbolic-link resolution, not only the
+//! two ends of a path. This check shares its walk, [`verona_types::links`],
+//! with the path policy in `verona-permissions`, and [`link_hops`] drives it
+//! over an [`Environment`].
 //!
 //! File checkpoints (`verona-checkpoint`) read the agent ignore file
 //! differently, on purpose: only [`DEFAULT_AGENT_IGNORE_FILE`] at the root of

@@ -113,6 +113,16 @@ impl LinkWalk {
         self.entry.as_deref()
     }
 
+    /// The part of the path below the last [`entry`](Self::entry), as spelled.
+    ///
+    /// The walk takes a `..` in it whatever the entry is, while the operating
+    /// system refuses one below a file. A caller that can tell the two apart
+    /// should refuse it too.
+    #[must_use]
+    pub fn rest(&self) -> &Path {
+        &self.rest
+    }
+
     /// Answers the last [`entry`](Self::entry): `target` is where it points,
     /// as the link stores it, or `None` when it is not a symbolic link.
     ///
@@ -421,6 +431,16 @@ mod tests {
         let top = walk("/ws/../../../f", Some("/ws"), &[], &[]).expect("walks");
         assert_eq!(top.existing, Path::new("/f"));
         assert_eq!(top.hops[0], hop("/f", HopKind::Spelled, ""));
+    }
+
+    #[test]
+    fn the_rest_is_what_is_below_the_entry() {
+        let mut walk = LinkWalk::new(Path::new("/ws/a/./../b/"), Some(Path::new("/ws")));
+        assert_eq!(walk.entry(), Some(Path::new("/ws/a")));
+        assert_eq!(walk.rest(), Path::new("../b"));
+        walk.found(None).expect("no link");
+        assert_eq!(walk.entry(), Some(Path::new("/ws/b")));
+        assert_eq!(walk.rest(), Path::new(""));
     }
 
     #[test]

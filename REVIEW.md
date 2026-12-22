@@ -146,6 +146,9 @@ before they ask for review.
   limit on links. It refuses a path whose hops it cannot all check. Its tests
   include a chain of links that passes through a place it guards and leads
   back out, and a workspace that is itself reached through a link.
+  Today `LocalEnvironment::confine` (`crates/verona-exec/src/local.rs`), which
+  keeps file operations in the roots, follows dangling links by itself and
+  checks only where a path ends.
   ([AGENTS.md](AGENTS.md#types-and-shared-definitions),
   [#869](https://github.com/plx/verona/issues/869))
 - A permission rule on a path is held against the path as given, the
