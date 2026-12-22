@@ -384,7 +384,7 @@ When a model is absent from the catalog, OpenAI keeps support for reasoning, ima
 
 The refresh skips upstream placeholder models with unusable token limits and rejects an empty replacement. It also rejects a feed in which any model, including one it would skip, has a negative price.
 
-Each new session stores its effective catalog as an immutable project object and records that object’s reference in its starting loop configuration. Resuming restores the original catalog. Usage reports price each session from its recorded version, even after a refresh. Older sessions that predate versioning use bundled pricing.
+Each new session stores its effective catalog as an immutable project object and records that object’s reference in its starting loop configuration. Resuming restores the original catalog for that session. Usage reports price each session from its recorded version, even after a refresh. Older sessions that predate versioning use bundled pricing.
 
 ### Which catalog is in use
 
@@ -393,3 +393,9 @@ A new session uses the saved catalog, which the last `verona models refresh` dow
 When Verona passes over an older or damaged saved catalog, `verona doctor` shows a warning, and `verona models list`, `roles` and `resolve` say so too. The file stays in place until the next refresh replaces it. It is `model-catalog/models-dev.json` in the cache directory that `verona doctor` prints. With `--json`, those three `verona models` commands set `catalog.source` to `bundled` or `cached`, and `catalog.passed_over` to the reason or `null`.
 
 The bundled catalog has fewer models than a refreshed one. If you configured a model that only a refreshed catalog has, run `verona models refresh` after each upgrade. Until then, a role with that model uses the next provider that can serve the role. If none can, the run fails, and the error suggests the refresh. The error suggests it too when the saved catalog is in use and lacks the role's model.
+
+### Children of a resumed session
+
+A new [child session](user-guide.md#delegate-to-a-child-session) is a new session, even when a resumed session starts it. It takes its model from your current configuration, looks that model up in the current catalog and records that catalog. After an upgrade, the children of an older session can therefore use the new default models. The resumed session keeps its own model and catalog, and so does each child that it started before.
+
+A child also inherits the models that were chosen for a role in its parent, with `--model` or by a client. If the current catalog lacks such a model, a child in that role fails when the role has requirements, as `main` and `child` do. The resumed session itself still runs on the model. A new session with that `--model` would fail too. `verona models refresh` may add the model if its provider still offers it.

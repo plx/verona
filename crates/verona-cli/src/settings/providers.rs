@@ -289,6 +289,7 @@ pub(crate) struct Refused {
 }
 
 /// A single resolution snapshot. A credential helper is evaluated at most once per provider.
+#[derive(Clone)]
 pub(crate) struct HeadlessProviders {
     pub(crate) registry: RoleProviders,
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
@@ -299,8 +300,8 @@ pub(crate) struct HeadlessProviders {
 }
 
 impl HeadlessProviders {
-    /// `refreshable` is [`Loaded::has_saved`] for a new session's catalog. It
-    /// is false for one that a session recorded, which a refresh never changes.
+    /// `catalog` is the one that new sessions use, and `refreshable` is its
+    /// [`Loaded::has_saved`].
     ///
     /// [`Loaded::has_saved`]: verona_catalog::refresh::Loaded::has_saved
     pub(crate) fn load(
@@ -361,7 +362,7 @@ impl HeadlessProviders {
             };
             registry.register_resolved(id, transport, key);
         }
-        // A server builds these transports once. A session it resumes swaps
+        // An engine builds these transports once. A session it resumes swaps
         // in the catalog it recorded, and the built-in clients follow.
         for (provider, rebuild) in rebuilds {
             registry.bind_catalog(provider, rebuild);
@@ -373,6 +374,16 @@ impl HeadlessProviders {
             refreshable,
             unavailable,
         })
+    }
+
+    /// The same providers with the catalog that a resumed session recorded,
+    /// which a refresh never changes.
+    pub(crate) fn with_recorded(&self, catalog: Arc<Catalog>) -> Self {
+        let mut providers = self.clone();
+        providers.registry.set_catalog(Arc::clone(&catalog));
+        providers.catalog = catalog;
+        providers.refreshable = false;
+        providers
     }
 
     /// Select the startup transport against the same role and model the engine will pin.
@@ -390,7 +401,8 @@ impl HeadlessProviders {
     }
 
     /// Select the transport of a resumed session from the settings and pins
-    /// that it recorded.
+    /// that it recorded. Call it on [`with_recorded`](Self::with_recorded) for
+    /// a session that recorded a catalog.
     pub(crate) fn resume(&self, settings: &SessionSettings) -> Result<Resolution> {
         let role = settings.role();
         match self.registry.candidates(settings, role) {

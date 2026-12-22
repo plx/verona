@@ -223,8 +223,13 @@ pub(crate) async fn refresh(mut command: Command, models: &MockServer, feed: Val
 }
 
 /// Has `verona serve` resume `session`, send it `content` and finish the
-/// invocation that follows.
-async fn resume_and_send(fixture: &Fixture, mut command: Command, session: &str, content: Value) {
+/// turn that follows.
+pub(super) async fn resume_and_send(
+    fixture: &Fixture,
+    mut command: Command,
+    session: &str,
+    content: Value,
+) {
     let after = super::super::session_events(fixture, session)
         .last()
         .expect("recorded run")
@@ -257,7 +262,10 @@ async fn resume_and_send(fixture: &Fixture, mut command: Command, session: &str,
         )
         .await;
     client
-        .until(|n| n["params"]["event"]["type"] == "invocation_finished")
+        .until(|n| {
+            let event = &n["params"]["event"];
+            event["type"] == "invocation_finished" && event["outcome"]["stop"]["kind"] != "tool_use"
+        })
         .await;
     drop(client);
     assert!(
