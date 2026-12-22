@@ -235,6 +235,26 @@ When the provider limits the total media in a request, Verona reserves space for
 
 For Jupyter notebooks, `offset` and `limit` select cells. The tool returns source and recorded outputs in file order, including stream text, errors, display results and PNG or JPEG images. Each read includes up to 20 image previews within a shared 3.5 MB budget. When images are omitted, the result gives the count and includes their plain-text captions when available. Notebook reads support nbformat 3 and 4. They display saved results without executing cells.
 
+### Provider errors and retries
+
+When a provider rejects a model request, Verona looks first for an error code it knows in the response. Without one, the HTTP status decides how the error is reported and whether Verona sends the request again:
+
+| Status | Reported as | Retried |
+| --- | --- | --- |
+| 401, 403 | Authentication error | No |
+| 408 | Network error | Yes |
+| 429 | Rate limit | Yes |
+| 503, 529 | Provider overloaded | Yes |
+| 409, 500, 502, 504 and any other 5xx | Provider error | Yes |
+| 501, 505 | Invalid request | No |
+| 400, 404, 413 and any other status | Invalid request | No |
+
+An `x-should-retry` response header replaces the Retried column. With `false`, Verona reports an invalid request and does not retry it. With `true`, it retries a status that it otherwise would not, and reports an overload. The header does not change a 401 or 403 and never causes a retry of a 402. Verona does not read it from Bedrock.
+
+A failed connection, a timeout or a response stream that breaks its protocol is also retried. Verona makes at most three attempts for one request. If a rate limit or an overload names a delay, Verona waits that long, or gives up when the delay is over 60 seconds. It does not retry once part of the answer has arrived.
+
+These rules are the same for every provider, but a provider can give a code, a message or a status its own meaning. For example, OpenAI reports a spent quota with status 429, and Verona does not retry it. Anthropic uses 402 for a billing problem, which Verona reports as an authentication error. A known error code also wins over `x-should-retry`. The source documents the [shared rules](../crates/verona-provider/src/error.rs) and the codes for [Anthropic](../crates/verona-provider-anthropic/src/error.rs), [OpenAI, Azure and Open Responses](../crates/verona-provider-openai/src/error.rs), [Chat Completions](../crates/verona-provider-compat/src/chat.rs), [Gemini](../crates/verona-provider-compat/src/gemini.rs), [Vertex](../crates/verona-provider-cloud/src/vertex.rs) and [Bedrock](../crates/verona-provider-cloud/src/bedrock.rs). When the retries run out, a role can [move to another provider](roles.md#runtime-provider-health).
+
 ### Diagnose provider requests
 
 Set `VERONA_LOG=verona_provider=debug,verona_provider_anthropic=debug`
@@ -649,13 +669,15 @@ let context = ToolContext::new(operation)
     .with_environment(EnvironmentHandle::new(env));
 ```
 
-For a micro-VM, select `Runtime::Microsandbox { executable, home }` with the absolute `msb` path and an existing private `MSB_HOME` containing the image. On macOS, use a short home path to leave room for Unix socket names. For Docker, use the local daemon socket path without a URL prefix. Keep executables, sockets and runtime state outside the workspace. When the host configures custom provider credential aliases, pass the resulting `SecretEnvironment` to `with_secret_environment`.
+For a micro-VM, select `Runtime::Microsandbox { executable, home }` with the absolute `msb` path and an existing private `MSB_HOME` containing the image. Verona runs `msb` without your registry credentials, so that home must hold an image that was pulled without credentials or imported with `msb load`, for example from `docker save`. [Test the container and micro-VM backends](#test-the-container-and-micro-vm-backends) shows how Linux CI prepares its image. On macOS, use a short home path to leave room for Unix socket names. For Docker, use the local daemon socket path without a URL prefix. Keep executables, sockets and runtime state outside the workspace. When the host configures custom provider credential aliases, pass the resulting `SecretEnvironment` to `with_secret_environment`.
 
 Each command gets a fresh guest with external networking and image pulls disabled. Verona mounts the entire workspace **read-write** at its canonical path. A guest can change any mounted file, including hidden files. Use a dedicated project directory with no sensitive files or host sockets. The root must be a UTF-8 directory other than `/` and cannot contain commas, colons, double quotes or line breaks. Host file tools and guests see the same writes immediately. Only mounted files persist between commands. Concurrent commands share these files, so use separate worktrees for independent edits.
 
 Docker uses the calling process's effective UID and GID by default so commands can edit caller-owned files and create files with matching ownership on Linux. Use a workspace writable by those IDs. For [Docker user namespace mappings](https://docs.docker.com/engine/security/rootless/uid-gid-mapping/), set `user: Some((uid, gid))` to the numeric guest IDs that map to the intended host user. For example, rootless Docker maps guest `0:0` to the daemon user's IDs. Choose this in trusted host configuration.
 
 Startup counts toward the command timeout. Verona finishes any pending guest creation before removing it and waits for removal on cancellation. If removal fails, Verona retries the removal once. For Docker, a fresh check can also confirm that the guest is gone after a lost reply. An unconfirmed cleanup reports the guest name. Cleanup can therefore take longer than the timeout. Dropping the call requests cleanup on the running Tokio runtime. Keep it alive to finish. An unavailable runtime fails the call. No command falls back to the host.
+
+### Test the container and micro-VM backends
 
 The [end-to-end tests](../crates/verona-tools-fs/tests/mounted.rs) use Docker CLI 29.8.2 or [microsandbox 0.9.0-rc.2](https://github.com/superradcompany/microsandbox/releases/tag/v0.9.0-rc.2) and a local `alpine:3.20` image in each runtime. Linux CI runs both tests, the microsandbox one on a runner with KVM enabled. GitHub's Apple Silicon runners cannot run nested virtual machines, so neither test runs in macOS CI. For Docker, set `VERONA_TEST_DOCKER` and `VERONA_TEST_DOCKER_SOCKET`. To use a preloaded Alpine digest like the one in Linux CI, also set `VERONA_TEST_DOCKER_IMAGE` to the image reference. Linux CI pulls its pinned digest through Google's Docker Hub mirror, `mirror.gcr.io`, so Docker Hub's limits on anonymous pulls cannot fail the job. For microsandbox, set `VERONA_TEST_MSB` and `VERONA_TEST_MSB_HOME`. Verona runs `msb` with a fresh home directory and no registry credentials, so `msb` only serves it an image that was pulled without credentials or imported with `msb load`. Linux CI imports the Docker step's pinned digest with `docker save` and `msb load --tag alpine:3.20`. Run both with `cargo test --locked -p verona-tools-fs --test mounted -- --ignored --test-threads=1`. Append the test name `docker` or `microsandbox` to exercise one runtime.
 
@@ -965,7 +987,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"version"
 
 Use `verona serve --socket "$XDG_RUNTIME_DIR/verona.sock"` on Unix for multiple same-user connections. Supply an existing parent directory. Each client initializes its own connection. A running turn continues when a socket client disconnects, and another client can subscribe, catch up, and answer a pending approval. Initialization and read-only replay work without provider credentials. The first request to open a writer loads the project's host configuration, registered commands, tools and configured provider credentials, and starts configured MCP servers. Opens that arrive while this runs wait for it and share its result. If it fails, they report the error, and the next open loads everything again, so you can fix the cause without restarting the server. A successful load is used until the server stops. Restart the server to reload it. [Wire methods and frame examples](protocol.md)
 
-Closing stdio, sending SIGTERM on Unix, or pressing Ctrl-C stops the server. It interrupts active turns, waits for their writers, and releases the socket. A later server can replay or resume the sessions. Normal EOF and SIGTERM exit with code 0, Ctrl-C with code 130, and a transport or startup failure with code 1.
+Closing stdio, sending SIGTERM on Unix, or pressing Ctrl-C stops the server. It interrupts active turns, waits for their writers, and releases the socket. It kills a credential helper that is still running. A later server can replay or resume the sessions. Normal EOF and SIGTERM exit with code 0, Ctrl-C with code 130, and a transport or startup failure with code 1.
 
 ### Use Verona from an ACP editor
 
@@ -1044,6 +1066,23 @@ Use `verona commands list` for the detailed command report. A command's
 answer stays separate from the log. The usual log level, `--quiet` and
 `--log-file` also apply to these warnings. Only an eligible development
 terminal can reveal a private path, as described below.
+
+Verona also logs these settings, which it loads but does not use:
+
+- a top-level configuration key that no section claims, including one from
+  a `VERONA_*` variable or a `-c` option
+- a `VERONA_*` variable whose name is not a valid key
+- a [host-only section](configuration.md#host-only-sections) in the project
+  or checkout-local file
+
+`verona run` and `verona sessions resume` log these before the session
+starts. `verona serve` loads its configuration when a client first opens a
+session, so it logs them then. If that open fails, a later one repeats none
+of them. The log names the layer, such as `project` or `env`, and the
+host-only section. It hides an unknown key or variable name. Run
+`verona config validate` with the same `-C` and `-c` options to see each
+name and where it is set. Use it too when startup fails, because a failure
+before logging starts leaves these warnings out.
 
 `serve --stdio` reserves standard output for protocol frames. Unix socket
 disconnects can produce warnings before the first session starts. The

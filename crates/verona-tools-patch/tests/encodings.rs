@@ -13,11 +13,11 @@ use verona_tools::{
     tool::Tool,
 };
 use verona_tools_fs::{
-    edit::EditTool,
+    edit::{EditTool, MultiEditTool},
     state::{FileSnapshot, FileStateTracker, ReadRange},
     text::{TextEncoding, TextFormat, decode},
 };
-use verona_tools_patch::Patch;
+use verona_tools_patch::{Patch, tool::PatchTool};
 
 /// A temporary workspace shared by the patch and edit tools.
 struct Workspace {
@@ -110,6 +110,25 @@ struct Case {
     context: &'static str,
     old: &'static str,
     new: &'static str,
+}
+
+#[test]
+fn the_description_promises_what_the_edit_tools_do() {
+    let files = Arc::new(FileStateTracker::new());
+    let tools: [&dyn Tool; 3] = [
+        &PatchTool::new(Arc::clone(&files)),
+        &EditTool::new(Arc::clone(&files)),
+        &MultiEditTool::new(files),
+    ];
+    for tool in tools {
+        assert!(
+            tool.description()
+                .contains("file keeps its encoding and line endings."),
+            "{}: {}",
+            tool.name(),
+            tool.description()
+        );
+    }
 }
 
 #[tokio::test]

@@ -338,6 +338,20 @@ async fn stream_exception_after_a_partial_reply_preserves_the_service_error_clas
 }
 
 #[tokio::test]
+async fn a_malformed_event_carries_the_shared_code_and_the_request_id() {
+    let server = server(response(&[json!({"private": "no type"})])).await;
+    let mut frames = stream(&client(&server.uri()), CancellationToken::new());
+    assert_eq!(
+        frames.next().await,
+        Some(Err(ProviderError::malformed_stream(
+            "invalid Bedrock stream event",
+            Some("request-1".into())
+        )))
+    );
+    assert!(frames.next().await.is_none());
+}
+
+#[tokio::test]
 async fn interruption_keeps_only_the_events_already_decoded() {
     for cancelled in [true, false] {
         let events = fixture();
