@@ -1,6 +1,7 @@
 //! A session with one language-server process (#148).
 
 use std::collections::HashMap;
+use std::fmt;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,7 +26,7 @@ mod incoming;
 use incoming::Activity;
 
 /// Settings supplied by the host to one server.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientOptions {
     /// Workspace folders reported at initialization and on request.
     pub folders: Vec<WorkspaceFolder>,
@@ -33,6 +34,16 @@ pub struct ClientOptions {
     pub settings: Value,
     /// Deadline for each request, settling operation and process shutdown.
     pub timeout: Duration,
+}
+
+/// Leaves out `settings`, which can hold a token.
+impl fmt::Debug for ClientOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientOptions")
+            .field("folders", &self.folders)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for ClientOptions {

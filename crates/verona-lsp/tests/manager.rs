@@ -11,7 +11,8 @@ use std::time::Duration;
 use common::Probe;
 use proptest::prelude::*;
 use serde_json::{Value, json};
-use verona_config::load::Loader;
+use verona_config::load::{Config, Loader};
+use verona_lsp::client::ClientOptions;
 use verona_lsp::diagnostics::Mode;
 use verona_lsp::manager::{Manager, ManagerError};
 use verona_lsp::registry::{Definition, Registry, RegistryError};
@@ -296,6 +297,167 @@ fn host_config_selects_server_definitions_and_project_commands_cannot_replace_th
         Registry::from_config(&invalid),
         Err(RegistryError::Invalid(_))
     ));
+}
+
+/// The error for `[lsp]` settings that `Registry::from_config` rejects.
+/// Fails when any form of it shows the marker.
+fn settings_error(config: &Config) -> String {
+    let error = Registry::from_config(config).expect_err("invalid [lsp] settings");
+    let text = error.to_string();
+    let debug = format!("{error:?}\n{error:#?}");
+    assert!(!format!("{text}\n{debug}").contains("sentinel"), "{debug}");
+    text
+}
+
+#[test]
+fn errors_name_the_setting_and_the_problem_without_the_rejected_value() {
+    let list = "invalid value, expected a sequence";
+    let modes = "invalid value, expected one of `off`, `auto`, `on_request`";
+    // Without its closing brace, a `-c` argument or a variable is one string.
+    let unclosed = "{command='peer', settings={token='sentinel'}";
+    for (key, value, at_fault, problem) in [
+        (
+            "lsp.servers.peer",
+            "{command='peer', languages={}, args=1, settings={token='sentinel'}}",
+            "lsp.servers.peer.args",
+            list,
+        ),
+        (
+            "lsp.servers.peer",
+            "{command='peer', languages={}, args='--token=sentinel, expected sentinel'}",
+            "lsp.servers.peer.args",
+            list,
+        ),
+        (
+            "lsp.servers.peer",
+            unclosed,
+            "lsp.servers.peer",
+            "invalid value, expected struct Definition",
+        ),
+        (
+            "lsp.servers.peer",
+            "{command='peer', languages={}, options={token='sentinel'}}",
+            "lsp.servers.peer.options",
+            "unknown field `options`, expected one of `command`, `args`, `languages`, `settings`, `install`",
+        ),
+        (
+            "lsp.servers.peer",
+            "{command='peer', args=['--token=sentinel']}",
+            "lsp.servers.peer",
+            "missing field `languages`",
+        ),
+        (
+            "lsp.diagnostics.mode",
+            "'sentinel'",
+            "lsp.diagnostics.mode",
+            modes,
+        ),
+        (
+            "lsp.diagnostics.mode",
+            "['sentinel']",
+            "lsp.diagnostics.mode",
+            "invalid value, expected string or table",
+        ),
+        // The parser's "expected table, found string" is not a known form.
+        (
+            "lsp.diagnostics.mode",
+            "{auto='sentinel'}",
+            "lsp.diagnostics.mode.auto",
+            "invalid value",
+        ),
+    ] {
+        let problem = format!("key `{at_fault}`: {problem}");
+        let flag = Loader::new().flag(format!("{key}={value}"));
+        assert_eq!(
+            settings_error(&flag.load().unwrap()),
+            format!("command-line overrides (flags layer): {problem}")
+        );
+
+        let name = format!("VERONA_{}", key.replace('.', "__").to_uppercase());
+        let variable = Loader::new().env([(name.as_str(), value)]);
+        assert_eq!(
+            settings_error(&variable.load().unwrap()),
+            format!("environment variable {name} (env layer): {problem}")
+        );
+
+        // A file with an unclosed brace does not load at all.
+        if value != unclosed {
+            let space = Workspace::new();
+            let file = space.root.join("user.toml");
+            fs::write(&file, format!("{key} = {value}\n")).unwrap();
+            let error = settings_error(&Loader::new().user_file(&file).load().unwrap());
+            assert!(
+                error.starts_with(&format!("{}:1:", file.display())),
+                "{error}"
+            );
+            assert!(
+                error.ends_with(&format!(" (user layer): {problem}")),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_host_setting_that_a_trusted_checkout_replaces_is_still_reported_without_its_value() {
+    let space = Workspace::new();
+    let host = space.root.join("host.toml");
+    fs::write(
+        &host,
+        "[lsp.servers.peer]\ncommand='peer'\nargs='--token=sentinel'\nlanguages={text=['txt']}\n",
+    )
+    .unwrap();
+    fs::create_dir(space.root.join(".verona")).unwrap();
+    fs::write(
+        space.root.join(".verona/config.toml"),
+        "[lsp.servers.peer]\nargs=[]\n",
+    )
+    .unwrap();
+    let mut config = Loader::new()
+        .user_file(&host)
+        .project_root(&space.root)
+        .load()
+        .unwrap();
+    config.set_workspace_trusted(true);
+    assert_eq!(
+        settings_error(&config),
+        format!(
+            "{}:3:1 (user layer): key `lsp.servers.peer.args`: invalid value, expected a sequence",
+            host.display()
+        )
+    );
+}
+
+#[test]
+fn debug_output_leaves_out_server_settings_and_arguments() {
+    fn shown(value: &impl std::fmt::Debug) -> String {
+        let text = format!("{value:?}\n{value:#?}");
+        assert!(!text.contains("sentinel"), "{text}");
+        text
+    }
+
+    let def: Definition = serde_json::from_value(json!({
+        "command":"env", "args":["TOKEN=sentinel-argument","peer"],
+        "languages":{"text":["txt"]}, "settings":{"token":"sentinel-setting"},
+        "install":["installer","--token=sentinel-installer"]
+    }))
+    .unwrap();
+    let options = ClientOptions {
+        settings: def.settings.clone(),
+        ..ClientOptions::default()
+    };
+    assert_eq!(options.settings["token"], "sentinel-setting");
+    shown(&options);
+    let text = shown(&def);
+    assert!(
+        text.contains(r#"command: "env", languages: {"text": ["txt"]}"#),
+        "{text}"
+    );
+    let text = shown(&registry(def));
+    assert!(
+        text.contains(r#""test": Definition { command: "env""#),
+        "{text}"
+    );
 }
 
 #[tokio::test]
