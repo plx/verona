@@ -377,6 +377,8 @@ An interactive approver can allow one tool call and remember the suggested rule.
 
 New sessions in a running engine can use grants saved in user or personal settings, and shared-project grants in a trusted checkout. The engine checks that each new grant still appears in its file. When an active profile defines its own rule array, Verona writes the grant to that array. A profile that inherits the base rules continues to use the base array. Verona preserves existing TOML comments, serializes simultaneous approvals for the same file and skips duplicate rules. The operation records the user's decision before updating configuration. If the write fails, the operation records the error and the tool does not run.
 
+A session's journal can hold a grant from a newer version of Verona. If the grant has a field that this version does not know, the field might limit it, so Verona does not apply the grant. The session still opens and keeps the grant, and a call that relied on it needs approval again.
+
 ## Approval timeout
 
 `verona serve` and ACP editors ask a person before a call that needs approval. By default Verona waits for the answer as long as it takes. To deny the call when no one answers in time, set `approval_timeout_ms`.
@@ -395,6 +397,18 @@ checkout cannot add an allowance. For an invalid glob or a failed example,
 `config validate` identifies the rule. `doctor` reports a failed
 `permissions` check without printing rule values and continues its other
 checks. Neither command runs the example calls.
+
+A field that Verona does not know is an error anywhere in a rule, including
+its argument patterns and its examples. If Verona ignored a misspelled
+`args`, an allow rule would cover every call to its tools. The error names
+the configuration layer, the field and the rule's place in that layer's
+`permissions.rules`, counting from 0. A tool selector and each argument
+pattern take exactly one key. If one has a second key, the error names
+`tool` or `args` instead of that key. `verona run` stops with the same error.
+
+```text
+reading permissions.rules from /home/me/.config/verona/config.toml:1:15 (user layer): rule 1 of the user rules: unknown field `arg`, expected one of `effect`, `tool`, `when_untrusted`, `mcp_description_id`, `args`, `examples`
+```
 
 ## Rules for untrusted observations
 

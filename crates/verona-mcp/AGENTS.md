@@ -8,8 +8,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Keep `Servers::inspect` and `Servers::discover` on the same merge and
   validation path in `crates/verona-mcp/src/config.rs`. Inspection starts
   nothing and reports checkout-only candidates separately from approvals.
-- Spawning is `verona-exec`'s. Today the stdio transport spawns with
-  `kill_on_drop`, which kills the server but not its children (#750).
+- Spawning is `verona-exec`'s. The stdio transport builds its command
+  with `verona_exec::process::long_lived_command` (`Kind::new`,
+  `crates/verona-mcp/src/connection.rs`), so dropping the transport kills
+  the server's process group.
 - HTTP clients come from `verona_provider::http::HttpClient`, with a
   connect timeout and no total timeout, since SSE responses stay open.
 - Use `HttpEndpoint<McpServerUrl>` for `Endpoint::Http` in
