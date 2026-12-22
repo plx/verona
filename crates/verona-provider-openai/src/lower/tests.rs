@@ -1013,15 +1013,15 @@ fn another_providers_search_is_omitted_and_the_text_that_cites_it_stays() {
         RequestItem::new("r2", Item::user(vec![result("c1", "notes")])),
     ];
     let (frozen, body) = checked(&r);
-    let message = |role: &str, text: &str| json!({"type":"message","role":role,"content":[{"type":"input_text","text":text}]});
+    let message = |role: &str, kind: &str, text: &str| json!({"type":"message","role":role,"content":[{"type":kind,"text":text}]});
     let input = body["input"].as_array().unwrap();
     // `a1` held nothing else, so it leaves no empty message behind.
     assert_eq!(
         input[..3],
         [
-            message("user", "What is Serde?"),
-            message("user", "Go on."),
-            message("assistant", "Serde is a framework."),
+            message("user", "input_text", "What is Serde?"),
+            message("user", "input_text", "Go on."),
+            message("assistant", "output_text", "Serde is a framework."),
         ]
     );
     assert_eq!(input[3]["type"], "function_call");
@@ -1036,7 +1036,7 @@ fn another_providers_search_is_omitted_and_the_text_that_cites_it_stays() {
     };
     let call = "anthropic server tool call; only that provider can read it";
     let found = "anthropic server tool result; only that provider can read it";
-    let citations = "input text cannot carry output citation annotations";
+    let citations = "citations; the text was sent without them";
     let omissions = [
         omitted("a1", 0, call),
         omitted("a1", 1, found),

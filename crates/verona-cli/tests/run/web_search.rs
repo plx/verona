@@ -212,7 +212,7 @@ const CITED_ANSWER: &str = concat!(
 /// Let `provider` serve the session at `next` when Claude cannot, over the
 /// wire format of `openai`, `google` or the Chat Completions service `lab`.
 async fn second_choice(f: &Fixture, provider: &str) -> MockServer {
-    let next = MockServer::start().await;
+    let next = super::responses_server().await;
     configure(
         f,
         &format!(
