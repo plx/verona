@@ -74,10 +74,11 @@ impl HealthFailure {
     }
 
     /// Whether the server refused only this request: a 4xx that is usually
-    /// retried, such as a 408 or a 409, with `x-should-retry: false`. The
-    /// status blames the request and nobody tried it again, so the failure
-    /// says nothing about the provider's next request. Another provider may
-    /// still accept this one.
+    /// retried, such as a 408 or a 409, with `x-should-retry: false`. Without
+    /// the header, such a status counts as trouble that can clear. With it,
+    /// the server says that this request will not pass, and a 4xx does not
+    /// say that the provider failed. So the next request may still succeed
+    /// there, and another provider may accept this one.
     pub(crate) fn refused_request(error: &ProviderError) -> bool {
         matches!(
             error,

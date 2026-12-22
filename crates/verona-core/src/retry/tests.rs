@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use futures::{StreamExt, TryStreamExt};
 use verona_catalog::model::Catalog;
 use verona_config::load::Loader;
 use verona_content::item::{Item, Role};
@@ -9,13 +10,16 @@ use verona_model::id::Seq;
 use verona_model::invocation::DispatchStatus;
 use verona_model::refs::Timestamp;
 use verona_protocol::command::Control;
-use verona_provider::adapter::Credentials;
-use verona_provider::error::ErrorDetail;
+use verona_provider::adapter::{
+    Capabilities, Credentials, ProviderAdapter, ProviderStream, WireDialect,
+};
+use verona_provider::error::{ErrorDetail, LowerError};
 use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;
 use verona_testkit::golden::FIXTURE_EPOCH_MILLIS;
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
+use verona_types::ModelId;
 use verona_types::time::{Clock, ManualClock};
 
 use super::*;
@@ -892,6 +896,44 @@ async fn moves_after_one_send(h: &mut Harness) -> (TransportAttempt, FailureReco
     (attempt, record)
 }
 
+/// A host's adapter that breaks the stream contract: a failure after output
+/// arrives as it is, not as [`ProviderError::StreamInterrupted`].
+#[derive(Debug)]
+struct BareErrors(Arc<ScriptedProvider>);
+
+impl ProviderAdapter for BareErrors {
+    fn info(&self) -> AdapterInfo {
+        self.0.info()
+    }
+
+    fn capabilities(&self, model: &ModelId) -> Capabilities {
+        self.0.capabilities(model)
+    }
+
+    fn dialect(&self, model: &ModelId) -> WireDialect {
+        self.0.dialect(model)
+    }
+
+    fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
+        self.0.lower(request)
+    }
+
+    fn stream(
+        &self,
+        request: LoweredRequest,
+        credentials: Credentials,
+        cancel: CancellationToken,
+    ) -> ProviderStream {
+        let events = self.0.stream(request, credentials, cancel);
+        events
+            .map_err(|error| match error {
+                ProviderError::StreamInterrupted { cause, .. } => *cause,
+                error => error,
+            })
+            .boxed()
+    }
+}
+
 /// The detail of a response with `status` and no known error code.
 fn status_detail(status: u16) -> ErrorDetail {
     ErrorDetail {
@@ -979,10 +1021,19 @@ async fn a_provider_failure_that_the_server_will_not_retry_starts_a_cooldown_aft
 
     // Output that already arrived is never replayed on another provider.
     for error in [overloaded(None), server(500), server(409)] {
-        let mut h = harness(vec![Turn::new().text("already shown").fail(error)], vec![]);
-        h.agent.run().await.unwrap_err();
-        assert_eq!(h.first.requests().len(), 1);
-        assert_eq!(h.next.requests(), []);
+        for bare in [false, true] {
+            let shown = Turn::new().text("already shown").fail(error.clone());
+            let mut h = harness(vec![shown], vec![]);
+            if bare {
+                let adapter = Arc::new(BareErrors(h.first.clone()));
+                h.agent
+                    .providers
+                    .register("one", adapter, Credentials::None);
+            }
+            h.agent.run().await.unwrap_err();
+            assert_eq!(h.first.requests().len(), 1);
+            assert_eq!(h.next.requests(), [], "{error} {bare}");
+        }
     }
 }
 
@@ -1046,7 +1097,6 @@ async fn a_request_that_the_server_will_not_retry_changes_provider_without_a_coo
 
 #[tokio::test]
 async fn resuming_checks_both_the_account_and_deployment_before_restoring_an_outage() {
-    use verona_provider::adapter::ProviderAdapter;
     use verona_types::secret::Secret;
     let clock = Arc::new(ManualClock::default());
     let mut h = harness_with_clock(
