@@ -27,4 +27,4 @@ model catalog, its bundled snapshot and its cache.
 - A cost is `None` when a count or price it needs is missing, never zero
   (`Pricing::token_cost_usd`). Every rate is a `UsdPerMTok`, so a catalog
   with a negative or non-finite price fails to load, and money stays typed
-  as `Usd` until a report or wire field needs the `f64`.
+  as `Usd`, in a report's total too, until a wire field needs the `f64`.

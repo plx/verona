@@ -2,15 +2,21 @@
 
 pub(crate) mod chat;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use verona_catalog::model::Catalog;
 use verona_config::{
     env_snapshot::{BaseUrlError, EnvSnapshot},
     load::Config,
 };
-use verona_core::roles::RoleProviders;
+use verona_core::{
+    controls::SessionSettings,
+    roles::{RoleError, RoleProviders, resolver_input},
+};
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_provider::adapter::ProviderAdapter;
 use verona_provider_anthropic::client::AnthropicClient;
@@ -18,7 +24,10 @@ use verona_provider_compat::gemini::GeminiClient;
 use verona_provider_openai::client::OpenAiClient;
 use verona_roles::{
     prefs::SessionOverride,
-    resolve::{Availability, ModelCatalog, ProviderAvailability, Resolution, Resolver},
+    resolve::{
+        Availability, ProviderAvailability, Resolution, ResolveError, Resolver, ResolverInput,
+        SkipReason,
+    },
 };
 use verona_types::{
     ModelId, ProviderId, RoleId,
@@ -176,10 +185,109 @@ pub(crate) const SUPPORTED: [&str; BuiltinProvider::ALL.len()] = {
 /// [`RoleProviders::bind_catalog`].
 type Rebuild = Box<dyn Fn(Arc<Catalog>) -> Arc<dyn ProviderAdapter> + Send + Sync>;
 
+/// Why no provider can serve a role, with the model that `--model` names
+/// (#1208) or with the models that the configuration names (#1218).
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SelectModelError {
+    /// The role's priority order is empty.
+    #[error("no provider in priority order for role {role}")]
+    NoPriority { role: RoleId },
+    /// `--model` holds a provider and the id of one of its models, the form
+    /// that `verona models list` prints.
+    #[error("`--model` takes the id alone: pass `{id}` instead of `{model}`")]
+    WithProvider { id: ModelId, model: ModelId },
+    /// The catalog does not have the model under any provider.
+    #[error("the model catalog does not know `{model}`; `verona models refresh` may add it")]
+    UnknownModel {
+        model: ModelId,
+        /// Set when every provider is unavailable, whatever the model.
+        #[source]
+        unavailable: Option<Box<Refused>>,
+    },
+    /// The catalog has the model, but this build and its host settings have
+    /// no transport for any provider that offers it. A refreshed catalog
+    /// lists many such providers.
+    #[error(
+        "the model catalog lists `{model}` only under providers that Verona has no transport for; \
+         `verona models refresh` may add it under another"
+    )]
+    NoTransport {
+        model: ModelId,
+        /// Set when every provider in the role's order is unavailable,
+        /// whatever the model.
+        #[source]
+        unavailable: Option<Box<Refused>>,
+    },
+    /// The catalog has the model under providers with a transport, but the
+    /// role's priority order leaves all of them out.
+    #[error(
+        "no provider in the priority order of role `{role}` offers `{model}`; \
+         the model catalog lists it under {}",
+        .providers.iter().map(ProviderId::as_str).collect::<Vec<_>>().join(", ")
+    )]
+    OutsidePriority {
+        role: RoleId,
+        model: ModelId,
+        /// The providers with a transport that have the model.
+        providers: Vec<ProviderId>,
+        /// Set when every provider in the order is unavailable, whatever the
+        /// model.
+        #[source]
+        unavailable: Option<Box<Refused>>,
+    },
+    /// Every provider in the order that has the model was refused.
+    #[error(transparent)]
+    Refused(#[from] Refused),
+    /// Without `--model`, every provider tried for the role or for a role it
+    /// falls back to was skipped.
+    #[error(
+        "no provider can serve role `{role}` or its fallbacks: {}",
+        skips(role, skipped)
+    )]
+    Unserved {
+        role: RoleId,
+        /// Each provider with the role it was tried for, in the order tried.
+        skipped: Vec<(RoleId, ProviderId, SkipReason)>,
+    },
+    /// The role definitions cannot be resolved for any provider, or a
+    /// resumed session pins the role to a provider that cannot serve it.
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+}
+
+/// Lists why providers were skipped for `requested`, and names the role when
+/// it is a fallback.
+fn skips(requested: &RoleId, skipped: &[(RoleId, ProviderId, SkipReason)]) -> String {
+    skipped
+        .iter()
+        .map(|(role, provider, reason)| {
+            if role == requested {
+                format!("{provider}: {reason}")
+            } else {
+                format!("{provider} for role `{role}`: {reason}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The providers refused for a role and model, in priority order.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "no provider can serve `{model}` for role `{role}`: {}",
+    .reasons.iter().map(|(provider, reason)| format!("{provider}: {reason}")).collect::<Vec<_>>().join("; ")
+)]
+pub(crate) struct Refused {
+    role: RoleId,
+    model: ModelId,
+    reasons: Vec<(ProviderId, SkipReason)>,
+}
+
 /// A single resolution snapshot. A credential helper is evaluated at most once per provider.
 pub(crate) struct HeadlessProviders {
     pub(crate) registry: RoleProviders,
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
+    catalog: Arc<Catalog>,
     unavailable: BTreeMap<ProviderId, String>,
 }
 
@@ -245,6 +353,7 @@ impl HeadlessProviders {
         Ok(Self {
             registry,
             secret_env,
+            catalog: shared,
             unavailable,
         })
     }
@@ -256,51 +365,190 @@ impl HeadlessProviders {
         role: &RoleId,
         model: Option<&ModelId>,
     ) -> Result<Resolution> {
-        let mut input = verona_roles::config::load_roles(config)?.input;
-        let resolve = |input: &_| Resolver::new(input, self, &self.registry).resolve(role);
-        let result = if let Some(model) = model {
-            let (order, _) = input.priority.for_role(role);
-            // When an ID is cataloged, only its providers can serve it. A custom
-            // deployment can still serve an uncataloged ID under normal role checks.
-            let known = order
-                .iter()
-                .any(|p| self.registry.model_info(p, model).is_some());
-            let candidates: Vec<_> = order
-                .iter()
-                .filter(|p| !known || self.registry.model_info(p, model).is_some())
-                .cloned()
-                .collect();
-            let mut last_error = None;
-            for provider in candidates {
-                input
-                    .overrides
-                    .insert(role.clone(), SessionOverride::new(provider, model.clone()));
-                match resolve(&input) {
-                    Ok(choice) => return Ok(choice),
-                    Err(err) => last_error = Some(err),
-                }
-            }
-            Err(last_error
-                .with_context(|| format!("no provider in priority order for role {role}"))?)
-        } else {
-            resolve(&input)
-        };
-        result.map_err(|err| {
-            let reasons = self.unavailable_reasons();
-            if reasons.is_empty() {
-                anyhow!(err)
-            } else {
-                anyhow!("{err}: {reasons}")
-            }
+        let input = verona_roles::config::load_roles(config)?.input;
+        Ok(match model {
+            Some(model) => self.select_model(input, role, model)?,
+            None => self.resolve(&input, role)?,
         })
     }
 
-    pub(crate) fn unavailable_reasons(&self) -> String {
-        self.unavailable
-            .values()
+    /// Select the transport of a resumed session from the settings and pins
+    /// that it recorded.
+    pub(crate) fn resume(&self, settings: &SessionSettings) -> Result<Resolution> {
+        let role = settings.role();
+        match self.registry.candidates(settings, role) {
+            Ok(candidates) => Ok(candidates.primary),
+            // The registry cannot say why a provider is not registered, so
+            // resolve again with the reasons that `load` kept.
+            Err(RoleError::Resolve(_)) => Ok(self.resolve(&resolver_input(settings)?, role)?),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Resolve `role`, or say why each provider that was tried was skipped.
+    fn resolve(
+        &self,
+        input: &ResolverInput,
+        role: &RoleId,
+    ) -> Result<Resolution, SelectModelError> {
+        let trace = match Resolver::new(input, self, &self.registry).resolve(role) {
+            Ok(choice) => return Ok(choice),
+            Err(ResolveError::Unresolved { trace, .. }) => trace,
+            Err(
+                error @ (ResolveError::UnknownRole { .. }
+                | ResolveError::FallbackCycle { .. }
+                | ResolveError::OverrideRejected { .. }),
+            ) => return Err(error.into()),
+        };
+        let role = role.clone();
+        let mut skipped: Vec<(RoleId, ProviderId, SkipReason)> = Vec::new();
+        for (tried, provider, reason) in trace.skipped() {
+            let reason = self
+                .skip_with_credentials(input, &role, tried, provider)
+                .unwrap_or_else(|| reason.clone());
+            // A role and its fallback often share a reason, such as a missing
+            // key, so give it once.
+            if !skipped
+                .iter()
+                .any(|(_, p, seen)| p == provider && *seen == reason)
+            {
+                skipped.push((tried.clone(), provider.clone(), reason));
+            }
+        }
+        Err(if skipped.is_empty() {
+            SelectModelError::NoPriority { role }
+        } else {
+            SelectModelError::Unserved { role, skipped }
+        })
+    }
+
+    /// Why an unavailable `provider` would be skipped for `tried`, which is
+    /// `requested` or one of its fallbacks, even if it were available.
+    ///
+    /// The resolver checks availability first, so a missing key hides a
+    /// missing preference or an unsuitable model, which a key would not fix.
+    fn skip_with_credentials(
+        &self,
+        input: &ResolverInput,
+        requested: &RoleId,
+        tried: &RoleId,
+        provider: &ProviderId,
+    ) -> Option<SkipReason> {
+        if !self.unavailable.contains_key(provider) {
+            return None;
+        }
+        let only = BTreeSet::from([provider.clone()]);
+        let outcome = Resolver::new(input, &only, &self.registry).resolve(requested);
+        let trace = match &outcome {
+            Ok(choice) => &choice.trace,
+            Err(error) => error.trace(),
+        };
+        trace
+            .skipped()
+            .find(|&(role, skipped, _)| role == tried && skipped == provider)
+            .map(|(_, _, reason)| reason.clone())
+    }
+
+    /// Pin `role` to the first provider in its priority order that can serve
+    /// `model`.
+    fn select_model(
+        &self,
+        mut input: ResolverInput,
+        role: &RoleId,
+        model: &ModelId,
+    ) -> Result<Resolution, SelectModelError> {
+        let holders: BTreeSet<_> = self
+            .catalog
+            .providers()
+            .filter(|&provider| self.catalog.get(provider, model).is_some())
+            .collect();
+        let (order, _) = input.priority.for_role(role);
+        // When an ID is cataloged, only its providers can serve it. A custom
+        // deployment can still serve an uncataloged ID under normal role checks.
+        let known = order.iter().any(|provider| holders.contains(provider));
+        let mut tried = BTreeSet::new();
+        let mut reasons = Vec::new();
+        for provider in order
+            .iter()
+            .filter(|&p| (!known || holders.contains(p)) && tried.insert(p))
+        {
+            input.overrides.insert(
+                role.clone(),
+                SessionOverride::new(provider.clone(), model.clone()),
+            );
+            match Resolver::new(&input, self, &self.registry).resolve(role) {
+                Ok(choice) => return Ok(choice),
+                Err(ResolveError::OverrideRejected {
+                    provider, reason, ..
+                }) => reasons.push((provider, reason)),
+                // The role itself is at fault, so no other provider would help.
+                Err(
+                    error @ (ResolveError::UnknownRole { .. }
+                    | ResolveError::FallbackCycle { .. }
+                    | ResolveError::Unresolved { .. }),
+                ) => return Err(error.into()),
+            }
+        }
+        if reasons.is_empty() {
+            return Err(SelectModelError::NoPriority { role: role.clone() });
+        }
+        let none_available = reasons
+            .iter()
+            .all(|(_, reason)| matches!(reason, SkipReason::Unavailable { .. }));
+        let refused = Refused {
+            role: role.clone(),
+            model: model.clone(),
+            reasons,
+        };
+        if known {
+            return Err(refused.into());
+        }
+        // An available provider refuses an uncataloged model only because the
+        // role has requirements. The others would then refuse it with a key
+        // too, so why they are unavailable helps only when all of them are.
+        let unavailable = none_available.then(|| Box::new(refused));
+        let model = model.clone();
+        // Adding a provider without a transport to the order would not help.
+        let providers: Vec<_> = holders
+            .iter()
+            .copied()
+            .filter(|&provider| self.has_transport(provider))
             .cloned()
-            .collect::<Vec<_>>()
-            .join("; ")
+            .collect();
+        Err(if !providers.is_empty() {
+            SelectModelError::OutsidePriority {
+                role: role.clone(),
+                model,
+                providers,
+                unavailable,
+            }
+        } else if let Some(id) = self.without_provider(&model) {
+            // Checked before `NoTransport`: a refreshed catalog also lists
+            // gateways whose own model ids have this form.
+            SelectModelError::WithProvider { id, model }
+        } else if holders.is_empty() {
+            SelectModelError::UnknownModel { model, unavailable }
+        } else {
+            SelectModelError::NoTransport { model, unavailable }
+        })
+    }
+
+    /// The model's id alone, if `model` is `provider/id` and the catalog has
+    /// that id under that provider.
+    fn without_provider(&self, model: &ModelId) -> Option<ModelId> {
+        self.catalog.providers().find_map(|provider| {
+            let id = model
+                .as_str()
+                .strip_prefix(provider.as_str())?
+                .strip_prefix('/')?;
+            self.catalog.get(provider, id).map(|_| ModelId::new(id))
+        })
+    }
+
+    /// Whether [`load`](Self::load) considered `provider`, even if its
+    /// credentials or settings then made it unavailable.
+    fn has_transport(&self, provider: &ProviderId) -> bool {
+        self.registry.get(provider).is_some() || self.unavailable.contains_key(provider)
     }
 }
 

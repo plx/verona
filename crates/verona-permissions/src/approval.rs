@@ -440,7 +440,11 @@ impl ApprovalSource {
 }
 
 /// A rule to add because a person chose to remember an approval.
+///
+/// Like [`Rule`], it does not read back with a field it does not know, which
+/// could limit when the rule applies (#1227).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RememberedRule {
     /// Where the person chose to keep it.
     pub scope: RememberScope,

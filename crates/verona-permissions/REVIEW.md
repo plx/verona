@@ -15,20 +15,31 @@ to `verona-permissions`.
   (`src/paths.rs`), which resolve symlinks. `CheckedPath`'s fields are
   private, so holding one proves the check allowed it.
   ([GLOSSARY.md](GLOSSARY.md))
+- `PathPolicy` checks the workspace boundary and the protected patterns at
+  every hop. A link outside every root passes only when it leads to a root or
+  to a directory above one, since it is then part of another name for the
+  root. A change here keeps the tests for such names passing, macOS's `/var`
+  among them, and the tests for links that stay inside the workspace.
 - `Authority::of` (`src/provenance.rs`) labels every `ContentBlock` variant
   by shape. Check new opaque items separately. OpenAI's `web_search_call`,
   for example, carries outside content and gets `Untrusted(ProviderTool)`.
 - A suggested rule covers exactly the approved call, and `suggest_rule` checks
   it with a fresh `Matcher` before offering it. The fallback (headless,
-  timeout, unavailable approver) never remembers, and it denies a changed MCP
-  description whatever `Fallback` says. Today the timeout and `Fallback::Allow`
-  have no production caller (#799).
+  timeout, unavailable approver) always denies and never remembers
+  (`fall_back`, `src/approval.rs`), so only a person's answer can allow a
+  call that asks.
 - `Rule` and its parts are stored formats. Their serde form is the
   `[[permissions.rules]]` configuration, and `RememberedRule` is stored as
   `ToolGrant.remembered_tool_rule` (`crates/verona-core/src/scheduler.rs`),
   which replay reads back. The trust record JSON
   (`<state>/workspace-trust/<project key>.json`) is stored too. A new field
   has `#[serde(default, skip_serializing_if = ..)]`.
+- `Rule`, each struct or struct variant inside it and `RememberedRule` have
+  `deny_unknown_fields`, because an ignored field can only make an allow rule
+  wider (#1227). A new part of a rule has it too, with a case in
+  `an_unknown_field_in_a_rule_or_a_part_of_one_is_an_error` (`src/rule.rs`).
+  A PR that adds a field says that older versions refuse a configuration
+  that uses it and ignore a stored grant that has it.
 - A new variant of `RememberScope`, `Layer` or `ApprovalSource` also
   changes its `verona-protocol` mirror and the conversions in `verona-core`.
   Today the protocol-to-permissions `RememberScope` match in `answer`

@@ -292,6 +292,9 @@ pub(crate) struct Facts {
     pub(crate) type_macros: Vec<TypeMacro>,
     pub(crate) macro_calls: Vec<MacroCall>,
     pub(crate) literals: Vec<Literal>,
+    /// The literals of the separate projects that ship with Verona, added
+    /// once after all files are merged. Only `R7.reserved` reads them.
+    pub(crate) separate_literals: Vec<Literal>,
     pub(crate) bindings: Vec<Binding>,
     pub(crate) error_messages: Vec<ErrorMessage>,
     /// Each crate's workspace dependencies, from its manifest rather than

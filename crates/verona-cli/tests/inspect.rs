@@ -6,6 +6,10 @@
     reason = "the tests run the verona binary as a child process"
 )]
 
+#[path = "inspect/cache.rs"]
+mod cache;
+#[path = "inspect/context.rs"]
+mod context;
 #[path = "inspect/decisions.rs"]
 mod decisions;
 #[path = "inspect/diffs.rs"]
@@ -22,7 +26,7 @@ use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_content::item::{Item, Role};
 use verona_core::{
     r#loop::{AgentLoop, LoopConfig, LoopSetup},
-    prepare::{ModelConfig, RequestPreamble},
+    prepare::{ModelConfig, RequestCosts, RequestPreamble},
     session::{EventDraft, Session, SessionEnv},
 };
 use verona_model::{
@@ -40,6 +44,7 @@ use verona_model::{
 use verona_provider::adapter::Credentials;
 use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
+use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::registry::ToolRegistry;
 use verona_types::MediaType;
 
@@ -373,6 +378,23 @@ fn check_plain_text(fixture: &Fixture, attempts: &[Value]) {
             .output(&["context"])
             .lines()
             .any(|line| line == "  Check passed")
+    );
+    // No request can carry this host's plain-text result, so the view
+    // says so and counts the text as one message.
+    let context = fixture.json(&["context"]);
+    let result = context["entries"].as_array().unwrap().last().unwrap();
+    let error = context["preparation_error"].as_str().unwrap();
+    let id = result["entry"]["id"].as_str().unwrap();
+    assert!(error.contains(id), "{error}");
+    let display = fixture.output(&["context"]);
+    assert!(display.contains(&format!("No request can carry it: {error}")));
+    assert_eq!(
+        result["estimated_tokens"],
+        RequestCosts::item_tokens(
+            &Item::text(Role::User, "Check passed"),
+            &HeuristicEstimator::default()
+        )
+        .get()
     );
 }
 

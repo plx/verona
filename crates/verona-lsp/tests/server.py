@@ -1,7 +1,9 @@
 """Deterministic stdio peer for the LSP client integration tests (#148)."""
 
 import json
+import os
 import sys
+import time
 
 
 def send(**message):
@@ -36,6 +38,8 @@ while (msg := receive()) is not None:
         if init is not None and all(key in responses for key in ("settings", "folders", "unknown")):
             send(id=init, result={"capabilities": {"textDocumentSync": 2}})
             init = None
+    elif method == "initialize" and "--exit-on-initialize" in sys.argv:
+        break
     elif method == "initialize":
         init = ident
         send(id="settings", method="workspace/configuration", params={"items": [{"section": "editor.theme"}, {"section": "missing"}]})
@@ -92,6 +96,20 @@ while (msg := receive()) is not None:
             break
         if params == "hold":
             continue
+        if params == "bad header":
+            sys.stdout.buffer.write(b"Content-Length 2\r\n\r\n{}")
+            sys.stdout.buffer.flush()
+            continue
+        if params == "bad notification":
+            # `diagnostics` must be a list.
+            send(method="textDocument/publishDiagnostics", params={"uri": "file:///workspace/text", "diagnostics": "none"})
+            continue
+        if params == "close input":
+            # Stop reading but keep the output open until the client kills this process.
+            os.close(sys.stdin.fileno())
+            send(id=ident, result=None)
+            time.sleep(60)
+            break
         if isinstance(params, list):
             waiting.append((ident, params))
             if len(waiting) == 2:

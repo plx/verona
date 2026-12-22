@@ -308,6 +308,32 @@ fn stored_mcp_grants_load_unchanged_and_still_allow_their_description() {
 }
 
 #[test]
+fn an_unknown_field_in_a_saved_rule_fails_when_its_file_is_read() {
+    let (_dir, layout, _, files) = fixture();
+    fs::create_dir_all(layout.config_dir()).unwrap();
+    let path = layout.config_dir().join("config.toml");
+    let mut grant = allow("shell", RememberScope::User);
+    grant.rule.args.push(ArgPattern::command("pwd"));
+    files.persist(&grant).unwrap();
+    let text = fs::read_to_string(&path).unwrap().replace("args", "arg");
+    fs::write(&path, &text).unwrap();
+
+    let mut rules = RuleSet::new();
+    for error in [
+        files
+            .persist(&allow("notes", RememberScope::User))
+            .unwrap_err(),
+        files.include_recent(&mut rules).unwrap_err(),
+    ] {
+        let message = error.to_string();
+        assert!(message.contains("unknown field `arg`"), "{message}");
+        assert!(message.contains("permissions.rules"), "{message}");
+    }
+    assert!(rules.is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
 fn a_malformed_mcp_description_id_fails_when_its_file_is_read() {
     let (_dir, layout, _, files) = fixture();
     fs::create_dir_all(layout.config_dir()).unwrap();

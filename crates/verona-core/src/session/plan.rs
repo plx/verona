@@ -1,13 +1,14 @@
 //! Recover the current task list from successful operations in journal order (#178, #1022).
 
 use super::{Session, SessionError};
+use crate::scheduler::{RecordedApproval, RecordedDecision};
 use serde::Deserialize;
 use serde_json::Value;
 use verona_model::apply::{AnyEvent, Payload};
 use verona_model::event::{EventKind, JournalEvent};
 use verona_model::operation::OperationSettled;
 use verona_model::refs::ActorRef;
-use verona_permissions::{approval::ApprovalOutcome, matcher::Decision, rule::Effect};
+use verona_permissions::rule::Effect;
 use verona_tools_session::plan::{self, Plan};
 
 // The scheduler alone stores an authorized call and repeats its decision at
@@ -23,14 +24,14 @@ fn authorized_edit(request: &Value) -> bool {
         return false;
     }
     // Other producers' application payloads need not be scheduler decisions.
-    let Ok(decision) = Decision::deserialize(&auth["decision"]) else {
+    let Ok(decision) = RecordedDecision::deserialize(&auth["decision"]) else {
         return false;
     };
     decision.tool == plan::NAME
         && match decision.effect {
             Effect::Allow => auth["approval"].is_null(),
-            Effect::Ask => ApprovalOutcome::deserialize(&auth["approval"])
-                .is_ok_and(|approval| approval.is_allowed()),
+            Effect::Ask => RecordedApproval::deserialize(&auth["approval"])
+                .is_ok_and(|approval| approval.decision.is_allowed()),
             Effect::Deny => false,
         }
 }
