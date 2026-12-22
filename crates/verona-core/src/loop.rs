@@ -2437,7 +2437,7 @@ mod tests {
     async fn a_refusal_for_data_retention_names_the_setting_of_its_provider() {
         let refusal = ProviderError::InvalidRequest(ErrorDetail {
             code: Some(DATA_RETENTION_REQUIRED.to_owned()),
-            request_id: Some("req_1".to_owned()),
+            request_id: Some("req_1".into()),
             ..ErrorDetail::new("turn retention on")
         });
         let mut h = Harness::new(Script::new().turn(Turn::error(refusal)), 10);
@@ -2455,7 +2455,7 @@ mod tests {
              providers.scripted.data_policy.zero_retention_models lists them"
         );
         assert_eq!(record.kind, ErrorKind::InvalidRequest);
-        assert_eq!(record.request_id.as_deref(), Some("req_1"));
+        assert_eq!(record.request_id, Some("req_1".into()));
     }
 
     fn budget(agent: &mut AgentLoop, setting: &str) {
