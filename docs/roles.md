@@ -153,24 +153,6 @@ This keeps the role's `high` effort. `--model claude-opus-5-5` also selects the
 model. Unless your configuration names that model for `main`, it sends no
 effort, and Opus 5.5 then uses its own default, `medium`.
 
-### Child sessions of an older session
-
-A session also keeps the model catalog that it recorded. When
-`verona sessions resume` continues a session, each new
-[child session](user-guide.md#delegate-to-a-child-session) takes its default
-model and [data policy](#data-retention) from your current configuration but
-looks the model up in that older catalog.
-If the catalog lacks Sonnet 5.6, Anthropic cannot serve `child` from it. The
-child then uses the next provider that you have a key for, or fails if nothing
-else can serve it. Refreshing the catalog does not change this. Start a new
-session, or name a model that the older catalog has in your user
-configuration:
-
-```toml
-[providers.anthropic.roles.child]
-model = "claude-sonnet-5-5"
-```
-
 ## Runtime provider health
 
 If a provider exhausts its transport retries for an overload, quota, network or server error, Verona skips that registration when it next resolves a role. An account credit or spend-limit error switches providers immediately. So does an overload, rate limit, network or server error that the provider [asks clients not to retry](user-guide.md#provider-errors-and-retries). If that error has status 408 or 409, the role changes provider for that request only, and Verona does not skip the first provider afterward. A local rate-limit queue timeout also permits fallback. The cooldown lasts at least 30 seconds and honors a longer server retry delay. Each role keeps its usual requirements, order and hard model pins.
