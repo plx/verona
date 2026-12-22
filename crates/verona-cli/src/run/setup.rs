@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
+use verona_catalog::{model::Catalog, refresh::CatalogCache};
 use verona_checkpoint::git::InspectionStage;
 use verona_commands::agent::ModelPin;
 use verona_config::{
@@ -39,7 +40,7 @@ use verona_prompt::system::{
 };
 use verona_protocol::command::{Control, PermissionMode};
 use verona_provider::request::{PreambleSource, SystemBlock};
-use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
+use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::ObjectStore};
 use verona_telemetry::init::{self, FileSink, LogConfig, LogFormat, SecretList};
 use verona_tools::{
     context::EnvironmentHandle,
@@ -170,9 +171,16 @@ impl Checkout {
             .map(|id| Recorded::open(id, &paths))
             .transpose()?;
         let chat = settings::providers::chat::Clients::load(&self.host)?;
-        let catalog = catalog(&self.layout, &paths, recorded.as_ref(), &chat)?;
+        // New sessions use the current catalog. So do the new children of a
+        // resumed session, because they start with the current configuration
+        // (#1266). The engine gives the resumed session itself the catalog
+        // that it recorded.
+        let loaded = CatalogCache::new(self.layout.cache_dir()).load()?;
+        let refreshable = loaded.has_saved();
+        let catalog = chat.catalog(loaded.catalog)?;
         let aliases = super::profiles::aliases(&catalog);
-        let providers = settings::providers::HeadlessProviders::load(&self.host, catalog, &chat)?;
+        let providers =
+            settings::providers::HeadlessProviders::load(&self.host, catalog, refreshable, &chat)?;
         let selection = startup_model(&providers, &self.config, &self.args, recorded.as_ref())?;
         let selected = providers
             .registry
@@ -428,7 +436,12 @@ fn startup_model(
     if let Some(recorded) = recorded
         && recorded.settings.loop_config().is_ok()
     {
-        return providers.resume(&recorded.settings);
+        return match &recorded.catalog {
+            Some(catalog) => providers
+                .with_recorded(catalog.clone())
+                .resume(&recorded.settings),
+            None => providers.resume(&recorded.settings),
+        };
     }
     let main = RoleId::new("main");
     let role = args.role.as_ref().unwrap_or(&main);
@@ -502,30 +515,6 @@ fn output_contract(args: &RunArgs, cwd: &Path) -> Result<Option<OutputContract>>
             Ok(contract)
         })
         .transpose()
-}
-
-fn catalog(
-    layout: &StorageLayout,
-    paths: &ProjectDataPaths,
-    recorded: Option<&Recorded>,
-    chat: &settings::providers::chat::Clients,
-) -> Result<verona_catalog::model::Catalog> {
-    Ok(
-        if let Some(reference) = recorded.and_then(|r| r.settings.catalog_ref()) {
-            let objects = verona_store::layout::objects_dir(paths.dir());
-            let object = verona_store::objects::FsObjectStore::read_existing(
-                &objects,
-                reference.as_digest(),
-            )?;
-            verona_catalog::model::Catalog::thaw(&object.bytes)?
-        } else {
-            chat.catalog(
-                verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
-                    .load()?
-                    .catalog,
-            )?
-        },
-    )
 }
 
 fn trace_sessions(builder: EngineBuilder, logging: &LoggingArgs) -> Result<EngineBuilder> {
@@ -671,6 +660,9 @@ struct Recorded {
     id: SessionId,
     store: Arc<ProjectStore>,
     settings: verona_core::controls::SessionSettings,
+    /// The model catalog that the session recorded. An older session can lack
+    /// one.
+    catalog: Option<Arc<Catalog>>,
     frozen_epoch: bool,
 }
 
@@ -696,10 +688,19 @@ impl Recorded {
                 "session {id} belongs to a different project"
             );
         }
+        let settings = session.settings()?;
+        let catalog = settings
+            .catalog_ref()
+            .map(|reference| -> Result<_> {
+                let object = store.objects().get(reference.as_digest())?;
+                Ok(Arc::new(Catalog::thaw(&object.bytes)?))
+            })
+            .transpose()?;
         Ok(Self {
             id,
             store,
-            settings: session.settings()?,
+            settings,
+            catalog,
             frozen_epoch: session.epoch().is_some(),
         })
     }

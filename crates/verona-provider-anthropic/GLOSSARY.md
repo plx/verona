@@ -48,6 +48,12 @@ Words common to all adapters, such as lowering and extras key, are in the
   stream `error` events use `classify`. An `invalid_request_error` whose
   message contains this phrase in any case maps to
   `ProviderError::ContextTooLong`.
+- **Refusal for data retention**: `NEEDS_DATA_RETENTION`
+  (`crates/verona-provider-anthropic/src/error.rs`), the phrase in the
+  `invalid_request_error` for a model that the organization's data retention
+  does not allow. `error_code` gives the error the shared code
+  `DATA_RETENTION_REQUIRED` (`crates/verona-provider/src/error.rs`), and
+  `verona-core` adds the setting that avoids it.
 - **Cache report**: `CacheReport`, built by `CacheHistory`
   (`crates/verona-provider-anthropic/src/cache.rs`), compares the cacheable
   prefix of successive lowered bodies with the cache counts the provider

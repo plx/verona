@@ -15,6 +15,8 @@ use std::{
 
 #[path = "fixtures/permission_rules.rs"]
 mod permission_rules;
+#[path = "fixtures/saved_catalog.rs"]
+mod saved_catalog;
 
 /// A temporary directory for one test, removed on drop.
 struct Setup {
@@ -127,6 +129,49 @@ fn healthy_install_resolves_every_role_offline_and_keeps_secrets_out_of_both_for
         .as_str()
         .expect("fix");
     assert!(fix.contains("FIXTURE_PROVIDER_TOKEN") && !fix.contains("ANTHROPIC_API_KEY"));
+}
+
+#[test]
+fn a_role_says_which_model_the_data_policy_rules_out_and_why() {
+    const REASON: &str = "claude-opus-5-6 needs 30-day data retention, which \
+        providers.anthropic.data_policy.retention = \"zero\" rules out unless \
+        providers.anthropic.data_policy.zero_retention_models lists the model";
+    let setup = Setup::new();
+    let doctor = |config: &[&str], expected| {
+        let mut command = setup.doctor();
+        command.env("ANTHROPIC_API_KEY", "fixture");
+        for value in config {
+            command.args(["-c", value]);
+        }
+        report(&mut command, expected)
+    };
+    let zero = "providers.anthropic.data_policy.retention=zero";
+    let checks = doctor(&[], 0);
+    assert_eq!(
+        check(&checks, "role.main")["message"],
+        "anthropic / claude-opus-5-6 (role main)"
+    );
+    let checks = doctor(&[zero], 0);
+    let main = check(&checks, "role.main");
+    assert_eq!(main["status"], "ok");
+    assert_eq!(
+        main["message"],
+        format!("anthropic / claude-opus-5-5 (role main). {REASON}")
+    );
+    assert_eq!(
+        check(&checks, "role.title")["message"],
+        "anthropic / claude-haiku-5-5 (role title)"
+    );
+    let fable = "providers.anthropic.roles.main.policy_substitute=claude-fable-5-2";
+    let checks = doctor(&[zero, fable], 1);
+    let main = check(&checks, "role.main");
+    assert_eq!(main["status"], "failed");
+    let message = main["message"].as_str().expect("message");
+    assert!(message.contains(REASON), "{message}");
+    assert!(
+        message.contains("claude-fable-5-2 needs 30-day"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -1229,4 +1274,56 @@ fn session_end_hooks_are_a_warning_and_invalid_hook_settings_still_fail() {
     let failures: Vec<_> = checks.iter().filter(|c| c["name"] == "hooks").collect();
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert_eq!(failures[0]["status"], "failed");
+}
+
+#[test]
+fn the_report_says_which_model_catalog_is_in_use_and_when_to_refresh_it() {
+    let setup = Setup::new();
+    let doctor = |config: &str, code: i32| {
+        setup.user_file(config);
+        report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), code)
+    };
+    let bundled = format!(
+        "Using the bundled model catalog of {}.",
+        verona_catalog::snapshot::SNAPSHOT_DATE
+    );
+    let checks = doctor("", 0);
+    assert_eq!(check(&checks, "catalog")["status"], "ok");
+    assert_eq!(check(&checks, "catalog")["message"], bundled);
+
+    let home = setup.root.join("store");
+    let feed = saved_catalog::feed_without("anthropic", "claude-opus-5-6").to_string();
+    let newer_main = "[providers.anthropic.roles.main]\nmodel = 'claude-opus-5-6'\n";
+    for (text, at, reason) in [
+        (&*feed, saved_catalog::OLDER, "older than the bundled one."),
+        (
+            "{",
+            verona_catalog::snapshot::SNAPSHOT_CHANGED,
+            "catalog JSON is invalid: EOF while parsing an object at line 1 column 1.",
+        ),
+    ] {
+        saved_catalog::save(&home, text, at);
+        let checks = doctor(newer_main, 0);
+        let catalog = check(&checks, "catalog");
+        assert_eq!(catalog["status"], "warning");
+        assert_eq!(
+            catalog["message"],
+            format!("{bundled} Passed over the saved one: {reason}")
+        );
+        assert_eq!(
+            catalog["fix"],
+            "Run `verona models refresh` to replace the saved catalog."
+        );
+        assert_eq!(check(&checks, "role.main")["status"], "ok");
+    }
+
+    saved_catalog::save(&home, &feed, verona_catalog::snapshot::SNAPSHOT_CHANGED);
+    let checks = doctor(newer_main, 1);
+    let catalog = check(&checks, "catalog");
+    assert_eq!(catalog["status"], "ok");
+    assert_eq!(catalog["message"], "Using the saved model catalog.");
+    let main = check(&checks, "role.main");
+    assert_eq!(main["status"], "failed");
+    let fix = main["fix"].as_str().expect("fix");
+    assert!(fix.contains("`verona models refresh`"), "{fix}");
 }

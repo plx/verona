@@ -13,6 +13,9 @@ use std::{
     process::{Command, Output},
 };
 
+#[path = "fixtures/saved_catalog.rs"]
+mod saved_catalog;
+
 /// A temporary directory for one test, removed on drop.
 struct Project {
     root: PathBuf,
@@ -145,6 +148,47 @@ fn explains_every_skipped_provider_fallback_and_field_layer_in_both_formats() {
             && text.contains("fall back from review.ops to main")
     );
     assert!(text.contains("providers.anthropic.roles.main.effort = \"medium\" [project]"));
+}
+
+#[test]
+fn explain_shows_the_model_that_a_data_policy_rules_out_and_who_set_the_policy() {
+    let p = Project::new();
+    fs::write(
+        p.root.join("home/config/config.toml"),
+        "[providers.anthropic.data_policy]\nretention = 'zero'\n",
+    )
+    .expect("user config");
+    let args = ["resolve", "main", "--explain"];
+    let resolve = || {
+        let mut command = p.models(&args);
+        command.env("ANTHROPIC_API_KEY", "fixture");
+        command
+    };
+    let report = json(&mut resolve(), 0);
+    assert_eq!(report["provider"], "anthropic");
+    assert_eq!(report["model"], "claude-opus-5-5");
+    assert_eq!(report["settings"]["effort"], "high");
+    let trace = report["trace"].as_array().expect("trace");
+    let step = trace
+        .iter()
+        .find(|step| step["step"] == "substitute")
+        .expect("a substitute step");
+    assert_eq!(step["model"], "claude-opus-5-5");
+    assert_eq!(step["reason"]["reason"], "data_retention");
+    assert_eq!(step["reason"]["model"], "claude-opus-5-6");
+    assert_eq!(step["reason"]["needs"]["secs"], 30 * 24 * 60 * 60);
+    let key = "providers.anthropic.data_policy.retention";
+    assert_eq!(report["sources"][key]["value"], "zero");
+    assert_eq!(report["sources"][key]["layer"], "user");
+
+    let text = String::from_utf8(output(&mut resolve(), 0).stdout).expect("text");
+    assert!(
+        text.contains(
+            "try anthropic/claude-opus-5-5 instead: claude-opus-5-6 needs 30-day data retention"
+        ),
+        "{text}"
+    );
+    assert!(text.contains(&format!("{key} = \"zero\" [user]")), "{text}");
 }
 
 #[test]
@@ -328,4 +372,77 @@ async fn refresh_changes_offline_listing_and_keeps_the_previous_version_after_fa
     output(&mut project.models(&["refresh", "--source", &address]), 1);
     let list = json(&mut project.models(&["list"]), 0);
     assert_eq!(list["models"][0]["id"], "new-offline-model");
+}
+
+#[test]
+fn each_view_says_which_catalog_it_uses_and_why_it_passed_over_a_saved_one() {
+    let project = Project::new();
+    let home = project.root.join("home");
+    // No role names this model by default, so every role still resolves.
+    let feed = saved_catalog::feed_without("anthropic", "claude-fable-5-2").to_string();
+    let bundled = format!(
+        "verona models: using the bundled model catalog of {}",
+        verona_catalog::snapshot::SNAPSHOT_DATE
+    );
+    let check = |source: &str, passed_over: Option<&str>, note: &str| {
+        for view in [&["list"][..], &["roles"], &["resolve", "main"]] {
+            let mut command = project.models(view);
+            command.env("ANTHROPIC_API_KEY", "fixture");
+            let human = output(&mut command, 0);
+            assert_eq!(
+                String::from_utf8(human.stderr).unwrap(),
+                format!("{note}\n")
+            );
+            let out = output(command.arg("--json"), 0);
+            assert!(out.stderr.is_empty(), "{out:?}");
+            let report: Value = serde_json::from_slice(&out.stdout).expect("single JSON result");
+            assert_eq!(
+                report["catalog"],
+                serde_json::json!({"source": source, "passed_over": passed_over}),
+                "{view:?}"
+            );
+        }
+    };
+    check("bundled", None, &bundled);
+    saved_catalog::save(&home, &feed, verona_catalog::snapshot::SNAPSHOT_CHANGED);
+    check(
+        "cached",
+        None,
+        "verona models: using the saved model catalog",
+    );
+    for (text, at, reason) in [
+        (&*feed, saved_catalog::OLDER, "older than the bundled one"),
+        (
+            "{",
+            verona_catalog::snapshot::SNAPSHOT_CHANGED,
+            "catalog JSON is invalid: EOF while parsing an object at line 1 column 1",
+        ),
+    ] {
+        saved_catalog::save(&home, text, at);
+        let note = format!("{bundled}. Passed over the saved one: {reason}");
+        check("bundled", Some(reason), &note);
+    }
+}
+
+#[test]
+fn a_role_whose_model_the_saved_catalog_lacks_comes_with_the_advice_to_refresh() {
+    let project = Project::new();
+    let feed = saved_catalog::feed_without("anthropic", "claude-opus-5-6").to_string();
+    saved_catalog::save(
+        &project.root.join("home"),
+        &feed,
+        verona_catalog::snapshot::SNAPSHOT_CHANGED,
+    );
+    let mut resolve = project.models(&[
+        "resolve",
+        "main",
+        "-c",
+        "providers.anthropic.roles.main.model=claude-opus-5-6",
+    ]);
+    let report = json(resolve.env("ANTHROPIC_API_KEY", "fixture"), 1);
+    assert_eq!(
+        report["error"],
+        "no provider can serve role `main` or its fallbacks; \
+         `verona models refresh` may add a model that the catalog lacks"
+    );
 }

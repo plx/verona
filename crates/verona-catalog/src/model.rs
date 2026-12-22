@@ -7,9 +7,12 @@ use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use verona_types::{BilledTokens, ModelId, ProviderId, UsdPerMTok};
+
+use crate::anthropic::ModelCapabilities;
 
 /// What a model is used for: the kind of a catalog model, and the kind of
 /// model a role needs.
@@ -427,6 +430,26 @@ impl Catalog {
         })
     }
 
+    /// How long `provider` keeps prompts and output to serve `model`, unless
+    /// it has approved the organization to use the model without (#1258).
+    ///
+    /// Zero means that an organization with zero data retention can use the
+    /// model. `None` means that there is no record, so nothing is known. The
+    /// model need not be in this catalog.
+    ///
+    /// The records come from the provider's documentation and are part of
+    /// Verona, not of the catalog data. So a refreshed catalog and one that an
+    /// older session froze both have them. Only Claude models have a record
+    /// ([`ModelCapabilities`]). A Covered Model keeps its period with every
+    /// provider that offers it. That any other model needs none is
+    /// Anthropic's statement about its own API, not about another provider's.
+    #[must_use]
+    pub fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {
+        let id = self.get(provider, model).map_or(model, |found| &found.id);
+        let period = ModelCapabilities::for_model(id.as_str())?.data_retention;
+        (!period.is_zero() || provider.as_str() == ProviderId::ANTHROPIC).then_some(period)
+    }
+
     /// When the snapshot this catalog was built from was taken, if it was
     /// built from one.
     #[must_use]
@@ -555,6 +578,49 @@ mod tests {
         assert_eq!(found(&ProviderId::new("r"), "m"), None);
         assert_eq!(catalog.provider_models(&p).count(), 1);
         assert_eq!(catalog.provider_models(&ProviderId::new("r")).count(), 0);
+    }
+
+    #[test]
+    fn data_retention_comes_from_the_provider_documentation_and_not_the_catalog_data() {
+        const DAYS_30: Option<Duration> = Some(Duration::from_hours(720));
+        let anthropic = ProviderId::from(ProviderId::ANTHROPIC);
+        let bundled = crate::snapshot::bundled().unwrap();
+        // A catalog without these models still knows the rule for them.
+        for catalog in [&bundled, &Catalog::default()] {
+            let of = |model: &str| catalog.data_retention(&anthropic, &ModelId::from(model));
+            for covered in [
+                "claude-opus-5-6",
+                "claude-fable-5-2",
+                "claude-fable-5-1",
+                "claude-fable-5",
+                "claude-mythos-5-2",
+                "claude-mythos-5-1",
+                "claude-mythos-5",
+            ] {
+                assert_eq!(of(covered), DAYS_30, "{covered}");
+            }
+            for other in ["claude-opus-5-5", "claude-sonnet-5-6", "claude-haiku-5-5"] {
+                assert_eq!(of(other), Some(Duration::ZERO), "{other}");
+            }
+            assert_eq!(of("claude-future-9"), None);
+        }
+        for model in bundled.provider_models(&anthropic) {
+            let record = bundled.data_retention(&anthropic, &model.id);
+            assert!(record.is_some(), "{} has no record", model.id);
+        }
+    }
+
+    #[test]
+    fn another_provider_has_only_the_record_of_a_covered_model() {
+        let catalog = Catalog::new(None, [model("cloud", "claude-opus-5-6", &["best"])]).unwrap();
+        let of = |provider: &str, model: &str| {
+            catalog.data_retention(&ProviderId::new(provider), &ModelId::new(model))
+        };
+        let days_30 = Some(Duration::from_hours(720));
+        assert_eq!(of("cloud", "us.anthropic.claude-opus-5-6-v1:0"), days_30);
+        assert_eq!(of("cloud", "best"), days_30, "an alias finds its model");
+        assert_eq!(of("cloud", "us.anthropic.claude-sonnet-5-6"), None);
+        assert_eq!(of("openai", "gpt-6.2-astra"), None);
     }
 
     #[test]

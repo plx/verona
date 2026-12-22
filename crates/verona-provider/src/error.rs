@@ -79,6 +79,11 @@ use crate::request::RequestSourceRef;
 /// [`ProviderError::malformed_stream`] sets it.
 pub const MALFORMED_STREAM: &str = "malformed_stream";
 
+/// The [`ErrorDetail::code`] of a refusal to serve a model to an organization
+/// that keeps no data with the provider (#1258). An adapter that recognizes
+/// the refusal sets it in place of the provider's code.
+pub const DATA_RETENTION_REQUIRED: &str = "data_retention_required";
+
 /// A provider-neutral protocol rule the request breaks.
 ///
 /// [`CanonicalRequest::validate`](crate::request::CanonicalRequest::validate)

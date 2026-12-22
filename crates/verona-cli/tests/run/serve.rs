@@ -3,6 +3,8 @@
 mod approval_timeout;
 #[path = "catalog_resume.rs"]
 pub(super) mod catalog_resume;
+#[path = "child_catalog.rs"]
+mod child_catalog;
 #[path = "edit_epoch.rs"]
 mod edit_epoch;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -742,7 +744,25 @@ async fn an_open_that_no_provider_can_serve_gives_the_reason_for_each_one() {
         message.is_some_and(|message| {
             message.contains("anthropic: no-such-model is not in the catalog")
                 && message.contains("; openai: unavailable (no credentials for provider `openai`")
+                && !message.contains("models refresh")
         }),
+        "{failed}"
+    );
+
+    // The next open loads the catalog again.
+    super::saved_catalog::save(
+        &fixture.root.join("home"),
+        verona_catalog::snapshot::SNAPSHOT_JSON,
+        verona_catalog::snapshot::SNAPSHOT_CHANGED,
+    );
+    client
+        .send(3, "session/start_session", json!({"command_id":"again"}))
+        .await;
+    let failed = client.reply(3).await;
+    let message = failed["error"]["data"]["error"]["message"].as_str();
+    assert!(
+        message.is_some_and(|message| message
+            .ends_with("; `verona models refresh` may add a model that the catalog lacks")),
         "{failed}"
     );
 }

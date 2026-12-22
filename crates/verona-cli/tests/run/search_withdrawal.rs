@@ -93,7 +93,7 @@ pub(super) fn refusal(body: &Value) -> Option<&'static str> {
 /// An answer that streams each of `blocks` whole.
 pub(super) fn stream(blocks: &[Value], reason: &str) -> String {
     let mut events = vec![json!({"type":"message_start","message":{"id":"m1",
-        "model":"claude-opus-5-5","role":"assistant","content":[],
+        "model":"claude-opus-5-6","role":"assistant","content":[],
         "usage":{"input_tokens":8,"output_tokens":1}}})];
     for (index, block) in blocks.iter().enumerate() {
         events.push(json!({"type":"content_block_start","index":index,"content_block":block}));

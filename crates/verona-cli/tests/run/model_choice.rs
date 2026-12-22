@@ -2,6 +2,7 @@
 //! (#1208) and without it (#1218).
 
 use super::*;
+use verona_catalog::snapshot::SNAPSHOT_CHANGED;
 
 const UNKNOWN: &str = "no-such-model";
 /// A model that the bundled catalog lists under OpenAI only.
@@ -330,4 +331,112 @@ async fn without_a_model_an_undefined_role_or_an_empty_priority_order_is_the_onl
         .await,
         "verona run: no provider in priority order for role main\n"
     );
+}
+
+const NEW_MODEL: &str = "claude-opus-5-6";
+const NEW_MAIN: &str = r#"providers.anthropic.roles.main.model="claude-opus-5-6""#;
+
+#[tokio::test]
+async fn a_catalog_saved_before_an_upgrade_does_not_hide_a_model_that_the_upgrade_brought() {
+    let fixture = Fixture::new();
+    saved_catalog::save(
+        &fixture.root.join("home"),
+        &saved_catalog::feed_without("anthropic", NEW_MODEL).to_string(),
+        saved_catalog::OLDER,
+    );
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let output = fixture
+        .command(&server.uri())
+        .args(["-c", NEW_MAIN, "Read the greeting."])
+        .output()
+        .await
+        .expect("start verona");
+    assert!(output.status.success(), "{output:?}");
+    let requests = server.received_requests().await.expect("requests");
+    let body: Value = requests[0].body_json().expect("JSON request");
+    assert_eq!(body["model"], NEW_MODEL);
+}
+
+#[tokio::test]
+async fn a_model_missing_beside_a_saved_catalog_comes_with_the_advice_to_refresh() {
+    let fixture = Fixture::new();
+    let home = fixture.root.join("home");
+    let order = r#"providers.priority.global=["anthropic"]"#;
+    let error = |model: &str| {
+        format!(
+            "verona run: no provider can serve role `main` or its fallbacks: \
+             anthropic: {model} is not in the catalog, so requirements cannot be \
+             checked; `verona models refresh` may add a model that the catalog lacks\n"
+        )
+    };
+    // The saved catalog is in use and lacks a model that the bundled one has.
+    let feed = saved_catalog::feed_without("anthropic", NEW_MODEL).to_string();
+    saved_catalog::save(&home, &feed, SNAPSHOT_CHANGED);
+    assert_eq!(
+        refusal(&mut run_configured(&fixture, &[NEW_MAIN, order])).await,
+        error(NEW_MODEL)
+    );
+    // A refresh would not supply a missing key for a model that the catalog has.
+    let listed = r#"providers.anthropic.roles.main.model="claude-opus-5-5""#;
+    let without_key =
+        refusal(run_configured(&fixture, &[listed, order]).env_remove("ANTHROPIC_API_KEY")).await;
+    assert!(
+        without_key.contains("ANTHROPIC_API_KEY") && !without_key.contains("models refresh"),
+        "{without_key}"
+    );
+    // Only a saved catalog that was passed over has the model.
+    let feed = feed.replace("claude-opus-5-5", UNKNOWN);
+    saved_catalog::save(&home, &feed, saved_catalog::OLDER);
+    let model = r#"providers.anthropic.roles.main.model="no-such-model""#;
+    assert_eq!(
+        refusal(&mut run_configured(&fixture, &[model, order])).await,
+        error(UNKNOWN)
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_session_gets_no_advice_to_refresh_since_it_keeps_its_catalog() {
+    let fixture = Fixture::new();
+    saved_catalog::save(
+        &fixture.root.join("home"),
+        verona_catalog::snapshot::SNAPSHOT_JSON,
+        SNAPSHOT_CHANGED,
+    );
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let start = || {
+        let mut command = fixture.command(&server.uri());
+        command.args(["-c", r#"providers.priority.global=["anthropic","openai"]"#]);
+        command.args(["-c", r#"providers.openai.roles.main.model="no-such-model""#]);
+        command.args(["Read the greeting.", "--output-format", "json"]);
+        command
+    };
+    let output = start().output().await.expect("start verona");
+    assert!(output.status.success(), "{output:?}");
+    let run: Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    let session = run["session"].as_str().expect("session id");
+    let mut resume = fixture.subcommand(&server.uri(), "sessions");
+    resume.args(["resume", session, "--prompt", "Again."]);
+
+    // Without a key for Anthropic, only the unknown model is left.
+    let unknown =
+        "; openai: no-such-model is not in the catalog, so requirements cannot be checked";
+    let fresh = refusal(start().env_remove("ANTHROPIC_API_KEY")).await;
+    assert!(
+        fresh.ends_with(&format!(
+            "{unknown}; `verona models refresh` may add a model that the catalog lacks\n"
+        )),
+        "{fresh}"
+    );
+    let resumed = refusal(resume.env_remove("ANTHROPIC_API_KEY")).await;
+    assert!(resumed.ends_with(&format!("{unknown}\n")), "{resumed}");
 }

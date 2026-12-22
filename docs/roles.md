@@ -20,7 +20,7 @@ verona models roles -C ./example
 verona models resolve main --explain --json
 ```
 
-`list` reads the active model catalog offline and requires no credentials. `roles` lists the merged role definitions and the model each role could use in a new headless run. `resolve` reports one choice and exits with code 1 if the role cannot be served. Add `--explain` to see the providers tried, reasons for skipping them, fallback roles, and the effective configuration layer for each preference. All three views support `--json`.
+`list` reads the active model catalog offline and requires no credentials. `roles` lists the merged role definitions and the model each role could use in a new headless run. `resolve` reports one choice and exits with code 1 if the role cannot be served. Add `--explain` to see the providers tried, reasons for skipping them, fallback roles, and the effective configuration layer for each preference. All three views support `--json`. Each one also says [which model catalog](#which-catalog-is-in-use) it used: on standard error, or under `catalog` with `--json`.
 
 The role views use the same host credential sources, registered transports and model catalog as `verona run`. They make no model requests. A catalog entry can describe a provider whose transport is unavailable in the current build. Pass the same working directory and `-c KEY=VALUE` overrides as the run you want to inspect.
 
@@ -41,11 +41,117 @@ provider names a strong model for `main`, a mid-sized model for `child` and
 `compaction`, and a smaller model for the utility roles. The crate's tests
 check every preference against the bundled model catalog.
 
+Anthropic defaults to Claude Opus 5.6 for `main`, Claude Sonnet 5.6 for
+`child` and `compaction`, and Claude Haiku 5.5 for utility work. Opus 5.6
+[needs 30-day data retention](#data-retention). For an organization with zero
+data retention, Verona can use Claude Opus 5.5 instead.
+
 Google defaults to Gemini 4 Carbon for `main`, Gemini 4 Neon for `child` and
 `compaction`, and Gemini 3.5 Flash-Lite for utility work. The CLI uses the
 [native Gemini API](user-guide.md#run-a-prompt) when it can resolve a Google
 credential. Use `GEMINI_API_KEY` or a host `[credentials.google]` setting.
 Model listing and role inspection work without sending a prompt.
+
+### Data retention
+
+Some models need the provider to keep your data for a time. Anthropic's
+[list](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements),
+read on 22 December 2026, names Claude Opus 5.6 and the Claude Fable and
+Mythos models from version 5 on. They need 30-day data retention, unless
+Anthropic has approved your organization to use them with zero data retention.
+An API organization with standard retention already meets this and has nothing
+to set.
+
+If your organization has zero data retention, say so in your
+[user configuration](configuration.md):
+
+```toml
+[providers.anthropic.data_policy]
+retention = "zero"
+```
+
+Verona then chooses no Anthropic model that needs retention. With the built-in
+preferences, `main` runs on Claude Opus 5.5 instead of Opus 5.6, at the same
+`high` effort. The other Anthropic roles keep their models, which need none.
+
+If Anthropic has approved your organization for a model, list it:
+
+```toml
+[providers.anthropic.data_policy]
+retention = "zero"
+zero_retention_models = ["claude-opus-5-6"]
+```
+
+Write each ID as a role preference or `--model` gives it.
+
+**Other providers.** The setting works for every provider, but Verona has a
+record only for Claude models. OpenAI and Google approve zero data retention
+for a customer or a project, and neither publishes a rule for each model. With
+`retention = "zero"`, Verona rules out a model without a record and says that
+the catalog does not know. Once you have checked that the provider serves the
+model to you without retention, add it to `zero_retention_models`. The records
+are part of Verona, so `verona models refresh` does not change them.
+
+**What a role uses instead.** If the policy rules out the model that a
+provider prefers for a role, Verona uses the preference's `policy_substitute`
+on the same provider, with the same effort and parameters. The built-in
+preferences set one for `main` on Anthropic, Claude Opus 5.5, which stays in
+effect if you change only the `model` of that role. You can set your own:
+
+```toml
+[providers.anthropic.roles.main]
+model = "claude-fable-5-2"
+policy_substitute = "claude-sonnet-5-6"
+```
+
+The substitute must meet the policy and the role's requirements too. If it
+does not, or if there is none, Verona skips the provider as it does for a
+missing key. A run fails if no provider is left. `--model` with a model that
+the policy rules out is always an error.
+
+`verona models resolve main --explain`, `verona doctor` and the error of a run
+name the model, the time it needs and the setting that rules it out.
+
+**Where to set it.** `retention` is `standard`, which rules out nothing and is
+the default, or `zero`. Any other value is an error. Your user file, your
+personal file for a project, `VERONA_*` variables and `-c` can set both keys.
+For example, a personal file can set `standard` for a project that uses a
+workspace with retention. The project file and the checkout-local file can
+only make the policy stricter. If one of them allows a model that your own
+settings rule out, Verona stops with an error that names the file and line. If
+you cannot change the project file, set the key in your personal file, which
+overrides it.
+
+The policy states what your account has. It does not change what a provider
+keeps. It covers the choice of a model, not a provider's features, which can
+have retention rules of their own. A session keeps the policy and the models
+that it recorded when it started, so start a new session after a change.
+
+#### The error without a policy
+
+If your organization has zero data retention and you set no policy, Anthropic
+refuses each request to Opus 5.6. The run fails with this error:
+
+```text
+the provider must keep data to serve this model; a new session avoids such models when your user configuration sets providers.anthropic.data_policy.retention = "zero", unless providers.anthropic.data_policy.zero_retention_models lists them: invalid request: In order to access this model, your organization or workspace must have data retention enabled. (HTTP 400)
+```
+
+Verona does not try another model or provider after it. Set the policy, or
+[turn on retention for your workspace](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#enable-30-day-retention-for-a-workspace),
+which covers its requests to every model. For a Mythos model Anthropic answers
+with a 404, which can also mean that you have no access to the model, so Verona
+shows that error without the hint.
+
+To use another model for `main` whatever the policy, name it in your user
+configuration, or for one new session:
+
+```sh
+verona run -c providers.anthropic.roles.main.model=claude-opus-5-5 "Read README.md"
+```
+
+This keeps the role's `high` effort. `--model claude-opus-5-5` also selects the
+model. Unless your configuration names that model for `main`, it sends no
+effort, and Opus 5.5 then uses its own default, `medium`.
 
 ## Runtime provider health
 
@@ -65,7 +171,9 @@ The session records the request, role resolution and outcome, including a link t
 
 1. Providers are tried in priority order. A provider is skipped when it has
    no credentials, when it has no preference for the role, or when its
-   preferred model does not meet the role's requirements.
+   preferred model does not meet the role's requirements. A model that your
+   [data policy](#data-retention) rules out is replaced by the preference's
+   substitute, or the provider is skipped.
 2. If every provider is skipped, the role's fallback is tried the same way,
    keeping the original role's requirements. So `title` falls back to
    `utility`, then to `main`.
@@ -119,9 +227,10 @@ effort = "high"
 A role definition takes `description`, `kind` (`llm` or `decision`),
 `requirements` (`tools`, `vision`, `reasoning`, `min_context`), `fallback`
 and default request `params`. A provider preference takes `model`, `effort`
-(`none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`) and `params`.
-Inside the `providers` section, `priority` is reserved for the priority
-order and is not a provider name.
+(`none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`), `params` and
+[`policy_substitute`](#data-retention). Inside the `providers` section,
+`priority` is reserved for the priority order and is not a provider name. A
+provider's table also takes a [`data_policy`](#data-retention).
 
 `max_output_tokens`, `parallel_tool_calls` and `stop_sequences` set the
 matching request options. Every other parameter, such as `temperature`, is
@@ -139,8 +248,10 @@ none.
 
 An [engine decision point](configuration.md#engine-decision-points) can
 name a role of kind `decision`. Use host settings for both the point and
-its roles. A checkout cannot redirect these consultations. Existing direct
-`backend` settings continue to work. Specify just one of `role` or `backend`.
+its roles. A checkout cannot redirect these consultations, so they follow the
+[data policy](#data-retention) in host settings and not a stricter one in a
+project file. Existing direct `backend` settings continue to work. Specify
+just one of `role` or `backend`.
 
 ```toml
 [decision.points.route]
@@ -374,7 +485,7 @@ A missing model, a missing price for a used category, or a missing input or outp
 
 `verona models refresh` retrieves the public models.dev feed, validates it and atomically replaces the model catalog in Verona’s cache. It prints the effective catalog’s content digest and model count. Pass `--json` for machine-readable output or `--source URL` for a models.dev-compatible mirror.
 
-To schedule refreshes, invoke `verona models refresh --if-older-than 86400` from a periodic job. A fresh, valid cache avoids the download. Failed downloads and invalid feeds leave the previous catalog in place. Model listing, role resolution, diagnostics and headless runs read the cache offline, falling back to the bundled catalog if the cache is missing or damaged. The OpenAI transport checks reasoning support against the same catalog. A model that a refresh marks as reasoning gets encrypted reasoning history and accepts effort and summary settings in the next session. A model that a refresh marks as nonreasoning gets neither. The Anthropic transport checks image and PDF input against the same catalog, along with the request-wide limit on images and PDF pages: 600 each for a model whose context window is at least 1,000,000 tokens, and 100 otherwise.
+To schedule refreshes, invoke `verona models refresh --if-older-than 86400` from a periodic job. A fresh, valid cache avoids the download, unless it is older than the bundled catalog. Failed downloads and invalid feeds leave the previous catalog in place. Model listing, role resolution, diagnostics and headless runs read the cache offline, or use [the bundled catalog](#which-catalog-is-in-use). The OpenAI transport checks reasoning support against the same catalog. A model that a refresh marks as reasoning gets encrypted reasoning history and accepts effort and summary settings in the next session. A model that a refresh marks as nonreasoning gets neither. The Anthropic transport checks image and PDF input against the same catalog, along with the request-wide limit on images and PDF pages: 600 each for a model whose context window is at least 1,000,000 tokens, and 100 otherwise.
 
 Native OpenAI Responses and Google Gemini check image and PDF inputs against the session catalog for attachments and function results. The bundled catalog lists PDF input for `gpt-4o-mini`. It lists images and omits PDFs for `gpt-5` and `gemma-4-31b-it`. For those two models Verona rejects a PDF attachment before dispatch and sends extracted text for a PDF returned by a tool. A text document stays text.
 
@@ -384,4 +495,18 @@ When a model is absent from the catalog, OpenAI keeps support for reasoning, ima
 
 The refresh skips upstream placeholder models with unusable token limits and rejects an empty replacement. It also rejects a feed in which any model, including one it would skip, has a negative price.
 
-Each new session stores its effective catalog as an immutable project object and records that object’s reference in its starting loop configuration. Resuming restores the original catalog. Usage reports price each session from its recorded version, even after a refresh. Older sessions that predate versioning use bundled pricing.
+Each new session stores its effective catalog as an immutable project object and records that object’s reference in its starting loop configuration. Resuming restores the original catalog for that session. Usage reports price each session from its recorded version, even after a refresh. Older sessions that predate versioning use bundled pricing.
+
+### Which catalog is in use
+
+A new session uses the saved catalog, which the last `verona models refresh` downloaded, unless the catalog bundled with Verona is newer. An upgrade can therefore bring new models without another refresh. Verona compares the time of the saved file with the time the bundled data last changed. It also uses the bundled catalog if the saved one is missing or damaged.
+
+When Verona passes over an older or damaged saved catalog, `verona doctor` shows a warning, and `verona models list`, `roles` and `resolve` say so too. The file stays in place until the next refresh replaces it. It is `model-catalog/models-dev.json` in the cache directory that `verona doctor` prints. With `--json`, those three `verona models` commands set `catalog.source` to `bundled` or `cached`, and `catalog.passed_over` to the reason or `null`.
+
+The bundled catalog has fewer models than a refreshed one. If you configured a model that only a refreshed catalog has, run `verona models refresh` after each upgrade. Until then, a role with that model uses the next provider that can serve the role. If none can, the run fails, and the error suggests the refresh. The error suggests it too when the saved catalog is in use and lacks the role's model.
+
+### Children of a resumed session
+
+A new [child session](user-guide.md#delegate-to-a-child-session) is a new session, even when a resumed session starts it. It takes its model and [data policy](#data-retention) from your current configuration, looks the model up in the current catalog and records that catalog. After an upgrade, the children of an older session can therefore use the new default models. The resumed session keeps its own model and catalog, and so does each child that it started before.
+
+A child also inherits the models that were chosen for a role in its parent, with `--model` or by a client. If the current catalog lacks such a model, a child in that role fails when the role has requirements, as `main` and `child` do. The resumed session itself still runs on the model. A new session with that `--model` would fail too. `verona models refresh` may add the model if its provider still offers it.
