@@ -279,7 +279,9 @@ impl Drop for Pending<'_> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use tokio::io::{BufReader, duplex};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, BufReader, ReadBuf, duplex};
 
     #[tokio::test]
     async fn invalid_frames_fail_before_allocating_a_body() {
@@ -333,6 +335,30 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(reason, CloseReason::Decode(_)), "{reason:?}");
+    }
+
+    struct FailingRead;
+
+    impl AsyncRead for FailingRead {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(ErrorKind::ConnectionReset.into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_keeps_its_error() {
+        for received in ["", "Content-Length: 4\r\n\r\n{}"] {
+            let mut input = BufReader::new(received.as_bytes().chain(FailingRead));
+            let reason = read_frame(&mut input).await.unwrap_err();
+            assert!(
+                matches!(&reason, CloseReason::Read(error) if error.kind() == ErrorKind::ConnectionReset),
+                "{received:?}: {reason:?}"
+            );
+        }
     }
 
     #[tokio::test]

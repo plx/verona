@@ -74,8 +74,8 @@ pub enum ClientError {
 
 /// The first failure that ended the connection to a server.
 ///
-/// Every request it interrupts, and every later call on the same [`Client`],
-/// returns it as the source of [`ClientError::Closed`].
+/// Every request it interrupts, and every later call that fails because the
+/// connection is closed, returns it as the source of [`ClientError::Closed`].
 #[derive(Debug, Error)]
 pub enum CloseReason {
     /// The server closed its output, between messages or inside one. A server
