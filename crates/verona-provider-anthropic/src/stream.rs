@@ -320,10 +320,13 @@ impl StreamDecoder {
             Phase::Open | Phase::Failed => "the stream ended before the message stopped",
         };
         self.phase = Phase::Failed;
-        Err(ProviderError::Network(ErrorDetail {
-            request_id: self.request_id.clone(),
-            ..ErrorDetail::new(message)
-        }))
+        Err(ProviderError::Network {
+            detail: ErrorDetail {
+                request_id: self.request_id.clone(),
+                ..ErrorDetail::new(message)
+            },
+            should_retry: None,
+        })
     }
 
     /// Decode a response body into a stream that keeps the
@@ -667,7 +670,7 @@ impl StreamDecoder {
             code: error_code(kind, field("details")).map(str::to_owned),
             request_id,
         };
-        class.unwrap_or(Class::Server).error(detail, None)
+        class.unwrap_or(Class::Server).error(detail, None, None)
     }
 }
 
@@ -1398,7 +1401,7 @@ mod tests {
                 let error = error.unwrap_or_else(|| panic!("{name} cut at {cut} did not fail"));
                 if events.is_empty() {
                     assert!(
-                        matches!(error, ProviderError::Network(_)),
+                        matches!(error, ProviderError::Network { .. }),
                         "{name} cut at {cut}: {error}"
                     );
                     continue;
@@ -1407,7 +1410,7 @@ mod tests {
                     panic!("{name} cut at {cut}: {error}");
                 };
                 assert!(
-                    matches!(*cause, ProviderError::Network(_)),
+                    matches!(*cause, ProviderError::Network { .. }),
                     "{name} cut at {cut}: {cause}"
                 );
                 assert_eq!(*decoded, accumulate(&events), "{name} cut at {cut}");
@@ -1784,21 +1787,21 @@ mod tests {
                 matches!(e, ProviderError::InvalidRequest(_))
             }),
             ("conflict_error", "nope", |e| {
-                matches!(e, ProviderError::Server(_))
+                matches!(e, ProviderError::Server { .. })
             }),
             ("api_error", "nope", |e| {
-                matches!(e, ProviderError::Server(_))
+                matches!(e, ProviderError::Server { .. })
             }),
             ("timeout_error", "nope", |e| {
-                matches!(e, ProviderError::Server(_))
+                matches!(e, ProviderError::Server { .. })
             }),
             ("a_future_error", "nope", |e| {
-                matches!(e, ProviderError::Server(_))
+                matches!(e, ProviderError::Server { .. })
             }),
             // Without a status, an unknown type is a server error even when
             // the message mentions the prompt's length.
             ("a_future_error", "prompt is too long", |e| {
-                matches!(e, ProviderError::Server(_))
+                matches!(e, ProviderError::Server { .. })
             }),
         ];
         for (kind, message, expected) in cases {
@@ -1857,7 +1860,7 @@ mod tests {
         let error = run_text("event: error\ndata: {\"type\":\"error\"}\n\n")
             .1
             .expect("an error");
-        assert!(matches!(error, ProviderError::Server(_)), "{error:?}");
+        assert!(matches!(error, ProviderError::Server { .. }), "{error:?}");
         let detail = error.detail().expect("a detail");
         assert_eq!(
             detail.message,
@@ -1906,7 +1909,10 @@ mod tests {
 
     #[test]
     fn a_transport_failure_interrupts_and_ends_the_stream() {
-        let failure = ProviderError::Network(ErrorDetail::new("connection reset"));
+        let failure = ProviderError::Network {
+            detail: ErrorDetail::new("connection reset"),
+            should_retry: None,
+        };
         let chunks = stream::iter([
             Ok(STARTED.as_bytes().to_vec()),
             Err(failure.clone()),
@@ -1930,7 +1936,10 @@ mod tests {
 
     #[test]
     fn the_stream_stops_reading_after_message_stop() {
-        let failure = ProviderError::Network(ErrorDetail::new("read past the end"));
+        let failure = ProviderError::Network {
+            detail: ErrorDetail::new("read past the end"),
+            should_retry: None,
+        };
         let chunks = stream::iter([Ok(body("text")), Err(failure)]);
         let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
         let (events, error) = outcome(block_on(events.collect()));
@@ -2021,7 +2030,7 @@ mod tests {
     }
 
     fn assert_malformed(error: &ProviderError, needle: &str) {
-        let ProviderError::Server(detail) = error else {
+        let ProviderError::Server { detail, .. } = error else {
             panic!("expected a malformed stream, got {error:?}");
         };
         assert_eq!(detail.code.as_deref(), Some(MALFORMED_STREAM), "{detail}");
@@ -2156,15 +2165,19 @@ mod tests {
         let error = decoder.finish().expect_err("nothing arrived");
         assert_eq!(
             error,
-            ProviderError::Network(ErrorDetail::new(
-                "the stream ended before the message started"
-            ))
+            ProviderError::Network {
+                detail: ErrorDetail::new("the stream ended before the message started"),
+                should_retry: None
+            }
         );
 
         let mut decoder = StreamDecoder::new();
         decoder.decode(&message_start()).expect("start");
         assert!(!decoder.is_finished());
-        assert!(matches!(decoder.finish(), Err(ProviderError::Network(_))));
+        assert!(matches!(
+            decoder.finish(),
+            Err(ProviderError::Network { .. })
+        ));
 
         let mut decoder = StreamDecoder::new();
         for event in [message_start(), message_delta("end_turn"), message_stop()] {

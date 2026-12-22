@@ -47,16 +47,15 @@
 //! [shared default](verona_provider::error#status-mapping), which also
 //! follows the response's `x-should-retry` header, as the API's
 //! [documentation](https://platform.claude.com/docs/en/api/errors#retries)
-//! asks. So an `api_error` with `x-should-retry: false` is not retried. A
-//! stream's `error` event has no status of its own, so when its type does not
-//! decide it is [`Server`](ProviderError::Server).
+//! asks. So an `api_error` with `x-should-retry: false` is still
+//! [`Server`](ProviderError::Server) but is not retried. A stream's `error`
+//! event has no status of its own, so when its type does not decide it is
+//! [`Server`](ProviderError::Server).
 //!
-//! The header does not change a type that decides. In particular, a
-//! `rate_limit_error` or an `overloaded_error` is still retried with
-//! `x-should-retry: false`, although the documentation asks clients not to.
-//! The taxonomy has no rate limit or overload that is not retried, and as an
-//! [`InvalidRequest`](ProviderError::InvalidRequest) the error would hide its
-//! cause and keep a role from moving to another provider.
+//! The header does not change the variant that a type decides. A
+//! `rate_limit_error` or an `overloaded_error` carries the header, so with
+//! `x-should-retry: false` it is not retried either. An `error` event has no
+//! such header.
 //!
 //! The taxonomy has no variant for a request over the API's size limit in
 //! bytes, so that is an [`InvalidRequest`](ProviderError::InvalidRequest)
@@ -276,7 +275,7 @@ pub fn map_status_error(response: &HttpStatusError) -> ProviderError {
         request_id,
     };
     match class {
-        Some(class) => class.error(detail, response.retry_after),
+        Some(class) => class.error(detail, response.retry_after, response.should_retry),
         None => ProviderError::from_status(
             response.status,
             detail,
@@ -298,22 +297,32 @@ pub(crate) enum Class {
 }
 
 impl Class {
-    /// The error of this class. Only rate limits and overloads carry
-    /// `retry_after`.
-    pub(crate) fn error(self, detail: ErrorDetail, retry_after: Option<Duration>) -> ProviderError {
+    /// The error of this class. Only the retryable classes carry
+    /// `should_retry`, and only rate limits and overloads `retry_after`.
+    pub(crate) fn error(
+        self,
+        detail: ErrorDetail,
+        retry_after: Option<Duration>,
+        should_retry: Option<bool>,
+    ) -> ProviderError {
         match self {
             Self::Auth => ProviderError::Auth(detail),
             Self::RateLimited => ProviderError::RateLimited {
                 detail,
                 retry_after,
+                should_retry,
             },
             Self::Overloaded => ProviderError::Overloaded {
                 detail,
                 retry_after,
+                should_retry,
             },
             Self::ContextTooLong => ProviderError::ContextTooLong(detail),
             Self::InvalidRequest => ProviderError::InvalidRequest(detail),
-            Self::Server => ProviderError::Server(detail),
+            Self::Server => ProviderError::Server {
+                detail,
+                should_retry,
+            },
         }
     }
 }
@@ -632,20 +641,42 @@ mod tests {
             (500, "timeout_error"),
             (409, "conflict_error"),
         ] {
+            let mut failed = response(status, api_body(kind, "x"));
+            failed.should_retry = Some(false);
+            assert_eq!(map_status_error(&failed).kind(), "server", "{kind}");
             assert!(retried(status, kind, None), "{kind}");
             assert!(retried(status, kind, Some(true)), "{kind}");
             assert!(!retried(status, kind, Some(false)), "{kind}");
         }
-        // The other types decide, so the header does not change them.
-        for (status, kind, expected) in [
-            (400, "invalid_request_error", false),
-            (401, "authentication_error", false),
-            (413, "request_too_large", false),
-            (429, "rate_limit_error", true),
-            (529, "overloaded_error", true),
+        // These types decide, so the header does not change them.
+        for (status, kind) in [
+            (400, "invalid_request_error"),
+            (401, "authentication_error"),
+            (413, "request_too_large"),
         ] {
             for should_retry in [None, Some(true), Some(false)] {
-                assert_eq!(retried(status, kind, should_retry), expected, "{kind}");
+                assert!(!retried(status, kind, should_retry), "{kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_or_an_overload_keeps_its_class_when_the_server_wants_no_retry() {
+        for (status, kind, class) in [
+            (429, "rate_limit_error", "rate_limited"),
+            (529, "overloaded_error", "overloaded"),
+            // The type decides the class, whatever the status.
+            (500, "overloaded_error", "overloaded"),
+        ] {
+            for should_retry in [None, Some(true), Some(false)] {
+                let mut failed = response(status, api_body(kind, "x"));
+                failed.retry_after = Some(Duration::from_secs(90));
+                failed.should_retry = should_retry;
+                let error = map_status_error(&failed);
+                assert_eq!(error.kind(), class, "{status} {kind}");
+                assert_eq!(error.retry_after(), failed.retry_after);
+                let retried = should_retry != Some(false);
+                assert_eq!(error.is_retryable(), retried, "{kind} {should_retry:?}");
             }
         }
     }

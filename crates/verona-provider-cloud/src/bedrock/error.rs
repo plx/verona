@@ -95,6 +95,8 @@ fn classify<E: ProvideErrorMetadata, R>(
         request_id,
         status: status.map(|status| status.as_u16()),
     };
+    // AWS documents no `x-should-retry` header.
+    let should_retry = None;
     if is("AccessDeniedException")
         || is("UnrecognizedClientException")
         || is("ExpiredTokenException")
@@ -105,18 +107,23 @@ fn classify<E: ProvideErrorMetadata, R>(
         ProviderError::Overloaded {
             detail,
             retry_after,
+            should_retry,
         }
     } else if is("ThrottlingException") || is("ServiceQuotaExceededException") {
         ProviderError::RateLimited {
             detail,
             retry_after,
+            should_retry,
         }
     } else if matches!(
         error,
         SdkError::TimeoutError(_) | SdkError::DispatchFailure(_)
     ) || is("ModelTimeoutException")
     {
-        ProviderError::Network(detail)
+        ProviderError::Network {
+            detail,
+            should_retry,
+        }
     } else if is("ValidationException") {
         if service
             .and_then(ProvideErrorMetadata::message)
@@ -127,13 +134,18 @@ fn classify<E: ProvideErrorMetadata, R>(
             ProviderError::InvalidRequest(detail)
         }
     } else if is("ModelErrorException") || is("ModelStreamErrorException") {
-        ProviderError::Server(detail)
+        ProviderError::Server {
+            detail,
+            should_retry,
+        }
     } else if let Some(status) = status.filter(|status| !status.is_success()) {
-        // AWS documents no `x-should-retry` header.
-        ProviderError::from_status(status, detail, retry_after, None)
+        ProviderError::from_status(status, detail, retry_after, should_retry)
     } else {
         // A stream event, or a response that succeeded but was not readable.
-        ProviderError::Server(detail)
+        ProviderError::Server {
+            detail,
+            should_retry,
+        }
     }
 }
 

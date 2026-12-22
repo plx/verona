@@ -29,7 +29,10 @@ pub(super) fn terminal(reason: &str, request_id: Option<&str>) -> Option<Provide
         )),
         "PUP_LIMITED_DISABLED" => ProviderError::Auth(detail("Gemini account restricted")),
         "MALFORMED_RESPONSE" | "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" => {
-            ProviderError::Server(detail("Gemini returned an invalid candidate"))
+            ProviderError::Server {
+                detail: detail("Gemini returned an invalid candidate"),
+                should_retry: None,
+            }
         }
         _ => return None,
     })
@@ -65,6 +68,7 @@ pub(super) fn response(
             .and_then(|code| StatusCode::from_u16(code.try_into().ok()?).ok()),
     };
     let retry_after = rejected.and_then(|rejected| rejected.retry_after);
+    let should_retry = rejected.and_then(|rejected| rejected.should_retry);
     let code = payload["status"].as_str().unwrap_or_default();
     // Providers and intermediaries can echo credentials or private request
     // fragments in the message. Only retain known status tags.
@@ -102,10 +106,12 @@ pub(super) fn response(
         (_, Some("RESOURCE_EXHAUSTED")) => ProviderError::RateLimited {
             detail,
             retry_after,
+            should_retry,
         },
         (_, Some("UNAVAILABLE")) => ProviderError::Overloaded {
             detail,
             retry_after,
+            should_retry,
         },
         // A quota or a capacity limit can count input tokens too, so neither
         // status means a long prompt.
@@ -116,18 +122,19 @@ pub(super) fn response(
         {
             ProviderError::ContextTooLong(detail)
         }
-        (_, Some("DEADLINE_EXCEEDED")) => ProviderError::Network(detail),
+        (_, Some("DEADLINE_EXCEEDED")) => ProviderError::Network {
+            detail,
+            should_retry,
+        },
         (_, Some("INVALID_ARGUMENT" | "NOT_FOUND" | "FAILED_PRECONDITION")) => {
             ProviderError::InvalidRequest(detail)
         }
         _ => match status {
-            Some(status) => ProviderError::from_status(
-                status,
+            Some(status) => ProviderError::from_status(status, detail, retry_after, should_retry),
+            None => ProviderError::Server {
                 detail,
-                retry_after,
-                rejected.and_then(|rejected| rejected.should_retry),
-            ),
-            None => ProviderError::Server(detail),
+                should_retry: None,
+            },
         },
     }
 }

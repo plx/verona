@@ -3,7 +3,7 @@
 
 use std::num::NonZeroUsize;
 
-use super::super::web_search::{Offer, SentTools};
+use super::super::web_search::SentTools;
 use super::*;
 use verona_content::block::{ContentBlock, ProviderBinding, ReasoningBlock};
 use verona_model::control::{ControlChange, DecisionKind};
@@ -22,7 +22,7 @@ use verona_types::{ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE};
 
 const MODEL: &str = "claude-opus-5-5";
 
-fn thought(provider: &str) -> ReasoningBlock {
+pub(super) fn thought(provider: &str) -> ReasoningBlock {
     ReasoningBlock {
         text: "private thought".into(),
         signature: Some("fixture".into()),
@@ -32,12 +32,12 @@ fn thought(provider: &str) -> ReasoningBlock {
 }
 
 /// A turn that starts with a thought this provider can read.
-fn thinking() -> Turn {
+pub(super) fn thinking() -> Turn {
     Turn::new().block(thought(ANTHROPIC_NAMESPACE.as_str()))
 }
 
 /// A loop on a model with hosted search, which the host has turned on.
-fn hosted(script: Script) -> (AgentLoop, Arc<ScriptedProvider>) {
+pub(super) fn hosted(script: Script) -> (AgentLoop, Arc<ScriptedProvider>) {
     hosted_with(script, LoopConfig::new(ModelConfig::new(MODEL)))
 }
 
@@ -63,9 +63,11 @@ fn hosted_with(script: Script, config: LoopConfig) -> (AgentLoop, Arc<ScriptedPr
     let timeline = Arc::new(Timeline::default());
     let mut tools = probes(&timeline);
     tools.push(Arc::new(search));
+    tools.extend(edit_tools::tools());
     let (mut session, setup) = loop_fixture(Script::new(), tools, None, |prompt, registry| {
         let mut preamble = RequestPreamble::assemble(prompt, registry);
         preamble.set_web_search(Some(registration));
+        preamble.set_editing(Some(edit_tools::policy()));
         preamble
     });
     session
@@ -94,7 +96,7 @@ fn hosted_with(script: Script, config: LoopConfig) -> (AgentLoop, Arc<ScriptedPr
 }
 
 /// Allows the scope tools, with one more rule.
-fn allow_scopes(agent: &mut AgentLoop, rule: Option<Rule>) {
+pub(super) fn allow_scopes(agent: &mut AgentLoop, rule: Option<Rule>) {
     agent.scheduler.rules = RuleSet::new();
     let scopes = ["scope_enter", "scope_succeed", "scope_finish"];
     for rule in scopes
@@ -106,12 +108,12 @@ fn allow_scopes(agent: &mut AgentLoop, rule: Option<Rule>) {
     }
 }
 
-fn deny_search() -> Rule {
+pub(super) fn deny_search() -> Rule {
     Rule::deny(ToolSelector::name(WEB_SEARCH))
 }
 
 /// What each request offered, and how many thoughts it replayed.
-fn sent(provider: &ScriptedProvider) -> Vec<(Offer, usize)> {
+pub(super) fn sent(provider: &ScriptedProvider) -> Vec<(Offer, usize)> {
     provider
         .canonical_requests()
         .iter()
@@ -128,9 +130,19 @@ fn sent(provider: &ScriptedProvider) -> Vec<(Offer, usize)> {
         .collect()
 }
 
-async fn ask_again(agent: &mut AgentLoop) {
+pub(super) async fn ask_again(agent: &mut AgentLoop) {
     agent.submit(&Item::text(Role::User, "Again.")).unwrap();
     agent.run().await.unwrap();
+}
+
+pub(super) fn switch_model(agent: &mut AgentLoop, model: &str) {
+    let control = Control::ModelOverride {
+        role: "main".into(),
+        provider: "anthropic".into(),
+        model: model.into(),
+        effort: None,
+    };
+    agent.session.set_control(control).unwrap();
 }
 
 #[test]
@@ -319,15 +331,7 @@ async fn a_model_without_hosted_search_does_not_read_thinking_from_one_with_it()
     let (mut agent, provider) = hosted(script);
     agent.run().await.unwrap();
     for model in ["claude-without-search", MODEL] {
-        agent
-            .session
-            .set_control(Control::ModelOverride {
-                role: "main".into(),
-                provider: "anthropic".into(),
-                model: model.into(),
-                effort: None,
-            })
-            .unwrap();
+        switch_model(&mut agent, model);
         ask_again(&mut agent).await;
     }
     assert_eq!(
@@ -346,6 +350,7 @@ fn busy() -> Turn {
     Turn::error(ProviderError::Overloaded {
         detail: ErrorDetail::new("busy"),
         retry_after: Some(Duration::from_secs(3)),
+        should_retry: None,
     })
 }
 

@@ -312,6 +312,33 @@ async fn each_api_error_maps_onto_the_taxonomy() {
 }
 
 #[tokio::test]
+async fn a_failure_with_should_retry_false_keeps_its_class_and_is_not_retryable() {
+    let hint = Some(Duration::from_secs(7));
+    for (status, kind, variant, retry_after) in [
+        (429, "rate_limit_error", "rate_limited", hint),
+        (529, "overloaded_error", "overloaded", hint),
+        (500, "api_error", "server", None),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                api_error(status, kind, "no room", "req_final")
+                    .insert_header("retry-after", "7")
+                    .insert_header("x-should-retry", "false"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client_for(&server);
+
+        let error = only_error(collect(&client, hello(&client), api_key()).await);
+        assert_eq!(error.kind(), variant, "{status}");
+        assert_eq!(error.retry_after(), retry_after, "{status}");
+        assert!(!error.is_retryable(), "{status}");
+    }
+}
+
+#[tokio::test]
 async fn a_proxy_error_page_maps_by_status() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -372,7 +399,7 @@ async fn a_body_cut_short_is_a_network_interruption() {
     let Some(Err(ProviderError::StreamInterrupted { cause, .. })) = events.pop() else {
         panic!("the stream did not end in an interruption");
     };
-    assert!(matches!(*cause, ProviderError::Network(_)), "{cause}");
+    assert!(matches!(*cause, ProviderError::Network { .. }), "{cause}");
     assert_eq!(
         cause.detail().and_then(|d| d.request_id.as_deref()),
         Some("req_cut")

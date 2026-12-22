@@ -319,11 +319,11 @@ fn google_rpc_errors_classify_keys_context_and_retry_without_echoing_untrusted_d
     ));
     assert!(matches!(
         classify(json!({"code":500})),
-        ProviderError::Server(_)
+        ProviderError::Server { .. }
     ));
     assert!(matches!(
         classify(json!({"status":"DEADLINE_EXCEEDED"})),
-        ProviderError::Network(_)
+        ProviderError::Network { .. }
     ));
 }
 
@@ -359,7 +359,7 @@ fn a_rejection_without_a_known_tag_takes_the_shared_default_for_its_status() {
 }
 
 #[test]
-fn a_status_tag_or_a_message_wins_over_the_status_and_the_should_retry_header() {
+fn a_status_tag_or_a_message_decides_the_class_whatever_the_status_and_the_header() {
     let too_long = "The input token count (200) exceeds the maximum (100).";
     for (status, tag, message, kind) in [
         (400, "INVALID_ARGUMENT", "private", "invalid_request"),
@@ -380,6 +380,10 @@ fn a_status_tag_or_a_message_wins_over_the_status_and_the_should_retry_header() 
             );
             assert_eq!(error.kind(), kind, "{status} {tag} {should_retry:?}");
             assert_eq!(error.detail().unwrap().code.as_deref(), Some(tag));
+            // The header stops the retry of a temporary failure.
+            let temporary = matches!(kind, "rate_limited" | "overloaded" | "network");
+            let retried = temporary && should_retry != Some(false);
+            assert_eq!(error.is_retryable(), retried, "{tag} {should_retry:?}");
         }
     }
     // A quota or a capacity limit can also count input tokens.
@@ -416,7 +420,13 @@ fn transport_failures_keep_the_request_id_and_a_fixed_message() {
         request_id: Some("request".into()),
         ..ErrorDetail::new("Gemini transport failed")
     };
-    assert_eq!(error, ProviderError::Network(detail));
+    assert_eq!(
+        error,
+        ProviderError::Network {
+            detail,
+            should_retry: None
+        }
+    );
 }
 
 #[tokio::test]

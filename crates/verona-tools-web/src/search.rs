@@ -24,7 +24,7 @@ use verona_tools::{
 };
 use verona_types::{
     ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, Blake3Digest, ByteSize, HttpEndpoint,
-    InvalidEndpoint, OPENAI_ADAPTER, OPENAI_NAMESPACE, ReasoningEffort,
+    InvalidEndpoint, ModelId, ModelIdParts, OPENAI_ADAPTER, OPENAI_NAMESPACE, ReasoningEffort,
     endpoint::{EndpointPolicy, PlainHttp, TlsOrLoopback},
 };
 
@@ -127,7 +127,7 @@ impl Registration {
 }
 
 fn hosted_tool(adapter: &AdapterId, request: &CanonicalRequest) -> Option<ToolSpec> {
-    let model = request.model.as_str();
+    let model = &request.model;
     let (provider, definition) = if adapter == &*ANTHROPIC_ADAPTER && claude_search(model) {
         // Use basic search. The dynamic-filtering version would also enable
         // provider-side code execution.
@@ -136,7 +136,7 @@ fn hosted_tool(adapter: &AdapterId, request: &CanonicalRequest) -> Option<ToolSp
             json!({"type":"web_search_20250305","name":WEB_SEARCH,"max_uses":3}),
         )
     } else if adapter == &*OPENAI_ADAPTER
-        && responses_search(model, request.reasoning.and_then(|r| r.effort))
+        && responses_search(model.as_str(), request.reasoning.and_then(|r| r.effort))
     {
         (OPENAI_NAMESPACE.clone(), json!({"type":"web_search"}))
     } else {
@@ -149,28 +149,41 @@ fn hosted_tool(adapter: &AdapterId, request: &CanonicalRequest) -> Option<ToolSp
     })
 }
 
-fn claude_search(model: &str) -> bool {
-    let base = model
-        .rsplit_once('-')
-        .filter(|(_, suffix)| suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_digit()))
-        .map_or(model, |(base, _)| base);
+/// Whether the Claude API offers its web search to `model`. Only a listed
+/// base id counts, alone or with a `-YYYYMMDD` date. An id with a prefix, an
+/// `@` version or `-latest` is refused.
+fn claude_search(model: &ModelId) -> bool {
+    let id = ModelIdParts::parse(model.as_str());
+    let dated = id
+        .claude()
+        .and_then(|claude| claude.date())
+        .is_some_and(|date| id.suffix().strip_prefix('-') == Some(date));
+    if id.name() != model.as_str() || !(id.suffix().is_empty() || dated) {
+        return false;
+    }
     matches!(
-        base,
-        "claude-opus-4"
-            | "claude-opus-4-1"
-            | "claude-opus-4-5"
+        id.base(),
+        "claude-opus-4-5"
             | "claude-opus-4-6"
             | "claude-opus-4-7"
             | "claude-opus-4-8"
             | "claude-opus-5"
             | "claude-opus-5-5"
-            | "claude-sonnet-4"
+            | "claude-opus-5-6"
             | "claude-sonnet-4-5"
             | "claude-sonnet-4-6"
             | "claude-sonnet-5"
             | "claude-sonnet-5-5"
+            | "claude-sonnet-5-6"
             | "claude-haiku-4-5"
             | "claude-haiku-5-5"
+            | "claude-fable-5"
+            | "claude-fable-5-1"
+            | "claude-fable-5-2"
+            | "claude-mythos-preview"
+            | "claude-mythos-5"
+            | "claude-mythos-5-1"
+            | "claude-mythos-5-2"
     )
 }
 

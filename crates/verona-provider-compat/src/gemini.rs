@@ -21,6 +21,10 @@
 //! - `INVALID_ARGUMENT`, `NOT_FOUND` and `FAILED_PRECONDITION` are
 //!   [`InvalidRequest`](ProviderError::InvalidRequest).
 //!
+//! With `x-should-retry: false`, a rejected request with
+//! `RESOURCE_EXHAUSTED`, `UNAVAILABLE` or `DEADLINE_EXCEEDED` keeps its
+//! variant and is not retried.
+//!
 //! Anything else takes the
 //! [shared default](verona_provider::error#status-mapping) for its HTTP
 //! status, or for the `code` of an error frame. A frame without either is

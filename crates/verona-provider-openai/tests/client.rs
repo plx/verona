@@ -303,8 +303,8 @@ async fn unsuccessful_statuses_keep_their_category_request_id_and_backoff() {
             ProviderError::InvalidRequest(_) => "invalid",
             ProviderError::RateLimited { .. } => "limit",
             ProviderError::Overloaded { .. } => "overloaded",
-            ProviderError::Network(_) => "network",
-            ProviderError::Server(_) => "server",
+            ProviderError::Network { .. } => "network",
+            ProviderError::Server { .. } => "server",
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(kind, category, "{status} {code}");

@@ -446,7 +446,13 @@ fn transport_failures_keep_the_request_id_and_a_fixed_message() {
         request_id: Some("req-1".into()),
         ..ErrorDetail::new("Chat Completions request failed")
     };
-    assert_eq!(error, ProviderError::Network(detail));
+    assert_eq!(
+        error,
+        ProviderError::Network {
+            detail,
+            should_retry: None
+        }
+    );
 }
 
 #[tokio::test]
@@ -514,7 +520,10 @@ async fn unrecognized_error_payloads_remain_retryable_server_errors() {
         let error = collect(decode(frame, 5)).await.unwrap_err();
         assert_eq!(
             error,
-            ProviderError::Server(stream_failure(None)),
+            ProviderError::Server {
+                detail: stream_failure(None),
+                should_retry: None
+            },
             "{frame}"
         );
         assert!(error.is_retryable());

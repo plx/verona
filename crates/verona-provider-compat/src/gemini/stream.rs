@@ -378,10 +378,13 @@ impl SseDecoder for Decoder {
         if self.done {
             Ok(())
         } else {
-            Err(ProviderError::Network(ErrorDetail {
-                request_id: self.request_id.clone(),
-                ..ErrorDetail::new("Gemini stream ended before finishReason")
-            }))
+            Err(ProviderError::Network {
+                detail: ErrorDetail {
+                    request_id: self.request_id.clone(),
+                    ..ErrorDetail::new("Gemini stream ended before finishReason")
+                },
+                should_retry: None,
+            })
         }
     }
 
@@ -441,10 +444,13 @@ mod tests {
         }
         assert_eq!(
             decoder(id()).finish(),
-            Err(ProviderError::Network(ErrorDetail {
-                request_id: id(),
-                ..ErrorDetail::new("Gemini stream ended before finishReason")
-            }))
+            Err(ProviderError::Network {
+                detail: ErrorDetail {
+                    request_id: id(),
+                    ..ErrorDetail::new("Gemini stream ended before finishReason")
+                },
+                should_retry: None
+            })
         );
     }
 

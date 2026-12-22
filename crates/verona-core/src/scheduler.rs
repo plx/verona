@@ -5,6 +5,7 @@
 //! Results are appended in model call order even if reads finish out of order.
 
 mod arguments;
+mod edit_tools;
 mod egress;
 mod escalation;
 mod file_changes;
@@ -24,7 +25,7 @@ mod patch;
 
 pub(crate) use skills::install_skill_tool;
 pub(crate) use spill_reader::install_spill_reader;
-pub(crate) use web_search::{SearchChange, SentOffers};
+pub(crate) use web_search::{Offer, Sent, ToolChange};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

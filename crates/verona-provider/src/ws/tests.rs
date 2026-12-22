@@ -303,21 +303,27 @@ async fn a_refused_upgrade_maps_like_any_other_rejected_request() {
     for (status, header, kind) in [
         ("403 Forbidden", "X-Should-Retry: true", "auth"),
         ("408 Request Timeout", "X-Test: 1", "network"),
+        ("408 Request Timeout", "X-Should-Retry: false", "network"),
         ("409 Conflict", "X-Test: 1", "server"),
         ("426 Upgrade Required", "X-Test: 1", "invalid_request"),
         ("426 Upgrade Required", "X-Should-Retry: true", "overloaded"),
         (
             "429 Too Many Requests",
             "X-Should-Retry: false",
-            "invalid_request",
+            "rate_limited",
         ),
         ("500 Internal Server Error", "X-Test: 1", "server"),
+        (
+            "500 Internal Server Error",
+            "X-Should-Retry: false",
+            "server",
+        ),
         ("501 Not Implemented", "X-Test: 1", "invalid_request"),
         ("503 Service Unavailable", "X-Test: 1", "overloaded"),
         (
             "503 Service Unavailable",
             "X-Should-Retry: false",
-            "invalid_request",
+            "overloaded",
         ),
     ] {
         let reply = format!(
@@ -328,8 +334,11 @@ async fn a_refused_upgrade_maps_like_any_other_rejected_request() {
         let detail = error.detail().expect("a detail");
         assert_eq!(detail.status, status[..3].parse().ok());
         assert_eq!(detail.request_id.as_deref(), Some("r1"));
-        let hint = (kind == "overloaded").then_some(Duration::from_secs(13));
+        let hint = matches!(kind, "rate_limited" | "overloaded").then_some(Duration::from_secs(13));
         assert_eq!(error.retry_after(), hint, "{status} {header}");
+        let retried =
+            header != "X-Should-Retry: false" && !matches!(kind, "auth" | "invalid_request");
+        assert_eq!(error.is_retryable(), retried, "{status} {header}");
     }
 }
 
@@ -426,7 +435,7 @@ async fn invalid_data_and_abnormal_close_end_the_stream_with_one_error() {
         peer.send(message).await.expect("write");
         let mut events = response.into_events();
         let err = events.try_next().await.expect_err("malformed or closed");
-        assert!(matches!(err, ProviderError::Network(_)));
+        assert!(matches!(err, ProviderError::Network { .. }));
         assert_eq!(
             err.detail().expect("error").request_id.as_deref(),
             Some("fixture")
