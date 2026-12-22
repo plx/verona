@@ -70,9 +70,16 @@ fn each_failure_logs_its_category_without_server_text_or_paths() {
         symbol_failure::log(&ToolError::failed_with_cause("no answer", cause));
         expected.push(warning(failure));
     }
+    // A silent server normally ends at the tool's own deadline.
+    symbol_failure::log(&ToolError::timeout_with_cause(
+        Duration::from_secs(30),
+        ManagerError::from(ClientError::Timeout(TEXT)),
+    ));
+    expected.push(warning("timeout"));
     // Other tool errors are not the language server's.
     symbol_failure::log(&ToolError::failed("no answer"));
     symbol_failure::log(&ToolError::failed_with_cause("no answer", io_error()));
+    symbol_failure::log(&ToolError::timeout(Duration::from_secs(30)));
     check(&expected, &[TEXT, "/private/server", "no answer"]);
 }
 

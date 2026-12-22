@@ -326,3 +326,92 @@ impl Tool for SymbolTool {
         }
     }
 }
+
+// Two attributes, not cfg(all(test, unix)): clippy recognizes test code only
+// by a plain `cfg(test)`.
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::{fs, os::unix::fs::symlink, sync::Arc};
+
+    use verona_permissions::paths::{Access, PathPolicy};
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
+
+    use super::*;
+    use crate::registry::RegistryError;
+
+    #[derive(Debug)]
+    struct EveryPath;
+    impl ReadPathFilter for EveryPath {
+        fn allows(&self, _: &Path) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn a_query_error_keeps_the_failed_restart_of_a_server_that_had_the_file_open() {
+        const TEXT: &str = "🚩 def greet():\n";
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("source.sym");
+        fs::write(&file, TEXT).unwrap();
+        let program = root.join("server");
+        symlink("/bin/sh", &program).unwrap();
+        // The server exits as soon as the file is open.
+        let definitions = serde_json::from_value(json!({"fixture":{
+            "command": program,
+            "args": [
+                "-c",
+                r#"exec python3 "$1" --exit=textDocument/didOpen"#,
+                "sh",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/symbols.py"),
+            ],
+            "languages": {"example": ["sym"]},
+        }}))
+        .unwrap();
+        let tool = SymbolTool::new(Registry::new(definitions).unwrap(), &root).unwrap();
+        // With the file already open, the query first reaches the server when
+        // it looks the server up again.
+        {
+            let mut manager = tool.manager.lock().await;
+            manager.open(&file, TEXT.into()).await.unwrap();
+            fs::remove_file(&program).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while manager.client(&file).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the server exits");
+        }
+
+        let checked = PathPolicy::new(&root)
+            .unwrap()
+            .check(&file, Access::Read)
+            .unwrap();
+        let ctx = ToolContext::new(test_operation_id(1))
+            .with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)))
+            .with_read_filter(Arc::new(EveryPath));
+        let error = tool
+            .call(
+                &ctx,
+                json!({"operation":"document_symbols","path":"source.sym"}),
+            )
+            .await
+            .unwrap_err();
+        let source = std::error::Error::source(&error).and_then(|source| source.downcast_ref());
+        assert!(
+            matches!(
+                source,
+                Some(ManagerError::Registry(RegistryError::Missing(path))) if *path == program
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.into_result(),
+            ToolResult::error(
+                "The language server was unavailable or did not support this request."
+            )
+        );
+    }
+}
