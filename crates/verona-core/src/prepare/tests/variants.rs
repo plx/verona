@@ -125,3 +125,72 @@ fn legacy_epoch_bytes_and_hash_are_stable_without_variants() {
     assert!(!loaded.label_tool_results);
     assert!(fixture.preamble.label_tool_results);
 }
+
+/// A tool with another description for Claude models.
+struct Described(&'static str);
+
+#[async_trait]
+impl Tool for Described {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+    fn description(&self) -> &'static str {
+        "Any model"
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object"})
+    }
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::read_only()
+    }
+    fn variants(&self) -> BTreeMap<ModelFamily, ToolVariant> {
+        let variant = ToolVariant {
+            description: "Claude".into(),
+            input_schema: self.input_schema(),
+        };
+        [("claude".parse().unwrap(), variant)].into()
+    }
+    async fn call(&self, _: &ToolContext, _: Value) -> Result<ToolResult, ToolError> {
+        Ok(ToolResult::text("Done."))
+    }
+}
+
+#[test]
+fn offering_other_edit_tools_gives_the_request_of_a_policy_that_selects_them() {
+    let mut registry = ToolRegistry::new();
+    for name in ["read", "edit", "multi_edit", "apply_patch", "write"] {
+        registry
+            .register(ToolOrigin::Builtin, Arc::new(Described(name)))
+            .unwrap();
+    }
+    let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry);
+    let model = ModelId::new("claude-opus-5-5");
+    let mut selecting = |style| {
+        preamble.set_editing(Some(EditPolicy {
+            default: Some(style),
+            ..EditPolicy::default()
+        }));
+        let mut request = CanonicalRequest::new(model.clone());
+        let edit_style = preamble.edit_style(&model);
+        let mut tool_variants;
+        (request.preamble, tool_variants) = preamble.for_model(&model, edit_style);
+        // A loaded tool is not in the preamble, but its variant is recorded.
+        tool_variants.insert("mcp__demo__echo".into(), None);
+        BuiltRequest {
+            request,
+            tool_variants,
+            edit_style,
+            item_entries: Vec::new(),
+            included_source_refs: Vec::new(),
+            resume_points: Vec::new(),
+        }
+    };
+    let exact = selecting(EditStyle::ExactReplace);
+    let patch = selecting(EditStyle::Patch);
+    assert_ne!(exact, patch);
+    for (from, to) in [(&exact, &patch), (&patch, &exact)] {
+        let mut built = from.clone();
+        preamble.offer_edit_tools(&mut built, to.edit_style.unwrap());
+        assert_eq!(&built, to);
+    }
+}

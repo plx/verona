@@ -16,6 +16,14 @@
 //!   preamble does (spec 4.3). The epoch holds copies, which replay no bound
 //!   content.
 //! - A request with no bound content to replay chooses again.
+//!
+//! A frozen request is not chosen again, but it can wait before it is sent,
+//! also inside the adapter. [`AgentLoop::search_withdrawn`] checks it once
+//! more before each send, and then after each command until its answer starts
+//! (#1222).
+//!
+//! The edit tools follow the same rule (#1217). [`AgentLoop::select_tools`]
+//! chooses both, so a request that needs a new epoch for either starts one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
@@ -23,6 +31,7 @@ use std::sync::{Mutex, PoisonError};
 use serde::Deserialize;
 use serde_json::Value;
 use verona_content::block::ContentBlock;
+use verona_content::item::Role;
 use verona_model::apply::Payload;
 use verona_model::entry::EntryBody;
 use verona_model::epoch::EpochReason;
@@ -37,14 +46,16 @@ use verona_model::rewind::copy_of;
 use verona_model::state::SessionState;
 use verona_model::transition::{NewEntry, TransitionError};
 use verona_permissions::matcher::Matcher;
+use verona_prompt::notices::Notice;
 use verona_provider::adapter::WireDialect;
 use verona_provider::request::{CanonicalRequest, Provenance, ToolSpec};
 use verona_roles::resolve::Resolution;
 use verona_tools_web::search::WEB_SEARCH;
-use verona_types::{BindingNamespace, PermissionMode};
+use verona_types::{AdapterId, BindingNamespace, PermissionMode};
 
 use super::ScheduleError;
 use crate::controls::read_object;
+use crate::inputs::{Incoming, ready_for_notice};
 use crate::r#loop::{AgentLoop, LoopError};
 use crate::prepare::{BuiltRequest, PrepareInput};
 use crate::roles::RoleProvider;
@@ -54,7 +65,7 @@ use crate::session::{EventDraft, Session};
 /// The `web_search` that a request offers, from the narrowest offer to the
 /// widest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Offer {
+pub(crate) enum Offer {
     /// The request has no `web_search`.
     Absent,
     /// The harness's own function.
@@ -110,54 +121,120 @@ impl SentTools {
     }
 }
 
-/// The offer each invocation was sent with. An invocation from before this
-/// process is read from its stored request, once.
-#[derive(Debug, Default)]
-pub(crate) struct SentOffers(Mutex<BTreeMap<InvocationId, Offer>>);
+/// What each invocation was sent with. An invocation that is not recorded here
+/// is read from its stored objects, once.
+#[derive(Debug)]
+pub(crate) struct Sent<T>(Mutex<BTreeMap<InvocationId, T>>);
 
-impl SentOffers {
-    pub(super) fn record(&self, invocation: InvocationId, offer: Offer) {
+impl<T> Default for Sent<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T: Copy> Sent<T> {
+    pub(super) fn record(&self, invocation: InvocationId, sent: T) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(invocation, offer);
+            .insert(invocation, sent);
     }
 
-    fn get(&self, invocation: InvocationId) -> Option<Offer> {
+    fn get(&self, invocation: InvocationId) -> Option<T> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&invocation)
             .copied()
     }
+
+    /// What `invocation` was sent with, from `read` if it is not known yet.
+    pub(super) fn get_or_read(
+        &self,
+        invocation: InvocationId,
+        read: impl FnOnce() -> Result<T, LoopError>,
+    ) -> Result<T, LoopError> {
+        if let Some(sent) = self.get(invocation) {
+            return Ok(sent);
+        }
+        let sent = read()?;
+        self.record(invocation, sent);
+        Ok(sent)
+    }
 }
 
-/// A request that would replay bound content under another offer. Sending it
-/// takes a new epoch.
+/// What a request needs before it can go out with the tools chosen for it.
 #[derive(Debug)]
-pub(crate) struct ChangedOffer {
+pub(crate) enum ToolChange {
+    /// It would replay bound content under other tools, so it needs a new
+    /// epoch.
+    Epoch(ChangedTools),
+    /// It would continue a turn that the provider paused for hosted search,
+    /// so it needs a user turn (#1222).
+    PausedTurn,
+}
+
+/// A request that would replay bound content under other tools.
+#[derive(Debug)]
+pub(crate) struct ChangedTools {
     cost: TransitionCost,
     dialect: WireDialect,
 }
 
 impl AgentLoop {
-    /// Chooses the `web_search` that `built` offers. Returns the change that
-    /// needs a new epoch when `built` replays bound content that was produced
-    /// under another offer. It must not be sent then.
-    pub(crate) fn select_web_search(
+    /// Chooses the tools of `built` that can differ between the requests of
+    /// an epoch: the edit tools and `web_search`. Returns the change to make
+    /// first when `built` must not be sent with them.
+    pub(crate) fn select_tools(
         &self,
         built: &mut BuiltRequest,
         input: &PrepareInput<'_>,
         choice: &Resolution,
         provider: &RoleProvider,
         state: &SessionState,
-    ) -> Result<Option<ChangedOffer>, LoopError> {
-        let Some(search) = self.setup.preamble.web_search else {
-            return Ok(None);
-        };
+    ) -> Result<Option<ToolChange>, LoopError> {
         let adapter = provider.adapter.info();
         let dialect = provider.adapter.dialect(&built.request.model);
-        let earlier = self.replayed_offers(built, &dialect.extras_key(&adapter.id), state)?;
+        let replayed = replayed(built, &dialect.extras_key(&adapter.id), state);
+        // The edit tools come first, because `offer_edit_tools` rebuilds the
+        // whole list.
+        let edits_match = self.select_edit_tools(built, &replayed)?;
+        let search_matches = self.select_web_search(built, input, &adapter.id, &replayed)?;
+        if edits_match && search_matches {
+            let paused = self.setup.preamble.web_search.is_some()
+                && Offer::of(&built.request) != Offer::Hosted
+                && self.ends_in_hosted_turn(built, state)?;
+            return Ok(paused.then_some(ToolChange::PausedTurn));
+        }
+        let preamble = input.epoch.preamble_ref;
+        let dropped = strip_bound(built, input.session_id);
+        let estimate =
+            self.input_estimate(&built.request, &choice.provider, &adapter, preamble, false)?;
+        Ok(Some(ToolChange::Epoch(ChangedTools {
+            cost: TransitionCost {
+                tokens_billed_again: estimate.estimated.get(),
+                bound_content_dropped: dropped,
+            },
+            dialect,
+        })))
+    }
+
+    /// Chooses the `web_search` that `built` offers. Returns whether each
+    /// invocation in `replayed` had the same offer.
+    fn select_web_search(
+        &self,
+        built: &mut BuiltRequest,
+        input: &PrepareInput<'_>,
+        adapter: &AdapterId,
+        replayed: &[&InvocationInput],
+    ) -> Result<bool, LoopError> {
+        let Some(search) = self.setup.preamble.web_search else {
+            return Ok(true);
+        };
+        let mut earlier = BTreeSet::new();
+        for sent in replayed {
+            earlier.insert(self.sent_offer(sent)?);
+        }
         let narrowest = earlier.first().copied();
         if !self.setup.tools.contains(WEB_SEARCH) || narrowest == Some(Offer::Absent) {
             built
@@ -168,71 +245,88 @@ impl AgentLoop {
         } else {
             let permitted = search.hosted()
                 && narrowest != Some(Offer::Local)
-                && self.permission_mode()? != PermissionMode::Plan
-                && {
-                    let paths = self.tool_paths().map_err(ScheduleError::from)?;
-                    Matcher::new(&self.tool_rules()?, self.rule_path_bases(paths.as_deref()))
-                        .map_err(ScheduleError::from)?
-                        .permits_hosted(WEB_SEARCH)
-                };
-            search.select(&mut built.request, &adapter.id, permitted);
+                && self.permits_hosted_search()?;
+            search.select(&mut built.request, adapter, permitted);
         }
         let offer = Offer::of(&built.request);
         self.search_offers.record(input.invocation_id, offer);
-        if earlier.iter().all(|sent| *sent == offer) {
-            return Ok(None);
-        }
-        let preamble = input.epoch.preamble_ref;
-        let dropped = strip_bound(built, input.session_id);
-        let estimate =
-            self.input_estimate(&built.request, &choice.provider, &adapter, preamble, false)?;
-        Ok(Some(ChangedOffer {
-            cost: TransitionCost {
-                tokens_billed_again: estimate.estimated.get(),
-                bound_content_dropped: dropped,
-            },
-            dialect,
-        }))
+        Ok(earlier.iter().all(|sent| *sent == offer))
     }
 
-    /// The offers that the bound content `built` replays to `reader` was
-    /// produced under.
-    fn replayed_offers(
+    /// Whether the permission mode and the rules allow the provider to search.
+    fn permits_hosted_search(&self) -> Result<bool, LoopError> {
+        if self.permission_mode()? == PermissionMode::Plan {
+            return Ok(false);
+        }
+        let paths = self.tool_paths().map_err(ScheduleError::from)?;
+        let matcher = Matcher::new(&self.tool_rules()?, self.rule_path_bases(paths.as_deref()))
+            .map_err(ScheduleError::from)?;
+        Ok(matcher.permits_hosted(WEB_SEARCH))
+    }
+
+    /// Whether the frozen request of `invocation` offers hosted search that
+    /// is no longer allowed. It must not be sent then. If the request offers
+    /// hosted search, this first applies the commands that have arrived.
+    pub(crate) fn search_withdrawn(&mut self, invocation: InvocationId) -> Result<bool, LoopError> {
+        if self.search_offers.get(invocation) != Some(Offer::Hosted) {
+            return Ok(false);
+        }
+        self.steering.drain(&mut self.session, Some(invocation));
+        Ok(!self.steering.interrupted() && !self.permits_hosted_search()?)
+    }
+
+    /// Whether `built` ends with the output of a request that offered hosted
+    /// search. The loop continues such a turn only when the provider paused it.
+    fn ends_in_hosted_turn(
         &self,
         built: &BuiltRequest,
-        reader: &BindingNamespace,
         state: &SessionState,
-    ) -> Result<BTreeSet<Offer>, LoopError> {
-        let model = built.request.model.as_str();
-        let mut offers = BTreeSet::new();
-        for (item, entry) in built.request.items.iter().zip(&built.item_entries) {
-            let replays = item.provenance == Provenance::Original
-                && item.item.content.iter().any(|block| {
-                    block
-                        .binding()
-                        .is_some_and(|binding| binding.readable_by(reader, model))
-                });
-            if replays && let Some(input) = producer(state, *entry) {
-                offers.insert(self.sent_offer(input)?);
-            }
-        }
-        Ok(offers)
+    ) -> Result<bool, LoopError> {
+        let last = built.request.items.last().zip(built.item_entries.last());
+        let Some((_, entry)) = last.filter(|(item, _)| item.item.role == Role::Assistant) else {
+            return Ok(false);
+        };
+        let Some(input) = producer(state, *entry) else {
+            return Ok(false);
+        };
+        // A notice cannot follow a call that still has no result. Lowering
+        // refuses such a request and names the call.
+        Ok(self.sent_offer(input)? == Offer::Hosted && ready_for_notice(&self.session)?)
+    }
+
+    /// Ends a turn that the provider paused for hosted search, with a notice
+    /// that says so. Without hosted search the provider cannot continue it,
+    /// and some models accept no request that ends with an assistant turn.
+    fn end_paused_turn(&mut self) -> Result<(), LoopError> {
+        let notice = Notice::Reminder {
+            text: PAUSED_TURN.into(),
+        };
+        let input = Incoming::notice(notice).map_err(ScheduleError::SearchNotice)?;
+        self.session.queue_input(&input)?;
+        self.session.include_queued_messages()?;
+        Ok(())
     }
 
     fn sent_offer(&self, input: &InvocationInput) -> Result<Offer, LoopError> {
-        if let Some(offer) = self.search_offers.get(input.invocation_id) {
-            return Ok(offer);
+        self.search_offers.get_or_read(input.invocation_id, || {
+            let sent: SentTools = read_object(&self.session, input.request_ref)?;
+            Ok(sent.offer())
+        })
+    }
+
+    /// Makes `change`, so the next request can be sent with its tools.
+    pub(crate) fn apply_tool_change(&mut self, change: ToolChange) -> Result<(), LoopError> {
+        match change {
+            ToolChange::Epoch(change) => self.start_epoch_for(change),
+            ToolChange::PausedTurn => self.end_paused_turn(),
         }
-        let sent: SentTools = read_object(&self.session, input.request_ref)?;
-        let offer = sent.offer();
-        self.search_offers.record(input.invocation_id, offer);
-        Ok(offer)
     }
 
     /// Starts an epoch that holds a copy of every live entry, so the next
-    /// request replays no bound content and can offer another `web_search`.
-    /// The stored preamble holds every route, so it carries over.
-    pub(crate) fn start_epoch_for(&mut self, change: ChangedOffer) -> Result<(), LoopError> {
+    /// request replays no bound content and can offer other tools. The stored
+    /// preamble holds every search route and every edit tool, so it carries
+    /// over.
+    fn start_epoch_for(&mut self, change: ChangedTools) -> Result<(), LoopError> {
         let session = &self.session;
         let state = session.state();
         // The controls that the next request is prepared under.
@@ -300,6 +394,28 @@ fn strip_bound(built: &mut BuiltRequest, session_id: SessionId) -> Vec<EntryRef>
     dropped
 }
 
+/// The inputs of the invocations that produced the bound content which
+/// `built` replays to `reader`.
+fn replayed<'a>(
+    built: &BuiltRequest,
+    reader: &BindingNamespace,
+    state: &'a SessionState,
+) -> Vec<&'a InvocationInput> {
+    let model = built.request.model.as_str();
+    let items = built.request.items.iter().zip(&built.item_entries);
+    items
+        .filter(|(item, _)| {
+            item.provenance == Provenance::Original
+                && item.item.content.iter().any(|block| {
+                    block
+                        .binding()
+                        .is_some_and(|binding| binding.readable_by(reader, model))
+                })
+        })
+        .filter_map(|(_, entry)| producer(state, *entry))
+        .collect()
+}
+
 /// The input of the invocation whose output `entry` holds.
 fn producer(state: &SessionState, entry: EntryId) -> Option<&InvocationInput> {
     let entry = state.context.tree_containing(entry)?.get(entry)?;
@@ -313,6 +429,8 @@ fn producer(state: &SessionState, entry: EntryId) -> Option<&InvocationInput> {
         Some(&state.invocations.get(*invocation_id)?.input)
     })
 }
+
+const PAUSED_TURN: &str = "Hosted web search is no longer available. A search that was still waiting did not run. Continue with the tools you have.";
 
 type Layout = (Vec<(NewEntry, Method)>, Vec<Dropped>);
 

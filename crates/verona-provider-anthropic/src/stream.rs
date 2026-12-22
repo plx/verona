@@ -667,7 +667,7 @@ impl StreamDecoder {
             code: error_code(kind, field("details")).map(str::to_owned),
             request_id,
         };
-        class.unwrap_or(Class::Server).error(detail, None)
+        class.unwrap_or(Class::Server).error(detail, None, None)
     }
 }
 

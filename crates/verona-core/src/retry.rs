@@ -2,7 +2,10 @@
 //!
 //! Retrying the same transport reuses the invocation and its exact request
 //! bytes. Switching providers freezes a fresh input with its own resolution
-//! trace, caused by the failed invocation. Neither creates a scope attempt.
+//! trace, caused by the failed invocation. So does a request that offers
+//! hosted web search after the user has ruled it out. It is not sent, or it is
+//! stopped if its answer has not started, and the same provider gets a new one
+//! (#1222). Neither creates a scope attempt.
 
 use std::collections::{BTreeSet, BinaryHeap};
 use std::time::Duration;
@@ -329,11 +332,11 @@ impl AgentLoop {
                 }
                 return Ok(AttemptResult::Interrupted);
             }
+            unavailable.extend(reason.failed_provider(choice.provider));
             let error = LoopError::Invocation { invocation, reason };
             if invocations.len() == limit || !can_fallback {
                 return Err(error);
             }
-            unavailable.insert(choice.provider);
             previous = Some((failed, error));
             // A fallback freezes a new invocation. Apply messages and controls
             // received during the preceding transport before preparing it.
@@ -488,7 +491,7 @@ impl AgentLoop {
             let started = Instant::now();
             let result = self
                 .stream(dispatch, request.clone(), provider_id, provider, owner)
-                .await;
+                .await?;
             let elapsed = started.elapsed();
             self.enter(LoopState::Committing);
             let attempt = |outcome, input_reconciliation, provider_health| TransportAttempt {
@@ -537,7 +540,8 @@ impl AgentLoop {
                 || matches!(
                     decision,
                     Err(GiveUpReason::AttemptsExhausted | GiveUpReason::RetryAfterTooLong { .. })
-                );
+                )
+                || matches!(reason, InvocationFailure::SearchWithdrawn);
             let observed = self.observe(dispatch, &attempt(outcome, check, health))?;
             let Ok((delay, _)) = decision else {
                 let failed = FailedTransport {

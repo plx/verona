@@ -86,8 +86,9 @@ pub(crate) fn before_run(
         return Ok(());
     }
     let workspace = settings::workspace_trust(cwd, layout)?;
-    let requested = settings::permission_mode(config)?;
-    let widens_mode = requested.limited_by(settings::permission_mode(host)?) != requested;
+    let requested = verona_permissions::section::default_mode(config)?;
+    let ceiling = verona_permissions::section::default_mode(host)?;
+    let widens_mode = requested.limited_by(ceiling) != requested;
     // Check only for file presence. The contents are off limits until grant.
     let claude_settings = settings::claude_execution(config, host)?
         && [".claude/settings.json", ".claude/settings.local.json"]

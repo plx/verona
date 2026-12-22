@@ -11,7 +11,8 @@
 //! 4. the personal file, the person's own settings for this project, kept
 //!    outside it and shared by all its worktrees (see [`crate::personal`]),
 //! 5. the local file, `.verona/config.local.toml`, for one checkout,
-//! 6. `VERONA_*` environment variables,
+//! 6. `VERONA_*` environment variables, without the reserved names and the
+//!    provider keys (see [`crate::layer`]),
 //! 7. command-line overrides.
 //!
 //! A missing file is an absent layer, not an error.
@@ -36,7 +37,8 @@
 //!
 //! Loading fails with the file and line on invalid TOML, and when a known
 //! section is not a table. Unknown top-level keys only warn
-//! ([`Config::warnings`]) and stay in [`Config::values`]. So does a
+//! ([`Config::warnings`]) and stay in [`Config::values`]. So do unknown keys
+//! in the tables that [`SectionSpec::known_keys`] lists, and so does a
 //! [host-only](crate::schema::SectionScope::HostOnly) section set in the
 //! project or checkout-local file, which its owner ignores there because it
 //! reads [`Config::host_settings`]. A section's contents are checked when its
@@ -88,6 +90,35 @@ pub fn local_file(root: &Path) -> PathBuf {
 /// but the project file and the checkout-local file.
 pub(crate) fn is_host_layer(layer: Layer) -> bool {
     !matches!(layer, Layer::Project | Layer::Local)
+}
+
+/// The variables that the host's layers name as provider keys, in the `env`
+/// list of a `credentials.<provider>` table.
+///
+/// The project and checkout-local files do not count. `credentials` is
+/// host-only, and a repository that could name any variable here could
+/// switch off one of the user's settings. A list that a higher layer
+/// replaces, or in a profile that is not selected, does count: its variable
+/// holds a key all the same. So does a single string, which the section's
+/// owner rejects.
+fn provider_key_vars<'a>(layers: impl Iterator<Item = &'a LayerData>) -> BTreeSet<&'a str> {
+    layers
+        .filter(|layer| is_host_layer(layer.layer()))
+        .map(LayerData::values)
+        .flat_map(|values| {
+            let profiles = values.get("profiles").and_then(Value::as_table);
+            let profiles = profiles.into_iter().flat_map(Table::values);
+            profiles.filter_map(Value::as_table).chain([values])
+        })
+        .filter_map(|values| values.get(CREDENTIALS.name).and_then(Value::as_table))
+        .flat_map(Table::values)
+        .filter_map(|provider| provider.get("env"))
+        .flat_map(|names| match names {
+            Value::Array(names) => names.as_slice(),
+            name => std::slice::from_ref(name),
+        })
+        .filter_map(Value::as_str)
+        .collect()
 }
 
 /// Why configuration could not be loaded or read.
@@ -175,7 +206,9 @@ pub struct Warning {
 /// The kinds of [`Warning`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WarningKind {
-    /// A top-level key that no known section claims. Its value is kept in
+    /// A key that nothing reads: a top-level key that no known section
+    /// claims, or a key missing from the section's
+    /// [`SectionSpec::known_keys`]. Its value is kept in
     /// [`Config::values`]. The warning's source names the layer without the
     /// text of a `-c` argument, which can hold a misplaced credential.
     UnknownKey {
@@ -350,7 +383,10 @@ impl Loader {
     }
 
     /// Adds environment variables, as `(name, value)` pairs. Only
-    /// `VERONA_*` names are used.
+    /// `VERONA_*` names are used, except [the reserved ones] and those that
+    /// a host layer names as a provider key.
+    ///
+    /// [the reserved ones]: crate::layer::RESERVED_ENV_VARS
     #[must_use]
     pub fn env<I, K, V>(mut self, vars: I) -> Self
     where
@@ -453,7 +489,6 @@ impl Loader {
     ) -> Result<Config, ConfigError> {
         let mut layers = vec![LayerData::defaults(self.defaults.clone())];
         layers.extend(files);
-        layers.push(LayerData::from_env(self.env.iter().cloned()));
         let mut flags = LayerData::empty_flags();
         for flag in &self.flags {
             match flag {
@@ -472,7 +507,16 @@ impl Loader {
                     .find(|(key, _)| key == PROFILE_ENV)
                     .map(|(_, value)| value.as_str())
             });
-        layers.push(flags);
+        // The environment can itself name a provider's key variable, so
+        // read it once for the names and again without those variables.
+        let all = LayerData::from_env(self.env.iter().cloned());
+        let keys = provider_key_vars(layers.iter().chain([&all, &flags]));
+        let settings = self
+            .env
+            .iter()
+            .filter(|(var, _)| !keys.contains(var.as_str()));
+        let env = LayerData::from_env(settings.cloned());
+        layers.extend([env, flags]);
         Config::from_profile_layers(self.schema.clone(), layers, selected)
     }
 }
@@ -527,21 +571,22 @@ impl Config {
                 for key in piece.values().keys() {
                     match schema.section(key) {
                         None => {
-                            let key = KeyPath::new([key.as_str()]);
-                            warnings.push(Warning {
-                                source: piece.source_of(&key).without_override_value(),
-                                kind: WarningKind::UnknownKey { key },
-                            });
+                            warnings.push(unknown_key(piece, KeyPath::new([key.as_str()])));
                         }
-                        Some(spec)
-                            if !spec.scope.admits(piece.layer()) && host_only.insert(spec.name) =>
-                        {
-                            warnings.push(Warning {
-                                source: piece.source_of(&spec.path()),
-                                kind: WarningKind::HostOnlySection { section: *spec },
-                            });
+                        Some(spec) if spec.scope.admits(piece.layer()) => {
+                            warnings.extend(
+                                unknown_section_keys(spec, piece.values())
+                                    .map(|key| unknown_key(piece, key)),
+                            );
                         }
-                        Some(_) => {}
+                        Some(spec) => {
+                            if host_only.insert(spec.name) {
+                                warnings.push(Warning {
+                                    source: piece.source_of(&spec.path()),
+                                    kind: WarningKind::HostOnlySection { section: *spec },
+                                });
+                            }
+                        }
                     }
                 }
                 merge_layer(
@@ -795,6 +840,32 @@ impl Config {
         });
         Err(ConfigError::Invalid { at, key, message })
     }
+}
+
+/// The warning for a key of `piece` that nothing reads. It leaves out the text
+/// of a `-c` argument, which holds the value.
+fn unknown_key(piece: &LayerData, key: KeyPath) -> Warning {
+    Warning {
+        source: piece.source_of(&key).without_override_value(),
+        kind: WarningKind::UnknownKey { key },
+    }
+}
+
+/// The keys that `values` sets in the tables that [`SectionSpec::known_keys`]
+/// lists and that those lists leave out.
+fn unknown_section_keys<'a>(
+    spec: &'a SectionSpec,
+    values: &'a Table,
+) -> impl Iterator<Item = KeyPath> + 'a {
+    spec.known_keys.iter().flat_map(move |known| {
+        let path = spec.key(known.table.iter().copied());
+        path.lookup(values)
+            .and_then(Value::as_table)
+            .into_iter()
+            .flat_map(Table::keys)
+            .filter(|name| !known.keys.contains(&name.as_str()))
+            .map(move |name| path.child(name))
+    })
 }
 
 /// Merges one layer's table into `dst`, updating provenance. See the

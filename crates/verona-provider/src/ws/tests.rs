@@ -309,15 +309,20 @@ async fn a_refused_upgrade_maps_like_any_other_rejected_request() {
         (
             "429 Too Many Requests",
             "X-Should-Retry: false",
-            "invalid_request",
+            "rate_limited",
         ),
         ("500 Internal Server Error", "X-Test: 1", "server"),
+        (
+            "500 Internal Server Error",
+            "X-Should-Retry: false",
+            "invalid_request",
+        ),
         ("501 Not Implemented", "X-Test: 1", "invalid_request"),
         ("503 Service Unavailable", "X-Test: 1", "overloaded"),
         (
             "503 Service Unavailable",
             "X-Should-Retry: false",
-            "invalid_request",
+            "overloaded",
         ),
     ] {
         let reply = format!(
@@ -328,8 +333,11 @@ async fn a_refused_upgrade_maps_like_any_other_rejected_request() {
         let detail = error.detail().expect("a detail");
         assert_eq!(detail.status, status[..3].parse().ok());
         assert_eq!(detail.request_id.as_deref(), Some("r1"));
-        let hint = (kind == "overloaded").then_some(Duration::from_secs(13));
+        let hint = matches!(kind, "rate_limited" | "overloaded").then_some(Duration::from_secs(13));
         assert_eq!(error.retry_after(), hint, "{status} {header}");
+        let retried =
+            header != "X-Should-Retry: false" && !matches!(kind, "auth" | "invalid_request");
+        assert_eq!(error.is_retryable(), retried, "{status} {header}");
     }
 }
 

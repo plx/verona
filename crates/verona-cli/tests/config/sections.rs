@@ -367,6 +367,34 @@ fn every_builtin_has_an_offline_validation_decision() {
     }
 }
 
+/// An unknown key next to a valid one, in each section and in each table
+/// whose keys the loader checks (#1228).
+#[test]
+fn no_section_accepts_an_unknown_key_without_a_message() {
+    coverage(&Schema::builtin(), CASES).unwrap();
+    for &(spec, decision) in CASES {
+        let Decision::Offline(_, good, _, _) = decision else {
+            continue;
+        };
+        let listed = spec.known_keys.iter().map(|known| known.table);
+        for table in listed.chain([&[][..]]) {
+            let key = spec.key(table.iter().copied()).child("mystery").to_string();
+            let project = Project::new();
+            project.write("home/config/config.toml", &format!("{good}\n{key}=1\n"));
+            let out = project.run(&["validate", "--json"]).output().unwrap();
+            let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+            // Hook settings are refused as a whole, without the key's name.
+            let expected = if spec == HOOKS { "[hooks]" } else { &key };
+            let messages = [&body["error"], &body["warnings"]].map(Value::to_string);
+            assert!(
+                messages.iter().any(|message| message.contains(expected)),
+                "[{}] accepts {key} without a message: {body}",
+                spec.name
+            );
+        }
+    }
+}
+
 #[test]
 fn checkout_examples_apply_only_at_their_declared_authority() {
     for &(spec, decision) in CASES {
