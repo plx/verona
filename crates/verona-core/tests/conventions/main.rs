@@ -34,7 +34,9 @@
 //!   a type that derives `Debug` holds no secret in a string field or a
 //!   collection of strings.
 //! - R7 ([`rules::r7`]): an environment variable or a well-known file name
-//!   is spelled as a string literal in one crate only.
+//!   is spelled as a string literal in one crate only. The configuration
+//!   loader reserves each `VERONA_*` variable that Verona reads directly or
+//!   sets for a child process (#1206).
 //! - R8 ([`rules::r8`], #739): an error's `#[error("..")]` message does not
 //!   interpolate the field that `source()` returns, which a printed error
 //!   chain shows anyway.
@@ -58,7 +60,8 @@
 //!
 //! - The separate projects on [`load::OUTSIDE_WORKSPACE`] and the Rust
 //!   files that tests read as text, on [`load::SOURCE_DATA`]. They are not
-//!   scanned.
+//!   scanned, except that `R7.reserved` reads the variables that a shipped
+//!   separate project names.
 //! - Test code, except where a rule says otherwise.
 //! - Meaning. The rules match names and literals, not resolved types: a
 //!   `pub use` re-export is not a definition, and two types with different
@@ -194,6 +197,11 @@ const ALLOWED: &[Exception] = &[
         identity: ("R7.env", "XDG_CONFIG_HOME", "verona-exec"),
         count: 1,
         reason: "login::probe passes the operating-system variable through to the login shell",
+    },
+    Exception {
+        identity: ("R7.reserved", "VERONA_RECORD", "verona-testkit"),
+        count: 1,
+        reason: "a switch for tests, in a crate that only dev-dependencies name",
     },
     Exception {
         identity: ("R7.file", ".git", "verona-types"),

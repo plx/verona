@@ -477,6 +477,44 @@ fn explain_a_key_or_subtree_across_files_env_and_flags() {
 }
 
 #[test]
+fn variables_that_are_not_settings_stay_out_of_every_view() {
+    let p = Project::new();
+    p.write(
+        "home/config/config.toml",
+        "[credentials.lab]\nenv = ['VERONA_LAB_KEY']\n",
+    );
+    let run = |args: &[&str]| {
+        let mut command = p.run(args);
+        // What the sandbox worker sets for a command, and a provider key.
+        command
+            .env("VERONA_PROXY", "/run/egress-sentinel.sock")
+            .env("VERONA_LAB_KEY", "key-sentinel");
+        command
+    };
+    assert_eq!(report(&mut run(&["validate"]), 0)["warnings"], json!([]));
+    assert_eq!(
+        output(&mut run(&["validate"]), 0),
+        "Configuration is valid.\n"
+    );
+    for key in ["proxy", "lab_key"] {
+        let missing = report(&mut run(&["explain", key]), 1);
+        assert_eq!(
+            missing["error"],
+            format!("configuration key {key} is unset")
+        );
+    }
+    for args in [
+        &["show"][..],
+        &["show", "--json"],
+        &["explain", "credentials"],
+    ] {
+        let shown = output(&mut run(args), 0);
+        assert!(shown.contains("VERONA_LAB_KEY"), "{args:?}: {shown}");
+        assert!(!shown.contains("sentinel"), "{args:?}: {shown}");
+    }
+}
+
+#[test]
 fn overrides_and_explain_accept_quoted_key_segments() {
     let p = Project::new();
     p.write(
