@@ -385,7 +385,7 @@ fn an_unknown_key_in_a_section_read_key_by_key_warns_from_every_layer() {
     write(
         &project_file(dir),
         "[mcp]\nservers = {}\nserver = 1\n\
-         [decision]\nmystery = 1\n\
+         [decision]\nrules = []\nshadwo = {}\n\
          [decision.subq]\ntimeout_ms = 1\nmax_attempts = 1\nretries = 1\n",
     );
     let config = Loader::new()
@@ -399,15 +399,14 @@ fn an_unknown_key_in_a_section_read_key_by_key_warns_from_every_layer() {
     let (user, project) = (user.display(), project_file(dir));
     let project = project.display();
     let warnings: Vec<String> = config.warnings().iter().map(ToString::to_string).collect();
-    // The owner of [decision] refuses `decision.mystery` when it reads the
-    // section, so the loader leaves that key to it.
     assert_eq!(
         warnings,
         [
             format!("{user}:3:1 (user layer): unknown configuration key `checks.after_edti`"),
             format!("{user}:5:1 (user layer): unknown configuration key `prompt_cache.ttl`"),
+            format!("{project}:6:1 (project layer): unknown configuration key `decision.shadwo`"),
             format!(
-                "{project}:9:1 (project layer): unknown configuration key `decision.subq.retries`"
+                "{project}:10:1 (project layer): unknown configuration key `decision.subq.retries`"
             ),
             format!("{project}:3:1 (project layer): unknown configuration key `mcp.server`"),
             "environment variable VERONA_DECISION__JEV__RETRIES (env layer): \

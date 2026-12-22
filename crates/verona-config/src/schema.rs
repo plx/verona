@@ -16,8 +16,10 @@
 //!
 //! An owner whose type rejects unknown fields reports a misspelled key when it
 //! reads the section. An owner that looks up single keys does not notice one,
-//! so its section lists the keys in [`SectionSpec::known_keys`] and the loader
-//! warns about any other (#1228).
+//! and a session can start without reading a section at all. Such a section
+//! lists its keys in [`SectionSpec::known_keys`], and the loader warns about any
+//! other (#1228). [`PERMISSIONS`] lists none, because its owner refuses an
+//! unknown key instead.
 //!
 //! Each section has a [`SectionScope`]. A [`SectionScope::HostOnly`]
 //! section, such as [`SANDBOX`], is read only from host settings, and the
@@ -40,9 +42,9 @@ pub struct SectionSpec {
     pub scope: SectionScope,
     /// One line on what the section configures.
     pub summary: &'static str,
-    /// The tables whose keys the loader checks, because no reader at the
-    /// start of a session would report an unknown one. Empty when the owner
-    /// reads the whole section as a type that rejects unknown fields.
+    /// The tables whose keys the loader checks, because a session can start
+    /// without a reader that reports an unknown one. Empty when the owner
+    /// refuses an unknown key itself each time it reads the section.
     pub known_keys: &'static [KnownKeys],
 }
 
@@ -215,6 +217,10 @@ builtin_sections! {
         scope: SectionScope::Any,
         summary: "Configured rules for answering typed decision questions.",
         known_keys: &[
+            KnownKeys {
+                table: &[],
+                keys: &["points", "shadow", "rules", "local", "subq", "jev"],
+            },
             KnownKeys {
                 table: &["subq"],
                 keys: &["timeout_ms", "max_attempts"],

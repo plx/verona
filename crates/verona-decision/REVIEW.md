@@ -17,6 +17,8 @@ to `verona-decision`.
   `points` and `shadow`, which `verona-core` reads
   (`crates/verona-core/src/decisions/roles.rs`, `decisions/shadow.rs`). A
   new `[decision]` key is added there too, or every backend fails to load.
+  That key, or a new SubQ or Jev key, is also in `DECISION.known_keys`
+  (`crates/verona-config/src/schema.rs`), or the loader warns about it.
 - Remote replies are bounded and untrusted. Bodies are capped
   (`RESPONSE_LIMIT`, `MAX_RESPONSE_BYTES`), an error names the HTTP status but
   never copies the provider's text, and the local backend escalates on a

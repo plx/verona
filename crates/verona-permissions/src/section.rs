@@ -136,7 +136,7 @@ mod tests {
             );
         }
 
-        // A checkout cannot send control characters to the terminal.
+        // The message shows an escape character in a checkout's key as text.
         let checkout = LayerData::from_toml(
             Layer::Project,
             "project.toml",

@@ -387,22 +387,22 @@ mod tests {
     use crate::{jev::JevConfig, question::DecisionOption, subq::SubqConfig};
 
     #[test]
-    fn the_loader_knows_exactly_the_keys_that_subq_and_jev_take() {
+    fn the_loader_knows_exactly_the_keys_of_the_section_and_its_subq_and_jev_tables() {
         use serde::de::Error as _;
-        let mystery = json!({"mystery": 1});
+        fn refusal<T: DeserializeOwned>() -> serde_json::Error {
+            let Err(error) = serde_json::from_value::<T>(json!({"mystery": 1})) else {
+                panic!("an unknown key is accepted");
+            };
+            error
+        }
         let rejected = [
-            (
-                "subq",
-                serde_json::from_value::<SubqConfig>(mystery.clone()).unwrap_err(),
-            ),
-            (
-                "jev",
-                serde_json::from_value::<JevConfig>(mystery).unwrap_err(),
-            ),
+            (&[][..], refusal::<DecisionSection<LocalConfig>>()),
+            (&["subq"][..], refusal::<SubqConfig>()),
+            (&["jev"][..], refusal::<JevConfig>()),
         ];
         assert_eq!(DECISION.known_keys.len(), rejected.len());
         for (known, (table, error)) in DECISION.known_keys.iter().zip(rejected) {
-            assert_eq!(known.table, [table]);
+            assert_eq!(known.table, table);
             // The error lists the fields of the type.
             assert_eq!(
                 error.to_string(),

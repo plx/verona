@@ -59,12 +59,17 @@ All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY 
 ### Unknown keys
 
 Verona never uses a key that it does not know. `verona config validate`
-reports one, in most sections with the layer, the file and the line:
+reports one in the settings that apply to this checkout, in most sections
+with the layer, the file and the line:
 
 | Where the unknown key is | Result |
 | --- | --- |
-| The top level, `[checks]`, `[mcp]` or `[prompt_cache]` | A warning |
-| Any other section that applies to this checkout | An error |
+| The top level, `[checks]`, `[prompt_cache]`, or `[mcp]` next to its `servers` table | A warning |
+| Any other section, or `[mcp]` without a `servers` table | An error |
+
+It does not report a key in settings that have no effect, such as a profile
+that is not selected, a disabled MCP server or the hooks of an untrusted
+checkout.
 
 An unknown key in `[permissions]` also stops `verona run`,
 `verona sessions resume` and each session that `verona serve` opens. A
