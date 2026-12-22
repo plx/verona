@@ -105,6 +105,10 @@ dependencies for `verona-types` and for the two pure crates.
 - Use `verona_types::layout` for shared path components. Keep the Git
   remote suffix separate from the checkout marker. Codex and each
   Verona settings layer own their configuration filenames independently.
+- A path policy checks every hop of symbolic-link resolution: the path as
+  spelled, each link, where each one points and the final file. Drive the
+  one walk, `verona_types::links::LinkWalk`. Never check only the two ends,
+  and never follow links by hand (#869).
 - Ids that the data-model spec names come from `verona_model::id`. Other
   shared vocabulary comes from `verona-types`, whose crate documentation
   describes the two kinds of string newtype: tagging names and validated

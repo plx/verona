@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use verona_types::links::MAX_LINK_HOPS;
 
 use crate::env::{
     CancelSignal, DirEntry, DirectoryPage, EnvError, EnvResult, Environment, EnvironmentId,
@@ -206,10 +207,6 @@ struct Located {
     /// file a link leads to uses it.
     real: PathBuf,
 }
-
-/// How many dangling links [`LocalEnvironment::confine`] follows before
-/// giving up, matching Linux's limit.
-const MAX_LINK_HOPS: usize = 40;
 
 /// Shells that accept the POSIX command language the model writes. A user's
 /// shell that is any other shell, such as fish or nushell, is passed over.

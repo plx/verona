@@ -61,8 +61,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   malformed id; compiling it rejects an id on anything but an unconditional
   allow of one `mcp__` tool.
 - **Path policy**: `PathPolicy` (`crates/verona-permissions/src/paths.rs`)
-  checks the canonical path against the workspace, extra roots (`RootAccess`)
-  and `ProtectedPath` patterns (`Protection`: `WriteOnly` or `ReadWrite`).
+  checks the canonical path, and every link hop on the way to it, against the
+  workspace, extra roots (`RootAccess`) and `ProtectedPath` patterns
+  (`Protection`: `WriteOnly` or `ReadWrite`).
   Rule path patterns (`PathPattern`, `PathAnchor`) instead see lexically
   normalized paths and do no I/O. That normalization copies `verona-exec`'s;
   #757 keeps one.

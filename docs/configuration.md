@@ -550,6 +550,8 @@ deny = ["Bash(git clean:*)"]
 
 A single leading slash anchors at the workspace for project rules and at `~/.claude` for user rules. Plain filenames can match at any depth. Use `./` for a workspace-relative path. Command patterns retain Verona’s shell parsing and argument boundaries.
 
+A path rule sees through symbolic links. An `ask` or `deny` rule applies when it matches the path as written, the file it leads to, or any name the path has in between as its links are followed. An `allow` rule has to match both the path as written and the file it leads to. [Where the file tools may go](user-guide.md#where-the-file-tools-may-go)
+
 The importer reports unsupported entries with the list name, original index and source text. One invalid entry rejects the list. Unsupported forms include negated path exceptions, scalar parameter matches, unpinned tool-name allow globs, and domain or URL rules. Path-scoped `Read` denies also require filtering search results and attachments. The importer reports this limitation. Run `verona config validate` to check a policy offline. [Claude Code permissions](https://code.claude.com/docs/en/permissions)
 
 ### Skill allowances
