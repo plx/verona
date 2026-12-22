@@ -84,7 +84,7 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
 
 use crate::controls::{SessionSettings, SettingsError, read_object};
-use crate::interrupt::RunInput;
+use crate::interrupt::{RunInput, Waited};
 use crate::prepare::{
     CachePlacement, ModelConfig, PrepareError, PrepareInput, PreparedInvocation, RequestPreamble,
     build_request, freeze_selection,
@@ -371,7 +371,8 @@ pub enum InvocationFailure {
     #[error("the response ended before it was complete")]
     Incomplete,
     /// The request offers hosted web search, which the user has since ruled
-    /// out, so it was not sent (#1222). The loop prepares another request.
+    /// out. It was not sent, or was stopped before its answer started
+    /// (#1222). The loop prepares another request.
     #[error("hosted web search is no longer allowed")]
     SearchWithdrawn,
 }
@@ -385,8 +386,8 @@ impl InvocationFailure {
         }
     }
 
-    /// `provider`, if the next request must go to another one. A request that
-    /// was withdrawn before it was sent says nothing about its provider.
+    /// `provider`, if the next request must go to another one. A withdrawn
+    /// request says nothing about its provider.
     pub(crate) fn failed_provider(
         &self,
         provider: verona_types::ProviderId,
@@ -1250,7 +1251,7 @@ impl AgentLoop {
     }
 
     /// The credentials for one dispatch, within its deadline.
-    pub(crate) async fn dispatch_credentials(
+    async fn dispatch_credentials(
         &mut self,
         dispatch: Dispatch,
         provider_id: &verona_types::ProviderId,
@@ -1302,6 +1303,12 @@ impl AgentLoop {
     /// Sends the request and rebuilds the response. On failure, returns why
     /// and what was decoded before it.
     ///
+    /// The user can rule out hosted search while the request waits for its
+    /// credentials, and also later, because an adapter can hold it back, for
+    /// example in its rate-limit queue. So a request that offers hosted search
+    /// is checked before it goes to the adapter, and then after each command
+    /// until its answer starts (#1222).
+    ///
     /// A call that a tool call started passes that call's token as `owner`.
     /// The stream then listens on a child of it, so cancelling the tool call
     /// also stops its model call, while stopping the stream leaves the tool
@@ -1310,51 +1317,79 @@ impl AgentLoop {
         &mut self,
         dispatch: Dispatch,
         lowered: LoweredRequest,
-        credentials: Credentials,
+        provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
         owner: Option<&CancellationToken>,
-    ) -> Result<DecodedResponse, Box<StreamFailure>> {
+    ) -> Result<Result<DecodedResponse, Box<StreamFailure>>, LoopError> {
         let invocation = dispatch.invocation;
+        let withdrawn = || {
+            Ok(Err(StreamFailure::new(
+                InvocationFailure::SearchWithdrawn,
+                None,
+            )))
+        };
+        let credentials = match self
+            .dispatch_credentials(dispatch, provider_id, provider)
+            .await
+        {
+            Ok(credentials) => credentials,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        if self.search_withdrawn(invocation)? {
+            return withdrawn();
+        }
         let cancel = owner.map_or_else(CancellationToken::new, CancellationToken::child_token);
         let mut events = provider
             .adapter
             .stream(lowered, credentials, cancel.clone());
         let mut accumulator = ResponseAccumulator::new();
+        let mut answered = false;
         loop {
             let decoded = |accumulator: &ResponseAccumulator| {
                 let snapshot = accumulator.snapshot();
                 (snapshot != DecodedResponse::default()).then_some(snapshot)
             };
-            let Some(event) = dispatch
+            let Some(waited) = dispatch
                 .deadline
                 .wait(
                     self.steering
-                        .wait(&mut self.session, Some(invocation), events.next()),
+                        .step(&mut self.session, Some(invocation), events.next()),
                 )
                 .await
                 .flatten()
             else {
                 cancel.cancel();
-                return Err(StreamFailure::new(
+                return Ok(Err(StreamFailure::new(
                     InvocationFailure::stopped(self.steering.interrupted()),
                     decoded(&accumulator),
-                ));
+                )));
+            };
+            let event = match waited {
+                Waited::Done(event) => event,
+                Waited::Command => {
+                    if !answered && self.search_withdrawn(invocation)? {
+                        cancel.cancel();
+                        return withdrawn();
+                    }
+                    continue;
+                }
             };
             let Some(event) = event else { break };
+            answered = true;
             let event = match event {
                 Ok(event) => event,
                 Err(error) => {
-                    return Err(StreamFailure::new(
+                    return Ok(Err(StreamFailure::new(
                         InvocationFailure::Provider(error),
                         decoded(&accumulator),
-                    ));
+                    )));
                 }
             };
             if let Err(error) = accumulator.apply(&event) {
-                return Err(StreamFailure::new(
+                return Ok(Err(StreamFailure::new(
                     InvocationFailure::Sequence(error),
                     decoded(&accumulator),
-                ));
+                )));
             }
             // Only the tool can validate and publish its model's output.
             if dispatch.operation.is_none() || matches!(event, ProviderEvent::Usage(_)) {
@@ -1363,14 +1398,14 @@ impl AgentLoop {
             }
         }
         let response = accumulator.finish();
-        if response.is_complete() {
+        Ok(if response.is_complete() {
             Ok(response)
         } else {
             Err(StreamFailure::new(
                 InvocationFailure::Incomplete,
                 Some(response),
             ))
-        }
+        })
     }
 
     /// Commits `invocation.failed` with a record of why.

@@ -17,8 +17,9 @@
 //!   content.
 //! - A request with no bound content to replay chooses again.
 //!
-//! A frozen request is not chosen again, but it can wait before it is sent.
-//! [`AgentLoop::search_withdrawn`] checks it once more just before each send
+//! A frozen request is not chosen again, but it can wait before it is sent,
+//! also inside the adapter. [`AgentLoop::search_withdrawn`] checks it once
+//! more before each send, and then after each command until its answer starts
 //! (#1222).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -218,9 +219,8 @@ impl AgentLoop {
     }
 
     /// Whether the frozen request of `invocation` offers hosted search that
-    /// is no longer allowed. It must not be sent then. Call this after the
-    /// last wait before a send. If the request offers hosted search, this
-    /// first applies the commands that have arrived.
+    /// is no longer allowed. It must not be sent then. If the request offers
+    /// hosted search, this first applies the commands that have arrived.
     pub(crate) fn search_withdrawn(&mut self, invocation: InvocationId) -> Result<bool, LoopError> {
         if self.search_offers.get(invocation) != Some(Offer::Hosted) {
             return Ok(false);

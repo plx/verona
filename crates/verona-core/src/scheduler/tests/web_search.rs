@@ -8,6 +8,7 @@ use super::*;
 use verona_content::block::{ContentBlock, ProviderBinding, ReasoningBlock};
 use verona_model::control::{ControlChange, DecisionKind};
 use verona_model::epoch::EpochReason;
+use verona_model::invocation::DispatchStatus;
 use verona_model::proposal::ApprovalMode;
 use verona_model::rebuild::Disposition;
 use verona_model::revision::TriggerKind;
@@ -393,7 +394,8 @@ async fn a_withdrawn_retry_is_replaced_at_the_same_provider() {
             // The first send: its intent, and the refusal.
             "invocation.dispatched",
             "invocation.dispatched",
-            // The retry was intended, but not sent.
+            // The retry: its intent, and why it was not sent.
+            "invocation.dispatched",
             "invocation.dispatched",
             "invocation.failed",
             "invocation.prepared",
@@ -416,6 +418,45 @@ async fn a_withdrawn_retry_is_replaced_at_the_same_provider() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_request_can_be_withdrawn_until_its_answer_starts() {
+    let wait = Duration::from_secs(20);
+    // The adapter can wait too, for example in its rate-limit queue.
+    let held = Turn::new().delay(wait).text("I search.");
+    let answering = Turn::new().text("I").delay(wait).text(" search.");
+    for (turn, withdrawn) in [(held, true), (answering, false)] {
+        let (mut agent, provider) = hosted(Script::new().turn(turn));
+        if withdrawn {
+            provider.push(Turn::new().text("Done."));
+        }
+        let started = tokio::time::Instant::now();
+        let stop = run_into_plan_mode(&mut agent, &provider).await.unwrap();
+        assert_eq!(stop, LoopStop::EndTurn);
+        assert_eq!(started.elapsed() < wait, withdrawn);
+        provider.assert_finished();
+        let offers = if withdrawn {
+            vec![(Offer::Hosted, 0), (Offer::Absent, 0)]
+        } else {
+            vec![(Offer::Hosted, 0)]
+        };
+        assert_eq!(sent(&provider), offers);
+
+        // The provider may have received the request, so the journal keeps
+        // the attempt.
+        let session = &agent.session;
+        let first = session.state().invocations.records().next().unwrap();
+        let status = if withdrawn {
+            DispatchStatus::Failed
+        } else {
+            DispatchStatus::Responded
+        };
+        assert_eq!(first.status, status);
+        assert_eq!(first.transport_attempts.len(), 1);
+        let reopened = Session::open(session.env().clone(), session.id()).unwrap();
+        assert_eq!(reopened.state(), session.state());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_withdrawn_retry_at_the_iteration_limit_says_why_the_run_stopped() {
     let (mut agent, provider) = hosted_step(Script::new().turn(busy()));
     let error = run_into_plan_mode(&mut agent, &provider).await.unwrap_err();
@@ -426,6 +467,29 @@ async fn a_withdrawn_retry_at_the_iteration_limit_says_why_the_run_stopped() {
         "{error}"
     );
     assert_eq!(sent(&provider), [(Offer::Hosted, 0)]);
+}
+
+/// The usage of the refused request is unknown, as before a provider fallback.
+#[tokio::test(start_paused = true)]
+async fn a_withdrawn_retry_stops_a_run_with_a_token_or_cost_budget() {
+    use crate::budgets::Metric;
+    for (key, metric) in [
+        ("tokens", Metric::Tokens),
+        ("cost_microusd", Metric::CostMicrousd),
+    ] {
+        let (mut agent, provider) = hosted(Script::new().turn(busy()));
+        let config = verona_config::load::Loader::new()
+            .flag(format!("budgets.session.{key}=1000000"))
+            .load()
+            .unwrap();
+        agent.session_mut().apply_config(&config).unwrap();
+        let stop = run_into_plan_mode(&mut agent, &provider).await.unwrap();
+        let LoopStop::BudgetLimit(reason) = stop else {
+            panic!("expected a budget stop, got {stop:?}");
+        };
+        assert_eq!((reason.metric, reason.spent), (metric, None));
+        assert_eq!(sent(&provider), [(Offer::Hosted, 0)]);
+    }
 }
 
 #[tokio::test]

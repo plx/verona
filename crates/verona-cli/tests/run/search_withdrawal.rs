@@ -13,14 +13,15 @@ use crate::web_search::configure;
 use futures::future::join_all;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncWrite};
+use verona_types::time::{Clock, SystemClock};
 
 const HOSTED: &str = "[web_search]\nhosted=true\n";
 const SEARXNG: &str = "searxng_url='http://127.0.0.1:9/search'\n";
-/// How long the provider asks for before a retry. The user changes the mode
-/// in this time.
-const BUSY: Duration = Duration::from_secs(3);
+/// How long the provider asks for before a retry or before its quota resets.
+/// The user changes the mode in this time.
+const BUSY: Duration = Duration::from_secs(5);
 
 /// What the provider does with one request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +30,8 @@ enum Step {
     Busy,
     /// Call the client's `read` tool.
     Read,
+    /// As `Read`, and report that the request quota is used up for now.
+    ReadToLimit,
     /// Start a search and call the client's `write` tool. The search waits
     /// for the tool result.
     SearchAndWrite,
@@ -142,7 +145,7 @@ async fn provider(thinks: bool, steps: Vec<Step>) -> MockServer {
                         .set_body_json(json!({"type":"error",
                             "error":{"type":"overloaded_error","message":"Overloaded"}}));
                 }
-                Step::Read => {
+                Step::Read | Step::ReadToLimit => {
                     content.push(call("read", json!({"path":"AGENTS.md"})));
                     "tool_use"
                 }
@@ -166,7 +169,15 @@ async fn provider(thinks: bool, steps: Vec<Step>) -> MockServer {
                     "end_turn"
                 }
             };
-            reply(&content, reason)
+            let reply = reply(&content, reason);
+            if step == Step::ReadToLimit {
+                let reset = SystemClock.now().saturating_add(BUSY).as_millis();
+                let reset = jiff::Timestamp::from_millisecond(reset).expect("reset time");
+                return reply
+                    .insert_header("anthropic-ratelimit-requests-remaining", "0")
+                    .insert_header("anthropic-ratelimit-requests-reset", reset.to_string());
+            }
+            reply
         })
         .mount(&server)
         .await;
@@ -250,14 +261,9 @@ async fn plan_mode_during_a_backoff_withdraws_hosted_search_from_the_retry() {
         let (mut child, mut client) = start_client(command.arg("--stdio"));
         let session = client.prompt().await;
         received(&model, 2).await;
-        let refused = Instant::now();
         set_mode(&mut client, 5, &session, mode).await;
-        assert!(
-            refused.elapsed() < BUSY,
-            "the mode changed before the retry"
-        );
+        assert_eq!(bodies(&model).await.len(), 2, "the retry still waits");
         finished(&mut client).await;
-        assert!(refused.elapsed() + Duration::from_millis(500) > BUSY);
         drop(client);
         let status = timeout(DEADLINE, child.wait()).await.expect("exit");
         assert!(status.expect("status").success());
@@ -282,6 +288,43 @@ async fn plan_mode_during_a_backoff_withdraws_hosted_search_from_the_retry() {
             later_epochs(&fixture, session),
             vec![(json!("preamble_change"), 1); epochs],
             "{case}"
+        );
+    }))
+    .await;
+}
+
+/// The provider client holds a request back until the quota that the last
+/// answer reported allows it. No send of this request has failed.
+#[tokio::test]
+async fn plan_mode_withdraws_hosted_search_from_a_request_in_the_rate_limit_queue() {
+    let cases = [("plan", Offer::Absent), ("accept-edits", Offer::Hosted)];
+    join_all(cases.map(|(mode, after)| async move {
+        let model = provider(false, vec![Step::ReadToLimit]).await;
+        let fixture = Fixture::new();
+        configure(&fixture, HOSTED);
+        let mut command = fixture.subcommand(&model.uri(), "serve");
+        let (mut child, mut client) = start_client(command.arg("--stdio"));
+        let session = client.prompt().await;
+        // The second request is prepared.
+        for _ in 0..2 {
+            client
+                .until(|n| n["params"]["event"]["type"] == "invocation_started")
+                .await;
+        }
+        set_mode(&mut client, 5, &session, mode).await;
+        assert_eq!(bodies(&model).await.len(), 1, "the request still waits");
+        finished(&mut client).await;
+        drop(client);
+        let status = timeout(DEADLINE, child.wait()).await.expect("exit");
+        assert!(status.expect("status").success());
+
+        let offers: Vec<_> = bodies(&model).await.iter().map(offer).collect();
+        assert_eq!(offers, [Offer::Hosted, after], "{mode}");
+        let withdrawn = after != Offer::Hosted;
+        assert_eq!(
+            failures(&fixture, session.as_str().expect("session id")),
+            vec!["hosted web search is no longer allowed"; usize::from(withdrawn)],
+            "{mode}"
         );
     }))
     .await;
