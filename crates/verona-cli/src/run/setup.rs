@@ -2,6 +2,7 @@
 
 use crate::{
     args::{self, LoggingArgs, RunArgs},
+    runtime::blocking,
     settings,
 };
 use anyhow::{Context, Result};
@@ -67,7 +68,7 @@ enum Launch {
 pub(crate) async fn server_engine(args: &RunArgs, logging: &LoggingArgs) -> Result<Engine> {
     let (args, logging) = (args.clone(), logging.clone());
     let configured =
-        blocking(move || Configured::load(args, logging, None, Launch::Server)).await?;
+        blocking(move || Checkout::load(args, logging, None, Launch::Server)?.configure()).await?;
     let (builder, _, _) = builder(configured).await?;
     Ok(builder.interactive_approvals().build())
 }
@@ -81,9 +82,9 @@ pub(crate) async fn server_engine(args: &RunArgs, logging: &LoggingArgs) -> Resu
 /// its blocking thread and drops the result. The process may exit first.
 async fn builder(configured: Configured) -> Result<(EngineBuilder, super::Opening, bool)> {
     let (environment, shell_sandbox) = shell_environment(
-        &configured.cwd,
-        &configured.host,
-        &configured.config,
+        &configured.checkout.cwd,
+        &configured.checkout.host,
+        &configured.checkout.config,
         &configured.paths,
         configured.providers.secret_env.clone(),
     )
@@ -102,57 +103,31 @@ async fn builder(configured: Configured) -> Result<(EngineBuilder, super::Openin
     blocking(move || assemble(configured, tooling, environment, shell_sandbox)).await
 }
 
-/// Runs one batch of the build on Tokio's blocking pool and waits for it
-/// without holding the calling task. A panic in the batch resumes on the
-/// caller, as it would if the batch ran inline.
-async fn blocking<T: Send + 'static>(
-    batch: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
-    match tokio::task::spawn_blocking(batch).await {
-        Ok(result) => result,
-        Err(error) => match error.try_into_panic() {
-            Ok(panic) => std::panic::resume_unwind(panic),
-            Err(error) => Err(error).context("building the engine"),
-        },
-    }
-}
-
-/// What the build resolves before it opens the shell environment: settings
-/// and workspace trust, the session to resume, the model catalog, provider
-/// credentials and logging.
-pub(super) struct Configured {
+/// What the build reads first: the settings, and the user's answer if the
+/// checkout needs a trust decision. It starts no process.
+pub(super) struct Checkout {
     launch: Launch,
     args: RunArgs,
     logging: LoggingArgs,
+    existing: Option<SessionId>,
     cwd: PathBuf,
     output_contract: Option<OutputContract>,
     layout: StorageLayout,
     project: ProjectIdentity,
     config: verona_config::load::Config,
     host: verona_config::load::Config,
-    paths: ProjectDataPaths,
-    recorded: Option<Recorded>,
-    chat: settings::providers::chat::Clients,
-    aliases: BTreeMap<String, ModelPin>,
-    providers: settings::providers::HeadlessProviders,
-    selection: verona_roles::resolve::Resolution,
-    selected: RoleProvider,
-    secrets: Arc<SecretList>,
 }
 
-impl Configured {
-    /// Populate the scrubber and install logging before starting workers (#1064).
+impl Checkout {
+    /// Reads the settings for a headless session. This can wait for an answer
+    /// on the terminal, so call it before the runtime takes over Ctrl-C
+    /// (#1181).
     pub(super) fn headless(
         args: &RunArgs,
         logging: &LoggingArgs,
         existing: Option<SessionId>,
     ) -> Result<Self> {
         Self::load(args.clone(), logging.clone(), existing, Launch::Headless)
-    }
-
-    pub(super) async fn engine(self) -> Result<(Engine, super::Opening, bool)> {
-        let (builder, opening, structured) = builder(self).await?;
-        Ok((builder.build(), opening, structured))
     }
 
     fn load(
@@ -167,29 +142,43 @@ impl Configured {
         let project = ProjectIdentity::resolve(&cwd)?;
         let (mut config, host) = settings::load(&cwd, &layout, &args.config)?;
         crate::trust::before_run(&cwd, &layout, &mut config, &host, &args)?;
-        let paths = layout.project_data(&project)?;
-        let recorded = existing.map(|id| Recorded::open(id, &paths)).transpose()?;
-        let chat = settings::providers::chat::Clients::load(&host)?;
-        let catalog = catalog(&layout, &paths, recorded.as_ref(), &chat)?;
-        let aliases = super::profiles::aliases(&catalog);
-        let providers = settings::providers::HeadlessProviders::load(&host, catalog, &chat)?;
-        let selection = startup_model(&providers, &config, &args, recorded.as_ref())?;
-        let selected = providers
-            .registry
-            .get(&selection.provider)
-            .context("resolved transport is unavailable")?
-            .clone();
-        let secrets = provider_logging(&providers, &logging, launch)?;
         Ok(Self {
             launch,
             args,
             logging,
+            existing,
             cwd,
             output_contract,
             layout,
             project,
             config,
             host,
+        })
+    }
+
+    /// Resolves the rest of what the build needs, provider credentials
+    /// included, so it can run helper commands. It populates the scrubber and
+    /// installs logging before it returns (#1064). Start no other work on the
+    /// runtime until then.
+    pub(super) fn configure(self) -> Result<Configured> {
+        let paths = self.layout.project_data(&self.project)?;
+        let recorded = self
+            .existing
+            .map(|id| Recorded::open(id, &paths))
+            .transpose()?;
+        let chat = settings::providers::chat::Clients::load(&self.host)?;
+        let catalog = catalog(&self.layout, &paths, recorded.as_ref(), &chat)?;
+        let aliases = super::profiles::aliases(&catalog);
+        let providers = settings::providers::HeadlessProviders::load(&self.host, catalog, &chat)?;
+        let selection = startup_model(&providers, &self.config, &self.args, recorded.as_ref())?;
+        let selected = providers
+            .registry
+            .get(&selection.provider)
+            .context("resolved transport is unavailable")?
+            .clone();
+        let secrets = provider_logging(&providers, &self.logging, self.launch)?;
+        Ok(Configured {
+            checkout: self,
             paths,
             recorded,
             chat,
@@ -199,6 +188,28 @@ impl Configured {
             selected,
             secrets,
         })
+    }
+}
+
+/// What the build resolves before it opens the shell environment: settings
+/// and workspace trust, the session to resume, the model catalog, provider
+/// credentials and logging.
+pub(super) struct Configured {
+    checkout: Checkout,
+    paths: ProjectDataPaths,
+    recorded: Option<Recorded>,
+    chat: settings::providers::chat::Clients,
+    aliases: BTreeMap<String, ModelPin>,
+    providers: settings::providers::HeadlessProviders,
+    selection: verona_roles::resolve::Resolution,
+    selected: RoleProvider,
+    secrets: Arc<SecretList>,
+}
+
+impl Configured {
+    pub(super) async fn engine(self) -> Result<(Engine, super::Opening, bool)> {
+        let (builder, opening, structured) = builder(self).await?;
+        Ok((builder.build(), opening, structured))
     }
 }
 
@@ -217,10 +228,14 @@ impl Tooling {
     /// for the caller to attach.
     fn load(configured: &Configured, egress: bool) -> Result<(Self, verona_mcp::config::Servers)> {
         let Configured {
-            cwd,
-            config,
-            host,
-            layout,
+            checkout:
+                Checkout {
+                    cwd,
+                    config,
+                    host,
+                    layout,
+                    ..
+                },
             providers,
             ..
         } = configured;
@@ -251,15 +266,19 @@ fn assemble(
     shell_sandbox: Option<verona_sandbox::Sandbox>,
 ) -> Result<(EngineBuilder, super::Opening, bool)> {
     let Configured {
-        launch,
-        args,
-        logging,
-        cwd,
-        output_contract,
-        layout,
-        project,
-        config,
-        host,
+        checkout:
+            Checkout {
+                launch,
+                args,
+                logging,
+                cwd,
+                output_contract,
+                layout,
+                project,
+                config,
+                host,
+                ..
+            },
         paths,
         recorded,
         chat,

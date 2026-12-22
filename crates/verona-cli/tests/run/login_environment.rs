@@ -21,7 +21,7 @@ use verona_store::{
     catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
 };
 
-fn executable(path: &Path, source: &str) {
+pub(super) fn executable(path: &Path, source: &str) {
     fs::create_dir_all(path.parent().expect("script parent")).expect("script directory");
     fs::write(path, format!("#!/bin/sh\nset -eu\n{source}\n")).expect("write script");
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("make executable");

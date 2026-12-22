@@ -6,23 +6,48 @@
 //!
 //! | Function | Flavor | Commands | Shutdown |
 //! | --- | --- | --- | --- |
-//! | [`run`] | multi-thread | `run`, `sessions resume` | Waits for blocking work |
+//! | [`run`] | multi-thread | `run`, `sessions resume` | Waits for blocking work, except after Ctrl-C during startup |
 //! | [`serve`] | multi-thread | `serve` | Kills running helper commands and does not wait |
 //! | [`one_shot`] | current-thread | `commands invoke`, `models discover`, `models refresh`, `decision-eval` | Waits for blocking work |
+//! | [`offline`] | current-thread | `doctor`, `models roles`, `models resolve` | Waits for blocking work, except after Ctrl-C |
 //!
-//! Commands that make no asynchronous calls run without a runtime. For
-//! example, `verona credentials` uses the blocking OAuth client, which must
-//! not run inside one.
+//! Commands that make no asynchronous calls run without a runtime, unless
+//! they resolve provider credentials. For example, `verona credentials` uses
+//! the blocking OAuth client, which must not run on a runtime worker.
+//!
+//! # Ctrl-C
+//!
+//! A credential helper leads its own process group, so the terminal's Ctrl-C
+//! does not reach it, and only a live Verona enforces its deadline (#1181).
+//! A command that resolves credentials therefore handles Ctrl-C itself,
+//! through [`Interrupt`]. SIGTERM keeps its default action in every command
+//! but `serve`.
 
 use std::{
     io,
+    pin::pin,
     sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 
+use anyhow::{Context, Result};
+use futures::{StreamExt, stream, stream::BoxStream};
 use tokio::runtime::{Builder, Runtime};
+
+use crate::Exit;
 
 /// Set when this process builds its runtime.
 static BUILT: AtomicBool = AtomicBool::new(false);
+
+/// The longest that Ctrl-C waits for a step that resolves credentials. The
+/// step can be refreshing an OAuth token. That request takes at most 20
+/// seconds, and then the new token has to be stored.
+const REFRESH_GRACE: Duration = Duration::from_secs(30);
+
+/// The longest that a runtime stopped by Ctrl-C waits for its tasks to be
+/// dropped, which kills the processes they own, and for blocking work that
+/// was abandoned.
+const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// Runs a session for `verona run` and `verona sessions resume`.
 ///
@@ -31,15 +56,15 @@ static BUILT: AtomicBool = AtomicBool::new(false);
 /// Returning drops the runtime, which waits for blocking work that has already
 /// started. That work includes writing a remembered approval rule to a
 /// settings file and refreshing an OAuth token, and the process must not exit
-/// halfway through either.
+/// halfway through either. After Ctrl-C stopped a step of [`Interrupt`], the
+/// wait is short, because that step has already waited for a token refresh.
 ///
 /// # Errors
 ///
-/// Returns an error if the runtime cannot start or this process already built
-/// one.
-pub(crate) fn run<F: Future>(future: F) -> io::Result<F::Output> {
-    let runtime = build(&mut Builder::new_multi_thread())?;
-    Ok(runtime.block_on(future))
+/// Returns the command's error, or one if the runtime cannot start, this
+/// process already built one, or Ctrl-C cannot be handled.
+pub(crate) fn run(command: impl AsyncFnOnce(&mut Interrupt) -> Result<Exit>) -> Result<Exit> {
+    interruptible(&mut Builder::new_multi_thread(), command)
 }
 
 /// Runs `verona serve`, which serves socket clients and session writers
@@ -84,6 +109,179 @@ pub(crate) fn one_shot<F: Future>(future: F) -> io::Result<F::Output> {
     Ok(runtime.block_on(future))
 }
 
+/// Runs a command that makes no asynchronous calls but resolves provider
+/// credentials, which can run a helper command.
+///
+/// `resolve` does that work and `report` prints its result. Both run on a
+/// blocking thread while this one watches for Ctrl-C, which stops `resolve`
+/// as [`Interrupt::resolving`] says and abandons `report`. The command then
+/// exits with [`Exit::Interrupted`].
+///
+/// # Errors
+///
+/// Returns the error of either step, or one if the runtime cannot start, this
+/// process already built one, or Ctrl-C cannot be handled.
+pub(crate) fn offline<T: Send + 'static>(
+    resolve: impl FnOnce() -> Result<T> + Send + 'static,
+    report: impl FnOnce(T) -> Result<Exit> + Send + 'static,
+) -> Result<Exit> {
+    interruptible(&mut Builder::new_current_thread(), async |interrupt| {
+        let Some(resolved) = interrupt.resolving(resolve).await? else {
+            return Ok(Exit::Interrupted);
+        };
+        let exit = interrupt.until(blocking(move || report(resolved))).await?;
+        Ok(exit.unwrap_or(Exit::Interrupted))
+    })
+}
+
+/// Runs `command` on a new runtime and stops the runtime as the last use of
+/// its [`Interrupt`] asks.
+fn interruptible(
+    builder: &mut Builder,
+    command: impl AsyncFnOnce(&mut Interrupt) -> Result<Exit>,
+) -> Result<Exit> {
+    let runtime = build(builder)?;
+    let (exit, grace) = runtime.block_on(async {
+        let mut interrupt = Interrupt::listen().context("listening for Ctrl-C")?;
+        let exit = command(&mut interrupt).await;
+        anyhow::Ok((exit, interrupt.grace))
+    })?;
+    if let Some(grace) = grace {
+        runtime.shutdown_timeout(grace);
+    }
+    exit
+}
+
+/// Ctrl-C, for the command that it ends.
+///
+/// Creating this replaces the signal's default action for the rest of the
+/// process, so from then on Ctrl-C ends nothing by itself. Every wait of the
+/// command goes through [`resolving`](Self::resolving) or
+/// [`until`](Self::until), or watches [`pressed`](Self::pressed). A command
+/// that also waits for the terminal, as for a prompt, does that before it
+/// builds its runtime. The default action then still ends it.
+pub(crate) struct Interrupt {
+    presses: BoxStream<'static, ()>,
+    /// Set when Ctrl-C stopped a step: how long the runtime then waits for
+    /// what the step left behind.
+    grace: Option<Duration>,
+}
+
+impl Interrupt {
+    fn listen() -> io::Result<Self> {
+        #[cfg(unix)]
+        let mut signal = {
+            use tokio::signal::unix::{SignalKind, signal};
+            signal(SignalKind::interrupt())?
+        };
+        #[cfg(windows)]
+        let mut signal = tokio::signal::windows::ctrl_c()?;
+        Ok(Self::on(stream::poll_fn(move |cx| signal.poll_recv(cx))))
+    }
+
+    fn on(presses: impl futures::Stream<Item = ()> + Send + 'static) -> Self {
+        Self {
+            presses: presses.boxed(),
+            grace: None,
+        }
+    }
+
+    /// An interrupt that never comes, for tests that drive a command.
+    #[cfg(test)]
+    pub(crate) fn never() -> Self {
+        Self::on(stream::pending())
+    }
+
+    /// Waits for Ctrl-C. A press since the last call counts, so none is lost
+    /// between two waits.
+    pub(crate) async fn pressed(&mut self) {
+        self.presses.next().await;
+    }
+
+    /// Runs `step`, or drops it and returns `None` when Ctrl-C comes first.
+    ///
+    /// Dropping a step kills the processes it owns, such as MCP servers.
+    /// Blocking work that it started is abandoned, so `step` must not refresh
+    /// a token.
+    ///
+    /// # Errors
+    ///
+    /// Returns the step's error.
+    pub(crate) async fn until<T>(
+        &mut self,
+        step: impl Future<Output = Result<T>>,
+    ) -> Result<Option<T>> {
+        tokio::select! {
+            biased;
+            output = step => return output.map(Some),
+            () = self.pressed() => {}
+        }
+        verona_process::stop_runs();
+        self.grace = Some(STOP_GRACE);
+        Ok(None)
+    }
+
+    /// Runs `step`, which resolves credentials, on a blocking thread. Returns
+    /// `None` when Ctrl-C comes first.
+    ///
+    /// Credentials can be resolved only there, because reqwest's blocking
+    /// client panics on a runtime worker. A blocking step cannot be dropped,
+    /// so Ctrl-C kills the helper command that is running, refuses to start
+    /// another and waits for the step to end. A token refresh that has
+    /// started therefore finishes. A second Ctrl-C ends the wait, and so does
+    /// [`REFRESH_GRACE`], in case the step waits for something else, such as
+    /// a keychain prompt.
+    ///
+    /// # Errors
+    ///
+    /// Returns the step's error, unless Ctrl-C came first.
+    pub(crate) async fn resolving<T: Send + 'static>(
+        &mut self,
+        step: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<Option<T>> {
+        let mut step = pin!(blocking(step));
+        tokio::select! {
+            biased;
+            output = &mut step => return output.map(Some),
+            () = self.pressed() => {}
+        }
+        verona_process::stop_runs();
+        self.settle(step).await;
+        // Nothing else has started, so there is nothing more to wait for.
+        self.grace = Some(Duration::ZERO);
+        Ok(None)
+    }
+
+    /// Waits for a step that Ctrl-C stopped. Its result no longer matters.
+    async fn settle(&mut self, step: impl Future) {
+        tokio::select! {
+            biased;
+            _ = step => {}
+            () = self.pressed() => {}
+            () = tokio::time::sleep(REFRESH_GRACE) => {}
+        }
+    }
+}
+
+/// Runs one blocking step on Tokio's blocking pool and waits for it without
+/// holding the calling task. A panic in the step resumes on the caller, as it
+/// would if the step ran inline.
+///
+/// # Errors
+///
+/// Returns the step's error.
+pub(crate) async fn blocking<T: Send + 'static>(
+    step: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    match tokio::task::spawn_blocking(step).await {
+        Ok(result) => result,
+        Err(error) => match error.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(error) => Err(error).context("running a blocking step"),
+        },
+    }
+}
+
 fn build(builder: &mut Builder) -> io::Result<Runtime> {
     claim(&BUILT)?;
     builder.enable_all().build()
@@ -109,5 +307,35 @@ mod tests {
         claim(&built).unwrap();
         let second = claim(&built).unwrap_err();
         assert!(second.to_string().contains("already built"), "{second}");
+    }
+
+    // These tests call `settle`, because `resolving` and `until` shut down
+    // `verona_process::run` for the rest of the process.
+
+    /// How long a stopped step is waited for, on a clock that skips ahead.
+    async fn settling(
+        presses: impl futures::Stream<Item = ()> + Send + 'static,
+        step: impl Future,
+    ) -> Duration {
+        let start = tokio::time::Instant::now();
+        Interrupt::on(presses).settle(step).await;
+        start.elapsed()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_step_is_waited_for_until_it_ends_or_a_token_refresh_must_have() {
+        let refresh = Duration::from_secs(20);
+        let waited = settling(stream::pending(), tokio::time::sleep(refresh)).await;
+        assert_eq!(waited, refresh);
+        let waited = settling(stream::pending(), std::future::pending::<()>()).await;
+        assert_eq!(waited, REFRESH_GRACE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_press_ends_the_wait_for_a_stopped_step() {
+        let after = Duration::from_secs(1);
+        let press = stream::once(tokio::time::sleep(after)).chain(stream::pending());
+        let waited = settling(press, std::future::pending::<()>()).await;
+        assert_eq!(waited, after);
     }
 }

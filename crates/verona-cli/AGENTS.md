@@ -28,10 +28,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   `Loader::overrides` once.
 - Use `EndpointParser` in `crates/verona-cli/src/args.rs` for HTTP
   endpoint flags so clap never prints a rejected URL.
-- Build Tokio runtimes only in `crates/verona-cli/src/runtime.rs`.
-  `run`, `serve` and `one_shot` share one claim per process. A second
-  claim fails, so inject a test runtime when unit tests drive a command.
-  Add no `block_in_place` or `Handle::block_on`.
+- Build Tokio runtimes only in `crates/verona-cli/src/runtime.rs`, one per
+  process. Unit tests that drive a command inject theirs. Add no
+  `block_in_place` or `Handle::block_on`.
+- Outside `serve`, resolve credentials under `runtime::Interrupt`. Read the
+  terminal before it, and watch it after.
 - Errors reach `dispatch` as `anyhow::Error` and print once with
   `{error:#}`; never flatten a cause into text.
 - `verona serve` on stdio, and with `--acp`, owns stdout for protocol

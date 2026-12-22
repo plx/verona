@@ -61,7 +61,14 @@ settings, and what it runs and serves.
   The report has one `server.<name>` check per merged declaration, preserves
   checkout approval warnings and never starts a server or prints its values.
 - A process builds at most one Tokio runtime through the
-  [CLI runtime](src/runtime.rs). All three entry points use `build` and
+  [CLI runtime](src/runtime.rs). Every entry point uses `build` and
   `claim`. Nothing inside the runtime blocks on async work with
   `block_in_place` or `Handle::block_on`. Unit tests that drive commands
   supply their own runtime, as in `decision_eval::run_with`.
+- A command that resolves provider credentials runs under `runtime::run`,
+  `runtime::offline` or `runtime::serve`, so that Ctrl-C kills a running
+  helper. Tokio then keeps the signal, so in `run` and `offline` each later
+  wait up to the turn goes through `Interrupt`
+  ([tests](tests/run/interrupt.rs)). Work that can refresh a token uses
+  `Interrupt::resolving`, which waits for it. A wait on the terminal comes
+  before the runtime (#1181).
