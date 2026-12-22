@@ -2,9 +2,12 @@
 
 pub(crate) mod chat;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use verona_catalog::model::Catalog;
 use verona_config::{
     env_snapshot::{BaseUrlError, EnvSnapshot},
@@ -18,7 +21,10 @@ use verona_provider_compat::gemini::GeminiClient;
 use verona_provider_openai::client::OpenAiClient;
 use verona_roles::{
     prefs::SessionOverride,
-    resolve::{Availability, ModelCatalog, ProviderAvailability, Resolution, Resolver},
+    resolve::{
+        Availability, ProviderAvailability, Resolution, ResolveError, Resolver, ResolverInput,
+        SkipReason,
+    },
 };
 use verona_types::{
     ModelId, ProviderId, RoleId,
@@ -176,10 +182,62 @@ pub(crate) const SUPPORTED: [&str; BuiltinProvider::ALL.len()] = {
 /// [`RoleProviders::bind_catalog`].
 type Rebuild = Box<dyn Fn(Arc<Catalog>) -> Arc<dyn ProviderAdapter> + Send + Sync>;
 
+/// Why no provider can serve a role with the model that `--model` names
+/// (#1208).
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SelectModelError {
+    /// The role's priority order is empty.
+    #[error("no provider in priority order for role {role}")]
+    NoPriority { role: RoleId },
+    /// The catalog does not have the model under any provider.
+    #[error("the model catalog does not know `{model}`; `verona models refresh` may add it")]
+    UnknownModel {
+        model: ModelId,
+        /// Set when every provider is unavailable, whatever the model.
+        #[source]
+        unavailable: Option<Box<Refused>>,
+    },
+    /// The catalog has the model only under providers that the role's
+    /// priority order leaves out.
+    #[error(
+        "no provider in the priority order of role `{role}` offers `{model}`; \
+         the model catalog lists it under {}",
+        .providers.iter().map(ProviderId::as_str).collect::<Vec<_>>().join(", ")
+    )]
+    OutsidePriority {
+        role: RoleId,
+        model: ModelId,
+        providers: Vec<ProviderId>,
+        /// Set when every provider in the order is unavailable, whatever the
+        /// model.
+        #[source]
+        unavailable: Option<Box<Refused>>,
+    },
+    /// Every provider in the order that has the model was refused.
+    #[error(transparent)]
+    Refused(#[from] Refused),
+    /// The role definitions cannot be resolved for any provider.
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+}
+
+/// The providers refused for a role and model, in priority order.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "no provider can serve `{model}` for role `{role}`: {}",
+    .reasons.iter().map(|(provider, reason)| format!("{provider}: {reason}")).collect::<Vec<_>>().join("; ")
+)]
+pub(crate) struct Refused {
+    role: RoleId,
+    model: ModelId,
+    reasons: Vec<(ProviderId, SkipReason)>,
+}
+
 /// A single resolution snapshot. A credential helper is evaluated at most once per provider.
 pub(crate) struct HeadlessProviders {
     pub(crate) registry: RoleProviders,
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
+    catalog: Arc<Catalog>,
     unavailable: BTreeMap<ProviderId, String>,
 }
 
@@ -245,6 +303,7 @@ impl HeadlessProviders {
         Ok(Self {
             registry,
             secret_env,
+            catalog: shared,
             unavailable,
         })
     }
@@ -256,41 +315,86 @@ impl HeadlessProviders {
         role: &RoleId,
         model: Option<&ModelId>,
     ) -> Result<Resolution> {
-        let mut input = verona_roles::config::load_roles(config)?.input;
-        let resolve = |input: &_| Resolver::new(input, self, &self.registry).resolve(role);
-        let result = if let Some(model) = model {
-            let (order, _) = input.priority.for_role(role);
-            // When an ID is cataloged, only its providers can serve it. A custom
-            // deployment can still serve an uncataloged ID under normal role checks.
-            let known = order
-                .iter()
-                .any(|p| self.registry.model_info(p, model).is_some());
-            let candidates: Vec<_> = order
-                .iter()
-                .filter(|p| !known || self.registry.model_info(p, model).is_some())
-                .cloned()
-                .collect();
-            let mut last_error = None;
-            for provider in candidates {
-                input
-                    .overrides
-                    .insert(role.clone(), SessionOverride::new(provider, model.clone()));
-                match resolve(&input) {
-                    Ok(choice) => return Ok(choice),
-                    Err(err) => last_error = Some(err),
-                }
-            }
-            Err(last_error
-                .with_context(|| format!("no provider in priority order for role {role}"))?)
-        } else {
-            resolve(&input)
-        };
+        let input = verona_roles::config::load_roles(config)?.input;
+        if let Some(model) = model {
+            return Ok(self.select_model(input, role, model)?);
+        }
+        let result = Resolver::new(&input, self, &self.registry).resolve(role);
         result.map_err(|err| {
             let reasons = self.unavailable_reasons();
             if reasons.is_empty() {
                 anyhow!(err)
             } else {
                 anyhow!("{err}: {reasons}")
+            }
+        })
+    }
+
+    /// Pin `role` to the first provider in its priority order that can serve
+    /// `model`.
+    fn select_model(
+        &self,
+        mut input: ResolverInput,
+        role: &RoleId,
+        model: &ModelId,
+    ) -> Result<Resolution, SelectModelError> {
+        let holders: BTreeSet<_> = self
+            .catalog
+            .providers()
+            .filter(|&provider| self.catalog.get(provider, model).is_some())
+            .collect();
+        let (order, _) = input.priority.for_role(role);
+        // When an ID is cataloged, only its providers can serve it. A custom
+        // deployment can still serve an uncataloged ID under normal role checks.
+        let known = order.iter().any(|provider| holders.contains(provider));
+        let mut reasons = Vec::new();
+        for provider in order.iter().filter(|p| !known || holders.contains(p)) {
+            input.overrides.insert(
+                role.clone(),
+                SessionOverride::new(provider.clone(), model.clone()),
+            );
+            match Resolver::new(&input, self, &self.registry).resolve(role) {
+                Ok(choice) => return Ok(choice),
+                Err(ResolveError::OverrideRejected {
+                    provider, reason, ..
+                }) => reasons.push((provider, reason)),
+                // The role itself is at fault, so no other provider would help.
+                Err(
+                    error @ (ResolveError::UnknownRole { .. }
+                    | ResolveError::FallbackCycle { .. }
+                    | ResolveError::Unresolved { .. }),
+                ) => return Err(error.into()),
+            }
+        }
+        if reasons.is_empty() {
+            return Err(SelectModelError::NoPriority { role: role.clone() });
+        }
+        let none_available = reasons
+            .iter()
+            .all(|(_, reason)| matches!(reason, SkipReason::Unavailable { .. }));
+        let refused = Refused {
+            role: role.clone(),
+            model: model.clone(),
+            reasons,
+        };
+        if known {
+            return Err(refused.into());
+        }
+        // An available provider refuses an uncataloged model only because the
+        // role has requirements. The others would then refuse it with a key
+        // too, so why they are unavailable helps only when all of them are.
+        let unavailable = none_available.then(|| Box::new(refused));
+        Err(if holders.is_empty() {
+            SelectModelError::UnknownModel {
+                model: model.clone(),
+                unavailable,
+            }
+        } else {
+            SelectModelError::OutsidePriority {
+                role: role.clone(),
+                model: model.clone(),
+                providers: holders.into_iter().cloned().collect(),
+                unavailable,
             }
         })
     }
