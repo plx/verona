@@ -52,6 +52,7 @@ use tokio_tungstenite::{
     },
 };
 use tokio_util::sync::CancellationToken;
+use verona_types::ProviderRequestId;
 use verona_types::time::{Clock, Timestamp};
 
 use crate::{
@@ -94,7 +95,7 @@ pub struct WsResponse {
 /// payload must belong to the same deployment and credential scope.
 pub struct WsConnection {
     socket: WebSocketStream<reqwest::Upgraded>,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     first_byte: Option<Duration>,
     idle: Option<Duration>,
 }
@@ -115,10 +116,10 @@ impl fmt::Debug for WsResponse {
 
 type Result<T> = std::result::Result<T, ProviderError>;
 
-fn network(message: &'static str, id: Option<&str>) -> ProviderError {
+fn network(message: &'static str, id: Option<&ProviderRequestId>) -> ProviderError {
     ProviderError::Network {
         detail: ErrorDetail {
-            request_id: id.map(str::to_owned),
+            request_id: id.cloned(),
             ..ErrorDetail::new(message)
         },
         should_retry: None,
@@ -136,7 +137,7 @@ fn deadline(duration: Option<Duration>) -> Option<Instant> {
 async fn wait<T>(
     cancel: &CancellationToken,
     until: Option<Instant>,
-    id: Option<&str>,
+    id: Option<&ProviderRequestId>,
     timeout: &'static str,
     task: impl Future<Output = Result<T>>,
 ) -> Result<T> {
@@ -235,7 +236,10 @@ impl WsClient {
         mut url: Url,
         headers: HeaderMap,
         reservation: Option<Reservation>,
-    ) -> Result<(WebSocketStream<reqwest::Upgraded>, Option<String>)> {
+    ) -> Result<(
+        WebSocketStream<reqwest::Upgraded>,
+        Option<ProviderRequestId>,
+    )> {
         let scheme = match url.scheme() {
             "wss" => "https",
             "ws" => "http",
@@ -286,16 +290,13 @@ impl WsClient {
             || headers.contains_key(header::SEC_WEBSOCKET_EXTENSIONS)
             || headers.contains_key(header::SEC_WEBSOCKET_PROTOCOL)
         {
-            return Err(network(
-                "invalid WebSocket handshake",
-                request_id.as_deref(),
-            ));
+            return Err(network("invalid WebSocket handshake", request_id.as_ref()));
         }
 
         let upgraded = response
             .upgrade()
             .await
-            .map_err(|_| network("WebSocket upgrade failed", request_id.as_deref()))?;
+            .map_err(|_| network("WebSocket upgrade failed", request_id.as_ref()))?;
         let config = WebSocketConfig::default()
             .max_frame_size(Some(MAX_MESSAGE_BYTES))
             .max_message_size(Some(MAX_MESSAGE_BYTES));
@@ -331,7 +332,7 @@ fn has_token(headers: &HeaderMap, name: HeaderName, expected: &str) -> bool {
 fn rejected(
     status: StatusCode,
     headers: &HeaderMap,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     now: Timestamp,
 ) -> ProviderError {
     let detail = ErrorDetail {
@@ -363,7 +364,7 @@ impl WsConnection {
         cancel: CancellationToken,
         first: Option<Instant>,
     ) -> Result<WsResponse> {
-        let id = self.request_id.as_deref();
+        let id = self.request_id.as_ref();
         wait(&cancel, first, id, "WebSocket write timed out", async {
             self.socket
                 .send(Message::text(payload))
@@ -383,8 +384,8 @@ impl WsConnection {
 impl WsResponse {
     /// Provider request identifier from the upgrade, if present.
     #[must_use]
-    pub fn request_id(&self) -> Option<&str> {
-        self.connection.request_id.as_deref()
+    pub fn request_id(&self) -> Option<&ProviderRequestId> {
+        self.connection.request_id.as_ref()
     }
 
     /// Decode through the same provider-specific interface as SSE. A failure
@@ -424,7 +425,7 @@ impl WsResponse {
         } else {
             (self.first, "first WebSocket message timed out")
         };
-        let id = self.connection.request_id.as_deref();
+        let id = self.connection.request_id.as_ref();
         let event = wait(
             &self.cancel,
             until,
@@ -446,7 +447,7 @@ impl EventSource for WsResponse {
 
 async fn read(
     socket: &mut WebSocketStream<reqwest::Upgraded>,
-    id: Option<&str>,
+    id: Option<&ProviderRequestId>,
 ) -> Result<Option<SseEvent>> {
     loop {
         let Some(Ok(message)) = socket.next().await else {

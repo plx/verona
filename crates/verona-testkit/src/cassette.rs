@@ -1411,7 +1411,7 @@ mod tests {
         )
         .await
         .expect("tape request succeeds");
-        assert_eq!(response.request_id(), Some("req_123"));
+        assert_eq!(response.request_id(), Some(&"req_123".into()));
         assert_eq!(response.text_limited(BODY_LIMIT).await.expect("body"), SSE);
         let tape = recorder.finish();
 
@@ -1463,7 +1463,7 @@ mod tests {
         .await
         .expect("replayed request succeeds");
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.request_id(), Some("req_123"));
+        assert_eq!(response.request_id(), Some(&"req_123".into()));
         assert_eq!(
             response
                 .headers()

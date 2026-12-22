@@ -349,7 +349,7 @@ fn a_rejection_without_a_known_tag_takes_the_shared_default_for_its_status() {
             let detail = error.detail().unwrap().clone();
             assert_eq!(detail.message, "Gemini request failed");
             assert_eq!(detail.code, None);
-            assert_eq!(detail.request_id.as_deref(), Some("request"));
+            assert_eq!(detail.request_id, Some("request".into()));
             let after = Some(Duration::from_secs(9));
             let status = code.try_into().unwrap();
             let expected = ProviderError::from_status(status, detail, after, should_retry);

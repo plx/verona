@@ -307,7 +307,7 @@ async fn each_api_error_maps_onto_the_taxonomy() {
         assert_eq!(detail.status, Some(case.status));
         assert_eq!(detail.message, case.message);
         assert_eq!(detail.code.as_deref(), Some(case.code));
-        assert_eq!(detail.request_id.as_deref(), Some(request_id.as_str()));
+        assert_eq!(detail.request_id, Some(request_id.into()));
     }
 }
 
@@ -377,8 +377,8 @@ async fn an_error_event_mid_stream_interrupts_with_the_request_id() {
     assert!(cause.is_retryable());
     // The error event's own request id wins over the header's.
     assert_eq!(
-        cause.detail().and_then(|d| d.request_id.as_deref()),
-        Some("req_011CSHoEeqs5C35K2UUqR7Fy")
+        cause.detail().and_then(|d| d.request_id.as_ref()),
+        Some(&"req_011CSHoEeqs5C35K2UUqR7Fy".into())
     );
     assert_eq!(decoded.blocks, [ContentBlock::text("The answer is")]);
 }
@@ -401,8 +401,8 @@ async fn a_body_cut_short_is_a_network_interruption() {
     };
     assert!(matches!(*cause, ProviderError::Network { .. }), "{cause}");
     assert_eq!(
-        cause.detail().and_then(|d| d.request_id.as_deref()),
-        Some("req_cut")
+        cause.detail().and_then(|d| d.request_id.as_ref()),
+        Some(&"req_cut".into())
     );
 }
 

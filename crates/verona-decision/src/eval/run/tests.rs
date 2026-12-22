@@ -99,6 +99,49 @@ fn observation_times_keep_their_stored_numbers() {
     );
 }
 
+/// The ledger digests a request id under the key and in the text that
+/// existing ledgers have, and never writes the id itself.
+#[test]
+fn a_ledger_attempt_holds_the_digest_of_the_request_id() {
+    let attempt = SubqAttempt {
+        status: Some(429),
+        request_id: Some("snap-private-1".into()),
+        elapsed: Duration::from_millis(1_500),
+        failure: Some(SubqFailure::RateLimited),
+        retry_after: Some(Duration::from_secs(2)),
+        retry_in: None,
+    };
+    // In memory, an attempt keeps the provider's id.
+    let raw = r#"{"status":429,"request_id":"snap-private-1","elapsed":{"secs":1,"nanos":500000000},"failure":"rate_limited","retry_after":{"secs":2,"nanos":0},"retry_in":null}"#;
+    assert_eq!(serde_json::to_string(&attempt).unwrap(), raw);
+    assert_eq!(serde_json::from_str::<SubqAttempt>(raw).unwrap(), attempt);
+
+    let evidence = SubqObservation {
+        requested_model: "snap".into(),
+        returned_model: None,
+        elapsed: Duration::from_secs(2),
+        attempts: vec![attempt, SubqAttempt::default()],
+        usage: None,
+        wire: None,
+        result: Err(SubqFailure::RateLimited),
+    };
+    let observation = Observation::from_snap("trial", evidence).unwrap();
+    // The BLAKE3 digest of the id above, as existing ledgers hold it.
+    let digest = "4cd86ab35010f0237cb0998125092ad2c6f1eaca28ca0709d2e057463f041177";
+    let expected = format!(
+        "[{},{}]",
+        raw.replace("snap-private-1", digest),
+        r#"{"status":null,"request_id":null,"elapsed":{"secs":0,"nanos":0},"failure":null,"retry_after":null,"retry_in":null}"#,
+    );
+    // Reading the text first gives both sides the key order that this build's
+    // `serde_json` keeps in a `Value`.
+    let expected: Vec<serde_json::Value> = serde_json::from_str(&expected).unwrap();
+    assert_eq!(
+        serde_json::to_string(&observation.attempts).unwrap(),
+        serde_json::to_string(&expected).unwrap()
+    );
+}
+
 /// A backend that takes a while and then cannot answer.
 #[derive(Debug)]
 struct Slow(Duration);

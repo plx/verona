@@ -79,7 +79,7 @@ use verona_provider::{
 };
 use verona_provider_anthropic::{lower, stream::StreamDecoder};
 use verona_types::{
-    ModelId,
+    ModelId, ProviderRequestId,
     time::{Clock, SystemClock},
 };
 
@@ -162,7 +162,7 @@ impl Bedrock {
             () = cancel.cancelled() => return Err(ProviderError::Cancelled),
             output = send => output.map_err(|e| error::opening(&e, self.clock.now()))?,
         };
-        let request_id = output.request_id().map(str::to_owned);
+        let request_id = output.request_id().map(ProviderRequestId::from);
         let decoder = StreamDecoder::new().with_request_id(request_id.clone());
         let chunks = stream::try_unfold(
             (output.body, request_id),
@@ -174,7 +174,7 @@ impl Bedrock {
                 let Some(event) = event else {
                     return Ok(None);
                 };
-                let id = request_id.as_deref();
+                let id = request_id.as_ref();
                 let ResponseStream::Chunk(chunk) = event else {
                     return Err(error::malformed(id));
                 };

@@ -44,11 +44,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   merges this crate's `ApprovalId` with `verona-permissions`'.
 - Expose `DurableEvent.recorded_at_ms` (`Timestamp`) as `i64` and `Usage`
   counts (`BilledTokens`) as `u64` in both bindings.
-- Role, provider and model fields use `verona_types::{RoleId, ProviderId,
-  ModelId}`, and block and summary-part indices `BlockIndex` and
-  `SummaryPartIndex`. Each keeps `#[schemars(with = ...)]` and
-  `#[cfg_attr(test, ts(as = ...))]`, so the schema and bindings keep a
-  plain string, `uint32` or `uint`.
+- Role, provider, model and request id fields use `verona_types::{RoleId,
+  ProviderId, ModelId, ProviderRequestId}`, and block and summary-part
+  indices `BlockIndex` and `SummaryPartIndex`. Each keeps
+  `#[schemars(with = ...)]` and `#[cfg_attr(test, ts(as = ...))]`, so the
+  bindings keep a plain string, `uint32` or `uint`.
 
 ## Tests
 

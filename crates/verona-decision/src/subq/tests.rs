@@ -182,10 +182,7 @@ async fn replay_snap_contract() {
         assert_eq!(obs.attempts.len(), 1);
         assert_eq!(obs.attempts[0].status, Some(200));
         let request_id = format!("snap-fixture-{i}");
-        assert_eq!(
-            obs.attempts[0].request_id.as_deref(),
-            Some(request_id.as_str())
-        );
+        assert_eq!(obs.attempts[0].request_id, Some(request_id.into()));
         let usage = obs.usage.unwrap();
         assert!(usage.input_tokens > 0 && usage.output_tokens == 0);
         let wire = obs.wire.unwrap();
@@ -432,8 +429,8 @@ async fn retries_transient_errors_only_within_the_call_budget() {
     };
     assert_eq!(first.failure, Some(SubqFailure::Overloaded));
     assert_eq!(first.retry_in, Some(Duration::from_millis(5)));
-    assert_eq!(first.request_id.as_deref(), Some("try-1"));
-    assert_eq!(last.request_id.as_deref(), Some("try-2"));
+    assert_eq!(first.request_id, Some("try-1".into()));
+    assert_eq!(last.request_id, Some("try-2".into()));
     assert!(obs.result.is_ok());
     assert!(obs.elapsed >= Duration::from_millis(5));
     assert!((obs.usage.unwrap().estimated_normal_usd().get() - 0.000_001).abs() < 1e-12);
