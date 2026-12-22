@@ -23,7 +23,7 @@ args = ["--stdio"]
 languages = { python = ["py", "pyi"] }
 ```
 
-An optional `settings` table holds the values the server asks for in its configuration requests. An error in `[lsp]` names the key, where it was set and what was expected. It leaves out the rejected value and the text of a `-c` argument, because `settings` and `args` can hold a token.
+An optional `settings` table holds the values the server asks for in its configuration requests. When a setting in `[lsp]` has the wrong type, or its key is unknown or missing, the error names the key, where it was set and what is wrong. It leaves out the rejected value and the text of a `-c` argument, because `settings` and `args` can hold a token.
 
 Construct a `Registry` from the layered Verona config and pass it with the workspace directories to `Manager::new`. The first document or client lookup starts the server under the closest containing root. Files in that root using the same server share its process. After a disconnect the next lookup kills what is left of the old server's process group, starts a fresh process, repeats initialization, and reopens the current in-memory text of each open document. Closed buffers stay closed. An interrupted request returns its error to the caller.
 

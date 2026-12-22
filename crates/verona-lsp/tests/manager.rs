@@ -352,6 +352,19 @@ fn errors_name_the_setting_and_the_problem_without_the_rejected_value() {
             "lsp.diagnostics.mode",
             modes,
         ),
+        (
+            "lsp.diagnostics.mode",
+            "['sentinel']",
+            "lsp.diagnostics.mode",
+            "invalid value, expected string or table",
+        ),
+        // The parser's "expected table, found string" is not a known form.
+        (
+            "lsp.diagnostics.mode",
+            "{auto='sentinel'}",
+            "lsp.diagnostics.mode.auto",
+            "invalid value",
+        ),
     ] {
         let problem = format!("key `{at_fault}`: {problem}");
         let flag = Loader::new().flag(format!("{key}={value}"));

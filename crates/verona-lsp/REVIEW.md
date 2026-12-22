@@ -29,12 +29,12 @@ to `verona-lsp`.
   manager reopens open buffers from their last accepted text, and an
   interrupted request returns its error instead of being retried. Today
   dropping a `Client` kills the server but not its children (#750).
-- A server's `settings`, `args` and `install` can hold a token. An `[lsp]`
-  error names the key, its source and what was expected, never the rejected
-  value or a `-c` argument (`Section::read` in `src/registry.rs`).
-  `Definition` and `ClientOptions` have a hand-written `Debug` that leaves
-  the three out. `RegistryError::Invalid` quotes only a server's name, a
-  language or an extension.
+- A server's `settings`, `args` and `install` can hold a token. An error
+  from reading `[lsp]` keeps the key, its source and what was expected,
+  never the rejected value or a `-c` argument (`Section::read` in
+  `src/registry.rs`). `Definition` and `ClientOptions` have a hand-written
+  `Debug` that leaves the three out. `RegistryError::Invalid` quotes only
+  a server's name or a file extension.
 - The model may see a generic "unavailable", but the cause is not lost. Today
   `snapshot` and the symbol tool drop the client and manager errors with
   `.ok()` and `map_err(|_| ..)`, and the crate logs nothing; #791 files the

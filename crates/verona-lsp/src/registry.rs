@@ -63,9 +63,15 @@ impl Section {
                 && !message.starts_with("missing field `")
                 && !message.starts_with("unknown field `")
             {
-                // Serde puts what it expected last, after the value.
-                *message = match message.rsplit_once(", expected ") {
-                    Some((_, expected)) => format!("invalid value, expected {expected}"),
+                // Serde puts what it expected last, after the value. The
+                // `toml` crate's "wanted ..." messages quote no value. Any
+                // other message might, so none of it is kept.
+                let expected = message.strip_prefix("wanted ").or_else(|| {
+                    let (_, expected) = message.rsplit_once(", expected ")?;
+                    Some(expected)
+                });
+                *message = match expected {
+                    Some(expected) => format!("invalid value, expected {expected}"),
                     None => "invalid value".into(),
                 };
             }
