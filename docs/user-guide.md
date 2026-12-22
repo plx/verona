@@ -200,7 +200,15 @@ verona run --output-schema count.schema.json "Count the integration tests."
 
 The default output is the validated JSON value. With `-o json`, the result envelope includes that value in `structured_output`. With `-o stream-json`, the event stream includes every model attempt and the process exit code reports whether the run met the contract. Verona uses native structured output for supported model and schema combinations. The engine checks every final answer against the original schema, including constraints enforced locally. A mismatch allows up to two correction requests within the run's iteration limit. Set `--schema-retries 0` to validate once. An exhausted run exits with code 1. The text and JSON result formats only publish a final value after it passes validation.
 
-Choose another configured role with `--role`, override the model on its selected provider with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
+Choose another configured role with `--role`, override its model with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
+
+`--model` takes the model's id alone, such as `gpt-6.2-astra`, not the `openai/gpt-6.2-astra` form that `verona models list` prints. Verona uses the first provider in the role's priority order that has the model in the catalog and can serve the role with it. If each of those providers is refused, the error gives every reason, such as a missing key.
+
+If the catalog lists the model under none of the providers in the order, a role with requirements, such as `main`, refuses it, and a role without requirements sends it to the first available provider. The refusal says which case applies:
+
+- The catalog does not know the model. `verona models refresh` may add it.
+- Providers outside the order have the model. The error names those that Verona has a transport for.
+- Verona has no transport for any provider that has the model. A refreshed catalog lists many such providers.
 
 Verona removes its built-in provider credential variables and configured credential-variable aliases from child commands. Tool output, including structured results and spilled text, is checked for known provider credentials before it enters the journal or the next model request. Log sinks replace those values with `[REDACTED]`.
 
@@ -748,8 +756,7 @@ headline. Inspection also shows the check output in the narrative and result.
 For older records without that evidence,
 Verona uses the stored media type. Mixed content and unrecognized fields
 stay visible in their stored form. Add `--json` to retain the original scope
-strings, including serialized content items. Context estimates still use the
-recorded projection.
+strings, including serialized content items.
 
 These views default to the most recently used session in the project. Supply `--session` to choose another session or `-C` to locate the project from another directory. The example commands assume `verona` is on your `PATH`. For a local build, use `./target/debug/verona`.
 
@@ -802,6 +809,8 @@ Invocation comparisons search all sessions in the project unless you supply `--s
 The inspector reads an existing store using the same project identity and storage roots as the engine. To inspect a store created under a custom `VERONA_HOME`, use the same setting. [Configuration](configuration.md) · [Supported platforms](platforms.md)
 
 Context inspection uses the last received invocation’s model in the displayed epoch. For recognized OpenAI and versioned Claude models, `verona inspect context --json` names the tokenizer family and reports offline text estimates plus estimated message framing. Claude uses the pinned ctok reconstruction for its 3.x–4.6, 4.7 and 4.8-or-newer families. The estimator removes the provider’s fixed per-message frame from each text fragment. Newer Claude versions share the 4.8 approximation. Unmapped model names and sessions without an observed model use the heuristic.
+
+Each entry's estimate counts what the entry adds to a request. A scope result counts as the message, tool result or replayed trace that the model receives, or as the line that reports the closure when no result was stored. A tool result includes the notice that marks its output as untrusted. If no request can carry the recorded entries, the view counts the stored content of each entry instead and gives the reason, in JSON as `preparation_error`.
 
 ### Preview a request from Rust
 
