@@ -689,6 +689,60 @@ fn ordinary_section_errors_keep_the_deserializer_detail() {
     let message = error.to_string();
     assert!(message.contains("sandbox.enabled=maybe"), "{message}");
     assert!(message.contains("expected a boolean"), "{message}");
+
+    // The same setting in a profile is still the only one in its argument.
+    let flag = "profiles.lab.sandbox.enabled=maybe";
+    let config = Loader::new().flag("profile=lab").flag(flag).load().unwrap();
+    let error = config
+        .section::<std::collections::BTreeMap<String, bool>>(&SANDBOX)
+        .expect_err("enabled must be a boolean");
+    assert!(error.to_string().contains(flag), "{error}");
+}
+
+#[test]
+fn unknown_keys_keep_the_layer_without_the_override_value() {
+    let check = |key: &str, message: String, debug: String| {
+        assert!(message.contains(&format!("key `{key}`")), "{message}");
+        assert!(message.contains("(flags layer)"), "{message}");
+        assert!(!message.contains("private-sentinel"), "{message}");
+        assert!(!debug.contains("private-sentinel"), "{debug}");
+    };
+    for flag in [
+        "mystery=private-sentinel",
+        "mystery.inner=private-sentinel",
+        "mystery={inner='private-sentinel'}",
+    ] {
+        let config = Loader::new().flag(flag).load().expect("loads");
+        let [warning] = config.warnings() else {
+            panic!("{:?}", config.warnings());
+        };
+        check("mystery", warning.to_string(), format!("{warning:?}"));
+    }
+    for (flag, at) in [
+        ("permissions.api=private-sentinel", "permissions.api"),
+        ("permissions.api.inner=private-sentinel", "permissions.api"),
+        ("permissions={api='private-sentinel'}", "permissions.api"),
+        // The key above it is known, but takes no table.
+        (
+            "permissions.max_turns.api=private-sentinel",
+            "permissions.max_turns",
+        ),
+        // The unknown key is inside a list, or beside the wrong value.
+        (
+            "permissions.max_turns=[{api='private-sentinel'}]",
+            "permissions.max_turns",
+        ),
+        (
+            "permissions={max_turns='lots', other='private-sentinel'}",
+            "permissions.max_turns",
+        ),
+    ] {
+        let config = Loader::new().flag(flag).load().expect("loads");
+        let error = config
+            .get_section::<Permissions>()
+            .expect_err("the section is invalid");
+        check(at, error.to_string(), format!("{error:?}"));
+    }
 }
 
 #[test]

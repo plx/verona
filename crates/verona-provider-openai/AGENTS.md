@@ -21,8 +21,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `open-responses-v1` (`crates/verona-provider-compat/src/responses.rs`).
 - Send every request through `verona_provider::http::HttpClient`.
 - Bodies stay stateless: `store: false`, `stream: true`, whole history.
-- `classify` maps HTTP and stream errors alike. Today its status fallbacks
-  and `stream::MALFORMED_STREAM` are this crate's own (#748).
+- `classify` maps HTTP and stream errors alike. Status fallbacks and
+  `MALFORMED_STREAM` come from `verona-provider`.
 - The decoder assigns block indices; never use `output_index` or
   `content_index` as one.
 - Compare media types through `verona_types::MediaType`, ignoring case and

@@ -35,7 +35,7 @@ pub(super) fn session(store: &Arc<ProjectStore>) -> Session {
     session
 }
 
-fn commit(session: &mut Session, transition: ContextTransition) {
+pub(super) fn commit(session: &mut Session, transition: ContextTransition) {
     session
         .commit(vec![EventDraft::new(
             transition.revision.defined_by.event_id,
@@ -334,11 +334,15 @@ fn successor_diff_includes_work_before_the_succession_marker() {
     );
 }
 
-fn prepared(s: &mut Session, bytes: &[u8], source_map: Option<ObjectRef>) -> String {
+/// The frozen input of an invocation that sends `bytes`.
+pub(super) fn input(
+    s: &mut Session,
+    bytes: &[u8],
+    source_map: Option<ObjectRef>,
+) -> InvocationInput {
     let [entry] = append_entries(s);
-    let invocation_id = s.next_id();
-    let input = InvocationInput {
-        invocation_id,
+    InvocationInput {
+        invocation_id: s.next_id(),
         context_revision_id: s
             .state()
             .head_revision_id
@@ -364,7 +368,12 @@ fn prepared(s: &mut Session, bytes: &[u8], source_map: Option<ObjectRef>) -> Str
             entry_id: entry,
         }]),
         reported_transformations_ref: None,
-    };
+    }
+}
+
+fn prepared(s: &mut Session, bytes: &[u8], source_map: Option<ObjectRef>) -> String {
+    let input = input(s, bytes, source_map);
+    let invocation_id = input.invocation_id;
     s.commit(vec![EventDraft::new(
         s.next_id(),
         ActorRef::Harness,

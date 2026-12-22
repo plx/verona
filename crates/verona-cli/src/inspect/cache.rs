@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use verona_model::{
     apply::Payload,
     event::JournalEvent,
-    invocation::{InvocationInput, InvocationProgress},
+    invocation::{InvocationInput, InvocationProgress, WireDialect},
 };
 use verona_provider::event::Usage;
 use verona_provider_anthropic::cache::CacheHistory;
@@ -19,6 +19,16 @@ use verona_types::time::Timestamp;
 #[derive(Deserialize)]
 struct Output {
     usage: Usage,
+}
+
+/// Whether the request was lowered as an Anthropic Messages request, by any
+/// adapter. An input recorded before inputs carried their dialect counts
+/// only when the built-in Anthropic adapter prepared it.
+fn speaks_messages(input: &InvocationInput) -> bool {
+    match input.wire_dialect {
+        Some(dialect) => dialect == WireDialect::Messages,
+        None => input.adapter_id == *verona_types::ANTHROPIC_ADAPTER,
+    }
 }
 
 pub(super) fn show(
@@ -41,9 +51,7 @@ pub(super) fn show(
             continue;
         };
         match event.data {
-            Payload::InvocationPrepared(input)
-                if input.adapter_id == *verona_types::ANTHROPIC_ADAPTER =>
-            {
+            Payload::InvocationPrepared(input) if speaks_messages(&input) => {
                 requests.insert(input.invocation_id, (input, event.recorded_at));
             }
             Payload::InvocationDispatched(step)
@@ -60,7 +68,7 @@ pub(super) fn show(
                 let InvocationProgress::OutputReceived { output_ref } = step.progress else {
                     continue;
                 };
-                let body: Value =
+                let mut body: Value =
                     serde_json::from_slice(&object(objects, input.request_ref)?.bytes)?;
                 let response: Output = serde_json::from_slice(&object(objects, output_ref)?.bytes)?;
                 let frozen: FrozenModelConfig =
@@ -72,7 +80,17 @@ pub(super) fn show(
                 } else {
                     verona_core::roles::primary_provider(&input.adapter_id)
                 };
-                let namespace = serde_json::to_string(&(provider, &frozen.headers))?;
+                // Bedrock and Vertex name the model in the URL, not in the body.
+                // The comparison and the report both read it from the body.
+                if let Some(fields) = body.as_object_mut() {
+                    fields
+                        .entry("model")
+                        .or_insert_with(|| json!(frozen.config.model));
+                }
+                // Bedrock also takes the beta flags in the body. Elsewhere they
+                // are a header.
+                let namespace =
+                    serde_json::to_string(&(provider, &frozen.headers, &body["anthropic_beta"]))?;
                 let report = history.observe(&namespace, &body, &response.usage, sent);
                 if as_json {
                     reports.push(json!({"invocation":step.invocation_id,"model":body["model"],"cache":report}));

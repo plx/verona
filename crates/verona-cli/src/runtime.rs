@@ -7,7 +7,7 @@
 //! | Function | Flavor | Commands | Shutdown |
 //! | --- | --- | --- | --- |
 //! | [`run`] | multi-thread | `run`, `sessions resume` | Waits for blocking work |
-//! | [`serve`] | multi-thread | `serve` | Does not wait |
+//! | [`serve`] | multi-thread | `serve` | Kills running helper commands and does not wait |
 //! | [`one_shot`] | current-thread | `commands invoke`, `models discover`, `models refresh`, `decision-eval` | Waits for blocking work |
 //!
 //! Commands that make no asynchronous calls run without a runtime. For
@@ -52,6 +52,11 @@ pub(crate) fn run<F: Future>(future: F) -> io::Result<F::Output> {
 /// therefore settle session writers and connection tasks itself before it
 /// returns.
 ///
+/// A credential helper, version check or checkpoint Git may still be running
+/// on a blocking thread. That thread enforces its deadline and kills its
+/// process group, and it ends with the process, so this kills those commands
+/// first.
+///
 /// # Errors
 ///
 /// Returns an error if the runtime cannot start or this process already built
@@ -59,6 +64,7 @@ pub(crate) fn run<F: Future>(future: F) -> io::Result<F::Output> {
 pub(crate) fn serve<F: Future>(future: F) -> io::Result<F::Output> {
     let runtime = build(&mut Builder::new_multi_thread())?;
     let output = runtime.block_on(future);
+    verona_process::stop_runs();
     runtime.shutdown_background();
     Ok(output)
 }
