@@ -1032,13 +1032,60 @@ async fn structured_cli_emits_no_invalid_result_on_exhaustion_and_rejects_bad_se
     }
 }
 
+/// A mock of OpenAI's Responses API that refuses an assistant message as the
+/// real one does (#1260). Mount the replies on it.
+async fn responses_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .and(|request: &wiremock::Request| !refused_parts(request).is_empty())
+        .respond_with(|request: &wiremock::Request| {
+            let (param, kind) = &refused_parts(request)[0];
+            ResponseTemplate::new(400).set_body_json(json!({"error":{
+                "message":format!(
+                    "Invalid value: '{kind}'. Supported values are: 'output_text' and 'refusal'."
+                ),
+                "type":"invalid_request_error","param":param,"code":"invalid_value"
+            }}))
+        })
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The parts that the API refuses in assistant messages, each as its path in
+/// the request and its type.
+fn refused_parts(request: &wiremock::Request) -> Vec<(String, String)> {
+    let body: Value = request.body_json().expect("Responses body");
+    let items = body["input"].as_array().expect("input array");
+    let mut refused = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if item["role"] != "assistant" {
+            continue;
+        }
+        for (n, part) in item["content"].as_array().into_iter().flatten().enumerate() {
+            let kind = part["type"].as_str().expect("part type");
+            if !matches!(kind, "output_text" | "refusal") {
+                refused.push((format!("input[{i}].content[{n}]"), kind.to_owned()));
+            }
+        }
+    }
+    refused
+}
+
 fn responses_reply(body: &Value) -> ResponseTemplate {
+    responses_reply_with(std::slice::from_ref(body))
+}
+
+/// A completed response with these output items.
+fn responses_reply_with(output: &[Value]) -> ResponseTemplate {
     let created = json!({"type":"response.created","sequence_number":0,"response":{
         "id":"resp-fixture","object":"response","status":"in_progress","model":"gpt-6.2-astra","output":[]
     }});
     let completed = json!({"type":"response.completed","sequence_number":1,"response":{
         "id":"resp-fixture","object":"response","status":"completed","model":"gpt-6.2-astra",
-        "output":[body],"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}
+        "output":output,"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}
     }});
     ResponseTemplate::new(200).set_body_raw(
         format!("data: {created}\n\ndata: {completed}\n\n"),
@@ -1259,7 +1306,7 @@ async fn usage_prices_each_session_from_its_pinned_catalog_after_refresh() {
 
 #[tokio::test]
 async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
-    let server = MockServer::start().await;
+    let server = responses_server().await;
     let file_value = "contents from the executed fixture tool";
     let fixture = Fixture::new();
     std::fs::write(fixture.root.join("greeting.txt"), file_value).unwrap();
@@ -1334,11 +1381,80 @@ async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
     }
 }
 
+#[tokio::test]
+async fn an_openai_session_repeats_its_earlier_answers_as_output_text() {
+    let server = responses_server().await;
+    let answer = |id: &str, text: &str| {
+        json!({"type":"message","id":id,"role":"assistant","status":"completed",
+            "content":[{"type":"output_text","text":text,"annotations":[]}]})
+    };
+    let read = json!({"type":"function_call","id":"fc_1","call_id":"call-read","name":"read",
+        "arguments":r#"{"path":"AGENTS.md"}"#,"status":"completed"});
+    // The first response has text and a call, so the first turn already
+    // repeats an answer.
+    let replies = [
+        responses_reply_with(&[answer("msg_1", "Reading it."), read]),
+        responses_reply(&answer("msg_2", "It asks for a greeting.")),
+        responses_reply(&answer("msg_3", "Hello.")),
+    ];
+    let step = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(move |_: &wiremock::Request| {
+            replies[step.fetch_add(1, std::sync::atomic::Ordering::SeqCst)].clone()
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let fixture = Fixture::new();
+    for (subcommand, args) in [
+        (
+            "run",
+            ["--model", "gpt-6.2-astra", "Read AGENTS.md.", "-o", "json"].as_slice(),
+        ),
+        (
+            "sessions",
+            &["resume", "--latest", "--prompt", "Greet me.", "--json"],
+        ),
+    ] {
+        let out = fixture
+            .subcommand("http://127.0.0.1:1", subcommand)
+            .env_remove("ANTHROPIC_API_KEY")
+            .env("OPENAI_API_KEY", "fixture-only")
+            .env("OPENAI_BASE_URL", format!("{}/v1", server.uri()))
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let requests = server.received_requests().await.unwrap();
+    let last: Value = requests[2].body_json().unwrap();
+    let answers: Vec<_> = last["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["role"] == "assistant")
+        .map(|item| &item["content"])
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            &json!([{"type":"output_text","text":"Reading it."}]),
+            &json!([{"type":"output_text","text":"It asks for a greeting."}]),
+        ]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refreshed_catalog_decides_openai_reasoning_support() {
     let fixture = Fixture::new();
     let models = MockServer::start().await;
-    let provider = MockServer::start().await;
+    let provider = responses_server().await;
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
         .respond_with(responses_reply(&json!({
@@ -1470,7 +1586,7 @@ async fn a_refreshed_catalog_decides_anthropic_image_support() {
 
 #[tokio::test]
 async fn context_inspection_counts_fragments_with_the_frozen_openai_model() {
-    let server = MockServer::start().await;
+    let server = responses_server().await;
     let fixture = Fixture::new();
     Mock::given(method("POST")).and(path("/v1/responses")).respond_with(responses_reply(
         &json!({"type":"message","id":"reply","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done","annotations":[]}]})
@@ -1566,7 +1682,7 @@ async fn explicit_model_replaces_a_stale_preference_before_transport_selection()
 async fn ordered_attachments_reach_the_headless_adapter_and_the_client_receipt() {
     use verona_protocol::{command::InputPart, event::Durable};
 
-    let server = MockServer::start().await;
+    let server = responses_server().await;
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
         .respond_with(responses_reply(
@@ -1893,7 +2009,7 @@ async fn a_claude_only_project_loads_its_instructions_and_can_disable_that_sourc
 }
 
 async fn image_tool_round(tool: &'static str, deny_read: bool) {
-    let server = MockServer::start().await;
+    let server = responses_server().await;
     let fixture = Fixture::new();
     std::fs::write(
         fixture.root.join("capture"),
