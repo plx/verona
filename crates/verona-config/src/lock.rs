@@ -43,8 +43,10 @@ mod tests {
     #[test]
     fn an_inherited_descriptor_cannot_delay_the_next_holder() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("lock");
-        for shared in [false, true] {
+        for (name, shared) in [("exclusive", false), ("shared", true)] {
+            // `next` stays a plain file, so a child of another test can keep
+            // its lock. Give each mode its own file.
+            let path = dir.path().join(name);
             let file = File::create(&path).unwrap();
             let locked = if shared {
                 file.try_lock_shared()
