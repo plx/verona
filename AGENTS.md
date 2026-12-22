@@ -131,8 +131,6 @@ dependencies for `verona-types` and for the two pure crates.
   [glossary's conversions](GLOSSARY.md#tokens)
   for whole requests and differences. Keep raw wire integers at the
   boundary. Convert on input and check narrowing on output.
-  #939 covers spill counts and #969 covers role context limits and
-  Gemini cap checks.
 - Put each `VERONA_*` variable that production code reads directly or sets
   for a child process in `RESERVED_ENV_VARS`
   (`crates/verona-config/src/layer.rs`). The configuration loader takes any

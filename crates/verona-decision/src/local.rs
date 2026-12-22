@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fmt::Write};
 
 use async_trait::async_trait;
 use minijinja::{Environment, UndefinedBehavior};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::time::Instant;
@@ -45,6 +45,28 @@ pub(super) struct DecisionSection<L, S = serde::de::IgnoredAny, J = serde::de::I
     local: Option<L>,
     pub(super) subq: Option<S>,
     pub(super) jev: Option<J>,
+}
+
+/// Read `[decision]` from the host settings for the backend configured in its
+/// `table`. An error about another value in place of that table leaves the
+/// value out, because it can be the backend's API key.
+pub(super) fn host_section<S, J>(
+    config: &Config,
+    table: &str,
+) -> Result<Option<DecisionSection<serde::de::IgnoredAny, S, J>>, ConfigError>
+where
+    S: DeserializeOwned,
+    J: DeserializeOwned,
+{
+    config
+        .host_settings()?
+        .section(&DECISION)
+        .map_err(|error| match &error {
+            ConfigError::Invalid { key, .. } if *key == DECISION.key([table]) => {
+                error.redact_value("expected a table")
+            }
+            _ => error,
+        })
 }
 
 /// Host settings for one served model or model family.
@@ -362,7 +384,65 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::question::DecisionOption;
+    use crate::{jev::JevConfig, question::DecisionOption, subq::SubqConfig};
+
+    #[test]
+    fn the_loader_knows_exactly_the_keys_of_the_section_and_its_subq_and_jev_tables() {
+        use serde::de::Error as _;
+        fn refusal<T: DeserializeOwned>() -> serde_json::Error {
+            let Err(error) = serde_json::from_value::<T>(json!({"mystery": 1})) else {
+                panic!("an unknown key is accepted");
+            };
+            error
+        }
+        let rejected = [
+            (&[][..], refusal::<DecisionSection<LocalConfig>>()),
+            (&["subq"][..], refusal::<SubqConfig>()),
+            (&["jev"][..], refusal::<JevConfig>()),
+        ];
+        assert_eq!(DECISION.known_keys.len(), rejected.len());
+        for (known, (table, error)) in DECISION.known_keys.iter().zip(rejected) {
+            assert_eq!(known.table, table);
+            // The error lists the fields of the type.
+            assert_eq!(
+                error.to_string(),
+                serde_json::Error::unknown_field("mystery", known.keys).to_string(),
+                "update DECISION.known_keys in crates/verona-config/src/schema.rs"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_in_place_of_a_remote_backend_table_is_refused_and_not_shown() {
+        use verona_config::load::Loader;
+        type Read = fn(&Config) -> Result<bool, ConfigError>;
+        let readers: [(&str, Read); 2] = [
+            ("subq", |c| SubqConfig::from_config(c).map(|s| s.is_some())),
+            ("jev", |c| JevConfig::from_config(c).map(|s| s.is_some())),
+        ];
+        for (table, read) in readers {
+            let load = |setting: &str| {
+                let setting = format!("decision.{table}{setting}");
+                Loader::new().flag(setting).load().unwrap()
+            };
+            assert!(read(&load(".timeout_ms=5")).unwrap());
+            assert!(!read(&Loader::new().load().unwrap()).unwrap());
+            for (setting, expected) in [
+                (
+                    "=private-sentinel",
+                    format!("`decision.{table}`: expected a table"),
+                ),
+                (
+                    ".mystery=private-sentinel",
+                    format!("`decision.{table}.mystery`: unknown field `mystery`"),
+                ),
+            ] {
+                let message = read(&load(setting)).unwrap_err().to_string();
+                assert!(message.contains(&expected), "{message}");
+                assert!(!message.contains("private-sentinel"), "{message}");
+            }
+        }
+    }
 
     #[tokio::test]
     async fn reserves_one_output_token_for_the_label() {

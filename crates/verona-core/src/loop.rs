@@ -2072,8 +2072,9 @@ mod tests {
 
     #[tokio::test]
     async fn loop_events_follow_each_transition_with_the_canonical_session_id() {
+        use crate::diagnostics::tests::{ALL_EVENTS, observe};
         let mut h = Harness::new(two_round_trips(), 10);
-        let check = crate::diagnostics::tests::observe("verona_core::r#loop", "DEBUG");
+        let check = observe(ALL_EVENTS, "verona_core::r#loop", "DEBUG");
         h.agent.enter(LoopState::Idle);
         assert_eq!(h.agent.run().await.expect("run").stop, LoopStop::EndTurn);
         let session = h.agent.session().id().to_string();
