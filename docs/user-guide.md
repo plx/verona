@@ -1069,6 +1069,9 @@ Verona also logs these settings, which it loads but does not use:
 
 - a top-level configuration key that no section claims, including one from
   a `VERONA_*` variable or a `-c` option
+- an unknown key in `[checks]`, `[prompt_cache]`, `[mcp]` or `[decision]`
+  ([Unknown keys](configuration.md#unknown-keys) lists the sections where one
+  is an error)
 - a `VERONA_*` variable whose name is not a valid key
 - a [host-only section](configuration.md#host-only-sections) in the project
   or checkout-local file
