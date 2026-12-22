@@ -68,6 +68,12 @@ conversions to the client protocol.
   recorded `wire_dialect` and falls back to the adapter id only for an input
   recorded without one.
   ([spec 13.1](../../docs/spec/data-model.md))
+- A request replays provider-bound content only under the `web_search` offer
+  that the content was produced under. `src/scheduler/web_search.rs` keeps an
+  earlier offer, and starts a new epoch when that offer is no longer allowed.
+  Hosted search is never offered in plan mode or against a rule.
+  ([spec 4.3](../../docs/spec/data-model.md#43-epochs-and-the-preamble),
+  [spec 4.5](../../docs/spec/data-model.md#45-provider-bound-content))
 - A tool is recognized by its registered instance or its metadata, as
   `scope_tools::command` does (the advertised name, then `Arc::ptr_eq` against
   `TOOLS`), never by its name alone. Today `tool_info` (`src/scheduler.rs`),

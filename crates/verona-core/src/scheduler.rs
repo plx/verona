@@ -16,12 +16,14 @@ mod scripts;
 mod skills;
 mod spill_reader;
 mod tool_search;
+mod web_search;
 mod web_summary;
 
 mod patch;
 
 pub(crate) use skills::install_skill_tool;
 pub(crate) use spill_reader::install_spill_reader;
+pub(crate) use web_search::{ChangedOffer, SentOffers};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,7 +66,7 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
 use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
-use verona_types::{AdapterId, McpDescriptionId, PermissionMode, ToolCallId};
+use verona_types::{McpDescriptionId, PermissionMode, ToolCallId};
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
@@ -483,33 +485,6 @@ impl TurnPolicy {
 }
 
 impl AgentLoop {
-    pub(crate) fn select_web_search(
-        &self,
-        request: &mut CanonicalRequest,
-        adapter: &AdapterId,
-    ) -> Result<(), LoopError> {
-        let Some(search) = self.setup.preamble.web_search else {
-            return Ok(());
-        };
-        if !self.setup.tools.contains(WEB_SEARCH) {
-            request
-                .preamble
-                .tools
-                .retain(|tool| tool.spec.name() != WEB_SEARCH);
-            return Ok(());
-        }
-        let permitted = if search.hosted() && self.permission_mode()? != PermissionMode::Plan {
-            let paths = self.tool_paths().map_err(ScheduleError::from)?;
-            Matcher::new(&self.tool_rules()?, self.rule_path_bases(paths.as_deref()))
-                .map_err(ScheduleError::from)?
-                .permits_hosted(WEB_SEARCH)
-        } else {
-            false
-        };
-        search.select(request, adapter, permitted);
-        Ok(())
-    }
-
     /// Sets the rules, approver and limits for subsequent tool batches.
     pub fn set_scheduler(&mut self, config: SchedulerConfig) {
         self.approval_shadow = config.approval_shadow.clone().map(shadow::Queue::new);

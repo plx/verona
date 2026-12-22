@@ -521,8 +521,24 @@ returns up to eight untrusted titles, URLs and snippets. In default mode
 it requires approval or a matching allow rule. Plan mode denies the call.
 
 An error from hosted search does not trigger a second search through the
-API. Changing either setting disables search on resume for the old epoch.
+API. Changing either setting disables search when the session resumes.
 Start a new session to use the new settings.
+
+Some providers tie a model's reasoning to the tools it was offered. While
+Verona sends earlier reasoning back, it therefore keeps the search tool that
+the reasoning was produced with:
+
+- **Hosted search becomes available later:** the session does not gain it. For
+  example, a session that starts in plan mode has no hosted search after you
+  accept the plan, and a resumed session keeps the search tool it had. To use
+  hosted search, start a new session.
+- **Hosted search stops being allowed:** Verona withdraws it before the next
+  request. This happens when you enter plan mode, add a rule or switch to a
+  model without it. Verona copies the conversation into a new epoch of the same
+  session. The messages and tool results stay, but the earlier reasoning and
+  any Responses search items are no longer sent, and the provider bills the
+  whole context again. Leaving plan mode later does not bring hosted search
+  back.
 
 ## Claude Code permission strings
 

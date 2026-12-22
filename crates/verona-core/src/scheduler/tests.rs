@@ -9,6 +9,7 @@ mod scripts;
 mod search;
 mod shadow_capture;
 mod web_deadline;
+mod web_search;
 
 use std::sync::Mutex;
 

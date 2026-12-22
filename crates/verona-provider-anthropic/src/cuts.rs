@@ -79,7 +79,10 @@
 //! - **A new epoch** makes every entry a copy, so no thinking from the
 //!   previous epoch is replayed. A changed preamble starts a new epoch (spec
 //!   4.3), which is why a change to `system` or `tools` never invalidates
-//!   thinking that is still sent.
+//!   thinking that is still sent. The harness chooses hosted, local or no
+//!   `web_search` for each request, and that choice follows the same rule:
+//!   it stays as it was while a request replays thinking, and a choice that
+//!   is no longer allowed starts a new epoch.
 //!
 //! The model crate refuses a copy that stands in an open tool round (spec
 //! 4.5), so a copy never replaces the assistant turn whose thinking an
