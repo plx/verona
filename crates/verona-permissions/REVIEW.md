@@ -10,6 +10,10 @@ to `verona-permissions`.
   is not a string or an array of strings sets `paths_opaque`. Allow rules
   never cover either; deny and ask rules still apply.
   (`opaque_shells_and_inputs_exclude_even_unconditional_allows`)
+- A new key in `[permissions]` is in `KEYS` (`src/section.rs`). An unknown
+  key stops the session, because it can be a misspelled `deny` or `ask`
+  list. So a PR that adds a key says that older versions refuse a
+  configuration that uses it.
 - The matcher does no I/O and normalizes rule paths lexically. File access is
   authorized only by `PathPolicy::check` or `check_after_unlink`
   (`src/paths.rs`), which resolve symlinks. `CheckedPath`'s fields are

@@ -54,7 +54,30 @@ Run `verona config show` for the merged TOML. To see which file, environment var
 
 `verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks, the configured after-edit command, question defaults and timeouts, and budgets. It prints warnings for unknown sections, for host-only sections in project or checkout-local files and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
 
-All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces, dots or `=`, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the `=` that ends the key. For an unknown section set with `-c`, the warning from `validate` names the key and the `flags` layer without the value. An error about an unknown key inside a known section leaves the value out too, but an error about a wrong value can quote it. Some sections, such as `permissions`, accept unknown keys without a message. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
+All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces, dots or `=`, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the `=` that ends the key. An argument that is not `KEY=VALUE` is a usage error, which leaves the argument out. For an [unknown key](#unknown-keys) set with `-c`, the message from `validate` names the key and the `flags` layer without the value. An error about a wrong value can quote it. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
+
+### Unknown keys
+
+Verona never uses a key that it does not know. `verona config validate`
+reports one, in most sections with the layer, the file and the line:
+
+| Where the unknown key is | Result |
+| --- | --- |
+| The top level, `[checks]`, `[mcp]` or `[prompt_cache]` | A warning |
+| Any other section that applies to this checkout | An error |
+
+An unknown key in `[permissions]` also stops `verona run`,
+`verona sessions resume` and each session that `verona serve` opens. A
+misspelled `deny` or `ask` list would otherwise leave the session with
+fewer restrictions than you wrote. This applies to every layer, including
+the files of an untrusted checkout, because those can restrict tool calls.
+
+```text
+verona run: /work/app/.verona/config.toml:2:1 (project layer): key `permissions.denny`: unknown key, expected one of `rules`, `deny`, `ask`, `allow`, `default_mode`, `approval_timeout_ms`, `skill_grants`
+```
+
+Correct or remove the key in the file that the error names. You can still
+use `verona config show` and `verona config explain` to inspect it.
 
 ### What validation leaves until runtime
 

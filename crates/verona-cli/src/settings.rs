@@ -12,15 +12,15 @@ use verona_config::{
     load::{Config, ConfigError, Loader},
     paths::StorageLayout,
     personal::ProjectIdentity,
-    schema::{INSTRUCTIONS, PERMISSIONS, SANDBOX, WEB_SEARCH, default_permission_mode_key},
+    schema::{INSTRUCTIONS, PERMISSIONS, SANDBOX, WEB_SEARCH},
 };
 use verona_instructions::{find_git_root, layouts::HarnessHomes};
 use verona_permissions::approval::ApprovalConfig;
 use verona_permissions::claude::{SettingsSource, import_rules};
 use verona_permissions::matcher::{Matcher, PathBases};
 use verona_permissions::rule::{Effect, Layer as RuleLayer, Rule, RuleSet};
+use verona_permissions::section::{check_keys, default_mode};
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
-use verona_protocol::command::PermissionMode;
 use verona_sandbox::Sandbox;
 
 /// The host's shell choice before any worker or shell runs (#1013).
@@ -258,13 +258,6 @@ fn harness_homes_in(env: &EnvSnapshot) -> HarnessHomes {
     homes
 }
 
-pub(crate) fn permission_mode(config: &Config) -> Result<PermissionMode> {
-    match config.get(&default_permission_mode_key()) {
-        Some(value) => Ok(value.clone().try_into()?),
-        None => Ok(PermissionMode::default()),
-    }
-}
-
 /// Check permissions offline for both doctor and config validate (#1011).
 /// Building the matcher compiles globs and runs each rule's examples.
 pub(crate) fn validate_permissions(
@@ -273,8 +266,8 @@ pub(crate) fn validate_permissions(
     cwd: &Path,
     home: Option<PathBuf>,
 ) -> Result<()> {
-    permission_mode(config)?;
-    permission_mode(host)?;
+    default_mode(config)?;
+    default_mode(host)?;
     ApprovalConfig::from_config(config)?;
     let mut bases = PathBases::new(cwd);
     bases.home = home;
@@ -283,6 +276,8 @@ pub(crate) fn validate_permissions(
 }
 
 pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
+    // An unknown key can be a misspelled `deny` or `ask` list (#1228).
+    check_keys(config)?;
     let mut rules = RuleSet::new();
     for layer in config.layers() {
         let source = match layer.layer() {

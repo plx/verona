@@ -28,7 +28,8 @@ Shared terms and the Types table are in the
   containing `=`.
 - **Section**: a top-level table that one crate owns, registered as a
   `SectionSpec` in `BUILTIN_SECTIONS` or with `Schema::register`
-  (`crates/verona-config/src/schema.rs`). An unknown top-level key only warns.
+  (`crates/verona-config/src/schema.rs`). An unknown top-level key only warns,
+  and so does an unknown key in a table that `SectionSpec::known_keys` lists.
   Owners read a section by its spec with `Config::section`, or with
   `Config::get_section` when the type implements the `Section` trait, as
   `CredentialsConfig` does. `SectionSpec::key` names a key under a section.
