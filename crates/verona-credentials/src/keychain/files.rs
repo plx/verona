@@ -13,10 +13,13 @@ use rustix::{
     process::geteuid,
 };
 
+use verona_config::lock::FileLock;
+
 use super::{CredentialName, CredentialNameError, MAX_CREDENTIAL_BYTES, StoreError};
 
 pub(super) struct Directory {
-    fd: File,
+    /// The open directory. Every operation resolves names against it.
+    pub(super) lock: FileLock,
     service: String,
 }
 
@@ -39,10 +42,11 @@ impl Directory {
         }
         // Serialize initial backend selection and atomic file replacements across processes.
         fd.lock()?;
+        let lock = FileLock::new(fd);
         let canonical = path.canonicalize()?;
         let digest = blake3::hash(canonical.as_os_str().as_encoded_bytes());
         Ok(Some(Self {
-            fd,
+            lock,
             service: format!("org.verona.credentials.{digest}"),
         }))
     }
@@ -55,14 +59,19 @@ impl Directory {
         let flags =
             OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
         let name = format!("lock.{}", hex::encode(name.as_str()));
-        let file = File::from(fs::openat(&self.fd, name, flags, Mode::RUSR | Mode::WUSR)?);
+        let file = File::from(fs::openat(
+            self.lock.file(),
+            name,
+            flags,
+            Mode::RUSR | Mode::WUSR,
+        )?);
         validate_file(&file)?;
         Ok(file)
     }
 
     pub(super) fn read(&self, name: &str) -> io::Result<Option<String>> {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let file = match fs::openat(&self.fd, name, flags, Mode::empty()) {
+        let file = match fs::openat(self.lock.file(), name, flags, Mode::empty()) {
             Ok(fd) => File::from(fd),
             Err(Errno::NOENT) => return Ok(None),
             Err(err) => return Err(err.into()),
@@ -84,7 +93,7 @@ impl Directory {
         self.remove(STAGING)?;
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
         let mut file = File::from(fs::openat(
-            &self.fd,
+            self.lock.file(),
             STAGING,
             flags,
             Mode::RUSR | Mode::WUSR,
@@ -92,8 +101,8 @@ impl Directory {
         let result = (|| -> io::Result<()> {
             file.write_all(bytes)?;
             file.sync_all()?;
-            fs::renameat(&self.fd, STAGING, &self.fd, name)?;
-            self.fd.sync_all()
+            fs::renameat(self.lock.file(), STAGING, self.lock.file(), name)?;
+            self.lock.file().sync_all()
         })();
         if result.is_err() {
             let _ = self.remove(STAGING);
@@ -102,9 +111,9 @@ impl Directory {
     }
 
     pub(super) fn remove(&self, name: &str) -> io::Result<bool> {
-        match fs::unlinkat(&self.fd, name, AtFlags::empty()) {
+        match fs::unlinkat(self.lock.file(), name, AtFlags::empty()) {
             Ok(()) => {
-                self.fd.sync_all()?;
+                self.lock.file().sync_all()?;
                 Ok(true)
             }
             Err(Errno::NOENT) => Ok(false),
@@ -116,7 +125,7 @@ impl Directory {
     /// not decode to a valid [`CredentialName`] is [`StoreError::Name`].
     pub(super) fn names(&self) -> Result<Vec<CredentialName>, StoreError> {
         let mut names = Vec::new();
-        for entry in fs::Dir::read_from(&self.fd).map_err(io::Error::from)? {
+        for entry in fs::Dir::read_from(self.lock.file()).map_err(io::Error::from)? {
             let entry = entry.map_err(io::Error::from)?;
             if let Some(raw) = entry.file_name().to_bytes().strip_prefix(b"key.") {
                 // A file name that is not hex-encoded UTF-8 holds no valid

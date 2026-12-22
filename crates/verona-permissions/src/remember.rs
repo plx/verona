@@ -10,7 +10,9 @@ use std::{
 use serde::Deserialize;
 use tempfile::NamedTempFile;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table};
-use verona_config::{load::project_file, paths::StorageLayout, personal::ProjectIdentity};
+use verona_config::{
+    load::project_file, lock::FileLock, paths::StorageLayout, personal::ProjectIdentity,
+};
 
 use crate::{
     approval::{RememberScope, RememberedRule},
@@ -213,6 +215,7 @@ fn write_rule(
         .open(lock_path)
         .map_err(io)?;
     lock.lock().map_err(io)?;
+    let _lock = FileLock::new(lock);
     let (text, permissions) = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => (
             fs::read_to_string(path).map_err(io)?,

@@ -2,13 +2,14 @@
 
 use std::{
     collections::BTreeMap,
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     io::{BufRead, BufReader, Write},
     path::Path,
 };
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use verona_config::lock::FileLock;
 use verona_decision::{
     eval::{
         policy::Policy,
@@ -105,7 +106,7 @@ struct Line {
 }
 
 pub(super) struct Ledger {
-    file: File,
+    lock: FileLock,
     spent: Credit,
     current_run: Option<(Blake3Digest, Plan)>,
     pending: BTreeMap<JobId, Credit>,
@@ -131,14 +132,14 @@ impl Ledger {
                 .context("evaluation log is being written")?;
         }
         let mut ledger = Self {
-            file,
+            lock: FileLock::new(file),
             spent: Credit::default(),
             current_run: None,
             pending: BTreeMap::new(),
             freezes: BTreeMap::new(),
             records: BTreeMap::new(),
         };
-        let mut reader = BufReader::new(ledger.file.try_clone()?);
+        let mut reader = BufReader::new(ledger.lock.file().try_clone()?);
         let mut offset = 0_u64;
         let mut bytes = Vec::new();
         loop {
@@ -152,8 +153,8 @@ impl Ledger {
                 // Never truncate a foreign/empty log or any committed line.
                 ensure!(offset > 0, "unrecognized or incomplete first log record");
                 if write {
-                    ledger.file.set_len(offset)?;
-                    ledger.file.sync_data()?;
+                    ledger.lock.file().set_len(offset)?;
+                    ledger.lock.file().sync_data()?;
                 }
                 break;
             }
@@ -234,8 +235,9 @@ impl Ledger {
         let mut bytes = serde_json::to_vec(&line)?;
         bytes.push(b'\n');
         self.apply(line.event)?;
-        self.file.write_all(&bytes)?;
-        self.file.sync_data()?;
+        let mut file = self.lock.file();
+        file.write_all(&bytes)?;
+        file.sync_data()?;
         Ok(())
     }
 
@@ -339,6 +341,28 @@ mod tests {
             panic!("accepted duplicate strategy");
         };
         assert!(error.to_string().contains("duplicate policy"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_inherited_descriptor_cannot_keep_the_evaluation_log_locked() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("log");
+        for write in [true, false] {
+            let owner = Ledger::open(&path, write)?;
+            // Model a launch between fork and exec without depending on its timing.
+            let inherited = owner.lock.file().try_clone()?;
+            let Err(error) = Ledger::open(&path, true) else {
+                panic!("opened a locked evaluation log");
+            };
+            assert_eq!(
+                error.to_string(),
+                "another process holds the evaluation log"
+            );
+            drop(owner);
+            Ledger::open(&path, true)?;
+            drop(inherited);
+        }
         Ok(())
     }
 

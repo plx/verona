@@ -9,6 +9,7 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 
+use verona_config::lock::FileLock;
 use verona_model::apply::Payload;
 use verona_model::control::ConfigApplied;
 use verona_model::event::{EventPayload, RawEvent};
@@ -65,12 +66,8 @@ pub enum SessionError {
 /// Exclusive writer lease on one session, taken by
 /// [`ProjectStore::try_session_writer`]. Dropping it unlocks the lock file
 /// and leaves the file in place, so every writer locks the same one.
-///
-/// A lock belongs to the open file, not to one descriptor. A child process
-/// that another thread starts holds a duplicate descriptor from its fork
-/// until its `exec`, so closing ours alone could leave the lease held.
 #[derive(Debug)]
-pub struct SessionLease(File);
+pub struct SessionLease(FileLock);
 
 impl SessionLease {
     /// Duplicates the lock file's descriptor, as a fork does. Tests use it to
@@ -81,15 +78,7 @@ impl SessionLease {
     /// Fails if the descriptor cannot be duplicated.
     #[doc(hidden)]
     pub fn duplicate_descriptor(&self) -> std::io::Result<File> {
-        self.0.try_clone()
-    }
-}
-
-impl Drop for SessionLease {
-    fn drop(&mut self) {
-        // Drop cannot report a failure. The lock then ends when the last
-        // descriptor closes.
-        let _ = self.0.unlock();
+        self.0.file().try_clone()
     }
 }
 
@@ -217,7 +206,7 @@ impl ProjectStore {
             TryLockError::WouldBlock => SessionError::ActiveWriter(id),
             TryLockError::Error(e) => SessionError::Lease(e),
         })?;
-        Ok(SessionLease(lock))
+        Ok(SessionLease(FileLock::new(lock)))
     }
 
     /// Records the user's chosen session title at the expected journal head.

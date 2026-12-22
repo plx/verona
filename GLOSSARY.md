@@ -708,6 +708,10 @@ See [Add a diagnostic](docs/logging.md) for the contributor workflow.
   records for it (`ConfigLayer`, `crates/verona-model/src/control.rs`),
   mapped in `crates/verona-core/src/controls.rs`; or the layer a permission
   rule came from (`Layer`, `crates/verona-permissions/src/rule.rs`).
+- **Lock**: an advisory lock on an open file, which other processes see,
+  held as a `FileLock` (`crates/verona-config/src/lock.rs`) that unlocks the
+  file when dropped; or a mutex inside one process. A session's
+  [writer lease](crates/verona-store/GLOSSARY.md) is a file lock.
 - **Mode**: the permission mode, `default`, `accept-edits`, `plan` or
   `bypass` (`PermissionMode`, `crates/verona-types/src/permission.rs`, which
   the client protocol and the `--permission-mode` flag mirror); the approval
@@ -1010,6 +1014,7 @@ by line, so every row keeps this format:
 | Project key, which names the state directory | `String` | `crates/verona-config/src/paths.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone | #784 |
 | Stage at which a Git inspection failed | `InspectionStage` | `crates/verona-checkpoint/src/git.rs` |  | in memory only |  |
 | A project's data paths | `ProjectDataPaths` | `crates/verona-config/src/paths.rs` |  |  |  |
+| Advisory lock held on an open file | `FileLock` | `crates/verona-config/src/lock.rs` |  |  |  |
 | Project catalog of sessions | `Catalog` | `crates/verona-store/src/catalog.rs` |  |  |  |
 | Configuration key path | `KeyPath` | `crates/verona-config/src/layer.rs` |  | a TOML dotted key, such as `roles."my role".model` |  |
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
