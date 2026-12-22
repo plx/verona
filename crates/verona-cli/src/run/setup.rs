@@ -409,10 +409,7 @@ fn startup_model(
     if let Some(recorded) = recorded
         && recorded.settings.loop_config().is_ok()
     {
-        return Ok(providers
-            .registry
-            .candidates(&recorded.settings, recorded.settings.role())?
-            .primary);
+        return providers.resume(&recorded.settings);
     }
     let main = RoleId::new("main");
     let role = args.role.as_ref().unwrap_or(&main);

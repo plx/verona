@@ -717,6 +717,30 @@ async fn an_open_that_failed_on_invalid_project_configuration_succeeds_once_it_i
     assert!(status.success());
 }
 
+#[tokio::test]
+async fn an_open_that_no_provider_can_serve_gives_the_reason_for_each_one() {
+    let fixture = Fixture::new();
+    let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
+    command.args([
+        "-c",
+        r#"providers.anthropic.roles.main.model="no-such-model""#,
+    ]);
+    let (_child, mut client) = start_client(&mut command);
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    let failed = client.reply(2).await;
+    let message = failed["error"]["data"]["error"]["message"].as_str();
+    assert!(
+        message.is_some_and(|message| {
+            message.contains("anthropic: no-such-model is not in the catalog")
+                && message.contains("; openai: unavailable (no credentials for provider `openai`")
+        }),
+        "{failed}"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn opens_during_one_engine_build_share_its_result_and_a_failed_build_is_retried() {
