@@ -1034,6 +1034,23 @@ answer stays separate from the log. The usual log level, `--quiet` and
 `--log-file` also apply to these warnings. Only an eligible development
 terminal can reveal a private path, as described below.
 
+Verona also logs each setting that it loads but does not use:
+
+- a top-level configuration key that no section claims, including one from
+  a `VERONA_*` variable or a `-c` option
+- a `VERONA_*` variable whose name is not a valid key
+- a [host-only section](configuration.md#host-only-sections) in the project
+  or checkout-local file
+
+`verona run` and `verona sessions resume` log these before the session
+starts. `verona serve` loads its configuration when a client first opens a
+session, so it logs them then. If that open fails, a later one repeats none
+of them. The log names the layer, such as `project` or `env`, and the
+host-only section. It hides an unknown key or variable name. Run
+`verona config validate` with the same `-C` and `-c` options to see each
+name and where it is set. Use it too when startup fails, because a failure
+before logging starts leaves these warnings out.
+
 `serve --stdio` reserves standard output for protocol frames. Unix socket
 disconnects can produce warnings before the first session starts. The
 listener keeps accepting clients while a log destination is slow. If

@@ -25,7 +25,10 @@ mod tool_progress;
 #[path = "web_summary_events.rs"]
 mod web_summary_events;
 
-use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response};
+use super::{
+    Fixture, Mock, MockServer, ResponseTemplate, method, response,
+    telemetry::{config_warnings, host_only},
+};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{
@@ -253,6 +256,71 @@ async fn automatic_discovery_respects_the_service_sink_and_explicit_inspection_k
             assert!(!log.contains(hidden), "{log}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_host_only_section_in_the_project_file_is_logged_outside_the_stdio_protocol() {
+    let fixture = Fixture::new();
+    std::fs::create_dir_all(fixture.root.join(".verona")).unwrap();
+    std::fs::write(
+        fixture.root.join(".verona/config.toml"),
+        "[sandbox]\nenabled = true\n",
+    )
+    .unwrap();
+    let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
+    let output = open_stdio_session(command.args(["--stdio", "--log-format=json"])).await;
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        config_warnings(&stderr),
+        [host_only("project", "sandbox")],
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+async fn a_retried_build_logs_only_the_configuration_warnings_the_process_has_not_shown() {
+    let fixture = Fixture::new();
+    let config = fixture.root.join(".verona/config.toml");
+    std::fs::create_dir_all(fixture.root.join(".verona")).unwrap();
+    // The build reads `editing` after it installs the log.
+    std::fs::write(
+        &config,
+        "[sandbox]\nenabled = true\n[editing]\ndefault = 1\n",
+    )
+    .unwrap();
+    let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
+    let (child, mut client) = start_client(command.args(["--stdio", "--log-format=json"]));
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    let failed = client.reply(2).await;
+    assert_eq!(
+        failed["error"]["data"]["error"]["kind"], "internal",
+        "{failed}"
+    );
+    // The edit moves the section to another line and adds a second one.
+    std::fs::write(&config, "[web_search]\n\n[sandbox]\nenabled = true\n").unwrap();
+    client
+        .send(3, "session/start_session", json!({"command_id":"retry"}))
+        .await;
+    let opened = client.until(|n| n["id"] == 3).await;
+    assert!(opened["result"]["session"].is_string(), "{opened}");
+    drop(client);
+    let output = timeout(DEADLINE, child.wait_with_output())
+        .await
+        .expect("the server exits when its input closes")
+        .expect("wait for the server");
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        config_warnings(&stderr),
+        [
+            host_only("project", "sandbox"),
+            host_only("project", "web_search")
+        ],
+        "{stderr}"
+    );
 }
 
 #[tokio::test]
