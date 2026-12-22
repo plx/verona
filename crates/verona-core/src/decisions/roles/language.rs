@@ -163,7 +163,7 @@ impl Prepared {
             || response
                 .model
                 .as_ref()
-                .is_some_and(|name| name != self.lowered.model.as_str())
+                .is_some_and(|name| name != &self.lowered.model)
         {
             return result;
         }

@@ -131,7 +131,7 @@ mod provider;
 pub use provider::{
     ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, BindingNamespace, GOOGLE_ADAPTER,
     GOOGLE_NAMESPACE, ModelId, OPENAI_ADAPTER, OPENAI_NAMESPACE, ProviderFileId, ProviderId,
-    ReasoningItemId,
+    ProviderRequestId, ReasoningItemId,
 };
 
 mod role;

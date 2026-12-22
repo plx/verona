@@ -529,6 +529,27 @@ pub enum Change {
     },
 }
 
+impl Change {
+    /// The omission of content in the format of another `provider`. `what`
+    /// names the content in words or as a block's
+    /// [`kind`](verona_content::block::ContentBlock::kind).
+    ///
+    /// ```
+    /// use verona_provider::adapter::Change;
+    ///
+    /// let omission = Change::other_provider(&"anthropic".into(), "server_tool_call");
+    /// let reason = "anthropic server tool call; only that provider can read it".into();
+    /// assert_eq!(omission, Change::Omitted { reason });
+    /// ```
+    #[must_use]
+    pub fn other_provider(provider: &BindingNamespace, what: &str) -> Self {
+        let what = what.replace('_', " ");
+        Self::Omitted {
+            reason: format!("{provider} {what}; only that provider can read it"),
+        }
+    }
+}
+
 /// Credentials for one request. The adapter decides how to present them.
 #[derive(Debug, Clone, Default)]
 pub enum Credentials {

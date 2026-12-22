@@ -14,7 +14,7 @@ use verona_provider::{
     request::CanonicalRequest,
 };
 use verona_provider_openai::error::map_http_error;
-use verona_types::ByteSize;
+use verona_types::{ByteSize, ProviderRequestId};
 
 use super::{
     Conversation,
@@ -36,7 +36,7 @@ pub struct CompactRequest<'a> {
 /// not identify a response that can be continued.
 pub struct Compaction {
     id: String,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     created_at: i64,
     usage: Value,
     output: Arc<[Value]>,
@@ -59,8 +59,8 @@ impl Compaction {
 
     /// Request identifier from the HTTP response.
     #[must_use]
-    pub fn request_id(&self) -> Option<&str> {
-        self.request_id.as_deref()
+    pub fn request_id(&self) -> Option<&ProviderRequestId> {
+        self.request_id.as_ref()
     }
 
     /// Unix timestamp returned by the provider.
@@ -193,12 +193,13 @@ fn valid_window(output: &[Value]) -> bool {
 }
 
 async fn read(response: HttpResponse) -> Result<Compaction, ProviderError> {
-    let request_id = response.request_id().map(str::to_owned);
-    let fail = |message| {
-        ProviderError::Server(ErrorDetail {
+    let request_id = response.request_id().cloned();
+    let fail = |message| ProviderError::Server {
+        detail: ErrorDetail {
             request_id: request_id.clone(),
             ..ErrorDetail::new(message)
-        })
+        },
+        should_retry: None,
     };
     let body = response
         .bytes_limited(MAX_BYTES)

@@ -259,7 +259,7 @@ async fn service_failures_are_classified_once_without_leaking_signed_requests() 
         let failure = frames.next().await.unwrap().unwrap_err();
         assert!(frames.next().await.is_none());
         let detail = failure.detail().unwrap();
-        assert_eq!(detail.request_id.as_deref(), Some("failed-1"));
+        assert_eq!(detail.request_id, Some("failed-1".into()));
         assert_eq!(detail.status, Some(status));
         assert_eq!(detail.code.as_deref(), Some(code));
         assert!(!format!("{failure:?}").contains("fixture-"));

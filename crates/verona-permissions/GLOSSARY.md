@@ -23,7 +23,7 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   `default` to `builtin`, and `env` and `flags` to `flags`.
 - **Ceiling**: `Ceiling` (`disable_bypass`, `managed_allow_only`), managed
   policy's limits on the other layers. The CLI never sets it and never fills
-  `Layer::Managed`; only tests do. #798 documents both as reserved for #138.
+  `Layer::Managed`; only tests do. Both are reserved for #138.
 - **Mode and decision**: `PermissionMode`
   (`crates/verona-types/src/permission.rs`) is the baseline for a call no
   rule settles. `Matcher::decide` returns a `Decision`: an effect, its

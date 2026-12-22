@@ -7,6 +7,7 @@ use verona_content::block::{ImageBlock, OpaqueBlock, ProviderBinding, ToolCallBl
 use verona_content::item::{Item, Role};
 use verona_provider::adapter::{Credentials, ProviderAdapter};
 use verona_provider::request::{ReasoningControls, SystemBlock, ToolDefinition};
+use verona_types::OPENAI_NAMESPACE;
 
 fn base() -> CanonicalRequest {
     CanonicalRequest::new("fixture-model")
@@ -214,10 +215,43 @@ fn checked(r: &CanonicalRequest) -> (LoweredRequest, Value) {
     (frozen, body)
 }
 
+/// Check a body against the pinned SDK's types.
+///
+/// The SDK describes an earlier answer only as the API returned it, with an
+/// id, a status and annotations. Verona does not keep them for text and sends
+/// the text alone, so this fills them in.
+fn check_sdk_types(body: &Value) {
+    let mut body = body.clone();
+    let mut answers = 0;
+    for item in body["input"].as_array_mut().unwrap() {
+        if item["role"] == "assistant" {
+            answers += 1;
+            item["id"] = json!("msg_fixture");
+            item["status"] = json!("completed");
+            for part in item["content"].as_array_mut().unwrap() {
+                part["annotations"] = json!([]);
+            }
+        }
+    }
+    let request: sdk::CreateResponse = serde_json::from_value(body).unwrap();
+    let sdk::InputParam::Items(items) = request.input else {
+        panic!("expected a list of input items");
+    };
+    // The SDK also reads an assistant message with `input_text`, as an
+    // `EasyInputMessage`, although the API refuses it.
+    let output = |item: &&sdk::InputItem| {
+        matches!(
+            item,
+            sdk::InputItem::Item(sdk::Item::Message(sdk::MessageItem::Output(_)))
+        )
+    };
+    assert_eq!(items.iter().filter(output).count(), answers);
+}
+
 #[test]
 fn plain_text_and_each_instruction_have_independent_sources() {
     let (frozen, body) = checked(&plain());
-    let _: sdk::CreateResponse = serde_json::from_value(body.clone()).unwrap();
+    check_sdk_types(&body);
     assert_eq!(
         frozen
             .source_map
@@ -266,7 +300,7 @@ fn parallel_calls_and_reversed_results_keep_their_ids_and_source_blocks() {
         ]),
     ));
     let (frozen, body) = checked(&r);
-    let _: sdk::CreateResponse = serde_json::from_value(body.clone()).unwrap();
+    check_sdk_types(&body);
     assert_eq!(
         frozen.source_map.resolve("/input/2").unwrap().block,
         Some(1)
@@ -281,6 +315,121 @@ fn parallel_calls_and_reversed_results_keep_their_ids_and_source_blocks() {
         "results"
     );
     insta::assert_json_snapshot!("responses_parallel", body);
+}
+
+/// The built-in adapter, an Azure deployment and an Open Responses server.
+fn responses_adapters() -> [AdapterInfo; 3] {
+    [
+        adapter_info(),
+        AdapterInfo::new("azure.resource.deployment", "1"),
+        AdapterInfo::new("lab", "1"),
+    ]
+}
+
+#[test]
+fn only_an_assistant_message_holds_output_text() {
+    let mut r = base();
+    r.items = vec![
+        RequestItem::new("q", Item::text(Role::User, "Question.")),
+        RequestItem::new(
+            "a",
+            Item::assistant(vec![
+                ContentBlock::text("First part."),
+                ContentBlock::text("Second part."),
+            ]),
+        ),
+        RequestItem::new("s", Item::text(Role::System, "Notice.")),
+    ];
+    for adapter in responses_adapters() {
+        let frozen = lower_for(&r, adapter.clone(), false).unwrap();
+        let body: Value = serde_json::from_slice(&frozen.body).unwrap();
+        assert_eq!(
+            body["input"],
+            json!([
+                {"type":"message","role":"user","content":[
+                    {"type":"input_text","text":"Question."}]},
+                {"type":"message","role":"assistant","content":[
+                    {"type":"output_text","text":"First part."},
+                    {"type":"output_text","text":"Second part."}]},
+                {"type":"message","role":"system","content":[
+                    {"type":"input_text","text":"Notice."}]},
+            ]),
+            "{adapter:?}"
+        );
+        // Each block of the answer keeps its own source.
+        let second = frozen.source_map.resolve("/input/1/content/1").unwrap();
+        assert_eq!((second.source.as_str(), second.block), ("a", Some(1)));
+        assert_eq!(frozen.transformations, []);
+    }
+}
+
+#[test]
+fn an_assistant_message_refuses_media_and_records_what_it_changes() {
+    let mut cited = verona_content::block::TextBlock::new("Cited.");
+    cited.citations = serde_json::from_value(
+        json!([{"target":{"kind":"url","url":"https://example.org/serde"}}]),
+    )
+    .unwrap();
+    let notes = document(MediaSource::Text {
+        media_type: MediaType::TEXT_PLAIN,
+        text: "Notes.".into(),
+    });
+    for adapter in responses_adapters() {
+        for media in [image("image/png"), document(inline("application/pdf"))] {
+            let mut r = base();
+            r.items.push(RequestItem::new(
+                "a",
+                Item::assistant(vec![ContentBlock::text("See this."), media]),
+            ));
+            let rejection = lower_for(&r, adapter.clone(), false).unwrap_err();
+            assert!(
+                matches!(
+                    rejection,
+                    Rejection::Element { ref at, block: Some(1), reason }
+                        if at.as_str() == "a" && reason == "assistant history must be text"
+                ),
+                "{adapter:?}: {rejection:?}"
+            );
+        }
+
+        let mut r = base();
+        r.items.push(RequestItem::new(
+            "a",
+            Item::assistant(vec![ContentBlock::Text(cited.clone()), notes.clone()]),
+        ));
+        let frozen = lower_for(&r, adapter.clone(), false).unwrap();
+        let body: Value = serde_json::from_slice(&frozen.body).unwrap();
+        assert_eq!(
+            body["input"][0]["content"],
+            json!([
+                {"type":"output_text","text":"Cited."},
+                {"type":"output_text","text":"Notes."},
+            ]),
+            "{adapter:?}"
+        );
+        let change = |block, change| Transformation {
+            source: "a".into(),
+            block: Some(block),
+            change,
+        };
+        assert_eq!(
+            frozen.transformations,
+            [
+                change(
+                    0,
+                    Change::Omitted {
+                        reason: "citations; the text was sent without them".into()
+                    }
+                ),
+                change(
+                    1,
+                    Change::Converted {
+                        reason: "lowered an inline text document to text".into()
+                    }
+                ),
+            ]
+        );
+    }
 }
 
 #[test]
@@ -648,6 +797,7 @@ async fn a_frozen_v1_tool_pdf_survives_a_catalog_change_on_the_wire() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     // Captured from lower() at 592e7cfc before native media checks (#1048).
+    // Version 2 changed only the text of assistant messages (#1260).
     const V1_BODY: &str = concat!(
         r#"{"model":"gpt-5","stream":true,"store":false,"include":["reasoning.encrypted_content"],"#,
         r#""input":[{"arguments":"{\"path\":\"manual\"}","call_id":"a","name":"read","#,
@@ -658,7 +808,7 @@ async fn a_frozen_v1_tool_pdf_survives_a_catalog_change_on_the_wire() {
     let frozen = lower_with_catalog(&request, &media_catalog(Modality::Pdf)).unwrap();
     assert_eq!(
         frozen.adapter,
-        AdapterInfo::new(OPENAI_ADAPTER.clone(), "1")
+        AdapterInfo::new(OPENAI_ADAPTER.clone(), "2")
     );
     assert_eq!(frozen.headers, []);
     assert_eq!(std::str::from_utf8(&frozen.body).unwrap(), V1_BODY);
@@ -833,6 +983,91 @@ fn copies_preserve_unbound_native_items_and_omit_only_bound_data() {
         frozen.source_map.resolve("/input/0").unwrap().block,
         Some(0)
     );
+}
+
+/// A search that `provider` ran, and a sentence that cites it.
+fn cited_search(provider: &BindingNamespace) -> Vec<ContentBlock> {
+    let citation = json!({"target":{"kind":"url","url":"https://example.org/serde"}});
+    serde_json::from_value(json!([
+        {"type":"server_tool_call","provider":provider,"id":"s1","name":"web_search","input":{}},
+        {"type":"server_tool_result","provider":provider,"call_id":"s1",
+            "result_type":"web_search_tool_result","content":[{"title":"Serde"}]},
+        {"type":"text","text":"Serde is a framework.","citations":[citation]},
+    ]))
+    .expect("recorded search")
+}
+
+#[test]
+fn another_providers_search_is_omitted_and_the_text_that_cites_it_stays() {
+    let anthropic = &*verona_types::ANTHROPIC_NAMESPACE;
+    let mut only_search = cited_search(anthropic);
+    only_search.pop();
+    let mut answer = cited_search(anthropic);
+    answer.push(call("c1", "serde.md"));
+    let mut r = base();
+    r.items = vec![
+        RequestItem::new("q1", Item::text(Role::User, "What is Serde?")),
+        RequestItem::new("a1", Item::assistant(only_search)),
+        RequestItem::new("q2", Item::text(Role::User, "Go on.")),
+        RequestItem::new("a2", Item::assistant(answer)),
+        RequestItem::new("r2", Item::user(vec![result("c1", "notes")])),
+    ];
+    let (frozen, body) = checked(&r);
+    let message = |role: &str, kind: &str, text: &str| json!({"type":"message","role":role,"content":[{"type":kind,"text":text}]});
+    let input = body["input"].as_array().unwrap();
+    // `a1` held nothing else, so it leaves no empty message behind.
+    assert_eq!(
+        input[..3],
+        [
+            message("user", "input_text", "What is Serde?"),
+            message("user", "input_text", "Go on."),
+            message("assistant", "output_text", "Serde is a framework."),
+        ]
+    );
+    assert_eq!(input[3]["type"], "function_call");
+    assert_eq!(input[4]["type"], "function_call_output");
+    assert_eq!(input.len(), 5);
+    let omitted = |source: &str, block, reason: &str| Transformation {
+        source: source.into(),
+        block: Some(block),
+        change: Change::Omitted {
+            reason: reason.into(),
+        },
+    };
+    let call = "anthropic server tool call; only that provider can read it";
+    let found = "anthropic server tool result; only that provider can read it";
+    let citations = "citations; the text was sent without them";
+    let omissions = [
+        omitted("a1", 0, call),
+        omitted("a1", 1, found),
+        omitted("a2", 0, call),
+        omitted("a2", 1, found),
+        omitted("a2", 2, citations),
+    ];
+    assert_eq!(frozen.transformations, omissions);
+
+    // Azure and Open Responses lower through the same function.
+    let lab = lower_for(&r, AdapterInfo::new("lab", "1"), false).unwrap();
+    assert_eq!(lab.transformations, omissions);
+}
+
+#[test]
+fn a_server_tool_block_of_the_target_provider_is_an_error() {
+    for (provider, adapter) in [
+        (&*OPENAI_NAMESPACE, adapter_info()),
+        (&"lab".into(), AdapterInfo::new("lab", "1")),
+    ] {
+        for block in cited_search(provider).drain(..2) {
+            let mut r = base();
+            r.items
+                .push(RequestItem::new("a", Item::assistant(vec![block])));
+            assert!(matches!(
+                lower_for(&r, adapter.clone(), true),
+                Err(Rejection::Element { block: Some(0), reason, .. })
+                    if reason == "native server tool needs its original Responses item"
+            ));
+        }
+    }
 }
 
 #[test]

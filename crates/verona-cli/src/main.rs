@@ -127,8 +127,8 @@ where
         args::Command::Inspect(args) => inspect::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Usage(args) => usage::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Config(args) => config::run(args, &mut out),
-        args::Command::Models(args) => models::run(args, &mut out),
-        args::Command::Doctor(args) => doctor::run(args, &mut out),
+        args::Command::Models(args) => models::run(args, out),
+        args::Command::Doctor(args) => doctor::run(args, out),
     };
     result.unwrap_or_else(|error| {
         // The error can quote a file from an untrusted checkout.

@@ -76,7 +76,7 @@ async fn pair() -> (WsResponse, WebSocketStream<TcpStream>, CancellationToken) {
     };
     let (response, peer) = tokio::join!(send, accept);
     let response = response.expect("send");
-    assert_eq!(response.request_id(), Some("fixture"));
+    assert_eq!(response.request_id(), Some(&"fixture".into()));
     (response, peer, cancel)
 }
 
@@ -174,7 +174,7 @@ async fn timeout_includes_upgrade_and_first_application_data() {
         next.await,
         Some(Err(network(
             "first WebSocket message timed out",
-            Some("fixture")
+            Some(&"fixture".into())
         )))
     );
     assert!(events.next().await.is_none());
@@ -204,7 +204,10 @@ async fn idle_timeout_restarts_after_data_and_terminates_once() {
     advance(Duration::from_secs(2)).await;
     assert_eq!(
         next.await,
-        Some(Err(network("WebSocket stream stalled", Some("fixture"))))
+        Some(Err(network(
+            "WebSocket stream stalled",
+            Some(&"fixture".into())
+        )))
     );
     assert!(events.next().await.is_none());
 }
@@ -288,8 +291,8 @@ async fn invalid_handshake_and_provider_status_do_not_echo_bodies_or_follow_redi
     assert!(matches!(quota, ProviderError::RateLimited { .. }));
     assert_eq!(quota.retry_after(), Some(Duration::from_secs(13)));
     assert_eq!(
-        quota.detail().expect("status").request_id.as_deref(),
-        Some("r1")
+        quota.detail().expect("status").request_id,
+        Some("r1".into())
     );
     assert!(!format!("{quota:?}").contains("private"));
 
@@ -303,21 +306,27 @@ async fn a_refused_upgrade_maps_like_any_other_rejected_request() {
     for (status, header, kind) in [
         ("403 Forbidden", "X-Should-Retry: true", "auth"),
         ("408 Request Timeout", "X-Test: 1", "network"),
+        ("408 Request Timeout", "X-Should-Retry: false", "network"),
         ("409 Conflict", "X-Test: 1", "server"),
         ("426 Upgrade Required", "X-Test: 1", "invalid_request"),
         ("426 Upgrade Required", "X-Should-Retry: true", "overloaded"),
         (
             "429 Too Many Requests",
             "X-Should-Retry: false",
-            "invalid_request",
+            "rate_limited",
         ),
         ("500 Internal Server Error", "X-Test: 1", "server"),
+        (
+            "500 Internal Server Error",
+            "X-Should-Retry: false",
+            "server",
+        ),
         ("501 Not Implemented", "X-Test: 1", "invalid_request"),
         ("503 Service Unavailable", "X-Test: 1", "overloaded"),
         (
             "503 Service Unavailable",
             "X-Should-Retry: false",
-            "invalid_request",
+            "overloaded",
         ),
     ] {
         let reply = format!(
@@ -327,9 +336,12 @@ async fn a_refused_upgrade_maps_like_any_other_rejected_request() {
         assert_eq!(error.kind(), kind, "{status} {header}");
         let detail = error.detail().expect("a detail");
         assert_eq!(detail.status, status[..3].parse().ok());
-        assert_eq!(detail.request_id.as_deref(), Some("r1"));
-        let hint = (kind == "overloaded").then_some(Duration::from_secs(13));
+        assert_eq!(detail.request_id, Some("r1".into()));
+        let hint = matches!(kind, "rate_limited" | "overloaded").then_some(Duration::from_secs(13));
         assert_eq!(error.retry_after(), hint, "{status} {header}");
+        let retried =
+            header != "X-Should-Retry: false" && !matches!(kind, "auth" | "invalid_request");
+        assert_eq!(error.is_retryable(), retried, "{status} {header}");
     }
 }
 
@@ -408,7 +420,7 @@ async fn oversized_message_is_rejected_before_waiting_for_its_body() {
         .expect("no body required");
     assert_eq!(
         result,
-        Err(network("WebSocket read failed", Some("fixture")))
+        Err(network("WebSocket read failed", Some(&"fixture".into())))
     );
     assert!(events.next().await.is_none());
 }
@@ -426,10 +438,10 @@ async fn invalid_data_and_abnormal_close_end_the_stream_with_one_error() {
         peer.send(message).await.expect("write");
         let mut events = response.into_events();
         let err = events.try_next().await.expect_err("malformed or closed");
-        assert!(matches!(err, ProviderError::Network(_)));
+        assert!(matches!(err, ProviderError::Network { .. }));
         assert_eq!(
-            err.detail().expect("error").request_id.as_deref(),
-            Some("fixture")
+            err.detail().expect("error").request_id,
+            Some("fixture".into())
         );
         assert!(!format!("{err:?}").contains("private"));
         assert!(events.next().await.is_none());
@@ -540,7 +552,7 @@ async fn only_a_successfully_drained_response_can_start_another_turn() {
         peer.try_next().await.expect("turn"),
         Some(Message::text("next"))
     );
-    assert_eq!(response.request_id(), Some("fixture"));
+    assert_eq!(response.request_id(), Some(&"fixture".into()));
     peer.send(Message::text("start")).await.expect("start");
     peer.send(Message::text("invalid"))
         .await

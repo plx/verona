@@ -27,6 +27,8 @@
 //! [`SectionScope::Trusted`] section, such as [`HOOKS`], takes effect from
 //! those two files only in a trusted checkout.
 
+use std::fmt;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use toml::Table;
@@ -441,7 +443,7 @@ pub trait Section: DeserializeOwned {
 /// The top level of a configuration, with each built-in section as an
 /// untyped table. Missing sections are empty. Keys outside the schema are not
 /// kept here; read them from [`crate::load::Config::values`].
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TopLevel {
     /// The `mcp` section.
@@ -480,6 +482,13 @@ pub struct TopLevel {
     pub sandbox: Table,
     /// The `credentials` section.
     pub credentials: Table,
+}
+
+/// Leaves out the sections, whose values can be secrets.
+impl fmt::Debug for TopLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TopLevel").finish_non_exhaustive()
+    }
 }
 
 #[cfg(test)]

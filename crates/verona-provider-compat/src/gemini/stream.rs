@@ -13,7 +13,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent},
 };
-use verona_types::{BilledTokens, BlockIndex, GOOGLE_NAMESPACE};
+use verona_types::{BilledTokens, BlockIndex, GOOGLE_NAMESPACE, ModelId, ProviderRequestId};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,8 +110,8 @@ impl Tokens {
 }
 
 pub(super) struct Decoder {
-    request_id: Option<String>,
-    model: String,
+    request_id: Option<ProviderRequestId>,
+    model: ModelId,
     request_hash: blake3::Hash,
     calls: BTreeSet<String>,
     tokens: Tokens,
@@ -123,10 +123,10 @@ pub(super) struct Decoder {
 }
 
 impl Decoder {
-    pub(super) fn new(request: &LoweredRequest, request_id: Option<String>) -> Self {
+    pub(super) fn new(request: &LoweredRequest, request_id: Option<ProviderRequestId>) -> Self {
         Self {
             request_id,
-            model: request.model.as_str().to_owned(),
+            model: request.model.clone(),
             request_hash: blake3::hash(&request.body),
             calls: BTreeSet::new(),
             tokens: Tokens::default(),
@@ -177,7 +177,7 @@ impl Decoder {
             }),
             binding: Some(ProviderBinding::model(
                 GOOGLE_NAMESPACE.clone(),
-                &self.model,
+                self.model.clone(),
             )),
             ..ReasoningBlock::default()
         };
@@ -282,7 +282,7 @@ impl Decoder {
     }
 
     fn stop(&mut self, reason: &str, events: &mut Vec<ProviderEvent>) -> Result<(), ProviderError> {
-        if let Some(error) = error::terminal(reason, self.request_id.as_deref()) {
+        if let Some(error) = error::terminal(reason, self.request_id.as_ref()) {
             return Err(error);
         }
         self.close_text(events);
@@ -327,7 +327,7 @@ impl SseDecoder for Decoder {
             self.started = true;
             events.push(ProviderEvent::ResponseStart {
                 response_id: chunk.response_id,
-                model: chunk.model_version,
+                model: chunk.model_version.map(ModelId::from),
             });
         }
         let mut finish = None;
@@ -378,10 +378,13 @@ impl SseDecoder for Decoder {
         if self.done {
             Ok(())
         } else {
-            Err(ProviderError::Network(ErrorDetail {
-                request_id: self.request_id.clone(),
-                ..ErrorDetail::new("Gemini stream ended before finishReason")
-            }))
+            Err(ProviderError::Network {
+                detail: ErrorDetail {
+                    request_id: self.request_id.clone(),
+                    ..ErrorDetail::new("Gemini stream ended before finishReason")
+                },
+                should_retry: None,
+            })
         }
     }
 
@@ -394,7 +397,6 @@ impl SseDecoder for Decoder {
 mod tests {
     use super::*;
     use verona_provider::adapter::{AdapterInfo, SourceMap};
-    use verona_types::ModelId;
 
     fn thought(text: &str) -> SseEvent {
         let part = json!({"text": text, "thought": true});
@@ -406,7 +408,7 @@ mod tests {
         }
     }
 
-    fn decoder(request_id: Option<String>) -> Decoder {
+    fn decoder(request_id: Option<ProviderRequestId>) -> Decoder {
         let frozen = LoweredRequest::new(
             AdapterInfo::new(verona_types::GOOGLE_ADAPTER.clone(), "test"),
             ModelId::new("gemini-4-carbon"),
@@ -418,7 +420,7 @@ mod tests {
 
     #[test]
     fn a_broken_stream_is_malformed_and_a_cut_short_one_is_a_network_error() {
-        let id = || Some("request".to_owned());
+        let id = || Some(ProviderRequestId::new("request"));
         for (data, message) in [
             ("{", "malformed Gemini stream frame"),
             (
@@ -441,10 +443,13 @@ mod tests {
         }
         assert_eq!(
             decoder(id()).finish(),
-            Err(ProviderError::Network(ErrorDetail {
-                request_id: id(),
-                ..ErrorDetail::new("Gemini stream ended before finishReason")
-            }))
+            Err(ProviderError::Network {
+                detail: ErrorDetail {
+                    request_id: id(),
+                    ..ErrorDetail::new("Gemini stream ended before finishReason")
+                },
+                should_retry: None
+            })
         );
     }
 

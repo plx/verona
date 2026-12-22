@@ -200,7 +200,7 @@ async fn replay_exact_prepared_bytes_through_key_and_sdk_authentication() {
             usize::from(with_identity)
         );
         assert!(response.is_complete());
-        assert_eq!(response.model.as_deref(), Some("gpt-fixture-snapshot"));
+        assert_eq!(response.model, Some("gpt-fixture-snapshot".into()));
         assert_eq!(response.stop, Some(StopReason::EndTurn));
         assert_eq!(response.blocks.last(), Some(&ContentBlock::text("42")));
         // Responses includes the four cached tokens in its input total.
@@ -230,6 +230,11 @@ fn check_replay(server: &MockServer, client: &Azure, response: DecodedResponse) 
         wire["input"][1],
         exchange()["events"][1]["response"]["output"][0]
     );
+    assert_eq!(
+        wire["input"][2]["content"],
+        json!([{"type":"output_text","text":"42"}])
+    );
+    assert_eq!(original.adapter.version, "1-responses-2");
     let omitted = |prepared: LoweredRequest| {
         assert!(
             prepared
@@ -345,8 +350,8 @@ async fn map_azure_response_headers_and_do_not_retry_or_hide_partial_output() {
         .expect_err("incomplete response");
         assert!(!format!("{error:?}").contains(KEY));
         assert_eq!(
-            error.detail().and_then(|d| d.request_id.as_deref()),
-            Some("req-azure")
+            error.detail().and_then(|d| d.request_id.as_ref()),
+            Some(&"req-azure".into())
         );
         match status {
             400 if code == "context_length_exceeded" => {

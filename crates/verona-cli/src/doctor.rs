@@ -95,10 +95,17 @@ impl Report {
     }
 }
 
-pub(crate) fn run(args: &DoctorArgs, out: &mut impl Write) -> anyhow::Result<Exit> {
-    let report = diagnose(args);
-    if args.json {
-        crate::config::write_json(out, &report)?;
+pub(crate) fn run(args: &DoctorArgs, mut out: impl Write + Send + 'static) -> anyhow::Result<Exit> {
+    let (args, json) = (args.clone(), args.json);
+    crate::runtime::offline(
+        move || Ok(diagnose(&args)),
+        move |report| write_report(&report, json, &mut out),
+    )
+}
+
+fn write_report(report: &Report, json: bool, out: &mut impl Write) -> anyhow::Result<Exit> {
+    if json {
+        crate::config::write_json(out, report)?;
     } else {
         // A name or message can quote a file from an untrusted checkout.
         for check in &report.checks {
