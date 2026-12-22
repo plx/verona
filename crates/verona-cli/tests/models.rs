@@ -337,7 +337,8 @@ async fn refresh_changes_offline_listing_and_keeps_the_previous_version_after_fa
 fn each_view_says_which_catalog_it_uses_and_why_it_passed_over_a_saved_one() {
     let project = Project::new();
     let home = project.root.join("home");
-    let feed = saved_catalog::feed_without("anthropic", "claude-opus-5-6").to_string();
+    // No role names this model by default, so every role still resolves.
+    let feed = saved_catalog::feed_without("anthropic", "claude-fable-5-2").to_string();
     let bundled = format!(
         "verona models: using the bundled model catalog of {}",
         verona_catalog::snapshot::SNAPSHOT_DATE

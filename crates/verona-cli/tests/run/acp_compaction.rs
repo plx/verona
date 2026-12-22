@@ -125,7 +125,7 @@ async fn check_turn(f: &Fixture, server: &MockServer, id: &Value, fail: bool) {
         .iter()
         .map(|r| r.body_json().expect("request JSON"))
         .collect();
-    assert_eq!(bodies[1]["model"], "claude-sonnet-5-5");
+    assert_eq!(bodies[1]["model"], "claude-sonnet-5-6");
     assert!(bodies[1]["messages"].to_string().contains(CONTINUE));
     if !fail {
         assert_eq!(bodies[0]["model"], bodies[2]["model"]);
@@ -185,7 +185,7 @@ async fn a_compaction_named_role_can_answer_before_and_after_a_real_handoff() {
     for request in server.received_requests().await.unwrap() {
         assert_eq!(
             request.body_json::<Value>().unwrap()["model"],
-            "claude-sonnet-5-5"
+            "claude-sonnet-5-6"
         );
     }
 }

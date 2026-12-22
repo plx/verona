@@ -31,7 +31,7 @@ pub(super) fn summary() -> ResponseTemplate {
     stream(
         response()
             .replace("Hello.", ANSWER)
-            .replace("claude-opus-5-5", "claude-sonnet-4-6"),
+            .replace("claude-opus-5-6", "claude-sonnet-4-6"),
     )
 }
 

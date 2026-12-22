@@ -41,11 +41,71 @@ provider names a strong model for `main`, a mid-sized model for `child` and
 `compaction`, and a smaller model for the utility roles. The crate's tests
 check every preference against the bundled model catalog.
 
+Anthropic defaults to Claude Opus 5.6 for `main`, Claude Sonnet 5.6 for
+`child` and `compaction`, and Claude Haiku 5.5 for utility work. Opus 5.6
+[needs 30-day data retention](#data-retention-for-claude-opus-56).
+
 Google defaults to Gemini 4 Carbon for `main`, Gemini 4 Neon for `child` and
 `compaction`, and Gemini 3.5 Flash-Lite for utility work. The CLI uses the
 [native Gemini API](user-guide.md#run-a-prompt) when it can resolve a Google
 credential. Use `GEMINI_API_KEY` or a host `[credentials.google]` setting.
 Model listing and role inspection work without sending a prompt.
+
+### Data retention for Claude Opus 5.6
+
+Anthropic serves Claude Opus 5.6 only with
+[30-day data retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements),
+unless it has approved your organization to use the model with zero data
+retention. An API organization with standard retention already meets this.
+If yours has zero data retention without that approval, the API refuses each
+request to the model and the run fails with this error:
+
+```text
+In order to access this model, your organization or workspace must have data retention enabled.
+```
+
+Verona does not try another model or provider after this error. Either
+[turn on retention for your workspace](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#enable-30-day-retention-for-a-workspace),
+which covers its requests to every model, or choose another model for `main`.
+Claude Opus 5.5, Sonnet 5.6 and Haiku 5.5 do not need retention. The Claude
+Fable and Mythos models do. To change the model for every new session, put
+this in your [user configuration](configuration.md):
+
+```toml
+[providers.anthropic.roles.main]
+model = "claude-opus-5-5"
+```
+
+To change it for one new session, pass the same key to the run:
+
+```sh
+verona run -c providers.anthropic.roles.main.model=claude-opus-5-5 "Read README.md"
+```
+
+Both keep the role's `high` effort. `--model claude-opus-5-5` also selects the
+model. Unless your configuration names that model for `main`, it sends no
+effort, and Opus 5.5 then uses its own default, `medium`.
+
+A session keeps the models that it recorded when it started. If a session
+that started on Opus 5.6 gets this error, change the model and start a new
+session.
+
+### Child sessions of an older session
+
+A session also keeps the model catalog that it recorded. When
+`verona sessions resume` continues a session, each new
+[child session](user-guide.md#delegate-to-a-child-session) takes its default
+model from your current configuration but looks it up in that older catalog.
+If the catalog lacks Sonnet 5.6, Anthropic cannot serve `child` from it. The
+child then uses the next provider that you have a key for, or fails if nothing
+else can serve it. Refreshing the catalog does not change this. Start a new
+session, or name a model that the older catalog has in your user
+configuration:
+
+```toml
+[providers.anthropic.roles.child]
+model = "claude-sonnet-5-5"
+```
 
 ## Runtime provider health
 

@@ -68,6 +68,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use toml::Value;
+    use verona_catalog::anthropic::{EffortLevels, Reasoning};
     use verona_catalog::model::{Catalog, Modality, ModelKind};
     use verona_config::layer::Layer;
     use verona_config::load::{Config, Loader};
@@ -242,6 +243,28 @@ mod tests {
     }
 
     #[test]
+    fn anthropic_roles_use_the_chosen_models_at_an_effort_each_accepts() {
+        let input = builtin_input();
+        let prefs = &input.providers[&ProviderId::from("anthropic")].roles;
+        for (role, model, effort) in [
+            ("main", "claude-opus-5-6", ReasoningEffort::High),
+            ("child", "claude-sonnet-5-6", ReasoningEffort::Medium),
+            ("compaction", "claude-sonnet-5-6", ReasoningEffort::Medium),
+            ("utility", "claude-haiku-5-5", ReasoningEffort::Low),
+            ("summarizer", "claude-haiku-5-5", ReasoningEffort::Low),
+            ("title", "claude-haiku-5-5", ReasoningEffort::Low),
+            ("classifier", "claude-haiku-5-5", ReasoningEffort::Low),
+        ] {
+            let pref = &prefs[&RoleId::from(role)];
+            assert_eq!(pref.model.as_str(), model, "{role}");
+            assert_eq!(pref.effort, Some(effort), "{role}");
+            // The Messages adapter refuses an effort that the model lacks.
+            let reasoning = Reasoning::for_model(model).expect("a capability entry");
+            assert_eq!(reasoning.efforts, EffortLevels::All, "{role}: {model}");
+        }
+    }
+
+    #[test]
     fn each_prioritized_provider_serves_every_role_directly() {
         let input = builtin_input();
         let role_ids: BTreeSet<&RoleId> = input.roles.keys().collect();
@@ -368,7 +391,7 @@ mod tests {
         // Untouched preferences keep their built-in values.
         assert_eq!(
             anthropic.roles[&RoleId::from("main")].model,
-            ModelId::from("claude-opus-5-5")
+            ModelId::from("claude-opus-5-6")
         );
 
         // A user role no provider lists is served through its fallback.

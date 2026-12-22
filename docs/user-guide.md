@@ -158,7 +158,7 @@ The command exits with code 1 if a check fails and 0 when every check passes or 
 
 ## Run a prompt
 
-Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or configure a host credential source for your provider. The default order is Anthropic Messages, OpenAI Responses, then Google Gemini. Select a provider explicitly with an override such as `-c "providers.priority.global=['google']"`. For an OpenAI-compatible Responses gateway, set `OPENAI_BASE_URL` to its versioned API root, such as `https://gateway.example/v1`.
+Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or configure a host credential source for your provider. The default order is Anthropic Messages, OpenAI Responses, then Google Gemini. The default Anthropic model, Claude Opus 5.6, [needs 30-day data retention](roles.md#data-retention-for-claude-opus-56). Select a provider explicitly with an override such as `-c "providers.priority.global=['google']"`. For an OpenAI-compatible Responses gateway, set `OPENAI_BASE_URL` to its versioned API root, such as `https://gateway.example/v1`.
 
 Run Verona inside the project, or select its working directory with `-C`. The command loads the applicable `AGENTS.md` and `CLAUDE.md` files and registers tools for the filesystem, shell, and nested task scopes. Its headless approver denies calls that require a person's approval.
 
