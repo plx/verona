@@ -465,11 +465,10 @@ async fn a_request_can_be_withdrawn_until_its_answer_starts() {
 async fn a_withdrawn_retry_at_the_iteration_limit_says_why_the_run_stopped() {
     let (mut agent, provider) = hosted_step(Script::new().turn(busy()));
     let error = run_into_plan_mode(&mut agent, &provider).await.unwrap_err();
+    let shown = ErrorChain::new(&error).to_string();
     assert!(
-        error
-            .to_string()
-            .ends_with("failed: hosted web search is no longer allowed"),
-        "{error}"
+        shown.ends_with("failed: hosted web search is no longer allowed"),
+        "{shown}"
     );
     assert_eq!(sent(&provider), [(Offer::Hosted, 0)]);
 }
