@@ -22,7 +22,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   through its `SectionSpec`.
 - In `crates/verona-config/src/load.rs`, redact rejected credential values
   in `Config::section` for every reader. Omit the original `-c` argument
-  from every section shape error in `Config::section_table`.
+  from every section shape error in `Config::section_table` and from every
+  warning or error about an unknown key.
 - Only "not found" becomes absence. Propagate `ProjectSource::infer`
   errors (`crates/verona-config/src/paths.rs`) so an unreadable
   `.git/config` cannot silently move the project's storage.

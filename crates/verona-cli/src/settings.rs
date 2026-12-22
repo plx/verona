@@ -298,7 +298,10 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
             .lookup(layer.values())
             .map(|raw| raw.clone().try_into())
             .transpose()
-            .with_context(|| format!("reading {key} from {}", layer.source_of(&key)))?
+            .with_context(|| {
+                let source = layer.source_of(&key).without_override_value();
+                format!("reading {key} from {source}")
+            })?
             .unwrap_or_default();
         let anchors = if layer.layer() == Layer::User {
             SettingsSource::User

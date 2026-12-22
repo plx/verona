@@ -536,6 +536,43 @@ fn ordinary_section_errors_keep_the_deserializer_detail() {
 }
 
 #[test]
+fn unknown_keys_keep_the_layer_without_the_override_value() {
+    let check = |key: &str, message: String, debug: String| {
+        assert!(message.contains(&format!("key `{key}`")), "{message}");
+        assert!(message.contains("(flags layer)"), "{message}");
+        assert!(!message.contains("private-sentinel"), "{message}");
+        assert!(!debug.contains("private-sentinel"), "{debug}");
+    };
+    for flag in [
+        "mystery=private-sentinel",
+        "mystery.inner=private-sentinel",
+        "mystery={inner='private-sentinel'}",
+    ] {
+        let config = Loader::new().flag(flag).load().expect("loads");
+        let [warning] = config.warnings() else {
+            panic!("{:?}", config.warnings());
+        };
+        check("mystery", warning.to_string(), format!("{warning:?}"));
+    }
+    for (flag, at) in [
+        ("permissions.api=private-sentinel", "permissions.api"),
+        ("permissions.api.inner=private-sentinel", "permissions.api"),
+        ("permissions={api='private-sentinel'}", "permissions.api"),
+        // The key above it is known, but takes no table.
+        (
+            "permissions.max_turns.api=private-sentinel",
+            "permissions.max_turns",
+        ),
+    ] {
+        let config = Loader::new().flag(flag).load().expect("loads");
+        let error = config
+            .get_section::<Permissions>()
+            .expect_err("the key is unknown");
+        check(at, error.to_string(), format!("{error:?}"));
+    }
+}
+
+#[test]
 fn parse_errors_name_the_file_and_line() {
     let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();

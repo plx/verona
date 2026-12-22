@@ -190,6 +190,72 @@ fn rejected_urls_keep_the_key_and_location_without_the_override_value() {
     }
 }
 
+#[test]
+fn validation_names_an_unknown_override_without_its_value() {
+    let project = Project::new();
+    let invalid = |key: &str| format!("command-line overrides (flags layer): key `{key}`: ");
+    let unknown = "command-line overrides (flags layer): unknown configuration key `mystery`";
+    for (setting, status, expected) in [
+        ("mystery=private-sentinel", 0, unknown.to_owned()),
+        ("mystery.inner=private-sentinel", 0, unknown.to_owned()),
+        (
+            "profiles.lab.mystery=private-sentinel",
+            0,
+            unknown.to_owned(),
+        ),
+        (
+            "providers.anthropic.mystery=private-sentinel",
+            1,
+            invalid("providers.anthropic.mystery"),
+        ),
+        // The message names only the section for a key inside a list.
+        (
+            "decision.rules=[{mystery='private-sentinel'}]",
+            1,
+            invalid("decision") + "unknown field `mystery`",
+        ),
+        // The key above it is known, but takes no table.
+        (
+            "lsp.tools.mystery=private-sentinel",
+            1,
+            invalid("lsp.tools"),
+        ),
+        ("profile.mystery=private-sentinel", 1, invalid("profile")),
+        (
+            "permissions.rules.mystery=private-sentinel",
+            1,
+            "reading permissions.rules from command-line overrides (flags layer): ".to_owned(),
+        ),
+        (
+            "profiles.lab.profiles.mystery=private-sentinel",
+            1,
+            invalid("profiles.lab.profiles"),
+        ),
+    ] {
+        for json in [false, true] {
+            let mut cmd = project.run(&["validate"]);
+            if setting.starts_with("profiles.") {
+                cmd.args(["-c", "profile=lab"]);
+            }
+            cmd.args(["-c", setting]);
+            if json {
+                cmd.arg("--json");
+            }
+            let out = cmd.output().unwrap();
+            assert_eq!(out.status.code(), Some(status), "{setting}: {out:?}");
+            let stdout = String::from_utf8(out.stdout).unwrap();
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            if json {
+                let report: Value = serde_json::from_str(&stdout).unwrap();
+                assert_eq!(report["valid"], status == 0, "{setting}: {report}");
+            }
+            let printed = format!("{stdout}{stderr}");
+            assert_eq!(printed.matches(&expected).count(), 1, "{printed}");
+            assert!(!printed.contains("private-sentinel"), "{printed}");
+        }
+    }
+}
+
 fn check_rejected_value(key: &str, value: &str) {
     let project = Project::new();
     project.write(

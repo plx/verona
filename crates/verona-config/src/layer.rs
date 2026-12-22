@@ -177,8 +177,9 @@ pub enum Origin {
     },
     /// A command-line override.
     Flag {
-        /// The override as it was given, such as `model.effort=high`, or
-        /// empty for the layer as a whole.
+        /// The override as it was given, such as `model.effort=high`. Empty
+        /// for the layer as a whole, and in a diagnostic that leaves out the
+        /// value.
         text: String,
     },
 }
@@ -209,6 +210,18 @@ pub struct Source {
     pub layer: Layer,
     /// Where in that layer it was written.
     pub origin: Origin,
+}
+
+impl Source {
+    /// Keep the layer without the text of a `-c` argument, which holds the
+    /// value as well as the key. Other sources pass through unchanged.
+    #[must_use]
+    pub fn without_override_value(mut self) -> Self {
+        if let Origin::Flag { text } = &mut self.origin {
+            text.clear();
+        }
+        self
+    }
 }
 
 impl fmt::Display for Source {
@@ -568,7 +581,8 @@ impl LayerData {
                 key,
                 at: Some(source),
                 message: "expected a nonempty profile name".into(),
-            }),
+            }
+            .without_override_value()),
         }
     }
 
@@ -600,7 +614,8 @@ impl LayerData {
                 return Err(invalid(
                     prefix.child("profiles"),
                     "a profile cannot define nested profiles",
-                ));
+                )
+                .without_override_value());
             }
             if selected == Some(&name) {
                 let mut overlay = Self::empty(self.layer, self.origin.clone());
@@ -894,6 +909,19 @@ pub(crate) fn key_at_offset(text: &str, offset: usize) -> Option<KeyPath> {
     }
     let parsed = DeTable::parse(text).ok()?;
     search(parsed.get_ref(), offset).map(KeyPath)
+}
+
+/// Whether a key starts at the byte `offset` of `text`. The span of a
+/// deserialization error starts there when the key itself is wrong, as an
+/// unknown field is, and not at the value.
+pub(crate) fn key_starts_at(text: &str, offset: usize) -> bool {
+    let mut found = false;
+    if let Ok(table) = DeTable::parse(text) {
+        record_key_locations(table.get_ref(), &KeyPath::root(), &mut |_, start| {
+            found |= start == offset;
+        });
+    }
+    found
 }
 
 #[cfg(test)]
