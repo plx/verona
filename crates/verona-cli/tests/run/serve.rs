@@ -285,7 +285,7 @@ async fn a_retried_build_logs_only_the_configuration_warnings_the_process_has_no
     // The build reads `editing` after it installs the log.
     std::fs::write(
         &config,
-        "[sandbox]\nenabled = true\n[editing]\ndefault = 1\n",
+        "[web_search]\nhosted = true\n[editing]\ndefault = 1\n",
     )
     .unwrap();
     let mut command = fixture.subcommand("http://127.0.0.1:1", "serve");
@@ -299,8 +299,10 @@ async fn a_retried_build_logs_only_the_configuration_warnings_the_process_has_no
         failed["error"]["data"]["error"]["kind"], "internal",
         "{failed}"
     );
-    // The edit moves the section to another line and adds a second one.
-    std::fs::write(&config, "[web_search]\n\n[sandbox]\nenabled = true\n").unwrap();
+    // The edit moves the section to another line and adds a second one. One
+    // build warns in name order, so `web_search` leads only if the failed
+    // build logged it.
+    std::fs::write(&config, "[sandbox]\n\n[web_search]\nhosted = true\n").unwrap();
     client
         .send(3, "session/start_session", json!({"command_id":"retry"}))
         .await;
@@ -316,8 +318,8 @@ async fn a_retried_build_logs_only_the_configuration_warnings_the_process_has_no
     assert_eq!(
         config_warnings(&stderr),
         [
-            host_only("project", "sandbox"),
-            host_only("project", "web_search")
+            host_only("project", "web_search"),
+            host_only("project", "sandbox")
         ],
         "{stderr}"
     );

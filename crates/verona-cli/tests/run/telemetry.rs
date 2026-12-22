@@ -367,29 +367,30 @@ async fn only_a_development_terminal_shows_an_unknown_key_and_never_its_value() 
     let model = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
-        .expect(1)
+        .expect(2)
         .mount(&model)
         .await;
-    let output = terminal(&fixture, &model.uri())
-        .args(["run", "Hello", "--log-format", "json"])
-        .args(["-c", "private-flag='private-value'"])
-        .output()
-        .await
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    let warnings: Vec<_> = records(&stderr)
-        .filter(|event| event["target"] == "verona::run::setup")
-        .collect();
-    assert_eq!(warnings.len(), 1, "{stderr}");
     let enabled = cfg!(all(debug_assertions, feature = "dev-disclosure"));
-    let key = &warnings[0]["fields"]["key"];
-    if enabled {
-        assert!(key.as_str().unwrap().contains("private-flag"), "{key}");
-    } else {
-        assert_eq!(*key, verona_types::secret::REDACTED);
+    for format in ["text", "json"] {
+        let output = terminal(&fixture, &model.uri())
+            .args(["run", "Hello", "--log-format", format])
+            .args(["-c", "private-flag='private-value'"])
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        // The disclosure warning takes the other line.
+        assert_eq!(stderr.lines().count(), 1 + usize::from(enabled), "{stderr}");
+        assert!(stderr.contains("unknown configuration key"), "{stderr}");
+        assert_eq!(stderr.contains("private-flag"), enabled, "{stderr}");
+        assert_eq!(
+            stderr.contains(verona_types::secret::REDACTED),
+            !enabled,
+            "{stderr}"
+        );
+        assert!(!stderr.contains("private-value"), "{stderr}");
     }
-    assert!(!stderr.contains("private-value"), "{stderr}");
 }
 
 fn checked_log(fixture: &Fixture, name: &str) -> String {

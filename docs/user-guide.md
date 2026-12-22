@@ -1034,7 +1034,7 @@ answer stays separate from the log. The usual log level, `--quiet` and
 `--log-file` also apply to these warnings. Only an eligible development
 terminal can reveal a private path, as described below.
 
-Verona also logs each setting that it loads but does not use:
+Verona also logs these settings, which it loads but does not use:
 
 - a top-level configuration key that no section claims, including one from
   a `VERONA_*` variable or a `-c` option
