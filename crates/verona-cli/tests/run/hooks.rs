@@ -269,7 +269,8 @@ async fn matching_command_can_block_an_allowed_tool_even_under_continue_policy()
         assert_eq!(
             result["is_error"].as_bool().unwrap_or(false),
             blocked,
-            "{result}"
+            "{result}; failed hooks: {:#?}",
+            hook_failures(&f)
         );
         if code == 2 {
             assert!(result.to_string().contains("fixture-note"), "{result}");
