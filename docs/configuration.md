@@ -567,8 +567,25 @@ returns up to eight untrusted titles, URLs and snippets. In default mode
 it requires approval or a matching allow rule. Plan mode denies the call.
 
 An error from hosted search does not trigger a second search through the
-API. Changing either setting disables search on resume for the old epoch.
+API. Changing either setting disables search when the session resumes.
 Start a new session to use the new settings.
+
+Some providers tie a model's reasoning to the tools it was offered. While
+Verona sends earlier reasoning back, it therefore keeps the search tool that
+the reasoning was produced with:
+
+- **Hosted search becomes available later:** the session does not gain it. For
+  example, a session that starts in plan mode has no hosted search after you
+  accept the plan, and a resumed session keeps the search tool it had. To use
+  hosted search, start a new session.
+- **Hosted search stops being allowed:** Verona withdraws it before the next
+  request. This happens when you enter plan mode, add an ask or deny rule that
+  can match `web_search`, change either setting before you resume, or switch to
+  a model without it. Verona copies the conversation into a new epoch of the
+  same session. The messages and tool results stay, but the earlier reasoning
+  and any Responses search items are no longer sent, and the provider bills the
+  whole context again. [Skill allowances](#skill-allowances) in use at that
+  point end. Leaving plan mode later does not bring hosted search back.
 
 ## Claude Code permission strings
 
@@ -629,7 +646,9 @@ A slash command listing a manual as a capability
 grants no additional skill permissions. The allowance applies to subsequent
 calls from the agent while that exact activation remains in
 context. Closing its scope ends the grant. A top-level activation can last
-for the session. On resume, removing your approval disables the allowance.
+for the session. [Withdrawing hosted search](#web-search) also ends it: the
+manual stays in context as a copy, and loading the skill again does not renew
+the allowance. On resume, removing your approval disables the allowance.
 Ask and deny rules, plan mode and path protections still apply. So does
 managed policy when a host sets it through `SchedulerConfig::rules`. The
 `verona` CLI has no managed settings source
@@ -692,13 +711,13 @@ A role’s `effort` setting is checked against the selected Messages model befor
 
 | Model | Thinking configuration |
 | --- | --- |
-| Opus 5.5, Fable 5.x and Mythos 5.x | Adaptive thinking is always active. Use omitted display to hide the summary. |
+| Opus 5.6, Sonnet 5.6, Opus 5.5, Fable 5.x and Mythos 5.x | Adaptive thinking is always active. Use omitted display to hide the summary. |
 | Sonnet 5.5 | Adaptive thinking, with the provider-specific `between_tools` alternative at low, medium or high effort. |
 | Opus 5, Haiku 5.5, Sonnet 5, Opus 4.7 and 4.8 | Adaptive thinking. Opus 5 and Haiku 5.5 allow disabled thinking at high effort or below. |
 | Sonnet 4.6 and Opus 4.6 | Adaptive or manual thinking. Both support summarized and omitted display. |
 | Claude 4.5 models, Opus 4.1, Opus 4 and Sonnet 4 | Supply a manual token budget to enable thinking. Opus 4.5 also accepts low, medium or high effort independently. |
 
-The models in the last row are the only ones that accept a conversation ending with an assistant turn (prefill), and they accept a forced tool choice, which Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 reject. [Prefill](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#putting-words-in-claudes-mouth) · [Forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use)
+The models in the last row are the only ones that accept a conversation ending with an assistant turn (prefill), and they accept a forced tool choice, which Opus 5.6, Sonnet 5.6, Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 reject. [Prefill](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#putting-words-in-claudes-mouth) · [Forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use)
 
 Manual budgets start at 1,024 tokens and normally must leave room within `max_tokens`. With tools and the interleaved-thinking beta, a supported manual model such as Sonnet 4.6 can use a larger budget across tool calls. Opus 4.6 only interleaves in adaptive mode. The same checks apply to provider-specific extras. [Thinking configurations](https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting) · [Manual budget rules](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) · [Effort levels](https://platform.claude.com/docs/en/build-with-claude/effort)
 
