@@ -24,7 +24,7 @@ pub struct ProviderCooldown {
     pub registration: Option<String>,
     /// Session that observed the failure.
     pub session: SessionId,
-    /// Invocation whose transport exhausted its policy.
+    /// Invocation whose transport gave up.
     pub invocation: InvocationId,
     /// Provider-level reason, independent of the request's contents.
     pub cause: HealthFailure,
