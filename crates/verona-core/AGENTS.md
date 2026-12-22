@@ -18,7 +18,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Commit journal changes only through `Session::commit`. Return
   `SessionError::HeadMoved`; never retry it. Journal a frozen request
   before sending it.
-- Choose a request's `web_search` only in `select_web_search`.
+- Choose a request's edit tools and search only in `select_tools`.
 - Keep store calls, file locks, replays and process work off runtime
   workers and outside `std::sync::Mutex` guards. Today
   `SessionHandle::resume` holds the writer lock across a commit

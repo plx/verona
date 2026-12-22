@@ -40,5 +40,7 @@ to `verona-tools-patch`.
   (`FrozenModelConfig`, both in `crates/verona-core/src/prepare.rs`), so
   `patch` and `exact-replace` are stored names. `EditPolicy::select` runs on
   the stored policy for every request, so a change to it, or to its `gpt`
-  default, also changes the tools that existing sessions offer.
+  default, also changes the tools that existing sessions offer. A request that
+  replays reasoning keeps the style of the reasoning instead
+  (`select_edit_tools` in `crates/verona-core/src/scheduler/edit_tools.rs`).
   `EditStyle::offers` matches tool names as strings (#765).
