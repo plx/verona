@@ -14,7 +14,7 @@
 //! [prefill](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#putting-words-in-claudes-mouth),
 //! [`system` messages](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#system-role-in-messages)
 //! and [forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use).
-//! A model leaves the table once no route Verona supports can call it
+//! A model can leave the table once no route Verona supports can call it
 //! ([model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations)).
 
 use verona_types::{ModelIdParts, ReasoningEffort};
