@@ -192,6 +192,14 @@ impl AgentLoop {
     }
 }
 
+/// How one step of a wait ended.
+pub(crate) enum Waited<T> {
+    /// The future finished.
+    Done(T),
+    /// A command was applied. The caller can wait again.
+    Command,
+}
+
 impl RunInput {
     pub(crate) fn stop_for_budget(&mut self, reason: crate::budgets::BudgetStop) {
         self.interrupted = true;
@@ -236,6 +244,21 @@ impl RunInput {
     ) -> Option<T> {
         tokio::pin!(future);
         loop {
+            if let Waited::Done(value) = self.step(session, invocation, &mut future).await? {
+                return Some(value);
+            }
+        }
+    }
+
+    /// As [`Self::wait`], but also returns after a command, so that the caller
+    /// can look at what it changed.
+    pub(crate) async fn step<T>(
+        &mut self,
+        session: &mut Session,
+        invocation: Option<InvocationId>,
+        mut future: impl Future<Output = T> + Unpin,
+    ) -> Option<Waited<T>> {
+        loop {
             self.tick_budget(session);
             if self.interrupted {
                 return None;
@@ -244,9 +267,9 @@ impl RunInput {
                 () = self.budget_timers.wait() => {},
                 Some(command) = self.commands.recv() => {
                     self.apply(session, invocation, command);
-                    if self.interrupted { return None; }
+                    return (!self.interrupted).then_some(Waited::Command);
                 }
-                value = &mut future => return Some(value),
+                value = &mut future => return Some(Waited::Done(value)),
             }
         }
     }
@@ -301,8 +324,9 @@ impl RunInput {
 
 impl AgentLoop {
     /// Preserve completed calls from an interrupted stream without running
-    /// them. The assistant item and all answers become visible together.
-    /// Unfinished blocks remain in the invocation's immutable partial output.
+    /// them. The assistant item and all answers become visible together. The
+    /// item holds every finished block, and unfinished blocks remain in the
+    /// invocation's immutable partial output.
     pub(crate) fn balance_interrupted_calls(
         &mut self,
         input: &verona_model::invocation::InvocationInput,
@@ -405,18 +429,93 @@ impl AgentLoop {
     }
 }
 
+/// Every finished block of an interrupted answer, in its order.
+///
+/// A provider can require its own blocks back as it sent them, such as the
+/// thinking of a turn with tool calls. The adapter decides whether a block can
+/// still be sent, and records what it leaves out. So this also keeps a server
+/// tool call whose result had not arrived.
 fn finished_output(partial: &verona_provider::event::DecodedResponse) -> Item {
     use verona_content::block::ContentBlock;
-    let blocks: Vec<_> = verona_types::BlockIndex::all()
+    let blocks = verona_types::BlockIndex::all()
         .zip(&partial.blocks)
-        .filter(|(index, block)| {
-            !partial.incomplete.contains(index)
-                && matches!(
-                    block,
-                    ContentBlock::ToolCall(_) | ContentBlock::Reasoning(_) | ContentBlock::Text(_)
-                )
-        })
-        .map(|(_, block)| block.clone())
-        .collect();
-    Item::assistant(blocks)
+        .filter(|(index, _)| !partial.incomplete.contains(index))
+        .map(|(_, block)| match block {
+            // A finished answer keeps all of these too. No arm is a wildcard,
+            // so that a new kind of block needs a decision here.
+            ContentBlock::Text(_)
+            | ContentBlock::Reasoning(_)
+            | ContentBlock::ToolCall(_)
+            | ContentBlock::ToolResult(_)
+            | ContentBlock::Image(_)
+            | ContentBlock::Document(_)
+            | ContentBlock::ServerToolCall(_)
+            | ContentBlock::ServerToolResult(_)
+            | ContentBlock::Opaque(_) => block.clone(),
+        });
+    Item::assistant(blocks.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use verona_content::block::{
+        ContentBlock, DocumentBlock, ImageBlock, MediaSource, OpaqueBlock, ReasoningBlock,
+        ServerToolCallBlock, ServerToolResultBlock, ToolCallBlock, ToolResultBlock,
+    };
+    use verona_provider::event::DecodedResponse;
+    use verona_types::BlockIndex;
+
+    use super::*;
+
+    #[test]
+    fn every_finished_block_of_an_interrupted_answer_is_kept_in_order() {
+        let source = MediaSource::Url {
+            url: "https://example.org/figure".into(),
+        };
+        let finished: Vec<ContentBlock> = vec![
+            ReasoningBlock::default().into(),
+            OpaqueBlock::new("anthropic", json!({"type":"redacted_thinking"})).into(),
+            ServerToolCallBlock {
+                provider: "anthropic".into(),
+                id: "srvtoolu_1".into(),
+                name: "web_search".into(),
+                input: json!({}),
+                caller: None,
+            }
+            .into(),
+            ServerToolResultBlock {
+                provider: "anthropic".into(),
+                call_id: "srvtoolu_1".into(),
+                result_type: "web_search_tool_result".into(),
+                content: json!([]),
+                caller: None,
+            }
+            .into(),
+            ContentBlock::text("Found it."),
+            ToolCallBlock::new("toolu_1", "read", json!({})).into(),
+            ToolResultBlock::new("toolu_1", Vec::new()).into(),
+            ImageBlock {
+                source: source.clone(),
+            }
+            .into(),
+            DocumentBlock {
+                source,
+                title: None,
+                context: None,
+                enable_citations: false,
+            }
+            .into(),
+        ];
+        // An unfinished block can stand before a finished one.
+        let mut blocks = finished.clone();
+        blocks.insert(0, ContentBlock::text("Unfin"));
+        blocks.push(ToolCallBlock::new("toolu_2", "read", json!({})).into());
+        let partial = DecodedResponse {
+            incomplete: vec![BlockIndex::FIRST, BlockIndex::new(10)],
+            blocks,
+            ..DecodedResponse::default()
+        };
+        assert_eq!(finished_output(&partial), Item::assistant(finished));
+    }
 }

@@ -27,6 +27,9 @@ conversions to the client protocol.
   request bytes, source map, model config and transformations as objects and
   commits `invocation.prepared`, dispatch intent is committed before the
   request goes out, and a retry resends the frozen bytes (`src/retry.rs`).
+  A frozen request that offers hosted search is replaced once
+  `search_withdrawn` holds. That is checked before each send, and after each
+  command until the answer starts, because an adapter can queue a request.
   After a crash, `recovery::reconcile` records what may have happened in one
   commit and calls no model or tool. A frozen object is read through
   `controls::read_object`, which keeps missing, corrupt and undecodable apart.
@@ -68,6 +71,13 @@ conversions to the client protocol.
   recorded `wire_dialect` and falls back to the adapter id only for an input
   recorded without one.
   ([spec 13.1](../../docs/spec/data-model.md))
+- A request replays provider-bound content only under the `web_search` offer
+  that the content was produced under. `src/scheduler/web_search.rs` keeps an
+  earlier offer, and starts a new epoch when that offer is no longer allowed.
+  A request is never prepared with hosted search in plan mode or against a
+  rule.
+  ([spec 4.3](../../docs/spec/data-model.md#43-epochs-and-the-preamble),
+  [spec 4.5](../../docs/spec/data-model.md#45-provider-bound-content))
 - A tool is recognized by its registered instance or its metadata, as
   `scope_tools::command` does (the advertised name, then `Arc::ptr_eq` against
   `TOOLS`), never by its name alone. Today `tool_info` (`src/scheduler.rs`),

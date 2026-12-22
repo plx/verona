@@ -65,6 +65,12 @@ pub struct Policy {
 
 /// Permit stored by an activation's control grant. Each rule was requested
 /// by the frozen skill and pre-approved by the host for this manifest.
+///
+/// A permit does not read back when one of its rules has a field that [`Rule`]
+/// does not know, so none of its rules apply (#1227). An unknown field beside
+/// `rules` is ignored: [`Policy::include`] applies only rules that the host's
+/// current settings approve too. Adding `deny_unknown_fields` here would
+/// reject the `type` tag and with it every permit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename = "verona_skill_activation")]
 pub struct Permit {

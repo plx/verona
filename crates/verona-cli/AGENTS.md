@@ -26,8 +26,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Validate in clap with library types (bad arguments exit 2). Pass each
   `-c` value (`ConfigOverride` in `crates/verona-cli/src/args.rs`) to
   `Loader::overrides` once.
-- Use `EndpointParser` in `crates/verona-cli/src/args.rs` for HTTP
-  endpoint flags so clap never prints a rejected URL.
+- Use `EndpointParser` for HTTP endpoint flags and `OverrideParser` for
+  `-c`, in the same file, so clap prints no rejected value.
 - Build Tokio runtimes only in `crates/verona-cli/src/runtime.rs`.
   `run`, `serve` and `one_shot` share one claim per process. A second
   claim fails, so inject a test runtime when unit tests drive a command.
@@ -53,8 +53,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 
 - Run binary scenarios, ACP included, in `crates/verona-cli/tests/run.rs`.
   Check `--help` in `crates/verona-cli/src/snapshots/`.
-- Take temporary directories from `tempfile`. Today most files in
-  `crates/verona-cli/tests/` build them by hand (#756).
+- Take temporary directories from `tempfile`.
 - `cargo test -p verona-cli`
 - `cargo clippy -p verona-cli --all-targets -- -D warnings`
 

@@ -10,13 +10,13 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-fn configure(f: &Fixture, settings: &str) {
+pub(super) fn configure(f: &Fixture, settings: &str) {
     let dir = f.root.join("home/config");
     fs::create_dir_all(&dir).expect("create private configuration directory");
     fs::write(dir.join("config.toml"), settings).expect("write private search settings");
 }
 
-fn completed(out: &Output) -> Value {
+pub(super) fn completed(out: &Output) -> Value {
     assert!(
         out.status.success(),
         "{}",
@@ -72,7 +72,7 @@ fn hosted_then_read(result: &Value) -> String {
         )
 }
 
-fn search_tools(request: &Value) -> Vec<&Value> {
+pub(super) fn search_tools(request: &Value) -> Vec<&Value> {
     request["tools"]
         .as_array()
         .expect("declared tools")

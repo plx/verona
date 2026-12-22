@@ -22,16 +22,21 @@ Shared terms and the Types table are in the
 - **Key path**: `KeyPath` (`crates/verona-config/src/layer.rs`), a TOML dotted
   key such as `roles."my role".model`. A `VERONA_*` variable outside
   `RESERVED_ENV_VARS` sets the key its lowercased name spells, with `__`
-  between segments. The CLI parses each `-c` argument as an `Override`
+  between segments, unless a host layer names it in a provider's
+  `credentials.<provider>.env` list. The CLI parses each `-c` argument as an `Override`
   (`ConfigOverride` in `crates/verona-cli/src/args.rs`). The override
   carries its parsed `KeyPath` to `Loader::overrides`, even for quoted keys
   containing `=`.
 - **Section**: a top-level table that one crate owns, registered as a
   `SectionSpec` in `BUILTIN_SECTIONS` or with `Schema::register`
-  (`crates/verona-config/src/schema.rs`). An unknown top-level key only warns.
+  (`crates/verona-config/src/schema.rs`). An unknown top-level key only warns,
+  and so does an unknown key in a table that `SectionSpec::known_keys` lists.
   Owners read a section by its spec with `Config::section`, or with
   `Config::get_section` when the type implements the `Section` trait, as
   `CredentialsConfig` does. `SectionSpec::key` names a key under a section.
+  Its `SectionScope` says which layers it takes effect from: `Any`,
+  `Trusted` (the project and local files only in a trusted checkout) or
+  `HostOnly`.
 - **Profile**: a table under `[profiles.<name>]` that a layer applies after
   its own keys. A `profile=<name>` flag, `Loader::profile` or
   `VERONA_PROFILE` selects it, in that order of precedence

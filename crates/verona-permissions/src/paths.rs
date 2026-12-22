@@ -13,11 +13,29 @@
 //!    Some patterns refuse writes only (such as `.git/` internals). Others
 //!    refuse reads and writes (such as credential files).
 //!
+//! # Every hop
+//!
+//! The policy answers both questions for every hop on the way as well
+//! ([`verona_types::links`], #869): the path as given, each symlink, and
+//! where each one points. So a chain of links that passes through a
+//! protected directory is refused even when it leads back out to an ordinary
+//! file, and so is one that leaves the workspace and returns.
+//!
+//! A symlink may still lead to a root itself or to a directory above one, and
+//! may then lie outside every root, because it is part of another name for
+//! that root. A checkout under `/var/folders` on macOS has its real path under
+//! `/private/var`, and a workspace can be opened through a link to it. A path,
+//! or an absolute link inside the workspace, may use such a name.
+//!
+//! # Missing paths
+//!
 //! [`PathPolicy::check`] also works for a path that does not exist yet, such
 //! as a file a write tool is about to create. It resolves the deepest
 //! ancestor that exists, then appends the remaining components. A dangling
 //! symlink along the way is followed to its target, so a link that points
 //! outside the workspace cannot be used to create a file there.
+//!
+//! # Not a sandbox
 //!
 //! This is a policy check, not a sandbox. The file system can change between
 //! the check and the access, so the OS sandbox (`verona-sandbox`) remains the
@@ -29,10 +47,7 @@ use std::path::{Component, Path, PathBuf};
 
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
-
-/// The most symlinks [`PathPolicy::check`] follows by hand while resolving
-/// one path, matching the usual `SYMLOOP_MAX` of 40.
-const MAX_SYMLINK_HOPS: usize = 40;
+use verona_types::links::{Hop, HopKind, LinkWalk, TooManyLinks};
 
 /// The kind of access a tool wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -93,10 +108,11 @@ impl Protection {
 
 /// A glob pattern for paths that tools must not touch.
 ///
-/// Patterns are matched against the canonical absolute path, so a pattern
-/// that should apply anywhere starts with `**/`, such as `**/.git/**`. An
-/// absolute pattern such as `/etc/**` applies to that location only. `*`
-/// and `?` do not match `/`; `**` matches any number of directories.
+/// Patterns are matched against absolute paths: the canonical path, and each
+/// name the path had on the way there. So a pattern that should apply
+/// anywhere starts with `**/`, such as `**/.git/**`. An absolute pattern such
+/// as `/etc/**` applies to that location only. `*` and `?` do not match `/`;
+/// `**` matches any number of directories.
 ///
 /// A pattern ending in `/**` also protects the directory itself, so that
 /// the directory cannot be renamed or deleted as a whole. A check covers the
@@ -213,26 +229,29 @@ pub enum PathPolicyError {
 }
 
 /// Why [`PathPolicy::check`] refused a path.
+///
+/// The first three name the path that was refused. It is the canonical path,
+/// or a hop on the way to it when the canonical path itself is allowed.
 #[derive(Debug, thiserror::Error)]
 pub enum PathViolation {
-    /// The resolved path is outside the workspace and every allowed root.
+    /// The path is outside the workspace and every allowed root.
     #[error("{path} is outside the workspace")]
     OutsideWorkspace {
-        /// The canonical path.
+        /// The canonical path or the hop.
         path: PathBuf,
     },
-    /// The resolved path is inside a read-only root and a write was asked.
+    /// The path is inside a read-only root and a write was asked.
     #[error("{path} is in a read-only root ({root})")]
     ReadOnlyRoot {
-        /// The canonical path.
+        /// The canonical path or the hop.
         path: PathBuf,
         /// The canonical read-only root that contains it.
         root: PathBuf,
     },
-    /// The resolved path matches a protected pattern for this access.
+    /// The path matches a protected pattern for this access.
     #[error("{access} access to {path} is refused: it matches protected pattern {pattern:?}")]
     Protected {
-        /// The canonical path.
+        /// The canonical path or the hop.
         path: PathBuf,
         /// The access that was asked.
         access: Access,
@@ -256,7 +275,7 @@ pub enum PathViolation {
     /// component is a regular file or a directory is not searchable.
     #[error("cannot resolve {path}")]
     Unresolvable {
-        /// The path being resolved when the error happened.
+        /// The path as given.
         path: PathBuf,
         /// The underlying error.
         #[source]
@@ -278,7 +297,7 @@ pub enum PathViolation {
 ///
 /// let policy = policy();
 /// let path = PathBuf::from("/etc/shadow");
-/// let checked: CheckedPath = CheckedPath { canonical: path, exists: true }; // error: private fields
+/// let checked: CheckedPath = CheckedPath { canonical: path, exists: true, route: vec![] }; // error: private fields
 /// assert!(checked.exists());
 /// ```
 ///
@@ -298,6 +317,7 @@ pub enum PathViolation {
 pub struct CheckedPath {
     canonical: PathBuf,
     exists: bool,
+    route: Vec<PathBuf>,
 }
 
 impl CheckedPath {
@@ -313,6 +333,17 @@ impl CheckedPath {
     #[must_use]
     pub fn exists(&self) -> bool {
         self.exists
+    }
+
+    /// The names the path had on the way to its canonical path, absolute and
+    /// in order, without repeats: the path as given, then the name each
+    /// symlink gave it. It is empty for a path given by its canonical name.
+    ///
+    /// The policy allowed each of them. A permission rule that denies or asks
+    /// must be held against them too, since the policy knows no rules.
+    #[must_use]
+    pub fn route(&self) -> &[PathBuf] {
+        &self.route
     }
 }
 
@@ -495,7 +526,8 @@ impl PathPolicy {
         &self.workspace
     }
 
-    /// Checks whether `access` to `path` is allowed.
+    /// Checks whether `access` to `path` is allowed, at every hop of its
+    /// resolution.
     ///
     /// A relative `path` is taken relative to the workspace root, not the
     /// process's current directory. The path need not exist: see
@@ -506,9 +538,8 @@ impl PathPolicy {
     /// Returns a [`PathViolation`] saying why the access is refused, or why
     /// the path could not be resolved.
     pub fn check(&self, path: &Path, access: Access) -> Result<CheckedPath, PathViolation> {
-        let absolute = self.workspace.join(path);
-        let (canonical, exists) = resolve(&absolute)?;
-        self.check_target(canonical, exists, access)
+        let followed = self.follow(&self.workspace.join(path))?;
+        self.check_followed(followed, access)
     }
 
     /// Authorize a target which may become reachable after an earlier unlink.
@@ -548,61 +579,170 @@ impl PathPolicy {
         {
             return Err(failed);
         }
-        let (real_parent, _) = resolve(parent)?;
-        self.check_target(real_parent.join(suffix), false, access)
+        // Follow the links of the directory that stays, and take what will be
+        // below it as spelled, at each hop.
+        let mut followed = self.follow(parent)?;
+        followed.canonical.push(suffix);
+        followed.exists = false;
+        for hop in &mut followed.hops {
+            hop.rest.push(suffix);
+        }
+        self.check_followed(followed, access)
     }
 
-    fn check_target(
+    /// Follows `path`, an absolute path, from below the root that holds it.
+    fn follow(&self, path: &Path) -> Result<Followed, PathViolation> {
+        follow(path, self.root_of(path).map(|(root, _)| root))
+    }
+
+    /// The root that holds `path` and what it admits: the workspace, or else
+    /// the deepest allowed root.
+    fn root_of(&self, path: &Path) -> Option<(&Path, RootAccess)> {
+        if path.starts_with(&self.workspace) {
+            return Some((&self.workspace, RootAccess::ReadWrite));
+        }
+        self.allowed
+            .iter()
+            .filter(|root| path.starts_with(&root.path))
+            .max_by_key(|root| root.path.components().count())
+            .map(|root| (root.path.as_path(), root.access))
+    }
+
+    fn check_followed(
         &self,
-        canonical: PathBuf,
-        exists: bool,
+        followed: Followed,
         access: Access,
     ) -> Result<CheckedPath, PathViolation> {
-        if !canonical.starts_with(&self.workspace) {
-            let root = self
+        let Followed {
+            canonical,
+            exists,
+            hops,
+        } = followed;
+        // The end comes first: when it is refused, it says the most about why.
+        self.check_boundary(&canonical, access)?;
+        self.check_protection(&canonical, access)?;
+
+        let mut route = Vec::new();
+        for hop in &hops {
+            match hop.kind {
+                HopKind::Link => self.check_link(&hop.path, access)?,
+                HopKind::Spelled | HopKind::Target => {}
+                // The canonical path stands for it.
+                HopKind::Final => continue,
+            }
+            for name in hop.names() {
+                if name != canonical && !route.contains(&name) {
+                    self.check_protection(&name, access)?;
+                    route.push(name);
+                }
+            }
+        }
+        Ok(CheckedPath {
+            canonical,
+            exists,
+            route,
+        })
+    }
+
+    /// Checks the boundary for a symlink on the way: both where `link` is and
+    /// where it leads.
+    ///
+    /// What counts is where the link really leads, not how its target is
+    /// spelled. The target can go through another name for a root, or through
+    /// a link that a `..` then leaves.
+    fn check_link(&self, link: &Path, access: Access) -> Result<(), PathViolation> {
+        // The same walk as for the whole path, and not `canonicalize`, which
+        // on macOS gives up after 32 links and so before the walk does.
+        let leads_to = self.follow(link)?.canonical;
+        let at = self.location(link)?;
+        // A root, or a directory above one, is on the way to that root.
+        let is_the_way = self.workspace.starts_with(&leads_to)
+            || self
                 .allowed
                 .iter()
-                .filter(|root| canonical.starts_with(&root.path))
-                .max_by_key(|root| root.path.components().count())
-                .ok_or_else(|| PathViolation::OutsideWorkspace {
-                    path: canonical.clone(),
-                })?;
-            if !root.access.admits(access) {
-                return Err(PathViolation::ReadOnlyRoot {
-                    path: canonical,
-                    root: root.path.clone(),
-                });
-            }
+                .any(|root| root.path.starts_with(&leads_to));
+        if is_the_way {
+            return match self.root_of(&at) {
+                Some(_) => self.check_boundary(&at, access),
+                None => Ok(()),
+            };
         }
-
-        if !self.exempt_set.is_match(&canonical) {
-            let refused = self
-                .protected_set
-                .matches(&canonical)
-                .into_iter()
-                .map(|glob| &self.protected[self.protected_index[glob]])
-                .find(|p| p.protection.refuses(access));
-            if let Some(protected) = refused {
-                return Err(PathViolation::Protected {
-                    path: canonical,
-                    access,
-                    pattern: protected.pattern.clone(),
-                });
-            }
-        }
-
-        Ok(CheckedPath { canonical, exists })
+        self.check_boundary(&at, access)?;
+        self.check_boundary(&leads_to, access)
     }
+
+    /// Where `link` really is. The walk has already followed every link above
+    /// it, so this differs only where one directory has several spellings
+    /// without links, as letter case gives it on macOS.
+    fn location(&self, link: &Path) -> Result<PathBuf, PathViolation> {
+        let (None, Some(parent), Some(name)) =
+            (self.root_of(link), link.parent(), link.file_name())
+        else {
+            return Ok(link.to_path_buf());
+        };
+        let parent =
+            std::fs::canonicalize(parent).map_err(|source| PathViolation::Unresolvable {
+                path: link.to_path_buf(),
+                source,
+            })?;
+        Ok(parent.join(name))
+    }
+
+    fn check_boundary(&self, path: &Path, access: Access) -> Result<(), PathViolation> {
+        let (root, admitted) =
+            self.root_of(path)
+                .ok_or_else(|| PathViolation::OutsideWorkspace {
+                    path: path.to_path_buf(),
+                })?;
+        if admitted.admits(access) {
+            Ok(())
+        } else {
+            Err(PathViolation::ReadOnlyRoot {
+                path: path.to_path_buf(),
+                root: root.to_path_buf(),
+            })
+        }
+    }
+
+    fn check_protection(&self, path: &Path, access: Access) -> Result<(), PathViolation> {
+        if self.exempt_set.is_match(path) {
+            return Ok(());
+        }
+        let refused = self
+            .protected_set
+            .matches(path)
+            .into_iter()
+            .map(|glob| &self.protected[self.protected_index[glob]])
+            .find(|p| p.protection.refuses(access));
+        match refused {
+            None => Ok(()),
+            Some(protected) => Err(PathViolation::Protected {
+                path: path.to_path_buf(),
+                access,
+                pattern: protected.pattern.clone(),
+            }),
+        }
+    }
+}
+
+/// Where a path leads, and how it gets there.
+struct Followed {
+    canonical: PathBuf,
+    exists: bool,
+    hops: Vec<Hop>,
 }
 
 /// Resolves `path` to a canonical absolute path, whether or not it exists.
 ///
-/// For an existing path this is [`std::fs::canonicalize`]. Otherwise the
-/// deepest existing ancestor is canonicalized and the missing components are
-/// appended. If that ancestor is a dangling symlink, its target is resolved
-/// in turn, up to 40 links. A `..` after the first missing component is
-/// refused, because its meaning would depend on directories that do not
-/// exist yet. Returns the path and whether it existed.
+/// The path is followed one symlink at a time, up to
+/// [`MAX_LINK_HOPS`](verona_types::links::MAX_LINK_HOPS) of them. What exists
+/// of it is canonicalized and the missing components are appended, so a
+/// dangling symlink leads to its target. A `..` after the first missing
+/// component is refused, because its meaning would depend on directories that
+/// do not exist yet. Returns the path and whether it existed.
+///
+/// This says where a path leads, not whether a tool may use it. A policy
+/// checks every hop on the way too, as [`PathPolicy::check`] does.
 ///
 /// A relative `path` is resolved against the process's current directory.
 ///
@@ -611,89 +751,68 @@ impl PathPolicy {
 /// Returns [`PathViolation::ParentOfMissing`], [`PathViolation::SymlinkLoop`],
 /// or [`PathViolation::Unresolvable`].
 pub fn resolve(path: &Path) -> Result<(PathBuf, bool), PathViolation> {
-    resolve_hops(path, path, 0)
+    let followed = if path.is_absolute() {
+        follow(path, None)?
+    } else {
+        let cwd = std::env::current_dir().map_err(|source| PathViolation::Unresolvable {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        follow(&cwd.join(path), None)?
+    };
+    Ok((followed.canonical, followed.exists))
 }
 
-fn resolve_hops(
-    original: &Path,
-    path: &Path,
-    hops: usize,
-) -> Result<(PathBuf, bool), PathViolation> {
-    if hops > MAX_SYMLINK_HOPS {
-        return Err(PathViolation::SymlinkLoop {
-            path: original.to_path_buf(),
-        });
-    }
-    // Rebuilding from components drops `.` and trailing separators. Both
-    // make the OS follow a final symlink, which would hide a dangling link
-    // from the `symlink_metadata` probe below.
-    let normalized: PathBuf = path.components().collect();
-    let path = normalized.as_path();
-    let unresolvable = |at: &Path, source| PathViolation::Unresolvable {
-        path: at.to_path_buf(),
+/// Follows `path`, an absolute path, from below `root` when that holds it.
+fn follow(path: &Path, root: Option<&Path>) -> Result<Followed, PathViolation> {
+    let unresolvable = |source| PathViolation::Unresolvable {
+        path: path.to_path_buf(),
         source,
     };
-
-    for ancestor in path.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            // A relative path ran out of components: resolve from the
-            // current directory.
-            let cwd = std::env::current_dir().map_err(|e| unresolvable(path, e))?;
-            return resolve_hops(original, &cwd.join(path), hops);
+    let mut walk = LinkWalk::new(path, root);
+    while let Some(entry) = walk.entry() {
+        let found = std::fs::symlink_metadata(entry).and_then(|meta| {
+            let target = meta.is_symlink().then(|| std::fs::read_link(entry));
+            Ok((target.transpose()?, meta.is_dir()))
+        });
+        match found {
+            // No directory to leave. Any other name below a file fails when
+            // the walk asks about it.
+            Ok((None, false)) if walk.rest().starts_with("..") => {
+                return Err(unresolvable(io::ErrorKind::NotADirectory.into()));
+            }
+            Ok((target, _)) => {
+                walk.found(target)
+                    .map_err(|TooManyLinks| PathViolation::SymlinkLoop {
+                        path: path.to_path_buf(),
+                    })?;
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => break,
+            // The entry may be a link, and what it leads to is unknown. The
+            // access would fail anyway.
+            Err(err) => return Err(unresolvable(err)),
         }
-        let base = match std::fs::canonicalize(ancestor) {
-            Ok(base) => base,
-            Err(canon_err) => match std::fs::symlink_metadata(ancestor) {
-                // A component is a regular file, or a directory is not
-                // searchable: the access would fail anyway.
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::NotADirectory | io::ErrorKind::PermissionDenied
-                    ) =>
-                {
-                    return Err(unresolvable(ancestor, e));
-                }
-                // Missing, or below a looping symlink (`ELOOP` has no
-                // stable `ErrorKind`): try the next ancestor up. The walk
-                // reaches the link itself, which is followed by hand below.
-                Err(_) => continue,
-                // Present but not resolvable: a dangling or looping symlink
-                // is followed by hand; anything else is an error.
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    let target =
-                        std::fs::read_link(ancestor).map_err(|e| unresolvable(ancestor, e))?;
-                    let parent = ancestor.parent().unwrap_or(ancestor);
-                    let rest = path.strip_prefix(ancestor).unwrap_or(Path::new(""));
-                    let next = parent.join(target).join(rest);
-                    return resolve_hops(original, &next, hops + 1);
-                }
-                Ok(_) => return Err(unresolvable(ancestor, canon_err)),
-            },
-        };
-
-        let exists = ancestor == path;
-        let rest = path.strip_prefix(ancestor).unwrap_or(Path::new(""));
-        let mut resolved = base;
-        for component in rest.components() {
-            match component {
-                Component::Normal(name) => resolved.push(name),
-                Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(PathViolation::ParentOfMissing {
-                        path: original.to_path_buf(),
-                    });
-                }
+    }
+    let walked = walk.finish();
+    // No link is left to follow. This gives a name its stored letter case on
+    // a file system that ignores case.
+    let mut canonical = std::fs::canonicalize(&walked.existing).map_err(unresolvable)?;
+    for component in walked.missing.components() {
+        match component {
+            Component::Normal(name) => canonical.push(name),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(PathViolation::ParentOfMissing {
+                    path: path.to_path_buf(),
+                });
             }
         }
-        return Ok((resolved, exists));
     }
-
-    // Only reached if no ancestor, not even the root, could be found.
-    Err(unresolvable(
-        path,
-        io::Error::new(io::ErrorKind::NotFound, "no ancestor exists"),
-    ))
+    Ok(Followed {
+        canonical,
+        exists: walked.missing.as_os_str().is_empty(),
+        hops: walked.hops,
+    })
 }
 
 #[cfg(test)]
@@ -782,10 +901,34 @@ mod tests {
     #[test]
     fn refuses_a_path_below_a_regular_file() {
         let (_tmp, ws, _) = fixture();
-        let err = policy(&ws)
-            .check(Path::new("src/main.rs/new.rs"), Access::Write)
-            .expect_err("not a directory");
-        assert!(matches!(err, PathViolation::Unresolvable { .. }), "{err}");
+        for path in ["src/main.rs/new.rs", "src/main.rs/..", "src/main.rs/../new"] {
+            let err = policy(&ws)
+                .check(Path::new(path), Access::Write)
+                .expect_err(path);
+            assert!(
+                matches!(
+                    &err,
+                    PathViolation::Unresolvable { source, .. }
+                        if source.kind() == io::ErrorKind::NotADirectory
+                ),
+                "{path}: {err}"
+            );
+        }
+    }
+
+    /// Only an entry that is not there counts as missing. One that cannot be
+    /// looked at may be a link.
+    #[cfg(unix)]
+    #[test]
+    fn refuses_an_entry_it_cannot_look_at() {
+        let (_tmp, ws, _) = fixture();
+        let too_long = "n".repeat(300);
+        for path in [too_long.clone(), format!("{too_long}/new.rs")] {
+            let err = policy(&ws)
+                .check(Path::new(&path), Access::Write)
+                .expect_err("not a name");
+            assert!(matches!(err, PathViolation::Unresolvable { .. }), "{err}");
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -918,10 +1061,24 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_relative_path_resolves_from_the_current_directory() {
+        let cwd = fs::canonicalize(".").expect("canonicalize");
+        assert_eq!(
+            resolve(Path::new("src/../src")).expect("resolves"),
+            (cwd.join("src"), true)
+        );
+        assert_eq!(
+            resolve(Path::new("src/missing/new.rs")).expect("resolves"),
+            (cwd.join("src/missing/new.rs"), false)
+        );
+    }
+
     #[cfg(unix)]
     mod symlinks {
         use super::*;
         use std::os::unix::fs::symlink;
+        use verona_types::links::MAX_LINK_HOPS;
 
         #[test]
         fn refuses_a_symlink_escape() {
@@ -997,6 +1154,427 @@ mod tests {
                 .check(Path::new("innocent"), Access::Write)
                 .expect_err("protected via link");
             assert!(matches!(err, PathViolation::Protected { .. }));
+        }
+
+        /// A link into a protected directory, to a link there that leads
+        /// back out to an ordinary file (#869).
+        #[test]
+        fn refuses_a_chain_through_a_protected_directory() {
+            let (_tmp, ws, _) = fixture();
+            for (dir, chain) in [(".git", "git-chain"), (".ssh", "ssh-chain")] {
+                fs::create_dir_all(ws.join(dir)).expect("mkdir");
+                symlink("../src/main.rs", ws.join(dir).join("out")).expect("symlink out");
+                symlink(Path::new(dir).join("out"), ws.join(chain)).expect("symlink in");
+            }
+            let policy = policy(&ws);
+
+            for (chain, access, pattern) in [
+                ("git-chain", Access::Write, "**/.git/**"),
+                ("ssh-chain", Access::Read, "**/.ssh/**"),
+                ("ssh-chain", Access::Write, "**/.ssh/**"),
+            ] {
+                let err = policy.check(Path::new(chain), access).expect_err(chain);
+                let out = ws.join(pattern.trim_matches(['*', '/'])).join("out");
+                assert!(
+                    matches!(
+                        &err,
+                        PathViolation::Protected { path, pattern: found, .. }
+                            if *path == out && found == pattern
+                    ),
+                    "{chain}: {err}"
+                );
+            }
+            // Git internals are readable, so a read may pass through them.
+            policy
+                .check(Path::new("git-chain"), Access::Read)
+                .expect("read through .git");
+        }
+
+        /// A link out of the workspace to a link that leads back in (#869).
+        #[test]
+        fn refuses_a_chain_that_leaves_the_workspace_and_returns() {
+            let (_tmp, ws, outside) = fixture();
+            symlink(ws.join("src/main.rs"), outside.join("file")).expect("symlink back");
+            symlink(ws.join("src"), outside.join("dir")).expect("symlink back");
+            symlink(outside.join("file"), ws.join("file-chain")).expect("symlink out");
+            symlink(outside.join("dir"), ws.join("dir-chain")).expect("symlink out");
+            // The same for a file that a write would create.
+            symlink(ws.join("src/later.rs"), outside.join("later")).expect("symlink back");
+            symlink(outside.join("later"), ws.join("later-chain")).expect("symlink out");
+            let policy = policy(&ws);
+
+            for (chain, hop) in [
+                ("file-chain", "file"),
+                ("dir-chain", "dir"),
+                ("dir-chain/main.rs", "dir"),
+                ("dir-chain/new.rs", "dir"),
+                ("later-chain", "later"),
+            ] {
+                for access in [Access::Read, Access::Write] {
+                    let err = policy.check(Path::new(chain), access).expect_err(chain);
+                    assert!(
+                        matches!(
+                            &err,
+                            PathViolation::OutsideWorkspace { path } if *path == outside.join(hop)
+                        ),
+                        "{chain}: {err}"
+                    );
+                }
+            }
+        }
+
+        /// Each hop is checked by the full name it gives the file, whichever
+        /// part of that name the pattern is about.
+        #[test]
+        fn checks_the_whole_name_each_link_gives_the_file() {
+            let (_tmp, ws, _) = fixture();
+            fs::create_dir_all(ws.join("kubefiles")).expect("mkdir");
+            fs::write(ws.join("kubefiles/config"), "token").expect("write");
+            symlink("kubefiles", ws.join(".kube")).expect("symlink");
+            symlink(".kube", ws.join("k")).expect("symlink");
+            fs::write(ws.join("dev.txt"), "KEY=1").expect("write");
+            symlink("dev.txt", ws.join(".env")).expect("symlink");
+            fs::create_dir_all(ws.join(".git/hooks")).expect("mkdir");
+            symlink(".git/hooks", ws.join("hooks")).expect("symlink");
+            symlink("hooks/../../dev.txt", ws.join("climb")).expect("symlink");
+            let policy = policy(&ws);
+
+            for (target, access, named) in [
+                // Named by the path as given, though the file is ordinary.
+                (".env", Access::Read, ".env"),
+                (".kube/config", Access::Read, ".kube/config"),
+                // Named only once the first link is followed.
+                ("k/config", Access::Read, ".kube/config"),
+                // Passes through the directory and climbs back out of it.
+                ("climb", Access::Write, ".git/hooks"),
+            ] {
+                let err = policy.check(Path::new(target), access).expect_err(target);
+                assert!(
+                    matches!(
+                        &err,
+                        PathViolation::Protected { path, .. } if *path == ws.join(named)
+                    ),
+                    "{target}: {err}"
+                );
+            }
+            for target in ["dev.txt", "kubefiles/config"] {
+                policy
+                    .check(Path::new(target), Access::Write)
+                    .expect(target);
+            }
+        }
+
+        #[test]
+        fn links_that_stay_inside_the_workspace_still_work() {
+            let (_tmp, ws, _) = fixture();
+            symlink("src", ws.join("alias")).expect("symlink");
+            symlink("alias/main.rs", ws.join("chain")).expect("symlink");
+            symlink(ws.join("alias"), ws.join("absolute")).expect("symlink");
+            // `.env` protects a file of that name, not a directory's contents.
+            fs::create_dir_all(ws.join(".env")).expect("mkdir");
+            fs::write(ws.join(".env/pyvenv.cfg"), "home = /usr").expect("write");
+            symlink(".env", ws.join("venv")).expect("symlink");
+            // Up to the directory above the workspace and back down.
+            symlink("..", ws.join("up")).expect("symlink");
+            let policy = policy(&ws);
+
+            for (target, canonical, route) in [
+                ("src/main.rs", "src/main.rs", vec![]),
+                ("chain", "src/main.rs", vec!["chain", "alias/main.rs"]),
+                (
+                    "absolute/new.rs",
+                    "src/new.rs",
+                    vec!["absolute/new.rs", "alias/new.rs"],
+                ),
+                (
+                    "venv/pyvenv.cfg",
+                    ".env/pyvenv.cfg",
+                    vec!["venv/pyvenv.cfg"],
+                ),
+                (
+                    "up/ws/src/main.rs",
+                    "src/main.rs",
+                    vec!["up/ws/src/main.rs"],
+                ),
+            ] {
+                for access in [Access::Read, Access::Write] {
+                    let checked = policy.check(Path::new(target), access).expect(target);
+                    assert_eq!(checked.canonical(), ws.join(canonical), "{target}");
+                    let route: Vec<_> = route.iter().map(|name| ws.join(name)).collect();
+                    assert_eq!(checked.route(), route, "{target}");
+                }
+            }
+        }
+
+        /// `..` in a link target leaves the directory that a link leads to.
+        /// Read without following that link first, this target would be
+        /// outside the workspace.
+        #[test]
+        fn a_target_that_climbs_out_of_a_link_stays_inside() {
+            let (tmp, ws, _) = fixture();
+            fs::create_dir_all(ws.join("a/b")).expect("mkdir");
+            symlink("a/b", ws.join("deep")).expect("symlink");
+            symlink("deep/../../src", ws.join("climb")).expect("symlink");
+            let checked = policy(&ws)
+                .check(Path::new("climb/main.rs"), Access::Write)
+                .expect("inside");
+            assert_eq!(checked.canonical(), ws.join("src/main.rs"));
+            assert_eq!(
+                checked.route(),
+                [
+                    ws.join("climb/main.rs"),
+                    tmp.path().join("src/main.rs"),
+                    ws.join("deep"),
+                    ws.join("a/b"),
+                ]
+            );
+        }
+
+        /// A root may be reached through links of its own, as `/var` is on
+        /// macOS. Another name for it does not leave it, in the path as given
+        /// or in a link inside it.
+        #[test]
+        fn other_names_for_a_root_are_not_outside_it() {
+            let (tmp, ws, outside) = fixture();
+            let shared = tmp.path().join("shared");
+            fs::create_dir_all(&shared).expect("mkdir");
+            fs::write(shared.join("lib.rs"), "").expect("write");
+            // The workspace itself, a directory above it, and both in a row.
+            symlink(&ws, tmp.path().join("project")).expect("symlink");
+            symlink(tmp.path(), tmp.path().join("var")).expect("symlink");
+            symlink("var/project", tmp.path().join("twice")).expect("symlink");
+            symlink("var/shared", tmp.path().join("shared-too")).expect("symlink");
+            let names = ["project", "var/ws", "var/project", "twice"];
+            for (n, name) in names.iter().enumerate() {
+                let root = tmp.path().join(name);
+                symlink(root.join("src/main.rs"), ws.join(format!("file-{n}"))).expect("symlink");
+                symlink(root.join("src"), ws.join(format!("dir-{n}"))).expect("symlink");
+                symlink(&root, ws.join(format!("root-{n}"))).expect("symlink");
+            }
+            symlink(tmp.path().join("shared-too/lib.rs"), ws.join("lib.rs")).expect("symlink");
+
+            for given in names.iter().copied().chain(["ws"]) {
+                let policy = PathPolicy::builder(tmp.path().join(given))
+                    .allow_root(tmp.path().join("shared-too"), RootAccess::ReadOnly)
+                    .build()
+                    .expect("policy");
+                assert_eq!(policy.workspace(), ws);
+                for n in 0..names.len() {
+                    for (path, canonical) in [
+                        (format!("file-{n}"), "src/main.rs"),
+                        (format!("dir-{n}/main.rs"), "src/main.rs"),
+                        (format!("dir-{n}/new.rs"), "src/new.rs"),
+                        (format!("root-{n}/src/new.rs"), "src/new.rs"),
+                    ] {
+                        let checked = policy.check(Path::new(&path), Access::Write).expect(&path);
+                        assert_eq!(checked.canonical(), ws.join(canonical), "{path}");
+                    }
+                }
+                for name in names {
+                    let path = tmp.path().join(name).join("src/main.rs");
+                    let checked = policy.check(&path, Access::Write).expect(name);
+                    assert_eq!(checked.canonical(), ws.join("src/main.rs"));
+                }
+                policy
+                    .check(Path::new("lib.rs"), Access::Read)
+                    .expect("read the other root");
+                assert!(matches!(
+                    policy.check(Path::new("lib.rs"), Access::Write),
+                    Err(PathViolation::ReadOnlyRoot { .. })
+                ));
+            }
+
+            // Another name for a directory inside the workspace is a link
+            // outside it that leads back in.
+            symlink(ws.join("src"), outside.join("sources")).expect("symlink");
+            symlink(outside.join("sources/main.rs"), ws.join("back")).expect("symlink");
+            let policy = policy(&ws);
+            for path in [ws.join("back"), outside.join("sources/main.rs")] {
+                assert!(
+                    matches!(
+                        policy.check(&path, Access::Read),
+                        Err(PathViolation::OutsideWorkspace { .. })
+                    ),
+                    "{}",
+                    path.display()
+                );
+            }
+        }
+
+        /// A target can be spelled like another name for the workspace and
+        /// still go elsewhere first. So can a path that passes through a
+        /// directory outside and climbs back.
+        #[test]
+        fn refuses_a_detour_spelled_like_the_workspace() {
+            let (tmp, ws, outside) = fixture();
+            symlink(&ws, tmp.path().join("project")).expect("symlink");
+            fs::create_dir_all(outside.join("deep")).expect("mkdir");
+            symlink(outside.join("deep"), tmp.path().join("detour")).expect("symlink");
+            symlink(ws.join("src"), outside.join("project")).expect("symlink");
+            let target = tmp.path().join("detour/../project/main.rs");
+            symlink(&target, ws.join("chain")).expect("symlink");
+            symlink(outside.join("deep"), ws.join("inner")).expect("symlink");
+            symlink("inner/../../ws/src/main.rs", ws.join("climb")).expect("symlink");
+            let policy = policy(&ws);
+
+            for (path, hop) in [
+                ("chain", tmp.path().join("detour")),
+                ("climb", outside.join("deep")),
+                ("inner/../../ws/src/main.rs", outside.join("deep")),
+            ] {
+                assert_eq!(
+                    fs::canonicalize(ws.join(path)).expect("canonicalize"),
+                    ws.join("src/main.rs"),
+                    "{path}"
+                );
+                let err = policy.check(Path::new(path), Access::Read).expect_err(path);
+                assert!(
+                    matches!(&err, PathViolation::OutsideWorkspace { path } if *path == hop),
+                    "{path}: {err}"
+                );
+            }
+        }
+
+        /// macOS itself follows at most 32 links in a path, fewer than the
+        /// walk does. Beyond that, a link is still checked where it leads.
+        #[test]
+        fn a_long_chain_is_still_checked_where_it_leads() {
+            let (_tmp, ws, outside) = fixture();
+            fs::create_dir_all(outside.join("deep")).expect("mkdir");
+            symlink("src", ws.join("hop-1")).expect("symlink");
+            for n in 2..=MAX_LINK_HOPS - 4 {
+                symlink(format!("hop-{}", n - 1), ws.join(format!("hop-{n}"))).expect("symlink");
+            }
+            // No link is outside, and none but `far` leads there.
+            let long = format!("hop-{}", MAX_LINK_HOPS - 4);
+            symlink(format!("{long}/../../outside/deep"), ws.join("far")).expect("symlink");
+            symlink("far/../../ws/src/main.rs", ws.join("climb")).expect("symlink");
+            symlink(format!("{long}/main.rs"), ws.join("near")).expect("symlink");
+            let policy = policy(&ws);
+
+            let err = policy
+                .check(Path::new("climb"), Access::Write)
+                .expect_err("climbs back from outside");
+            assert!(
+                matches!(&err, PathViolation::OutsideWorkspace { path } if *path == outside.join("deep")),
+                "{err}"
+            );
+            let checked = policy
+                .check(Path::new("near"), Access::Write)
+                .expect("stays inside");
+            assert_eq!(checked.canonical(), ws.join("src/main.rs"));
+        }
+
+        /// macOS volumes ignore case by default, so an absolute link can
+        /// spell the workspace in another case without a link to blame.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn another_letter_case_of_the_workspace_is_not_outside_it() {
+            let (tmp, ws, _) = fixture();
+            let upper = tmp.path().join("WS");
+            if !upper.exists() {
+                // A volume that tells case apart has no such spelling.
+                return;
+            }
+            symlink("main.rs", ws.join("src/inner")).expect("symlink");
+            symlink(upper.join("src/inner"), ws.join("chain")).expect("symlink");
+            let checked = policy(&ws)
+                .check(Path::new("chain"), Access::Write)
+                .expect("inside");
+            assert_eq!(checked.canonical(), ws.join("src/main.rs"));
+        }
+
+        /// A link inside an allowed root is a hop there, so its access counts.
+        #[test]
+        fn a_chain_through_a_read_only_root_refuses_writes() {
+            let (_tmp, ws, outside) = fixture();
+            symlink(ws.join("src/main.rs"), outside.join("back")).expect("symlink back");
+            symlink(outside.join("back"), ws.join("chain")).expect("symlink out");
+            // Even one that is only another name for the workspace.
+            symlink(&ws, outside.join("project")).expect("symlink back");
+            symlink(outside.join("project/src/main.rs"), ws.join("named")).expect("symlink out");
+            let policy = |access| {
+                PathPolicy::builder(&ws)
+                    .allow_root(&outside, access)
+                    .build()
+                    .expect("policy")
+            };
+
+            let read_only = policy(RootAccess::ReadOnly);
+            let read = read_only
+                .check(Path::new("chain"), Access::Read)
+                .expect("read");
+            assert_eq!(read.route(), [ws.join("chain"), outside.join("back")]);
+            for (target, hop) in [("chain", "back"), ("named", "project")] {
+                read_only
+                    .check(Path::new(target), Access::Read)
+                    .expect(target);
+                let err = read_only
+                    .check(Path::new(target), Access::Write)
+                    .expect_err(target);
+                assert!(
+                    matches!(&err, PathViolation::ReadOnlyRoot { path, .. } if *path == outside.join(hop)),
+                    "{target}: {err}"
+                );
+                policy(RootAccess::ReadWrite)
+                    .check(Path::new(target), Access::Write)
+                    .expect(target);
+            }
+        }
+
+        /// A patch can replace a file with a directory. The links on the way
+        /// to the file's own directory still count.
+        #[test]
+        fn a_target_after_an_unlink_is_checked_at_every_hop() {
+            let (_tmp, ws, outside) = fixture();
+            for dir in [".git", ".ssh"] {
+                fs::create_dir_all(ws.join(dir)).expect("mkdir");
+                symlink("../src", ws.join(dir).join("out")).expect("symlink out");
+            }
+            symlink(ws.join("src"), outside.join("back")).expect("symlink back");
+            symlink("src", ws.join("alias")).expect("symlink");
+            symlink(".git/out", ws.join("git-chain")).expect("symlink");
+            symlink(outside.join("back"), ws.join("out-chain")).expect("symlink");
+            let policy = policy(&ws);
+            let check = |dir: &str| {
+                let removed = Path::new(dir).join("main.rs");
+                policy.check_after_unlink(&removed.join("new.rs"), &removed, Access::Write)
+            };
+
+            let checked = check("alias").expect("stays inside");
+            assert_eq!(checked.canonical(), ws.join("src/main.rs/new.rs"));
+            assert_eq!(checked.route(), [ws.join("alias/main.rs/new.rs")]);
+            assert!(!checked.exists());
+            assert!(matches!(
+                check("git-chain"),
+                Err(PathViolation::Protected { path, .. })
+                    if path == ws.join(".git/out/main.rs/new.rs")
+            ));
+            assert!(matches!(
+                check("out-chain"),
+                Err(PathViolation::OutsideWorkspace { path }) if path == outside.join("back")
+            ));
+        }
+
+        #[test]
+        fn follows_as_many_links_as_the_limit_and_no_more() {
+            let (_tmp, ws, _) = fixture();
+            symlink("src/main.rs", ws.join("hop-1")).expect("symlink");
+            for n in 2..=MAX_LINK_HOPS + 1 {
+                symlink(format!("hop-{}", n - 1), ws.join(format!("hop-{n}"))).expect("symlink");
+            }
+            let policy = policy(&ws);
+
+            let last = format!("hop-{MAX_LINK_HOPS}");
+            let checked = policy
+                .check(Path::new(&last), Access::Read)
+                .expect("at the limit");
+            assert_eq!(checked.canonical(), ws.join("src/main.rs"));
+            let over = format!("hop-{}", MAX_LINK_HOPS + 1);
+            assert!(matches!(
+                policy.check(Path::new(&over), Access::Read),
+                Err(PathViolation::SymlinkLoop { path }) if path == ws.join(&over)
+            ));
         }
 
         #[test]

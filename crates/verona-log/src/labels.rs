@@ -113,7 +113,7 @@ label!(ProviderLabel);
 label!(ModelLabel);
 
 // Reviewed against the built-in registrations and bundled models of
-// 2026-12-12. Keep names sorted per provider. A refresh grants no approval.
+// 2026-12-22. Keep names sorted per provider. A refresh grants no approval.
 const APPROVED: &[(&str, &[&str])] = &[
     (
         ProviderId::ANTHROPIC,
@@ -131,9 +131,11 @@ const APPROVED: &[(&str, &[&str])] = &[
             "claude-opus-4-8",
             "claude-opus-5",
             "claude-opus-5-5",
+            "claude-opus-5-6",
             "claude-sonnet-4-6",
             "claude-sonnet-5",
             "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
         ],
     ),
     (

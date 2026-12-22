@@ -590,8 +590,10 @@ pub enum Durable {
         /// The goal's text.
         goal: String,
     },
-    /// A scope attempt closed. When a transition closes several attempts at
-    /// once, each closure is its own journal event and its own client event.
+    /// A scope attempt closed. Sent only when a context transition closes
+    /// exactly one attempt and opens none. A transition that closes several
+    /// attempts, or closes one and opens another, is one journal event and
+    /// sends no `scope_closed` or `scope_entered`.
     ScopeClosed {
         /// The attempt's scope.
         #[cfg_attr(test, ts(as = "String"))]

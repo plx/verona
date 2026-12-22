@@ -447,10 +447,7 @@ pub(crate) fn stale_error(target: &Target, error: &StaleFile) -> ToolError {
 
 /// The error for text the file's encoding cannot hold.
 pub(crate) fn encode_error(target: &Target, error: &text::EncodeError) -> ToolError {
-    ToolError::failed(format!(
-        "{} was not changed: {error}. The file keeps its encoding when it is written, so use only characters that encoding has.",
-        target.display
-    ))
+    ToolError::failed(text::encode_refusal(&target.display, error))
 }
 
 /// Lowers an environment error to a tool error. `action` is what the tool

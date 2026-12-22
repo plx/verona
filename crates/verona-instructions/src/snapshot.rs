@@ -276,7 +276,7 @@ impl InstructionLoader {
 
     /// Include the supplied host-level Claude and Codex instruction roots.
     /// The home directory in `homes` is also where a leading `~` in an `@`
-    /// import points; without one, such imports are ignored.
+    /// import points; without one, such imports are skipped.
     #[must_use]
     pub fn with_harness_homes(mut self, homes: crate::layouts::HarnessHomes) -> Self {
         self.harness_homes = homes;

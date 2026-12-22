@@ -32,6 +32,7 @@ tempfile = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio-util = { workspace = true }
+verona-testkit = { workspace = true }
 
 [lints]
 workspace = true

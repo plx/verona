@@ -20,6 +20,7 @@ fn reference_matches_the_registered_sections() {
     for section in Schema::builtin().sections() {
         let scope = match section.scope {
             SectionScope::Any => "All",
+            SectionScope::Trusted => "Host and trusted checkout",
             SectionScope::HostOnly => "Host only",
         };
         writeln!(

@@ -251,6 +251,112 @@ fn unknown_keys_warn_and_do_not_fail() {
 }
 
 #[test]
+fn a_provider_key_variable_stays_out_of_the_configuration() {
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let dir = tmp.path();
+    let file = dir.join("host.toml");
+    let vars = [
+        ("VERONA_LAB_KEY", "sentinel"),
+        ("VERONA_LAB____KEY", "sentinel"),
+        ("VERONA_SANDBOX", "sentinel"),
+        ("VERONA_ROLES__MAIN__ENV", "kept"),
+        ("VERONA_SURPRISE", "1"),
+    ];
+    let list = "env = ['VERONA_LAB_KEY', 'VERONA_LAB____KEY', 'VERONA_SANDBOX']";
+    let declared = format!("[credentials.lab]\n{list}\n");
+    let base = Loader::new().project_root(dir);
+    let user = |text: &str| {
+        write(&file, text);
+        base.clone().user_file(&file)
+    };
+    let check = |loader: Loader, from: &str| {
+        let config = loader.load().unwrap_or_else(|e| panic!("{from}: {e}"));
+        let warnings: Vec<String> = config.warnings().iter().map(ToString::to_string).collect();
+        assert!(
+            matches!(warnings.as_slice(), [one] if one.contains("`surprise`")),
+            "{from}: {warnings:?}"
+        );
+        let host = config.host_settings().expect("host settings");
+        assert!(
+            !format!("{config:?}{host:?}").contains("sentinel"),
+            "{from}"
+        );
+        assert_eq!(
+            config.get(&key("roles.main.env")),
+            Some(&Value::from("kept")),
+            "{from}"
+        );
+    };
+
+    check(user(&declared).env(vars), "the user file");
+    let personal = dir.join("personal.toml");
+    write(&personal, &declared);
+    check(
+        base.clone().personal_file(&personal).env(vars),
+        "the personal file",
+    );
+    let assignment = "['VERONA_LAB_KEY', 'VERONA_LAB____KEY', 'VERONA_SANDBOX']";
+    check(
+        base.clone()
+            .env(vars)
+            .env([("VERONA_CREDENTIALS__LAB__ENV", assignment)]),
+        "the environment",
+    );
+    check(
+        base.clone()
+            .env(vars)
+            .flag(format!("credentials.lab.env={assignment}")),
+        "a flag",
+    );
+    check(
+        user(&declared)
+            .env(vars)
+            .flag("credentials.lab.env=['OTHER_KEY']"),
+        "a list that a flag replaces",
+    );
+    let profile = format!("[profiles.work.credentials.lab]\n{list}\n");
+    check(user(&profile).env(vars), "a profile that is not selected");
+    check(
+        user(&profile).env(vars).profile("work"),
+        "the selected profile",
+    );
+}
+
+#[test]
+fn a_provider_key_named_without_a_list_stays_out_too() {
+    let config = Loader::new()
+        .flag("credentials.lab.env=VERONA_LAB_KEY")
+        .env([("VERONA_LAB_KEY", "sentinel")])
+        .load()
+        .expect("the owner of the section checks its shape");
+    assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+    assert_eq!(config.get(&key("lab_key")), None);
+}
+
+#[test]
+fn a_repository_cannot_switch_off_a_variable_by_naming_it_as_a_provider_key() {
+    for path in [project_file, local_file] {
+        let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+        let file = path(tmp.path());
+        write(
+            &file,
+            "[credentials.lab]\nenv = ['VERONA_SANDBOX__ENABLED']\n",
+        );
+        let config = Loader::new()
+            .project_root(tmp.path())
+            .env([("VERONA_SANDBOX__ENABLED", "true")])
+            .load()
+            .expect("loads");
+        assert_eq!(
+            config.get(&SANDBOX.key(["enabled"])),
+            Some(&Value::from(true)),
+            "{}",
+            file.display()
+        );
+    }
+}
+
+#[test]
 fn host_only_sections_are_known() {
     let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let user = tmp.path().join("user.toml");
@@ -370,6 +476,54 @@ fn a_host_only_section_warns_in_the_project_file_and_not_in_the_user_file() {
     // Without the project file, the user file's [sandbox] does not warn.
     let config = Loader::new().user_file(&user).load().expect("loads");
     assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+}
+
+#[test]
+fn an_unknown_key_in_a_section_read_key_by_key_warns_from_every_layer() {
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let dir = tmp.path();
+    let user = dir.join("user.toml");
+    write(
+        &user,
+        "[checks]\nafter_edit = 'make'\nafter_edti = 'make'\n\
+         [profiles.lab.prompt_cache]\nttl = '1h'\n",
+    );
+    write(
+        &project_file(dir),
+        "[mcp]\nservers = {}\nserver = 1\n\
+         [decision]\nrules = []\nshadwo = {}\n\
+         [decision.subq]\ntimeout_ms = 1\nmax_attempts = 1\nretries = 1\n",
+    );
+    let config = Loader::new()
+        .user_file(&user)
+        .project_root(dir)
+        .profile("lab")
+        .env([("VERONA_DECISION__JEV__RETRIES", "1")])
+        .flag("prompt_cache={anthropic_ttl='1h', key='private-sentinel'}")
+        .load()
+        .expect("unknown keys do not fail");
+    let (user, project) = (user.display(), project_file(dir));
+    let project = project.display();
+    let warnings: Vec<String> = config.warnings().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        warnings,
+        [
+            format!("{user}:3:1 (user layer): unknown configuration key `checks.after_edti`"),
+            format!("{user}:5:1 (user layer): unknown configuration key `prompt_cache.ttl`"),
+            format!("{project}:6:1 (project layer): unknown configuration key `decision.shadwo`"),
+            format!(
+                "{project}:10:1 (project layer): unknown configuration key `decision.subq.retries`"
+            ),
+            format!("{project}:3:1 (project layer): unknown configuration key `mcp.server`"),
+            "environment variable VERONA_DECISION__JEV__RETRIES (env layer): \
+             unknown configuration key `decision.jev.retries`"
+                .to_owned(),
+            "command-line overrides (flags layer): unknown configuration key `prompt_cache.key`"
+                .to_owned(),
+        ]
+    );
+    // The value is kept, as it is for an unknown section.
+    assert_eq!(config.get(&key("mcp.server")), Some(&Value::from(1)));
 }
 
 #[test]
@@ -533,6 +687,60 @@ fn ordinary_section_errors_keep_the_deserializer_detail() {
     let message = error.to_string();
     assert!(message.contains("sandbox.enabled=maybe"), "{message}");
     assert!(message.contains("expected a boolean"), "{message}");
+
+    // The same setting in a profile is still the only one in its argument.
+    let flag = "profiles.lab.sandbox.enabled=maybe";
+    let config = Loader::new().flag("profile=lab").flag(flag).load().unwrap();
+    let error = config
+        .section::<std::collections::BTreeMap<String, bool>>(&SANDBOX)
+        .expect_err("enabled must be a boolean");
+    assert!(error.to_string().contains(flag), "{error}");
+}
+
+#[test]
+fn unknown_keys_keep_the_layer_without_the_override_value() {
+    let check = |key: &str, message: String, debug: String| {
+        assert!(message.contains(&format!("key `{key}`")), "{message}");
+        assert!(message.contains("(flags layer)"), "{message}");
+        assert!(!message.contains("private-sentinel"), "{message}");
+        assert!(!debug.contains("private-sentinel"), "{debug}");
+    };
+    for flag in [
+        "mystery=private-sentinel",
+        "mystery.inner=private-sentinel",
+        "mystery={inner='private-sentinel'}",
+    ] {
+        let config = Loader::new().flag(flag).load().expect("loads");
+        let [warning] = config.warnings() else {
+            panic!("{:?}", config.warnings());
+        };
+        check("mystery", warning.to_string(), format!("{warning:?}"));
+    }
+    for (flag, at) in [
+        ("permissions.api=private-sentinel", "permissions.api"),
+        ("permissions.api.inner=private-sentinel", "permissions.api"),
+        ("permissions={api='private-sentinel'}", "permissions.api"),
+        // The key above it is known, but takes no table.
+        (
+            "permissions.max_turns.api=private-sentinel",
+            "permissions.max_turns",
+        ),
+        // The unknown key is inside a list, or beside the wrong value.
+        (
+            "permissions.max_turns=[{api='private-sentinel'}]",
+            "permissions.max_turns",
+        ),
+        (
+            "permissions={max_turns='lots', other='private-sentinel'}",
+            "permissions.max_turns",
+        ),
+    ] {
+        let config = Loader::new().flag(flag).load().expect("loads");
+        let error = config
+            .get_section::<Permissions>()
+            .expect_err("the section is invalid");
+        check(at, error.to_string(), format!("{error:?}"));
+    }
 }
 
 #[test]

@@ -200,7 +200,18 @@ verona run --output-schema count.schema.json "Count the integration tests."
 
 The default output is the validated JSON value. With `-o json`, the result envelope includes that value in `structured_output`. With `-o stream-json`, the event stream includes every model attempt and the process exit code reports whether the run met the contract. Verona uses native structured output for supported model and schema combinations. The engine checks every final answer against the original schema, including constraints enforced locally. A mismatch allows up to two correction requests within the run's iteration limit. Set `--schema-retries 0` to validate once. An exhausted run exits with code 1. The text and JSON result formats only publish a final value after it passes validation.
 
-Choose another configured role with `--role`, override the model on its selected provider with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
+Choose another configured role with `--role`, override its model with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
+
+`--model` takes the model's id alone, such as `gpt-6.2-astra`, not the `openai/gpt-6.2-astra` form that `verona models list` prints. Verona uses the first provider in the role's priority order that has the model in the catalog and can serve the role with it. If each of those providers is refused, the error gives every reason, such as a missing key.
+
+If the catalog lists the model under none of the providers in the order, a role with requirements, such as `main`, refuses it, and a role without requirements sends it to the first available provider. The refusal says which case applies:
+
+- You passed a provider and an id that the catalog has together. The error gives the id to pass alone.
+- The catalog does not know the model. `verona models refresh` may add it.
+- Providers outside the order have the model. The error names those that Verona has a transport for.
+- Verona has no transport for any provider that has the model. A refreshed catalog lists many such providers.
+
+Without `--model`, Verona tries each provider in the order with the model that the configuration names for the role, and then does the same for the roles it falls back to. If no provider can serve the role, the error gives the reason for each one it tried, such as a model that the catalog does not know. It mentions a missing key only for a provider that could serve the role with one.
 
 Verona removes its built-in provider credential variables and configured credential-variable aliases from child commands. Tool output, including structured results and spilled text, is checked for known provider credentials before it enters the journal or the next model request. Log sinks replace those values with `[REDACTED]`.
 
@@ -267,7 +278,7 @@ The epoch stores the registered alternatives. Each invocation’s `model_config_
 
 Verona checks each tool call’s arguments against the input schema that invocation presented, including any model-specific variant, before hooks, permission rules or the tool see them. It repairs strings that hold a JSON object or array, a number, or `true` or `false`, and it drops `null` from optional properties. A repair is kept only when the repaired arguments then pass. The tool runs with the repaired arguments, the model reads a note about the repairs ahead of the tool’s output, and the operation’s authorization lists each repair in `argument_repairs`. Each entry gives the repaired location as a JSON Pointer in `pointer` and the fix in `kind`: `parsed_json_string`, `number_from_string`, `boolean_from_string` or `dropped_null`. The list records no argument values. Verona refuses arguments that still fail without running the tool. The model reads `<tool> was not run:` followed by the reason: where each problem is and what was expected there. A `before_tool` hook that rewrites the arguments is checked again without repairs. An invalid rewrite refuses the call the same way, and the reason names the hook. Scope tools check their own arguments. When an MCP server sends a schema that Verona cannot compile, the call runs unchecked and the authorization records why in `argument_validation_skipped`.
 
-The wording of a call that Verona refuses before it runs depends on the cause. A call refused by a permission decision reads `Permission denied for <tool>: <reason>`. Permission decisions are a deny rule, the permission mode, a declined or interrupted approval, and a change to the permission mode or session controls while a call awaits approval or dispatch. They also include shell network rules and approvals, plan approval, a parent session’s restriction, and a path outside the workspace roots, in a read-only root, matching a protected path or refused by the execution environment. A diagnostic report on a workspace file that the read rules or path policy withhold is one too. Any other refusal reads `<tool> was not run: <reason>`, because no permission would let the call run. Such refusals include an unknown tool and a tool this epoch, invocation or script does not offer. They also include an MCP tool that was removed or changed, a deferred tool that was not loaded, and arguments that do not match the schema. A `before_tool` hook’s refusal, a path or patch that cannot be resolved or parsed, and calls in a response in an order Verona cannot run are refused this way as well. So is an allowed call whose remembered approval could not be saved. In both cases the operation’s authorization and its result record only the reason, in `denial`. Scope tools word their own refusals.
+The wording of a call that Verona refuses before it runs depends on the cause. A call refused by a permission decision reads `Permission denied for <tool>: <reason>`. Permission decisions are a deny rule, the permission mode, a declined or interrupted approval, and a change to the permission mode or session controls while a call awaits approval or dispatch. They also include shell network rules and approvals, plan approval, a parent session’s restriction, and a path outside the workspace roots, in a read-only root, matching a protected path or refused by the execution environment. That holds for [every hop of a chain of symbolic links](#where-the-file-tools-may-go). A diagnostic report on a workspace file that the read rules or path policy withhold is one too. Any other refusal reads `<tool> was not run: <reason>`, because no permission would let the call run. Such refusals include an unknown tool and a tool this epoch, invocation or script does not offer. They also include an MCP tool that was removed or changed, a deferred tool that was not loaded, and arguments that do not match the schema. A `before_tool` hook’s refusal, a path or patch that cannot be resolved or parsed, and calls in a response in an order Verona cannot run are refused this way as well. So is an allowed call whose remembered approval could not be saved. In both cases the operation’s authorization and its result record only the reason, in `denial`. Scope tools word their own refusals.
 
 ## Read a web page
 
@@ -353,7 +364,8 @@ outstanding and how close the next request is to the selected model's input
 budget. The status reads `fits` below 80% and `soft` from that threshold
 through the budget. Without catalog limits it reads `unmeasured`. The status
 updates when those facts change. A transport retry uses the same frozen
-request. A finish proposal records the evidence the model saw.
+request, unless it offers [hosted search](configuration.md#web-search) that
+is no longer allowed. A finish proposal records the evidence the model saw.
 
 When a scope result selects a trace, subsequent requests show its archived
 calls and observations in their original order. The source map links native
@@ -505,7 +517,7 @@ verona sessions resume "$SESSION_ID" --prompt "Continue reviewing the release no
 printf '%s\n' 'Summarize the remaining work.' | verona sessions resume --latest --json
 ```
 
-A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
+A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. A session whose model was chosen with `--model`, or later by a client, can use only the provider recorded with that choice. Any other session can use each provider in its recorded priority order. If no provider that it can use has a key, the error says which environment variables and other sources Verona checked. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
 
 ## Confine the local shell
 
@@ -658,7 +670,7 @@ let context = ToolContext::new(operation)
     .with_environment(EnvironmentHandle::new(env));
 ```
 
-For a micro-VM, select `Runtime::Microsandbox { executable, home }` with the absolute `msb` path and an existing private `MSB_HOME` containing the image. On macOS, use a short home path to leave room for Unix socket names. For Docker, use the local daemon socket path without a URL prefix. Keep executables, sockets and runtime state outside the workspace. When the host configures custom provider credential aliases, pass the resulting `SecretEnvironment` to `with_secret_environment`.
+For a micro-VM, select `Runtime::Microsandbox { executable, home }` with the absolute `msb` path and an existing private `MSB_HOME` containing the image. Verona runs `msb` without your registry credentials, so that home must hold an image that was pulled without credentials or imported with `msb load`, for example from `docker save`. [Test the container and micro-VM backends](#test-the-container-and-micro-vm-backends) shows how Linux CI prepares its image. On macOS, use a short home path to leave room for Unix socket names. For Docker, use the local daemon socket path without a URL prefix. Keep executables, sockets and runtime state outside the workspace. When the host configures custom provider credential aliases, pass the resulting `SecretEnvironment` to `with_secret_environment`.
 
 Each command gets a fresh guest with external networking and image pulls disabled. Verona mounts the entire workspace **read-write** at its canonical path. A guest can change any mounted file, including hidden files. Use a dedicated project directory with no sensitive files or host sockets. The root must be a UTF-8 directory other than `/` and cannot contain commas, colons, double quotes or line breaks. Host file tools and guests see the same writes immediately. Only mounted files persist between commands. Concurrent commands share these files, so use separate worktrees for independent edits.
 
@@ -666,7 +678,54 @@ Docker uses the calling process's effective UID and GID by default so commands c
 
 Startup counts toward the command timeout. Verona finishes any pending guest creation before removing it and waits for removal on cancellation. If removal fails, Verona retries the removal once. For Docker, a fresh check can also confirm that the guest is gone after a lost reply. An unconfirmed cleanup reports the guest name. Cleanup can therefore take longer than the timeout. Dropping the call requests cleanup on the running Tokio runtime. Keep it alive to finish. An unavailable runtime fails the call. No command falls back to the host.
 
+### Test the container and micro-VM backends
+
 The [end-to-end tests](../crates/verona-tools-fs/tests/mounted.rs) use Docker CLI 29.8.2 or [microsandbox 0.9.0-rc.2](https://github.com/superradcompany/microsandbox/releases/tag/v0.9.0-rc.2) and a local `alpine:3.20` image in each runtime. Linux CI runs both tests, the microsandbox one on a runner with KVM enabled. GitHub's Apple Silicon runners cannot run nested virtual machines, so neither test runs in macOS CI. For Docker, set `VERONA_TEST_DOCKER` and `VERONA_TEST_DOCKER_SOCKET`. To use a preloaded Alpine digest like the one in Linux CI, also set `VERONA_TEST_DOCKER_IMAGE` to the image reference. Linux CI pulls its pinned digest through Google's Docker Hub mirror, `mirror.gcr.io`, so Docker Hub's limits on anonymous pulls cannot fail the job. For microsandbox, set `VERONA_TEST_MSB` and `VERONA_TEST_MSB_HOME`. Verona runs `msb` with a fresh home directory and no registry credentials, so `msb` only serves it an image that was pulled without credentials or imported with `msb load`. Linux CI imports the Docker step's pinned digest with `docker save` and `msb load --tag alpine:3.20`. Run both with `cargo test --locked -p verona-tools-fs --test mounted -- --ignored --test-threads=1`. Append the test name `docker` or `microsandbox` to exercise one runtime.
+
+## Where the file tools may go
+
+The built-in file tools work inside the workspace roots, and the shell tool
+starts its commands there. Some paths inside the roots are protected as well.
+The tools can read `.git/` but not write to it. They can neither read nor
+write common credential files, such as `.env`, `*.pem` and anything under
+`.ssh/`. Shared templates such as `.env.example` are not protected.
+
+A symbolic link cannot lead a tool around these limits. Verona follows the
+links in a path one at a time and checks each name the path has on the way:
+the path as written, the name each link gives it, and the file it finally
+leads to. It also checks where each link is and where it leads. So Verona
+refuses all of these:
+
+- A link to a protected file or to a file outside the workspace.
+- A chain of links that passes through a protected path, even when it leads
+  back out to an ordinary file. If `notes` is a link to `.ssh/notes`, and that
+  is a link to `docs/notes.txt`, the tools can neither read nor write `notes`.
+  Through `.git/`, only a write is refused, because the tools can read
+  `.git/`.
+- A chain of links that leaves the workspace and returns, even though the file
+  is in the workspace.
+- A link that has a protected name itself, such as a `.env` that is a link to
+  `config/dev.txt`.
+- A path that goes through more than 40 links, such as a loop of links.
+
+A deny or ask rule for a path applies in the same way, when it matches any
+name the path has on the way. An allow rule has to match the path as written
+and the file it leads to, and says nothing about the names in between.
+
+Links that stay inside the workspace, and out of its protected paths, work.
+So does a workspace that you open through a link, and an absolute link that
+uses another name for the workspace. On macOS, for example, `/var/folders`
+and `/private/var/folders` are the same directory.
+
+The refusal names the path that is off limits, which can be one on the way
+rather than the one the agent asked for. If you want the agent to use the
+file, make the link point straight at it or have the agent use its real path.
+Some build tools keep a tree of links outside the workspace that lead back to
+its source files. Name the source files themselves instead.
+
+This is a check by Verona's own tools, not a sandbox. It sees the links as
+they are at that moment, and commands that the shell tool runs do not go
+through it. [Confine the local shell](#confine-the-local-shell) for that.
 
 ## Keep the agent away from files
 
@@ -746,8 +805,7 @@ headline. Inspection also shows the check output in the narrative and result.
 For older records without that evidence,
 Verona uses the stored media type. Mixed content and unrecognized fields
 stay visible in their stored form. Add `--json` to retain the original scope
-strings, including serialized content items. Context estimates still use the
-recorded projection.
+strings, including serialized content items.
 
 These views default to the most recently used session in the project. Supply `--session` to choose another session or `-C` to locate the project from another directory. The example commands assume `verona` is on your `PATH`. For a local build, use `./target/debug/verona`.
 
@@ -800,6 +858,8 @@ Invocation comparisons search all sessions in the project unless you supply `--s
 The inspector reads an existing store using the same project identity and storage roots as the engine. To inspect a store created under a custom `VERONA_HOME`, use the same setting. [Configuration](configuration.md) · [Supported platforms](platforms.md)
 
 Context inspection uses the last received invocation’s model in the displayed epoch. For recognized OpenAI and versioned Claude models, `verona inspect context --json` names the tokenizer family and reports offline text estimates plus estimated message framing. Claude uses the pinned ctok reconstruction for its 3.x–4.6, 4.7 and 4.8-or-newer families. The estimator removes the provider’s fixed per-message frame from each text fragment. Newer Claude versions share the 4.8 approximation. Unmapped model names and sessions without an observed model use the heuristic.
+
+Each entry's estimate counts what the entry adds to a request. A scope result counts as the message, tool result or replayed trace that the model receives, or as the line that reports the closure when no result was stored. A tool result includes the notice that marks its output as untrusted. If no request can carry the recorded entries, the view counts the stored content of each entry instead and gives the reason, in JSON as `preparation_error`.
 
 ### Preview a request from Rust
 
@@ -974,7 +1034,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"version"
 
 Use `verona serve --socket "$XDG_RUNTIME_DIR/verona.sock"` on Unix for multiple same-user connections. Supply an existing parent directory. Each client initializes its own connection. A running turn continues when a socket client disconnects, and another client can subscribe, catch up, and answer a pending approval. Initialization and read-only replay work without provider credentials. The first request to open a writer loads the project's host configuration, registered commands, tools and configured provider credentials, and starts configured MCP servers. Opens that arrive while this runs wait for it and share its result. If it fails, they report the error, and the next open loads everything again, so you can fix the cause without restarting the server. A successful load is used until the server stops. Restart the server to reload it. [Wire methods and frame examples](protocol.md)
 
-Closing stdio, sending SIGTERM on Unix, or pressing Ctrl-C stops the server. It interrupts active turns, waits for their writers, and releases the socket. A later server can replay or resume the sessions. Normal EOF and SIGTERM exit with code 0, Ctrl-C with code 130, and a transport or startup failure with code 1.
+Closing stdio, sending SIGTERM on Unix, or pressing Ctrl-C stops the server. It interrupts active turns, waits for their writers, and releases the socket. It kills a credential helper that is still running. A later server can replay or resume the sessions. Normal EOF and SIGTERM exit with code 0, Ctrl-C with code 130, and a transport or startup failure with code 1.
 
 ### Use Verona from an ACP editor
 
@@ -1053,6 +1113,49 @@ Use `verona commands list` for the detailed command report. A command's
 answer stays separate from the log. The usual log level, `--quiet` and
 `--log-file` also apply to these warnings. Only an eligible development
 terminal can reveal a private path, as described below.
+
+Verona also logs these settings, which it loads but does not use:
+
+- a top-level configuration key that no section claims, including one from
+  a `VERONA_*` variable or a `-c` option
+- an unknown key in `[checks]`, `[prompt_cache]`, `[mcp]` or `[decision]`
+  ([Unknown keys](configuration.md#unknown-keys) lists the sections where one
+  is an error)
+- a `VERONA_*` variable whose name is not a valid key
+- a [host-only section](configuration.md#host-only-sections) in the project
+  or checkout-local file
+
+`verona run` and `verona sessions resume` log these before the session
+starts. `verona serve` loads its configuration when a client first opens a
+session, so it logs them then. If that open fails, a later one repeats none
+of them. The log names the layer, such as `project` or `env`, and the
+host-only section. It hides an unknown key or variable name. Run
+`verona config validate` with the same `-C` and `-c` options to see each
+name and where it is set. Use it too when startup fails, because a failure
+before logging starts leaves these warnings out.
+
+Verona also logs each instruction file that a new session skips or cuts:
+
+- an `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md` file that Verona cannot
+  read
+- an [`@` import](configuration.md#instruction-files-and-imports) that is
+  missing, cyclic, too deep, too large or outside the allowed directories, or
+  that starts with `~` when Verona has no home directory
+- a file that the 32 KiB cap on instructions cuts short or leaves out
+
+`verona run` logs these before the session starts. `verona serve` loads the
+files when a client first starts or resumes a session, so it logs them then.
+
+A session records its instructions when it starts. `verona sessions resume`
+uses that record and reads no instruction files, so it logs these only for a
+session without one. To use a file you have fixed, start a new session. With
+`verona serve`, restart the server first, because it keeps the files it
+loaded until it stops.
+
+The log gives the scope, `user` or `project`, and for a cut file its size and
+the bytes kept. It hides the path and the reason. Run `verona doctor` with
+the same `-C` and `-c` options to see both. An `@name` in the plain text of
+`CLAUDE.md` counts as an import. Write it in backticks if it is not one.
 
 `serve --stdio` reserves standard output for protocol frames. Unix socket
 disconnects can produce warnings before the first session starts. The

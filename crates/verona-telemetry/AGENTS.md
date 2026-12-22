@@ -51,8 +51,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Use fresh processes for global setup, as in
   `crates/verona-telemetry/tests/global_init.rs`. Otherwise use
   `LogConfig::build_with_writer`.
-- Take temporary directories from `tempfile`. Today two tests in
-  `crates/verona-telemetry/src/init.rs` build them by hand (#756).
+- Take temporary directories from `tempfile`.
 - `cargo test -p verona-telemetry`
 - `cargo clippy -p verona-telemetry --all-targets -- -D warnings`
 

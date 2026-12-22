@@ -1,5 +1,6 @@
 //! Scope placement across a real engine journal and Messages requests (#392).
 
+mod costs;
 mod dialect;
 
 use std::sync::Arc;

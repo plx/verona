@@ -36,7 +36,8 @@ to `verona-exec`.
   `--cap-drop=ALL` and `no-new-privileges`. A change here passes the Docker
   test that only CI's Linux job runs:
   `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`.
-  No CI job runs the `microsandbox` test.
+  CI's `Micro-VM file and shell tools` job runs the `microsandbox` test in
+  the same file.
 - `LoginSnapshot` is journaled and holds only variable names and a
   `LoginCaptureDigest`. The owner-only store in `src/login/private.rs`
   verifies the digest over the version prefix, session id, primary root

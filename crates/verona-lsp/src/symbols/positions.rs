@@ -35,7 +35,7 @@ pub(super) async fn outline(client: &Client, uri: &Uri) -> Result<Vec<Symbol>, T
     let response = client
         .request::<DocumentSymbolRequest>(params)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(unavailable)?;
     let mut result = Vec::new();
     match response {
         Some(DocumentSymbolResponse::Nested(symbols)) => flatten(symbols, &mut result),
