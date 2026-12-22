@@ -50,7 +50,9 @@ pub enum Runtime {
     Microsandbox {
         /// Native `msb` executable.
         executable: PathBuf,
-        /// Existing local `MSB_HOME` directory, outside the workspace.
+        /// Existing local `MSB_HOME` directory, outside the workspace. Its
+        /// image must be pulled without registry credentials or imported with
+        /// `msb load`, because Verona runs `msb` without credentials.
         home: PathBuf,
     },
 }
