@@ -3,11 +3,15 @@
 mod approval_timeout;
 #[path = "catalog_resume.rs"]
 pub(super) mod catalog_resume;
+#[path = "edit_epoch.rs"]
+mod edit_epoch;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "sandbox/network.rs"]
 mod egress_sandbox;
 #[path = "mcp_elicitation.rs"]
 mod elicitation;
+#[path = "interrupted_answer.rs"]
+mod interrupted_answer;
 #[path = "mcp_provenance.rs"]
 mod mcp_provenance;
 #[path = "missing_instructions.rs"]
@@ -43,7 +47,7 @@ use tokio::{
     time::timeout,
 };
 
-const DEADLINE: Duration = Duration::from_secs(20);
+pub(super) const DEADLINE: Duration = Duration::from_secs(20);
 
 struct Client<R, W> {
     input: W,
@@ -413,13 +417,13 @@ async fn delayed_provider() -> MockServer {
 }
 
 #[cfg(unix)]
-fn signal(child: &Child, name: &str) {
+pub(super) fn signal(child: &Child, name: &str) {
     assert!(
         std::process::Command::new("kill")
             .arg(name)
-            .arg(child.id().expect("live server process ID").to_string())
+            .arg(child.id().expect("live process ID").to_string())
             .status()
-            .expect("send signal to server process")
+            .expect("send the signal")
             .success()
     );
 }
@@ -514,10 +518,10 @@ async fn sigterm_stops_the_server_while_the_first_open_waits_for_an_mcp_handshak
     drop(client);
 }
 
-/// A credential helper that is still running when a test stops the server.
+/// A credential helper that is still running when a test stops Verona.
 /// It leads a process group of its own.
 #[cfg(unix)]
-struct SlowHelper {
+pub(super) struct SlowHelper {
     /// Holds the helper's process ID once it runs.
     started: std::path::PathBuf,
 }
@@ -525,7 +529,7 @@ struct SlowHelper {
 #[cfg(unix)]
 impl SlowHelper {
     /// Configures the helper as the only source of the provider's key.
-    fn configure(fixture: &Fixture) -> Self {
+    pub(super) fn configure(fixture: &Fixture) -> Self {
         let started = fixture.root.join("helper-started");
         let helper = fixture.root.join("helper.sh");
         // The helper records its process ID, then sleeps past the tests'
@@ -550,7 +554,7 @@ impl SlowHelper {
     }
 
     /// Waits until the helper runs and returns the ID of its process group.
-    async fn group(&self) -> String {
+    pub(super) async fn group(&self) -> String {
         timeout(DEADLINE, async {
             loop {
                 if let Ok(pid) = std::fs::read_to_string(&self.started) {
@@ -560,14 +564,14 @@ impl SlowHelper {
             }
         })
         .await
-        .expect("the first open runs the credential helper")
+        .expect("Verona runs the credential helper")
     }
 }
 
 /// Waits until every process in `group` has exited. A zombie has: whoever
 /// adopted it has not reaped it yet.
 #[cfg(unix)]
-async fn group_ends(group: &str) {
+pub(super) async fn group_ends(group: &str) {
     let running = || {
         let listed = std::process::Command::new("ps")
             .args(["-A", "-o", "pgid=", "-o", "stat="])
@@ -585,7 +589,7 @@ async fn group_ends(group: &str) {
         }
     })
     .await
-    .expect("the credential helper outlived the server");
+    .expect("the process group outlived Verona");
 }
 
 #[cfg(unix)]

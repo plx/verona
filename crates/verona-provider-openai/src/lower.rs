@@ -6,7 +6,8 @@ use serde_json::{Map, Value, json};
 use thiserror::Error;
 use verona_catalog::model::Catalog;
 use verona_content::block::{
-    ContentBlock, DocumentBlock, MediaSource, ReasoningBlock, ToolResultBlock,
+    ContentBlock, DocumentBlock, MediaSource, ReasoningBlock, ServerToolCallBlock,
+    ServerToolResultBlock, ToolResultBlock,
 };
 use verona_provider::adapter::{
     AdapterInfo, Capabilities, Change, LoweredRequest, SourceMap, Transformation,
@@ -17,8 +18,8 @@ use verona_provider::request::{
     ToolSpec,
 };
 use verona_types::{
-    BilledTokens, BindingNamespace, MediaType, ModelId, OPENAI_ADAPTER, OPENAI_NAMESPACE,
-    ProviderId, ReasoningEffort, ReasoningItemId,
+    BilledTokens, BindingNamespace, MediaType, ModelId, OPENAI_ADAPTER, ProviderId,
+    ReasoningEffort, ReasoningItemId,
 };
 
 use crate::wire::{Body, sdk};
@@ -29,7 +30,7 @@ mod search;
 /// Stable identity recorded with frozen Responses bodies.
 #[must_use]
 pub fn adapter_info() -> AdapterInfo {
-    AdapterInfo::new(OPENAI_ADAPTER.clone(), "1")
+    AdapterInfo::new(OPENAI_ADAPTER.clone(), "2")
 }
 
 /// A canonical request could not be represented faithfully on the wire.
@@ -293,7 +294,7 @@ fn lower_request(
     )?;
     for item in &request.items {
         if !search.includes(item) {
-            lower_item(item, body.model, &mut body.input, &mut sources, &search)?;
+            lower_item(item, &request.model, &mut body.input, &mut sources, &search)?;
         }
         sources.cache(&item.source, item.cache_breakpoint.is_some());
     }
@@ -519,7 +520,7 @@ fn flush_message(
 
 fn lower_item(
     item: &RequestItem,
-    model: &str,
+    model: &ModelId,
     input: &mut Vec<Value>,
     sources: &mut Sources,
     search: &search::ClientSearch<'_>,
@@ -538,11 +539,9 @@ fn lower_item(
         let wire = match block {
             ContentBlock::Text(_) | ContentBlock::Image(_) | ContentBlock::Document(_) => {
                 let mut part = content_part(block, item, n, sources)?;
-                if sources.provider != *OPENAI_NAMESPACE
-                    && item.item.role == verona_content::item::Role::Assistant
-                {
-                    // Open Responses distinguishes prior model output from
-                    // user input even in stateless message histories.
+                if item.item.role == verona_content::item::Role::Assistant {
+                    // An assistant message holds earlier output. The API
+                    // refuses `input_text`, images and files in it (#1260).
                     if part["type"] != "input_text" {
                         return Err(invalid(at, Some(n), "assistant history must be text"));
                     }
@@ -604,7 +603,14 @@ fn lower_item(
                 }
                 opaque.raw.clone()
             }
-            ContentBlock::ServerToolCall(_) | ContentBlock::ServerToolResult(_) => {
+            ContentBlock::ServerToolCall(ServerToolCallBlock { provider, .. })
+            | ContentBlock::ServerToolResult(ServerToolResultBlock { provider, .. }) => {
+                if *provider != sources.provider {
+                    let omission = Change::other_provider(provider, block.kind());
+                    sources.changed(at, Some(n), omission);
+                    continue;
+                }
+                // The decoder keeps this provider's own tools as opaque items.
                 return Err(invalid(
                     at,
                     Some(n),
@@ -699,7 +705,7 @@ fn content_part(
     match block {
         ContentBlock::Text(text) => {
             if !text.citations.is_empty() {
-                sources.omitted(at, n, "input text cannot carry output citation annotations");
+                sources.omitted(at, n, "citations; the text was sent without them");
             }
             Ok(json!({"type":"input_text","text":text.text}))
         }
@@ -782,7 +788,7 @@ fn document(
                 &item.source,
                 Some(n),
                 Change::Converted {
-                    reason: "lowered an inline text document to input text".into(),
+                    reason: "lowered an inline text document to text".into(),
                 },
             );
             let text = doc

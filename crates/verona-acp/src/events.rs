@@ -14,7 +14,7 @@ use verona_protocol::{
         ToolContent, ToolOutput,
     },
 };
-use verona_types::{BlockIndex, MediaType};
+use verona_types::{BlockIndex, MediaType, RoleId};
 
 /// Maintains the last durable cursor and the text already displayed for a live invocation.
 #[derive(Default)]
@@ -51,7 +51,7 @@ impl Events {
         event: &ClientEvent,
         cwd: &Path,
         history: bool,
-        internal: impl AsyncFnOnce(Seq, InvocationId, &str) -> Result<bool, ErrorInfo>,
+        internal: impl AsyncFnOnce(Seq, InvocationId, &RoleId) -> Result<bool, ErrorInfo>,
     ) -> Result<Vec<Value>, ErrorInfo> {
         Ok(match event {
             ClientEvent::Durable(frame) if frame.seq > self.after => {
@@ -60,7 +60,7 @@ impl Events {
                 if let Durable::InvocationStarted {
                     invocation, role, ..
                 } = &frame.event
-                    && internal(frame.seq, *invocation, role.as_str()).await?
+                    && internal(frame.seq, *invocation, role).await?
                 {
                     self.silent.insert(*invocation);
                 }
@@ -389,8 +389,8 @@ mod tests {
             let session = ids.next_id();
             let invocation = ids.next_id();
             let render = |events: &mut Events, event: &ClientEvent, history| {
-                let lookup = async |seq, id, role: &str| {
-                    assert_eq!((seq, id, role), (Seq::new(1), invocation, "compaction"));
+                let lookup = async |seq, id, role: &RoleId| {
+                    assert_eq!((seq, id, role.as_str()), (Seq::new(1), invocation, "compaction"));
                     Ok(internal)
                 };
                 text(block_on(events.map(event, Path::new("/project"), history, lookup)).unwrap())

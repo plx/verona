@@ -4,6 +4,8 @@
 
 Sources map to JSON pointers in the encoded body. The first preamble instruction uses the top-level `instructions` field. Subsequent instruction blocks are separate system messages at the beginning of `input`. Calls and results are individual items linked by `call_id`, including when several results arrive in a different order. Ordinary message content stays grouped until an intervening call, result or reasoning item requires a new wire item.
 
+The text of an assistant item is sent as `output_text`, and the text of a user or system item as `input_text`. The API refuses anything but output text and refusals in an assistant message, so the lowerer rejects an image or a file there. It sends the text of an inline text document and records the conversion. [OpenAI support on assistant messages](https://community.openai.com/t/responseinputtext-cannot-be-used-in-easyinputmessage-with-role-assistant/1402481)
+
 Canonical controls own the model, history, tool definitions, tool choice, output limit and reasoning settings. The lowerer rejects conflicting extras. It accepts typed OpenAI extras such as `text`, `metadata`, and `prompt_cache_key`. Explicit cache placement and unavailable citation annotations are recorded in the transformations. [Responses request reference](https://developers.openai.com/api/reference/resources/responses/methods/create) · [Reasoning guide](https://developers.openai.com/api/docs/guides/reasoning)
 
 ## Decode a streamed response
@@ -24,7 +26,7 @@ Responses matches each function output to an earlier call by its call ID. A cut 
 
 ## Media inputs
 
-`OpenAiClient` uses each session's catalog for image and PDF inputs in messages and tool results. The adapter accepts both kinds for unknown models. An inline file's media type identifies images and PDFs even when a document carries a filename. Text documents become input text, and a document URL or file ID keeps its usual wire form. Already frozen requests retain their original bytes after a catalog change. Azure and compatible Responses deployments use their own profiles. [OpenAI file inputs](https://developers.openai.com/api/docs/guides/file-inputs)
+`OpenAiClient` uses each session's catalog for image and PDF inputs in messages and tool results. The adapter accepts both kinds for unknown models. An inline file's media type identifies images and PDFs even when a document carries a filename. Text documents become text parts, and a document URL or file ID keeps its usual wire form. Already frozen requests retain their original bytes after a catalog change. Azure and compatible Responses deployments use their own profiles. [OpenAI file inputs](https://developers.openai.com/api/docs/guides/file-inputs)
 
 ## Reasoning controls and replay
 

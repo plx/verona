@@ -32,8 +32,8 @@ trivial_numeric_casts = "warn"
 unit_bindings = "warn"
 # With unreachable_pub, this keeps every `pub` item both reachable and
 # nameable from outside its crate. The sealed-trait pattern trips it, so a
-# sealed trait needs #[expect(unnameable_types, reason = "sealed")], which
-# #729 will need when it seals verona_model::id::Id.
+# sealed trait needs #[expect(unnameable_types, reason = "sealed")], as
+# verona_model::id::Id has.
 unnameable_types = "warn"
 unused_import_braces = "warn"
 unused_lifetimes = "warn"

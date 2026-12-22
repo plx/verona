@@ -2,10 +2,10 @@
 
 use super::{
     Fixture, Mock, MockServer, ResponseTemplate, Value, json, method, path, response,
-    responses_reply,
+    responses_reply, responses_server,
 };
 
-fn assert_edit_choice(body: &Value, style: &str) {
+pub(super) fn assert_edit_choice(body: &Value, style: &str) {
     let tools = body["tools"].as_array().expect("provider tools array");
     let has = |name: &str| tools.iter().any(|t| t["name"] == name);
     assert_eq!(has("apply_patch"), style == "patch");
@@ -14,7 +14,7 @@ fn assert_edit_choice(body: &Value, style: &str) {
     assert!(has("write"));
 }
 
-fn assert_frozen_choice(fixture: &Fixture, style: &str, count: usize) {
+pub(super) fn assert_frozen_choice(fixture: &Fixture, styles: &[&str]) {
     use std::sync::Arc;
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_model::{id::Seq, invocation::InvocationInput};
@@ -36,7 +36,7 @@ fn assert_frozen_choice(fixture: &Fixture, style: &str, count: usize) {
     let inputs = journal
         .into_iter()
         .filter(|event| event.kind.as_str() == "invocation.prepared");
-    let mut seen = 0;
+    let mut frozen = Vec::new();
     for event in inputs {
         let input: InvocationInput =
             serde_json::from_value(event.data).expect("recorded invocation input");
@@ -46,10 +46,9 @@ fn assert_frozen_choice(fixture: &Fixture, style: &str, count: usize) {
             .expect("frozen model config object");
         let config: Value =
             serde_json::from_slice(&object.bytes).expect("frozen model config JSON");
-        assert_eq!(config["edit_style"], style);
-        seen += 1;
+        frozen.push(config["edit_style"].clone());
     }
-    assert_eq!(seen, count);
+    assert_eq!(frozen, styles);
 }
 
 async fn run_gpt(fixture: &Fixture, server: &MockServer) {
@@ -78,7 +77,7 @@ async fn run_gpt(fixture: &Fixture, server: &MockServer) {
 #[tokio::test]
 async fn responses_patches_obey_file_protection_and_record_the_selected_tool() {
     for target in ["created.txt", ".git/config"] {
-        let server = MockServer::start().await;
+        let server = responses_server().await;
         let fixture = Fixture::new();
         let patch = format!(
             "*** Begin Patch\n*** Add File: first.txt\n+first\n*** Add File: {target}\n+second\n*** End Patch"
@@ -134,7 +133,7 @@ async fn responses_patches_obey_file_protection_and_record_the_selected_tool() {
             assert!(!fixture.root.join(target).exists());
             assert!(output.to_string().contains("Permission denied"), "{output}");
         }
-        assert_frozen_choice(&fixture, "patch", 2);
+        assert_frozen_choice(&fixture, &["patch", "patch"]);
     }
 }
 
@@ -169,14 +168,14 @@ async fn anthropic_uses_exact_editing_and_accepts_a_family_override() {
                 .unwrap(),
             style,
         );
-        assert_frozen_choice(&fixture, style, 1);
+        assert_frozen_choice(&fixture, &[style]);
     }
 }
 
 #[tokio::test]
 async fn reading_then_replacing_a_file_with_a_directory_checks_every_patch_target() {
     for (target, allowed) in [("entry/child", true), ("entry/.git/config", false)] {
-        let server = MockServer::start().await;
+        let server = responses_server().await;
         let fixture = Fixture::new();
         std::fs::write(fixture.root.join("entry"), "old").unwrap();
         let patch = format!(

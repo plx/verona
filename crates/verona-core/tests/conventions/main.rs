@@ -190,6 +190,15 @@ const ALLOWED: &[Exception] = &[
         reason: "apply_fact copies StoredEvent.id verbatim from the journal into the links table",
     },
     Exception {
+        identity: (
+            "R1.id",
+            "crates/verona-provider-anthropic/src/wire.rs",
+            "struct ErrorResponse.request_id",
+        ),
+        count: 1,
+        reason: "ErrorResponse mirrors the API's JSON, and map_status_error converts the id",
+    },
+    Exception {
         identity: ("R7.env", "XDG_CONFIG_HOME", "verona-checkpoint"),
         count: 1,
         reason: "git::command passes the operating-system variable through to Git",

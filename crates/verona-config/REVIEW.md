@@ -18,6 +18,15 @@ to `verona-config`.
   names the key, the file and the line. Use `ConfigError::redact_value` for
   sensitive input. Today some callers, including the credential check in
   `crates/verona-cli/src/doctor.rs`, still drop the location (#791).
+- A message shows text from a file, a variable or an argument through
+  `Escaped` (`crates/verona-types/src/escape.rs`), and TOML that a person
+  reads goes through `escape_toml` (`src/escape.rs`), which keeps the
+  values. Use `Escaped::line` for a key, a path or an argument, so that a
+  line break in it cannot add a line to the message. The fields of
+  `ConfigError`, `WarningKind` and `Origin` hold the original text, except
+  that `deserialize_at` (`src/load.rs`) already escapes `message` when the
+  key or value at fault holds a line break. A new variant needs a case in
+  `tests/escape.rs`.
 - A setting that a repository must never control, such as a credential
   helper, a provider endpoint or `instructions.external_imports`, is read
   from `Config::host_settings`. A setting that runs a command or starts a
@@ -38,6 +47,12 @@ to `verona-config`.
 - `Override::parse` (`src/layer.rs`) keeps the parsed `KeyPath` even when
   a quoted key contains `=`. `Loader::overrides` accepts those parsed
   values in order. A later override of the same key wins.
+- A type that holds settings or raw environment values, such as `Loader`,
+  `Override`, `LayerData` or `Config`, has a hand-written `Debug` that shows
+  keys, variable names and sources, never a value. A test that checks what
+  one of them holds reads the values, not its `Debug` output. `EnvSnapshot`
+  derives `Debug`, because it holds only paths and checked endpoints, which
+  reject a user name, password or query.
 - The root passed to `Loader::project_root` or `ProjectIdentity::resolve` is
   the config root, not the working directory; PR #487 fixed a lookup that used
   the working directory. #770 adds `ConfigRoot` so the compiler checks it.

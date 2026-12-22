@@ -21,6 +21,10 @@
 //! - `INVALID_ARGUMENT`, `NOT_FOUND` and `FAILED_PRECONDITION` are
 //!   [`InvalidRequest`](ProviderError::InvalidRequest).
 //!
+//! With `x-should-retry: false`, a rejected request with
+//! `RESOURCE_EXHAUSTED`, `UNAVAILABLE` or `DEADLINE_EXCEEDED` keeps its
+//! variant and is not retried.
+//!
 //! Anything else takes the
 //! [shared default](verona_provider::error#status-mapping) for its HTTP
 //! status, or for the `code` of an error frame. A frame without either is
@@ -269,7 +273,7 @@ pub fn decode_response(
     response: HttpResponse,
     cancel: CancellationToken,
 ) -> ProviderStream {
-    let decoder = stream::Decoder::new(request, response.request_id().map(str::to_owned));
+    let decoder = stream::Decoder::new(request, response.request_id().cloned());
     let chunks = response.into_byte_stream().map_err(error::http);
     decoded_stream(decoder, chunks, cancel)
 }

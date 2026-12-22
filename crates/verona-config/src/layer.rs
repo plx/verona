@@ -29,8 +29,10 @@ use std::str::FromStr;
 
 use toml::de::{DeTable, DeValue};
 use toml::{Table, Value};
+use verona_types::escape::Escaped;
 use verona_types::{LOG_ENV_VAR, LOG_PRIVATE_ENV_VAR};
 
+use crate::escape::escape_toml;
 use crate::load::{ConfigError, Warning, WarningKind};
 
 /// The prefix of environment variables that set configuration keys.
@@ -168,7 +170,7 @@ impl fmt::Display for Location {
 }
 
 /// Where a value was written.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Origin {
     /// Compiled into Verona.
     Builtin,
@@ -193,6 +195,22 @@ pub enum Origin {
     },
 }
 
+/// Leaves out the text of an override, whose value can be a secret.
+impl fmt::Debug for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Builtin => f.write_str("Builtin"),
+            Self::File { path, location } => f
+                .debug_struct("File")
+                .field("path", path)
+                .field("location", location)
+                .finish(),
+            Self::Env { var } => f.debug_struct("Env").field("var", var).finish(),
+            Self::Flag { .. } => f.debug_struct("Flag").finish_non_exhaustive(),
+        }
+    }
+}
+
 impl fmt::Display for Origin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -200,14 +218,16 @@ impl fmt::Display for Origin {
             Self::File {
                 path,
                 location: Some(location),
-            } => write!(f, "{}:{location}", path.display()),
+            } => write!(f, "{}:{location}", Escaped::line(path.display())),
             Self::File {
                 path,
                 location: None,
-            } => write!(f, "{}", path.display()),
-            Self::Env { var } => write!(f, "environment variable {var}"),
+            } => write!(f, "{}", Escaped::line(path.display())),
+            Self::Env { var } => write!(f, "environment variable {}", Escaped::line(var)),
             Self::Flag { text } if text.is_empty() => f.write_str("command-line overrides"),
-            Self::Flag { text } => write!(f, "command-line override `{text}`"),
+            Self::Flag { text } => {
+                write!(f, "command-line override `{}`", Escaped::line(text))
+            }
         }
     }
 }
@@ -270,7 +290,9 @@ impl fmt::Display for Source {
 /// A path to a key, such as `roles.default.model`.
 ///
 /// The empty path names the whole configuration. Displayed in TOML dotted
-/// key syntax, with segments quoted when they need it.
+/// key syntax, with segments quoted when they need it. A control character
+/// or direction override shows as a TOML escape, so the text is safe to print
+/// and still parses to the same path.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyPath(Vec<String>);
 
@@ -365,14 +387,15 @@ impl fmt::Display for KeyPath {
             if i > 0 {
                 f.write_str(".")?;
             }
-            write!(f, "{}", toml_edit::Key::new(segment.as_str()))?;
+            let key = toml_edit::Key::new(segment.as_str()).to_string();
+            f.write_str(&escape_toml(&key))?;
         }
         Ok(())
     }
 }
 
 /// The values one layer contributes, and where each key came from.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LayerData {
     layer: Layer,
     origin: Origin,
@@ -383,6 +406,20 @@ pub struct LayerData {
     // an earlier table. Keep both contributions for filtered remerges, while
     // values() continues to expose the one effective array per authority.
     profile_parts: Option<Box<[Self; 2]>>,
+}
+
+/// Shows the origin of each key, without the values, which can be secrets.
+/// The built-in defaults record no origin for each key, so their keys are
+/// left out.
+impl fmt::Debug for LayerData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LayerData")
+            .field("layer", &self.layer)
+            .field("origin", &self.origin)
+            .field("key_origins", &self.key_origins)
+            .field("warnings", &self.warnings)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LayerData {
@@ -817,11 +854,20 @@ fn split_override(text: &str) -> Result<(KeyPath, usize), ConfigError> {
 /// assert_eq!(parsed.to_string(), "roles.'a=b'.model= fast");
 /// # Ok::<(), verona_config::load::ConfigError>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Override {
     key: KeyPath,
     written_key: String,
     value: String,
+}
+
+/// Leaves out the value, which can be a secret.
+impl fmt::Debug for Override {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Override")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Override {
@@ -1007,6 +1053,10 @@ mod tests {
         assert_eq!(key.to_string(), r#"roles."my role".model"#);
         assert!(key.starts_with(&KeyPath::new(["roles"])));
         assert!(!KeyPath::new(["roles"]).starts_with(&key));
+        let letters = KeyPath::new(["é", "ש", "a'b\\"]);
+        assert_eq!(letters.to_string(), r#""é"."ש"."a'b\\""#);
+        let controls = KeyPath::new(["\u{1b}", "é\u{9b}\"", "\u{202e}\\"]);
+        assert_eq!(controls.to_string(), r#""\u001B"."é\u009B\""."\u202E\\""#);
         assert!(KeyPath::parse("a..b").is_err());
         assert_eq!(
             key.lookup(&table("[roles.\"my role\"]\nmodel = \"m\"")),

@@ -179,12 +179,13 @@ async fn measure(client: &AnthropicClient, credentials: &Credentials, ids: &[Str
                 estimated: tokens.as_uncalibrated_billed(),
             };
             let input = CountRequest {
-                model: name.clone(),
+                model: model.clone(),
+                system: None,
                 messages: vec![CountMessage {
                     role: "user".into(),
                     text: text.into(),
                 }],
-                ..CountRequest::default()
+                tools: vec![],
             };
             // Never include a provider error body or credentials in a report.
             let count = match timeout(Duration::from_secs(10), endpoint.count_request(&input)).await

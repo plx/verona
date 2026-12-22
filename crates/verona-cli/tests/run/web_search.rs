@@ -1,7 +1,7 @@
 //! Hosted search and authorized API fallback through the actual CLI (#204).
 
 use super::{
-    Fixture, Mock, MockServer, ResponseTemplate, Value, json, method, path, response,
+    Command, Fixture, Mock, MockServer, ResponseTemplate, Value, json, method, path, response,
     response_with, responses_reply,
 };
 use std::{
@@ -151,7 +151,7 @@ when_untrusted=true
 
 #[tokio::test]
 async fn responses_keeps_the_native_action_and_never_runs_it_as_a_local_tool() {
-    let provider = MockServer::start().await;
+    let provider = super::responses_server().await;
     let native = json!({"type":"web_search_call","id":"ws_1","status":"completed",
         "action":{"type":"search","query":"Rust","sources":[{"type":"url","url":"https://example.org/rust"}]}});
     let first = responses_reply(&native);
@@ -200,6 +200,187 @@ async fn responses_keeps_the_native_action_and_never_runs_it_as_a_local_tool() {
     assert!(
         body["input"].as_array().unwrap().contains(&native),
         "{body}"
+    );
+}
+
+/// Claude searches, then answers with text that cites a result.
+const CITED_ANSWER: &str = concat!(
+    include_str!("../../../verona-provider-anthropic/tests/fixtures/stream/web_search.sse"),
+    "\n"
+);
+
+/// Let `provider` serve the session at `next` when Claude cannot, over the
+/// wire format of `openai`, `google` or the Chat Completions service `lab`.
+async fn second_choice(f: &Fixture, provider: &str) -> MockServer {
+    let next = super::responses_server().await;
+    configure(
+        f,
+        &format!(
+            r#"[web_search]
+hosted=true
+[providers.priority]
+global=["anthropic","{provider}"]
+[chat_completions.lab]
+base_url="{}/v1"
+auth="none"
+[chat_completions.lab.models.demo]
+context_window=256000
+output_limit=4096
+tools=true
+[providers.lab.roles.main]
+model="demo"
+"#,
+            next.uri()
+        ),
+    );
+    let chat = json!({"id":"chat-1","choices":[{"index":0,"delta":{"content":"Take a hat."},
+        "finish_reason":"stop"}]});
+    let chat = format!("data: {chat}\n\ndata: [DONE]\n\n");
+    let sse = |body| ResponseTemplate::new(200).set_body_raw(body, "text/event-stream");
+    let (route, reply) = match provider {
+        "openai" => (
+            "/v1/responses",
+            responses_reply(
+                &json!({"type":"message","role":"assistant","id":"msg_1","status":"completed",
+                "content":[{"type":"output_text","text":"Take a hat.","annotations":[]}]}),
+            ),
+        ),
+        "google" => (
+            "/v1beta/models/gemini-4-carbon:streamGenerateContent",
+            sse(super::gemini::ANSWER.to_owned()),
+        ),
+        _ => ("/v1/chat/completions", sse(chat)),
+    };
+    Mock::given(method("POST"))
+        .and(path(route))
+        .respond_with(reply)
+        .expect(1)
+        .mount(&next)
+        .await;
+    next
+}
+
+fn with_second_choice(command: &mut Command, next: &MockServer) {
+    command
+        .env("OPENAI_API_KEY", "fixture-only")
+        .env("OPENAI_BASE_URL", format!("{}/v1", next.uri()))
+        .env("GEMINI_API_KEY", "fixture-only")
+        .env("GEMINI_BASE_URL", format!("{}/v1beta", next.uri()));
+}
+
+/// The conversation that `next` received, which has no part of Claude's
+/// search.
+async fn conversation(next: &MockServer, field: &str) -> Vec<Value> {
+    let requests = next.received_requests().await.unwrap();
+    let body: Value = requests[0].body_json().unwrap();
+    let conversation = &body[field];
+    for part in ["srvtoolu_", "encrypted_"] {
+        assert!(!conversation.to_string().contains(part), "{conversation}");
+    }
+    conversation.as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn a_session_with_a_claude_search_continues_on_every_other_wire_format() {
+    for (provider, conversation_field, content) in [
+        ("openai", "input", "content"),
+        ("google", "contents", "parts"),
+        ("lab", "messages", "content"),
+    ] {
+        let claude = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(CITED_ANSWER, "text/event-stream"),
+            )
+            .expect(1)
+            .mount(&claude)
+            .await;
+        let f = Fixture::new();
+        let next = second_choice(&f, provider).await;
+        let first = completed(&f.run(&claude.uri(), "json").await);
+        let mut resume = f.subcommand(&claude.uri(), "sessions");
+        with_second_choice(&mut resume, &next);
+        // Without its key, Claude can no longer serve the role.
+        resume.env_remove("ANTHROPIC_API_KEY").args([
+            "resume",
+            first["session"].as_str().unwrap(),
+            "--prompt",
+            "Do I need a hat?",
+            "--json",
+        ]);
+        completed(&resume.output().await.unwrap());
+
+        let conversation = conversation(&next, conversation_field).await;
+        let answer = conversation
+            .iter()
+            .find(|message| message["role"] == "assistant" || message["role"] == "model")
+            .unwrap();
+        let text: Vec<_> = answer[content]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|part| part["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            text,
+            [
+                "I'll check the current weather in New York City for you.",
+                "Here's the current weather in New York City:\n\n",
+                "It is sunny, with a high near 72\u{b0}F.",
+            ],
+            "{provider}: {answer}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_claude_failure_after_a_search_falls_back_in_the_middle_of_the_turn() {
+    let found = json!({"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{
+        "type":"web_search_result","title":"Rust","url":"https://example.org/rust",
+        "encrypted_content":"encrypted-fixture","page_age":"today"
+    }]});
+    let first = hosted_then_read(&found);
+    let step = AtomicUsize::new(0);
+    let claude = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |_: &wiremock::Request| {
+            if step.fetch_add(1, Ordering::SeqCst) == 0 {
+                ResponseTemplate::new(200).set_body_raw(first.clone(), "text/event-stream")
+            } else {
+                ResponseTemplate::new(429).set_body_json(json!({"type":"error","error":{
+                    "type":"rate_limit_error",
+                    "message":"You have reached your API usage limits.",
+                    "details":{"error_code":"enforced_spend_limit_reached"}
+                }}))
+            }
+        })
+        .expect(2)
+        .mount(&claude)
+        .await;
+    let f = Fixture::new();
+    let next = second_choice(&f, "openai").await;
+    let mut run = f.command(&claude.uri());
+    with_second_choice(&mut run, &next);
+    run.args(["-o", "json", "Search, then read AGENTS.md."]);
+    completed(&run.output().await.unwrap());
+
+    // The search is gone from the answer that also called the local tool. The
+    // call and its result stay.
+    let conversation = conversation(&next, "input").await;
+    let [.., call, result] = &conversation[..] else {
+        panic!("expected a tool round: {conversation:?}");
+    };
+    assert_eq!(call["type"], "function_call");
+    assert_eq!(call["name"], "read");
+    assert_eq!(result["type"], "function_call_output");
+    assert_eq!(result["call_id"], call["call_id"]);
+    assert!(
+        result["output"]
+            .to_string()
+            .contains("Use the fixture greeting."),
+        "{result}"
     );
 }
 

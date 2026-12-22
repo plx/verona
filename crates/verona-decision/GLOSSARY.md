@@ -59,4 +59,6 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Evaluation job**. `eval::run::JobId` identifies a trial by its exact
   `Identity`. One case can have several jobs. The scorer joins each
   `Observation<JobId>` to the matching job and keeps case and family names
-  for grouping. See [digests](../../GLOSSARY.md#digests).
+  for grouping. See [digests](../../GLOSSARY.md#digests). The `model` of a
+  `Plan` and an `Identity` is a `ModelId`, or `NO_MODEL`, whose text is
+  empty, when no model could be requested. `Plan::jobs` refuses that one.

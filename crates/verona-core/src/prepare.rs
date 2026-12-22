@@ -265,12 +265,21 @@ impl RequestPreamble {
         }
     }
 
+    /// The editing interface that the epoch's policy selects for `model`.
+    /// `None` when the epoch has no selection.
+    pub(crate) fn edit_style(&self, model: &ModelId) -> Option<EditStyle> {
+        Some(self.editing.as_ref()?.select(model.as_str()))
+    }
+
     /// Lower only the presentations declared in this frozen epoch. A tool keeps
     /// its registered name, source identity and position for every family.
-    fn for_model(&self, model: &ModelId) -> (Preamble, BTreeMap<String, Option<ModelFamily>>) {
+    fn for_model(
+        &self,
+        model: &ModelId,
+        editing: Option<EditStyle>,
+    ) -> (Preamble, BTreeMap<String, Option<ModelFamily>>) {
         let mut preamble = self.base.clone();
-        if let Some(policy) = &self.editing {
-            let style = policy.select(model.as_str());
+        if let Some(style) = editing {
             preamble.tools.retain(|t| style.offers(t.spec.name()));
         }
         let mut selected = BTreeMap::new();
@@ -291,6 +300,17 @@ impl RequestPreamble {
             }
         }
         (preamble, selected)
+    }
+
+    /// Gives `built` the edit tools of `style` in place of those the policy
+    /// selected for its model. Call it before any other change to the tools
+    /// that [`build_request`] chose, because it chooses them again.
+    pub(crate) fn offer_edit_tools(&self, built: &mut BuiltRequest, style: EditStyle) {
+        let (preamble, variants) = self.for_model(&built.request.model, Some(style));
+        built.request.preamble = preamble;
+        built.tool_variants.retain(|name, _| style.offers(name));
+        built.tool_variants.extend(variants);
+        built.edit_style = Some(style);
     }
 
     /// Retains the base definitions and family-specific presentations of the allowed tools.
@@ -1246,6 +1266,9 @@ pub struct BuiltRequest {
     pub request: CanonicalRequest,
     /// The variant selected for each tool with family-specific definitions.
     pub tool_variants: BTreeMap<String, Option<ModelFamily>>,
+    /// The editing interface of this invocation. `None` when the epoch has
+    /// no selection.
+    pub edit_style: Option<EditStyle>,
     /// The entries that produced items, in order, one per item.
     pub item_entries: Vec<EntryId>,
     /// The sources of the included content, in order, without repeats.
@@ -1290,7 +1313,8 @@ pub(crate) fn select_with_positions(
     let stack = input.path.stack()?;
 
     let mut request = CanonicalRequest::new(input.config.model.clone());
-    let (preamble, mut tool_variants) = input.preamble.for_model(&input.config.model);
+    let edit_style = input.preamble.edit_style(&input.config.model);
+    let (preamble, mut tool_variants) = input.preamble.for_model(&input.config.model, edit_style);
     request.preamble = preamble;
     input.config.apply_to(&mut request);
 
@@ -1351,6 +1375,7 @@ pub(crate) fn select_with_positions(
     let built = BuiltRequest {
         request,
         tool_variants,
+        edit_style,
         item_entries,
         included_source_refs: included.refs,
         resume_points,
@@ -1570,6 +1595,7 @@ pub(crate) fn freeze_selection(
     let BuiltRequest {
         request,
         tool_variants,
+        edit_style,
         item_entries,
         included_source_refs,
         ..
@@ -1610,11 +1636,7 @@ pub(crate) fn freeze_selection(
         &FrozenModelConfig {
             config: input.config.clone(),
             tool_variants,
-            edit_style: input
-                .preamble
-                .editing
-                .as_ref()
-                .map(|p| p.select(input.config.model.as_str())),
+            edit_style,
             role_resolution_ref,
             headers: lowered.headers.clone(),
         },

@@ -486,6 +486,10 @@ converts with `as_digest` and `From`, never by copying bytes.
   ledger line checksum use `Blake3Digest`. Each uses 64 lowercase hex digits.
   A shadow observation keeps its event id until export verifies the request
   and joins it to an offline job.
+- **Request id digest**: the `Blake3Digest` of a `ProviderRequestId`'s text.
+  An evaluation ledger writes it as bare hex under the key `request_id` of a
+  SubQ attempt, in place of the id (`LedgerAttempt`,
+  `crates/verona-decision/src/eval/run.rs`).
 
 ### Time
 
@@ -632,6 +636,10 @@ See [Add a diagnostic](docs/logging.md) for the contributor workflow.
   `: `. anyhow's `{:#}` prints the chain of an `anyhow::Error`, and
   `ErrorChain` (`crates/verona-types/src/error.rs`) prints the chain of any
   other error.
+- Text from an untrusted checkout can hold characters that control a
+  terminal or change the direction of the text around them. `Escaped`
+  (`crates/verona-types/src/escape.rs`) shows them as escapes. A log line
+  escapes the same characters.
 
 ### Other words with more than one meaning
 
@@ -995,6 +1003,7 @@ by line, so every row keeps this format:
 | Binding namespace of provider-bound content | `BindingNamespace` | `crates/verona-types/src/provider.rs` |  | any string, such as `openai` |  |
 | Id of a provider's reasoning item | `ReasoningItemId` | `crates/verona-types/src/provider.rs` |  | any string, such as `rs_1` |  |
 | Id of a file in a provider's store | `ProviderFileId` | `crates/verona-types/src/provider.rs` |  | any string, such as `file_1` |  |
+| Id a provider gave one request | `ProviderRequestId` | `crates/verona-types/src/provider.rs` |  | any string, such as `req_1` |  |
 | Quota scope for rate limits | `QuotaScope` | `crates/verona-provider/src/ratelimit.rs` |  | any string, such as `anthropic/count_tokens` |  |
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Image and PDF inputs declared for a model | `MediaInputs` | `crates/verona-catalog/src/model.rs` |  |  |  |
@@ -1046,6 +1055,7 @@ by line, so every row keeps this format:
 | Wall-clock instant | `Timestamp` | `crates/verona-types/src/time.rs` |  | a number: milliseconds since the Unix epoch, UTC |  |
 | Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
 | An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |
+| Text that is safe to print | `Escaped` | `crates/verona-types/src/escape.rs` |  | the text, with each control character, line separator and direction override as `\n`, `\t`, `\r` or `\uXXXX` |  |
 | Provider key or bearer token | `Secret` | `crates/verona-types/src/secret.rs` |  | no `Display` or `Serialize` |  |
 | Host key for Monty snapshots | `SnapshotKey` | `crates/verona-script/src/monty/snapshot.rs` |  | no `Display` or `Serialize` |  |
 | Secret matching in text and bytes | `Scrubber` | `crates/verona-types/src/secret/scrubber.rs` |  |  |  |
