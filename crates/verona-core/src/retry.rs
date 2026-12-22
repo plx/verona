@@ -2,7 +2,9 @@
 //!
 //! Retrying the same transport reuses the invocation and its exact request
 //! bytes. Switching providers freezes a fresh input with its own resolution
-//! trace, caused by the failed invocation. Neither creates a scope attempt.
+//! trace, caused by the failed invocation. So does a request that offers
+//! hosted web search after the user has ruled it out: it is not sent, and the
+//! same provider gets a new one (#1222). Neither creates a scope attempt.
 
 use std::collections::{BTreeSet, BinaryHeap};
 use std::time::Duration;
@@ -135,6 +137,19 @@ impl FailedTransport {
             error_ref: session.put_json(&record)?,
             record,
             can_fallback: false,
+        }))
+    }
+
+    /// The request was not sent, because it offers hosted web search that is
+    /// no longer allowed. Another one can take its place.
+    fn withdrawn(session: &crate::session::Session) -> Result<Box<Self>, LoopError> {
+        let reason = InvocationFailure::SearchWithdrawn;
+        let record = FailureRecord::of(&reason, None);
+        Ok(Box::new(Self {
+            reason,
+            error_ref: session.put_json(&record)?,
+            record,
+            can_fallback: true,
         }))
     }
 }
@@ -329,11 +344,11 @@ impl AgentLoop {
                 }
                 return Ok(AttemptResult::Interrupted);
             }
+            unavailable.extend(reason.failed_provider(choice.provider));
             let error = LoopError::Invocation { invocation, reason };
             if invocations.len() == limit || !can_fallback {
                 return Err(error);
             }
-            unavailable.insert(choice.provider);
             previous = Some((failed, error));
             // A fallback freezes a new invocation. Apply messages and controls
             // received during the preceding transport before preparing it.
@@ -486,9 +501,21 @@ impl AgentLoop {
         for number in 1..=max_attempts {
             self.enter(LoopState::Streaming);
             let started = Instant::now();
-            let result = self
-                .stream(dispatch, request.clone(), provider_id, provider, owner)
+            let credentials = self
+                .dispatch_credentials(dispatch, provider_id, provider)
                 .await;
+            let result = match credentials {
+                // The user can change the mode while the request waits.
+                Ok(_) if self.search_withdrawn(invocation)? => {
+                    let failure = FailedTransport::withdrawn(&self.session)?;
+                    return Ok((dispatch.intent, Err(failure)));
+                }
+                Ok(credentials) => {
+                    self.stream(dispatch, request.clone(), credentials, provider, owner)
+                        .await
+                }
+                Err(failure) => Err(failure),
+            };
             let elapsed = started.elapsed();
             self.enter(LoopState::Committing);
             let attempt = |outcome, input_reconciliation, provider_health| TransportAttempt {

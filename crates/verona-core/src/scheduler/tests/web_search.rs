@@ -1,4 +1,7 @@
-//! Which `web_search` a request offers while it replays reasoning (#1204).
+//! Which `web_search` a request offers while it replays reasoning (#1204),
+//! and after the user rules hosted search out (#1222).
+
+use std::num::NonZeroUsize;
 
 use super::super::web_search::{Offer, SentTools};
 use super::*;
@@ -8,7 +11,10 @@ use verona_model::epoch::EpochReason;
 use verona_model::proposal::ApprovalMode;
 use verona_model::rebuild::Disposition;
 use verona_model::revision::TriggerKind;
+use verona_protocol::command::{Control, PermissionMode as ControlMode};
 use verona_provider::adapter::{AdapterInfo, ProviderAdapter, WireDialect};
+use verona_provider::error::{ErrorDetail, ProviderError};
+use verona_provider::event::StopReason;
 use verona_provider::request::{Provenance, RequestItem, ToolDefinition};
 use verona_tools_web::search::{Settings, WebSearch};
 use verona_types::{ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE};
@@ -31,6 +37,16 @@ fn thinking() -> Turn {
 
 /// A loop on a model with hosted search, which the host has turned on.
 fn hosted(script: Script) -> (AgentLoop, Arc<ScriptedProvider>) {
+    hosted_with(script, LoopConfig::new(ModelConfig::new(MODEL)))
+}
+
+/// As [`hosted`], but each run makes one request.
+fn hosted_step(script: Script) -> (AgentLoop, Arc<ScriptedProvider>) {
+    let config = LoopConfig::new(ModelConfig::new(MODEL));
+    hosted_with(script, config.with_max_iterations(NonZeroUsize::MIN))
+}
+
+fn hosted_with(script: Script, config: LoopConfig) -> (AgentLoop, Arc<ScriptedProvider>) {
     let search = WebSearch::configured(Settings {
         hosted: true,
         searxng_url: None,
@@ -63,7 +79,7 @@ fn hosted(script: Script) -> (AgentLoop, Arc<ScriptedProvider>) {
         .unwrap();
     let setup = LoopSetup {
         adapter: provider.clone(),
-        config: LoopConfig::new(ModelConfig::new(MODEL)),
+        config,
         ..setup
     }
     .with_scope_tools()
@@ -304,7 +320,7 @@ async fn a_model_without_hosted_search_does_not_read_thinking_from_one_with_it()
     for model in ["claude-without-search", MODEL] {
         agent
             .session
-            .set_control(verona_protocol::command::Control::ModelOverride {
+            .set_control(Control::ModelOverride {
                 role: "main".into(),
                 provider: "anthropic".into(),
                 model: model.into(),
@@ -317,4 +333,185 @@ async fn a_model_without_hosted_search_does_not_read_thinking_from_one_with_it()
         sent(&provider),
         [(Offer::Hosted, 0), (Offer::Absent, 0), (Offer::Absent, 1)]
     );
+}
+
+fn plan_mode() -> Control {
+    Control::PermissionMode {
+        mode: ControlMode::Plan,
+    }
+}
+
+fn busy() -> Turn {
+    Turn::error(ProviderError::Overloaded {
+        detail: ErrorDetail::new("busy"),
+        retry_after: Some(Duration::from_secs(3)),
+    })
+}
+
+/// Runs `agent`, and starts plan mode while its first request waits for a
+/// retry.
+async fn run_into_plan_mode(
+    agent: &mut AgentLoop,
+    provider: &ScriptedProvider,
+) -> Result<LoopStop, LoopError> {
+    let steering = agent.steering();
+    let (outcome, ()) = tokio::join!(agent.run(), async {
+        while provider.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        steering.set_control(plan_mode(), None).await.unwrap();
+    });
+    outcome.map(|outcome| outcome.stop)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_withdrawn_retry_is_replaced_at_the_same_provider() {
+    let script = Script::new().turn(busy()).turn(Turn::new().text("Done."));
+    let (mut agent, provider) = hosted(script);
+    let started = tokio::time::Instant::now();
+    let stop = run_into_plan_mode(&mut agent, &provider).await.unwrap();
+    assert_eq!(stop, LoopStop::EndTurn);
+    // The new request keeps the wait that the provider asked for.
+    assert!(started.elapsed() >= Duration::from_secs(3));
+    assert_eq!(sent(&provider), [(Offer::Hosted, 0), (Offer::Absent, 0)]);
+
+    let session = &agent.session;
+    let events = session
+        .env()
+        .journal
+        .read_events(&session.id(), Seq::ZERO)
+        .unwrap();
+    let kinds: Vec<_> = events
+        .iter()
+        .map(|event| event.kind.as_str())
+        .filter(|kind| kind.starts_with("invocation."))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "invocation.prepared",
+            // The first send: its intent, and the refusal.
+            "invocation.dispatched",
+            "invocation.dispatched",
+            // The retry was intended, but not sent.
+            "invocation.dispatched",
+            "invocation.failed",
+            "invocation.prepared",
+            "invocation.dispatched",
+            "invocation.dispatched",
+            "invocation.completed",
+        ]
+    );
+    let failed = events
+        .iter()
+        .find(|event| event.kind.as_str() == "invocation.failed")
+        .unwrap();
+    let replaced = events
+        .iter()
+        .rfind(|event| event.kind.as_str() == "invocation.prepared")
+        .unwrap();
+    assert_eq!(replaced.caused_by, [session.event_ref(failed.id)]);
+    let reopened = Session::open(session.env().clone(), session.id()).unwrap();
+    assert_eq!(reopened.state(), session.state());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_withdrawn_retry_at_the_iteration_limit_says_why_the_run_stopped() {
+    let (mut agent, provider) = hosted_step(Script::new().turn(busy()));
+    let error = run_into_plan_mode(&mut agent, &provider).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .ends_with("failed: hosted web search is no longer allowed"),
+        "{error}"
+    );
+    assert_eq!(sent(&provider), [(Offer::Hosted, 0)]);
+}
+
+#[tokio::test]
+async fn a_frozen_request_is_checked_after_every_wait() {
+    let (mut agent, provider) = hosted(Script::new());
+    let settings = agent.session.settings().unwrap();
+    let now = agent.session.env().clock.now();
+    let choice = agent
+        .providers
+        .candidates_at(&settings, &settings.role, now)
+        .unwrap()
+        .primary;
+    let turn = agent.prepare(&choice, &settings, None).unwrap();
+    let dispatch = agent
+        .record_prepared(&turn.prepared, &choice, None, None, false)
+        .unwrap();
+    let invocation = dispatch.invocation;
+    assert!(!agent.search_withdrawn(invocation).unwrap());
+    allow_scopes(&mut agent, Some(deny_search()));
+    assert!(agent.search_withdrawn(invocation).unwrap());
+    allow_scopes(&mut agent, None);
+    assert!(!agent.search_withdrawn(invocation).unwrap());
+
+    // A command that has arrived is applied first.
+    let steering = agent.steering();
+    let mut command = Box::pin(steering.set_control(plan_mode(), None));
+    assert!(futures::poll!(&mut command).is_pending());
+    assert!(agent.search_withdrawn(invocation).unwrap());
+    command.await.unwrap();
+
+    // The first send waits too, for example for credentials.
+    let owner = tokio_util::sync::CancellationToken::new();
+    let (_, output) = agent
+        .send_summary(
+            dispatch,
+            &choice,
+            &turn.provider,
+            turn.prepared.lowered,
+            &turn.estimate,
+            &owner,
+        )
+        .await
+        .unwrap();
+    assert!(output.is_none());
+    assert_eq!(sent(&provider), []);
+}
+
+#[tokio::test]
+async fn a_paused_turn_ends_with_a_notice_when_hosted_search_goes_away() {
+    let model = |model: &str| Control::ModelOverride {
+        role: "main".into(),
+        provider: "anthropic".into(),
+        model: model.into(),
+        effort: None,
+    };
+    for (control, thinks, offer) in [
+        (model(MODEL), false, Offer::Hosted),
+        (model(MODEL), true, Offer::Hosted),
+        (plan_mode(), false, Offer::Absent),
+        (plan_mode(), true, Offer::Absent),
+        (model("claude-without-search"), false, Offer::Absent),
+    ] {
+        let turn = if thinks { thinking() } else { Turn::new() };
+        let paused = turn.text("I search.").stop(StopReason::Pause);
+        let (mut agent, provider) = hosted_step(Script::new().turn(paused));
+        let stop = agent.run().await.unwrap().stop;
+        assert_eq!(stop, LoopStop::IterationLimit);
+
+        agent.session.set_control(control).unwrap();
+        provider.push(Turn::new().text("Done."));
+        assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
+        let requests = provider.canonical_requests();
+        assert_eq!(Offer::of(&requests[1]), offer);
+        let last = &requests[1].items.last().unwrap().item;
+        if offer == Offer::Hosted {
+            assert_eq!(last.role, Role::Assistant);
+        } else {
+            assert_eq!(last.role, Role::User);
+            let text = serde_json::to_string(last).unwrap();
+            assert!(
+                text.contains("Hosted web search is no longer available"),
+                "{text}"
+            );
+        }
+        let session = &agent.session;
+        let reopened = Session::open(session.env().clone(), session.id()).unwrap();
+        assert_eq!(reopened.state(), session.state());
+    }
 }

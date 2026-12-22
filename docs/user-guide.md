@@ -333,7 +333,8 @@ outstanding and how close the next request is to the selected model's input
 budget. The status reads `fits` below 80% and `soft` from that threshold
 through the budget. Without catalog limits it reads `unmeasured`. The status
 updates when those facts change. A transport retry uses the same frozen
-request. A finish proposal records the evidence the model saw.
+request, unless it offers [hosted search](configuration.md#web-search) that
+is no longer allowed. A finish proposal records the evidence the model saw.
 
 When a scope result selects a trace, subsequent requests show its archived
 calls and observations in their original order. The source map links native

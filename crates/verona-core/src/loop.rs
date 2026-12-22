@@ -42,8 +42,9 @@
 //! who can [`Session::catch_up`] and run again.
 //!
 //! Scoped preparation measures the resolved request with its finishing
-//! notice (#621). A retry sends the same frozen bytes. A fallback selects
-//! a new model and measures again before dispatch.
+//! notice (#621). A retry sends the same frozen bytes, unless they offer
+//! hosted web search that is no longer allowed. A fallback selects a new
+//! model and measures again before dispatch.
 
 mod catalog;
 #[cfg(unix)]
@@ -89,7 +90,7 @@ use crate::prepare::{
     build_request, freeze_selection,
 };
 use crate::roles::{RecordedResolution, RoleError, RoleProvider, RoleProviders, model_config};
-use crate::scheduler::{ChangedOffer, ScheduleError, SchedulerConfig, SentOffers};
+use crate::scheduler::{ScheduleError, SchedulerConfig, SearchChange, SentOffers};
 use crate::session::{EventDraft, Session, SessionError};
 use crate::stream::{self, InvocationEvents};
 use crate::structured::{OutputContract, OutputError};
@@ -369,6 +370,10 @@ pub enum InvocationFailure {
     /// The stream ended before the response was complete.
     #[error("the response ended before it was complete")]
     Incomplete,
+    /// The request offers hosted web search, which the user has since ruled
+    /// out, so it was not sent (#1222). The loop prepares another request.
+    #[error("hosted web search is no longer allowed")]
+    SearchWithdrawn,
 }
 
 impl InvocationFailure {
@@ -378,6 +383,15 @@ impl InvocationFailure {
         } else {
             Self::ToolTimeout
         }
+    }
+
+    /// `provider`, if the next request must go to another one. A request that
+    /// was withdrawn before it was sent says nothing about its provider.
+    pub(crate) fn failed_provider(
+        &self,
+        provider: verona_types::ProviderId,
+    ) -> Option<verona_types::ProviderId> {
+        (!matches!(self, Self::SearchWithdrawn)).then_some(provider)
     }
 }
 
@@ -446,7 +460,8 @@ impl FailureRecord {
             InvocationFailure::Provider(_)
             | InvocationFailure::ToolTimeout
             | InvocationFailure::Sequence(_)
-            | InvocationFailure::Incomplete => partial,
+            | InvocationFailure::Incomplete
+            | InvocationFailure::SearchWithdrawn => partial,
         };
         let ErrorInfo {
             kind,
@@ -491,8 +506,8 @@ struct Accepted {
 enum PreparedAt {
     /// A frozen request, its transport and the cache breakpoints it placed.
     Ready(Box<(PreparedInvocation, RoleProvider, Option<CachePlan>)>),
-    /// Nothing yet. The request needs a new epoch (#1204).
-    NewEpoch(ChangedOffer),
+    /// Nothing yet. The request's `web_search` needs a change first.
+    SearchChanged(SearchChange),
 }
 
 impl PreparedAt {
@@ -1012,10 +1027,11 @@ impl AgentLoop {
                 preview.as_ref().unwrap_or(state),
             )? {
                 PreparedAt::Ready(ready) => *ready,
-                PreparedAt::NewEpoch(change) => {
-                    self.start_epoch_for(change)?;
-                    // The new epoch holds only copies, so this request
-                    // replays nothing that could need another one.
+                PreparedAt::SearchChanged(change) => {
+                    self.apply_search_change(change)?;
+                    // A new epoch holds only copies, so this request replays
+                    // nothing that could need another one. After a notice, no
+                    // paused turn ends the context.
                     return self.prepare(choice, settings, compaction);
                 }
             };
@@ -1169,7 +1185,7 @@ impl AgentLoop {
         )?;
         let changed = self.select_web_search(&mut selection, &input, choice, &provider, state)?;
         if let Some(change) = changed {
-            return Ok(PreparedAt::NewEpoch(change));
+            return Ok(PreparedAt::SearchChanged(change));
         }
         let prepared = freeze_selection(
             &input,
@@ -1233,6 +1249,25 @@ impl AgentLoop {
         })
     }
 
+    /// The credentials for one dispatch, within its deadline.
+    pub(crate) async fn dispatch_credentials(
+        &mut self,
+        dispatch: Dispatch,
+        provider_id: &verona_types::ProviderId,
+        provider: &RoleProvider,
+    ) -> Result<Credentials, Box<StreamFailure>> {
+        let credentials = dispatch
+            .deadline
+            .wait(self.stream_credentials(dispatch.invocation, provider_id, provider))
+            .await
+            .ok_or_else(|| StreamFailure::new(InvocationFailure::ToolTimeout, None))?
+            .map_err(|error| StreamFailure::new(InvocationFailure::Provider(error), None))?;
+        if dispatch.deadline.elapsed() {
+            return Err(StreamFailure::new(InvocationFailure::ToolTimeout, None));
+        }
+        Ok(credentials)
+    }
+
     /// Resolves a registered OAuth account again immediately before dispatch.
     async fn stream_credentials(
         &mut self,
@@ -1275,20 +1310,11 @@ impl AgentLoop {
         &mut self,
         dispatch: Dispatch,
         lowered: LoweredRequest,
-        provider_id: &verona_types::ProviderId,
+        credentials: Credentials,
         provider: &RoleProvider,
         owner: Option<&CancellationToken>,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
         let invocation = dispatch.invocation;
-        let credentials = dispatch
-            .deadline
-            .wait(self.stream_credentials(invocation, provider_id, provider))
-            .await
-            .ok_or_else(|| StreamFailure::new(InvocationFailure::ToolTimeout, None))?
-            .map_err(|error| StreamFailure::new(InvocationFailure::Provider(error), None))?;
-        if dispatch.deadline.elapsed() {
-            return Err(StreamFailure::new(InvocationFailure::ToolTimeout, None));
-        }
         let cancel = owner.map_or_else(CancellationToken::new, CancellationToken::child_token);
         let mut events = provider
             .adapter

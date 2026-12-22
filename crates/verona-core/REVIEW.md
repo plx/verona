@@ -27,6 +27,8 @@ conversions to the client protocol.
   request bytes, source map, model config and transformations as objects and
   commits `invocation.prepared`, dispatch intent is committed before the
   request goes out, and a retry resends the frozen bytes (`src/retry.rs`).
+  A frozen request that offers hosted search passes `search_withdrawn` after
+  the last wait before each send, and is replaced if it fails.
   After a crash, `recovery::reconcile` records what may have happened in one
   commit and calls no model or tool. A frozen object is read through
   `controls::read_object`, which keeps missing, corrupt and undecodable apart.
