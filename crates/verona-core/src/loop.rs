@@ -89,7 +89,7 @@ use crate::prepare::{
     build_request, freeze_selection,
 };
 use crate::roles::{RecordedResolution, RoleError, RoleProvider, RoleProviders, model_config};
-use crate::scheduler::{ScheduleError, SchedulerConfig};
+use crate::scheduler::{ChangedOffer, ScheduleError, SchedulerConfig, SentOffers};
 use crate::session::{EventDraft, Session, SessionError};
 use crate::stream::{self, InvocationEvents};
 use crate::structured::{OutputContract, OutputError};
@@ -487,6 +487,24 @@ struct Accepted {
     at: EventRef,
 }
 
+/// What preparing a request at one state gives.
+enum PreparedAt {
+    /// A frozen request, its transport and the cache breakpoints it placed.
+    Ready(Box<(PreparedInvocation, RoleProvider, Option<CachePlan>)>),
+    /// Nothing yet. The request needs a new epoch (#1204).
+    NewEpoch(ChangedOffer),
+}
+
+impl PreparedAt {
+    fn ready(
+        prepared: PreparedInvocation,
+        provider: RoleProvider,
+        plan: Option<CachePlan>,
+    ) -> Self {
+        Self::Ready(Box::new((prepared, provider, plan)))
+    }
+}
+
 pub(crate) struct TurnInput {
     pub(crate) prepared: PreparedInvocation,
     pub(crate) provider: RoleProvider,
@@ -511,6 +529,7 @@ pub struct AgentLoop {
     pub(crate) questions: Arc<crate::questions::Broker>,
     pub(crate) budgets: crate::budgets::Meter,
     pub(crate) request_counts: crate::prepare::RequestCounter,
+    pub(crate) search_offers: SentOffers,
     pub(crate) family: crate::budgets::family::Family,
     state: LoopState,
     output_schema: Option<CompiledSchema>,
@@ -678,6 +697,7 @@ impl AgentLoop {
             questions: Arc::default(),
             budgets: crate::budgets::Meter::default(),
             request_counts: crate::prepare::RequestCounter::default(),
+            search_offers: SentOffers::default(),
             family: crate::budgets::family::Family::default(),
         })
     }
@@ -985,12 +1005,20 @@ impl AgentLoop {
                 .as_ref()
                 .map(|draft| self.session.preview(std::slice::from_ref(draft)))
                 .transpose()?;
-            let (mut prepared, provider, plan) = self.prepare_at(
+            let (mut prepared, provider, plan) = match self.prepare_at(
                 choice,
                 settings,
                 compaction,
                 preview.as_ref().unwrap_or(state),
-            )?;
+            )? {
+                PreparedAt::Ready(ready) => *ready,
+                PreparedAt::NewEpoch(change) => {
+                    self.start_epoch_for(change)?;
+                    // The new epoch holds only copies, so this request
+                    // replays nothing that could need another one.
+                    return self.prepare(choice, settings, compaction);
+                }
+            };
             let (estimate, pressure) = self.measure_input(
                 &prepared,
                 &choice.provider,
@@ -1044,7 +1072,7 @@ impl AgentLoop {
         settings: &SessionSettings,
         compaction: Option<&crate::compaction::Pending>,
         state: &SessionState,
-    ) -> Result<(PreparedInvocation, RoleProvider, Option<CachePlan>), LoopError> {
+    ) -> Result<PreparedAt, LoopError> {
         let session = &self.session;
         let epoch = session.epoch().ok_or(LoopError::NoEpoch)?;
         let path = state.context.head().ok_or(LoopError::NoEpoch)?;
@@ -1131,7 +1159,7 @@ impl AgentLoop {
                 session.store(),
                 Some(resolution_ref),
             )?;
-            return Ok((prepared, provider, None));
+            return Ok(PreparedAt::ready(prepared, provider, None));
         }
         let mut selection = build_request(
             &input,
@@ -1139,7 +1167,10 @@ impl AgentLoop {
                 .with_state(state)
                 .with_dialect(dialect),
         )?;
-        self.select_web_search(&mut selection.request, &adapter_id)?;
+        let changed = self.select_web_search(&mut selection, &input, choice, &provider, state)?;
+        if let Some(change) = changed {
+            return Ok(PreparedAt::NewEpoch(change));
+        }
         let prepared = freeze_selection(
             &input,
             selection,
@@ -1148,7 +1179,7 @@ impl AgentLoop {
             session.store(),
             Some(resolution_ref),
         )?;
-        Ok((prepared, provider, placement.into_plan()))
+        Ok(PreparedAt::ready(prepared, provider, placement.into_plan()))
     }
 
     /// Commits the frozen input and the intent to dispatch it, before

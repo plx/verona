@@ -22,8 +22,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   one server per root and definition on first use. The deepest root that
   contains a file wins. After a crash it reopens buffers from the last
   accepted edits. `Client` (`crates/verona-lsp/src/client.rs`) is one stdio
-  session; dropping it kills the server process but not its children, and #750
-  kills the whole tree.
+  session; dropping it kills the server's process group, including any process
+  the server started, because `Manager` builds its command with
+  `verona_exec::process::long_lived_command`.
 - **Authorized file**: `AuthorizedFile` (`crates/verona-lsp/src/symbols.rs`),
   the canonical path the scheduler approved for one `lsp` call, passed as the
   tool's environment handle. It is built only from a `CheckedPath`, so only

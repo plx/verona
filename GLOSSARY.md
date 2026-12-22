@@ -43,6 +43,9 @@ session model; this file points to it instead of repeating it.
   when the table does not parse, when a row's file is gone or no longer
   defines its type, and when a type that has a row is defined with `pub`
   anywhere other than the row's file and its allowed mirrors.
+- It also fails when this file or a crate's `GLOSSARY.md` gives a path in
+  backticks that starts with `crates/` and does not exist. It skips a path
+  that holds a `*` or a placeholder such as `<crate>`.
 
 ## Terms
 
@@ -491,7 +494,7 @@ converts with `as_digest` and `From`, never by copying bytes.
   (`crates/verona-decision/src/eval/run.rs`), holds a `Timestamp` and
   keeps its name and its number. A value stored in whole seconds, such as
   the OAuth record's `expires_at` (`crates/verona-credentials/src/oauth.rs`)
-  and `--stop-unix` (`crates/verona-cli/src/decision_eval/mod.rs`), stays
+  and `--stop-unix` (`crates/verona-cli/src/decision_eval.rs`), stays
   seconds where it is stored and becomes a `Timestamp` where it is read.
 - **Clock**: the `Clock` trait (`crates/verona-types/src/time.rs`). Code
   that records or compares instants takes a `&dyn Clock` or
@@ -732,7 +735,7 @@ See [Add a diagnostic](docs/logging.md) for the contributor workflow.
   (`Outcome`, `crates/verona-hooks/src/handler.rs`); how a telemetry span
   ended (`Outcome`, `crates/verona-telemetry/src/span.rs`); or what later
   happened to a tool call in a decision-evaluation case (`Outcome`,
-  `crates/verona-decision/src/eval/mod.rs`).
+  `crates/verona-decision/src/eval.rs`).
 - **Plan**: the session's task list (`Plan`,
   `crates/verona-tools-session/src/plan.rs`), which `update_plan` replaces;
   plan mode, the permission mode that denies every tool that is not
@@ -849,8 +852,8 @@ defined once, in its module docs.
   environment handle, tool timeouts, validation and repair, inline limit.
 - [`verona-tools-fs`](crates/verona-tools-fs/GLOSSARY.md): file state
   tracker, read before write, file snapshot, text format, dominant line
-  ending, binary, agent-ignored, near match, structural pattern, file
-  watch.
+  ending, binary, not editable, agent-ignored, near match, structural
+  pattern, file watch.
 - [`verona-tools-patch`](crates/verona-tools-patch/GLOSSARY.md): patch,
   hunk, environment ID line, planned path, patch access, change and
   failure, context match, preferred line ending, edit style.

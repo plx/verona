@@ -27,8 +27,11 @@ to `verona-lsp`.
   edit or result over 128 KiB fails rather than returning part of it.
 - A server process starts with `SecretEnvironment` scrubbed. After a crash the
   manager reopens open buffers from their last accepted text, and an
-  interrupted request returns its error instead of being retried. Today
-  dropping a `Client` kills the server but not its children (#750).
+  interrupted request returns its error instead of being retried.
+  Dropping the manager or a `Client` kills the server's process group, and an
+  installer that times out leaves no process behind
+  (`dropping_the_manager_kills_the_servers_process_tree` and
+  `a_timed_out_installer_leaves_no_process_behind`, `tests/manager.rs`).
 - The model may see a generic "unavailable", but the cause is not lost.
   Edit diagnostics return a `CollectionError`, and the symbol tool's
   `ToolError` has the `ManagerError` as its source. `verona-core` logs only a

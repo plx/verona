@@ -12,6 +12,11 @@ to `verona-process`.
   the main process exits or the timeout passes, then reads output for at most
   `DRAIN_GRACE`. A change keeps `tests/run.rs` and `tests/tree.rs` passing and
   adds a test that fails without it.
+- `stop_runs` kills every tree that `run` has running or is starting, and
+  `run` starts nothing after it. A tree is forgotten after `run` has killed
+  it and before its main process is reaped, so a reused group ID is never
+  signalled (`crates/verona-process/src/running.rs`).
+- A host that can exit while a thread is in `run` calls `stop_runs` first.
 - `Leader::Group` and `run` set the process group with
   `CommandExt::process_group`, so the standard library keeps `posix_spawn`.
   A new `pre_exec` hook, or a setting that makes the standard library `fork`,
