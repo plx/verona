@@ -258,9 +258,13 @@ pub(crate) mod tests {
     use verona_telemetry::{LogConfig, init::FileSink};
     use verona_types::{Millis, error::ErrorChain};
 
+    /// Every event of this crate, whatever its target.
+    pub(crate) const ALL_EVENTS: &str = "verona_core=debug";
+
     // Keep the scoped dispatcher on this thread through the last observation.
     // Neither sink has a scrubber that could conceal an unsafe field.
     pub(crate) fn observe(
+        filter: &str,
         target: &'static str,
         level: &'static str,
     ) -> impl FnOnce(&[Value], &[&str]) {
@@ -269,7 +273,7 @@ pub(crate) mod tests {
         let messages = dir.path().join("messages.log");
         let sink = std::fs::File::create(&messages).expect("log sink");
         let dispatch = LogConfig {
-            filter: Some("verona_core=debug".into()),
+            filter: Some(filter.into()),
             file: Some(FileSink::json(&path)),
             ..LogConfig::default()
         }
@@ -348,7 +352,7 @@ pub(crate) mod tests {
                      language server executable not found: {MISSING}"
             ),
         );
-        let check = observe("verona_core::diagnostics", "WARN");
+        let check = observe(ALL_EVENTS, "verona_core::diagnostics", "WARN");
         assert!(feedback.before(existing).await.is_none());
         let created = root.join("src/created.diag");
         let baseline = feedback.before(created.clone()).await;
@@ -400,7 +404,7 @@ pub(crate) mod tests {
         let feedback = DiagnosticFeedback::configured(registry, dir.path())
             .unwrap()
             .unwrap();
-        let check = observe("verona_core::diagnostics", "WARN");
+        let check = observe(ALL_EVENTS, "verona_core::diagnostics", "WARN");
         assert!(
             feedback
                 .settle::<Report>(
@@ -475,7 +479,7 @@ pub(crate) mod tests {
         let registry = Registry::new(BTreeMap::new()).expect("valid registry");
         let feedback = auto_feedback(registry, dir.path());
         let path = dir.path().join("private.diag");
-        let check = observe("verona_core::diagnostics", "WARN");
+        let check = observe(ALL_EVENTS, "verona_core::diagnostics", "WARN");
         let mut expected = Vec::new();
         for (error, failure) in cases {
             assert!(
@@ -507,7 +511,7 @@ pub(crate) mod tests {
         let feedback = auto_feedback(registry, &root);
         let path = root.join("private.diag");
         std::fs::write(&path, "unique_file_body\n").expect("source file");
-        let check = observe("verona_core::diagnostics", "WARN");
+        let check = observe(ALL_EVENTS, "verona_core::diagnostics", "WARN");
         assert!(feedback.before(path).await.is_none());
         check(
             &[warning("before", "server_protocol_error")],
@@ -556,7 +560,7 @@ pub(crate) mod tests {
                 omitted: 0,
             },
         );
-        let check = observe("verona_core::diagnostics", "WARN");
+        let check = observe(ALL_EVENTS, "verona_core::diagnostics", "WARN");
         let _busy = feedback.monitor.lock().await;
         let guard = Duration::from_secs(2);
         assert!(
