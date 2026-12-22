@@ -552,7 +552,7 @@ converts with `as_digest` and `From`, never by copying bytes.
   unknown, or too large for an `f64`, is `None`, never zero.
 - **Rate**: a price in US dollars per million tokens, `UsdPerMTok`, also
   finite and not negative. `Pricing` (`crates/verona-catalog/src/model.rs`)
-  holds rates, `UsdPerMTok::cost` prices a token count, and
+  holds rates, `UsdPerMTok::cost` prices a billed token count, and
   `SubqUsage::REFERENCE_RATE` (`crates/verona-decision/src/subq.rs`) is
   SubQ's reference price.
 - **Micro-USD**: whole millionths of a US dollar, `MicroUsd`, the unit of the
