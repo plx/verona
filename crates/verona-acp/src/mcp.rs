@@ -65,6 +65,8 @@ impl McpServers {
                 return Err(invalid("invalid or duplicate MCP server name"));
             }
             let args = decl.args.unwrap_or_default();
+            // One reply covers both rules, so it drops the field that the shared
+            // check names. That error holds no value from the declaration.
             if !decl.command.is_absolute() || validate_command_line(&decl.command, &args).is_err() {
                 return Err(invalid(
                     "MCP servers require an absolute executable path and valid arguments",
