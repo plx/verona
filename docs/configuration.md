@@ -390,6 +390,8 @@ claude = "exact-replace"
 
 A family matches the model ID on a hyphen boundary after any provider prefix, such as `openai/`, and any platform prefix, such as the `us.anthropic.` of the Bedrock inference profile `us.anthropic.claude-sonnet-4-6`, so `claude` applies to that profile too. A more specific family such as `claude-opus` overrides `claude`. The longest matching family takes precedence over `default`. A patch can add, update, move or delete multiple files. Protected paths and permission rules apply to every source and destination. Read existing files before patching them.
 
+Some providers tie a model's reasoning to the tools it was offered. While Verona sends earlier reasoning back, it therefore keeps the edit tools that the reasoning was produced with. For example, with `claude-sonnet = "patch"`, a session that starts on a Sonnet model keeps `apply_patch` when you switch to an Opus model. The Opus model gets `edit` and `multi_edit` once none of that reasoning is left to send, for example after compaction. To use them right away, start a new session.
+
 ## Anthropic prompt cache
 
 Set `prompt_cache.anthropic_ttl` to `"5m"` (the default) or `"1h"` for the marked prefixes in Messages requests. This includes Claude on Amazon Bedrock and Vertex AI. Vertex AI rejects the one-hour lifetime for some Claude 3 models. The longer setting changes the lifetime and the provider’s cache-write price. Each request retains the lifetime that was actually sent.
@@ -558,8 +560,9 @@ instead, because the usage of the stopped request is unknown. Once an answer
 has started, the provider can still search until the answer ends.
 
 Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
-for recognized Opus, Sonnet and Haiku 4 and 5 models, with up to three
-searches per request. It selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+for recognized Opus, Sonnet and Haiku 4 and 5 models, Fable and Mythos 5
+models and Mythos Preview, with up to three searches per request. It
+selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 for supported GPT models, including GPT-5.4 and GPT-6.2 Astra. Native
 results and citations retain their provider format when a session resumes.
 

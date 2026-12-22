@@ -90,11 +90,12 @@ use crate::prepare::{
     build_request, freeze_selection,
 };
 use crate::roles::{RecordedResolution, RoleError, RoleProvider, RoleProviders, model_config};
-use crate::scheduler::{ScheduleError, SchedulerConfig, SearchChange, SentOffers};
+use crate::scheduler::{Offer, ScheduleError, SchedulerConfig, Sent, ToolChange};
 use crate::session::{EventDraft, Session, SessionError};
 use crate::stream::{self, InvocationEvents};
 use crate::structured::{OutputContract, OutputError};
 use verona_tools::validate::{CompiledSchema, SchemaCache};
+use verona_tools_patch::selection::EditStyle;
 
 /// The frozen intent being sent, including the tool or compaction policy
 /// that owns any auxiliary response. A role alone cannot identify its audience.
@@ -509,8 +510,8 @@ struct Accepted {
 enum PreparedAt {
     /// A frozen request, its transport and the cache breakpoints it placed.
     Ready(Box<(PreparedInvocation, RoleProvider, Option<CachePlan>)>),
-    /// Nothing yet. The request's `web_search` needs a change first.
-    SearchChanged(SearchChange),
+    /// Nothing yet. The request's tools need a change first.
+    ToolsChanged(ToolChange),
 }
 
 impl PreparedAt {
@@ -547,7 +548,8 @@ pub struct AgentLoop {
     pub(crate) questions: Arc<crate::questions::Broker>,
     pub(crate) budgets: crate::budgets::Meter,
     pub(crate) request_counts: crate::prepare::RequestCounter,
-    pub(crate) search_offers: SentOffers,
+    pub(crate) search_offers: Sent<Offer>,
+    pub(crate) edit_styles: Sent<Option<EditStyle>>,
     pub(crate) family: crate::budgets::family::Family,
     state: LoopState,
     output_schema: Option<CompiledSchema>,
@@ -715,7 +717,8 @@ impl AgentLoop {
             questions: Arc::default(),
             budgets: crate::budgets::Meter::default(),
             request_counts: crate::prepare::RequestCounter::default(),
-            search_offers: SentOffers::default(),
+            search_offers: Sent::default(),
+            edit_styles: Sent::default(),
             family: crate::budgets::family::Family::default(),
         })
     }
@@ -1030,8 +1033,8 @@ impl AgentLoop {
                 preview.as_ref().unwrap_or(state),
             )? {
                 PreparedAt::Ready(ready) => *ready,
-                PreparedAt::SearchChanged(change) => {
-                    self.apply_search_change(change)?;
+                PreparedAt::ToolsChanged(change) => {
+                    self.apply_tool_change(change)?;
                     // A new epoch holds only copies, so this request replays
                     // nothing that could need another one. After a notice, no
                     // paused turn ends the context.
@@ -1186,9 +1189,9 @@ impl AgentLoop {
                 .with_state(state)
                 .with_dialect(dialect),
         )?;
-        let changed = self.select_web_search(&mut selection, &input, choice, &provider, state)?;
+        let changed = self.select_tools(&mut selection, &input, choice, &provider, state)?;
         if let Some(change) = changed {
-            return Ok(PreparedAt::SearchChanged(change));
+            return Ok(PreparedAt::ToolsChanged(change));
         }
         let prepared = freeze_selection(
             &input,

@@ -58,8 +58,10 @@ impl SessionReader {
     /// work, appends a notice or freezes a new invocation.
     ///
     /// The next live turn may select a different role, apply policy, measure
-    /// fit or admit new inputs. For a historical invocation, read its frozen
-    /// request with [`Self::object`] and check its recorded dispatch status.
+    /// fit or admit new inputs. While it replays reasoning, it also keeps the
+    /// edit tools and the search that the reasoning was produced under. This
+    /// read does not. For a historical invocation, read its frozen request
+    /// with [`Self::object`] and check its recorded dispatch status.
     ///
     /// # Errors
     ///

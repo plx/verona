@@ -335,6 +335,7 @@ impl AgentLoop {
         let selected = BuiltRequest {
             request,
             tool_variants: BTreeMap::new(),
+            edit_style: input.preamble.edit_style(&config.model),
             item_entries: Vec::new(),
             included_source_refs: vec![
                 SourceRef::Operation { operation_id },
