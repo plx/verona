@@ -21,6 +21,10 @@
 //! line-ending style throughout. Edits can match [`Decoded::normalized`]
 //! text. Splice changes into [`Decoded::text`] and use
 //! [`TextFormat::encode_verbatim`] to preserve untouched line endings.
+//!
+//! A tool that changes part of a file decodes it with [`decode_for_edit`]
+//! and words an [`EncodeError`] with [`encode_refusal`], so the edit tools
+//! and `apply_patch` refuse a file in the same words (#944).
 
 use std::borrow::Cow;
 use std::fmt;
@@ -376,6 +380,16 @@ pub enum EncodeError {
     },
 }
 
+/// The message for a change that was not made because the file's encoding
+/// cannot hold the new text. `shown` is the file's path as the tool shows it
+/// to the model.
+#[must_use]
+pub fn encode_refusal(shown: &str, error: &EncodeError) -> String {
+    format!(
+        "{shown} was not changed: {error}. The file keeps its encoding when it is written, so use only characters that encoding has."
+    )
+}
+
 /// A decoded text file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decoded {
@@ -388,7 +402,7 @@ pub struct Decoded {
     /// Whether writing the text back would not reproduce the file: some
     /// bytes were malformed in the detected encoding and were replaced with
     /// U+FFFD, or the file uses a byte sequence the encoder never writes,
-    /// such as a duplicate `Shift_JIS` code. Tools should refuse to edit a
+    /// such as a duplicate `Shift_JIS` code. [`decode_for_edit`] refuses a
     /// lossy text, since writing it would change bytes nobody edited.
     pub lossy: bool,
 }
@@ -431,6 +445,69 @@ pub enum DecodeError {
 pub fn decode(bytes: &[u8]) -> Result<Decoded, DecodeError> {
     let (encoding, bom_len) = input_encoding(bytes)?;
     Ok(decode_as(encoding, bytes, bom_len))
+}
+
+/// Why a file cannot be edited as text, from [`decode_for_edit`].
+///
+/// Each message is the whole answer the model gets. `shown` is the file's
+/// path as the tool shows it to the model.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotEditable {
+    /// The content looks binary.
+    #[error("{shown} is a binary file ({info}), so it cannot be edited as text.")]
+    Binary {
+        /// The file.
+        shown: String,
+        /// What the content looks like.
+        info: BinaryInfo,
+    },
+    /// The content is text in an encoding that cannot be decoded.
+    #[error("{shown} is encoded as {encoding}, which the edit tools cannot write.")]
+    UnsupportedEncoding {
+        /// The file.
+        shown: String,
+        /// The name of the encoding.
+        encoding: &'static str,
+    },
+    /// Writing the decoded text back would not reproduce the file, as
+    /// [`Decoded::lossy`] explains.
+    #[error(
+        "{shown} has bytes that are not valid {encoding}, and editing it as text would change them. Change it another way, such as with a shell command."
+    )]
+    Lossy {
+        /// The file.
+        shown: String,
+        /// The encoding the file was decoded from.
+        encoding: TextEncoding,
+    },
+}
+
+/// Decodes a file in order to change part of it, as [`decode`] does, and
+/// refuses a [lossy](Decoded::lossy) result. `shown` is the file's path as
+/// the tool shows it to the model.
+///
+/// # Errors
+///
+/// Fails when [`decode`] does, or when writing the text back would change
+/// bytes nobody edited.
+pub fn decode_for_edit(shown: &str, bytes: &[u8]) -> Result<Decoded, NotEditable> {
+    let decoded = decode(bytes).map_err(|error| match error {
+        DecodeError::Binary(info) => NotEditable::Binary {
+            shown: shown.to_owned(),
+            info,
+        },
+        DecodeError::UnsupportedEncoding(encoding) => NotEditable::UnsupportedEncoding {
+            shown: shown.to_owned(),
+            encoding,
+        },
+    })?;
+    if decoded.lossy {
+        return Err(NotEditable::Lossy {
+            shown: shown.to_owned(),
+            encoding: decoded.format.encoding,
+        });
+    }
+    Ok(decoded)
 }
 
 /// Decode a prefix of a longer text file. Incomplete trailing bytes stay in
@@ -828,6 +905,56 @@ mod tests {
         assert_eq!(
             decode(b"\xFF\xFE\x00\x00a\x00\x00\x00"),
             Err(DecodeError::UnsupportedEncoding("UTF-32LE"))
+        );
+    }
+
+    #[test]
+    fn decode_for_edit_accepts_what_can_be_written_back() {
+        let bytes = b"\xFF\xFEa\x00\r\x00\n\x00";
+        assert_eq!(
+            decode_for_edit("notes.txt", bytes),
+            Ok(decode(bytes).expect("decodes"))
+        );
+    }
+
+    #[test]
+    fn decode_for_edit_words_each_refusal() {
+        let refusal = |shown: &str, bytes: &[u8]| {
+            decode_for_edit(shown, bytes)
+                .expect_err("the file is refused")
+                .to_string()
+        };
+        assert_eq!(
+            refusal(
+                "image.png",
+                b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01"
+            ),
+            "image.png is a binary file (image/png), so it cannot be edited as text."
+        );
+        assert_eq!(
+            refusal("wide.txt", b"\xFF\xFE\x00\x00a\x00\x00\x00"),
+            "wide.txt is encoded as UTF-32LE, which the edit tools cannot write."
+        );
+        let mut lossy = "naïve café résumé, déjà vu, coöperate, smörgåsbord\n"
+            .repeat(4)
+            .into_bytes();
+        lossy.push(0x80);
+        assert_eq!(
+            refusal("docs/lossy.txt", &lossy),
+            "docs/lossy.txt has bytes that are not valid UTF-8, and editing it as text would change them. Change it another way, such as with a shell command."
+        );
+    }
+
+    #[test]
+    fn encode_refusal_names_the_file_and_the_reason() {
+        let format = TextFormat {
+            encoding: TextEncoding::for_label("windows-1252").expect("known label"),
+            ..TextFormat::default()
+        };
+        let error = format.encode("日本").expect_err("not in windows-1252");
+        assert_eq!(
+            encode_refusal("menu.txt", &error),
+            "menu.txt was not changed: the text contains '日', which windows-1252 cannot represent. The file keeps its encoding when it is written, so use only characters that encoding has."
         );
     }
 

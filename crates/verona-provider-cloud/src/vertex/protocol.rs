@@ -1,10 +1,11 @@
 //! Vertex Messages envelope and transport failures (#223).
 
+use http::StatusCode;
 use serde_json::{Map, Value};
 use verona_provider::{
     adapter::{AdapterInfo, LoweredRequest},
     error::{ErrorDetail, LowerError, ProviderError},
-    http::HttpError,
+    http::{HttpError, HttpStatusError},
     request::CanonicalRequest,
 };
 use verona_provider_anthropic::{error::is_prompt_too_long, lower, wire::API_VERSION};
@@ -88,8 +89,10 @@ fn check_content(content: &Value) -> Result<(), LowerError> {
     Ok(())
 }
 
+const INVALID: &str = "invalid frozen Vertex request";
+
 pub(super) fn invalid() -> ProviderError {
-    ProviderError::InvalidRequest(ErrorDetail::new("invalid frozen Vertex request"))
+    ProviderError::InvalidRequest(ErrorDetail::new(INVALID))
 }
 
 // Both publisher envelopes put the diagnostic in error.message. Avoid
@@ -110,38 +113,22 @@ fn exceeds_context(body: &str) -> bool {
 // A gateway error can quote the entire request. Retain the classification,
 // request ID, status and retry hint without retaining the raw response body.
 pub(super) fn http(error: HttpError) -> ProviderError {
-    let status = match error {
-        HttpError::Status(status) => status,
-        HttpError::Admission(error) => return error.into(),
-        HttpError::Config(_) | HttpError::Request(_) => return invalid(),
-        other => {
-            return ProviderError::Network(ErrorDetail {
-                request_id: other.request_id().map(str::to_owned),
-                ..ErrorDetail::new("Vertex transport failed")
-            });
-        }
-    };
-    let code = status.status.as_u16();
+    ProviderError::from_http(error, rejected, |error| match error {
+        HttpError::Config(_) | HttpError::Request(_) => INVALID,
+        _ => "Vertex transport failed",
+    })
+}
+
+/// Classify a rejected request. See the [parent docs](super#errors).
+fn rejected(response: &HttpStatusError) -> ProviderError {
+    let status = response.status;
     let detail = ErrorDetail {
-        status: Some(code),
-        request_id: status.request_id,
+        status: Some(status.as_u16()),
+        request_id: response.request_id.clone(),
         ..ErrorDetail::new("Vertex request failed")
     };
-    let retry_after = status.retry_after;
-    match code {
-        400 if exceeds_context(&status.body) => ProviderError::ContextTooLong(detail),
-        401 | 403 => ProviderError::Auth(detail),
-        408 | 504 => ProviderError::Network(detail),
-        413 => ProviderError::ContextTooLong(detail),
-        429 => ProviderError::RateLimited {
-            detail,
-            retry_after,
-        },
-        503 | 529 => ProviderError::Overloaded {
-            detail,
-            retry_after,
-        },
-        300..=499 => ProviderError::InvalidRequest(detail),
-        _ => ProviderError::Server(detail),
+    if status == StatusCode::BAD_REQUEST && exceeds_context(&response.body) {
+        return ProviderError::ContextTooLong(detail);
     }
+    ProviderError::from_status(status, detail, response.retry_after, response.should_retry)
 }

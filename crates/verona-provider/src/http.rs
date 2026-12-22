@@ -309,6 +309,10 @@ pub enum BodyError {
 /// Whether a status is worth retrying when the server gives no
 /// `x-should-retry` header: 408, 409, 429, and every 5xx except 501 and 505.
 /// This includes Anthropic's 529 (overloaded).
+///
+/// [`ProviderError::from_status`](crate::error::ProviderError::from_status)
+/// follows this rule, so a model call and a plain request retry the same
+/// statuses.
 #[must_use]
 pub fn is_retryable_status(status: StatusCode) -> bool {
     match status.as_u16() {

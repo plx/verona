@@ -147,7 +147,10 @@ async fn a_timeout_escalates_through_the_normal_consultation_path() {
                 .set_delay(Duration::from_secs(3))
                 .set_body_json(response(json!({"q0":{"type":"noul","noul":1}}))),
         )
-        .expect(1)
+        // The timeout also covers building and sending the request. On a
+        // loaded machine it can pass before the server reads the request, so
+        // none may arrive. A second one would be a retry.
+        .expect(..=1)
         .mount(&server)
         .await;
     let (state, questions) = inputs();

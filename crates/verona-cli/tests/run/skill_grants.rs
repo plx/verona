@@ -2,7 +2,7 @@
 
 use super::{
     AtomicUsize, Fixture, Mock, MockServer, Ordering, ResponseTemplate, Value, calls, fixture,
-    json, method, response, tool_result,
+    json, method, response, thinking_first, tool_result,
 };
 use std::{fs, path::PathBuf, sync::Arc};
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
@@ -300,4 +300,63 @@ async fn checkout_rules_invalid_requests_and_untrusted_activations_never_mint_gr
         assert_eq!(tool_result(&body, "run")["is_error"], true, "{requested}");
         assert_eq!(grants_in(&f), []);
     }
+}
+
+/// Withdrawing hosted search copies the conversation into a new epoch
+/// (#1204). A grant belongs to one activation, and a copy is not it.
+#[tokio::test]
+async fn a_new_epoch_keeps_the_manual_and_ends_its_grant() {
+    let f = fixture();
+    let config = grants(&f, REQUESTS, true);
+    let rules = fs::read_to_string(&config).unwrap();
+    let search = "[web_search]\nhosted=true\n";
+    fs::write(&config, format!("{rules}{search}")).unwrap();
+    let server = provider(vec![
+        thinking_first(&calls(&[load()]), "fixture"),
+        thinking_first(&calls(&[shell("before")]), "fixture"),
+        response(),
+        calls(&[("reload", "load_skill", json!({"name":"guide"}))]),
+        calls(&[shell("after")]),
+        response(),
+    ])
+    .await;
+    trust(&f, &server.uri()).await;
+    let started = f
+        .command(&server.uri())
+        .env("SHELL", "/bin/sh")
+        .args(["Use guide.", "-o", "json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let ask = "[[permissions.rules]]\neffect='ask'\ntool={name='web_search'}\n";
+    fs::write(&config, format!("{rules}{search}{ask}")).unwrap();
+    let resumed = f
+        .subcommand(&server.uri(), "sessions")
+        .env("SHELL", "/bin/sh")
+        .args(["resume", "--latest", "--prompt", "Continue.", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    let requests: Vec<Value> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| request.body_json().unwrap())
+        .collect();
+    let replayed = |body: &Value| body["messages"].to_string().matches("\"thinking\"").count();
+    assert!(replayed(&requests[2]) > 0);
+    assert_ne!(tool_result(&requests[2], "before")["is_error"], true);
+    assert_eq!(replayed(&requests[3]), 0);
+    assert!(
+        requests[3]["messages"]
+            .to_string()
+            .contains("Active guide.")
+    );
+    // The manual is still active, so loading it again grants nothing either.
+    assert_ne!(tool_result(&requests[4], "reload")["is_error"], true);
+    assert_eq!(tool_result(&requests[5], "after")["is_error"], true);
+    assert_eq!(grants_in(&f).len(), 1);
 }

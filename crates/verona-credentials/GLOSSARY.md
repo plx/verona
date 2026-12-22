@@ -11,7 +11,7 @@ are in the [root glossary](../../GLOSSARY.md).
   an override, environment variables, a key file, a helper, the credential
   store, then an OAuth account, and takes the first non-blank value. A
   configured source that fails stops the chain. The provider is its
-  registration key, passed as `&str`.
+  registration key, a `ProviderId`.
 - **Key source**: `KeySource`, where a key came from, never the key.
   `ResolvedKey` pairs it with the `Secret`. Errors name sources only.
 - **Credentials section**: `CredentialsConfig`, the `[credentials]` table, one
