@@ -21,6 +21,8 @@ static DISCOVERY_TOO_LARGE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+const CUT: &str = "Limited by the instruction byte cap";
+
 pub(super) fn check(
     report: &mut Report,
     cwd: &Path,
@@ -87,6 +89,7 @@ fn describe(
     snapshot: &InstructionSnapshot,
     inspection: &Inspection,
 ) {
+    let mut shown = BTreeSet::new();
     for item in layouts.paths {
         let source = match item.source {
             Harness::Claude => "claude",
@@ -103,12 +106,27 @@ fn describe(
             Ok(state) => (Status::Ok, state),
             Err(detail) => (Status::Warning, detail),
         };
-        report.add(
-            name,
-            status,
-            format!("{} ({state})", item.path.display()),
-            None,
-        );
+        let message = format!("{} ({state})", item.path.display());
+        shown.insert(message.clone());
+        report.add(name, status, message, None);
+    }
+    // The layouts leave out imports, project `AGENTS.md` files and Verona's
+    // own configuration directory. Startup logs point here for all of them
+    // (#1180).
+    let skipped = snapshot
+        .skipped
+        .iter()
+        .map(|file| (&file.path, Status::Warning, file.reason.as_str()));
+    let cut = snapshot
+        .files
+        .iter()
+        .filter(|file| file.truncated)
+        .map(|file| (&file.path, Status::Ok, CUT));
+    for (path, status, state) in skipped.chain(cut) {
+        let message = format!("{} ({state})", path.display());
+        if shown.insert(message.clone()) {
+            report.add("layouts.instruction", status, message, None);
+        }
     }
 }
 
@@ -127,7 +145,7 @@ fn usage(
         LayoutKind::Instruction => {
             if let Some(file) = snapshot.files.iter().find(|f| f.path == item.path) {
                 Ok(if file.truncated {
-                    "Limited by the instruction byte cap"
+                    CUT
                 } else {
                     "Loaded in prompt"
                 }

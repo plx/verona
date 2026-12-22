@@ -27,6 +27,27 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! # Errors
+//!
+//! The name of a service exception decides first, from the response or from
+//! the stream:
+//!
+//! | Exception | [`ProviderError`] |
+//! | --- | --- |
+//! | `AccessDeniedException`, `UnrecognizedClientException`, `ExpiredTokenException` | [`Auth`](ProviderError::Auth) |
+//! | `ModelNotReadyException`, `ServiceUnavailableException` | [`Overloaded`](ProviderError::Overloaded) |
+//! | `ThrottlingException`, `ServiceQuotaExceededException` | [`RateLimited`](ProviderError::RateLimited) |
+//! | `ModelTimeoutException` | [`Network`](ProviderError::Network) |
+//! | `ValidationException` saying that the prompt is too long | [`ContextTooLong`](ProviderError::ContextTooLong) |
+//! | any other `ValidationException` | [`InvalidRequest`](ProviderError::InvalidRequest) |
+//! | `ModelErrorException`, `ModelStreamErrorException` | [`Server`](ProviderError::Server), because the model failed and not the request, although both use status 424 |
+//!
+//! Any other error response takes the
+//! [shared default](verona_provider::error#status-mapping) for its status,
+//! and any other error in the stream is [`Server`](ProviderError::Server). A
+//! request that the SDK could not sign is [`Auth`](ProviderError::Auth). A
+//! timeout or a failed connection is [`Network`](ProviderError::Network).
 
 mod error;
 mod messages;
@@ -128,10 +149,12 @@ impl Bedrock {
                 let Some(event) = event else {
                     return Ok(None);
                 };
+                let id = request_id.as_deref();
                 let ResponseStream::Chunk(chunk) = event else {
-                    return Err(error::malformed());
+                    return Err(error::malformed(id));
                 };
-                let data = messages::frame(chunk.bytes().ok_or_else(error::malformed)?.as_ref())?;
+                let bytes = chunk.bytes().ok_or_else(|| error::malformed(id))?;
+                let data = messages::frame(bytes.as_ref(), id)?;
                 Ok(Some((data, (body, request_id))))
             },
         );

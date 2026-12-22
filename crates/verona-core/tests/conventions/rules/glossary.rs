@@ -20,13 +20,19 @@
 //! a row's file (its **Defined in** file or a mirror) no longer defines its
 //! type, or a macro row's file no longer calls the macro. A `String` or
 //! `&str` row is checked only for its file.
+//!
+//! [`missing_paths`] does the same for a backticked `crates/...` path
+//! anywhere in the root or a crate's `GLOSSARY.md` that names no file or
+//! directory (#986). It skips a pattern: a path with a `*`, or with a
+//! placeholder such as `crates/<crate>/GLOSSARY.md`.
 
 use std::collections::BTreeMap;
 
 use crate::rules::Finding;
 use crate::scan::Facts;
 
-/// The glossary, from the workspace root.
+/// The glossary, from the workspace root. A crate's own glossary has the same
+/// name in the crate's directory.
 pub(crate) const PATH: &str = "GLOSSARY.md";
 
 /// The heading the table follows.
@@ -272,6 +278,24 @@ pub(crate) fn stale(rows: &[Row], facts: &Facts, exists: impl Fn(&str) -> bool) 
     problems
 }
 
+/// The backticked `crates/...` paths in the glossary `file` that do not
+/// exist. `exists` says whether a path from the workspace root is a file or
+/// a directory.
+pub(crate) fn missing_paths(file: &str, text: &str, exists: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (tick, _) in text.match_indices("`crates/") {
+        let Some((path, _)) = text[tick + 1..].split_once('`') else {
+            continue;
+        };
+        if path.contains(['*', '<']) || exists(path) {
+            continue;
+        }
+        let line = text[..tick].matches('\n').count() + 1;
+        problems.push(format!("{file}:{line}: `{path}` does not exist"));
+    }
+    problems
+}
+
 /// Reports public types defined outside their rows' files.
 pub(crate) fn check(rows: &[Row], facts: &Facts, out: &mut Vec<Finding>) {
     let mut by_name: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
@@ -323,7 +347,7 @@ pub(crate) fn check(rows: &[Row], facts: &Facts, out: &mut Vec<Finding>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Named, Row, check, parse, stale};
+    use super::{Named, Row, check, missing_paths, parse, stale};
     use crate::rules::{Finding, assert_none};
     use crate::scan::Facts;
 
@@ -504,5 +528,44 @@ mod tests {
                 "GLOSSARY.md:9: `crates/verona-model/src/id.rs` no longer calls `define_id!`; update the row"
             ]
         );
+    }
+
+    #[test]
+    fn a_path_in_prose_that_does_not_exist_is_reported_with_its_line() {
+        let text = "# Glossary\n\n- **Outcome**: a case's result (`Outcome`,\n  \
+            `crates/verona-decision/src/eval/mod.rs`), and `crates/verona-exec/src/process.rs`.\n\
+            - The wire (`crates/verona-protocol/bindings/`, `src/wire.rs`).\n";
+        assert_eq!(
+            missing_paths("crates/verona-decision/GLOSSARY.md", text, |path| path
+                != "crates/verona-decision/src/eval/mod.rs"),
+            [
+                "crates/verona-decision/GLOSSARY.md:4: `crates/verona-decision/src/eval/mod.rs` does not exist"
+            ]
+        );
+        // `src/wire.rs` does not start at the workspace root, so it is not checked.
+        assert_eq!(
+            missing_paths("GLOSSARY.md", text, |_| false),
+            [
+                "GLOSSARY.md:4: `crates/verona-decision/src/eval/mod.rs` does not exist",
+                "GLOSSARY.md:4: `crates/verona-exec/src/process.rs` does not exist",
+                "GLOSSARY.md:5: `crates/verona-protocol/bindings/` does not exist",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_placeholder_or_a_glob_is_not_a_path() {
+        for pattern in [
+            "crates/<crate>/GLOSSARY.md",
+            "crates/verona-sandbox/src/proxy*",
+            "crates/*/src/lib.rs",
+        ] {
+            let text = format!("A crate's own words (`{pattern}`).\n");
+            assert_eq!(
+                missing_paths("GLOSSARY.md", &text, |_| false),
+                Vec::<String>::new(),
+                "{pattern}"
+            );
+        }
     }
 }

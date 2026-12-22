@@ -5,6 +5,8 @@
 
 pub mod cassette;
 pub mod env;
+#[cfg(unix)]
+pub mod executable;
 pub mod golden;
 pub mod scripted;
 pub mod simulation;

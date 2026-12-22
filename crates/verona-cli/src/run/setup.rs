@@ -13,6 +13,8 @@ use std::{
 use verona_checkpoint::git::InspectionStage;
 use verona_commands::agent::ModelPin;
 use verona_config::{
+    layer::Layer,
+    load::WarningKind,
     paths::{ProjectDataPaths, ProjectSource, StorageLayout},
     personal::ProjectIdentity,
     schema::EDITING,
@@ -26,6 +28,7 @@ use verona_core::{
     structured::OutputContract,
 };
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
+use verona_instructions::{InstructionLoader, InstructionSnapshot};
 use verona_model::{
     id::SessionId,
     session::{ProjectBasis, SessionProjectAssigned},
@@ -180,6 +183,7 @@ impl Configured {
             .context("resolved transport is unavailable")?
             .clone();
         let secrets = provider_logging(&providers, &logging, launch)?;
+        report_config_warnings(&config);
         Ok(Self {
             launch,
             args,
@@ -405,10 +409,7 @@ fn startup_model(
     if let Some(recorded) = recorded
         && recorded.settings.loop_config().is_ok()
     {
-        return Ok(providers
-            .registry
-            .candidates(&recorded.settings, recorded.settings.role())?
-            .primary);
+        return providers.resume(&recorded.settings);
     }
     let main = RoleId::new("main");
     let role = args.role.as_ref().unwrap_or(&main);
@@ -564,6 +565,87 @@ fn process_logging(
         }
     }
     Ok(secrets)
+}
+
+/// Adds `problem` to the ones this process has logged and says whether it is
+/// new. `verona serve` builds its engine again after a failed build, so a
+/// startup warning checks here before it repeats itself.
+fn first_report<T: PartialEq>(reported: &Mutex<Vec<T>>, problem: T) -> bool {
+    let mut reported = reported.lock().unwrap_or_else(PoisonError::into_inner);
+    let first = !reported.contains(&problem);
+    if first {
+        reported.push(problem);
+    }
+    first
+}
+
+/// Logs each loader warning that this process has not logged yet (#942).
+///
+/// Leaves out the warning's own text, which `verona config validate` prints.
+/// It can quote a file path, a name from the checkout or a whole `-c`
+/// argument.
+fn report_config_warnings(config: &verona_config::load::Config) {
+    // An edit between two builds can move a setting, so this keeps the layer
+    // without the line.
+    static REPORTED: Mutex<Vec<(Layer, WarningKind)>> = Mutex::new(Vec::new());
+    for warning in config.warnings() {
+        if !first_report(&REPORTED, (warning.source.layer, warning.kind.clone())) {
+            continue;
+        }
+        let layer = warning.source.layer.name();
+        match &warning.kind {
+            WarningKind::UnknownKey { key } => verona_log::warn!(
+                "unknown configuration key; run `verona config validate` for details";
+                layer = public!(layer, "Only the fixed labels in Layer::name"),
+                key = key.to_string()
+            ),
+            WarningKind::IgnoredEnvVar { var, .. } => verona_log::warn!(
+                "ignored environment variable; run `verona config validate` for details";
+                layer = public!(layer, "Only the fixed labels in Layer::name"),
+                variable = var
+            ),
+            WarningKind::HostOnlySection { section } => verona_log::warn!(
+                "ignored host-only section; run `verona config validate` for details";
+                layer = public!(layer, "Only the fixed labels in Layer::name"),
+                section = public!(section.name, "Only section names from the built-in schema")
+            ),
+        }
+    }
+}
+
+/// Loads the instruction files for new sessions. Logs each one that it skips
+/// or cuts, unless this process has logged it already (#1180).
+///
+/// The reason for a skip is free text that can hold a path, so it is private
+/// like the path. `verona doctor` prints both.
+fn load_instructions(loader: &InstructionLoader) -> Result<InstructionSnapshot> {
+    static SKIPPED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static CUT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let snapshot = loader.load()?;
+    for file in &snapshot.skipped {
+        // The snapshot has one record for each attempt to load a file, such
+        // as finding it and then importing it.
+        if first_report(&SKIPPED, file.path.clone()) {
+            verona_log::warn!(
+                "skipped an instruction file or import; run `verona doctor` for details";
+                scope = public!(file.scope.as_str(), "Only the fixed labels in InstructionScope::as_str"),
+                path = file.path,
+                reason = file.reason
+            );
+        }
+    }
+    for file in snapshot.files.iter().filter(|file| file.truncated) {
+        if first_report(&CUT, file.path.clone()) {
+            verona_log::warn!(
+                "cut an instruction file at the size cap; run `verona doctor` for details";
+                scope = public!(file.scope.as_str(), "Only the fixed labels in InstructionScope::as_str"),
+                path = file.path,
+                size = file.size,
+                included_bytes = file.included_bytes
+            );
+        }
+    }
+    Ok(snapshot)
 }
 
 struct Recorded {
@@ -827,7 +909,7 @@ fn preamble(
         &skills,
         verona_skills::snapshot::DEFAULT_LISTING_BYTES,
     )?;
-    let instructions = loader.load()?;
+    let instructions = load_instructions(&loader)?;
     if !instructions.text.is_empty() {
         preamble.push_system(SystemBlock::new(
             PreambleSource::Block("project-instructions"),

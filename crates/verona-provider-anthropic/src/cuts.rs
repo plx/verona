@@ -79,13 +79,21 @@
 //! - **A new epoch** makes every entry a copy, so no thinking from the
 //!   previous epoch is replayed. A changed preamble starts a new epoch (spec
 //!   4.3), which is why a change to `system` or `tools` never invalidates
-//!   thinking that is still sent.
+//!   thinking that is still sent. The harness chooses hosted, local or no
+//!   `web_search` for each request, and that choice follows the same rule:
+//!   it stays as it was while a request replays thinking, and a choice that
+//!   is no longer allowed starts a new epoch.
 //!
 //! The model crate refuses a copy that stands in an open tool round (spec
-//! 4.5), so a copy never replaces the assistant turn whose thinking an
-//! in-progress tool loop still needs.
+//! 4.5), so a copy never replaces an assistant turn whose calls are still
+//! unanswered. A new epoch can start once they are answered and before
+//! Claude continues, as when the user enters plan mode during a tool loop.
+//! The loop's own thinking is then omitted too. The API accepts that, but
+//! it serves the request with thinking off if the model has a thinking
+//! budget. [2]
 //!
 //! [1]: https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
+//! [2]: https://platform.claude.com/docs/en/build-with-claude/extended-thinking/reference
 //! [`lower`]: crate::lower::lower
 
 use std::borrow::Cow;
