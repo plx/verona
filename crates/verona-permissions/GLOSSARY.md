@@ -38,8 +38,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   the client's `Approver`. A person answers with an `ApprovalDecision`
   (`allow-once`, `allow-and-remember` or `deny`). The `ApprovalOutcome`
   adds who answered (`ApprovalSource`). With no approver, a timeout or an
-  unavailable approver, the `Fallback` answers: `deny` unless configured,
-  and never remembered.
+  unavailable approver, the flow falls back to a denial that is never
+  remembered.
 - **Suggested and remembered rule**: `ApprovalRequest.suggested_rule` is
   the allow rule that covers exactly this call, or `None` when no rule
   can. Remembering it yields a `RememberedRule`. Its `RememberScope`

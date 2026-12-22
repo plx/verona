@@ -23,8 +23,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Refuse to edit a `lossy` decode. Match on a normalized view, splice into
   `Decoded.text` and write with `TextFormat::encode_verbatim` to preserve
   mixed line endings.
-- Never read or change a path marked `IgnoreStatus::AgentIgnored`. Today
-  only `glob`, `list` and `grep` check it (#745).
+- Never read or change a path the agent ignore file excludes. A tool that
+  takes a path calls `IgnoreOptions::refuse_agent_ignored` once it has
+  resolved it.
 - Use `WalkLimit` (`crates/verona-tools-fs/src/glob.rs`) for glob and list
   result counts and list depth. Accept positive counts that fit `usize` in
   new schemas and enforce the host ceiling when walking.
