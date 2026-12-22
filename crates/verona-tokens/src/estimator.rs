@@ -487,7 +487,7 @@ mod tests {
     fn default_request_count_is_unsupported() {
         let est = PerChar::new(TokenizerFamily::from_static("c"));
         let request = CountRequest {
-            model: "claude-opus-4-7".into(),
+            model: "model-a".into(),
             system: None,
             messages: vec![],
             tools: vec![],

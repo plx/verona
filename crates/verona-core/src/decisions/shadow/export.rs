@@ -45,8 +45,9 @@ pub struct Sampling {
 pub struct Dataset {
     /// Captured experiment settings.
     pub settings: Settings,
-    /// The backend model used in the request identity. [`NO_MODEL`] when no
-    /// provider could serve the role.
+    /// The backend model used in the request identity. [`NO_MODEL`] if the
+    /// request named none, which [`Config`](super::Config) rules out: it
+    /// binds a backend directly and never a role.
     pub model: ModelId,
     /// All attempts in journal order within this group.
     pub sampling: Vec<Sampling>,

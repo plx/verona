@@ -1237,7 +1237,7 @@ mod tests {
     #[test]
     fn recorded_responses_keep_their_bytes() {
         for recorded in [
-            r#"{"started":true,"response_id":"msg_1","model":"claude-opus-5-5","blocks":[{"type":"reasoning","text":"Look.","signature":"sig","binding":{"provider":"anthropic","model":"claude-opus-5-5"}},{"type":"text","text":"Hi"}],"usage":{"input_tokens":10,"output_tokens":2},"stop":"end_turn"}"#,
+            r#"{"started":true,"response_id":"msg_1","model":"model-a","blocks":[{"type":"reasoning","text":"Look.","signature":"sig","binding":{"provider":"anthropic","model":"model-a"}},{"type":"text","text":"Hi"}],"usage":{"input_tokens":10,"output_tokens":2},"stop":"end_turn"}"#,
             r#"{"started":true,"model":"","usage":{}}"#,
             r#"{"started":true,"model":" Ω:\n\"/7 ","incomplete":[0],"usage":{}}"#,
             r#"{"started":false,"usage":{}}"#,
@@ -1249,8 +1249,7 @@ mod tests {
                 recorded
             );
         }
-        let recorded =
-            r#"{"event":"response_start","response_id":"msg_1","model":"claude-opus-5-5"}"#;
+        let recorded = r#"{"event":"response_start","response_id":"msg_1","model":"model-a"}"#;
         let event: ProviderEvent = serde_json::from_str(recorded).expect("a recorded event loads");
         assert_eq!(serde_json::to_string(&event).expect("serialize"), recorded);
     }

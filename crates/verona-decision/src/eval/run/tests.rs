@@ -131,9 +131,9 @@ fn stored_plans_identities_and_observations_keep_their_bytes() {
     }
 
     let mut observation = Observation::empty("trial".to_owned(), Status::Answered);
-    observation.returned_model = Some("subq-snap-1.3".into());
+    observation.returned_model = Some("returned-v1".into());
     let text = serde_json::to_string(&observation).unwrap();
-    assert!(text.contains(r#""response":null,"returned_model":"subq-snap-1.3","attempts":[]"#));
+    assert!(text.contains(r#""response":null,"returned_model":"returned-v1","attempts":[]"#));
     assert_eq!(
         serde_json::from_str::<Observation>(&text).unwrap(),
         observation

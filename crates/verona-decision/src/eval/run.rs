@@ -24,8 +24,8 @@ use crate::subq::{SubqAttempt, SubqFailure, SubqObservation};
 mod tests;
 
 /// What a [`Plan`], an [`Identity`] or a shadow export holds in place of a
-/// model id when there was no model to request. Its text is empty, which is
-/// how stored files have always written it. [`Plan::jobs`] refuses it.
+/// model id when there was no model to request. Its text is empty, as the
+/// shadow export has always printed it. [`Plan::jobs`] refuses it.
 pub static NO_MODEL: LazyLock<ModelId> = LazyLock::new(|| ModelId::new(""));
 
 /// The checkpoint key of one offline experiment (#1002). Its bare hex

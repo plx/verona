@@ -930,7 +930,7 @@ mod tests {
     fn recorded_bindings_keep_their_bytes() {
         for json in [
             r#"{"type":"reasoning","binding":{"provider":"anthropic"}}"#,
-            r#"{"type":"reasoning","binding":{"provider":"anthropic","model":"claude-opus-5-5"}}"#,
+            r#"{"type":"reasoning","binding":{"provider":"anthropic","model":"model-a"}}"#,
             r#"{"type":"reasoning","binding":{"provider":"openai","model":""}}"#,
             r#"{"type":"opaque","provider":"openai","raw":{},"binding":{"provider":"openai","model":" Ω:\n\"/7 "}}"#,
         ] {
@@ -1000,14 +1000,14 @@ mod tests {
 
     #[test]
     fn binding_readers() {
-        let opus = ModelId::new("claude-opus-5-5");
+        let bound = ModelId::new("model-a");
         let any_model = ProviderBinding::provider("anthropic");
-        assert!(any_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, &opus));
-        assert!(!any_model.readable_by(&verona_types::OPENAI_NAMESPACE, &opus));
+        assert!(any_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, &bound));
+        assert!(!any_model.readable_by(&verona_types::OPENAI_NAMESPACE, &bound));
 
-        let one_model = ProviderBinding::model("anthropic", opus.clone());
-        assert!(one_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, &opus));
-        let sonnet = ModelId::new("claude-sonnet-5-5");
-        assert!(!one_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, &sonnet));
+        let one_model = ProviderBinding::model("anthropic", bound.clone());
+        assert!(one_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, &bound));
+        let other = ModelId::new("model-b");
+        assert!(!one_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, &other));
     }
 }
