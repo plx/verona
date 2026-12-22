@@ -31,6 +31,10 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Symbol tool**: `SymbolTool`, the `lsp` tool (`NAME`). The model names a
   symbol and an optional occurrence, never a position. Locations outside
   the call's read filter are hidden, and no operation applies an edit.
+- **Close reason**: `CloseReason` (`crates/verona-lsp/src/client.rs`), the
+  first failure that ended the connection to a server, and the source of
+  `ClientError::Closed`. `broke_protocol` tells a server that sent an invalid
+  message from one that exited or lost a pipe.
 - A **position** in LSP counts lines and UTF-16 columns from 0. The symbol
   tool and edit diagnostics display both from 1 (`display`,
   `crates/verona-lsp/src/position.rs`). Range ends are exclusive.

@@ -152,7 +152,7 @@ impl Manager {
         instance
             .client
             .as_ref()
-            .ok_or_else(|| ClientError::Closed.into())
+            .ok_or_else(|| ClientError::Closed(None).into())
     }
 
     /// Open a document with its current in-memory text.
@@ -162,11 +162,11 @@ impl Manager {
     pub async fn open(&mut self, path: &Path, text: String) -> Result<(), ManagerError> {
         let route = self.route(path)?;
         let instance = self.instance(route.key.clone()).await?;
-        instance.client.as_mut().ok_or(ClientError::Closed)?.open(
-            route.uri.clone(),
-            &route.language,
-            text.clone(),
-        )?;
+        instance
+            .client
+            .as_mut()
+            .ok_or(ClientError::Closed(None))?
+            .open(route.uri.clone(), &route.language, text.clone())?;
         instance.documents.insert(
             route.uri.clone(),
             Document {
@@ -193,7 +193,7 @@ impl Manager {
         instance
             .client
             .as_mut()
-            .ok_or(ClientError::Closed)?
+            .ok_or(ClientError::Closed(None))?
             .replace(&route.uri, text.clone())?;
         doc.text = text;
         Ok(())
@@ -214,7 +214,7 @@ impl Manager {
             && !client.disconnected()
         {
             match client.close(&route.uri) {
-                Ok(()) | Err(ClientError::Closed) => {}
+                Ok(()) | Err(ClientError::Closed(_)) => {}
                 Err(error) => return Err(error.into()),
             }
         }

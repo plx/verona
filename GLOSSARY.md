@@ -894,7 +894,7 @@ defined once, in its module docs.
   fingerprint, tool name constants.
 - [`verona-lsp`](crates/verona-lsp/GLOSSARY.md): server definition,
   language id, registry, root and instance, authorized file, symbol tool,
-  position, edit diagnostics.
+  close reason, position, edit diagnostics.
 - [`verona-protocol`](crates/verona-protocol/GLOSSARY.md): client event,
   resume point, client command, session control, output index, wire mirror,
   approval shapes, capability, feed, session end, bindings.
