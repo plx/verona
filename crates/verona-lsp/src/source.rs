@@ -109,8 +109,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn open_and_read_failures_keep_their_causes() {
+    async fn metadata_open_and_read_failures_keep_their_causes() {
         let file = tempfile::NamedTempFile::new().unwrap();
+        // A path below a regular file fails with an error other than "not found".
+        let error = read(&file.path().join("child")).await.unwrap_err();
+        assert!(
+            matches!(&error, SourceError::Metadata(e) if e.kind() == io::ErrorKind::NotADirectory)
+        );
+        assert!(error.source().is_some());
         let gone = ready(Err::<Broken, _>(io::ErrorKind::NotFound.into()));
         let error = read_with(file.path(), gone).await.unwrap_err();
         assert!(matches!(&error, SourceError::Open(e) if e.kind() == io::ErrorKind::NotFound));
