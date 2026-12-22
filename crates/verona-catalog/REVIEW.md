@@ -15,7 +15,9 @@ model catalog, its bundled snapshot and its cache.
   checks. Per-model capabilities live in that one table, so a `match` on
   model ids in an adapter is a review flag. A change to a table value cites
   Anthropic's current documentation and updates the rows in
-  `crates/verona-provider-anthropic/tests/model_capabilities.rs`.
+  `crates/verona-provider-anthropic/tests/model_capabilities.rs`. For
+  `data_retention`, which no adapter reads, it updates the lists in the tests
+  of `src/model.rs`.
 - Model ids are parsed by one grammar, `verona_types::ModelIdParts`.
   `base_model_id`, `bedrock::claude` and `ModelFamily` read ids through it,
   so code that slices an id (`find("claude-")`, `rsplit('/')`, a date

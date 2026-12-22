@@ -10,6 +10,8 @@
 mod ask_user;
 #[path = "run/chat.rs"]
 mod chat;
+#[path = "run/data_policy.rs"]
+mod data_policy;
 #[path = "run/documents.rs"]
 mod documents;
 #[path = "run/edit_tools.rs"]

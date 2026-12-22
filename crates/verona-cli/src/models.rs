@@ -20,7 +20,7 @@ use verona_config::{
 };
 use verona_roles::{
     config::load_roles,
-    prefs::{PreferenceSource, PrioritySource, Settings},
+    prefs::{DataPolicy, PreferenceSource, PrioritySource, Settings},
     resolve::{Resolution, ResolveError, Resolver, ResolverInput, Trace, TraceStep},
 };
 use verona_types::{
@@ -418,6 +418,9 @@ fn trace_sources(config: &Config, input: &ResolverInput, trace: &Trace) -> Sourc
             else {
                 continue;
             };
+            for name in [DataPolicy::RETENTION, DataPolicy::ZERO_RETENTION_MODELS] {
+                add_sources(&mut sources, config, &DataPolicy::key(provider, name));
+            }
             let key = PROVIDERS.key([provider.as_str()]);
             let prefix = match source {
                 PreferenceSource::Role => key.child("roles").child(role.as_str()),

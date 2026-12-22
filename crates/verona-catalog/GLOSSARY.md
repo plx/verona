@@ -56,8 +56,15 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-catalog/src/anthropic.rs`), the one table of what the
   Messages API accepts from each Claude model: its reasoning capabilities,
   assistant prefill, forced tool choice, `system` messages, manual
-  interleaving, the default effort and the effort cap with thinking off. A
-  model can leave the table once no route Verona supports can call it.
+  interleaving, the default effort and the effort cap with thinking off. It
+  also holds how long Anthropic keeps data to serve the model. A model can
+  leave the table once no route Verona supports can call it.
+- **Data retention**: how long a provider keeps prompts and output to serve a
+  model, `Catalog::data_retention` (`crates/verona-catalog/src/model.rs`).
+  Zero means that an organization with zero data retention can use the model,
+  and `None` that there is no record. It comes from the provider's
+  documentation, not from models.dev, so a refreshed or frozen catalog does
+  not hold it.
 - **Reasoning capabilities**: `Reasoning`, with `ThinkingModes` and
   `EffortLevels` (`crates/verona-catalog/src/anthropic.rs`), the Messages
   thinking and effort settings a Claude model accepts, read from its model

@@ -75,8 +75,9 @@ use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcome};
 use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, WireDialect};
-use verona_provider::error::{EventSequenceError, ProviderError};
+use verona_provider::error::{DATA_RETENTION_REQUIRED, EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
+use verona_roles::prefs::DataPolicy;
 use verona_roles::resolve::Resolution;
 use verona_tokens::endpoint::InputEstimate;
 use verona_tools::context::EnvironmentHandle;
@@ -365,6 +366,15 @@ pub enum InvocationFailure {
     /// The provider reported an error.
     #[error("{0}")]
     Provider(ProviderError),
+    /// The provider does not serve the model to an organization that keeps no
+    /// data with it (#1258).
+    #[error("{error}. {}", retention_hint(provider))]
+    DataRetention {
+        /// The provider that refused.
+        provider: verona_types::ProviderId,
+        /// What it reported.
+        error: Box<ProviderError>,
+    },
     /// The provider's events broke the stream contract.
     #[error("the response stream broke its contract: {0}")]
     Sequence(EventSequenceError),
@@ -378,7 +388,42 @@ pub enum InvocationFailure {
     SearchWithdrawn,
 }
 
+/// How a new session avoids the models that `provider` refuses to an
+/// organization without data retention.
+fn retention_hint(provider: &verona_types::ProviderId) -> String {
+    format!(
+        "A new session avoids such models when your user configuration sets {} = \"zero\", \
+         unless {} lists them",
+        DataPolicy::key(provider, DataPolicy::RETENTION),
+        DataPolicy::key(provider, DataPolicy::ZERO_RETENTION_MODELS)
+    )
+}
+
 impl InvocationFailure {
+    /// The failure that `error` from `provider` amounts to.
+    fn reported(provider: &verona_types::ProviderId, error: ProviderError) -> Self {
+        let code = error.detail().and_then(|detail| detail.code.as_deref());
+        if code == Some(DATA_RETENTION_REQUIRED) {
+            Self::DataRetention {
+                provider: provider.clone(),
+                error: Box::new(error),
+            }
+        } else {
+            Self::Provider(error)
+        }
+    }
+
+    /// The provider's own error, if it reported one.
+    pub(crate) fn provider_error(&self) -> Option<&ProviderError> {
+        match self {
+            Self::Provider(error) => Some(error),
+            Self::DataRetention { error, .. } => Some(error),
+            Self::ToolTimeout | Self::Sequence(_) | Self::Incomplete | Self::SearchWithdrawn => {
+                None
+            }
+        }
+    }
+
     pub(crate) fn stopped(interrupted: bool) -> Self {
         if interrupted {
             Self::Provider(ProviderError::Cancelled)
@@ -462,6 +507,7 @@ impl FailureRecord {
                 Some((**decoded).clone())
             }
             InvocationFailure::Provider(_)
+            | InvocationFailure::DataRetention { .. }
             | InvocationFailure::ToolTimeout
             | InvocationFailure::Sequence(_)
             | InvocationFailure::Incomplete
@@ -1384,7 +1430,7 @@ impl AgentLoop {
                 Ok(event) => event,
                 Err(error) => {
                     return Ok(Err(StreamFailure::new(
-                        InvocationFailure::Provider(error),
+                        InvocationFailure::reported(provider_id, error),
                         decoded(&accumulator),
                     )));
                 }
@@ -2385,6 +2431,31 @@ mod tests {
         h.provider.push(Turn::new().text("Recovered."));
         let outcome = h.agent.run().await.expect("run again");
         assert_eq!(outcome.stop, LoopStop::EndTurn);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_for_data_retention_names_the_setting_of_its_provider() {
+        let refusal = ProviderError::InvalidRequest(ErrorDetail {
+            code: Some(DATA_RETENTION_REQUIRED.to_owned()),
+            request_id: Some("req_1".into()),
+            ..ErrorDetail::new("turn retention on")
+        });
+        let mut h = Harness::new(Script::new().turn(Turn::error(refusal)), 10);
+        let error = h.agent.run().await.expect_err("the model was refused");
+        let LoopError::Invocation { invocation, .. } = error else {
+            panic!("not an invocation failure: {error}");
+        };
+        let failed = h.state().invocations.get(invocation).expect("invocation");
+        let reference = failed.error_ref.expect("a failure record");
+        let record: FailureRecord = read_object(h.agent.session(), reference).expect("readable");
+        assert_eq!(
+            record.message,
+            "invalid request: turn retention on. A new session avoids such models when your \
+             user configuration sets providers.scripted.data_policy.retention = \"zero\", unless \
+             providers.scripted.data_policy.zero_retention_models lists them"
+        );
+        assert_eq!(record.kind, ErrorKind::InvalidRequest);
+        assert_eq!(record.request_id, Some("req_1".into()));
     }
 
     fn budget(agent: &mut AgentLoop, setting: &str) {

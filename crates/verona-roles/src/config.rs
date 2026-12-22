@@ -26,6 +26,10 @@
 //! [providers.anthropic.roles.reviewer]
 //! model = "claude-opus-5-5"
 //! effort = "high"
+//!
+//! # What the provider may do with the user's data, a `DataPolicy`.
+//! [providers.anthropic.data_policy]
+//! retention = "zero"
 //! ```
 //!
 //! Inside the `providers` section the key `priority` is reserved, so no
@@ -57,7 +61,9 @@
 //! - a section, role or preference whose contents do not match the schema,
 //!   such as an unknown field or an effort level that does not exist;
 //! - a fallback to a role that is not defined;
-//! - a cycle of fallbacks.
+//! - a cycle of fallbacks;
+//! - a data policy that the project file or the checkout-local file makes less
+//!   strict than the host's layers do (#1258).
 //!
 //! Some references are suspicious but harmless to resolution, and might be
 //! meant for a role that only some projects define. They produce a
@@ -77,7 +83,7 @@ use verona_config::load::{Config, ConfigError};
 use verona_config::schema::{PROVIDERS, ROLES};
 use verona_types::{ProviderId, RoleId};
 
-use crate::prefs::{ProviderPreferences, ProviderPriority};
+use crate::prefs::{DataPolicy, ProviderPreferences, ProviderPriority};
 use crate::resolve::ResolverInput;
 use crate::role::RoleDef;
 
@@ -148,13 +154,15 @@ pub struct RolesConfig {
 ///
 /// [`RolesConfigError::Config`] when a section does not match its schema,
 /// [`RolesConfigError::UnknownFallback`] when a role falls back to a role
-/// that is not defined, and [`RolesConfigError::FallbackCycle`] when
-/// fallbacks form a cycle. Each names the key at fault and where it was set.
+/// that is not defined, [`RolesConfigError::FallbackCycle`] when fallbacks
+/// form a cycle, and [`RolesConfigError::LooserDataPolicy`] when a checkout
+/// loosens a data policy. Each names the key at fault and where it was set.
 pub fn load_roles(config: &Config) -> Result<RolesConfig, RolesConfigError> {
     let roles: RolesSection = config.section(&ROLES)?.unwrap_or_default();
     let providers: ProvidersSection = config.section(&PROVIDERS)?.unwrap_or_default();
 
     check_fallbacks(config, &roles)?;
+    check_data_policies(config, &providers)?;
     let warnings = check_references(config, &roles, &providers);
 
     Ok(RolesConfig {
@@ -204,6 +212,19 @@ pub enum RolesConfigError {
         /// Where the closing fallback was set, when it is known.
         at: Option<Source>,
     },
+    /// The project file or the checkout-local file allows a model that the
+    /// data policy of the host's layers rules out.
+    #[error(
+        "{}key `{key}`: a project can only make the data policy stricter; \
+         set this in your user or personal configuration file",
+        at_prefix(at.as_ref())
+    )]
+    LooserDataPolicy {
+        /// The key that allows it.
+        key: KeyPath,
+        /// Where it was set, when it is known.
+        at: Option<Source>,
+    },
 }
 
 impl RolesConfigError {
@@ -211,7 +232,9 @@ impl RolesConfigError {
     #[must_use]
     pub fn key(&self) -> Option<KeyPath> {
         match self {
-            Self::Config(ConfigError::Invalid { key, .. }) => Some(key.clone()),
+            Self::Config(ConfigError::Invalid { key, .. }) | Self::LooserDataPolicy { key, .. } => {
+                Some(key.clone())
+            }
             Self::UnknownFallback { role, .. } => Some(fallback_key(role)),
             Self::FallbackCycle { cycle, .. } => Some(cycle_key(cycle)),
             Self::Config(_) => None,
@@ -225,7 +248,8 @@ impl RolesConfigError {
         match self {
             Self::Config(ConfigError::Invalid { at, .. })
             | Self::UnknownFallback { at, .. }
-            | Self::FallbackCycle { at, .. } => at.as_ref(),
+            | Self::FallbackCycle { at, .. }
+            | Self::LooserDataPolicy { at, .. } => at.as_ref(),
             Self::Config(_) => None,
         }
     }
@@ -367,6 +391,41 @@ fn check_fallbacks(config: &Config, roles: &RolesSection) -> Result<(), RolesCon
     Ok(())
 }
 
+/// Checks that the merged data policy of each provider rules out at least what
+/// the host's own layers rule out, so that a checkout can only make it
+/// stricter. A host layer above the project file, such as the personal one,
+/// still wins over it.
+fn check_data_policies(
+    config: &Config,
+    providers: &ProvidersSection,
+) -> Result<(), RolesConfigError> {
+    /// The part of a provider's table to compare. A checkout may complete a
+    /// role preference that the host's layers leave partial, so the host's
+    /// view of the rest need not be valid.
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct HostPolicy {
+        data_policy: DataPolicy,
+    }
+
+    let host: BTreeMap<ProviderId, HostPolicy> = config
+        .host_settings()?
+        .section(&PROVIDERS)?
+        .unwrap_or_default();
+    for (id, prefs) in &providers.providers {
+        if let Some(host) = host.get(id)
+            && let Some(name) = prefs.data_policy.looser_key(&host.data_policy)
+        {
+            let key = DataPolicy::key(id, name);
+            return Err(RolesConfigError::LooserDataPolicy {
+                at: config.locate(&key),
+                key,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Lists references to roles and providers that are not defined.
 fn check_references(
     config: &Config,
@@ -438,6 +497,7 @@ mod tests {
     use verona_types::{ModelId, ReasoningEffort};
 
     use super::*;
+    use crate::prefs::RetentionPolicy;
 
     fn layer(layer: Layer, name: &str, text: &str) -> LayerData {
         LayerData::from_toml(layer, name, text).expect("test TOML parses")
@@ -554,6 +614,100 @@ mod tests {
             ]
         );
         assert_eq!(roles.warnings[1].key, PROVIDERS.key(["priority", "global"]));
+    }
+
+    fn policy(at: Layer, text: &str) -> LayerData {
+        let text = format!("[providers.anthropic.data_policy]\n{text}");
+        layer(at, &format!("{at}.toml"), &text)
+    }
+
+    #[test]
+    fn a_checkout_can_only_make_the_data_policy_stricter() {
+        const ZERO: &str = "retention = 'zero'";
+        const STANDARD: &str = "retention = 'standard'";
+        const ONE: &str = "retention = 'zero'\nzero_retention_models = ['a']";
+        const TWO: &str = "zero_retention_models = ['a', 'b']";
+        for checkout in [Layer::Project, Layer::Local] {
+            for (host, project) in [(None, ZERO), (Some(STANDARD), ZERO), (Some(ONE), ZERO)] {
+                let mut layers = vec![policy(checkout, project)];
+                layers.extend(host.map(|text| policy(Layer::User, text)));
+                let roles = load(layers).expect("a stricter policy loads");
+                let provider = &roles.input.providers[&ProviderId::from("anthropic")];
+                assert_eq!(provider.data_policy.retention, RetentionPolicy::Zero);
+            }
+            for (host, project, name) in [
+                (ZERO, STANDARD, "retention"),
+                (ONE, STANDARD, "retention"),
+                (ZERO, TWO, "zero_retention_models"),
+                (ONE, TWO, "zero_retention_models"),
+            ] {
+                let err = load(vec![policy(Layer::User, host), policy(checkout, project)])
+                    .expect_err("a looser policy is an error");
+                assert!(
+                    matches!(err, RolesConfigError::LooserDataPolicy { .. }),
+                    "{err}"
+                );
+                let key = PROVIDERS.key(["anthropic", "data_policy", name]);
+                assert_eq!(err.key(), Some(key));
+                assert_eq!(err.location().map(|at| at.layer), Some(checkout));
+                assert!(
+                    err.to_string().starts_with(&format!(
+                        "{checkout}.toml:2:1 ({checkout} layer): key \
+                         `providers.anthropic.data_policy.{name}`: "
+                    )),
+                    "{err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_users_own_layers_can_loosen_the_data_policy() {
+        // A personal file overrides the user file for one project, and also
+        // overrides that project's own file.
+        for (lower, higher) in [
+            (Layer::User, Layer::Personal),
+            (Layer::Project, Layer::Personal),
+            (Layer::Project, Layer::Flags),
+        ] {
+            let roles = load(vec![
+                policy(lower, "retention = 'zero'"),
+                policy(higher, "retention = 'standard'"),
+            ])
+            .expect("loads");
+            let provider = &roles.input.providers[&ProviderId::from("anthropic")];
+            assert_eq!(provider.data_policy, DataPolicy::default());
+        }
+    }
+
+    #[test]
+    fn an_unknown_retention_policy_names_its_key_and_file() {
+        for at in [Layer::User, Layer::Project] {
+            let err = load(vec![policy(at, "retention = 'none'")]).expect_err("unknown value");
+            assert_eq!(
+                err.key(),
+                Some(PROVIDERS.key(["anthropic", "data_policy", "retention"]))
+            );
+            assert_eq!(err.location().map(|source| source.layer), Some(at));
+        }
+    }
+
+    #[test]
+    fn a_project_can_complete_a_preference_that_the_host_leaves_partial() {
+        let roles = load(vec![
+            layer(
+                Layer::User,
+                "user.toml",
+                "[roles.main]\n[providers.acme.roles.main]\neffort = 'low'\n",
+            ),
+            layer(
+                Layer::Project,
+                "project.toml",
+                "[providers.acme.roles.main]\nmodel = 'm'\n",
+            ),
+        ])
+        .expect("the host view is not read as a whole");
+        assert_eq!(roles.input.providers.len(), 1);
     }
 
     #[test]

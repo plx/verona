@@ -61,10 +61,11 @@ global = ["anthropic", "openai", "google"]
 # Anthropic
 # ---------------------------------------------------------------------------
 
-# Claude Opus 5.6 needs 30-day data retention. docs/roles.md says how to choose
-# another model.
+# Claude Opus 5.6 needs 30-day data retention. Under a data policy that rules
+# it out, Claude Opus 5.5 serves the role. See docs/roles.md.
 [providers.anthropic.roles.main]
 model = "claude-opus-5-6"
+policy_substitute = "claude-opus-5-5"
 effort = "high"
 
 [providers.anthropic.roles.child]

@@ -26,7 +26,7 @@ use verona_roles::{
     prefs::SessionOverride,
     resolve::{
         Availability, ProviderAvailability, Resolution, ResolveError, Resolver, ResolverInput,
-        SkipReason,
+        SkipReason, TraceStep,
     },
 };
 use verona_types::{
@@ -419,7 +419,23 @@ impl HeadlessProviders {
         };
         let role = role.clone();
         let mut skipped: Vec<(RoleId, ProviderId, SkipReason)> = Vec::new();
-        for (tried, provider, reason) in trace.skipped() {
+        for step in trace.steps() {
+            // A policy that ruled out the preferred model is why its
+            // substitute was tried, so its reason comes first.
+            let (TraceStep::Skip {
+                role: tried,
+                provider,
+                reason,
+            }
+            | TraceStep::Substitute {
+                role: tried,
+                provider,
+                reason,
+                ..
+            }) = step
+            else {
+                continue;
+            };
             let reason = self
                 .skip_with_credentials(input, &role, tried, provider)
                 .unwrap_or_else(|| reason.clone());
@@ -502,7 +518,15 @@ impl HeadlessProviders {
                 Ok(choice) => return Ok(choice),
                 Err(ResolveError::OverrideRejected {
                     provider, reason, ..
-                }) => reasons.push((provider, reason)),
+                }) => {
+                    // Without the policy this provider would get an
+                    // uncataloged model, so no other one gets it instead.
+                    let settled = !known && reason.is_data_policy();
+                    reasons.push((provider, reason));
+                    if settled {
+                        break;
+                    }
+                }
                 // The role itself is at fault, so no other provider would help.
                 Err(
                     error @ (ResolveError::UnknownRole { .. }
@@ -522,7 +546,8 @@ impl HeadlessProviders {
             model: model.clone(),
             reasons,
         };
-        if known {
+        // A policy refuses an uncataloged model that the role itself would take.
+        if known || refused.reasons.iter().any(|(_, r)| r.is_data_policy()) {
             return Err(refused.into());
         }
         // An available provider refuses an uncataloged model only because the

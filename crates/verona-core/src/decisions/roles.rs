@@ -2,7 +2,7 @@
 
 mod language;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use verona_catalog::model::ModelKind;
@@ -251,6 +251,10 @@ impl ModelCatalog for Registrations {
             });
         }
         self.language.model_info(provider, model)
+    }
+
+    fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {
+        self.language.data_retention(provider, model)
     }
 }
 
