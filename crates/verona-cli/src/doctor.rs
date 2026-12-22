@@ -97,10 +97,17 @@ impl Report {
     }
 }
 
-pub(crate) fn run(args: &DoctorArgs, out: &mut impl Write) -> anyhow::Result<Exit> {
-    let report = diagnose(args);
-    if args.json {
-        serde_json::to_writer_pretty(&mut *out, &report)?;
+pub(crate) fn run(args: &DoctorArgs, mut out: impl Write + Send + 'static) -> anyhow::Result<Exit> {
+    let (args, json) = (args.clone(), args.json);
+    crate::runtime::offline(
+        move || Ok(diagnose(&args)),
+        move |report| write_report(&report, json, &mut out),
+    )
+}
+
+fn write_report(report: &Report, json: bool, out: &mut impl Write) -> anyhow::Result<Exit> {
+    if json {
+        serde_json::to_writer_pretty(&mut *out, report)?;
         writeln!(out)?;
     } else {
         for check in &report.checks {

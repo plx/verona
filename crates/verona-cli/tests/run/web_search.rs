@@ -151,7 +151,7 @@ when_untrusted=true
 
 #[tokio::test]
 async fn responses_keeps_the_native_action_and_never_runs_it_as_a_local_tool() {
-    let provider = MockServer::start().await;
+    let provider = super::responses_server().await;
     let native = json!({"type":"web_search_call","id":"ws_1","status":"completed",
         "action":{"type":"search","query":"Rust","sources":[{"type":"url","url":"https://example.org/rust"}]}});
     let first = responses_reply(&native);
@@ -212,7 +212,7 @@ const CITED_ANSWER: &str = concat!(
 /// Let `provider` serve the session at `next` when Claude cannot, over the
 /// wire format of `openai`, `google` or the Chat Completions service `lab`.
 async fn second_choice(f: &Fixture, provider: &str) -> MockServer {
-    let next = MockServer::start().await;
+    let next = super::responses_server().await;
     configure(
         f,
         &format!(

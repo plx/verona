@@ -12,7 +12,7 @@ const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
 
 async fn openai_server() -> MockServer {
-    let provider = MockServer::start().await;
+    let provider = super::super::responses_server().await;
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
         .respond_with(super::super::responses_reply(&json!({
