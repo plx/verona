@@ -2,7 +2,9 @@
 
 use super::*;
 
-use std::fs;
+use std::{fs, io::ErrorKind};
+use verona_model::{id::Seq, operation::OperationSettled, refs::ActorRef};
+use verona_store::{journal::Journal, objects::ObjectStore};
 
 fn put(f: &Fixture, path: &str, content: impl AsRef<[u8]>) {
     let file = f.root.join(path);
@@ -51,6 +53,54 @@ async fn resume(f: &Fixture, url: &str, id: &str) {
     assert_eq!(result["session"], id);
 }
 
+// The error recorded for each failed hook in every session of the fixture's
+// project. A command hook that exits 1 without JSON output, as Python does on
+// a failed `assert`, counts as failed only before a tool call. Elsewhere the
+// hook completes and this list leaves it out.
+fn hook_failures(f: &Fixture) -> Vec<String> {
+    let store = project_store(f);
+    let mut failures = Vec::new();
+    for session in store.session_ids().expect("fixture sessions") {
+        for event in store
+            .read_events(&session, Seq::ZERO)
+            .expect("recorded events")
+        {
+            let ActorRef::External { name: hook } = event.actor else {
+                continue;
+            };
+            if event.kind != EventKind::OperationFailed {
+                continue;
+            }
+            let settled: OperationSettled =
+                serde_json::from_value(event.data).expect("settled operation");
+            let reference = settled.result_ref.expect("failure result");
+            let result = store
+                .objects()
+                .get(reference.as_digest())
+                .expect("failure result object");
+            let result: Value = serde_json::from_slice(&result.bytes).expect("failure JSON");
+            failures.push(format!("{hook}: {}", result["error"]));
+        }
+    }
+    failures
+}
+
+// Check all that the hooks have written to a file, or `None` for no file. A
+// failed hook does not fail the run, so the message says why any hook failed.
+#[track_caller]
+fn assert_written(f: &Fixture, file: &str, expected: Option<&str>) {
+    let written = match fs::read_to_string(f.root.join(file)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        read => Some(read.expect("read hook output")),
+    };
+    assert_eq!(
+        written.as_deref(),
+        expected,
+        "unexpected `{file}`; failed hooks: {:#?}",
+        hook_failures(f)
+    );
+}
+
 // A hook runs in a cleared environment, so `python3` resolves through the
 // default search path. On macOS that is the `/usr/bin/python3` shim, which can
 // take seconds to start on a busy runner and outlasted a 10-second timeout
@@ -75,7 +125,6 @@ async fn project_hooks_wait_for_trust_and_cold_resume_rechecks_it_without_replay
     let f = Fixture::new();
     let server = serve(4).await;
     let url = server.uri();
-    let events = f.root.join("events");
     put(
         &f,
         ".verona/config.toml",
@@ -109,20 +158,21 @@ async fn project_hooks_wait_for_trust_and_cold_resume_rechecks_it_without_replay
         .to_string(),
     );
     start(&f, &url).await;
-    assert!(!events.exists());
+    assert_written(&f, "events", None);
     success(f.subcommand("", "trust").arg("--yes")).await;
     success(f.subcommand("", "config").arg("validate")).await;
-    assert!(!events.exists(), "validation must never spawn a hook");
+    // Validation must never spawn a hook.
+    assert_written(&f, "events", None);
     let id = start(&f, &url).await;
     let turn = "native\nproject UserPromptSubmit\nlocal UserPromptSubmit\n";
     let first = format!("project SessionStart\n{turn}");
-    assert_eq!(fs::read_to_string(&events).unwrap(), first);
+    assert_written(&f, "events", Some(&first));
     resume(&f, &url, &id).await;
     let before_revoke = format!("{first}{turn}");
-    assert_eq!(fs::read_to_string(&events).unwrap(), before_revoke);
+    assert_written(&f, "events", Some(&before_revoke));
     success(f.subcommand("", "trust").arg("--revoke")).await;
     resume(&f, &url, &id).await;
-    assert_eq!(fs::read_to_string(&events).unwrap(), before_revoke);
+    assert_written(&f, "events", Some(&before_revoke));
 }
 
 #[tokio::test]
@@ -150,20 +200,14 @@ async fn host_hooks_survive_untrusted_disabling_and_honor_the_host_source_toggle
     put(&f, ".verona/config.local.toml", "[hooks]\nhandlers=[]");
     put(&f, ".claude/settings.json", r#"{"disableAllHooks":true}"#);
     start(&f, &server.uri()).await;
-    assert_eq!(
-        fs::read_to_string(f.root.join("events")).unwrap(),
-        "host\nuser UserPromptSubmit\n"
-    );
+    assert_written(&f, "events", Some("host\nuser UserPromptSubmit\n"));
     put(
         &f,
         "home/config/config.toml",
         format!("{native}\n[instructions.sources]\nclaude=false\n"),
     );
     start(&f, &server.uri()).await;
-    assert_eq!(
-        fs::read_to_string(f.root.join("events")).unwrap(),
-        "host\nuser UserPromptSubmit\nhost\n"
-    );
+    assert_written(&f, "events", Some("host\nuser UserPromptSubmit\nhost\n"));
 }
 
 #[tokio::test]
@@ -231,10 +275,11 @@ async fn matching_command_can_block_an_allowed_tool_even_under_continue_policy()
             assert!(result.to_string().contains("fixture-note"), "{result}");
         }
     }
-    assert_eq!(
-        fs::read_to_string(f.root.join("events")).unwrap(),
-        "matched\nmatched\nmatched\n"
-    );
+    assert_written(&f, "events", Some("matched\nmatched\nmatched\n"));
+    // Before a tool call, exit 2 is a decision and exit 1 a recorded failure.
+    let failure =
+        r#"hook:claude.project.PreToolUse.1.0: "pre-tool command hook exited unsuccessfully""#;
+    assert_eq!(hook_failures(&f), [failure, failure]);
 }
 
 #[tokio::test]
@@ -273,17 +318,14 @@ async fn http_and_verification_need_trust_and_share_the_configured_continuation_
         ),
     );
     start(&f, &server.uri()).await;
-    assert!(!f.root.join("checks").exists());
+    assert_written(&f, "checks", None);
     assert_eq!(endpoint.received_requests().await.unwrap().len(), 0);
     success(f.subcommand("", "trust").arg("--yes")).await;
     success(f.subcommand("", "config").arg("validate")).await;
     assert_eq!(endpoint.received_requests().await.unwrap().len(), 0);
-    assert!(!f.root.join("checks").exists());
+    assert_written(&f, "checks", None);
     let id = start(&f, &server.uri()).await;
-    assert_eq!(
-        fs::read_to_string(f.root.join("checks")).unwrap(),
-        "check\ncheck\ncheck\n"
-    );
+    assert_written(&f, "checks", Some("check\ncheck\ncheck\n"));
     let event: Value = endpoint.received_requests().await.unwrap()[0]
         .body_json()
         .unwrap();
