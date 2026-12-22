@@ -30,6 +30,8 @@ mod login_environment;
 mod lsp_symbols;
 #[path = "run/mcp.rs"]
 mod mcp;
+#[path = "run/model_choice.rs"]
+mod model_choice;
 #[path = "run/plan.rs"]
 mod plan;
 #[path = "../../verona-testkit/tests/prompt-regressions/mod.rs"]
