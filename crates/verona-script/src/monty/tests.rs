@@ -135,13 +135,11 @@ fn malformed_or_oversized_data_is_rejected_offline() {
 /// a temporary directory that is removed when the returned guard drops.
 #[cfg(unix)]
 fn fake_worker(body: &str) -> (tempfile::TempDir, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("monty-worker");
     // The probe clears the environment, so the script sets its own PATH.
-    std::fs::write(&path, format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let source = format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{body}\n");
+    verona_testkit::executable::write_executable(&path, &source).unwrap();
     (dir, path)
 }
 

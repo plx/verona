@@ -8,11 +8,11 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use verona_content::block::ContentBlock;
 use verona_provider::{
-    error::{ErrorDetail, ProviderError},
+    error::{ErrorDetail, MALFORMED_STREAM, ProviderError},
     event::{ProviderEvent, ResponseAccumulator, StopReason},
     sse::SseEvent,
 };
-use verona_provider_openai::stream::{MALFORMED_STREAM, StreamDecoder};
+use verona_provider_openai::stream::StreamDecoder;
 use verona_types::BilledTokens;
 
 const INTERLEAVED: &str = include_str!("fixtures/stream/interleaved.sse");
