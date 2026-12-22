@@ -490,6 +490,7 @@ async fn a_retry_then_a_rejected_tool_and_failed_dispatch_keep_separate_outcomes
             .turn(Turn::error(ProviderError::Overloaded {
                 detail: ErrorDetail::new("private-retry"),
                 retry_after: Some(Duration::ZERO),
+                should_retry: None,
             }))
             .turn(
                 Turn::new()

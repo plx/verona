@@ -455,6 +455,7 @@ fn pressure_fixture() -> (AgentLoop, Arc<ScriptedProvider>, Arc<ScriptedProvider
         Turn::error(ProviderError::Overloaded {
             detail: ErrorDetail::new("busy"),
             retry_after: Some(Duration::from_millis(500)),
+            should_retry: None,
         })
     };
     let first = Arc::new(ScriptedProvider::new(

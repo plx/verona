@@ -12,7 +12,8 @@
 //!   key, which Google sends as an `INVALID_ARGUMENT`, are
 //!   [`Auth`](ProviderError::Auth).
 //! - `RESOURCE_EXHAUSTED` is [`RateLimited`](ProviderError::RateLimited) and
-//!   `UNAVAILABLE` is [`Overloaded`](ProviderError::Overloaded).
+//!   `UNAVAILABLE` is [`Overloaded`](ProviderError::Overloaded). With
+//!   `x-should-retry: false` neither is retried.
 //! - A message saying that the input token count exceeds the limit is
 //!   [`ContextTooLong`](ProviderError::ContextTooLong), unless the status is
 //!   429 or 503.

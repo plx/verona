@@ -99,6 +99,7 @@ fn overload(delay: Duration) -> ProviderError {
     ProviderError::Overloaded {
         detail: ErrorDetail::new("busy"),
         retry_after: Some(delay),
+        should_retry: None,
     }
 }
 
@@ -843,6 +844,7 @@ async fn explicit_account_quota_failures_switch_provider_without_retrying_the_sa
         ProviderError::RateLimited {
             detail: detail(429, "credit_balance_exhausted"),
             retry_after: None,
+            should_retry: None,
         },
     ] {
         let mut h = harness(vec![Turn::error(error)], vec![Turn::new().text("backup")]);
@@ -861,6 +863,81 @@ async fn explicit_account_quota_failures_switch_provider_without_retrying_the_sa
             crate::roles::HealthFailure::AccountQuota
         );
     }
+}
+
+#[tokio::test]
+async fn a_limit_that_the_server_will_not_retry_changes_provider_after_one_send() {
+    use crate::roles::HealthFailure;
+    use verona_protocol::event::ErrorKind;
+
+    let limited = |retry_after| ProviderError::RateLimited {
+        detail: ErrorDetail::new("slow down"),
+        retry_after,
+        should_retry: Some(false),
+    };
+    let overloaded = |retry_after| ProviderError::Overloaded {
+        detail: ErrorDetail::new("busy"),
+        retry_after,
+        should_retry: Some(false),
+    };
+    let secs = Duration::from_secs;
+    for (error, cause, kind, cooldown) in [
+        (
+            limited(None),
+            HealthFailure::RateLimited,
+            ErrorKind::RateLimited,
+            secs(30),
+        ),
+        (
+            overloaded(Some(secs(45))),
+            HealthFailure::Overloaded,
+            ErrorKind::Overloaded,
+            secs(45),
+        ),
+    ] {
+        let mut h = harness(
+            vec![Turn::error(error)],
+            vec![Turn::new().text("backup"), Turn::new().text("again")],
+        );
+        let outcome = h.agent.run().await.unwrap();
+        let [failed, fallback] = outcome.invocations[..] else {
+            panic!("the refused invocation, then the fallback")
+        };
+        assert_eq!(h.first.requests().len(), 1);
+        assert_eq!(h.next.requests().len(), 1);
+
+        let session = h.agent.session();
+        let [attempt] = &attempts(session, failed)[..] else {
+            panic!("one send")
+        };
+        let TransportOutcome::GaveUp { error_ref, reason } = attempt.outcome else {
+            panic!("no retry")
+        };
+        assert_eq!(serde_json::to_value(reason).unwrap(), "not_retryable");
+        let record: FailureRecord = read_object(session, error_ref).unwrap();
+        assert_eq!(record.kind, kind);
+        let Some(HealthChange::CoolingDown(outage)) = &attempt.provider_health else {
+            panic!("a cooldown")
+        };
+        assert_eq!(outage.cause, cause);
+        assert_eq!(outage.retry_at, fixture_now().saturating_add(cooldown));
+        assert_eq!(attempts(session, fallback).len(), 1);
+
+        // The next turn skips the provider that is cooling down.
+        h.agent.submit(&Item::text(Role::User, "more")).unwrap();
+        h.agent.run().await.unwrap();
+        assert_eq!(h.first.requests().len(), 1);
+        assert_eq!(h.next.requests().len(), 2);
+    }
+
+    // Output that already arrived is never replayed on another provider.
+    let mut h = harness(
+        vec![Turn::new().text("already shown").fail(overloaded(None))],
+        vec![],
+    );
+    h.agent.run().await.unwrap_err();
+    assert_eq!(h.first.requests().len(), 1);
+    assert_eq!(h.next.requests(), []);
 }
 
 #[tokio::test]

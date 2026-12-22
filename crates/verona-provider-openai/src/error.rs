@@ -20,6 +20,9 @@
 //! and any other stream error is [`Server`](ProviderError::Server). No status
 //! has a meaning of its own here, but an error with a 401 or 403 is always
 //! [`Auth`](ProviderError::Auth) with the fixed message, whatever its code.
+//! `RateLimited` and `Overloaded` carry the response's `retry-after` and
+//! `x-should-retry` headers. With `x-should-retry: false` they are not
+//! retried.
 //! Azure and Open Responses use this mapping too.
 
 use serde_json::Value;
@@ -59,6 +62,7 @@ pub(crate) fn classify(
 ) -> ProviderError {
     let status = response.map(|response| response.status.as_u16());
     let retry_after = response.and_then(|response| response.retry_after);
+    let should_retry = response.and_then(|response| response.should_retry);
     let code = detail.code.as_deref().unwrap_or_default();
     if matches!(status, Some(401 | 403))
         || matches!(
@@ -96,12 +100,14 @@ pub(crate) fn classify(
         return ProviderError::Overloaded {
             detail,
             retry_after,
+            should_retry,
         };
     }
     if matches!(code, "rate_limit_exceeded" | "rate_limit_error") {
         return ProviderError::RateLimited {
             detail,
             retry_after,
+            should_retry,
         };
     }
     // Compatible servers use these for failures of any kind, so a status that
@@ -185,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn a_known_code_wins_over_the_status_and_the_should_retry_header() {
+    fn a_known_code_decides_the_class_and_the_header_only_stops_a_retry() {
         for (status, code, kind) in [
             (400, "invalid_api_key", "auth"),
             (429, "insufficient_quota", "invalid_request"),
@@ -204,6 +210,12 @@ mod tests {
                 let (_, error, detail) = rejected(status, should_retry, &body);
                 assert_eq!(error.kind(), kind, "{status} {code} {should_retry:?}");
                 assert_eq!(detail.code.as_deref(), Some(code));
+                let temporary = matches!(kind, "rate_limited" | "overloaded");
+                assert_eq!(
+                    error.is_retryable(),
+                    temporary && should_retry != Some(false),
+                    "{status} {code} {should_retry:?}"
+                );
             }
         }
     }
