@@ -50,8 +50,9 @@
 //! timeout or a failed connection is [`Network`](ProviderError::Network).
 //!
 //! `RateLimited` and `Overloaded` carry the delay that the response names.
-//! `x-amz-retry-after`, a whole number of milliseconds, wins, as in the AWS
-//! SDK. Without a valid one, the adapter reads the headers that
+//! `x-amz-retry-after`, a whole number of milliseconds, wins. The AWS SDK
+//! reads no other header for this. Without a valid one, the adapter reads
+//! the headers that
 //! [`parse_retry_after`](verona_provider::http::parse_retry_after) does and
 //! measures a date against its clock ([`Bedrock::with_clock`]). It reports
 //! the delay as sent and leaves any limit to the caller's retry policy.
