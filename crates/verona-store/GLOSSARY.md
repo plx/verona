@@ -33,9 +33,11 @@ Shared terms and the Types table are in the
   to its own file. `verona-config` names only the directory
   (`ProjectDataPaths`), and `layout.rs` names everything in it.
 - **Writer lease**: `ProjectStore::try_session_writer` locks
-  `sessions/<session_id>.writer-lock`, and `SessionReservation`
-  (`crates/verona-store/src/sessions.rs`) holds it until dropped. A second
-  writer gets `SessionError::ActiveWriter`.
+  `sessions/<session_id>.writer-lock` and returns a `SessionLease`
+  (`crates/verona-store/src/sessions.rs`). Dropping it unlocks the file,
+  even while a child process holds an inherited descriptor.
+  `SessionReservation` holds a `SessionLease`. A second writer gets
+  `SessionError::ActiveWriter`.
 - **Catalog facts and catalog head**: a `CatalogIndexer`, such as
   `ModelIndexer`, reads `CatalogFact`s out of events, including `LinkKind`
   links such as `continued_from` and `cites`

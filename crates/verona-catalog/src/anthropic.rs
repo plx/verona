@@ -171,7 +171,7 @@ impl ModelCapabilities {
                 default_effort: High,
                 effort_cap_without_thinking: None,
             },
-            "claude-opus-5-5" => Self {
+            "claude-opus-5-6" | "claude-sonnet-5-6" | "claude-opus-5-5" => Self {
                 reasoning: Reasoning {
                     modes: Adaptive,
                     can_disable: false,
@@ -338,13 +338,15 @@ mod tests {
     use crate::{bedrock, family::ModelFamily};
 
     /// Every base id the table names.
-    const NAMED: [&str; 22] = [
+    const NAMED: [&str; 24] = [
         "claude-fable-5-2",
         "claude-mythos-5-2",
         "claude-fable-5-1",
         "claude-mythos-5-1",
         "claude-fable-5",
         "claude-mythos-5",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
         "claude-opus-5-5",
         "claude-sonnet-5-5",
         "claude-opus-5",
@@ -428,10 +430,9 @@ mod tests {
 
     #[test]
     fn default_effort_falls_back_to_high_only_for_claude_models() {
-        assert_eq!(
-            default_effort("claude-opus-5-5"),
-            Some(ReasoningEffort::Medium)
-        );
+        for id in ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5"] {
+            assert_eq!(default_effort(id), Some(ReasoningEffort::Medium), "{id}");
+        }
         assert_eq!(
             default_effort("us.anthropic.claude-haiku-5-5"),
             Some(ReasoningEffort::Medium)
