@@ -390,6 +390,8 @@ claude = "exact-replace"
 
 A family matches the model ID on a hyphen boundary after any provider prefix, such as `openai/`, and any platform prefix, such as the `us.anthropic.` of the Bedrock inference profile `us.anthropic.claude-sonnet-4-6`, so `claude` applies to that profile too. A more specific family such as `claude-opus` overrides `claude`. The longest matching family takes precedence over `default`. A patch can add, update, move or delete multiple files. Protected paths and permission rules apply to every source and destination. Read existing files before patching them.
 
+Some providers tie a model's reasoning to the tools it was offered. While Verona sends earlier reasoning back, it therefore keeps the edit tools that the reasoning was produced with. For example, with `claude-sonnet = "patch"`, a session that starts on a Sonnet model keeps `apply_patch` when you switch to an Opus model. The Opus model gets `edit` and `multi_edit` once none of that reasoning is left to send, for example after compaction. To use them right away, start a new session.
+
 ## Anthropic prompt cache
 
 Set `prompt_cache.anthropic_ttl` to `"5m"` (the default) or `"1h"` for the marked prefixes in Messages requests. This includes Claude on Amazon Bedrock and Vertex AI. Vertex AI rejects the one-hour lifetime for some Claude 3 models. The longer setting changes the lifetime and the provider’s cache-write price. Each request retains the lifetime that was actually sent.
