@@ -29,6 +29,10 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   a file whose first `SNIFF_LEN` (8 KiB) bytes hold a zero byte outside
   UTF-16, many control characters, or a PDF header. `FileLimits` caps a
   file read whole, 16 MiB by default.
+- **Not editable**: `NotEditable` (`crates/verona-tools-fs/src/text.rs`),
+  why `decode_for_edit` refuses a file: it is binary, in an unsupported
+  encoding, or would not be written back byte for byte. Its message is what
+  edit, multi_edit and `apply_patch` tell the model.
 - **Ignored and agent-ignored**: `IgnoreStatus`
   (`crates/verona-tools-fs/src/ignore.rs`). `Ignored` (`.gitignore`,
   `.ignore`, hidden files, VCS directories) keeps a path out of walks, but a

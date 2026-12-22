@@ -849,8 +849,8 @@ defined once, in its module docs.
   environment handle, tool timeouts, validation and repair, inline limit.
 - [`verona-tools-fs`](crates/verona-tools-fs/GLOSSARY.md): file state
   tracker, read before write, file snapshot, text format, dominant line
-  ending, binary, agent-ignored, near match, structural pattern, file
-  watch.
+  ending, binary, not editable, agent-ignored, near match, structural
+  pattern, file watch.
 - [`verona-tools-patch`](crates/verona-tools-patch/GLOSSARY.md): patch,
   hunk, environment ID line, planned path, patch access, change and
   failure, context match, preferred line ending, edit style.
