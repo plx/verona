@@ -253,8 +253,8 @@ pub(super) fn host_only(layer: &str, section: &str) -> Value {
     })
 }
 
-/// The fields of each configuration warning. Startup logs nothing else here.
-pub(super) fn config_warnings(log: &str) -> Vec<Value> {
+/// The fields of each warning from session setup. Startup logs nothing else here.
+pub(super) fn setup_warnings(log: &str) -> Vec<Value> {
     records(log)
         .map(|mut event| {
             assert_eq!(event["level"], "WARN", "{log}");
@@ -337,7 +337,7 @@ async fn a_run_and_a_resume_log_each_unused_setting_without_its_private_text() {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(output.stdout, b"Hello.\n");
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(config_warnings(&stderr), expected, "{stderr}");
+        assert_eq!(setup_warnings(&stderr), expected, "{stderr}");
         assert!(!stderr.contains("private"), "{stderr}");
     }
 

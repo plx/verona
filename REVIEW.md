@@ -138,6 +138,23 @@ before they ask for review.
   Check other callers separately
   ([#793](https://github.com/plx/verona/issues/793)).
 
+## Paths
+
+- A policy that decides whether a tool may touch a path checks every hop of
+  symbolic-link resolution. It drives
+  [`LinkWalk`](crates/verona-types/src/links.rs), so there is one walk and one
+  limit on links. It refuses a path whose hops it cannot all check. Its tests
+  include a chain of links that passes through a place it guards and leads
+  back out, and a workspace that is itself reached through a link.
+  Today `LocalEnvironment::confine` (`crates/verona-exec/src/local.rs`), which
+  keeps file operations in the roots, follows dangling links by itself and
+  checks only where a path ends.
+  ([AGENTS.md](AGENTS.md#types-and-shared-definitions),
+  [#869](https://github.com/plx/verona/issues/869))
+- A permission rule on a path is held against the path as given, the
+  canonical path and [`CheckedPath::route`](crates/verona-permissions/src/paths.rs).
+  On the route only deny and ask rules count.
+
 ## Secrets
 
 - Hold an API key or OAuth token in `verona_types::secret::Secret`,

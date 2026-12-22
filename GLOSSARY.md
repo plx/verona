@@ -394,6 +394,11 @@ Given and resolved paths are `PathBuf` or `&Path`.
   patch tool holds a physical target as `Physical`
   (`crates/verona-tools-patch/src/lib.rs`), so it cannot take a given path's
   place.
+- **Link hop**: one path that resolving a path passes through, a `Hop`
+  (`crates/verona-types/src/links.rs`): the path as spelled, each symbolic
+  link, where each link points, and where the path finally leads. `LinkWalk`
+  reports them, and every path policy checks each one. `CheckedPath::route`
+  holds the names they gave a path that the permission policy allowed.
 - **Display path**: the path shown to the model, from `Roots::display`
   (`crates/verona-exec/src/env.rs`). A path under the primary root is shown
   relative to it with `/` separators, the root itself as `.`, and any other
@@ -897,7 +902,7 @@ defined once, in its module docs.
   fingerprint, tool name constants.
 - [`verona-lsp`](crates/verona-lsp/GLOSSARY.md): server definition,
   language id, registry, root and instance, authorized file, symbol tool,
-  position, edit diagnostics.
+  close reason, position, edit diagnostics.
 - [`verona-protocol`](crates/verona-protocol/GLOSSARY.md): client event,
   resume point, client command, session control, output index, wire mirror,
   approval shapes, capability, feed, session end, bindings.
@@ -1018,6 +1023,8 @@ by line, so every row keeps this format:
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
 | Captured workspace state | `WorkspaceRef` | `crates/verona-model/src/workspace.rs` |  |  |  |
 | Path that the permission policy allowed | `CheckedPath` | `crates/verona-permissions/src/paths.rs` |  |  |  |
+| Walk over the symbolic links in a path | `LinkWalk` | `crates/verona-types/src/links.rs` |  |  |  |
+| One path that resolving a path passes through | `Hop` | `crates/verona-types/src/links.rs` |  |  |  |
 | BLAKE3 digest of a stored object, cached input, file state or complete attachment source | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits, optionally prefixed with `blake3:` by name |  |
 | Private login capture for a session and working directory | `LoginCaptureDigest` | `crates/verona-exec/src/login.rs` |  | 64 lowercase hex digits |  |
 | Checkpoint key for one offline decision experiment | `JobId` | `crates/verona-decision/src/eval/run.rs` |  | 64 lowercase hex digits |  |

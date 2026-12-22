@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::io::ErrorKind;
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::Probe;
@@ -11,7 +13,8 @@ use lsp_types::{DocumentSymbolParams, Uri, WorkspaceFolder, request::DocumentSym
 use serde_json::json;
 use verona_credentials::environment::SecretEnvironment;
 use verona_exec::process::long_lived_command;
-use verona_lsp::client::{Client, ClientError, ClientOptions};
+use verona_lsp::client::{Client, ClientError, ClientOptions, CloseReason};
+use verona_types::error::ErrorChain;
 
 /// The test process's `PATH`, which the host would pass to the registry.
 #[expect(
@@ -23,10 +26,16 @@ fn host_path() -> Vec<std::path::PathBuf> {
 }
 
 async fn fixture() -> Client {
+    launch(&[]).await.expect("launch the scripted stdio peer")
+}
+
+async fn launch(args: &[&str]) -> Result<Client, ClientError> {
     let command = long_lived_command(
         "python3",
         |command| {
-            command.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/server.py"));
+            command
+                .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/server.py"))
+                .args(args);
         },
         &SecretEnvironment::default(),
     );
@@ -42,7 +51,46 @@ async fn fixture() -> Client {
         },
     )
     .await
-    .expect("launch the scripted stdio peer")
+}
+
+fn close_reason<T: std::fmt::Debug>(result: Result<T, ClientError>) -> Arc<CloseReason> {
+    match result {
+        Err(ClientError::Closed(Some(reason))) => reason,
+        other => panic!("expected a closed connection and its reason, got {other:?}"),
+    }
+}
+
+/// Make the server end the connection while two requests wait. Both requests
+/// and every later call must report one reason, which is returned.
+async fn end_connection(client: &mut Client, probe: &str) -> Arc<CloseReason> {
+    let uri: Uri = "file:///workspace/open".parse().unwrap();
+    client
+        .open(uri.clone(), "plaintext", "text".into())
+        .unwrap();
+    // Opening the document makes the server send a request. After this round
+    // trip the client's reply is queued ahead of the probe, so no write can
+    // fail before the server ends the connection.
+    client.request::<Probe>(json!("snapshot")).await.unwrap();
+    let (held, ended) = tokio::join!(
+        client.request::<Probe>(json!("hold")),
+        client.request::<Probe>(json!(probe))
+    );
+    let reason = close_reason(held);
+    let other: Uri = "file:///workspace/other".parse().unwrap();
+    for later in [
+        close_reason(ended),
+        close_reason(client.request::<Probe>(json!("snapshot")).await),
+        close_reason(client.wait_for_idle(Duration::ZERO).await),
+        close_reason(client.wait_for_diagnostics(&uri, Duration::ZERO).await),
+        close_reason(client.notify::<lsp_types::notification::Exit>(())),
+        close_reason(client.open(other, "plaintext", String::new())),
+        close_reason(client.replace(&uri, "next".into())),
+        close_reason(client.close(&uri)),
+    ] {
+        assert!(Arc::ptr_eq(&later, &reason), "{later:?} is not {reason:?}");
+    }
+    assert!(client.disconnected());
+    reason
 }
 
 #[tokio::test]
@@ -160,12 +208,69 @@ async fn request_ids_survive_out_of_order_replies_cancellation_timeout_and_disco
     assert_ne!(cancelled[0], cancelled[1]);
     assert!(matches!(
         client.request::<Probe>(json!("disconnect")).await,
-        Err(ClientError::Closed)
+        Err(ClientError::Closed(_))
     ));
     assert!(matches!(
         client.wait_for_idle(Duration::ZERO).await,
-        Err(ClientError::Closed)
+        Err(ClientError::Closed(_))
     ));
+}
+
+#[tokio::test]
+async fn a_server_that_exits_during_a_request_closed_its_output() {
+    let reason = end_connection(&mut fixture().await, "disconnect").await;
+    assert!(matches!(*reason, CloseReason::OutputClosed), "{reason:?}");
+    assert!(!reason.broke_protocol());
+    assert_eq!(
+        ErrorChain::new(&ClientError::Closed(Some(reason))).to_string(),
+        "language server disconnected: the server closed its output"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_exits_during_startup_closed_its_output() {
+    let reason = close_reason(launch(&["--exit-on-initialize"]).await);
+    assert!(matches!(*reason, CloseReason::OutputClosed), "{reason:?}");
+}
+
+#[tokio::test]
+async fn a_bad_header_is_a_protocol_failure() {
+    let reason = end_connection(&mut fixture().await, "bad header").await;
+    assert!(matches!(*reason, CloseReason::Protocol(_)), "{reason:?}");
+    assert!(reason.broke_protocol());
+    assert_eq!(
+        ErrorChain::new(&ClientError::Closed(Some(reason))).to_string(),
+        "language server disconnected: malformed LSP header"
+    );
+}
+
+#[tokio::test]
+async fn a_notification_that_does_not_decode_keeps_the_decoding_error() {
+    let reason = end_connection(&mut fixture().await, "bad notification").await;
+    assert!(matches!(*reason, CloseReason::Decode(_)), "{reason:?}");
+    assert!(reason.broke_protocol());
+    let chain = ErrorChain::new(&ClientError::Closed(Some(reason))).to_string();
+    assert!(
+        chain.starts_with(
+            "language server disconnected: could not decode a message from the server: \
+             invalid type: string"
+        ),
+        "{chain}"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_stops_reading_is_a_failed_write() {
+    let client = fixture().await;
+    client.request::<Probe>(json!("close input")).await.unwrap();
+    let reason = close_reason(client.request::<Probe>(json!("hold")).await);
+    assert!(
+        matches!(&*reason, CloseReason::Write(error) if error.kind() == ErrorKind::BrokenPipe),
+        "{reason:?}"
+    );
+    assert!(!reason.broke_protocol());
+    let later = close_reason(client.wait_for_idle(Duration::ZERO).await);
+    assert!(Arc::ptr_eq(&later, &reason));
 }
 
 #[tokio::test]

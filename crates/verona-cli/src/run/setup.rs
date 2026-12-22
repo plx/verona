@@ -29,6 +29,7 @@ use verona_core::{
     structured::OutputContract,
 };
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
+use verona_instructions::{InstructionLoader, InstructionSnapshot};
 use verona_model::{
     id::SessionId,
     session::{ProjectBasis, SessionProjectAssigned},
@@ -585,10 +586,17 @@ fn process_logging(
     Ok(secrets)
 }
 
-/// The loader warnings this process has logged. `verona serve` loads its
-/// configuration again after a failed build, and an edit between two builds
-/// can move a setting. So this keeps the layer without the line.
-static REPORTED_WARNINGS: Mutex<Vec<(Layer, WarningKind)>> = Mutex::new(Vec::new());
+/// Adds `problem` to the ones this process has logged and says whether it is
+/// new. `verona serve` builds its engine again after a failed build, so a
+/// startup warning checks here before it repeats itself.
+fn first_report<T: PartialEq>(reported: &Mutex<Vec<T>>, problem: T) -> bool {
+    let mut reported = reported.lock().unwrap_or_else(PoisonError::into_inner);
+    let first = !reported.contains(&problem);
+    if first {
+        reported.push(problem);
+    }
+    first
+}
 
 /// Logs each loader warning that this process has not logged yet (#942).
 ///
@@ -596,16 +604,12 @@ static REPORTED_WARNINGS: Mutex<Vec<(Layer, WarningKind)>> = Mutex::new(Vec::new
 /// It can quote a file path, a name from the checkout or a whole `-c`
 /// argument.
 fn report_config_warnings(config: &verona_config::load::Config) {
+    // An edit between two builds can move a setting, so this keeps the layer
+    // without the line.
+    static REPORTED: Mutex<Vec<(Layer, WarningKind)>> = Mutex::new(Vec::new());
     for warning in config.warnings() {
-        let reported = (warning.source.layer, warning.kind.clone());
-        {
-            let mut seen = REPORTED_WARNINGS
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if seen.contains(&reported) {
-                continue;
-            }
-            seen.push(reported);
+        if !first_report(&REPORTED, (warning.source.layer, warning.kind.clone())) {
+            continue;
         }
         let layer = warning.source.layer.name();
         match &warning.kind {
@@ -626,6 +630,41 @@ fn report_config_warnings(config: &verona_config::load::Config) {
             ),
         }
     }
+}
+
+/// Loads the instruction files for new sessions. Logs each one that it skips
+/// or cuts, unless this process has logged it already (#1180).
+///
+/// The reason for a skip is free text that can hold a path, so it is private
+/// like the path. `verona doctor` prints both.
+fn load_instructions(loader: &InstructionLoader) -> Result<InstructionSnapshot> {
+    static SKIPPED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static CUT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let snapshot = loader.load()?;
+    for file in &snapshot.skipped {
+        // The snapshot has one record for each attempt to load a file, such
+        // as finding it and then importing it.
+        if first_report(&SKIPPED, file.path.clone()) {
+            verona_log::warn!(
+                "skipped an instruction file or import; run `verona doctor` for details";
+                scope = public!(file.scope.as_str(), "Only the fixed labels in InstructionScope::as_str"),
+                path = file.path,
+                reason = file.reason
+            );
+        }
+    }
+    for file in snapshot.files.iter().filter(|file| file.truncated) {
+        if first_report(&CUT, file.path.clone()) {
+            verona_log::warn!(
+                "cut an instruction file at the size cap; run `verona doctor` for details";
+                scope = public!(file.scope.as_str(), "Only the fixed labels in InstructionScope::as_str"),
+                path = file.path,
+                size = file.size,
+                included_bytes = file.included_bytes
+            );
+        }
+    }
+    Ok(snapshot)
 }
 
 struct Recorded {
@@ -889,7 +928,7 @@ fn preamble(
         &skills,
         verona_skills::snapshot::DEFAULT_LISTING_BYTES,
     )?;
-    let instructions = loader.load()?;
+    let instructions = load_instructions(&loader)?;
     if !instructions.text.is_empty() {
         preamble.push_system(SystemBlock::new(
             PreambleSource::Block("project-instructions"),
