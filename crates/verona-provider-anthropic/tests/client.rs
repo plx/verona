@@ -752,11 +752,12 @@ async fn invalid_count_responses_do_not_become_zero_or_offline_counts() {
 
     let request = CountRequest {
         model: "claude-opus-4-7".into(),
+        system: None,
         messages: vec![CountMessage {
             role: "user".into(),
             text: "hello".into(),
         }],
-        ..CountRequest::default()
+        tools: vec![],
     };
     for (response, expected) in [
         (

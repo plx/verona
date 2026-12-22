@@ -9,7 +9,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent as Event, StopReason, Usage},
     sse::{SseDecoder, SseEvent},
 };
-use verona_types::{BilledTokens, BlockIndex, ProviderRequestId};
+use verona_types::{BilledTokens, BlockIndex, ModelId, ProviderRequestId};
 
 #[derive(Deserialize)]
 struct Chunk {
@@ -370,7 +370,7 @@ impl SseDecoder for Decoder {
             self.response_id.clone_from(&chunk.id);
             events.push(Event::ResponseStart {
                 response_id: chunk.id,
-                model: chunk.model,
+                model: chunk.model.map(ModelId::from),
             });
         } else if let Some(id) = chunk.id {
             let current = self.response_id.get_or_insert_with(|| id.clone());

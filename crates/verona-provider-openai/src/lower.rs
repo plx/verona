@@ -294,7 +294,7 @@ fn lower_request(
     )?;
     for item in &request.items {
         if !search.includes(item) {
-            lower_item(item, body.model, &mut body.input, &mut sources, &search)?;
+            lower_item(item, &request.model, &mut body.input, &mut sources, &search)?;
         }
         sources.cache(&item.source, item.cache_breakpoint.is_some());
     }
@@ -520,7 +520,7 @@ fn flush_message(
 
 fn lower_item(
     item: &RequestItem,
-    model: &str,
+    model: &ModelId,
     input: &mut Vec<Value>,
     sources: &mut Sources,
     search: &search::ClientSearch<'_>,

@@ -401,7 +401,7 @@ fn replayed<'a>(
     reader: &BindingNamespace,
     state: &'a SessionState,
 ) -> Vec<&'a InvocationInput> {
-    let model = built.request.model.as_str();
+    let model = &built.request.model;
     let items = built.request.items.iter().zip(&built.item_entries);
     items
         .filter(|(item, _)| {

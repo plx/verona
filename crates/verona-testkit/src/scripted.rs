@@ -410,7 +410,7 @@ pub struct Turn {
     interrupt: Option<(usize, ProviderError)>,
     chunking: Option<Chunking>,
     response_id: Option<String>,
-    model: Option<String>,
+    model: Option<ModelId>,
 }
 
 impl Default for Turn {
@@ -594,7 +594,7 @@ impl Turn {
 
     /// The model to report as answering. By default the request's model.
     #[must_use]
-    pub fn model(mut self, model: impl Into<String>) -> Self {
+    pub fn model(mut self, model: impl Into<ModelId>) -> Self {
         self.model = Some(model.into());
         self
     }
@@ -618,7 +618,7 @@ impl Turn {
                 self.response_id
                     .unwrap_or_else(|| format!("scripted-{number}")),
             ),
-            model: Some(self.model.unwrap_or_else(|| model.as_str().to_owned())),
+            model: Some(self.model.unwrap_or_else(|| model.clone())),
         }));
 
         let mut next_index = BlockIndex::FIRST;
@@ -1755,12 +1755,12 @@ mod tests {
         );
         let first = respond(&provider, &request()).await.expect("ok");
         assert_eq!(first.response_id.as_deref(), Some("scripted-1"));
-        assert_eq!(first.model.as_deref(), Some("scripted-model"));
+        assert_eq!(first.model, Some("scripted-model".into()));
         assert!(first.is_complete());
         assert_eq!(first.blocks.len(), 0);
         let second = respond(&provider, &request()).await.expect("ok");
         assert_eq!(second.response_id.as_deref(), Some("msg_x"));
-        assert_eq!(second.model.as_deref(), Some("other-model"));
+        assert_eq!(second.model, Some("other-model".into()));
     }
 
     #[tokio::test]

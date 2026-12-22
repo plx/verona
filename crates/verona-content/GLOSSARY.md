@@ -20,7 +20,8 @@ Shared terms and the Types table are in the
   original entry, in its original epoch, to a model that can read it.
   `ProviderBinding::readable_by` checks the reader, and the caller checks
   the entry and epoch. The binding's `provider` is the
-  [binding namespace](../../GLOSSARY.md#provider).
+  [binding namespace](../../GLOSSARY.md#provider). Its `model`, a `ModelId`,
+  is set only when no other model can read the block.
 - **Format provider**: the `provider` field of `NativePayload`, `OpaqueBlock`,
   `ServerToolCallBlock`, `ServerToolResultBlock` and `MediaSource::File`
   (`crates/verona-content/src/block.rs`): the provider whose JSON format, or
