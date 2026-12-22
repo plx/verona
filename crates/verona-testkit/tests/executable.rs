@@ -7,63 +7,71 @@
     reason = "the tests run the scripts they wrote and fork children that exit on their own"
 )]
 
-use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
-    process::Command,
-    sync::atomic::{AtomicBool, Ordering},
-    thread,
-};
+use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 use verona_testkit::executable::write_executable;
 
-/// Start a child that keeps copies of this process's descriptors for up to a
-/// few milliseconds. Setting `PATH` makes the standard library fork, and the
-/// child then searches that `PATH`, where all but the last two directories
-/// are missing, before it calls `exec`.
-fn fork_and_linger() {
-    let path = format!("{}/usr/bin:/bin", "/missing:".repeat(500));
-    Command::new("true")
-        .env("PATH", path)
-        .status()
-        .expect("start true");
-}
+/// Linux only. macOS runs a script that is open for writing, so the test would
+/// pass there whatever the helper did, and a child that the standard library
+/// forks there can abort before it calls `exec` (#676).
+#[cfg(target_os = "linux")]
+mod while_other_threads_fork {
+    use std::{
+        process::Command,
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+    };
 
-// On Linux this fails if `write_executable` writes the file in this process.
-#[test]
-fn a_written_script_runs_while_other_threads_fork() {
-    const SCRIPTS: usize = 200;
+    use verona_testkit::executable::write_executable;
 
-    let dir = tempfile::tempdir().expect("temporary directory");
-    // The shell stops reading at `exit`. The padding makes the write last
-    // longer, so that more forks fall into it.
-    let source = format!("#!/bin/sh\nexit 0\n{}\n", "#".repeat(100_000));
-    let done = AtomicBool::new(false);
-    let failures = thread::scope(|scope| {
-        for _ in 0..8 {
-            scope.spawn(|| {
-                while !done.load(Ordering::Relaxed) {
-                    fork_and_linger();
-                }
-            });
-        }
-        let failures: Vec<_> = (0..SCRIPTS)
-            .filter_map(|n| {
-                let script = dir.path().join(format!("script-{n}"));
-                write_executable(&script, &source)
-                    .and_then(|()| Command::new(&script).status())
-                    .err()
-            })
-            .collect();
-        done.store(true, Ordering::Relaxed);
-        failures
-    });
-    assert!(
-        failures.is_empty(),
-        "{} of {SCRIPTS} scripts did not run: {}",
-        failures.len(),
-        failures[0]
-    );
+    /// Start a child that keeps copies of this process's descriptors for up to a
+    /// few milliseconds. Setting `PATH` makes the standard library fork, and the
+    /// child then searches that `PATH`, where all but the last two directories
+    /// are missing, before it calls `exec`.
+    fn fork_and_linger() {
+        let path = format!("{}/usr/bin:/bin", "/missing:".repeat(500));
+        Command::new("true")
+            .env("PATH", path)
+            .status()
+            .expect("start true");
+    }
+
+    // This fails if `write_executable` writes the file in this process.
+    #[test]
+    fn a_written_script_runs() {
+        const SCRIPTS: usize = 200;
+
+        let dir = tempfile::tempdir().expect("temporary directory");
+        // The shell stops reading at `exit`. The padding makes the write last
+        // longer, so that more forks fall into it.
+        let source = format!("#!/bin/sh\nexit 0\n{}\n", "#".repeat(100_000));
+        let done = AtomicBool::new(false);
+        let failures = thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        fork_and_linger();
+                    }
+                });
+            }
+            let failures: Vec<_> = (0..SCRIPTS)
+                .filter_map(|n| {
+                    let script = dir.path().join(format!("script-{n}"));
+                    write_executable(&script, &source)
+                        .and_then(|()| Command::new(&script).status())
+                        .err()
+                })
+                .collect();
+            done.store(true, Ordering::Relaxed);
+            failures
+        });
+        assert!(
+            failures.is_empty(),
+            "{} of {SCRIPTS} scripts did not run: {}",
+            failures.len(),
+            failures[0]
+        );
+    }
 }
 
 #[test]
