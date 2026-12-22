@@ -47,10 +47,10 @@ use verona_tools::tool::Tool;
 use verona_types::ByteSize;
 
 use crate::detect::FileLimits;
-use crate::ignore::IgnoreOptions;
 use crate::state::{FileStateTracker, StaleFile, WriteCheck};
 use crate::structural::Dialect;
 use crate::text::{self, LineEnding, convert_line_endings, normalize_line_endings};
+use crate::visibility::PathVisibility;
 use crate::write::{self, Target, plural, unified_diff};
 
 /// One exact replacement in a file.
@@ -573,7 +573,7 @@ fn path_property() -> Value {
 pub struct EditTool {
     files: Arc<FileStateTracker>,
     limits: FileLimits,
-    ignore: IgnoreOptions,
+    visibility: PathVisibility,
     description: String,
 }
 
@@ -585,18 +585,18 @@ impl EditTool {
         Self {
             files,
             limits: FileLimits::default(),
-            ignore: IgnoreOptions::default(),
+            visibility: PathVisibility::default(),
             description: String::new(),
         }
-        .with_ignore(IgnoreOptions::default())
+        .with_visibility(PathVisibility::default())
     }
 
-    /// Takes the agent ignore file from these options, the ones the search
-    /// tools walk with.
+    /// Asks this filter which paths are off limits, the one that every tool
+    /// of the session shares.
     #[must_use]
-    pub fn with_ignore(mut self, ignore: IgnoreOptions) -> Self {
-        self.description = write::describe(EDIT_DESCRIPTION, &ignore, "edited");
-        self.ignore = ignore;
+    pub fn with_visibility(mut self, visibility: PathVisibility) -> Self {
+        self.description = write::describe(EDIT_DESCRIPTION, &visibility, "edited");
+        self.visibility = visibility;
         self
     }
 
@@ -707,7 +707,7 @@ impl Tool for EditTool {
 pub struct MultiEditTool {
     files: Arc<FileStateTracker>,
     limits: FileLimits,
-    ignore: IgnoreOptions,
+    visibility: PathVisibility,
     description: String,
 }
 
@@ -719,18 +719,18 @@ impl MultiEditTool {
         Self {
             files,
             limits: FileLimits::default(),
-            ignore: IgnoreOptions::default(),
+            visibility: PathVisibility::default(),
             description: String::new(),
         }
-        .with_ignore(IgnoreOptions::default())
+        .with_visibility(PathVisibility::default())
     }
 
-    /// Takes the agent ignore file from these options, the ones the search
-    /// tools walk with.
+    /// Asks this filter which paths are off limits, the one that every tool
+    /// of the session shares.
     #[must_use]
-    pub fn with_ignore(mut self, ignore: IgnoreOptions) -> Self {
-        self.description = write::describe(MULTI_EDIT_DESCRIPTION, &ignore, "edited");
-        self.ignore = ignore;
+    pub fn with_visibility(mut self, visibility: PathVisibility) -> Self {
+        self.description = write::describe(MULTI_EDIT_DESCRIPTION, &visibility, "edited");
+        self.visibility = visibility;
         self
     }
 
@@ -862,7 +862,7 @@ enum Changes<'a> {
 struct Settings<'a> {
     files: &'a FileStateTracker,
     limits: FileLimits,
-    ignore: &'a IgnoreOptions,
+    visibility: &'a PathVisibility,
 }
 
 impl EditTool {
@@ -870,7 +870,7 @@ impl EditTool {
         Settings {
             files: &self.files,
             limits: self.limits,
-            ignore: &self.ignore,
+            visibility: &self.visibility,
         }
     }
 }
@@ -880,7 +880,7 @@ impl MultiEditTool {
         Settings {
             files: &self.files,
             limits: self.limits,
-            ignore: &self.ignore,
+            visibility: &self.visibility,
         }
     }
 }
@@ -894,10 +894,10 @@ async fn edit_file(
     let Settings {
         files,
         limits,
-        ignore,
+        visibility,
     } = settings;
     let env = write::environment(ctx)?.as_ref();
-    let target = Target::resolve(env, path, ignore).await?;
+    let target = Target::resolve(env, path, visibility).await?;
     let Some(existing) = write::load(env, &target, limits).await? else {
         return Err(ToolError::failed(if files.get(&target.path).is_some() {
             format!("{} was deleted after it was last read.", target.display)
@@ -1988,15 +1988,15 @@ mod tests {
             multi.description(),
             format!("{MULTI_EDIT_DESCRIPTION}{note}")
         );
-        let off = IgnoreOptions {
-            agent_ignore_file: None,
-            ..IgnoreOptions::default()
-        };
+        let off = PathVisibility::everything();
         assert_eq!(
-            edit.with_ignore(off.clone()).description(),
+            edit.with_visibility(off.clone()).description(),
             EDIT_DESCRIPTION
         );
-        assert_eq!(multi.with_ignore(off).description(), MULTI_EDIT_DESCRIPTION);
+        assert_eq!(
+            multi.with_visibility(off).description(),
+            MULTI_EDIT_DESCRIPTION
+        );
 
         let edit = EditTool::new(Arc::clone(&files)).definition();
         assert_eq!(edit.name, "edit");

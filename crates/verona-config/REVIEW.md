@@ -35,6 +35,10 @@ to `verona-config`.
   layers until the host trusts the workspace. Only the host calls
   `set_workspace_trusted`; no file can set it.
   ([GLOSSARY.md](GLOSSARY.md))
+- A checkout can add to the lists of ignore files but never take a file off
+  one, in either of its files, trusted or not. Read them through
+  `src/ignore_files.rs`, never with `Config::get` or `Config::section`, which
+  return the highest layer's list alone.
 - A change to `project_key`, `ProjectSource::project_id` or the hash
   contexts they use moves every user's state, data and personal-settings
   directories, and new ids stop matching the ones journaled in

@@ -1,7 +1,9 @@
 //! Symbol queries and edit previews for a local workspace (#213).
 //!
 //! The scheduler authorizes a source file and provides a read filter for
-//! secondary locations. The tool only asks a language server for information.
+//! secondary locations. The tool itself refuses a file that the model may not
+//! see and leaves out the locations in one, as the file tools do
+//! ([`PathVisibility`], #869). It only asks a language server for information.
 //! No operation runs a server command or applies a workspace edit.
 
 mod positions;
@@ -18,13 +20,15 @@ use lsp_types::Uri;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
-use verona_permissions::paths::CheckedPath;
+use verona_exec::env::Roots;
+use verona_permissions::paths::{Access, CheckedPath, PathPolicy};
 use verona_tools::{
     context::{ReadPathFilter, ToolContext},
     meta::ToolMeta,
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_tools_fs::visibility::{AgentAccess, AgentExclusion, PathVisibility};
 
 use crate::{
     client::ClientError,
@@ -35,15 +39,15 @@ use crate::{
 
 /// Built-in name used by the permission scheduler.
 pub const NAME: &str = "lsp";
+const DESCRIPTION: &str = "Query a language server by path and symbol. Use path to select a server even for workspace_symbols. Omit symbol for document_symbols and formatting. Use occurrence to select a one-based textual match. Rename, code actions and formatting return edit previews only.";
 const RESULT_BYTES: usize = 128 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
 
 /// Canonical path approved for one operation. Supply it as the tool's
 /// environment alongside a [read filter](ToolContext::with_read_filter).
 ///
-/// It is built only from a [`CheckedPath`], the proof that a
-/// [`PathPolicy`](verona_permissions::paths::PathPolicy) allowed the path, so
-/// an arbitrary path cannot be passed off as approved:
+/// It is built only from a [`CheckedPath`], the proof that a [`PathPolicy`]
+/// allowed the path, so an arbitrary path cannot be passed off as approved:
 ///
 /// ```compile_fail,E0308
 /// use std::path::PathBuf;
@@ -91,7 +95,36 @@ impl AuthorizedFile {
 #[derive(Debug)]
 pub struct SymbolTool {
     root: PathBuf,
+    seen: Seen,
+    description: String,
     manager: Mutex<Manager>,
+}
+
+/// What the model may see of the workspace.
+#[derive(Debug)]
+struct Seen {
+    visibility: PathVisibility,
+    roots: Roots,
+    /// Follows the links in a path that a server names. It protects nothing
+    /// by itself, since the call's read filter does.
+    paths: PathPolicy,
+}
+
+impl Seen {
+    /// How the path is hidden, at any hop on the way to it.
+    fn exclusion(&self, checked: &CheckedPath) -> Option<AgentExclusion> {
+        let route = checked.route().iter().map(PathBuf::as_path);
+        self.visibility
+            .exclusion_of(&self.roots, route.chain([checked.canonical()]))
+    }
+
+    /// Whether a location in this file is left out. A path whose links cannot
+    /// all be followed, or lead out of the workspace on the way, is too.
+    fn hides(&self, path: &Path) -> bool {
+        self.paths
+            .check(path, Access::Read)
+            .map_or(true, |checked| self.exclusion(&checked).is_some())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -149,6 +182,7 @@ impl Arguments {
 struct Scope<'a> {
     root: &'a Path,
     file: &'a Path,
+    seen: &'a Seen,
     filter: &'a dyn ReadPathFilter,
 }
 
@@ -169,6 +203,9 @@ impl Scope<'_> {
         if (path != self.file || real != self.file)
             && (!self.filter.allows(&path) || !self.filter.allows(&real))
         {
+            return None;
+        }
+        if self.seen.hides(&path) {
             return None;
         }
         relative.to_str().map(str::to_owned)
@@ -194,11 +231,38 @@ impl SymbolTool {
     pub fn new(registry: Registry, root: &Path) -> Result<Self, ManagerError> {
         let root = root.canonicalize()?;
         let manager = Mutex::new(Manager::new(registry, [root.clone()])?);
-        Ok(Self { root, manager })
+        let seen = Seen {
+            visibility: PathVisibility::default(),
+            roots: Roots::new(&root).map_err(std::io::Error::other)?,
+            paths: PathPolicy::builder(&root)
+                .without_defaults()
+                .build()
+                .map_err(std::io::Error::other)?,
+        };
+        Ok(Self {
+            root,
+            seen,
+            description: String::new(),
+            manager,
+        }
+        .with_visibility(PathVisibility::default()))
+    }
+
+    /// Asks this filter which paths are off limits, the one that every tool
+    /// of the session shares.
+    #[must_use]
+    pub fn with_visibility(mut self, visibility: PathVisibility) -> Self {
+        self.description = match visibility.note("queried") {
+            Some(note) => format!("{DESCRIPTION} {note} Results leave them out."),
+            None => DESCRIPTION.to_owned(),
+        };
+        self.seen.visibility = visibility;
+        self
     }
 
     async fn execute(&self, ctx: &ToolContext, args: &Arguments) -> Result<ToolResult, ToolError> {
-        let approved = ctx.environment_as::<AuthorizedFile>()?.0.canonical();
+        let checked = &ctx.environment_as::<AuthorizedFile>()?.0;
+        let approved = checked.canonical();
         let filter = ctx
             .read_filter()
             .ok_or_else(|| ToolError::permission_denied("LSP requires a read policy."))?;
@@ -211,6 +275,13 @@ impl SymbolTool {
         // before then, so both paths are resolved again once it is read.
         if !approved.starts_with(&self.root) {
             return Err(denied());
+        }
+        if let Some(exclusion) = self.seen.exclusion(checked) {
+            let (shown, access) = (args.path.display().to_string(), AgentAccess::Read);
+            return Err(self
+                .seen
+                .visibility
+                .refusal(&shown, exclusion, access, false));
         }
         if !manager.handles(approved) {
             return Err(ToolError::failed(
@@ -226,6 +297,7 @@ impl SymbolTool {
         let scope = Scope {
             root: &self.root,
             file: approved,
+            seen: &self.seen,
             filter: filter.as_ref(),
         };
         let uri = manager
@@ -307,8 +379,8 @@ impl Tool for SymbolTool {
         NAME
     }
 
-    fn description(&self) -> &'static str {
-        "Query a language server by path and symbol. Use path to select a server even for workspace_symbols. Omit symbol for document_symbols and formatting. Use occurrence to select a one-based textual match. Rename, code actions and formatting return edit previews only."
+    fn description(&self) -> &str {
+        &self.description
     }
 
     fn input_schema(&self) -> Value {
@@ -349,7 +421,6 @@ impl Tool for SymbolTool {
 mod tests {
     use std::{fs, os::unix::fs::symlink, sync::Arc};
 
-    use verona_permissions::paths::{Access, PathPolicy};
     use verona_tools::context::{EnvironmentHandle, test_operation_id};
 
     use super::*;

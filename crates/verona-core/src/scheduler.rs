@@ -1499,6 +1499,7 @@ impl AgentLoop {
                 let decision = matcher.decide(&read, args, mode);
                 decide_paths(matcher, &read, &canonical, checked.as_ref(), decision, mode).effect
                     == Effect::Allow
+                    && checked.is_some_and(|checked| feedback.shows(env.roots(), &checked))
             });
         Some(DiagnosticTarget {
             named: resolved,

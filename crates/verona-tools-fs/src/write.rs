@@ -26,7 +26,7 @@
 //! - **The agent ignore file is off limits.** A tool refuses to create,
 //!   change or delete a path when the agent ignore file excludes any hop of
 //!   its symbolic-link resolution, with
-//!   [`IgnoreOptions::refuse_agent_ignored`]. No permission rule or approval
+//!   [`PathVisibility::refuse`]. No permission rule or approval
 //!   lifts the refusal (#745).
 //! - **Writes are atomic.** Every write goes through
 //!   [`Environment::write_atomic`], so a reader sees the old contents or the
@@ -51,9 +51,9 @@ use verona_tools::tool::Tool;
 use verona_types::{ByteSize, error::ErrorChain};
 
 use crate::detect::FileLimits;
-use crate::ignore::{AgentAccess, IgnoreOptions};
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange, StaleFile, WriteCheck};
 use crate::text::{self, normalize_line_endings};
+use crate::visibility::{AgentAccess, PathVisibility};
 
 /// How long [`unified_diff`] may spend finding a minimal diff before it
 /// settles for a larger one.
@@ -87,7 +87,7 @@ A new file is written as UTF-8, exactly as given.";
 pub struct WriteTool {
     files: Arc<FileStateTracker>,
     limits: FileLimits,
-    ignore: IgnoreOptions,
+    visibility: PathVisibility,
     description: String,
 }
 
@@ -99,18 +99,18 @@ impl WriteTool {
         Self {
             files,
             limits: FileLimits::default(),
-            ignore: IgnoreOptions::default(),
+            visibility: PathVisibility::default(),
             description: String::new(),
         }
-        .with_ignore(IgnoreOptions::default())
+        .with_visibility(PathVisibility::default())
     }
 
-    /// Takes the agent ignore file from these options, the ones the search
-    /// tools walk with.
+    /// Asks this filter which paths are off limits, the one that every tool
+    /// of the session shares.
     #[must_use]
-    pub fn with_ignore(mut self, ignore: IgnoreOptions) -> Self {
-        self.description = describe(WRITE_DESCRIPTION, &ignore, "created or replaced");
-        self.ignore = ignore;
+    pub fn with_visibility(mut self, visibility: PathVisibility) -> Self {
+        self.description = describe(WRITE_DESCRIPTION, &visibility, "created or replaced");
+        self.visibility = visibility;
         self
     }
 
@@ -182,7 +182,7 @@ impl Tool for WriteTool {
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let args: WriteArgs = parse_args(args)?;
         let env = environment(ctx)?.as_ref();
-        let target = Target::resolve(env, &args.path, &self.ignore).await?;
+        let target = Target::resolve(env, &args.path, &self.visibility).await?;
         let existing = load(env, &target, self.limits).await?;
 
         match self
@@ -298,10 +298,10 @@ pub fn unified_diff(path: &str, old: Option<&str>, new: &str) -> String {
         .to_string()
 }
 
-/// A tool description: `base`, then a bullet about the agent ignore file in
-/// `ignore`, whose paths cannot be `refused`.
-pub(crate) fn describe(base: &str, ignore: &IgnoreOptions, refused: &str) -> String {
-    match ignore.agent_ignore_note(refused) {
+/// A tool description: `base`, then a bullet about the paths that
+/// `visibility` hides, which cannot be `refused`.
+pub(crate) fn describe(base: &str, visibility: &PathVisibility, refused: &str) -> String {
+    match visibility.note(refused) {
         Some(note) => format!("{base}\n- {note}"),
         None => base.to_owned(),
     }
@@ -328,19 +328,19 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    /// Resolves the path the model gave, and refuses it when the agent
-    /// ignore file in `ignore` excludes it or the file it leads to.
+    /// Resolves the path the model gave, and refuses it when `visibility`
+    /// hides it.
     pub(crate) async fn resolve(
         env: &dyn Environment,
         path: &str,
-        ignore: &IgnoreOptions,
+        visibility: &PathVisibility,
     ) -> Result<Self, ToolError> {
         let resolved = env
             .resolve(Path::new(path))
             .map_err(|error| env_error("resolve", path, error))?;
         let display = env.roots().display(&resolved);
-        ignore
-            .refuse_agent_ignored(env, &resolved, false, &display, AgentAccess::Write)
+        visibility
+            .refuse(env, &resolved, false, &display, AgentAccess::Write)
             .await?;
         Ok(Self {
             path: resolved,
@@ -919,10 +919,7 @@ mod tests {
              whatever the permission rules or approvals say. Do not reach them another way, \
              such as with a shell command; ask the user to change .veronaignore if you need one."
         ));
-        let off = WriteTool::new(files).with_ignore(IgnoreOptions {
-            agent_ignore_file: None,
-            ..IgnoreOptions::default()
-        });
+        let off = WriteTool::new(files).with_visibility(PathVisibility::everything());
         assert_eq!(off.description(), WRITE_DESCRIPTION);
     }
 

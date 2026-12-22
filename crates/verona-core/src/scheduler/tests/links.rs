@@ -222,8 +222,12 @@ async fn diagnostics_do_not_read_through_a_denied_path() {
             mode: Mode::Auto,
             ..Settings::default()
         });
-    chains.agent.scheduler.diagnostics =
-        crate::diagnostics::DiagnosticFeedback::configured(registry, chains.dir.path()).unwrap();
+    chains.agent.scheduler.diagnostics = crate::diagnostics::DiagnosticFeedback::configured(
+        registry,
+        chains.dir.path(),
+        verona_tools_fs::visibility::PathVisibility::default(),
+    )
+    .unwrap();
     let readable = |path: &str, rules: &[Rule]| {
         chains
             .agent
@@ -241,6 +245,18 @@ async fn diagnostics_do_not_read_through_a_denied_path() {
     assert!(readable("chain", &[]));
     assert!(!readable("chain", &deny));
     assert!(readable("plain", &deny));
+
+    // No rule and no mode shows a file that an ignore file hides.
+    let ignore = chains.dir.path().join(".veronaignore");
+    for (hidden, chain, plain) in [
+        ("private/\n", false, true),
+        ("plain\n", true, false),
+        ("notes.txt\n", false, false),
+    ] {
+        std::fs::write(&ignore, hidden).unwrap();
+        assert_eq!(readable("chain", &[]), chain, "{hidden}");
+        assert_eq!(readable("plain", &[]), plain, "{hidden}");
+    }
 }
 
 /// Rules match JSON strings, so a name that is not UTF-8 cannot be held

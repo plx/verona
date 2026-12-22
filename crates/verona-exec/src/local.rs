@@ -5,15 +5,14 @@
 //! [`crate::env`]. It runs commands through the user's shell with the process
 //! manager in [`crate::process`] (added by #84).
 
-use std::ffi::OsString;
 use std::fs::Permissions;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use verona_types::links::MAX_LINK_HOPS;
+use verona_types::links::{Hop, HopKind, LinkWalk};
 
 use crate::env::{
     CancelSignal, DirEntry, DirectoryPage, EnvError, EnvResult, Environment, EnvironmentId,
@@ -137,50 +136,96 @@ impl LocalEnvironment {
         Ok(Located { resolved, real })
     }
 
-    /// Canonicalizes the longest existing prefix of `resolved`, appends the
-    /// rest, and checks the result is within the roots.
+    /// Follows `resolved` to where it really leads, and checks that it stays
+    /// within the roots on the way.
     async fn confine(&self, resolved: &Path) -> EnvResult<PathBuf> {
-        let mut existing = resolved.to_path_buf();
-        let mut missing: Vec<OsString> = Vec::new();
-        let mut link_hops = 0;
-        let real = loop {
-            match tokio::fs::canonicalize(&existing).await {
-                Ok(real) => break real,
-                Err(err) if err.kind() == ErrorKind::NotFound => {
-                    // A dangling link is not a missing entry: follow it, so
-                    // a write creates the file it points to.
-                    if let Some(next) = dangling_link_target(&existing).await {
-                        link_hops += 1;
-                        if link_hops > MAX_LINK_HOPS {
-                            return Err(EnvError::Io {
-                                operation: "resolve",
-                                path: resolved.to_path_buf(),
-                                source: std::io::Error::other("too many levels of symbolic links"),
-                            });
-                        }
-                        existing = next;
-                        continue;
-                    }
-                    match (existing.file_name(), existing.parent()) {
-                        (Some(name), Some(parent)) => {
-                            missing.push(name.to_os_string());
-                            existing = parent.to_path_buf();
-                        }
-                        _ => return Err(EnvError::from_io("resolve", resolved, err)),
-                    }
-                }
-                Err(err) => return Err(EnvError::from_io("resolve", resolved, err)),
-            }
-        };
-        let target = missing.iter().rev().fold(real, |acc, name| acc.join(name));
-        if self.roots.contains(&target) {
-            Ok(target)
+        let (roots, path) = (self.roots.clone(), resolved.to_path_buf());
+        tokio::task::spawn_blocking(move || confined(&roots, &path))
+            .await
+            .unwrap_or_else(|panicked| Err(EnvError::Backend(panicked.into())))
+    }
+}
+
+/// Where `resolved` leads, with every symbolic link followed, when it stays
+/// within `roots` at every hop.
+///
+/// The end is not enough: a chain of links that leaves the roots and returns
+/// is refused as well. Each link has to be in a root and to lead into one,
+/// except a link that leads to a root itself or to a directory above one. That
+/// one is part of another name for the root, as `/var` is for a workspace
+/// under `/private/var` on macOS, and can be anywhere.
+fn confined(roots: &Roots, resolved: &Path) -> EnvResult<PathBuf> {
+    let failed = |err| EnvError::from_io("resolve", resolved, err);
+    let inside = |path: PathBuf| {
+        if roots.contains(&path) {
+            Ok(path)
         } else {
             Err(EnvError::EscapesRoots {
                 path: resolved.to_path_buf(),
-                target,
+                target: path,
             })
         }
+    };
+    let (real, hops) = follow(roots, resolved).map_err(failed)?;
+    let real = inside(real)?;
+    for link in hops.iter().filter(|hop| hop.kind == HopKind::Link) {
+        // Where the link leads by itself, not how its target is spelled, which
+        // can go through another name for a root.
+        let (leads_to, _) = follow(roots, &link.path).map_err(failed)?;
+        if !roots.iter().any(|root| root.starts_with(&leads_to)) {
+            inside(link_location(roots, &link.path).map_err(failed)?)?;
+            inside(leads_to)?;
+        }
+    }
+    Ok(real)
+}
+
+/// Follows the links in `path`, an absolute path, with the walk that every
+/// path policy shares, and returns where it leads and each hop on the way.
+///
+/// The entries from the first missing one on are kept as spelled, so a
+/// dangling link leads to the file that a write creates. A `..` among them
+/// leads nowhere, as it does for the operating system.
+fn follow(roots: &Roots, path: &Path) -> std::io::Result<(PathBuf, Vec<Hop>)> {
+    let mut walk = LinkWalk::new(path, roots.deepest(path));
+    while let Some(entry) = walk.entry() {
+        let target = match std::fs::symlink_metadata(entry) {
+            Ok(meta) if meta.is_symlink() => Some(std::fs::read_link(entry)?),
+            // Any other name below a file fails when the walk asks about it.
+            Ok(meta) if !meta.is_dir() && walk.rest().starts_with("..") => {
+                return Err(ErrorKind::NotADirectory.into());
+            }
+            Ok(_) => None,
+            Err(err) if err.kind() == ErrorKind::NotFound => break,
+            Err(err) => return Err(err),
+        };
+        walk.found(target).map_err(std::io::Error::other)?;
+    }
+    let walked = walk.finish();
+    // No link is left to follow. This gives a name its stored letter case on
+    // a file system that ignores case.
+    let mut real = std::fs::canonicalize(&walked.existing)?;
+    for component in walked.missing.components() {
+        match component {
+            Component::Normal(name) => real.push(name),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(ErrorKind::NotFound.into());
+            }
+        }
+    }
+    Ok((real, walked.hops))
+}
+
+/// Where `link` is. The walk has followed every link above it, so its name
+/// differs from its real one only in letter case, on a file system that
+/// ignores case.
+fn link_location(roots: &Roots, link: &Path) -> std::io::Result<PathBuf> {
+    match (link.parent(), link.file_name()) {
+        (Some(parent), Some(name)) if !roots.contains(link) => {
+            Ok(std::fs::canonicalize(parent)?.join(name))
+        }
+        _ => Ok(link.to_path_buf()),
     }
 }
 
@@ -246,18 +291,6 @@ fn choose_shell(shell: Option<&Path>, exists: impl Fn(&Path) -> bool) -> Shell {
         .into_iter()
         .find(|fallback| exists(Path::new(fallback)))
         .map_or_else(Shell::system, |fallback| Shell::new(fallback, ["-c"]))
-}
-
-/// If `path` is a symbolic link, returns where it points, made absolute
-/// against the link's real parent directory.
-async fn dangling_link_target(path: &Path) -> Option<PathBuf> {
-    let meta = tokio::fs::symlink_metadata(path).await.ok()?;
-    if !meta.file_type().is_symlink() {
-        return None;
-    }
-    let link = tokio::fs::read_link(path).await.ok()?;
-    let parent = tokio::fs::canonicalize(path.parent()?).await.ok()?;
-    Some(normalize_lexically(&parent.join(link)))
 }
 
 /// Makes a root absolute and normalized, then canonicalizes it.
@@ -560,6 +593,7 @@ async fn write_then_rename(
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::sync::Arc;
 
     use super::*;
@@ -868,6 +902,138 @@ mod tests {
         let entries = env.read_dir(Path::new(".")).await.unwrap();
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|entry| entry.kind == FileKind::Symlink));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_chain_that_leaves_the_roots_and_returns_is_refused() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let work = child(&tmp, "work");
+        let outside = child(&tmp, "outside");
+        std::fs::write(work.join("file.txt"), b"kept").unwrap();
+        symlink(outside.join("back"), work.join("chain")).unwrap();
+        symlink(work.join("file.txt"), outside.join("back")).unwrap();
+        symlink(&work, outside.join("work")).unwrap();
+        // The same with a file that does not exist yet.
+        symlink(outside.join("new-back"), work.join("new-chain")).unwrap();
+        symlink(work.join("new.txt"), outside.join("new-back")).unwrap();
+        let env = LocalEnvironment::new(&work).unwrap();
+        let left = |result: EnvResult<()>, at: &str| {
+            let at = std::fs::canonicalize(&outside).unwrap().join(at);
+            matches!(result, Err(EnvError::EscapesRoots { target, .. }) if target == at)
+        };
+
+        let chain = Path::new("chain");
+        assert!(left(env.read(chain).await.map(drop), "back"));
+        assert!(left(env.metadata(chain).await.map(drop), "back"));
+        assert!(left(env.exists(chain).await.map(drop), "back"));
+        assert!(left(env.write_atomic(chain, b"x").await, "back"));
+        assert!(left(env.remove_file(chain).await, "back"));
+        let new = Path::new("new-chain");
+        assert!(left(env.write_atomic(new, b"x").await, "new-back"));
+        assert_eq!(std::fs::read(work.join("file.txt")).unwrap(), b"kept");
+        assert!(!work.join("new.txt").exists());
+    }
+
+    /// A link to a root, or to a directory above one, is part of another name
+    /// for the root and can lie outside it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn links_through_another_name_for_a_root_are_followed() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let work = child(&tmp, "real/work");
+        let extra = child(&tmp, "extra");
+        std::fs::write(work.join("file.txt"), b"x").unwrap();
+        std::fs::write(extra.join("file.txt"), b"y").unwrap();
+        symlink("real/work", tmp.path().join("work-alias")).unwrap();
+        symlink("real", tmp.path().join("real-alias")).unwrap();
+        let env = LocalEnvironment::new(&work)
+            .unwrap()
+            .with_additional_root(&extra)
+            .unwrap();
+        for (name, target, contents) in [
+            ("one", tmp.path().join("work-alias/file.txt"), b"x"),
+            ("two", tmp.path().join("real-alias/work/file.txt"), b"x"),
+            // From one root into another.
+            ("three", extra.join("file.txt"), b"y"),
+        ] {
+            symlink(target, work.join(name)).unwrap();
+            assert_eq!(env.read(Path::new(name)).await.unwrap(), contents, "{name}");
+        }
+        // The same name does not cover what lies beside the root.
+        std::fs::write(tmp.path().join("real/beside.txt"), b"z").unwrap();
+        let beside = tmp.path().join("real-alias/beside.txt");
+        symlink(beside, work.join("beside")).unwrap();
+        assert!(matches!(
+            env.read(Path::new("beside")).await,
+            Err(EnvError::EscapesRoots { .. })
+        ));
+    }
+
+    /// The operating system takes `..` from where a link leads, and refuses
+    /// one below a missing directory or a file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_target_that_climbs_leads_where_the_operating_system_says() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        child(&tmp, "a/b");
+        std::fs::write(tmp.path().join("a/file.txt"), b"x").unwrap();
+        symlink("a/b", tmp.path().join("deep")).unwrap();
+        symlink("deep/../file.txt", tmp.path().join("up")).unwrap();
+        symlink("missing/../new.txt", tmp.path().join("nowhere")).unwrap();
+        symlink("a/file.txt/../new.txt", tmp.path().join("below-file")).unwrap();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+
+        assert_eq!(env.read(Path::new("up")).await.unwrap(), b"x");
+        for (name, missing) in [("nowhere", true), ("below-file", false)] {
+            let name = Path::new(name);
+            assert!(std::fs::write(tmp.path().join(name), b"y").is_err());
+            let error = env.write_atomic(name, b"y").await.unwrap_err();
+            assert_eq!(error.is_not_found(), missing, "{error}");
+            assert_eq!(matches!(error, EnvError::NotADirectory { .. }), !missing);
+            assert!(!env.exists(name).await.unwrap());
+        }
+        assert!(!tmp.path().join("new.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_path_goes_through_as_many_links_as_the_limit_and_no_more() {
+        use std::os::unix::fs::symlink;
+        use verona_types::links::MAX_LINK_HOPS;
+
+        let tmp = tempfile::tempdir().unwrap();
+        // Each chain ends at a file that does not exist yet.
+        symlink("new.txt", tmp.path().join("hop-1")).unwrap();
+        for n in 2..=MAX_LINK_HOPS + 1 {
+            symlink(
+                format!("hop-{}", n - 1),
+                tmp.path().join(format!("hop-{n}")),
+            )
+            .unwrap();
+        }
+        symlink("loop", tmp.path().join("loop")).unwrap();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+
+        for name in [format!("hop-{}", MAX_LINK_HOPS + 1), "loop".to_owned()] {
+            let error = env.write_atomic(Path::new(&name), b"x").await.unwrap_err();
+            assert_eq!(
+                verona_types::error::ErrorChain::new(&error).to_string(),
+                format!(
+                    "resolve `{}` failed: too many levels of symbolic links",
+                    env.roots().primary().join(&name).display()
+                )
+            );
+        }
+        let last = format!("hop-{MAX_LINK_HOPS}");
+        env.write_atomic(Path::new(&last), b"x").await.unwrap();
+        assert_eq!(std::fs::read(tmp.path().join("new.txt")).unwrap(), b"x");
     }
 
     #[cfg(unix)]

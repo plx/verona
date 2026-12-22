@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use verona_config::{
     env_snapshot::EnvSnapshot,
+    ignore_files,
     layer::{Layer, Origin},
     load::{Config, ConfigError, Loader},
     paths::StorageLayout,
@@ -23,6 +24,7 @@ use verona_permissions::rule::{Effect, Layer as RuleLayer, Rule, RuleSet};
 use verona_permissions::section::{check_keys, default_mode};
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
 use verona_sandbox::Sandbox;
+use verona_tools_fs::visibility::PathVisibility;
 
 /// The host's shell choice before any worker or shell runs (#1013).
 pub(crate) enum ShellSettings {
@@ -88,6 +90,13 @@ pub(crate) fn web_search(host: &Config) -> Result<verona_tools_web::search::Sett
         .section(&WEB_SEARCH)
         .map_err(|error| host_setting_error(host, error))?
         .unwrap_or_default())
+}
+
+/// Which paths the model may see. Every tool gets this one value.
+pub(crate) fn visibility(config: &Config) -> Result<PathVisibility> {
+    Ok(PathVisibility::from_ignore_files(ignore_files::visibility(
+        config,
+    )?))
 }
 
 pub(crate) fn instruction_settings(

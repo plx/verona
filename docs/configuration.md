@@ -143,6 +143,8 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[decision]` | `verona-decision` | All | Configured rules for answering typed decision questions. |
 | `[lsp]` | `verona-lsp` | Host and trusted checkout | Language server commands and file detection. |
 | `[instructions]` | `verona-instructions` | All | Instruction file precedence and external imports. |
+| `[visibility]` | `verona-tools-fs` | All | Ignore files that keep paths away from the model. |
+| `[checkpoints]` | `verona-checkpoint` | All | Ignore files that keep paths out of file checkpoints. |
 | `[editing]` | `verona-tools-patch` | All | Per-model selection of patch or exact-replace editing. |
 | `[budgets]` | `verona-core` | Host only | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
 | `[prompt_cache]` | `verona-provider-anthropic` | All | Cache lifetime for Anthropic prompt breakpoints. |
@@ -163,6 +165,53 @@ The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifec
 Set `lsp.tools = true` in host settings to enable [symbol queries](../crates/verona-lsp/README.md#symbol-queries) in new sessions. This is independent of diagnostic mode and defaults to false. Project settings cannot enable it.
 
 For `code_actions`, Verona includes diagnostics that overlap the selected symbol and skips adjacent ranges. Point diagnostics count from the symbol's start up to its exclusive end. Symbol previews and edit diagnostics both show one-based lines and UTF-16 columns.
+
+### Ignore files
+
+Two settings list the ignore files that Verona reads. An ignore file holds
+patterns in `.gitignore` syntax.
+
+```toml
+[visibility]
+ignore_files = [".veronaignore"]
+
+[checkpoints]
+ignore_files = [".veronaignore"]
+```
+
+- `visibility.ignore_files` hides paths from the model.
+  [Keep the agent away from files](user-guide.md#keep-the-agent-away-from-files)
+  describes what the tools do. The files apply in every directory.
+- `checkpoints.ignore_files` keeps paths out of file checkpoints, so a restore
+  leaves them alone. Only the files at the workspace root apply. Library hosts
+  that [take checkpoints](../crates/verona-checkpoint/README.md#what-gets-captured)
+  use this list. The `verona` command takes none yet.
+
+These are the defaults, so one `.veronaignore` serves both. To separate them,
+name different files. To share patterns, name a file in both lists. For
+example, list `build/cache/` in a `.checkpointignore` file to keep a build cache
+out of checkpoints and leave it visible to the model:
+
+```toml
+[checkpoints]
+ignore_files = [".veronaignore", ".checkpointignore"]
+```
+
+Each file on a list counts by itself. A path is excluded when any one of them
+excludes it, so a pattern such as `!secrets/` in one file does not bring back
+what another file excludes.
+
+Your own settings replace a list, and `[]` turns it off. That covers the user
+file, your personal file for the project, `VERONA_*` variables and `-c`. The
+project file and the checkout-local file can only add to it, and need no
+[trust](#workspace-trust) for that. A setting still counts only against the
+layers below it, so to drop a file that a project adds, set the list in your
+personal file for that project. `verona config show` and
+`verona config explain` print the value of the highest layer that sets the key,
+not the combined list.
+
+A name is one plain file name of at most 64 ASCII letters, digits, `.`, `_`
+and `-`, without a directory.
 
 ### Provider endpoints
 

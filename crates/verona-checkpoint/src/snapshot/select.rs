@@ -1,16 +1,22 @@
 //! Working-tree selection, exclusion priority and recorded omissions (#190).
 //!
-//! The agent ignore file excludes paths from a checkpoint. Selection reads
-//! only the one at the checkout root, named [`DEFAULT_AGENT_IGNORE_FILE`],
-//! together with `.worktreeinclude` beside it. That differs on purpose from
-//! the file tools, which honor agent ignore files in every directory and
-//! above the root, under a name the host can configure
-//! (`verona_tools_fs::ignore::IgnoreOptions`). What a snapshot excludes
+//! The ignore files that [`GitCheckpoints::with_ignore_files`] names exclude
+//! paths from a checkpoint, `.veronaignore` alone unless the host says
+//! otherwise (#869). A path is left out when any one of them excludes it.
+//! Selection reads only the ones at the checkout root, together with
+//! `.worktreeinclude` beside them.
+//!
+//! What the model may see is another question, with a list of ignore files of
+//! its own that the file tools honor in every directory and above the root
+//! (`verona_tools_fs::visibility::PathVisibility`). What a snapshot excludes
 //! decides what a later restore leaves alone, so it comes from the checkout
-//! alone, the same way at capture and at restore, whatever a session's tool
-//! settings are or whatever lies above the checkout. A file excluded only by
-//! a nested agent ignore file is still captured; the tools keep the agent
-//! away from it either way (#745).
+//! alone, whatever lies above it. A file excluded only by a nested ignore file
+//! is still captured, and the tools keep the model away from it either way
+//! (#745).
+//!
+//! Selection asks nothing of the links in a path, so it does not use
+//! [`verona_types::links`]: it stores a link as a link and skips a path whose
+//! parent is one.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,7 +26,6 @@ use std::{
 
 use anyhow::{Result, ensure};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use verona_tools_fs::ignore::DEFAULT_AGENT_IGNORE_FILE;
 use verona_types::layout::GIT_MARKER;
 
 use super::{CheckpointPath, GitCheckpoints, metadata, tree};
@@ -33,7 +38,11 @@ pub(super) struct Selection {
 
 impl GitCheckpoints {
     pub(super) fn select(&self, record_exclusions: bool) -> Result<Selection> {
-        let exclude = patterns(&self.root, DEFAULT_AGENT_IGNORE_FILE)?;
+        let exclude = self
+            .ignore_files
+            .iter()
+            .map(|file| patterns(&self.root, file.as_str()))
+            .collect::<Result<Vec<_>>>()?;
         let include = patterns(&self.root, ".worktreeinclude")?;
         let git = metadata(&self.root.join(GIT_MARKER))?.is_some();
         let tracked = if git {
@@ -59,7 +68,7 @@ impl GitCheckpoints {
             excluded,
         };
         for path in paths {
-            if matches(&exclude, &path) {
+            if exclude.iter().any(|file| matches(file, &path)) {
                 if record_exclusions {
                     selected.excluded.insert(path);
                 }

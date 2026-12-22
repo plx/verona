@@ -401,6 +401,13 @@ Given and resolved paths are `PathBuf` or `&Path`.
   link, where each link points, and where the path finally leads. `LinkWalk`
   reports them, and every path policy checks each one. `CheckedPath::route`
   holds the names they gave a path that the permission policy allowed.
+- **Visible path**: a path the model may see. `PathVisibility`
+  (`crates/verona-tools-fs/src/visibility.rs`) is the one filter that decides,
+  and every tool that takes or lists a path asks it. Its simplest form, and
+  the only one today, is a list of ignore files, `visibility.ignore_files`.
+  What a file checkpoint leaves out is a separate question with a list of its
+  own, `checkpoints.ignore_files`
+  (`crates/verona-config/src/ignore_files.rs`).
 - **Display path**: the path shown to the model, from `Roots::display`
   (`crates/verona-exec/src/env.rs`). A path under the primary root is shown
   relative to it with `/` separators, the root itself as `.`, and any other
@@ -1042,10 +1049,12 @@ by line, so every row keeps this format:
 | A project's data paths | `ProjectDataPaths` | `crates/verona-config/src/paths.rs` |  |  |  |
 | Advisory lock held on an open file | `FileLock` | `crates/verona-config/src/lock.rs` |  |  |  |
 | Project catalog of sessions | `Catalog` | `crates/verona-store/src/catalog.rs` |  |  |  |
+| Name of an ignore file that the settings list | `IgnoreFileName` | `crates/verona-types/src/ignore_file.rs` |  | 1 to 64 ASCII letters, digits, `.`, `_` and `-`, except `.` and `..`, such as `.veronaignore` |  |
 | Configuration key path | `KeyPath` | `crates/verona-config/src/layer.rs` |  | a TOML dotted key, such as `roles."my role".model` |  |
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
 | Captured workspace state | `WorkspaceRef` | `crates/verona-model/src/workspace.rs` |  |  |  |
 | Path that the permission policy allowed | `CheckedPath` | `crates/verona-permissions/src/paths.rs` |  |  |  |
+| Filter for the paths the model may see | `PathVisibility` | `crates/verona-tools-fs/src/visibility.rs` |  |  |  |
 | Walk over the symbolic links in a path | `LinkWalk` | `crates/verona-types/src/links.rs` |  |  |  |
 | One path that resolving a path passes through | `Hop` | `crates/verona-types/src/links.rs` |  |  |  |
 | BLAKE3 digest of a stored object, cached input, file state or complete attachment source | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits, optionally prefixed with `blake3:` by name |  |

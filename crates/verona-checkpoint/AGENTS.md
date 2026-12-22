@@ -7,10 +7,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns file checkpoints in the private `file-checkpoints.git`
   (`GitCheckpoints`), session worktrees, the model's `Workspace` evidence
   (`Evidence`) and `git::inspect`.
-- Does not own the agent ignore file (`DEFAULT_AGENT_IGNORE_FILE`,
-  `crates/verona-tools-fs/src/ignore.rs`). `GitCheckpoints::select` reads
-  only the one at the checkout root, on purpose: what a snapshot excludes
-  decides what a restore leaves alone.
+- Owns what a snapshot excludes, not what the model may see (`PathVisibility`,
+  `crates/verona-tools-fs/src/visibility.rs`). `GitCheckpoints::select`
+  reads the ignore files from `with_ignore_files` only at the checkout root,
+  on purpose: what a snapshot excludes decides what a restore leaves alone.
 
 ## Rules
 

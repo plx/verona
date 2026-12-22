@@ -3,10 +3,10 @@
 //! Owned by #82: Glob and list tools.
 //!
 //! [`GlobTool`] walks a directory with the shared ignore rules
-//! ([`IgnoreOptions`]) and matches each file's path, relative to that
-//! directory, against a glob pattern compiled with `globset`. It returns at
-//! most a capped number of paths, relative to the workspace root, in a
-//! stated order:
+//! ([`IgnoreOptions`] and [`PathVisibility`]) and matches each file's path,
+//! relative to that directory, against a glob pattern compiled with `globset`.
+//! It returns at most a capped number of paths, relative to the workspace
+//! root, in a stated order:
 //!
 //! - [`GlobSort::Path`], the default, sorts by path component by component,
 //!   the order a sorted directory walk visits files in. It is deterministic,
@@ -15,7 +15,9 @@
 //!   breaking ties by path.
 //!
 //! When more files match than the cap allows, the result ends with a notice
-//! that says how many matched and how to see the rest.
+//! that says how many matched and how to see the rest. When the walk left out
+//! entries that the model may not see, another notice says how many, without
+//! names.
 //!
 //! The helpers shared with the list tool ([`crate::list`]) live here too:
 //! getting the environment from the call context, resolving the directory to
@@ -39,7 +41,8 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
-use crate::ignore::{AgentAccess, IgnoreOptions};
+use crate::ignore::IgnoreOptions;
+use crate::visibility::{PathVisibility, VisibleWalk};
 use verona_types::error::ErrorChain;
 
 /// The order glob results are reported in.
@@ -78,6 +81,8 @@ impl GlobSort {
 pub struct GlobConfig {
     /// The ignore rules applied unless a call sets `include_ignored`.
     pub ignore: IgnoreOptions,
+    /// Which paths the model may see, whatever a call sets.
+    pub visibility: PathVisibility,
     /// How many paths a call returns when it does not set `limit`.
     pub default_limit: usize,
     /// The most paths a call returns. Larger requests are lowered to it.
@@ -91,6 +96,7 @@ impl Default for GlobConfig {
     fn default() -> Self {
         Self {
             ignore: IgnoreOptions::default(),
+            visibility: PathVisibility::default(),
             default_limit: 100,
             max_limit: 1000,
             max_scanned: 200_000,
@@ -227,11 +233,12 @@ impl Tool for GlobTool {
                 },
                 "incomplete": {
                     "type": "boolean",
-                    "description": "Whether the walk stopped early, so `total` is a lower bound.",
+                    "description": "Whether the walk stopped early, so `total` and `excluded` are lower bounds.",
                 },
+                "excluded": excluded_schema(),
                 "sort": {"type": "string", "enum": ["path", "modified"]},
             },
-            "required": ["paths", "total", "truncated", "incomplete", "sort"],
+            "required": ["paths", "total", "truncated", "incomplete", "excluded", "sort"],
         }))
     }
 
@@ -257,12 +264,16 @@ impl Tool for GlobTool {
         let path_arg = args.path.as_deref().unwrap_or(".");
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
         let ignore = walk_options(&self.config.ignore, args.include_ignored);
-        refuse_agent_ignored(env.as_ref(), &dir, path_arg, &ignore).await?;
+        let visible = self
+            .config
+            .visibility
+            .walk(env.as_ref(), &dir, path_arg)
+            .await?;
         ctx.check_cancelled()?;
 
         let scan = GlobScan {
             read_filter: ctx.read_filter(),
-            dir: dir.clone(),
+            visible: visible.clone(),
             matcher,
             ignore,
             max_depth: pattern_depth(&pattern),
@@ -308,6 +319,9 @@ impl Tool for GlobTool {
                 self.config.max_scanned,
             );
         }
+        if let Some(notice) = visible.notice(found.excluded) {
+            let _ = write!(text, "\n\n[{notice}]");
+        }
         if let Some(notice) = walk_errors_notice(found.errors, found.first_error.as_deref()) {
             let _ = write!(text, "\n\n{notice}");
         }
@@ -317,6 +331,7 @@ impl Tool for GlobTool {
             "total": found.total,
             "truncated": truncated,
             "incomplete": found.incomplete,
+            "excluded": found.excluded,
             "sort": args.sort.as_str(),
         })))
     }
@@ -363,7 +378,7 @@ fn pattern_depth(pattern: &str) -> Option<usize> {
 /// One glob walk, ready to run on a blocking thread.
 struct GlobScan {
     read_filter: Option<Arc<dyn verona_tools::context::ReadPathFilter>>,
-    dir: PathBuf,
+    visible: VisibleWalk,
     matcher: GlobMatcher,
     ignore: IgnoreOptions,
     max_depth: Option<usize>,
@@ -381,6 +396,9 @@ struct GlobFound {
     total: usize,
     /// Whether the walk stopped at the scan limit.
     incomplete: bool,
+    /// How many entries the walk left out because the model may not see them,
+    /// whether or not they match.
+    excluded: usize,
     /// How many errors the walk met.
     errors: usize,
     /// The first error's message.
@@ -389,7 +407,7 @@ struct GlobFound {
 
 impl GlobScan {
     fn run(self, cancel: &CancellationToken) -> Result<GlobFound, ToolError> {
-        let mut builder = self.ignore.filtered_walk(&self.dir, self.read_filter);
+        let mut builder = self.ignore.filtered_walk(&self.visible, self.read_filter);
         builder
             .follow_links(false)
             .max_depth(self.max_depth)
@@ -412,6 +430,7 @@ impl GlobScan {
                 }
             };
             if entry.depth() == 0 {
+                found.excluded += self.visible.hidden_in(&entry, self.max_depth);
                 continue;
             }
             scanned += 1;
@@ -420,9 +439,10 @@ impl GlobScan {
                 break;
             }
             if entry.file_type().is_none_or(|kind| kind.is_dir()) {
+                found.excluded += self.visible.hidden_in(&entry, self.max_depth);
                 continue;
             }
-            let Ok(relative) = entry.path().strip_prefix(&self.dir) else {
+            let Ok(relative) = entry.path().strip_prefix(self.visible.dir()) else {
                 continue;
             };
             if !self.matcher.is_match(slash_path(relative)) {
@@ -579,29 +599,16 @@ pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<Pat
     }
 }
 
-/// Refuses a search directory that the agent ignore file excludes.
-///
-/// A walk applies ignore rules only below its starting directory, so naming
-/// an ignored directory would otherwise list its contents. That is fine for
-/// `.gitignore` rules, which only keep files out of searches, but the agent
-/// ignore file asks to keep the agent away altogether. The directory goes
-/// through [`IgnoreOptions::refuse_agent_ignored`], the check every
-/// path-taking tool makes, so a link to an excluded directory is refused
-/// too.
-pub(crate) async fn refuse_agent_ignored(
-    env: &dyn Environment,
-    dir: &Path,
-    path: &str,
-    options: &IgnoreOptions,
-) -> Result<(), ToolError> {
-    options
-        .refuse_agent_ignored(env, dir, true, path, AgentAccess::Read)
-        .await
+/// The output schema of a listing's `excluded` count.
+pub(crate) fn excluded_schema() -> Value {
+    json!({
+        "type": "integer",
+        "description": "How many entries of the directories visited were left out because an ignore file keeps them from you, whatever the call searched for. A directory counts as one.",
+    })
 }
 
-/// The ignore rules for one call: the configured ones, or with
-/// `include_ignored`, only the agent ignore file and the version-control
-/// filter.
+/// The search rules for one call: the configured ones, or with
+/// `include_ignored`, only the version-control filter.
 pub(crate) fn walk_options(base: &IgnoreOptions, include_ignored: bool) -> IgnoreOptions {
     if include_ignored {
         IgnoreOptions {
@@ -687,6 +694,9 @@ pub(crate) mod tests {
         }
     }
 
+    /// The end of a listing whose walk met one hidden entry.
+    pub(crate) const ONE_LEFT_OUT: &str = "[Left out 1 entry that a .veronaignore file excludes.]";
+
     /// Ignore options that do not depend on the machine's Git configuration.
     pub(crate) fn hermetic() -> IgnoreOptions {
         IgnoreOptions {
@@ -757,9 +767,13 @@ pub(crate) mod tests {
             "src/main.rs",
         ];
         assert_eq!(paths(&result), expected);
-        assert_eq!(result.joined_text(), expected.join("\n"));
+        assert_eq!(
+            result.joined_text(),
+            format!("{}\n\n{ONE_LEFT_OUT}", expected.join("\n"))
+        );
         let structured = result.structured.expect("structured");
         assert_eq!(structured["total"], 5);
+        assert_eq!(structured["excluded"], 1);
         assert_eq!(structured["truncated"], false);
         assert_eq!(structured["sort"], "path");
     }
@@ -818,6 +832,59 @@ pub(crate) mod tests {
         }
     }
 
+    /// The count is of what the walk left out, not of what matched, so a
+    /// pattern cannot be used to guess the name of a hidden file.
+    #[tokio::test]
+    async fn the_count_of_hidden_entries_says_nothing_about_their_names() {
+        let repo = sample_repo();
+        repo.write(".veronaignore", "secrets/\n*.pem\n.env\n");
+        repo.write("server.pem", "x");
+        repo.write(".env", "x");
+        repo.write("src/a/deep.pem", "x");
+        repo.write("target/client.pem", "x");
+        for (pattern, excluded) in [
+            // Only the root is walked.
+            ("*.pem", 3),
+            ("server*", 3),
+            ("zzz*", 3),
+            ("**/deep.pem", 4),
+            ("**/zzz.pem", 4),
+        ] {
+            let result = glob(repo.path(), json!({"pattern": pattern})).await;
+            assert_eq!(paths(&result), Vec::<String>::new(), "{pattern}");
+            let text = result.joined_text();
+            assert!(
+                text.ends_with(&format!(
+                    "\n\n[Left out {excluded} entries that a .veronaignore file excludes.]"
+                )),
+                "{pattern}: {text}"
+            );
+            for name in ["secrets", ".env", "client"] {
+                assert!(!text.contains(name), "{pattern}: {text}");
+            }
+            let structured = result.structured.expect("structured");
+            assert_eq!(structured["excluded"], excluded, "{pattern}");
+            assert_eq!(structured["total"], 0, "{pattern}");
+        }
+        // The walk goes into one more directory.
+        let args = json!({"pattern": "**/*.pem", "include_ignored": true});
+        let result = glob(repo.path(), args).await;
+        assert_eq!(result.structured.expect("structured")["excluded"], 5);
+
+        // Nothing is left out when nothing is hidden.
+        let open = GlobTool::with_config(GlobConfig {
+            ignore: hermetic(),
+            visibility: PathVisibility::everything(),
+            ..GlobConfig::default()
+        });
+        let result = open
+            .call(&context(repo.path()), json!({"pattern": "*.pem"}))
+            .await
+            .expect("runs");
+        assert_eq!(result.joined_text(), "server.pem");
+        assert_eq!(result.structured.expect("structured")["excluded"], 0);
+    }
+
     #[tokio::test]
     async fn path_scopes_the_search_and_results_stay_workspace_relative() {
         let repo = sample_repo();
@@ -840,9 +907,9 @@ pub(crate) mod tests {
         assert_eq!(paths(&result), ["build.rs", "src/a/deep.rs"]);
         let text = result.joined_text();
         assert!(
-            text.ends_with(
-                "[Showing 2 of 5 matching files, sorted by path. Narrow the pattern or the path to see the rest.]"
-            ),
+            text.ends_with(&format!(
+                "[Showing 2 of 5 matching files, sorted by path. Narrow the pattern or the path to see the rest.]\n\n{ONE_LEFT_OUT}"
+            )),
             "{text}"
         );
         let structured = result.structured.expect("structured");
@@ -928,7 +995,9 @@ pub(crate) mod tests {
         assert_eq!(paths(&result), Vec::<String>::new());
         assert_eq!(
             result.joined_text(),
-            "No files match `**/*.log` in `.`. Hidden and ignored files were skipped; set `include_ignored` to search them too."
+            format!(
+                "No files match `**/*.log` in `.`. Hidden and ignored files were skipped; set `include_ignored` to search them too.\n\n{ONE_LEFT_OUT}"
+            )
         );
     }
 

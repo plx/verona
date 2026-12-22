@@ -15,5 +15,6 @@ pub mod read;
 pub mod state;
 mod structural;
 pub mod text;
+pub mod visibility;
 pub mod watch;
 pub mod write;

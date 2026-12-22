@@ -49,12 +49,13 @@ use verona_tools::{
 };
 use verona_tools_fs::{
     edit::{EditTool, MultiEditTool},
-    glob::GlobTool,
-    grep::GrepTool,
+    glob::{GlobConfig, GlobTool},
+    grep::{GrepConfig, GrepTool},
     image::ViewImageTool,
-    list::ListTool,
+    list::{ListConfig, ListTool},
     read::ReadTool,
     state::FileStateTracker,
+    visibility::PathVisibility,
     write::WriteTool,
 };
 use verona_types::{ProviderId, RoleId, time::Timestamp};
@@ -251,8 +252,9 @@ impl Tooling {
             providers,
             ..
         } = configured;
-        let (mut tools, files) = tools(egress)?;
-        let diagnostics = language_tools(config, cwd, &mut tools)?;
+        let visibility = settings::visibility(config)?;
+        let (mut tools, files) = tools(egress, &visibility)?;
+        let diagnostics = language_tools(config, cwd, visibility, &mut tools)?;
         let registration = register_search(&mut tools, host)?;
         let instructions = settings::instruction_settings(config, host)?;
         let servers = settings::mcp_servers(config, host, layout, cwd, &providers.secret_env)?;
@@ -756,19 +758,36 @@ fn warn_disclosure(format: LogFormat, warning: &str) -> std::io::Result<()> {
     }
 }
 
-fn tools(egress: bool) -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
+/// The built-in tools, with the one filter that says which paths the model
+/// may see.
+fn tools(
+    egress: bool,
+    visibility: &PathVisibility,
+) -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
+    let visibility = || visibility.clone();
     let files = Arc::new(FileStateTracker::new());
     let mut registry = ToolRegistry::new();
     let builtins: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(ReadTool::new(files.clone())),
-        Arc::new(ViewImageTool::new(files.clone())),
-        Arc::new(EditTool::new(files.clone())),
-        Arc::new(MultiEditTool::new(files.clone())),
-        Arc::new(WriteTool::new(files.clone())),
-        Arc::new(verona_tools_patch::tool::PatchTool::new(files.clone())),
-        Arc::new(GlobTool::new()),
-        Arc::new(ListTool::new()),
-        Arc::new(GrepTool::new()),
+        Arc::new(ReadTool::new(files.clone()).with_visibility(visibility())),
+        Arc::new(ViewImageTool::new(files.clone()).with_visibility(visibility())),
+        Arc::new(EditTool::new(files.clone()).with_visibility(visibility())),
+        Arc::new(MultiEditTool::new(files.clone()).with_visibility(visibility())),
+        Arc::new(WriteTool::new(files.clone()).with_visibility(visibility())),
+        Arc::new(
+            verona_tools_patch::tool::PatchTool::new(files.clone()).with_visibility(visibility()),
+        ),
+        Arc::new(GlobTool::with_config(GlobConfig {
+            visibility: visibility(),
+            ..GlobConfig::default()
+        })),
+        Arc::new(ListTool::with_config(ListConfig {
+            visibility: visibility(),
+            ..ListConfig::default()
+        })),
+        Arc::new(GrepTool::with_config(GrepConfig {
+            visibility: visibility(),
+            ..GrepConfig::default()
+        })),
         Arc::new(ShellTool::new().with_egress(egress)),
         Arc::new(verona_tools_web::fetch::WebFetch::new()?),
         Arc::new(verona_tools_session::plan::PlanTool),
@@ -784,14 +803,17 @@ fn tools(egress: bool) -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
 fn language_tools(
     config: &verona_config::load::Config,
     cwd: &Path,
+    visibility: PathVisibility,
     registry: &mut ToolRegistry,
 ) -> Result<Option<Arc<verona_core::diagnostics::DiagnosticFeedback>>> {
     let lsp = verona_lsp::registry::Registry::from_config(config)?
         .with_search_path(settings::env_snapshot().search_path().to_vec());
     if let Some(symbols) = verona_lsp::symbols::SymbolTool::configured(&lsp, cwd)? {
+        let symbols = symbols.with_visibility(visibility.clone());
         registry.register(ToolOrigin::Builtin, Arc::new(symbols))?;
     }
-    let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, cwd)?;
+    let diagnostics =
+        verona_core::diagnostics::DiagnosticFeedback::configured(lsp, cwd, visibility)?;
     if diagnostics
         .as_deref()
         .is_some_and(verona_core::diagnostics::DiagnosticFeedback::on_request)

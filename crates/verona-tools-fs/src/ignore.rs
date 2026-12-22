@@ -1,74 +1,35 @@
-//! Ignore rules for the file tools.
+//! Search rules for the file tools: what a walk skips.
 //!
 //! Owned by #63 (file access layer: encodings, binary detection, ignore
 //! rules, read tracking).
 //!
 //! [`IgnoreOptions`] says which rules apply: `.gitignore` (with
-//! `.git/info/exclude` and Git's global excludes file), `.ignore`, and an
-//! agent-specific ignore file, [`DEFAULT_AGENT_IGNORE_FILE`] unless
-//! configured otherwise. All three use gitignore syntax and apply to the
-//! directory they are in and everything below it. A deeper file wins over a
-//! shallower one, and within a directory the agent file wins over `.ignore`,
-//! which wins over `.gitignore`.
+//! `.git/info/exclude` and Git's global excludes file), `.ignore`, hidden
+//! files and version-control directories. The two kinds of file use gitignore
+//! syntax and apply to the directory they are in and everything below it. A
+//! deeper file wins over a shallower one, and within a directory `.ignore`
+//! wins over `.gitignore`.
 //!
-//! `.gitignore` and `.ignore` only keep files out of searches and listings.
-//! The agent ignore file is a request to keep the agent away from a file
-//! altogether, so the file tools refuse to read, create, change or delete a
-//! path it excludes, even one the model names directly. Neither a permission
-//! rule, a permission mode nor an approval changes that, since the tools
-//! check it themselves after the permission layer has allowed the call: the
-//! way to give the agent a file back is to change the agent ignore file.
-//!
-//! The options build every part of the same policy, so the tools agree:
-//!
-//! - [`IgnoreOptions::walk_builder`] returns a configured
-//!   [`WalkBuilder`] for tools that walk a tree, such
-//!   as glob, list and grep.
-//! - [`IgnoreOptions::matcher`] returns an [`IgnoreMatcher`] that checks one
-//!   path at a time against every rule, giving the same answers as a walk.
-//!   It reports [`IgnoreStatus::AgentIgnored`] separately from
-//!   [`IgnoreStatus::Ignored`]. Grep uses it to keep files that a `glob`
-//!   filter names, which overrides the walker's rules, out of a search.
-//! - [`IgnoreOptions::refuse_agent_ignored`] is the one check for tools that
-//!   are handed a path: `read` and `view_image`, `edit`, `multi_edit`,
-//!   `write` and `apply_patch`, and the starting path of `glob`, `list` and
-//!   `grep`. It checks every hop of the path's resolution that [`link_hops`]
-//!   reports: the path as spelled, with `.` and `..` resolved, each symbolic
-//!   link on the way, where each one points, and the file the path finally
-//!   leads to. So a link into an excluded directory is refused, and so is a
-//!   chain of links that passes through one on the way back out.
-//!
-//! A path policy checks every hop of symbolic-link resolution, not only the
-//! two ends of a path. This check shares its walk, [`verona_types::links`],
-//! with the path policy in `verona-permissions`, and [`link_hops`] drives it
-//! over an [`Environment`].
-//!
-//! File checkpoints (`verona-checkpoint`) read the agent ignore file
-//! differently, on purpose: only [`DEFAULT_AGENT_IGNORE_FILE`] at the root of
-//! the checkout, and none of these options. What a checkpoint excludes
-//! decides what a later restore leaves alone, so it comes from the checkout
-//! alone, the same way at capture and at restore, rather than from files
-//! above the checkout ([`IgnoreOptions::parents`]) or from how a session
-//! configured its tools. The root file pairs with `.worktreeinclude`, which
-//! is also read only at the root.
+//! These rules only keep files out of searches and listings. A tool may still
+//! read or change such a file when it is asked for by name. Which paths are
+//! off limits altogether is for [`crate::visibility`] to say. A walk applies
+//! both: `IgnoreOptions::filtered_walk` takes the filter that a
+//! `PathVisibility` made for the directory.
 
 use std::ffi::OsStr;
-use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
-use ::ignore::{IncrementalIgnore, WalkBuilder};
-use verona_exec::env::{Environment, Roots};
-use verona_tools::result::ToolError;
+use ::ignore::WalkBuilder;
+use verona_tools::context::ReadPathFilter;
 use verona_types::layout::GIT_MARKER;
-use verona_types::links::{Hop, LinkWalk, MAX_LINK_HOPS, TooManyLinks};
 
-/// The default name of the agent-specific ignore file.
-pub const DEFAULT_AGENT_IGNORE_FILE: &str = ".veronaignore";
+use crate::visibility::VisibleWalk;
 
 /// Version-control metadata directories, which the tools never look inside
 /// when [`IgnoreOptions::skip_vcs_dirs`] is set.
 pub const VCS_DIRS: &[&str] = &[GIT_MARKER, ".hg", ".jj", ".svn"];
 
-/// Which ignore rules the file tools honor.
+/// Which search rules the file tools honor.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -82,13 +43,10 @@ pub struct IgnoreOptions {
     pub git_global: bool,
     /// Honor `.ignore` files.
     pub dot_ignore: bool,
-    /// The file name of the agent-specific ignore file, or `None` for no
-    /// such file.
-    pub agent_ignore_file: Option<String>,
     /// Apply Git's rules only inside a Git repository, as Git and ripgrep
     /// do. This keeps a stray `.gitignore` in a parent directory, such as
-    /// the home directory, from hiding files in unrelated projects. The other
-    /// ignore files apply everywhere.
+    /// the home directory, from hiding files in unrelated projects. `.ignore`
+    /// files apply everywhere.
     pub require_git: bool,
     /// Honor ignore files in the parent directories of the root, as Git does
     /// for a root below the top of a repository.
@@ -106,7 +64,6 @@ impl Default for IgnoreOptions {
             git_ignore: true,
             git_global: true,
             dot_ignore: true,
-            agent_ignore_file: Some(DEFAULT_AGENT_IGNORE_FILE.to_owned()),
             require_git: true,
             parents: true,
             skip_hidden: true,
@@ -116,235 +73,21 @@ impl Default for IgnoreOptions {
 }
 
 impl IgnoreOptions {
-    /// A walker over `root` that skips everything these options ignore.
+    /// A walker over the directory `visible` was made for. It skips what
+    /// these options ignore, what `visible` hides and what `read_filter`, the
+    /// session's permission rules, does not allow.
     ///
     /// The walker is otherwise left at its defaults, so callers can add
-    /// sorting, depth limits, overrides or file types. It skips
-    /// version-control directories with a
-    /// [`filter_entry`](WalkBuilder::filter_entry) predicate; a caller that
-    /// sets its own predicate replaces that one and should call
-    /// [`is_vcs_dir_name`] itself.
-    #[must_use]
-    pub fn walk_builder(&self, root: impl AsRef<Path>) -> WalkBuilder {
-        self.filtered_walk(root.as_ref(), None)
-    }
-
+    /// sorting, depth limits, overrides or file types. It asks both filters
+    /// with a [`filter_entry`](WalkBuilder::filter_entry) predicate, so a
+    /// caller must not set another. An override can bring back an entry that
+    /// these options ignore, but not one that a filter leaves out.
     pub(crate) fn filtered_walk(
         &self,
-        root: &Path,
-        filter: Option<std::sync::Arc<dyn verona_tools::context::ReadPathFilter>>,
+        visible: &VisibleWalk,
+        read_filter: Option<Arc<dyn ReadPathFilter>>,
     ) -> WalkBuilder {
-        let mut builder = self.builder(root);
-        let skip_vcs = self.skip_vcs_dirs;
-        if skip_vcs || filter.is_some() {
-            builder.filter_entry(move |entry| {
-                (!skip_vcs || !is_vcs_dir_name(entry.file_name()))
-                    && filter
-                        .as_ref()
-                        .is_none_or(|policy| policy.allows(entry.path()))
-            });
-        }
-        builder
-    }
-
-    /// A matcher for checking single paths under `root` against these
-    /// options.
-    ///
-    /// `root` should be absolute. The matcher loads ignore files lazily and
-    /// caches them, so build a new one to see changes to ignore files.
-    #[must_use]
-    pub fn matcher(&self, root: impl Into<PathBuf>) -> IgnoreMatcher {
-        let root = root.into();
-        let all = first_matcher(&self.builder(&root));
-        let agent = self.agent_matcher(&root);
-        IgnoreMatcher {
-            root,
-            all,
-            agent,
-            skip_vcs_dirs: self.skip_vcs_dirs,
-            errors: Vec::new(),
-        }
-    }
-
-    /// Refuses a path that a tool was handed when the agent ignore file
-    /// excludes it.
-    ///
-    /// This is the check every path-taking file tool makes. The tools that
-    /// read or change one file make it as soon as they have resolved the
-    /// path, so the answer is the same whether or not the file exists.
-    /// `path` is the path as [`Environment::resolve`] returns it: absolute,
-    /// with `.` and `..` removed lexically. It is refused when the agent
-    /// ignore file excludes any hop of its resolution, as [`link_hops`]
-    /// reports them: the path as spelled, each symbolic link on the way,
-    /// where each link points, and the file the path finally leads to. So a
-    /// link into an excluded directory, a spelling through one, and a chain
-    /// of links that passes through one on the way back out are all refused.
-    /// A path with more than [`MAX_LINK_HOPS`] links on the way, such as a
-    /// loop, is refused too, since its hops cannot all be checked. Each hop
-    /// is checked against the rules of the deepest environment root that
-    /// contains it; a hop in no root is left to path protection. `is_dir`
-    /// says whether the tool expects a directory, for patterns that end in
-    /// `/`; a hop that the rest of the path goes on below counts as a
-    /// directory. `shown` names the path in the error, the way the model
-    /// wrote it.
-    ///
-    /// An environment without [host files](Environment::has_host_files) has
-    /// no ignore files to read, so nothing is refused there. No call is
-    /// refused when [`agent_ignore_file`](Self::agent_ignore_file) is `None`.
-    /// Like the rest of the agent ignore file, this is a guardrail for
-    /// Verona's own file tools, not a security boundary: it looks at the
-    /// links as they are when the tool checks the path.
-    ///
-    /// The refusal does not depend on the permission layer, so no permission
-    /// rule, mode or approval lifts it. Only a change to the agent ignore
-    /// file does.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ToolError::PermissionDenied`], worded for the model, when
-    /// the agent ignore file excludes the path.
-    pub async fn refuse_agent_ignored(
-        &self,
-        env: &dyn Environment,
-        path: &Path,
-        is_dir: bool,
-        shown: &str,
-        access: AgentAccess,
-    ) -> Result<(), ToolError> {
-        let Some(file) = &self.agent_ignore_file else {
-            return Ok(());
-        };
-        match self.agent_exclusion(env, path, is_dir).await {
-            None => Ok(()),
-            Some(exclusion) => Err(agent_refusal(file, shown, exclusion, access, is_dir)),
-        }
-    }
-
-    /// How the agent ignore file excludes `path`, or `None` when it does not.
-    ///
-    /// This is the check behind
-    /// [`refuse_agent_ignored`](Self::refuse_agent_ignored), for a tool that
-    /// needs the answer rather than an error, such as one that leaves
-    /// excluded files out of a list of suggestions.
-    pub async fn agent_exclusion(
-        &self,
-        env: &dyn Environment,
-        path: &Path,
-        is_dir: bool,
-    ) -> Option<AgentExclusion> {
-        if self.agent_ignore_file.is_none() || !env.has_host_files() {
-            return None;
-        }
-        let Ok(hops) = link_hops(env, path).await else {
-            return Some(AgentExclusion::TooManyLinks);
-        };
-        let options = self.clone();
-        let roots = env.roots().clone();
-        tokio::task::spawn_blocking(move || {
-            // Several hops can share a path, such as the spelled path and the
-            // end of a path without links, so each is checked once.
-            let mut answers: Vec<(PathBuf, bool, bool)> = Vec::new();
-            let mut excluded = |hop: &Hop| {
-                let is_dir = hop.is_dir(is_dir);
-                if let Some(&(_, _, answer)) = answers
-                    .iter()
-                    .find(|(path, dir, _)| *path == hop.path && *dir == is_dir)
-                {
-                    return answer;
-                }
-                let answer = options.agent_ignores(&roots, &hop.path, is_dir);
-                answers.push((hop.path.clone(), is_dir, answer));
-                answer
-            };
-            // The walk starts with the spelled path and ends where it leads.
-            let (spelled, end) = (hops.first()?, hops.last()?);
-            if excluded(spelled) {
-                Some(AgentExclusion::Path)
-            } else if excluded(end) {
-                Some(AgentExclusion::Target)
-            } else if hops.iter().any(excluded) {
-                Some(AgentExclusion::Route)
-            } else {
-                None
-            }
-        })
-        .await
-        // The check itself failed, which only a panic does: refuse rather
-        // than let the path through unchecked.
-        .unwrap_or(Some(AgentExclusion::Path))
-    }
-
-    /// Whether the agent ignore file excludes `path`, an absolute path, by
-    /// the rules of the deepest of `roots` that contains it.
-    ///
-    /// The path is checked as given: it is normalized lexically, without
-    /// following symbolic links. A path in no root, or a root itself, is not
-    /// excluded. This reads ignore files, so call it off the async runtime;
-    /// path-taking tools should call
-    /// [`refuse_agent_ignored`](Self::refuse_agent_ignored), which checks
-    /// every hop of symbolic-link resolution.
-    #[must_use]
-    pub fn agent_ignores(&self, roots: &Roots, path: &Path, is_dir: bool) -> bool {
-        let Some(root) = roots
-            .iter()
-            .filter(|root| path.starts_with(root))
-            .max_by_key(|root| root.components().count())
-        else {
-            return false;
-        };
-        let Some(mut agent) = self.agent_matcher(root) else {
-            return false;
-        };
-        let Some(relative) = agent.normalize(path) else {
-            return false;
-        };
-        !relative.as_os_str().is_empty() && agent.matched(&relative, is_dir).is_ignore()
-    }
-
-    /// A sentence for a tool description that tells the model which paths
-    /// the agent ignore file puts off limits, or `None` when there is no
-    /// agent ignore file. `refused` says what the tool will not do to them,
-    /// such as `read` or `edited`.
-    ///
-    /// ```
-    /// use verona_tools_fs::ignore::IgnoreOptions;
-    ///
-    /// let note = IgnoreOptions::default().agent_ignore_note("read").unwrap();
-    /// assert!(note.starts_with("Paths that a .veronaignore file excludes cannot be read,"));
-    /// let off = IgnoreOptions {
-    ///     agent_ignore_file: None,
-    ///     ..IgnoreOptions::default()
-    /// };
-    /// assert_eq!(off.agent_ignore_note("read"), None);
-    /// ```
-    #[must_use]
-    pub fn agent_ignore_note(&self, refused: &str) -> Option<String> {
-        self.agent_ignore_file.as_ref().map(|file| {
-            format!(
-                "Paths that a {file} file excludes cannot be {refused}, whatever the permission \
-                 rules or approvals say. Do not reach them another way, such as with a shell \
-                 command; ask the user to change {file} if you need one."
-            )
-        })
-    }
-
-    /// A matcher for the agent ignore files alone, without hidden-file
-    /// filtering, or `None` when there is no agent ignore file.
-    fn agent_matcher(&self, root: &Path) -> Option<IncrementalIgnore> {
-        self.agent_ignore_file.as_ref().map(|name| {
-            let mut builder = WalkBuilder::new(root);
-            builder
-                .standard_filters(false)
-                .parents(self.parents)
-                .add_custom_ignore_filename(name);
-            first_matcher(&builder)
-        })
-    }
-
-    /// A walk builder with every rule in these options except the
-    /// version-control filter, which matchers apply themselves.
-    fn builder(&self, root: &Path) -> WalkBuilder {
-        let mut builder = WalkBuilder::new(root);
+        let mut builder = WalkBuilder::new(visible.dir());
         builder
             .standard_filters(false)
             .hidden(self.skip_hidden)
@@ -354,120 +97,19 @@ impl IgnoreOptions {
             .git_exclude(self.git_ignore)
             .git_global(self.git_ignore && self.git_global)
             .require_git(self.require_git);
-        if let Some(name) = &self.agent_ignore_file {
-            builder.add_custom_ignore_filename(name);
-        }
+        visible.add_search_rules(&mut builder);
+        let skip_vcs = self.skip_vcs_dirs;
+        let visible = visible.clone();
+        builder.filter_entry(move |entry| {
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            (!skip_vcs || !is_vcs_dir_name(entry.file_name()))
+                && !visible.hides(entry.path(), is_dir)
+                && read_filter
+                    .as_ref()
+                    .is_none_or(|policy| policy.allows(entry.path()))
+        });
         builder
     }
-}
-
-/// Every path that resolving `path` in `env` passes through, following
-/// symbolic links one at a time with the walk that every path policy shares
-/// ([`verona_types::links`]).
-///
-/// `path` is a path as [`Environment::resolve`] returns it: absolute, with
-/// `.` and `..` removed lexically. The walk starts below the deepest root
-/// that holds `path`, taking the root as the environment reports it, and
-/// reads each link with [`Environment::read_link`], inside the roots or not.
-/// An entry that is missing, lies below a file or cannot be read ends the
-/// walk, and the rest of the path is appended as spelled.
-///
-/// # Errors
-///
-/// Returns [`TooManyLinks`] after [`MAX_LINK_HOPS`] links, for a loop of
-/// links or a chain too long to follow. A policy should refuse such a path,
-/// since it cannot check every hop.
-pub async fn link_hops(env: &dyn Environment, path: &Path) -> Result<Vec<Hop>, TooManyLinks> {
-    let root = env
-        .roots()
-        .iter()
-        .filter(|root| path.starts_with(root))
-        .max_by_key(|root| root.components().count());
-    let mut walk = LinkWalk::new(path, root);
-    while let Some(entry) = walk.entry() {
-        let Ok(target) = env.read_link(entry).await else {
-            break;
-        };
-        walk.found(target)?;
-    }
-    Ok(walk.finish().hops)
-}
-
-/// What a tool wants to do with a path it was handed. It words the refusal
-/// of a path the agent ignore file excludes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AgentAccess {
-    /// Reading a file, or listing or searching a directory.
-    Read,
-    /// Creating, changing, moving or deleting a file.
-    Write,
-}
-
-/// How the agent ignore file excludes a path a tool was handed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AgentExclusion {
-    /// The path itself, as spelled, is excluded.
-    Path,
-    /// The path is not excluded as spelled, but the file or directory it
-    /// leads to through symbolic links is.
-    Target,
-    /// Neither the path as spelled nor the file it leads to is excluded, but
-    /// a hop between them is: a symbolic link on the way, or where one
-    /// points. A link to a link inside an excluded directory, which leads
-    /// back out, is one.
-    Route,
-    /// The path goes through more than [`MAX_LINK_HOPS`] symbolic links, as
-    /// a loop does, so its hops cannot all be checked.
-    TooManyLinks,
-}
-
-/// The error for a path the agent ignore file named `file` excludes.
-fn agent_refusal(
-    file: &str,
-    shown: &str,
-    exclusion: AgentExclusion,
-    access: AgentAccess,
-    is_dir: bool,
-) -> ToolError {
-    let verb = match (access, is_dir) {
-        (AgentAccess::Read, false) => "read it",
-        (AgentAccess::Read, true) => "look inside it",
-        (AgentAccess::Write, _) => "create, change or delete it",
-    };
-    let what = match exclusion {
-        AgentExclusion::Path => format!("`{shown}` is excluded by a {file} file"),
-        AgentExclusion::Target => {
-            format!("`{shown}` leads, through a symbolic link, to a path a {file} file excludes")
-        }
-        AgentExclusion::Route => {
-            format!("`{shown}` follows symbolic links through a path a {file} file excludes")
-        }
-        AgentExclusion::TooManyLinks => {
-            return ToolError::permission_denied(format!(
-                "`{shown}` goes through more than {MAX_LINK_HOPS} symbolic links, so it cannot be \
-                 checked against {file} and the agent may not {verb}. The links on the way may \
-                 form a loop."
-            ));
-        }
-    };
-    ToolError::permission_denied(format!(
-        "{what}, so the agent may not {verb}. That file asks to keep the agent away from the \
-         path, and no permission rule or approval overrides it. Ask the user to change {file} \
-         if you need this path."
-    ))
-}
-
-/// Builds the matcher for a builder's single root.
-#[expect(
-    clippy::expect_used,
-    reason = "both callers build from WalkBuilder::new with one root and add no other"
-)]
-fn first_matcher(builder: &WalkBuilder) -> IncrementalIgnore {
-    builder
-        .build_matchers()
-        .into_iter()
-        .next()
-        .expect("a walk builder made with one root builds one matcher")
 }
 
 /// Whether `name` is a version-control metadata directory name
@@ -477,146 +119,23 @@ pub fn is_vcs_dir_name(name: &OsStr) -> bool {
     VCS_DIRS.iter().any(|vcs| name == OsStr::new(vcs))
 }
 
-/// The outcome of checking one path with an [`IgnoreMatcher`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum IgnoreStatus {
-    /// No rule excludes the path.
-    Included,
-    /// A `.gitignore` or `.ignore` rule, hidden-file filtering, or the
-    /// version-control filter excludes the path. Searches and listings skip
-    /// it, but a tool may still read it when asked for it by name.
-    Ignored,
-    /// The agent ignore file excludes the path. Tools should neither read
-    /// nor change it.
-    AgentIgnored,
-    /// The path is not under the matcher's root, so its rules do not apply.
-    /// Whether the path may be touched at all is for path protection to
-    /// decide.
-    OutsideRoot,
-}
-
-impl IgnoreStatus {
-    /// Whether a walk over the root would skip the path. Paths outside the
-    /// root are not skipped by this matcher.
-    #[must_use]
-    pub const fn is_ignored(self) -> bool {
-        matches!(self, Self::Ignored | Self::AgentIgnored)
-    }
-}
-
-/// Checks single paths against the ignore rules under one root, giving the
-/// same answers as a walk from [`IgnoreOptions::walk_builder`].
-#[derive(Debug)]
-pub struct IgnoreMatcher {
-    root: PathBuf,
-    /// Every rule, as a walk applies them.
-    all: IncrementalIgnore,
-    /// Only the agent ignore files, without hidden-file filtering.
-    agent: Option<IncrementalIgnore>,
-    skip_vcs_dirs: bool,
-    errors: Vec<::ignore::Error>,
-}
-
-impl IgnoreMatcher {
-    /// The root that relative paths are resolved against.
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// Checks `path`, which may be absolute or relative to the root, and is
-    /// a directory when `is_dir` is set.
-    ///
-    /// The path is normalized lexically: `.` and `..` are resolved without
-    /// following symbolic links, the way ignore rules see paths. A path is
-    /// ignored when it or any directory above it, up to the root, is
-    /// ignored. The root itself is always included.
-    pub fn check(&mut self, path: impl AsRef<Path>, is_dir: bool) -> IgnoreStatus {
-        let path = path.as_ref();
-        let absolute = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            self.root.join(path)
-        };
-        let Some(relative) = self.all.normalize(&absolute) else {
-            return IgnoreStatus::OutsideRoot;
-        };
-        if relative.as_os_str().is_empty() {
-            return IgnoreStatus::Included;
-        }
-        if let Some(agent) = &mut self.agent {
-            let (matched, error) = agent.matched_with_errors(&relative, is_dir);
-            self.errors.extend(error);
-            if matched.is_ignore() {
-                return IgnoreStatus::AgentIgnored;
-            }
-        }
-        if self.skip_vcs_dirs
-            && relative.components().any(
-                |component| matches!(component, Component::Normal(name) if is_vcs_dir_name(name)),
-            )
-        {
-            return IgnoreStatus::Ignored;
-        }
-        let (matched, error) = self.all.matched_with_errors(&relative, is_dir);
-        self.errors.extend(error);
-        if matched.is_ignore() {
-            IgnoreStatus::Ignored
-        } else {
-            IgnoreStatus::Included
-        }
-    }
-
-    /// Takes the errors met while loading ignore files so far, such as an
-    /// unreadable file or an invalid pattern. Valid rules still apply when a
-    /// file has some invalid ones.
-    pub fn take_errors(&mut self) -> Vec<::ignore::Error> {
-        std::mem::take(&mut self.errors)
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
+pub(crate) mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
+    use std::path::{Path, PathBuf};
 
-    use verona_exec::env::normalize_lexically;
+    use verona_exec::env::Environment as _;
     use verona_exec::local::LocalEnvironment;
-    use verona_types::links::HopKind;
 
     use super::*;
-
-    /// A temporary workspace, removed on drop.
-    struct Workspace(tempfile::TempDir);
-
-    impl Workspace {
-        fn new() -> Self {
-            Self(tempfile::tempdir().expect("create temp dir"))
-        }
-
-        fn path(&self) -> &Path {
-            self.0.path()
-        }
-
-        fn write(&self, relative: &str, contents: &str) {
-            let path = self.path().join(relative);
-            fs::create_dir_all(path.parent().expect("has parent")).expect("create parent");
-            fs::write(path, contents).expect("write file");
-        }
-    }
-
-    /// Options that do not depend on the machine's Git configuration.
-    fn hermetic() -> IgnoreOptions {
-        IgnoreOptions {
-            git_global: false,
-            ..IgnoreOptions::default()
-        }
-    }
+    use crate::glob::tests::{Workspace, hermetic};
+    use crate::visibility::PathVisibility;
 
     /// A repository exercising every kind of rule.
-    fn sample_repo() -> Workspace {
+    pub(crate) fn sample_repo() -> Workspace {
         let dir = Workspace::new();
-        fs::create_dir_all(dir.path().join(".git/info")).expect("create .git");
+        dir.mkdir(".git/info");
         dir.write(".git/HEAD", "ref: refs/heads/main\n");
         dir.write(".git/info/exclude", "*.excluded\n");
         dir.write(".gitignore", "target/\n*.log\n!keep.log\n/root-only.txt\n");
@@ -642,525 +161,16 @@ mod tests {
         dir
     }
 
-    fn status(matcher: &mut IgnoreMatcher, path: &str) -> IgnoreStatus {
-        matcher.check(path, false)
-    }
-
-    #[test]
-    fn gitignore_rules() {
-        let repo = sample_repo();
-        let mut matcher = hermetic().matcher(repo.path());
-        assert_eq!(status(&mut matcher, "README.md"), IgnoreStatus::Included);
-        assert_eq!(status(&mut matcher, "src/main.rs"), IgnoreStatus::Included);
-        assert_eq!(status(&mut matcher, "app.log"), IgnoreStatus::Ignored);
-        // A negated pattern re-includes a file.
-        assert_eq!(status(&mut matcher, "keep.log"), IgnoreStatus::Included);
-        // Everything under an ignored directory is ignored.
-        assert_eq!(
-            status(&mut matcher, "target/debug/app"),
-            IgnoreStatus::Ignored
-        );
-        assert_eq!(matcher.check("target", true), IgnoreStatus::Ignored);
-        // An anchored pattern only matches at its own level.
-        assert_eq!(status(&mut matcher, "root-only.txt"), IgnoreStatus::Ignored);
-        assert_eq!(
-            status(&mut matcher, "src/root-only.txt"),
-            IgnoreStatus::Included
-        );
-        // `.git/info/exclude` is honored.
-        assert_eq!(
-            status(&mut matcher, "notes.excluded"),
-            IgnoreStatus::Ignored
-        );
-        // A nested `.gitignore` adds rules for its directory.
-        assert_eq!(
-            status(&mut matcher, "src/gen/keep.rs"),
-            IgnoreStatus::Included
-        );
-        assert!(matcher.take_errors().is_empty());
-    }
-
-    #[test]
-    fn dot_ignore_rules() {
-        let repo = sample_repo();
-        let mut matcher = hermetic().matcher(repo.path());
-        assert_eq!(
-            status(&mut matcher, "scratch/tmp.txt"),
-            IgnoreStatus::Ignored
-        );
-        // `.ignore` beats `.gitignore` in the same directory.
-        assert_eq!(
-            status(&mut matcher, "src/gen/out.rs"),
-            IgnoreStatus::Included
-        );
-
-        let options = IgnoreOptions {
-            dot_ignore: false,
-            ..hermetic()
-        };
-        let mut matcher = options.matcher(repo.path());
-        assert_eq!(
-            status(&mut matcher, "scratch/tmp.txt"),
-            IgnoreStatus::Included
-        );
-        assert_eq!(
-            status(&mut matcher, "src/gen/out.rs"),
-            IgnoreStatus::Ignored
-        );
-    }
-
-    #[test]
-    fn agent_ignore_rules() {
-        let repo = sample_repo();
-        let mut matcher = hermetic().matcher(repo.path());
-        assert_eq!(
-            status(&mut matcher, "secrets/key.txt"),
-            IgnoreStatus::AgentIgnored
-        );
-        assert_eq!(
-            status(&mut matcher, "src/server.pem"),
-            IgnoreStatus::AgentIgnored
-        );
-        // Agent rules win over hidden-file filtering.
-        assert_eq!(status(&mut matcher, ".env"), IgnoreStatus::AgentIgnored);
-        assert!(status(&mut matcher, ".env").is_ignored());
-
-        // The file name is configurable.
-        repo.write(".agentignore", "README.md\n");
-        let options = IgnoreOptions {
-            agent_ignore_file: Some(".agentignore".to_owned()),
-            ..hermetic()
-        };
-        let mut matcher = options.matcher(repo.path());
-        assert_eq!(
-            status(&mut matcher, "README.md"),
-            IgnoreStatus::AgentIgnored
-        );
-        assert_eq!(
-            status(&mut matcher, "secrets/key.txt"),
-            IgnoreStatus::Included
-        );
-
-        // And can be turned off.
-        let options = IgnoreOptions {
-            agent_ignore_file: None,
-            ..hermetic()
-        };
-        let mut matcher = options.matcher(repo.path());
-        assert_eq!(
-            status(&mut matcher, "secrets/key.txt"),
-            IgnoreStatus::Included
-        );
-    }
-
-    #[test]
-    fn hidden_and_vcs_paths() {
-        let repo = sample_repo();
-        let mut matcher = hermetic().matcher(repo.path());
-        assert_eq!(
-            status(&mut matcher, ".github/workflows/ci.yml"),
-            IgnoreStatus::Ignored
-        );
-        assert_eq!(status(&mut matcher, ".git/HEAD"), IgnoreStatus::Ignored);
-
-        let options = IgnoreOptions {
-            skip_hidden: false,
-            ..hermetic()
-        };
-        let mut matcher = options.matcher(repo.path());
-        assert_eq!(
-            status(&mut matcher, ".github/workflows/ci.yml"),
-            IgnoreStatus::Included
-        );
-        assert_eq!(status(&mut matcher, ".git/HEAD"), IgnoreStatus::Ignored);
-        assert_eq!(matcher.check(".git", true), IgnoreStatus::Ignored);
-        assert_eq!(matcher.check(".GIT", true), IgnoreStatus::Included);
-
-        let options = IgnoreOptions {
-            skip_hidden: false,
-            skip_vcs_dirs: false,
-            ..hermetic()
-        };
-        let mut matcher = options.matcher(repo.path());
-        assert_eq!(status(&mut matcher, ".git/HEAD"), IgnoreStatus::Included);
-    }
-
-    #[test]
-    fn gitignore_needs_a_repository_by_default() {
-        let dir = Workspace::new();
-        dir.write(".gitignore", "*.log\n");
-        dir.write(".ignore", "*.tmp\n");
-        let mut matcher = hermetic().matcher(dir.path());
-        assert_eq!(status(&mut matcher, "a.log"), IgnoreStatus::Included);
-        assert_eq!(status(&mut matcher, "a.tmp"), IgnoreStatus::Ignored);
-
-        let options = IgnoreOptions {
-            require_git: false,
-            ..hermetic()
-        };
-        let mut matcher = options.matcher(dir.path());
-        assert_eq!(status(&mut matcher, "a.log"), IgnoreStatus::Ignored);
-    }
-
-    #[test]
-    fn rules_from_parent_directories_apply() {
-        let repo = sample_repo();
-        let root = repo.path().join("src");
-        let mut matcher = hermetic().matcher(&root);
-        assert_eq!(
-            status(&mut matcher, "server.pem"),
-            IgnoreStatus::AgentIgnored
-        );
-        assert_eq!(status(&mut matcher, "debug.log"), IgnoreStatus::Ignored);
-
-        let options = IgnoreOptions {
-            parents: false,
-            ..hermetic()
-        };
-        let mut matcher = options.matcher(&root);
-        assert_eq!(status(&mut matcher, "server.pem"), IgnoreStatus::Included);
-    }
-
-    #[test]
-    fn path_forms() {
-        let repo = sample_repo();
-        let mut matcher = hermetic().matcher(repo.path());
-        assert_eq!(matcher.root(), repo.path());
-        let absolute = repo.path().join("app.log");
-        assert_eq!(matcher.check(&absolute, false), IgnoreStatus::Ignored);
-        assert_eq!(
-            status(&mut matcher, "./src/../app.log"),
-            IgnoreStatus::Ignored
-        );
-        assert_eq!(matcher.check("", true), IgnoreStatus::Included);
-        assert_eq!(
-            status(&mut matcher, "../elsewhere.txt"),
-            IgnoreStatus::OutsideRoot
-        );
-        assert_eq!(
-            matcher.check("/definitely/not/here", false),
-            IgnoreStatus::OutsideRoot
-        );
-        assert!(!IgnoreStatus::OutsideRoot.is_ignored());
-    }
-
-    #[test]
-    fn invalid_patterns_are_reported() {
-        let dir = Workspace::new();
-        dir.write(".ignore", "{a,b\nok.txt\n");
-        let mut matcher = hermetic().matcher(dir.path());
-        assert_eq!(status(&mut matcher, "ok.txt"), IgnoreStatus::Ignored);
-        let errors = matcher.take_errors();
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(matcher.take_errors().is_empty());
-    }
-
-    #[test]
-    fn agent_ignores_agrees_with_the_matcher() {
-        let repo = sample_repo();
-        let options = hermetic();
-        let roots = Roots::new(repo.path()).expect("roots");
-        let mut matcher = options.matcher(repo.path());
-        for (path, is_dir) in all_paths(repo.path()) {
-            assert_eq!(
-                options.agent_ignores(&roots, &repo.path().join(&path), is_dir),
-                matcher.check(&path, is_dir) == IgnoreStatus::AgentIgnored,
-                "{}",
-                path.display()
-            );
-        }
-        // A root itself, and a path in no root, are not excluded.
-        assert!(!options.agent_ignores(&roots, repo.path(), true));
-        assert!(!options.agent_ignores(&roots, Path::new("/definitely/not/here"), false));
-        let off = IgnoreOptions {
-            agent_ignore_file: None,
-            ..hermetic()
-        };
-        assert!(!off.agent_ignores(&roots, &repo.path().join("secrets/key.txt"), false));
-
-        // The deepest root that holds a path decides, with the rules above it
-        // when `parents` is set.
-        let elsewhere = Workspace::new();
-        let roots = Roots::new(elsewhere.path())
-            .and_then(|roots| roots.with_additional(repo.path().join("src")))
-            .expect("roots");
-        let pem = repo.path().join("src/server.pem");
-        assert!(options.agent_ignores(&roots, &pem, false));
-        let options = IgnoreOptions {
-            parents: false,
-            ..hermetic()
-        };
-        assert!(!options.agent_ignores(&roots, &pem, false));
-    }
-
-    /// The model-facing refusal for `path` in `env`, or `None` when the path
-    /// is allowed.
-    async fn refusal(
-        options: &IgnoreOptions,
-        env: &dyn Environment,
-        path: &str,
-        is_dir: bool,
-        access: AgentAccess,
-    ) -> Option<String> {
-        let resolved = env.resolve(Path::new(path)).expect("resolves");
-        options
-            .refuse_agent_ignored(env, &resolved, is_dir, path, access)
-            .await
-            .err()
-            .map(|error| error.to_string())
-    }
-
-    #[tokio::test]
-    async fn refusals_cover_every_spelling_of_an_excluded_path() {
-        let repo = sample_repo();
-        let env = LocalEnvironment::new(repo.path()).expect("environment");
-        let options = hermetic();
-        let read = |path: &'static str| refusal(&options, &env, path, false, AgentAccess::Read);
-
-        assert_eq!(
-            read("secrets/key.txt").await.as_deref(),
-            Some(
-                "Permission denied: `secrets/key.txt` is excluded by a .veronaignore file, so the \
-                 agent may not read it. That file asks to keep the agent away from the path, and \
-                 no permission rule or approval overrides it. Ask the user to change .veronaignore \
-                 if you need this path."
-            )
-        );
-        for excluded in [
-            "src/../secrets/key.txt",
-            "./secrets/key.txt",
-            "src/server.pem",
-            ".env",
-            // The answer does not depend on whether the file exists.
-            "secrets/missing.txt",
-        ] {
-            assert!(read(excluded).await.is_some(), "{excluded}");
-        }
-        // `.gitignore`, `.ignore` and hidden files only keep files out of
-        // searches.
-        for allowed in [
-            "README.md",
-            "app.log",
-            "scratch/tmp.txt",
-            ".github/workflows/ci.yml",
-            "secrets-not",
-        ] {
-            assert_eq!(read(allowed).await, None, "{allowed}");
-        }
-
-        let dir = refusal(&options, &env, "secrets", true, AgentAccess::Read).await;
-        assert!(dir.is_some_and(|message| message.contains("may not look inside it")));
-        let write = refusal(&options, &env, "secrets/new.txt", false, AgentAccess::Write).await;
-        assert!(
-            write.is_some_and(|message| message.contains("may not create, change or delete it"))
-        );
-
-        let off = IgnoreOptions {
-            agent_ignore_file: None,
-            ..hermetic()
-        };
-        assert_eq!(
-            refusal(&off, &env, "secrets/key.txt", false, AgentAccess::Read).await,
-            None
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn refusals_follow_symbolic_links() {
-        use std::os::unix::fs::symlink;
-
-        let repo = sample_repo();
-        symlink(
-            repo.path().join("secrets/key.txt"),
-            repo.path().join("alias"),
-        )
-        .expect("link");
-        symlink("secrets", repo.path().join("door")).expect("link");
-        symlink("secrets/ghost.txt", repo.path().join("ghost")).expect("link");
-        symlink("../README.md", repo.path().join("secrets/out")).expect("link");
-        symlink("README.md", repo.path().join("readme-link")).expect("link");
-        let env = LocalEnvironment::new(repo.path()).expect("environment");
-        let options = hermetic();
-
-        for (path, exclusion) in [
-            // A link to an excluded file, and paths through a link to an
-            // excluded directory, whether or not the file exists.
-            ("alias", AgentExclusion::Target),
-            ("door/key.txt", AgentExclusion::Target),
-            ("door/new.txt", AgentExclusion::Target),
-            // A dangling link is followed to where a write would create the
-            // file.
-            ("ghost", AgentExclusion::Target),
-            // A link inside an excluded directory is excluded as spelled,
-            // wherever it leads.
-            ("secrets/out", AgentExclusion::Path),
-        ] {
-            let resolved = env.resolve(Path::new(path)).expect("resolves");
-            assert_eq!(
-                options.agent_exclusion(&env, &resolved, false).await,
-                Some(exclusion),
-                "{path}"
-            );
-        }
-        let message = refusal(&options, &env, "alias", false, AgentAccess::Read)
-            .await
-            .expect("refused");
-        assert!(
-            message.starts_with(
-                "Permission denied: `alias` leads, through a symbolic link, to a path a \
-                 .veronaignore file excludes, so the agent may not read it."
-            ),
-            "{message}"
-        );
-        assert_eq!(
-            refusal(&options, &env, "readme-link", false, AgentAccess::Read).await,
-            None
-        );
-        assert!(
-            refusal(&options, &env, "door", true, AgentAccess::Read)
-                .await
-                .is_some()
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn link_hops_follow_one_link_at_a_time() {
-        use std::os::unix::fs::symlink;
-
-        let repo = sample_repo();
-        // An allowed link to a link inside an excluded directory, which leads
-        // back out to an allowed file.
-        symlink("../README.md", repo.path().join("secrets/out")).expect("link");
-        symlink("secrets/out", repo.path().join("chain")).expect("link");
-        // A relative target is read from the link's own directory.
-        symlink("../secrets", repo.path().join("src/up")).expect("link");
-        let env = LocalEnvironment::new(repo.path()).expect("environment");
-        let root = env.roots().primary().to_path_buf();
-        let hop = |path: &str, kind, rest: &str| Hop {
-            path: normalize_lexically(&root.join(path)),
-            kind,
-            rest: rest.into(),
-        };
-        let walk = async |path: &str| {
-            link_hops(&env, &env.resolve(Path::new(path)).expect("resolves")).await
-        };
-
-        assert_eq!(
-            walk("chain").await,
-            Ok(vec![
-                hop("chain", HopKind::Spelled, ""),
-                hop("chain", HopKind::Link, ""),
-                hop("secrets/out", HopKind::Target, ""),
-                hop("secrets/out", HopKind::Link, ""),
-                hop("README.md", HopKind::Target, ""),
-                hop("README.md", HopKind::Final, ""),
-            ])
-        );
-        // A link the rest of the path goes on below is a directory on the
-        // way, and a missing file ends the walk.
-        assert_eq!(
-            walk("src/up/missing/new.txt").await,
-            Ok(vec![
-                hop("src/up/missing/new.txt", HopKind::Spelled, ""),
-                hop("src/up", HopKind::Link, "missing/new.txt"),
-                hop("secrets", HopKind::Target, "missing/new.txt"),
-                hop("secrets/missing/new.txt", HopKind::Final, ""),
-            ])
-        );
-        // A path without links has only its two ends.
-        assert_eq!(
-            walk("README.md").await,
-            Ok(vec![
-                hop("README.md", HopKind::Spelled, ""),
-                hop("README.md", HopKind::Final, ""),
-            ])
-        );
-        assert_eq!(walk(".").await.map(|hops| hops.len()), Ok(2));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn refusals_check_every_hop() {
-        use std::os::unix::fs::symlink;
-
-        let repo = sample_repo();
-        // Anchored, so only the file at the root is excluded.
-        repo.write(".veronaignore", "secrets/\n.env\n*.pem\n/notes.txt\n");
-        repo.write("notes.txt", "x\n");
-        repo.write("src/notes.txt", "x\n");
-        let link =
-            |target: &str, name: &str| symlink(target, repo.path().join(name)).expect("link");
-        link("../README.md", "secrets/out");
-        link("secrets/out", "chain");
-        link("README.md", "readme-link");
-        link("readme-link", "allowed-chain");
-        // A relative target is read from the link's own directory. Read from
-        // the root instead, `src/key` would leave the workspace and
-        // `src/notes` would reach the excluded `notes.txt`.
-        link("../secrets/key.txt", "src/key");
-        link("notes.txt", "src/notes");
-        link("loop-b", "loop-a");
-        link("loop-a", "loop-b");
-        // A chain of exactly as many links as the walk follows, and one more.
-        link("README.md", "hop-0");
-        for n in 1..=MAX_LINK_HOPS {
-            link(&format!("hop-{}", n - 1), &format!("hop-{n}"));
-        }
-        let env = LocalEnvironment::new(repo.path()).expect("environment");
-        let options = hermetic();
-
-        let last_allowed = format!("hop-{}", MAX_LINK_HOPS - 1);
-        let too_long = format!("hop-{MAX_LINK_HOPS}");
-        for (path, exclusion) in [
-            ("chain", Some(AgentExclusion::Route)),
-            ("src/key", Some(AgentExclusion::Target)),
-            ("loop-a", Some(AgentExclusion::TooManyLinks)),
-            (too_long.as_str(), Some(AgentExclusion::TooManyLinks)),
-            ("allowed-chain", None),
-            ("src/notes", None),
-            (last_allowed.as_str(), None),
-        ] {
-            let resolved = env.resolve(Path::new(path)).expect("resolves");
-            assert_eq!(
-                options.agent_exclusion(&env, &resolved, false).await,
-                exclusion,
-                "{path}"
-            );
-        }
-        assert_eq!(
-            refusal(&options, &env, "chain", false, AgentAccess::Read)
-                .await
-                .as_deref(),
-            Some(
-                "Permission denied: `chain` follows symbolic links through a path a .veronaignore \
-                 file excludes, so the agent may not read it. That file asks to keep the agent \
-                 away from the path, and no permission rule or approval overrides it. Ask the \
-                 user to change .veronaignore if you need this path."
-            )
-        );
-        assert_eq!(
-            refusal(&options, &env, "loop-a", false, AgentAccess::Write)
-                .await
-                .as_deref(),
-            Some(
-                "Permission denied: `loop-a` goes through more than 40 symbolic links, so it \
-                 cannot be checked against .veronaignore and the agent may not create, change or \
-                 delete it. The links on the way may form a loop."
-            )
-        );
-    }
-
     /// Every file and directory under `root`, relative to it, found without
     /// any ignore rules.
-    fn all_paths(root: &Path) -> Vec<(PathBuf, bool)> {
+    pub(crate) fn all_paths(root: &Path) -> Vec<(PathBuf, bool)> {
         let mut found = Vec::new();
         let mut pending = vec![root.to_path_buf()];
         while let Some(dir) = pending.pop() {
             for entry in fs::read_dir(&dir).expect("read dir") {
-                let path = entry.expect("dir entry").path();
-                let is_dir = path.is_dir();
+                let entry = entry.expect("dir entry");
+                let path = entry.path();
+                let is_dir = entry.file_type().expect("file type").is_dir();
                 found.push((
                     path.strip_prefix(root).expect("under root").to_path_buf(),
                     is_dir,
@@ -1173,39 +183,241 @@ mod tests {
         found
     }
 
-    #[test]
-    fn matcher_agrees_with_walker() {
-        let repo = sample_repo();
-        for skip_hidden in [true, false] {
-            for skip_vcs_dirs in [true, false] {
-                let options = IgnoreOptions {
-                    skip_hidden,
-                    skip_vcs_dirs,
-                    ..hermetic()
-                };
-                let walked: BTreeSet<PathBuf> = options
-                    .walk_builder(repo.path())
-                    .build()
-                    .map(|entry| {
-                        let entry = entry.expect("walk entry");
-                        entry
-                            .path()
-                            .strip_prefix(repo.path())
-                            .expect("under root")
-                            .to_path_buf()
-                    })
-                    .collect();
-                let mut matcher = options.matcher(repo.path());
-                for (path, is_dir) in all_paths(repo.path()) {
-                    let status = matcher.check(&path, is_dir);
-                    assert_eq!(
-                        walked.contains(&path),
-                        !status.is_ignored(),
-                        "{} with {options:?}: matcher says {status:?}",
-                        path.display()
-                    );
-                }
-            }
+    /// What a walk does with a path.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Status {
+        /// The walk visits it.
+        Included,
+        /// The search rules skip it. A tool may still read it by name.
+        Ignored,
+        /// The model may not see it.
+        Hidden,
+    }
+
+    /// What a walk over all of `root` does with each path in it.
+    async fn statuses(
+        options: &IgnoreOptions,
+        visibility: &PathVisibility,
+        root: &Path,
+    ) -> BTreeMap<PathBuf, Status> {
+        let env = LocalEnvironment::new(root).expect("environment");
+        let root = env.roots().primary();
+        let visible = visibility.walk(&env, root, ".").await.expect("may walk");
+        let walked: BTreeSet<PathBuf> = options
+            .filtered_walk(&visible, None)
+            .build()
+            .map(|entry| {
+                let entry = entry.expect("walk entry");
+                let relative = entry.path().strip_prefix(root).expect("under root");
+                relative.to_path_buf()
+            })
+            .collect();
+        let mut found = BTreeMap::new();
+        for (path, is_dir) in all_paths(root) {
+            let hidden = visibility
+                .exclusion(&env, &root.join(&path), is_dir)
+                .await
+                .is_some();
+            let status = match (walked.contains(&path), hidden) {
+                (true, false) => Status::Included,
+                (false, false) => Status::Ignored,
+                (false, true) => Status::Hidden,
+                (true, true) => panic!("the walk shows {}, which is hidden", path.display()),
+            };
+            found.insert(path, status);
         }
+        found
+    }
+
+    async fn assert_statuses(
+        options: &IgnoreOptions,
+        visibility: &PathVisibility,
+        repo: &Workspace,
+        expected: &[(&str, Status)],
+    ) {
+        let found = statuses(options, visibility, repo.path()).await;
+        for (path, status) in expected {
+            assert_eq!(found.get(Path::new(path)), Some(status), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn gitignore_rules() {
+        assert_statuses(
+            &hermetic(),
+            &PathVisibility::default(),
+            &sample_repo(),
+            &[
+                ("README.md", Status::Included),
+                ("src/main.rs", Status::Included),
+                ("app.log", Status::Ignored),
+                // A negated pattern re-includes a file.
+                ("keep.log", Status::Included),
+                // Everything under an ignored directory is ignored.
+                ("target/debug/app", Status::Ignored),
+                ("target", Status::Ignored),
+                // An anchored pattern only matches at its own level.
+                ("root-only.txt", Status::Ignored),
+                ("src/root-only.txt", Status::Included),
+                // `.git/info/exclude` is honored.
+                ("notes.excluded", Status::Ignored),
+                // A nested `.gitignore` adds rules for its directory.
+                ("src/gen/keep.rs", Status::Included),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn dot_ignore_rules() {
+        let repo = sample_repo();
+        let visibility = PathVisibility::default();
+        // `.ignore` beats `.gitignore` in the same directory.
+        let expected = [
+            ("scratch/tmp.txt", Status::Ignored),
+            ("src/gen/out.rs", Status::Included),
+        ];
+        assert_statuses(&hermetic(), &visibility, &repo, &expected).await;
+
+        let options = IgnoreOptions {
+            dot_ignore: false,
+            ..hermetic()
+        };
+        let expected = [
+            ("scratch/tmp.txt", Status::Included),
+            ("src/gen/out.rs", Status::Ignored),
+        ];
+        assert_statuses(&options, &visibility, &repo, &expected).await;
+    }
+
+    #[tokio::test]
+    async fn the_walk_leaves_out_what_the_model_may_not_see() {
+        let repo = sample_repo();
+        let options = hermetic();
+        let expected = [
+            ("secrets", Status::Hidden),
+            ("secrets/key.txt", Status::Hidden),
+            ("src/server.pem", Status::Hidden),
+            (".env", Status::Hidden),
+        ];
+        assert_statuses(&options, &PathVisibility::default(), &repo, &expected).await;
+
+        // The file name is configurable.
+        repo.write(".agentignore", "README.md\n");
+        let other = PathVisibility::from_ignore_files(vec![".agentignore".parse().expect("name")]);
+        let expected = [
+            ("README.md", Status::Hidden),
+            ("secrets/key.txt", Status::Included),
+        ];
+        assert_statuses(&options, &other, &repo, &expected).await;
+
+        // And can be turned off.
+        let expected = [
+            ("README.md", Status::Included),
+            ("secrets/key.txt", Status::Included),
+        ];
+        assert_statuses(&options, &PathVisibility::everything(), &repo, &expected).await;
+    }
+
+    /// An ignore file that hides paths can also bring back into a listing what
+    /// the search rules leave out.
+    #[tokio::test]
+    async fn a_negated_pattern_wins_over_the_search_rules() {
+        let repo = sample_repo();
+        repo.write(
+            ".veronaignore",
+            "secrets/\n!app.log\n!.github/\n!scratch/\n",
+        );
+        let expected = [
+            ("app.log", Status::Included),
+            (".github/workflows/ci.yml", Status::Included),
+            ("scratch/tmp.txt", Status::Included),
+            ("target", Status::Ignored),
+            ("secrets/key.txt", Status::Hidden),
+        ];
+        assert_statuses(&hermetic(), &PathVisibility::default(), &repo, &expected).await;
+    }
+
+    #[tokio::test]
+    async fn hidden_and_vcs_paths() {
+        let repo = sample_repo();
+        let visibility = PathVisibility::default();
+        let expected = [
+            (".github/workflows/ci.yml", Status::Ignored),
+            (".git/HEAD", Status::Ignored),
+        ];
+        assert_statuses(&hermetic(), &visibility, &repo, &expected).await;
+
+        let options = IgnoreOptions {
+            skip_hidden: false,
+            ..hermetic()
+        };
+        let expected = [
+            (".github/workflows/ci.yml", Status::Included),
+            (".git/HEAD", Status::Ignored),
+            (".git", Status::Ignored),
+        ];
+        assert_statuses(&options, &visibility, &repo, &expected).await;
+        assert!(!is_vcs_dir_name(OsStr::new(".GIT")));
+
+        let options = IgnoreOptions {
+            skip_hidden: false,
+            skip_vcs_dirs: false,
+            ..hermetic()
+        };
+        assert_statuses(
+            &options,
+            &visibility,
+            &repo,
+            &[(".git/HEAD", Status::Included)],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn gitignore_needs_a_repository_by_default() {
+        let dir = Workspace::new();
+        dir.write(".gitignore", "*.log\n");
+        dir.write(".ignore", "*.tmp\n");
+        dir.write("a.log", "");
+        dir.write("a.tmp", "");
+        let visibility = PathVisibility::default();
+        let expected = [("a.log", Status::Included), ("a.tmp", Status::Ignored)];
+        assert_statuses(&hermetic(), &visibility, &dir, &expected).await;
+
+        let options = IgnoreOptions {
+            require_git: false,
+            ..hermetic()
+        };
+        assert_statuses(&options, &visibility, &dir, &[("a.log", Status::Ignored)]).await;
+    }
+
+    #[tokio::test]
+    async fn rules_from_parent_directories_apply() {
+        let repo = sample_repo();
+        repo.write("src/debug.log", "");
+        let src = repo.path().join("src");
+        let options = IgnoreOptions {
+            parents: false,
+            ..hermetic()
+        };
+        // The option is for the search rules. What the model may not see does
+        // not depend on where a walk starts.
+        for (options, log) in [(hermetic(), Status::Ignored), (options, Status::Included)] {
+            let found = statuses(&options, &PathVisibility::default(), &src).await;
+            assert_eq!(found[Path::new("debug.log")], log);
+            assert_eq!(found[Path::new("server.pem")], Status::Hidden);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_valid_pattern_beside_an_invalid_one_applies() {
+        let dir = Workspace::new();
+        dir.write(".ignore", "{a,b\nok.txt\n");
+        dir.write(".veronaignore", "{a,b\nkey.txt\n");
+        dir.write("ok.txt", "");
+        dir.write("key.txt", "");
+        let expected = [("ok.txt", Status::Ignored), ("key.txt", Status::Hidden)];
+        assert_statuses(&hermetic(), &PathVisibility::default(), &dir, &expected).await;
     }
 }

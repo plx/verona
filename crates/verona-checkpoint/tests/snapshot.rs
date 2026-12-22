@@ -28,7 +28,7 @@ use verona_model::{
     workspace::{Workspace, WorkspaceHistory},
 };
 use verona_store::objects::MemoryObjectStore;
-use verona_tools_fs::ignore::DEFAULT_AGENT_IGNORE_FILE;
+use verona_types::IgnoreFileName;
 
 fn git(root: &Path, args: &[&str]) -> String {
     let result = Command::new("git")
@@ -736,13 +736,10 @@ fn only_the_root_agent_ignore_file_excludes_paths() {
     // the workspace. Checkpoints read the one at the root on purpose.
     let p = Project::new();
     let empty = p.store().snapshot().unwrap();
-    fs::write(
-        p.root.parent().unwrap().join(DEFAULT_AGENT_IGNORE_FILE),
-        "outer\n",
-    )
-    .unwrap();
-    p.write(DEFAULT_AGENT_IGNORE_FILE, "secret\n");
-    p.write(&format!("sub/{DEFAULT_AGENT_IGNORE_FILE}"), "nested\n");
+    let name = IgnoreFileName::default();
+    fs::write(p.root.parent().unwrap().join(name.as_str()), "outer\n").unwrap();
+    p.write(name.as_str(), "secret\n");
+    p.write(&format!("sub/{name}"), "nested\n");
     for name in ["secret", "sub/secret", "sub/nested", "outer"] {
         p.write(name, "local");
     }
@@ -751,4 +748,65 @@ fn only_the_root_agent_ignore_file_excludes_paths() {
         p.store().changed_paths(&empty, &saved).unwrap(),
         [".veronaignore", "outer", "sub/.veronaignore", "sub/nested"].map(PathBuf::from)
     );
+}
+
+/// The names are the host's to choose, and each file counts by itself.
+#[test]
+fn the_named_ignore_files_exclude_paths_and_no_other_file_does() {
+    let p = Project::new();
+    let empty = p.store().snapshot().unwrap();
+    p.write(".veronaignore", "secret\n");
+    p.write(".cache-ignore", "cache\n!secret\n");
+    for name in ["secret", "cache", "plain"] {
+        p.write(name, "local");
+    }
+    let captured = |names: &[&str]| {
+        let names = names.iter().map(|name| IgnoreFileName::new(*name).unwrap());
+        let store = p.store().with_ignore_files(names.collect());
+        let saved = store.snapshot().unwrap();
+        let mut paths = store.changed_paths(&empty, &saved).unwrap();
+        paths.retain(|path| !path.to_string_lossy().starts_with('.'));
+        paths
+    };
+    let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    assert_eq!(captured(&[]), paths(&["cache", "plain", "secret"]));
+    assert_eq!(captured(&[".cache-ignore"]), paths(&["plain", "secret"]));
+    // An added file cannot bring back what another one excludes.
+    for names in [
+        [".veronaignore", ".cache-ignore"],
+        [".cache-ignore", ".veronaignore"],
+    ] {
+        assert_eq!(captured(&names), paths(&["plain"]), "{names:?}");
+    }
+}
+
+/// A restore leaves alone what either set of names excludes, the one at
+/// capture and the one now.
+#[test]
+fn a_restore_with_other_ignore_files_keeps_what_the_capture_excluded() {
+    let p = Project::new();
+    p.write(".veronaignore", ".veronaignore\n.other\nkept\n");
+    p.write(".other", "also-kept\n");
+    p.write("kept", "before");
+    p.write("file", "before");
+    let saved = p.store().snapshot().unwrap();
+    for name in ["kept", "also-kept", "file", "added"] {
+        p.write(name, "after");
+    }
+    let store = p
+        .store()
+        .with_ignore_files(vec![IgnoreFileName::new(".other").unwrap()]);
+    store.restore(&saved).unwrap();
+    assert_eq!(p.read("kept"), b"after");
+    assert_eq!(p.read("also-kept"), b"after");
+    assert_eq!(p.read("file"), b"before");
+    assert!(!p.root.join("added").exists());
+
+    // A captured file that is excluded now stops the restore first.
+    p.write(".other", "file\n");
+    p.write("file", "after");
+    p.write("added", "after");
+    assert!(store.restore(&saved).is_err());
+    assert_eq!(p.read("file"), b"after");
+    assert_eq!(p.read("added"), b"after");
 }
