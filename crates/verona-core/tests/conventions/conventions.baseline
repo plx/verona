@@ -7,12 +7,8 @@ R1.id	crates/verona-catalog/src/anthropic.rs	fn base_model_id.model	1
 R1.id	crates/verona-catalog/src/family.rs	impl ModelFamily::fn select.model	1
 R1.id	crates/verona-catalog/src/model.rs	enum CatalogError::InvalidModel.model	1
 R1.id	crates/verona-catalog/src/model.rs	enum CatalogError::InvalidModel.provider	1
-R1.id	crates/verona-core/src/decisions/shadow/export.rs	struct Dataset.model	1
 R1.id	crates/verona-decision/src/eval/input.rs	struct Input.session_id	1
-R1.id	crates/verona-decision/src/eval/run.rs	struct Identity.model	1
-R1.id	crates/verona-decision/src/eval/run.rs	struct Plan.model	1
 R1.id	crates/verona-decision/src/jev.rs	struct Response.model	1
-R1.id	crates/verona-decision/src/local.rs	struct LocalConfig.model	1
 R1.id	crates/verona-decision/src/subq/wire.rs	struct Response.model	1
 R1.id	crates/verona-decision/src/system_one.rs	fn request.model	1
 R1.id	crates/verona-decision/src/system_one.rs	struct Request.model	1

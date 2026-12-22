@@ -6,6 +6,7 @@
 //! argument. The caller owns scheduling, cancellation and persistence.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,11 @@ use crate::subq::{SubqAttempt, SubqFailure, SubqObservation};
 
 #[cfg(test)]
 mod tests;
+
+/// What a [`Plan`], an [`Identity`] or a shadow export holds in place of a
+/// model id when there was no model to request. Its text is empty, which is
+/// how stored files have always written it. [`Plan::jobs`] refuses it.
+pub static NO_MODEL: LazyLock<ModelId> = LazyLock::new(|| ModelId::new(""));
 
 /// The checkpoint key of one offline experiment (#1002). Its bare hex
 /// spelling is the digest of the compact JSON of the original [`Identity`].
@@ -61,8 +67,9 @@ impl std::fmt::Display for JobId {
 pub struct Plan {
     /// Runner or experiment source revision.
     pub revision: String,
-    /// Name of the requested provider and exact model version.
-    pub model: String,
+    /// The exact model version to request, or the name of a backend that has
+    /// no model id of its own. [`NO_MODEL`] when there is neither.
+    pub model: ModelId,
     /// One split per evaluation, fixed before scoring.
     pub split: Split,
     /// Separate requests. No two strategies share a model call.
@@ -153,8 +160,8 @@ pub struct Identity {
     pub max_chars: usize,
     /// Candidate program revision.
     pub revision: String,
-    /// Requested backend model version.
-    pub model: String,
+    /// The plan's model.
+    pub model: ModelId,
     /// Deliberate repeat number.
     pub trial: u16,
 }
@@ -262,7 +269,7 @@ impl Plan {
             ));
         }
         let mut strategies = BTreeSet::new();
-        if !valid_id(&self.model)
+        if !valid_id(self.model.as_str())
             || !valid_id(&self.revision)
             || self.policies.is_empty()
             || self
@@ -489,7 +496,7 @@ impl Job {
         if self.policy.strategy() == Strategy::Deterministic {
             return self.empty(Status::Answered);
         }
-        if backend.name() != self.identity.model {
+        if backend.name() != self.identity.model.as_str() {
             return self.empty(Status::Invalid);
         }
         Observation::query(&self.id, backend, &self.state, &self.policy.questions()).await
