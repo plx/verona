@@ -835,6 +835,91 @@ fn copies_preserve_unbound_native_items_and_omit_only_bound_data() {
     );
 }
 
+/// A search that `provider` ran, and a sentence that cites it.
+fn cited_search(provider: &BindingNamespace) -> Vec<ContentBlock> {
+    let citation = json!({"target":{"kind":"url","url":"https://example.org/serde"}});
+    serde_json::from_value(json!([
+        {"type":"server_tool_call","provider":provider,"id":"s1","name":"web_search","input":{}},
+        {"type":"server_tool_result","provider":provider,"call_id":"s1",
+            "result_type":"web_search_tool_result","content":[{"title":"Serde"}]},
+        {"type":"text","text":"Serde is a framework.","citations":[citation]},
+    ]))
+    .expect("recorded search")
+}
+
+#[test]
+fn another_providers_search_is_omitted_and_the_text_that_cites_it_stays() {
+    let anthropic = &*verona_types::ANTHROPIC_NAMESPACE;
+    let mut only_search = cited_search(anthropic);
+    only_search.pop();
+    let mut answer = cited_search(anthropic);
+    answer.push(call("c1", "serde.md"));
+    let mut r = base();
+    r.items = vec![
+        RequestItem::new("q1", Item::text(Role::User, "What is Serde?")),
+        RequestItem::new("a1", Item::assistant(only_search)),
+        RequestItem::new("q2", Item::text(Role::User, "Go on.")),
+        RequestItem::new("a2", Item::assistant(answer)),
+        RequestItem::new("r2", Item::user(vec![result("c1", "notes")])),
+    ];
+    let (frozen, body) = checked(&r);
+    let message = |role: &str, text: &str| json!({"type":"message","role":role,"content":[{"type":"input_text","text":text}]});
+    let input = body["input"].as_array().unwrap();
+    // `a1` held nothing else, so it leaves no empty message behind.
+    assert_eq!(
+        input[..3],
+        [
+            message("user", "What is Serde?"),
+            message("user", "Go on."),
+            message("assistant", "Serde is a framework."),
+        ]
+    );
+    assert_eq!(input[3]["type"], "function_call");
+    assert_eq!(input[4]["type"], "function_call_output");
+    assert_eq!(input.len(), 5);
+    let omitted = |source: &str, block, reason: &str| Transformation {
+        source: source.into(),
+        block: Some(block),
+        change: Change::Omitted {
+            reason: reason.into(),
+        },
+    };
+    let call = "anthropic server tool call; only that provider can read it";
+    let found = "anthropic server tool result; only that provider can read it";
+    let citations = "input text cannot carry output citation annotations";
+    let omissions = [
+        omitted("a1", 0, call),
+        omitted("a1", 1, found),
+        omitted("a2", 0, call),
+        omitted("a2", 1, found),
+        omitted("a2", 2, citations),
+    ];
+    assert_eq!(frozen.transformations, omissions);
+
+    // Azure and Open Responses lower through the same function.
+    let lab = lower_for(&r, AdapterInfo::new("lab", "1"), false).unwrap();
+    assert_eq!(lab.transformations, omissions);
+}
+
+#[test]
+fn a_server_tool_block_of_the_target_provider_is_an_error() {
+    for (provider, adapter) in [
+        (&*OPENAI_NAMESPACE, adapter_info()),
+        (&"lab".into(), AdapterInfo::new("lab", "1")),
+    ] {
+        for block in cited_search(provider).drain(..2) {
+            let mut r = base();
+            r.items
+                .push(RequestItem::new("a", Item::assistant(vec![block])));
+            assert!(matches!(
+                lower_for(&r, adapter.clone(), true),
+                Err(Rejection::Element { block: Some(0), reason, .. })
+                    if reason == "native server tool needs its original Responses item"
+            ));
+        }
+    }
+}
+
 #[test]
 fn structured_responses_preserve_verbosity_and_fall_back_for_unsupported_shapes() {
     let mut request = plain();

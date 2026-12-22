@@ -1,5 +1,6 @@
 //! Provider registration and model names (#759), adapter identities and
-//! binding namespaces (#785), reasoning item and file ids (#1007).
+//! binding namespaces (#785), reasoning item and file ids (#1007), request
+//! ids (#781).
 //!
 //! # Rules
 //!
@@ -28,6 +29,12 @@
 //! let file = ProviderFileId::new("xyz");
 //! let _: (ReasoningItemId, ProviderFileId) = (file, item);
 //! ```
+//!
+//! A [`ProviderRequestId`] keeps the provider's text exactly, as a bare
+//! string in the journal and for clients. It never holds a digest of an id:
+//! code that must hide the id stores a [`Blake3Digest`](crate::Blake3Digest).
+//! A response id is another value, and so are the request ids of JSON-RPC, MCP
+//! and LSP.
 
 use std::sync::LazyLock;
 
@@ -117,6 +124,14 @@ crate::string_id! {
 crate::string_id! {
     /// A file in a provider's store, referenced by media and citations.
     pub struct ProviderFileId(String);
+}
+
+crate::string_id! {
+    /// The id a provider gave one HTTP request or WebSocket upgrade, such as
+    /// `req_1`. The provider's support team can look the request up by it.
+    ///
+    /// It can be traced to an account, so never log it in clear.
+    pub struct ProviderRequestId(String);
 }
 
 #[cfg(test)]

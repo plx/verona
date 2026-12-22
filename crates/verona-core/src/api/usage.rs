@@ -9,7 +9,6 @@ use verona_model::{
 };
 use verona_provider::event::DecodedResponse;
 use verona_store::objects::ObjectStore;
-use verona_types::ModelId;
 
 use super::transcript::{frozen_identity, read_object};
 use super::{ApiError, SessionReader};
@@ -89,7 +88,7 @@ pub(crate) fn invocation_usage(
     Ok(InvocationUsage {
         role,
         provider,
-        model: response.model.map_or(frozen.config.model, ModelId::from),
+        model: response.model.unwrap_or(frozen.config.model),
         usage: response.usage,
     })
 }

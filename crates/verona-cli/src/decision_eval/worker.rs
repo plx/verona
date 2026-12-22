@@ -127,6 +127,6 @@ async fn scripted(job: &Job) -> Result<Observation<JobId>> {
         .collect::<Result<Vec<_>, _>>()?;
     let backend = ScriptedBackend::new("scripted-v1").then_answer(answers);
     let mut record = job.evaluate(&backend).await;
-    record.returned_model = Some("scripted-v1".to_owned());
+    record.returned_model = Some("scripted-v1".into());
     Ok(record)
 }

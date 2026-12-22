@@ -6,7 +6,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use verona_catalog::model::MediaInputs;
 use verona_content::{
-    block::{ContentBlock, MediaSource, ReasoningBlock, ToolResultBlock},
+    block::{
+        ContentBlock, MediaSource, ReasoningBlock, ServerToolCallBlock, ServerToolResultBlock,
+        ToolResultBlock,
+    },
     item::Role,
 };
 use verona_provider::{
@@ -14,7 +17,7 @@ use verona_provider::{
     error::LowerError,
     request::{CanonicalRequest, Provenance, RequestItem},
 };
-use verona_types::{MediaType, ToolCallId};
+use verona_types::{MediaType, ModelId, ToolCallId};
 
 use super::{Evidence, unsupported};
 use crate::gemini::{GENERATED_ID, valid_function};
@@ -139,6 +142,7 @@ impl History {
             _ if role != Role::Assistant && !self.pending.is_empty() => {
                 Err(unsupported("expected Gemini function results"))
             }
+            ContentBlock::Text(text) => Ok(json!({"text":text.text})),
             _ => ordinary(block, self.media, false),
         }
     }
@@ -231,7 +235,7 @@ impl History {
     fn item(
         &mut self,
         item: &RequestItem,
-        model: &str,
+        model: &ModelId,
         evidence: &mut Evidence,
     ) -> Result<(), LowerError> {
         let source = &item.source;
@@ -255,6 +259,17 @@ impl History {
                     || !binding.readable_by(&GOOGLE_NAMESPACE, model)
             }) {
                 evidence.note(source, at, Change::OmittedBound);
+                previous = None;
+                continue;
+            }
+            // The decoder makes no server tool block, so one of Google's own
+            // is refused below.
+            if let ContentBlock::ServerToolCall(ServerToolCallBlock { provider, .. })
+            | ContentBlock::ServerToolResult(ServerToolResultBlock { provider, .. }) = block
+                && *provider != *GOOGLE_NAMESPACE
+            {
+                let omission = Change::other_provider(provider, block.kind());
+                evidence.note(source, at, omission);
                 previous = None;
                 continue;
             }
@@ -290,6 +305,19 @@ impl History {
                 }
                 self.reasoning(thought, previous.take().as_deref())?
             } else {
+                if let ContentBlock::Text(text) = block
+                    && !text.citations.is_empty()
+                {
+                    evidence.note(
+                        source,
+                        at,
+                        Change::Omitted {
+                            reason: "citations with no Gemini form; the text was sent \
+                                     without them"
+                                .into(),
+                        },
+                    );
+                }
                 let part = self.part(block, role)?;
                 let pointer = self.push(role, part);
                 previous = Some(pointer.clone());
@@ -311,7 +339,7 @@ pub(super) fn contents(
         ..History::default()
     };
     for item in &request.items {
-        history.item(item, request.model.as_str(), evidence)?;
+        history.item(item, &request.model, evidence)?;
     }
     if history.rows.is_empty() || !history.pending.is_empty() {
         return Err(unsupported("empty or incomplete Gemini conversation"));

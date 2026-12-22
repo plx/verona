@@ -134,7 +134,7 @@ async fn streams_parallel_tool_calls_and_trailing_usage_over_the_shared_transpor
     assert_eq!(sent["stream_options"]["include_usage"], true);
     assert!(!sent.to_string().contains("fixture-"));
     assert_eq!(output.stop, Some(StopReason::ToolUse));
-    assert_eq!(output.model.as_deref(), Some("returned"));
+    assert_eq!(output.model, Some("returned".into()));
     assert_eq!(output.usage.input_tokens, Some(BilledTokens::new(10)));
     assert_eq!(output.usage.cache_read_tokens, Some(BilledTokens::new(3)));
     assert_eq!(output.usage.output_tokens, Some(BilledTokens::new(5)));
@@ -202,6 +202,82 @@ fn adjacency_omissions_and_every_source_survive_lowering() {
         chat.lower(&input),
         Err(LowerError::Unsupported { .. })
     ));
+}
+
+/// The call and the result of a search that `provider` ran.
+fn search(provider: &str) -> [ContentBlock; 2] {
+    let id = "srvtoolu_1";
+    [
+        json!({"type":"server_tool_call","provider":provider,"id":id,"name":"web_search",
+            "input":{"query":"status"}}),
+        json!({"type":"server_tool_result","provider":provider,"call_id":id,
+            "result_type":"web_search_tool_result","content":[]}),
+    ]
+    .map(|block| serde_json::from_value(block).expect("recorded search block"))
+}
+
+#[test]
+fn another_providers_search_leaves_its_text_and_calls_and_no_empty_message() {
+    let chat = client("https://example.test/v1");
+    let cited = json!({"type":"text","text":"All systems are up.",
+        "citations":[{"target":{"kind":"url","url":"https://example.org/status"}}]});
+    let mut answer = search("anthropic").to_vec();
+    answer.push(serde_json::from_value(cited).unwrap());
+    answer.push(ToolCallBlock::new("id", "probe", json!({})).into());
+    let mut input = request();
+    let result = ToolResultBlock::new("id", vec![ContentBlock::text("up")]);
+    input.items.extend([
+        RequestItem::new("a1", Item::assistant(search("anthropic").to_vec())),
+        RequestItem::new("q2", Item::text(Role::User, "Go on.")),
+        RequestItem::new("a2", Item::assistant(answer)),
+        RequestItem::new("r2", Item::user(vec![result.into()])),
+    ]);
+    let wire = chat.lower(&input).unwrap();
+    let body: Value = serde_json::from_slice(&wire.body).unwrap();
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role":"system","content":"Be helpful."},
+            {"role":"user","content":"Check the status."},
+            {"role":"user","content":"Go on."},
+            {"role":"assistant","content":"All systems are up.","tool_calls":[
+                {"id":"id","type":"function","function":{"name":"probe","arguments":"{}"}}
+            ]},
+            {"role":"tool","tool_call_id":"id","content":"up"},
+        ])
+    );
+    assert_eq!(wire.unaccounted_sources(&input).len(), 0);
+    let omissions: Vec<_> = wire
+        .transformations
+        .iter()
+        .filter_map(|t| match &t.change {
+            Change::Omitted { reason } => Some((t.source.as_str(), t.block, reason.as_str())),
+            _ => None,
+        })
+        .collect();
+    let call = "anthropic server tool call; only that provider can read it";
+    let found = "anthropic server tool result; only that provider can read it";
+    assert_eq!(
+        omissions,
+        [
+            ("a1", Some(0), call),
+            ("a1", Some(1), found),
+            ("a2", Some(0), call),
+            ("a2", Some(1), found),
+        ]
+    );
+    // This adapter makes no such block, so one of its own is a bug.
+    for block in search("custom") {
+        let mut input = request();
+        let kind = block.kind();
+        let item = RequestItem::new("a", Item::assistant(vec![block]));
+        input.items.push(item);
+        assert!(matches!(
+            chat.lower(&input),
+            Err(LowerError::Unsupported { what })
+                if what == format!("Chat Completions content block {kind}")
+        ));
+    }
 }
 
 #[test]

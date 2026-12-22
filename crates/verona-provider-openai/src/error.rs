@@ -168,7 +168,7 @@ mod tests {
         let error = map_status_error(&response);
         let detail = error.detail().unwrap().clone();
         assert_eq!(detail.status, Some(status));
-        assert_eq!(detail.request_id.as_deref(), Some("req-1"));
+        assert_eq!(detail.request_id, Some("req-1".into()));
         (response, error, detail)
     }
 

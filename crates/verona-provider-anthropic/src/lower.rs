@@ -94,8 +94,8 @@ use verona_provider::request::{
     RequestItem, RequestSourceRef, ToolChoice, ToolSpec,
 };
 use verona_types::{
-    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, BilledTokens, ReasoningEffort, ServerToolCallId,
-    ToolCallId,
+    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, BilledTokens, ModelId, ReasoningEffort,
+    ServerToolCallId, ToolCallId,
 };
 
 use crate::cuts::lowers_to_nothing;
@@ -179,7 +179,7 @@ pub enum Violation {
     #[error("{model} does not accept a forced tool choice")]
     ForcedToolChoice {
         /// The model.
-        model: String,
+        model: ModelId,
     },
     /// The tool choice is `Required` or names a tool while reasoning has a
     /// token budget. The API rejects forced tool use with manual extended
@@ -193,7 +193,7 @@ pub enum Violation {
         /// The last item.
         at: RequestSourceRef,
         /// The model.
-        model: String,
+        model: ModelId,
     },
     /// A tool result follows other content in its user message. Tool results
     /// must come first.
@@ -298,7 +298,7 @@ pub enum Violation {
     #[error("{model}: {problem}")]
     UnsupportedReasoning {
         /// Selected deployment.
-        model: String,
+        model: ModelId,
         /// The rejected setting.
         problem: &'static str,
     },
@@ -538,8 +538,8 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn model(&self) -> &'a str {
-        self.request.model.as_str()
+    fn model(&self) -> &'a ModelId {
+        &self.request.model
     }
 
     fn run(mut self) -> Result<LoweredRequest, Rejection> {
@@ -764,7 +764,7 @@ impl<'a> Lowering<'a> {
         };
         if !self.rules.forced_tool_choice {
             self.violations.push(Violation::ForcedToolChoice {
-                model: self.model().to_owned(),
+                model: self.model().clone(),
             });
         }
         Some(forced)
@@ -815,7 +815,7 @@ impl<'a> Lowering<'a> {
                     display,
                 })
         } else if display.is_none()
-            && Reasoning::for_model(self.model())
+            && Reasoning::for_model(self.model().as_str())
                 .is_some_and(|profile| profile.modes == ThinkingModes::Manual)
         {
             None
@@ -847,7 +847,7 @@ impl<'a> Lowering<'a> {
     fn intended_role(&self, item: &RequestItem) -> ItemRole {
         if self.inline_tools
             && self.rules.system_messages
-            && self.model().starts_with("claude-")
+            && self.model().as_str().starts_with("claude-")
             && item
                 .tool_load
                 .as_ref()
@@ -1218,14 +1218,8 @@ impl<'a> Lowering<'a> {
         call: &ServerToolCallBlock,
     ) -> Option<ContentBlockParam> {
         if call.provider != *ANTHROPIC_NAMESPACE {
-            self.omit(
-                source,
-                Some(position),
-                format!(
-                    "{} server tool call; only that provider can read it",
-                    call.provider
-                ),
-            );
+            let omission = Change::other_provider(&call.provider, "server tool call");
+            self.record(source, Some(position), omission);
             return None;
         }
         if self.abandoned.contains(&call.id) {
@@ -1252,14 +1246,8 @@ impl<'a> Lowering<'a> {
         result: &ServerToolResultBlock,
     ) -> Option<ContentBlockParam> {
         if result.provider != *ANTHROPIC_NAMESPACE {
-            self.omit(
-                source,
-                Some(position),
-                format!(
-                    "{} server tool result; only that provider can read it",
-                    result.provider
-                ),
-            );
+            let omission = Change::other_provider(&result.provider, "server tool result");
+            self.record(source, Some(position), omission);
             return None;
         }
         let mut raw = Map::new();
@@ -1285,14 +1273,8 @@ impl<'a> Lowering<'a> {
         opaque: &OpaqueBlock,
     ) -> Option<ContentBlockParam> {
         if opaque.provider != *ANTHROPIC_NAMESPACE {
-            self.omit(
-                &item.source,
-                Some(position),
-                format!(
-                    "{} content; only that provider can read it",
-                    opaque.provider
-                ),
-            );
+            let omission = Change::other_provider(&opaque.provider, "content");
+            self.record(&item.source, Some(position), omission);
             return None;
         }
         if !self.may_replay(item, opaque.binding.as_ref()) {
@@ -1360,7 +1342,7 @@ impl<'a> Lowering<'a> {
         {
             self.violations.push(Violation::AssistantPrefill {
                 at: source(*origin),
-                model: self.model().to_owned(),
+                model: self.model().clone(),
             });
         }
     }
@@ -3127,7 +3109,7 @@ mod tests {
     #[test]
     fn forced_tool_choice_cannot_take_a_thinking_budget() {
         let mut request = request(vec![user("e1", "Read a.rs.")]);
-        request.model = "claude-sonnet-4-5".into();
+        request.model = "claude-haiku-4-5".into();
         request.tool_choice = ToolChoice::Required;
         request.reasoning = Some(ReasoningControls {
             effort: None,

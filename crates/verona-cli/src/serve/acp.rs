@@ -16,7 +16,7 @@ use verona_model::{
     state::SessionState,
 };
 use verona_provider::event::StopReason as ProviderStop;
-use verona_types::error::ErrorChain;
+use verona_types::{RoleId, error::ErrorChain};
 
 impl Host {
     fn client_mcp_environment(
@@ -95,9 +95,9 @@ impl SessionHost for Host {
         session: &SessionHandle,
         through: Seq,
         invocation: InvocationId,
-        role: &str,
+        role: &RoleId,
     ) -> Result<bool, ErrorInfo> {
-        if role != verona_context::compaction::ROLE {
+        if *role != RoleId::from(verona_context::compaction::ROLE) {
             return Ok(false);
         }
         // A user can select this role for ordinary conversation too. Only

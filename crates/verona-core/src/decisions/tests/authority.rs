@@ -2,7 +2,10 @@
 
 use super::*;
 use verona_content::block::ToolResultBlock;
-use verona_decision::mode::{DecisionMode, Threshold};
+use verona_decision::{
+    eval::Sample,
+    mode::{DecisionMode, Threshold},
+};
 
 #[test]
 fn assessments_only_accept_observational_assist_at_every_binding() {
@@ -158,4 +161,58 @@ proptest! {
         prop_assert_eq!(session.state().grants.active().count(), 0);
         prop_assert_eq!(session.state().operations.records().count(), 0);
     }
+}
+
+/// Each group's place in the export follows a digest over its model's text,
+/// and a request without a model counts as empty text and prints as `""`.
+#[test]
+fn an_export_orders_and_prints_its_models_as_text() {
+    let mut session = fixture();
+    let subject = Subject::Tool {
+        invocation_id: None,
+        operation_id: session.next_id(),
+        call: ToolCallBlock::new("edit", "change", json!({})),
+        cwd: "/fixture".into(),
+    };
+    let mut request = registry(point(), scripted())
+        .prepare(&mut session, &ROUTE, &subject, question())
+        .unwrap()
+        .request;
+    let mut expected = Vec::new();
+    for revision in ["v1", "v2", "v3", "v4"] {
+        let settings = shadow::Settings {
+            revision: revision.into(),
+            sample: Sample::Challenge,
+            concurrency: 1,
+            max_requests: 1,
+            timeout_ms: Millis::new(4000).unwrap(),
+            min_probability: Threshold::new(0.98).unwrap(),
+            min_confidence: Threshold::new(0.95).unwrap(),
+        };
+        request.capture = Some(Box::new(shadow::Capture {
+            settings: settings.clone(),
+            ordinal: 1,
+            input: None,
+            skipped: Some(shadow::Skip::Sensitive),
+        }));
+        for model in [None, Some("alpha"), Some("beta/2")] {
+            request.model = model.map(Into::into);
+            journal::prepare(&mut session, &request).unwrap();
+            let text = model.unwrap_or_default();
+            let place = hash(&(&settings, text, &request.config)).unwrap();
+            expected.push((place, json!([revision, text])));
+        }
+    }
+    expected.sort_by_key(|(place, _)| *place);
+
+    let groups = shadow::export(&session).unwrap();
+    let printed: Vec<_> = groups
+        .iter()
+        .map(|group| {
+            let group = serde_json::to_value(group).unwrap();
+            json!([group["settings"]["revision"], group["model"]])
+        })
+        .collect();
+    let expected: Vec<_> = expected.into_iter().map(|(_, group)| group).collect();
+    assert_eq!(printed, expected);
 }

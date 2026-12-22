@@ -6,6 +6,7 @@ use verona_provider::{
     error::{ErrorDetail, ProviderError},
     http::{HttpError, HttpStatusError},
 };
+use verona_types::ProviderRequestId;
 
 pub(super) fn invalid(reason: &'static str) -> ProviderError {
     ProviderError::InvalidRequest(ErrorDetail::new(reason))
@@ -17,9 +18,12 @@ pub(super) fn auth() -> ProviderError {
 
 // Some failed requests return HTTP 200 and a terminal candidate. Keep
 // the documented reason, never the free-form finishMessage or input.
-pub(super) fn terminal(reason: &str, request_id: Option<&str>) -> Option<ProviderError> {
+pub(super) fn terminal(
+    reason: &str,
+    request_id: Option<&ProviderRequestId>,
+) -> Option<ProviderError> {
     let detail = |message| ErrorDetail {
-        request_id: request_id.map(str::to_owned),
+        request_id: request_id.cloned(),
         code: Some(reason.to_owned()),
         ..ErrorDetail::new(message)
     };
@@ -57,7 +61,7 @@ pub(super) fn http(error: HttpError) -> ProviderError {
 pub(super) fn response(
     payload: &Value,
     rejected: Option<&HttpStatusError>,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
 ) -> ProviderError {
     // The code in a stream frame is the HTTP status the error stands for. A
     // number that is no HTTP status says nothing.

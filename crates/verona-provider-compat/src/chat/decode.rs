@@ -9,7 +9,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent as Event, StopReason, Usage},
     sse::{SseDecoder, SseEvent},
 };
-use verona_types::{BilledTokens, BlockIndex};
+use verona_types::{BilledTokens, BlockIndex, ModelId, ProviderRequestId};
 
 #[derive(Deserialize)]
 struct Chunk {
@@ -96,7 +96,7 @@ struct Slot {
 #[derive(Default)]
 pub(super) struct Decoder {
     local: Option<LocalServer>,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     response_id: Option<String>,
     started: bool,
     next: BlockIndex,
@@ -110,7 +110,7 @@ pub(super) struct Decoder {
 }
 
 impl Decoder {
-    pub(super) fn new(request_id: Option<String>, local: Option<LocalServer>) -> Self {
+    pub(super) fn new(request_id: Option<ProviderRequestId>, local: Option<LocalServer>) -> Self {
         Self {
             local,
             request_id,
@@ -370,7 +370,7 @@ impl SseDecoder for Decoder {
             self.response_id.clone_from(&chunk.id);
             events.push(Event::ResponseStart {
                 response_id: chunk.id,
-                model: chunk.model,
+                model: chunk.model.map(ModelId::from),
             });
         } else if let Some(id) = chunk.id {
             let current = self.response_id.get_or_insert_with(|| id.clone());

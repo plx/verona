@@ -18,7 +18,7 @@ use verona_provider::{
     http::{BodyError, HttpClient, HttpConfig, HttpError},
     ratelimit::{QuotaScope, TokenBudget},
 };
-use verona_types::{HttpEndpoint, endpoint::ApiRoot};
+use verona_types::{HttpEndpoint, ModelId, endpoint::ApiRoot};
 
 use crate::{
     answer::DecisionAnswer,
@@ -76,7 +76,7 @@ pub struct LocalConfig {
     /// Full HTTP(S) chat-completions endpoint, including the API mount path.
     pub endpoint: HttpEndpoint<ApiRoot>,
     /// Model ID as advertised by the server.
-    pub model: String,
+    pub model: ModelId,
     /// Optional system instruction replacing the default single-letter contract.
     #[serde(default)]
     pub system_prompt: Option<String>,
@@ -125,7 +125,7 @@ impl LocalBackend {
     /// # Errors
     /// Rejects invalid configuration and malformed prompt templates.
     pub fn new(config: LocalConfig, http: HttpClient) -> Result<Self, LocalError> {
-        if config.model.trim().is_empty() {
+        if config.model.as_str().trim().is_empty() {
             return Err(LocalError::Invalid("empty model ID"));
         }
         if !config.calibration_temperature.is_finite() || config.calibration_temperature <= 0.0 {

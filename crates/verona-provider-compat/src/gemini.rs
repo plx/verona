@@ -273,7 +273,7 @@ pub fn decode_response(
     response: HttpResponse,
     cancel: CancellationToken,
 ) -> ProviderStream {
-    let decoder = stream::Decoder::new(request, response.request_id().map(str::to_owned));
+    let decoder = stream::Decoder::new(request, response.request_id().cloned());
     let chunks = response.into_byte_stream().map_err(error::http);
     decoded_stream(decoder, chunks, cancel)
 }

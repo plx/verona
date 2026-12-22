@@ -138,7 +138,9 @@ use verona_provider::adapter::ProviderStream;
 use verona_provider::error::{ErrorDetail, EventSequenceError, ProviderError};
 use verona_provider::event::{Delta, ProviderEvent, RawEvent, StopReason, Usage};
 use verona_provider::sse::{SseDecoder, SseEvent, decoded_stream};
-use verona_types::{ANTHROPIC_NAMESPACE, BilledTokens, BlockIndex, ServerToolCallId};
+use verona_types::{
+    ANTHROPIC_NAMESPACE, BilledTokens, BlockIndex, ModelId, ProviderRequestId, ServerToolCallId,
+};
 
 use crate::error::{AnthropicErrorType, Class, classify, error_code};
 
@@ -155,7 +157,7 @@ use crate::error::{AnthropicErrorType, Class, classify, error_code};
 #[derive(Debug, Clone, Default)]
 pub struct StreamDecoder {
     /// The request id from the response headers, for errors.
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     phase: Phase,
     /// The blocks started so far, by the API's own index: the wire index,
     /// which counts unknown blocks too and is never a block index.
@@ -265,7 +267,7 @@ impl StreamDecoder {
     /// it. An `error` event's own `request_id` takes precedence when it is
     /// not empty.
     #[must_use]
-    pub fn with_request_id(mut self, request_id: Option<String>) -> Self {
+    pub fn with_request_id(mut self, request_id: Option<ProviderRequestId>) -> Self {
         self.request_id = request_id;
         self
     }
@@ -409,7 +411,7 @@ impl StreamDecoder {
         let message = start.message;
         events.push(ProviderEvent::ResponseStart {
             response_id: message.id,
-            model: message.model,
+            model: message.model.map(ModelId::from),
         });
         let mut lossless = only_known(&start.extra, &["type"])
             && only_known(&message.extra, &["type", "role"])
@@ -662,7 +664,7 @@ impl StreamDecoder {
             .get("request_id")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
-            .map(str::to_owned)
+            .map(ProviderRequestId::from)
             .or_else(|| self.request_id.clone());
         let detail = ErrorDetail {
             message: message.to_owned(),
@@ -1371,8 +1373,8 @@ mod tests {
                 "{name}"
             );
             assert_eq!(
-                streamed.model.as_deref(),
-                message["model"].as_str(),
+                streamed.model,
+                message["model"].as_str().map(ModelId::from),
                 "{name}"
             );
             let (stop, _) = stop(
@@ -1886,8 +1888,8 @@ mod tests {
         // The event's own id wins over the header's.
         let error = decode(error_event);
         assert_eq!(
-            error.detail().and_then(|d| d.request_id.as_deref()),
-            Some("req_event")
+            error.detail().and_then(|d| d.request_id.as_ref()),
+            Some(&"req_event".into())
         );
         // An empty id in the event falls back to the header's.
         let error = decode(concat!(
@@ -1896,14 +1898,14 @@ mod tests {
             "\n\n",
         ));
         assert_eq!(
-            error.detail().and_then(|d| d.request_id.as_deref()),
-            Some("req_header")
+            error.detail().and_then(|d| d.request_id.as_ref()),
+            Some(&"req_header".into())
         );
         // A cut-short body reports the header's id.
         let error = decode(STARTED);
         assert_eq!(
-            error.detail().and_then(|d| d.request_id.as_deref()),
-            Some("req_header")
+            error.detail().and_then(|d| d.request_id.as_ref()),
+            Some(&"req_header".into())
         );
     }
 

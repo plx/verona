@@ -48,8 +48,8 @@ const MODELS: [&str; 29] = [
     "claude-opus-4-6",
     "claude-sonnet-4-6",
     "claude-opus-4-5",
-    "claude-sonnet-4-5",
     "claude-haiku-4-5",
+    "claude-sonnet-4-5",
     "claude-opus-4-1",
     "claude-opus-4",
     "claude-sonnet-4",
@@ -90,8 +90,8 @@ claude-mythos-preview | Both WithMax | - | -F- | high | -
 claude-opus-4-6 | Both WithMax disable | - | -F- | high | -
 claude-sonnet-4-6 | Both WithMax disable | interleave | -F- | high | -
 claude-opus-4-5 | Manual Standard disable | interleave | PF- | high | -
-claude-sonnet-4-5 | Manual None disable | interleave | PF- | high | -
 claude-haiku-4-5 | Manual None disable | interleave | PF- | high | -
+claude-sonnet-4-5 | - | - | --- | high | -
 claude-opus-4-1 | - | - | --- | high | -
 claude-opus-4 | - | - | --- | high | -
 claude-sonnet-4 | - | - | --- | high | -

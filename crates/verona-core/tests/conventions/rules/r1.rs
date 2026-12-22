@@ -10,7 +10,8 @@
 //! [`IDS`] lists exact names and public imports. For example, `role_id`
 //! and `event_id` are ids. A generic `role` and an SSE `last_event_id`
 //! have other meanings. [`crate::ALLOWED`] enumerates the foreign rmcp
-//! session parameters and the raw journal column copied into the catalog.
+//! session parameters, the raw journal column copied into the catalog and
+//! the request id in Anthropic's error wire struct.
 //!
 //! The glossary's Types table gives the definition file for ownership and
 //! dependency checks. A macro row covers the ids generated in that file,
@@ -69,6 +70,7 @@ const IDS: &[Id] = &[
     id!(verona_types::RoleId => "role_id"),
     id!(verona_types::ToolCallId => "call_id", "tool_call_id", "tool_use_id"),
     id!(verona_types::ServerToolCallId => "server_tool_call_id"),
+    id!(verona_types::ProviderRequestId => "request_id"),
     id!(verona_model::id::SessionId => "session_id"),
     id!(verona_model::id::OperationId => "operation_id"),
     id!(verona_model::id::EventId => "event_id"),
@@ -282,6 +284,7 @@ mod tests {
 | Role | `RoleId` | `crates/verona-types/src/role.rs` | | | |
 | Call | `ToolCallId` | `crates/verona-types/src/tool_call.rs` | | | |
 | Server call | `ServerToolCallId` | `crates/verona-types/src/tool_call.rs` | | | |
+| Request | `ProviderRequestId` | `crates/verona-types/src/provider.rs` | | | |
 | Generated ids | `define_id!` | `crates/verona-model/src/id.rs` | | | #759 |
 ",
         )
@@ -378,6 +381,7 @@ mod tests {
                 role_id: Option<String>,
                 operation_id: String,
                 server_tool_call_id: String,
+                request_id: Option<&'static str>,
             }
             fn receive(event_id: &str) {}",
         ));
@@ -391,6 +395,10 @@ mod tests {
             (
                 "struct Request.server_tool_call_id",
                 "verona_types::ServerToolCallId",
+            ),
+            (
+                "struct Request.request_id",
+                "verona_types::ProviderRequestId",
             ),
             ("fn receive.event_id", "verona_model::id::EventId"),
         ];
@@ -410,6 +418,7 @@ mod tests {
                 role: String, last_event_id: Option<String>,
                 role_id: Option<RoleId>, operation_id: OperationId,
                 server_tool_call_id: ServerToolCallId,
+                request_id: Option<ProviderRequestId>, response_id: String,
                 model: ModelId, models: Vec<String>, model_name: String,
                 provider: Option<ProviderId>,
             }

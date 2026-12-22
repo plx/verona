@@ -47,8 +47,8 @@ use verona_provider::{
     sse::{SseDecoder, SseEvent, decoded_stream},
 };
 use verona_types::{
-    AdapterId, BilledTokens, BindingNamespace, BlockIndex, OPENAI_ADAPTER, ServerToolCallId,
-    SummaryPartIndex,
+    AdapterId, BilledTokens, BindingNamespace, BlockIndex, ModelId, OPENAI_ADAPTER,
+    ProviderRequestId, ServerToolCallId, SummaryPartIndex,
 };
 
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
@@ -64,7 +64,7 @@ enum Phase {
 #[derive(Debug, Default)]
 pub struct StreamDecoder {
     adapter: Option<AdapterId>,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     response_id: Option<String>,
     terminal_failure: Option<ProviderError>,
     phase: Phase,
@@ -157,7 +157,7 @@ impl StreamDecoder {
 
     /// Attach the HTTP request identifier to transport and protocol errors.
     #[must_use]
-    pub fn with_request_id(mut self, request_id: Option<String>) -> Self {
+    pub fn with_request_id(mut self, request_id: Option<ProviderRequestId>) -> Self {
         self.request_id = request_id;
         self
     }
@@ -287,7 +287,7 @@ impl StreamDecoder {
             self.response_id = Some(id.to_owned());
             events.push(ProviderEvent::ResponseStart {
                 response_id: Some(id.into()),
-                model: response["model"].as_str().map(str::to_owned),
+                model: response["model"].as_str().map(ModelId::from),
             });
         } else if let Some(result) = self.apply(kind, &data, &mut events) {
             result.map_err(|err| self.malformed(format!("{kind}: {err}")))?;
