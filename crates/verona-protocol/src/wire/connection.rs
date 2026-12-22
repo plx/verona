@@ -46,7 +46,7 @@ struct Attaching<'a, S> {
     /// Frames whose session is opening.
     opening: FuturesUnordered<BoxFuture<'a, Attached<'a, S>>>,
     /// Frames whose subscription is being set up. Subscriptions take effect
-    /// in the order they were requested, and no new frame is read until then.
+    /// in the order they started, and no new frame is read until then.
     following: FuturesOrdered<BoxFuture<'a, Attached<'a, S>>>,
 }
 
@@ -173,12 +173,12 @@ impl<E: WireEngine> Connection<'_, E> {
 }
 
 /// Serves JSON-RPC until the peer closes its input, then finishes the opens
-/// still in flight so each gets its reply. Replies and event frames share one
-/// flushed writer. Dropping this future releases its subscriptions and
-/// cancels those opens.
+/// still in flight, and the rest of their frames, so each gets its reply.
+/// Replies and event frames share one flushed writer. Dropping this future
+/// releases its subscriptions and cancels those opens.
 ///
 /// A subscribe reads the journal. Until it is ready, the connection reads no
-/// further frame, so requests apply in the order the client sent them. Other
+/// further frame, so a later request finds the session attached. Other
 /// subscriptions keep delivering meanwhile.
 ///
 /// # Errors
@@ -211,7 +211,8 @@ pub async fn serve<E: WireEngine>(
         let frame = tokio::select! {
             item = input.next(), if parked.attaching.following.is_empty() => match item {
                 None => {
-                    // Each open the client sent still gets its reply.
+                    // Each open the client sent still gets its reply, and so
+                    // does a subscribe that waited for one.
                     while let Some(attached) = parked.attaching.next().await {
                         let step = connection.resume(attached);
                         if let Some(frame) = parked.advance(&mut connection, step) {

@@ -781,6 +781,35 @@ mod blocking_tests {
             Some(&"blocking store work ran on an async worker; run it in spawn_blocking")
         );
     }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_replay_may_not_run_on_an_async_worker() {
+        use super::*;
+        use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
+
+        type Replay = fn(&SessionReader) -> Result<(), ApiError>;
+        let journal = Arc::new(SqliteJournal::open_in_memory().unwrap());
+        let env = SessionEnv::new(journal, Arc::new(MemoryObjectStore::new()));
+        let session = Session::create(env).unwrap();
+        let replays: [Replay; 5] = [
+            |reader| reader.state().map(drop),
+            |reader| reader.state_at(Seq::new(1)).map(drop),
+            |reader| reader.events(Seq::ZERO, Seq::new(1)).map(drop),
+            |reader| reader.transcript(Seq::ZERO, Seq::new(1)).map(drop),
+            |reader| reader.usage().map(drop),
+        ];
+        for replay in replays {
+            let reader = session.reader();
+            reader.offload(replay).await.unwrap();
+            let check = tokio::spawn(async move { replay(&reader) });
+            let panic = check.await.unwrap_err().into_panic();
+            assert_eq!(
+                panic.downcast_ref::<&str>(),
+                Some(&"blocking store work ran on an async worker; run it in spawn_blocking")
+            );
+        }
+    }
 }
 
 #[cfg(test)]

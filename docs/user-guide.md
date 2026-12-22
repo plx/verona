@@ -886,9 +886,9 @@ budget, send a request or store a new invocation.
 
 Treat the body and its source map as private session data.
 
-This read and the ones in the next two sections block while they replay the
-session. In async code, pass the read to `SessionReader::offload`, which runs
-it on a blocking thread. A debug build panics if a replay runs on an async
+This read and the other `SessionReader` reads in this guide block while they
+use the store. In async code, pass the read to `SessionReader::offload`, which
+runs it on a blocking thread. A debug build panics if a replay runs on an async
 worker. `SessionReader::subscribe` is async and reads on blocking threads
 itself.
 
