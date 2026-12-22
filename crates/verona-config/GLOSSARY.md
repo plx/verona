@@ -32,6 +32,9 @@ Shared terms and the Types table are in the
   Owners read a section by its spec with `Config::section`, or with
   `Config::get_section` when the type implements the `Section` trait, as
   `CredentialsConfig` does. `SectionSpec::key` names a key under a section.
+  Its `SectionScope` says which layers it takes effect from: `Any`,
+  `Trusted` (the project and local files only in a trusted checkout) or
+  `HostOnly`.
 - **Profile**: a table under `[profiles.<name>]` that a layer applies after
   its own keys. A `profile=<name>` flag, `Loader::profile` or
   `VERONA_PROFILE` selects it, in that order of precedence

@@ -183,3 +183,23 @@ fn a_stored_permit_decodes_and_encodes_byte_for_byte() {
     assert_eq!(permit.name.as_str(), "café");
     assert_eq!(serde_json::to_string(&permit).unwrap(), stored);
 }
+
+#[test]
+fn a_stored_permit_whose_rule_has_an_unknown_field_is_not_read() {
+    let permit = |rule: &str| {
+        serde_json::from_str::<Permit>(&format!(
+            concat!(
+                r#"{{"type":"verona_skill_activation","name":"example","#,
+                r#""manifest":"/skills/example/SKILL.md","manual_ref":"{}","#,
+                r#""activation":"ent_0123456789012345678901234567890f","rules":[{}]}}"#,
+            ),
+            ObjectRef::of(b"manual"),
+            rule
+        ))
+    };
+    permit(r#"{"effect":"allow","tool":{"name":"shell"}}"#).unwrap();
+    let error = permit(r#"{"effect":"allow","tool":{"name":"shell"},"until":"2027-01-01"}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("unknown field `until`"), "{error}");
+}

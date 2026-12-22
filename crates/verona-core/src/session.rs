@@ -832,8 +832,9 @@ impl Session {
 }
 
 /// Keeps the latest epoch record. The reducer keeps only the epoch's id, and
-/// preparing an invocation needs its preamble reference (spec 4.3).
-pub(crate) fn track_epoch(epoch: &mut Option<Epoch>, event: &AnyEvent) {
+/// preparing an invocation needs its preamble reference (spec 4.3). Call it
+/// for each event of a replay, in order.
+pub fn track_epoch(epoch: &mut Option<Epoch>, event: &AnyEvent) {
     let JournalEvent::Known(event) = event else {
         return;
     };
