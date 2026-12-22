@@ -9,8 +9,9 @@ Shared terms and the Types table are in the
   `CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/AGENTS.md` and
   `CLAUDE.local.md` (`CLAUDE_PROJECT_FILES`,
   `crates/verona-instructions/src/layouts.rs`). While the `codex` source is
-  on, a nonblank `AGENTS.override.md` replaces `AGENTS.md`. Both sources are
-  on by default (`HarnessSources`).
+  on, an `AGENTS.override.md` replaces `AGENTS.md` unless it is blank. One
+  that cannot be read still replaces it and is reported as skipped. Both
+  sources are on by default (`HarnessSources`).
 - **Instruction scope**: `InstructionScope`
   (`crates/verona-instructions/src/discover.rs`), `user` (a user
   configuration directory) or `project` (a directory from the project root
