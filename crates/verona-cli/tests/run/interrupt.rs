@@ -1,8 +1,11 @@
 //! Ctrl-C while a command starts, before any turn runs (#1181).
 //!
-//! No test depends on how soon Verona handles the signal. A test that cannot
-//! see that Verona has reached the wait it is about sends the signal after a
-//! short sleep, and an earlier Ctrl-C passes too.
+//! No test depends on how soon Verona starts. Each one first waits for a sign
+//! that Ctrl-C already has the effect that the test expects. If Verona may
+//! still be short of the wait that the test is about, the test also sleeps for
+//! a moment, and it passes if the signal comes too early all the same. The
+//! tightest limit on handling the signal is the sandbox probe's own deadline
+//! of 5 seconds.
 
 use super::{
     Fixture, Mock, MockServer, ResponseTemplate,
@@ -264,11 +267,20 @@ async fn ctrl_c_ends_a_run_that_waits_for_another_session_to_start() {
     let lock = start_lock(&fixture.root.join("home")).expect("a session has started");
     let lock = fs::File::open(lock).expect("open the start lock");
     lock.lock().expect("hold the start lock");
-    let child = fixture
-        .command(&model.uri())
-        .arg("Hello.")
+    // Verona handles Ctrl-C by the time it runs the helper.
+    let helper = fixture.root.join("helper");
+    let prints_key = format!("{}; echo fixture-only-key", record_pid(&helper));
+    configure(
+        &fixture,
+        &format!(
+            "[credentials.anthropic]\nhelper={}\n",
+            json!(["sh", "-c", prints_key])
+        ),
+    );
+    let child = keyless(&fixture, &["run", "Hello."])
         .spawn()
         .expect("start verona");
+    recorded_group(&helper).await;
     sleep(Duration::from_secs(1)).await;
     signal(&child, "-INT");
     assert_interrupted(&finish(child).await);
@@ -335,13 +347,26 @@ async fn ctrl_c_ends_a_command_whose_report_nobody_reads() {
 
 #[tokio::test]
 async fn ctrl_c_ends_a_run_that_waits_for_its_prompt() {
+    // A shell starts a background job, such as `just ci &`, with SIGINT
+    // ignored, and Verona would inherit that. This gives the signal its
+    // default action back, says so and becomes Verona.
+    const FOREGROUND: &str = r#"
+import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.write(1, b"!")
+os.execv(sys.argv[1], sys.argv[1:])
+"#;
     let fixture = Fixture::new();
     let mut child = fixture
-        .command(NOWHERE)
-        .arg("-")
+        .process(NOWHERE, std::ffi::OsStr::new("python3"))
+        .args(["-c", FOREGROUND, env!("CARGO_BIN_EXE_verona"), "run", "-"])
         .spawn()
         .expect("start verona");
     let input = child.stdin.take();
+    timeout(DEADLINE, child.stdout.as_mut().expect("piped").read_u8())
+        .await
+        .expect("SIGINT gets its default action")
+        .expect("read the mark");
     sleep(Duration::from_millis(500)).await;
     signal(&child, "-INT");
     let output = finish(child).await;
@@ -354,9 +379,11 @@ async fn ctrl_c_ends_a_run_that_asks_whether_to_trust_the_checkout() {
     // Runs the command on a terminal of its own, types Ctrl-C at the question
     // and exits with the signal that ended the command.
     const TERMINAL: &str = r#"
-import os, pty, sys
+import os, pty, signal, sys
 child, terminal = pty.fork()
 if child == 0:
+    # As in the test above.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     os.execv(sys.argv[1], sys.argv[1:])
 seen = b""
 while b"Trust this checkout" not in seen:

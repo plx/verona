@@ -31,7 +31,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use futures::{StreamExt, stream, stream::BoxStream};
+use futures::{FutureExt, StreamExt, stream, stream::BoxStream};
 use tokio::runtime::{Builder, Runtime};
 
 use crate::Exit;
@@ -41,7 +41,8 @@ static BUILT: AtomicBool = AtomicBool::new(false);
 
 /// The longest that Ctrl-C waits for a step that resolves credentials. The
 /// step can be refreshing an OAuth token. That request takes at most 20
-/// seconds, and then the new token has to be stored.
+/// seconds, and then the new token has to be stored. A slow refresh for
+/// another provider that the step starts after Ctrl-C can still be cut off.
 const REFRESH_GRACE: Duration = Duration::from_secs(30);
 
 /// The longest that a runtime stopped by Ctrl-C waits for its tasks to be
@@ -211,14 +212,28 @@ impl Interrupt {
         &mut self,
         step: impl Future<Output = Result<T>>,
     ) -> Result<Option<T>> {
-        tokio::select! {
-            biased;
-            output = step => return output.map(Some),
-            () = self.pressed() => {}
+        if let Some(output) = self.unless_pressed(step).await {
+            return output.map(Some);
         }
         verona_process::stop_runs();
         self.grace = Some(STOP_GRACE);
         Ok(None)
+    }
+
+    /// Waits for `step`, or returns `None` when Ctrl-C comes first. After a
+    /// Ctrl-C that came before this call, `step` does not start. A prompt, for
+    /// example, is then not submitted.
+    async fn unless_pressed<T>(&mut self, step: impl Future<Output = T>) -> Option<T> {
+        if self.pressed().now_or_never().is_some() {
+            return None;
+        }
+        tokio::select! {
+            // If `step` ends as Ctrl-C comes, its output counts. The next wait
+            // sees Ctrl-C, so a turn that has just started is interrupted.
+            biased;
+            output = step => Some(output),
+            () = self.pressed() => None,
+        }
     }
 
     /// Runs `step`, which resolves credentials, on a blocking thread. Returns
@@ -309,8 +324,8 @@ mod tests {
         assert!(second.to_string().contains("already built"), "{second}");
     }
 
-    // These tests call `settle`, because `resolving` and `until` shut down
-    // `verona_process::run` for the rest of the process.
+    // These tests call `unless_pressed` and `settle`, because `until` and
+    // `resolving` shut down `verona_process::run` for the rest of the process.
 
     /// How long a stopped step is waited for, on a clock that skips ahead.
     async fn settling(
@@ -320,6 +335,22 @@ mod tests {
         let start = tokio::time::Instant::now();
         Interrupt::on(presses).settle(step).await;
         start.elapsed()
+    }
+
+    #[tokio::test]
+    async fn a_step_does_not_start_after_a_press_that_no_wait_has_seen() {
+        let press = stream::iter([()]).chain(stream::pending());
+        let mut interrupt = Interrupt::on(press);
+        let mut started = false;
+        assert!(
+            interrupt
+                .unless_pressed(async { started = true })
+                .await
+                .is_none()
+        );
+        assert!(!started);
+        // That used the press up.
+        assert_eq!(interrupt.unless_pressed(async { 1 }).await, Some(1));
     }
 
     #[tokio::test(start_paused = true)]
