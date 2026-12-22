@@ -12,6 +12,7 @@ use std::{
     io::{self, Write},
     path::Path,
 };
+use verona_catalog::refresh::{CatalogCache, Loaded};
 use verona_config::{
     load::{Config, ConfigError, WarningKind},
     paths::StorageLayout,
@@ -423,11 +424,22 @@ fn check_roles(
             None,
         );
     }
-    let catalog = match verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
+    let loaded = CatalogCache::new(layout.cache_dir())
         .load()
-        .map_err(anyhow::Error::from)
-        .and_then(|loaded| chat.catalog(loaded.catalog))
-    {
+        .map_err(anyhow::Error::from);
+    if let Ok(loaded) = &loaded {
+        let (status, fix) = match loaded.passed_over {
+            Some(_) => (
+                Status::Warning,
+                Some("Run `verona models refresh` to replace the saved catalog."),
+            ),
+            None => (Status::Ok, None),
+        };
+        let in_use = settings::catalog::in_use(loaded);
+        report.add("catalog", status, format!("Using {in_use}."), fix);
+    }
+    let refreshable = loaded.as_ref().is_ok_and(Loaded::has_saved);
+    let catalog = match loaded.and_then(|loaded| chat.catalog(loaded.catalog)) {
         Ok(loaded) => RoleProviders::new(loaded),
         Err(err) => {
             report.failed(
@@ -451,11 +463,16 @@ fn check_roles(
                 ),
                 None,
             ),
-            Err(err) => report.failed(
-                name,
-                err,
-                "Check the provider credentials, model preferences and role requirements.",
-            ),
+            Err(err) => {
+                let mut fix =
+                    "Check the provider credentials, model preferences and role requirements."
+                        .to_owned();
+                let reasons = err.trace().skipped().map(|(_, _, reason)| reason);
+                if let Some(advice) = settings::catalog::refresh_advice(refreshable, reasons) {
+                    fix = format!("{fix} {advice}.");
+                }
+                report.failed(name, err, &fix);
+            }
         }
     }
 }

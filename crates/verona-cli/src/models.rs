@@ -11,7 +11,7 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Write, path::PathBuf};
-use verona_catalog::refresh::CatalogCache;
+use verona_catalog::refresh::{CatalogCache, Loaded};
 use verona_config::{
     layer::KeyPath,
     load::Config,
@@ -23,7 +23,9 @@ use verona_roles::{
     prefs::{PreferenceSource, PrioritySource, Settings},
     resolve::{Resolution, ResolveError, Resolver, ResolverInput, Trace, TraceStep},
 };
-use verona_types::{HttpEndpoint, ModelId, ProviderId, RoleId, endpoint::LocalApiRoot};
+use verona_types::{
+    HttpEndpoint, ModelId, ProviderId, RoleId, endpoint::LocalApiRoot, error::ErrorChain,
+};
 
 /// Options for catalog and role inspection.
 #[derive(Debug, Args)]
@@ -90,29 +92,16 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
     {
         return refresh(&layout?, source, *if_older_than, args.json, out);
     }
-    let catalog = match layout {
-        Ok(layout) => CatalogCache::new(layout.cache_dir()).load()?.catalog,
-        Err(_) if matches!(args.view, View::List) => verona_catalog::snapshot::bundled()?,
+    let loaded = match layout {
+        Ok(layout) => CatalogCache::new(layout.cache_dir()).load()?,
+        Err(_) if matches!(args.view, View::List) => Loaded::bundled()?,
         Err(error) => return Err(error.into()),
     };
+    let in_use = InUse::new(&loaded);
     if matches!(args.view, View::List) {
-        if args.json {
-            write_json(
-                out,
-                &json!({"models": catalog.models().collect::<Vec<_>>() }),
-            )?;
-        } else {
-            for model in catalog.models() {
-                writeln!(
-                    out,
-                    "{}/{}  {}  ({} context, {} output tokens)",
-                    model.provider, model.id, model.name, model.context_window, model.output_limit
-                )?;
-            }
-        }
-        return Ok(Exit::Success);
+        return list(&loaded, &in_use, args.json, out);
     }
-    let (config, providers, roles) = match load(args, catalog) {
+    let (config, providers, roles) = match load(args, loaded) {
         Ok(settings) => settings,
         Err(error) if args.json => {
             write_json(out, &json!({"error":format!("{error:#}")}))?;
@@ -120,9 +109,12 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
         }
         Err(error) => return Err(error),
     };
+    if !args.json {
+        in_use.print();
+    }
     let resolver = Resolver::new(&roles, &providers, &providers.registry);
     if let View::Resolve { role, explain } = &args.view {
-        let (selection, trace) = evaluate(resolver.resolve(role));
+        let (selection, trace) = evaluate(resolver.resolve(role), providers.refreshable);
         let prefs = if *explain {
             trace_sources(&config, &roles, &trace)
         } else {
@@ -136,6 +128,7 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
         if args.json {
             let mut value = serde_json::to_value(&selection)?;
             value["role"] = json!(role);
+            value["catalog"] = in_use.json;
             if *explain {
                 value["trace"] = json!(trace);
                 value["sources"] = json!(prefs);
@@ -155,7 +148,7 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
 
     let mut choices = BTreeMap::new();
     for (role, definition) in &roles.roles {
-        let (choice, _) = evaluate(resolver.resolve(role));
+        let (choice, _) = evaluate(resolver.resolve(role), providers.refreshable);
         if !args.json {
             choice.write(out, role)?;
             if !definition.description.is_empty() {
@@ -171,9 +164,61 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
     add_sources(&mut sources, &config, &ROLES.path());
     add_sources(&mut sources, &config, &PROVIDERS.path());
     if args.json {
-        write_json(out, &json!({"roles":choices,"sources":sources}))?;
+        write_json(
+            out,
+            &json!({"roles":choices,"sources":sources,"catalog":in_use.json}),
+        )?;
     } else {
         write_sources(out, &sources)?;
+    }
+    Ok(Exit::Success)
+}
+
+/// Which catalog an answer is based on, as text and for the JSON answer.
+struct InUse {
+    text: String,
+    json: Value,
+}
+
+impl InUse {
+    fn new(loaded: &Loaded) -> Self {
+        let passed_over = loaded.passed_over.as_ref();
+        Self {
+            text: settings::catalog::in_use(loaded),
+            json: json!({
+                "source": loaded.source,
+                "passed_over": passed_over.map(|reason| ErrorChain::new(reason).to_string()),
+            }),
+        }
+    }
+
+    /// Says it beside a text answer. Call it once the settings have loaded: if
+    /// they do not load, the error stands alone on standard error.
+    #[expect(
+        clippy::print_stderr,
+        reason = "stdout holds only the answer, which scripts read"
+    )]
+    fn print(&self) {
+        eprintln!("verona models: using {}", self.text);
+    }
+}
+
+fn list(loaded: &Loaded, in_use: &InUse, json_output: bool, out: &mut impl Write) -> Result<Exit> {
+    let models = loaded.catalog.models();
+    if json_output {
+        write_json(
+            out,
+            &json!({"models": models.collect::<Vec<_>>(), "catalog": in_use.json}),
+        )?;
+    } else {
+        in_use.print();
+        for model in models {
+            writeln!(
+                out,
+                "{}/{}  {}  ({} context, {} output tokens)",
+                model.provider, model.id, model.name, model.context_window, model.output_limit
+            )?;
+        }
     }
     Ok(Exit::Success)
 }
@@ -229,17 +274,15 @@ fn refresh(
     Ok(Exit::Success)
 }
 
-fn load(
-    args: &ModelsArgs,
-    catalog: verona_catalog::model::Catalog,
-) -> Result<(Config, HeadlessProviders, ResolverInput)> {
+fn load(args: &ModelsArgs, loaded: Loaded) -> Result<(Config, HeadlessProviders, ResolverInput)> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
     let (config, host) = settings::load(&cwd, &StorageLayout::from_env()?, &args.config)?;
     let roles = load_roles(&config)?.input;
     let chat = settings::providers::chat::Clients::load(&host)?;
+    let refreshable = loaded.has_saved();
     Ok((
         config,
-        HeadlessProviders::load(&host, chat.catalog(catalog)?, &chat)?,
+        HeadlessProviders::load(&host, chat.catalog(loaded.catalog)?, refreshable, &chat)?,
         roles,
     ))
 }
@@ -285,7 +328,7 @@ impl Choice {
     }
 }
 
-fn evaluate(result: Result<Resolution, ResolveError>) -> (Choice, Trace) {
+fn evaluate(result: Result<Resolution, ResolveError>, refreshable: bool) -> (Choice, Trace) {
     match result {
         Ok(choice) => (
             Choice::Selected {
@@ -296,12 +339,15 @@ fn evaluate(result: Result<Resolution, ResolveError>) -> (Choice, Trace) {
             },
             choice.trace,
         ),
-        Err(err) => (
-            Choice::Unavailable {
-                error: err.to_string(),
-            },
-            err.trace().clone(),
-        ),
+        Err(err) => {
+            let mut error = err.to_string();
+            let reasons = err.trace().skipped().map(|(_, _, reason)| reason);
+            if let Some(advice) = settings::catalog::refresh_advice(refreshable, reasons) {
+                error.push_str("; ");
+                error.push_str(advice);
+            }
+            (Choice::Unavailable { error }, err.trace().clone())
+        }
     }
 }
 

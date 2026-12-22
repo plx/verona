@@ -1,5 +1,6 @@
 //! Shared project and host configuration for run, doctor and config (#293).
 
+pub(crate) mod catalog;
 pub(crate) mod providers;
 
 use crate::args::ConfigOverride;
