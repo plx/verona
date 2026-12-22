@@ -7,7 +7,7 @@ Responses also use.
 
 - A change that lowers any canonical request to different bytes bumps the
   version in `adapter_info` (`src/lower.rs`). Azure builds its version from
-  it, but Open Responses reports a fixed `open-responses-v1`
+  it, but Open Responses reports a fixed `open-responses-v2`
   (`crates/verona-provider-compat/src/responses.rs`), so the PR bumps that
   too. The insta snapshots in `src/lower/snapshots/` show the change.
   ([spec 13.2](../../docs/spec/data-model.md#132-lowering-contract))

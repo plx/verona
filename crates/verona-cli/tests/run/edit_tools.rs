@@ -2,7 +2,7 @@
 
 use super::{
     Fixture, Mock, MockServer, ResponseTemplate, Value, json, method, path, response,
-    responses_reply,
+    responses_reply, responses_server,
 };
 
 fn assert_edit_choice(body: &Value, style: &str) {
@@ -78,7 +78,7 @@ async fn run_gpt(fixture: &Fixture, server: &MockServer) {
 #[tokio::test]
 async fn responses_patches_obey_file_protection_and_record_the_selected_tool() {
     for target in ["created.txt", ".git/config"] {
-        let server = MockServer::start().await;
+        let server = responses_server().await;
         let fixture = Fixture::new();
         let patch = format!(
             "*** Begin Patch\n*** Add File: first.txt\n+first\n*** Add File: {target}\n+second\n*** End Patch"
@@ -176,7 +176,7 @@ async fn anthropic_uses_exact_editing_and_accepts_a_family_override() {
 #[tokio::test]
 async fn reading_then_replacing_a_file_with_a_directory_checks_every_patch_target() {
     for (target, allowed) in [("entry/child", true), ("entry/.git/config", false)] {
-        let server = MockServer::start().await;
+        let server = responses_server().await;
         let fixture = Fixture::new();
         std::fs::write(fixture.root.join("entry"), "old").unwrap();
         let patch = format!(

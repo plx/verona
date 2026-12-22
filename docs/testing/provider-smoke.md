@@ -33,7 +33,9 @@ It starts disabled. Pushes and pull requests only run the offline tests.
 4. After the run, clear the windows and disable the switch. To approve a
    later run, check the terms again and issue fresh windows.
 
-Each provider gets two independent synthetic requests at most. There are
+Each provider gets two independent synthetic requests at most. OpenAI's
+second request is the second turn of a session, so it also checks that the
+API accepts an earlier answer. The answer in it is fixed. There are
 no redirects or retries. Each request has a 20-second deadline, a 1,024-byte
 JSON budget and a 128 KiB response ceiling. The expiry is checked before
 each dispatch. Text requests cap generation at 128 tokens. Decisions
