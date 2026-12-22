@@ -121,9 +121,10 @@ before they ask for review.
   ([Error messages and chains](GLOSSARY.md#error-messages-and-chains))
 - A library crate's public functions return a `thiserror` type, not
   `anyhow::Error`, `String` or `&'static str`. `anyhow` is for `verona-cli`
-  only. Today `verona-checkpoint` and `verona-mcp` use `anyhow`, and
-  `verona-hooks` returns strings.
-  ([#790](https://github.com/plx/verona/issues/790))
+  only, which the `[bans]` list in [deny.toml](deny.toml) enforces. Today
+  `verona-hooks` and `verona-skills` return strings.
+  ([AGENTS.md](AGENTS.md#working-agreement),
+  [#790](https://github.com/plx/verona/issues/790))
 
 ## Async code
 

@@ -18,12 +18,11 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Result, ensure};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use verona_tools_fs::ignore::DEFAULT_AGENT_IGNORE_FILE;
 use verona_types::layout::GIT_MARKER;
 
-use super::{CheckpointPath, GitCheckpoints, metadata, tree};
+use super::{CheckpointError, CheckpointPath, GitCheckpoints, metadata, tree};
 
 pub(super) struct Selection {
     pub(super) files: BTreeMap<CheckpointPath, u32>,
@@ -32,7 +31,7 @@ pub(super) struct Selection {
 }
 
 impl GitCheckpoints {
-    pub(super) fn select(&self, record_exclusions: bool) -> Result<Selection> {
+    pub(super) fn select(&self, record_exclusions: bool) -> Result<Selection, CheckpointError> {
         let exclude = patterns(&self.root, DEFAULT_AGENT_IGNORE_FILE)?;
         let include = patterns(&self.root, ".worktreeinclude")?;
         let git = metadata(&self.root.join(GIT_MARKER))?.is_some();
@@ -77,11 +76,9 @@ impl GitCheckpoints {
                 // A Git link belongs to the nested checkout.
                 continue;
             }
-            ensure!(
-                meta.is_file() || meta.is_symlink(),
-                "unsupported checkpoint file {}",
-                path.display()
-            );
+            if !meta.is_file() && !meta.is_symlink() {
+                return Err(CheckpointError::UnsupportedFile { path: path.into() });
+            }
             if !tracked.contains(&path) && meta.len() > self.limit {
                 selected.skipped.push(path);
             } else {
@@ -91,7 +88,11 @@ impl GitCheckpoints {
         Ok(selected)
     }
 
-    fn paths(&self, checkout: bool, flags: &[&str]) -> Result<BTreeSet<CheckpointPath>> {
+    fn paths(
+        &self,
+        checkout: bool,
+        flags: &[&str],
+    ) -> Result<BTreeSet<CheckpointPath>, CheckpointError> {
         let mut command = tree::git(&self.root);
         if !checkout {
             // Don't discover a containing checkout when the supplied root
@@ -111,7 +112,7 @@ impl GitCheckpoints {
 
     // A tracked directory might since have been replaced with a symlink.
     // Never open an old index path through it or through a nested checkout.
-    pub(super) fn plain_parents(&self, relative: &Path) -> Result<bool> {
+    pub(super) fn plain_parents(&self, relative: &Path) -> Result<bool, CheckpointError> {
         let mut parent = self.root.clone();
         let mut parts = relative.iter().peekable();
         while let Some(name) = parts.next() {
@@ -129,11 +130,13 @@ impl GitCheckpoints {
     }
 }
 
-fn patterns(root: &Path, name: &str) -> Result<Gitignore> {
+fn patterns(root: &Path, name: &'static str) -> Result<Gitignore, CheckpointError> {
     let path = root.join(name);
     let mut builder = GitignoreBuilder::new(root);
     if let Some(meta) = metadata(&path)? {
-        ensure!(meta.is_file(), "expected a regular {name} file");
+        if !meta.is_file() {
+            return Err(CheckpointError::IgnoreFile { name });
+        }
         if let Some(error) = builder.add(&path) {
             return Err(error.into());
         }

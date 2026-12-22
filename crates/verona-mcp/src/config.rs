@@ -9,22 +9,21 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use tokio::sync::watch;
 use verona_config::{
     layer::{KeyPath, Layer, Origin},
-    load::Config,
+    load::{Config, ConfigError},
     schema::MCP,
 };
 use verona_credentials::environment::SecretEnvironment;
 use verona_tools::{
     context::ToolContext,
-    registry::{ToolOrigin, ToolRegistry},
+    registry::{RegistryError, ToolOrigin, ToolRegistry},
     result::{ToolError, ToolResult},
-    source::{SourceListing, SourceTrust, ToolSource},
+    source::{SourceError, SourceListing, SourceTrust, ToolSource},
     tool::ToolDefinition,
 };
 use verona_types::{ByteSize, layout::PROJECT_MCP_MANIFEST};
@@ -91,6 +90,67 @@ impl std::fmt::Debug for Servers {
     }
 }
 
+/// Why the configured servers could not be discovered or attached. Messages
+/// name a file, a setting or a server, never a declaration's values.
+#[derive(Debug, thiserror::Error)]
+pub enum ServersError {
+    /// The project manifest or the Claude state file could not be used.
+    #[error("reading MCP manifest {}", path.display())]
+    Manifest {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong with it.
+        source: ManifestError,
+    },
+    /// The settings that may start a process could not be rebuilt.
+    #[error(transparent)]
+    Settings(#[from] ConfigError),
+    /// The native settings could not be merged with the imported servers.
+    #[error(transparent)]
+    Merge(#[from] ServerError),
+    /// An enabled server's URL is invalid.
+    #[error("invalid MCP server setting {key}")]
+    Url {
+        /// The URL's key in the settings or in the imported file.
+        key: KeyPath,
+        /// The rule that the URL breaks.
+        source: InvalidEndpoint,
+    },
+    /// An enabled server's declaration is invalid.
+    #[error("invalid MCP server {name}")]
+    Server {
+        /// The server's name.
+        name: String,
+        /// What is wrong with the declaration.
+        source: ServerError,
+    },
+    /// The server did not start or did not complete the handshake.
+    #[error("starting MCP server {name}")]
+    Start {
+        /// The server's name.
+        name: String,
+        /// Why no connection was made.
+        source: ToolError,
+    },
+    /// The server started, but its catalogue could not be listed or the
+    /// registry rejected it.
+    #[error("starting MCP server {name}")]
+    Catalogue {
+        /// The server's name.
+        name: String,
+        /// Why its tools were not attached.
+        source: SourceError,
+    },
+    /// The server did not start and list its tools before the deadline.
+    #[error("MCP server {name} timed out")]
+    TimedOut {
+        /// The server's name.
+        name: String,
+        /// The deadline that passed.
+        source: tokio::time::error::Elapsed,
+    },
+}
+
 struct Server {
     endpoint: Endpoint,
     env: BTreeMap<String, String>,
@@ -143,17 +203,21 @@ impl Servers {
         claude_project: bool,
         claude_state: Option<&Path>,
         secrets: &SecretEnvironment,
-    ) -> Result<Self> {
+    ) -> Result<Self, ServersError> {
+        let unreadable = |path: &Path, source| ServersError::Manifest {
+            path: path.to_owned(),
+            source,
+        };
         let state = if let Some(path) = claude_state {
             read_claude_state(path, root)
-                .with_context(|| reading(path))?
+                .map_err(|error| unreadable(path, error))?
                 .map(|declarations| (path, declarations))
         } else {
             None
         };
         let project = if claude_project && config.workspace_trusted() {
             let path = root.join(PROJECT_MCP_MANIFEST);
-            read_project_manifest(&path).with_context(|| reading(&path))?
+            read_project_manifest(&path).map_err(|error| unreadable(&path, error))?
         } else {
             None
         };
@@ -167,22 +231,21 @@ impl Servers {
         let mut servers = BTreeMap::new();
         for (name, entry) in entries {
             let entry = entry?;
-            let result = entry.resolve(&name, secrets);
-            let url_error = matches!(result, Err(ServerError::Endpoint(_)));
-            if let Some(server) = result.with_context(|| {
-                if url_error {
+            match entry.resolve(&name, secrets) {
+                Ok(Some(server)) => {
+                    servers.insert(name, server);
+                }
+                Ok(None) => {}
+                Err(ServerError::Endpoint(source)) => {
                     let key = match entry.source {
                         ServerSource::Native => MCP.key(["servers", &name, "url"]),
                         ServerSource::Project | ServerSource::ClaudeState => {
                             KeyPath::new(["mcpServers", &name, "url"])
                         }
                     };
-                    format!("invalid MCP server setting {key}")
-                } else {
-                    format!("invalid MCP server {name}")
+                    return Err(ServersError::Url { key, source });
                 }
-            })? {
-                servers.insert(name, server);
+                Err(source) => return Err(ServersError::Server { name, source }),
             }
         }
         Ok(Self(servers))
@@ -202,7 +265,7 @@ impl Servers {
         host_dir: &Path,
         claude_project: bool,
         claude_state: Option<&Path>,
-    ) -> Result<Inspection, verona_config::load::ConfigError> {
+    ) -> Result<Inspection, ConfigError> {
         let mut state_entries = None;
         let state = if let Some(path) = claude_state {
             read_claude_state(path, root).map(|state| {
@@ -262,7 +325,11 @@ impl Servers {
     ///
     /// # Errors
     /// Reports a server that could not start or whose catalogue the registry rejected.
-    pub async fn attach(self, registry: &mut ToolRegistry, timeout: Duration) -> Result<()> {
+    pub async fn attach(
+        self,
+        registry: &mut ToolRegistry,
+        timeout: Duration,
+    ) -> Result<(), ServersError> {
         if self.0.is_empty() {
             return Ok(());
         }
@@ -275,20 +342,29 @@ impl Servers {
                     timeout,
                     server.env,
                 )
-                .await?;
+                .await
+                .map_err(|source| ServersError::Start {
+                    name: name.clone(),
+                    source,
+                })?;
                 let filtered = Arc::new(Filtered {
                     source,
                     filter: server.filter,
                 });
                 staged
                     .attach_source(ToolOrigin::mcp(&name), SourceTrust::Untrusted, filtered)
-                    .await?;
-                Ok::<_, anyhow::Error>(())
+                    .await
+                    .map_err(|source| ServersError::Catalogue {
+                        name: name.clone(),
+                        source,
+                    })
             };
             tokio::time::timeout(timeout, attach)
                 .await
-                .with_context(|| format!("MCP server {name} timed out"))?
-                .with_context(|| format!("starting MCP server {name}"))?;
+                .map_err(|source| ServersError::TimedOut {
+                    name: name.clone(),
+                    source,
+                })??;
         }
         *registry = staged;
         Ok(())
@@ -477,53 +553,35 @@ pub struct DeclaredServer {
 ///
 /// The messages name the problem without quoting the file, which can hold
 /// credentials or commands.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ManifestError {
     /// The file's metadata could not be read.
-    Inaccessible(std::io::Error),
+    #[error("cannot inspect the file")]
+    Inaccessible(#[source] std::io::Error),
     /// The path exists but is not a regular file.
+    #[error("not a regular file")]
     NotAFile,
     /// The file is larger than [`MAX_MANIFEST_BYTES`].
+    #[error("the file exceeds {}", ByteSize::new(MAX_MANIFEST_BYTES))]
     TooLarge,
     /// The file could not be opened or read.
-    Read(std::io::Error),
+    #[error("cannot read the file")]
+    Read(#[source] std::io::Error),
     /// The file is not UTF-8, so it cannot be JSON.
+    #[error("the file is not UTF-8")]
     NotUtf8,
     /// The file is not valid JSON.
+    #[error("invalid MCP JSON")]
     InvalidJson,
     /// A project manifest has no top-level `mcpServers` member.
+    #[error("project MCP manifest requires mcpServers")]
     MissingServers,
     /// An `mcpServers` member is not a JSON object.
+    #[error("mcpServers must be an object")]
     InvalidServers,
     /// A server declaration is not a JSON object.
+    #[error("MCP declaration must be an object")]
     InvalidDeclaration,
-}
-
-impl std::fmt::Display for ManifestError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Inaccessible(_) => "cannot inspect the file",
-            Self::NotAFile => "not a regular file",
-            Self::TooLarge => {
-                return write!(f, "the file exceeds {}", ByteSize::new(MAX_MANIFEST_BYTES));
-            }
-            Self::Read(_) => "cannot read the file",
-            Self::NotUtf8 => "the file is not UTF-8",
-            Self::InvalidJson => "invalid MCP JSON",
-            Self::MissingServers => "project MCP manifest requires mcpServers",
-            Self::InvalidServers => "mcpServers must be an object",
-            Self::InvalidDeclaration => "MCP declaration must be an object",
-        })
-    }
-}
-
-impl std::error::Error for ManifestError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Inaccessible(err) | Self::Read(err) => Some(err),
-            _ => None,
-        }
-    }
 }
 
 /// List the servers a project `.mcp.json` declares, with the reading and
@@ -559,10 +617,6 @@ fn declared(declarations: Declarations) -> Vec<DeclaredServer> {
             name,
         })
         .collect()
-}
-
-fn reading(path: &Path) -> String {
-    format!("reading MCP manifest {}", path.display())
 }
 
 // Read the user-wide declarations, then the entry for this canonical project.
@@ -670,49 +724,26 @@ fn server_url<'de, D: Deserializer<'de>>(
 }
 
 /// A discovery error that never quotes a declaration's values.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ServerError {
     /// The named server tries to replace part of a transport.
+    #[error("a transport override for {0} requires a command or URL")]
     InvalidOverride(String),
     /// The server name is not a valid tool namespace.
-    Namespace(verona_tools::registry::RegistryError),
+    #[error(transparent)]
+    Namespace(RegistryError),
     /// One of the enablement flags is not a boolean.
+    #[error("enablement must be a boolean")]
     Enablement,
     /// The named tool filter is invalid.
+    #[error("tool filters must be lists of names")]
     Filter(&'static str),
     /// The configured HTTP URL violates an endpoint rule.
+    #[error(transparent)]
     Endpoint(InvalidEndpoint),
     /// The declaration or transport is invalid.
+    #[error("{0}")]
     Declaration(&'static str),
-}
-
-impl std::fmt::Display for ServerError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Namespace(error) => std::fmt::Display::fmt(error, f),
-            Self::InvalidOverride(name) => write!(
-                f,
-                "a transport override for {name} requires a command or URL"
-            ),
-            Self::Enablement => f.write_str("enablement must be a boolean"),
-            Self::Filter(_) => f.write_str("tool filters must be lists of names"),
-            Self::Endpoint(error) => std::fmt::Display::fmt(error, f),
-            Self::Declaration(message) => f.write_str(message),
-        }
-    }
-}
-
-impl std::error::Error for ServerError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Namespace(error) => std::error::Error::source(error),
-            Self::Endpoint(error) => std::error::Error::source(error),
-            Self::Enablement
-            | Self::Filter(_)
-            | Self::Declaration(_)
-            | Self::InvalidOverride(_) => None,
-        }
-    }
 }
 
 /// Check a stdio server's command line where it is declared.
@@ -814,6 +845,11 @@ mod tests {
     use proptest::{collection::btree_set, option, prelude::*};
     use serde_json::json;
     use verona_config::load::Loader;
+    use verona_types::error::ErrorChain;
+
+    fn chain(error: &ServersError) -> String {
+        ErrorChain::new(error).to_string()
+    }
 
     #[test]
     fn discovery_obeys_layer_authority_and_ignores_unapproved_documents_before_reading() {
@@ -857,11 +893,21 @@ mod tests {
         assert_eq!(cwd, dir.path());
         config.set_workspace_trusted(true);
         let err = discover(&config, true).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            format!("reading MCP manifest {}", root.join(".mcp.json").display())
+        assert!(
+            matches!(
+                &err,
+                ServersError::Manifest { path, source: ManifestError::InvalidJson }
+                    if *path == root.join(".mcp.json")
+            ),
+            "{err:?}"
         );
-        assert!(!format!("{err:#}").contains("PRIVATE-SENTINEL"));
+        assert_eq!(
+            chain(&err),
+            format!(
+                "reading MCP manifest {}: invalid MCP JSON",
+                root.join(".mcp.json").display()
+            )
+        );
         let servers = discover(&config, false).unwrap();
         let Endpoint::Stdio { program, cwd, .. } = &servers.0["local"].endpoint else {
             panic!("stdio")
@@ -900,7 +946,7 @@ mod tests {
         let secret = "https://user:private@example.invalid/mcp";
         assert_eq!(discover(&config(secret, false)).unwrap().names().count(), 0);
         let bad = config(secret, true);
-        let failure = format!("{:#}", discover(&bad).unwrap_err());
+        let failure = chain(&discover(&bad).unwrap_err());
         assert!(failure.contains("mcp.servers.docs.url"), "{failure}");
         assert!(failure.contains("user name or password"), "{failure}");
         assert!(!failure.contains("private"), "{failure}");
@@ -915,7 +961,7 @@ mod tests {
             .project_root(root)
             .load()
             .unwrap();
-        let failure = format!("{:#}", discover(&malformed).unwrap_err());
+        let failure = chain(&discover(&malformed).unwrap_err());
         assert!(failure.contains("mcp.servers.docs.url"), "{failure}");
         assert!(failure.contains("URL string"), "{failure}");
         assert!(!failure.contains("private"), "{failure}");
@@ -995,7 +1041,7 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                 std::fs::write(&user, settings).unwrap();
                 std::fs::write(&manifest, imports).unwrap();
                 let config = load();
-                let failure = format!("{:#}", discover(&config).unwrap_err());
+                let failure = chain(&discover(&config).unwrap_err());
                 assert_eq!(
                     failure,
                     format!("invalid MCP server notes: {expected}"),
@@ -1118,8 +1164,18 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                     Err((ServerSource::Native, ServerError::Enablement))
                 ));
                 let err = discovered.unwrap_err();
-                assert!(format!("{err:#}").contains("enablement must be a boolean"));
-                assert!(!format!("{err:#}").contains("PRIVATE-SENTINEL"));
+                assert!(
+                    matches!(
+                        &err,
+                        ServersError::Server { name, source: ServerError::Enablement }
+                            if name == "x"
+                    ),
+                    "{err:?}"
+                );
+                assert_eq!(
+                    chain(&err),
+                    "invalid MCP server x: enablement must be a boolean"
+                );
             }
         }
     }
