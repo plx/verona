@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::Value;
-use verona_types::{BilledTokens, ModelId, ProviderId};
+use verona_types::{BilledTokens, ModelId, ProviderId, time::Timestamp};
 
 use crate::model::{
     Catalog, CatalogError, Features, Modalities, Modality, Model, ModelKind, ModelStatus, Pricing,
@@ -37,6 +37,14 @@ use crate::model::{
 /// - `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro`, `o3` and `o3-pro` stay
 ///   as they were, although models.dev no longer lists them.
 pub const SNAPSHOT_DATE: &str = "2026-12-22";
+
+/// When the bundled snapshot last changed, whether by a fetch or by hand:
+/// 2026-12-22T16:46:00Z.
+///
+/// A catalog that was saved earlier is older than this snapshot, so
+/// [`CatalogCache::load`](crate::refresh::CatalogCache::load) passes it over.
+/// `date -u +%s` prints the value for a change made now.
+pub const SNAPSHOT_CHANGED: Timestamp = Timestamp::from_unix_secs(1_797_957_960);
 
 /// Where the bundled snapshot was fetched from.
 pub const SNAPSHOT_SOURCE: &str = "https://models.dev/api.json";
@@ -218,6 +226,24 @@ impl RawModel {
 mod tests {
     use super::*;
     use crate::model::rate;
+    use verona_model::id::ObjectRef;
+
+    /// The date alone cannot order two changes made on one day, and an entry
+    /// added by hand does not come with a new fetch.
+    #[test]
+    fn a_change_to_the_bundled_snapshot_records_its_time() {
+        assert_eq!(
+            (
+                ObjectRef::of(SNAPSHOT_JSON.as_bytes()).to_string().as_str(),
+                SNAPSHOT_CHANGED.as_unix_secs()
+            ),
+            (
+                "blake3:037500dc9c8ded5a87880bc6914d09c274f3890a60fa8f486db87997a1b7971a",
+                1_797_957_960
+            ),
+            "the data changed: set SNAPSHOT_CHANGED to the time of the change, then update both values here"
+        );
+    }
 
     #[test]
     fn bundled_snapshot_parses_with_its_date() {

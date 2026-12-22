@@ -5,7 +5,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ use verona_types::{
 
 use crate::{
     model::{Catalog, CatalogError, Model},
-    snapshot,
+    snapshot::{self, SNAPSHOT_CHANGED},
 };
 
 const MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -88,9 +88,43 @@ pub struct Loaded {
     pub catalog: Catalog,
     /// Where its model data came from.
     pub source: Source,
+    /// Why the bundled snapshot is in use although there is a saved catalog.
+    pub passed_over: Option<PassedOver>,
+}
+
+/// Why [`CatalogCache::load`] did not use the saved catalog.
+#[derive(Debug, thiserror::Error)]
+pub enum PassedOver {
+    /// It was saved before the bundled snapshot last changed, at
+    /// [`SNAPSHOT_CHANGED`].
+    #[error("older than the bundled one")]
+    Outdated,
+    /// It could not be read, or it holds no usable catalog.
+    #[error(transparent)]
+    Unusable(#[from] RefreshError),
 }
 
 impl Loaded {
+    /// The catalog compiled into this binary.
+    ///
+    /// # Errors
+    ///
+    /// When the bundled snapshot is invalid.
+    pub fn bundled() -> Result<Self, CatalogError> {
+        Ok(Self {
+            catalog: snapshot::bundled()?,
+            source: Source::Bundled,
+            passed_over: None,
+        })
+    }
+
+    /// Whether there is a saved catalog, in use or passed over. Another
+    /// refresh may then add a model that this catalog lacks.
+    #[must_use]
+    pub fn has_saved(&self) -> bool {
+        self.source != Source::Bundled || self.passed_over.is_some()
+    }
+
     /// Content identity used when a session freezes this catalog.
     ///
     /// # Errors
@@ -147,30 +181,60 @@ impl CatalogCache {
         self
     }
 
-    /// Uses the cached catalog when it is readable and valid, otherwise the
-    /// bundled snapshot. The original cache stays available for inspection.
+    /// The file that holds the saved catalog, if a refresh has saved one.
+    #[must_use]
+    pub fn file(&self) -> PathBuf {
+        self.dir.join(CACHE_FILE)
+    }
+
+    /// Uses the cached catalog when it is readable, valid and no older than
+    /// the bundled snapshot, otherwise the bundled snapshot. The original
+    /// cache stays available for inspection.
+    ///
+    /// The file's modification time says when it was saved. It is compared
+    /// with [`SNAPSHOT_CHANGED`] and not with the current time, so a clock
+    /// that is wrong now does not matter. A file saved while the clock was
+    /// ahead stays in use until the next refresh.
     ///
     /// # Errors
     ///
     /// When the bundled snapshot itself is invalid.
     pub fn load(&self) -> Result<Loaded, CatalogError> {
-        if let Ok(catalog) = self.read_cache() {
-            return Ok(Loaded {
-                catalog,
-                source: Source::Cached,
-            });
-        }
+        let passed_over = match self.read_cache() {
+            Ok(catalog) => {
+                return Ok(Loaded {
+                    catalog,
+                    source: Source::Cached,
+                    passed_over: None,
+                });
+            }
+            Err(PassedOver::Unusable(RefreshError::Io(error)))
+                if error.kind() == io::ErrorKind::NotFound =>
+            {
+                None
+            }
+            Err(reason) => Some(reason),
+        };
         Ok(Loaded {
-            catalog: snapshot::bundled()?,
-            source: Source::Bundled,
+            passed_over,
+            ..Loaded::bundled()?
         })
     }
 
-    fn read_cache(&self) -> Result<Catalog, RefreshError> {
-        let file = File::open(self.dir.join(CACHE_FILE))?;
+    fn read_cache(&self) -> Result<Catalog, PassedOver> {
+        let file = File::open(self.file()).map_err(RefreshError::Io)?;
+        let saved = file
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(RefreshError::Io)?;
+        if Timestamp::from(saved) < SNAPSHOT_CHANGED {
+            return Err(PassedOver::Outdated);
+        }
         let mut bytes = Vec::new();
-        file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-        validate(&bytes)
+        file.take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(RefreshError::Io)?;
+        Ok(validate(&bytes)?)
     }
 
     /// Takes the lock that one refresh holds, or fails at once.
@@ -190,10 +254,10 @@ impl CatalogCache {
 
     /// Fetches and validates the full response before atomically replacing
     /// the cache. When supplied, `max_age` skips the fetch for a fresh, valid
-    /// cache: one modified less than `max_age` before the cache's clock
-    /// reads, and not after it. A scheduler can invoke this repeatedly.
-    /// Concurrent refreshes have one writer, and readers always see an
-    /// entire document.
+    /// cache: one that [`load`](Self::load) would use, modified less than
+    /// `max_age` before the cache's clock reads, and not after it. A
+    /// scheduler can invoke this repeatedly. Concurrent refreshes have one
+    /// writer, and readers always see an entire document.
     ///
     /// # Errors
     ///
@@ -205,7 +269,7 @@ impl CatalogCache {
         max_age: Option<Duration>,
     ) -> Result<Loaded, RefreshError> {
         let _lock = self.lock()?;
-        let destination = self.dir.join(CACHE_FILE);
+        let destination = self.file();
         let now = self.clock.now();
         if let Some(max_age) = max_age
             && fs::metadata(&destination)
@@ -220,6 +284,7 @@ impl CatalogCache {
             return Ok(Loaded {
                 catalog,
                 source: Source::Cached,
+                passed_over: None,
             });
         }
         let bytes = client
@@ -238,6 +303,13 @@ impl CatalogCache {
         let mut out = File::create_new(&temporary)?;
         let publish = || -> io::Result<()> {
             out.write_all(&bytes)?;
+            // This binary holds the bundled snapshot, so it cannot be running
+            // before the snapshot changed. A clock that says so is behind, and
+            // its time would make `load` pass over this new download.
+            if now < SNAPSHOT_CHANGED {
+                let changed = SNAPSHOT_CHANGED.saturating_duration_since(Timestamp::UNIX_EPOCH);
+                out.set_modified(UNIX_EPOCH + changed)?;
+            }
             out.sync_all()?;
             drop(out);
             fs::rename(&temporary, &destination)?;
@@ -252,6 +324,7 @@ impl CatalogCache {
         Ok(Loaded {
             catalog,
             source: Source::Fetched,
+            passed_over: None,
         })
     }
 }
@@ -330,7 +403,9 @@ mod tests {
         let dir = tmp.path().join("catalog");
         let cache = CatalogCache::new(&dir);
         let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
-        assert_eq!(cache.load().unwrap().source, Source::Bundled);
+        let loaded = cache.load().unwrap();
+        assert_eq!(loaded.source, Source::Bundled);
+        assert!(loaded.passed_over.is_none() && !loaded.has_saved());
         assert!(!dir.exists());
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -370,8 +445,13 @@ mod tests {
             server.verify().await;
             server.reset().await;
         }
-        fs::write(cache.dir.join(CACHE_FILE), b"damaged").unwrap();
-        assert_eq!(cache.load().unwrap().source, Source::Bundled);
+        fs::write(cache.file(), b"damaged").unwrap();
+        let loaded = cache.load().unwrap();
+        assert_eq!(loaded.source, Source::Bundled);
+        assert!(matches!(
+            loaded.passed_over,
+            Some(PassedOver::Unusable(RefreshError::Invalid(_)))
+        ));
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_json(feed(4)))
             .expect(1)
@@ -382,6 +462,72 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(replacement.version().unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn a_catalog_saved_before_the_bundled_one_changed_is_kept_but_not_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clock = Arc::new(verona_types::time::ManualClock::new(SNAPSHOT_CHANGED));
+        let cache = CatalogCache::new(tmp.path()).with_clock(clock);
+        let saved = serde_json::to_vec(&feed(2)).unwrap();
+        let save_at = |at: std::time::SystemTime| {
+            fs::create_dir_all(&cache.dir).unwrap();
+            fs::write(cache.file(), &saved).unwrap();
+            let file = OpenOptions::new().write(true).open(cache.file()).unwrap();
+            file.set_modified(at).unwrap();
+        };
+        let changed =
+            UNIX_EPOCH + SNAPSHOT_CHANGED.saturating_duration_since(Timestamp::UNIX_EPOCH);
+        let second = Duration::from_secs(1);
+        // `load` never reads the cache's clock, so a file from its future
+        // still counts.
+        for at in [changed, changed + second, changed + 1000 * 86_400 * second] {
+            save_at(at);
+            let loaded = cache.load().unwrap();
+            assert_eq!(loaded.source, Source::Cached, "{at:?}");
+            assert!(loaded.passed_over.is_none() && loaded.has_saved());
+        }
+
+        save_at(changed - second);
+        let loaded = cache.load().unwrap();
+        assert_eq!(loaded.source, Source::Bundled);
+        assert!(matches!(loaded.passed_over, Some(PassedOver::Outdated)));
+        assert!(loaded.has_saved());
+        assert_eq!(loaded.catalog, snapshot::bundled().unwrap());
+        assert_eq!(fs::read(cache.file()).unwrap(), saved);
+
+        // The file is one second old by the cache's clock, but no session
+        // would use it.
+        let server = MockServer::start().await;
+        let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(feed(3)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let hour = Some(3600 * second);
+        let refreshed = cache.refresh(&http, &server.uri(), hour).await.unwrap();
+        assert_eq!(refreshed.source, Source::Fetched);
+        let loaded = cache.load().unwrap();
+        assert_eq!(loaded.source, Source::Cached);
+        assert_eq!(loaded.version().unwrap(), refreshed.version().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_download_is_used_although_the_clock_is_behind_the_bundled_catalog() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clock = Arc::new(verona_types::time::ManualClock::default());
+        let cache = CatalogCache::new(tmp.path()).with_clock(clock);
+        let server = MockServer::start().await;
+        let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(feed(2)))
+            .mount(&server)
+            .await;
+        cache.refresh(&http, &server.uri(), None).await.unwrap();
+        let modified = fs::metadata(cache.file()).unwrap().modified().unwrap();
+        assert_eq!(Timestamp::from(modified), SNAPSHOT_CHANGED);
+        assert_eq!(cache.load().unwrap().source, Source::Cached);
     }
 
     #[tokio::test]
@@ -409,7 +555,7 @@ mod tests {
         // back, cannot vouch for it.
         clock.set(Timestamp::UNIX_EPOCH);
         assert_eq!(fetch().await, Source::Fetched);
-        let modified = fs::metadata(cache.dir.join(CACHE_FILE))
+        let modified = fs::metadata(cache.file())
             .and_then(|m| m.modified())
             .map(Timestamp::from)
             .unwrap();
