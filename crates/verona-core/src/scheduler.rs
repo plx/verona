@@ -267,6 +267,7 @@ impl Pending<'_> {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ToolGrant {
     pub(crate) remembered_tool_rule: RememberedRule,
 }
@@ -289,6 +290,25 @@ struct Authorization<'a> {
     /// compile.
     #[serde(skip_serializing_if = "Option::is_none")]
     argument_validation_skipped: Option<&'a str>,
+}
+
+/// The part of a recorded [`Decision`] that says what happened to the call.
+///
+/// It leaves out the rule that matched. That rule is evidence here and
+/// authorizes nothing, and one from a newer version can hold a field that
+/// this version refuses to read (#1227).
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct RecordedDecision {
+    pub(crate) effect: Effect,
+    pub(crate) tool: String,
+}
+
+/// The part of a recorded [`ApprovalOutcome`] that says who answered and how,
+/// without the remembered rule, for the reason [`RecordedDecision`] gives.
+#[derive(Deserialize)]
+pub(crate) struct RecordedApproval {
+    pub(crate) decision: verona_permissions::approval::ApprovalDecision,
+    pub(crate) source: verona_permissions::approval::ApprovalSource,
 }
 
 #[derive(Serialize)]
@@ -909,6 +929,10 @@ impl AgentLoop {
                 .store()
                 .get(grant.permits_ref.as_digest())
                 .map_err(SessionError::from)?;
+            // A grant only allows, so one that no branch can read adds nothing
+            // and its calls ask again. That covers the one-time permit of a
+            // sandbox retry, and a grant from a newer version with a field
+            // that could narrow it (#1227). The session stays usable.
             if let Ok(rule) = serde_json::from_slice::<ToolGrant>(&object.bytes) {
                 rule.remembered_tool_rule.apply(&mut rules);
             } else if let Ok(grant) =

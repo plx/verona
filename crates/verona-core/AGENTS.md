@@ -34,7 +34,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   `AgentLoop::observe_local_file` match name literals (#765, #766).
 - Pass every `ToolResult` through `redact::result` before the journal or
   the spill store sees it.
-- Convert a wire mirror with one `From` impl whose match names every variant.
+- Convert a wire mirror in one function whose match names every variant.
 - Decide whether a run completed in one place: `StopReason::ends_turn`.
 - Log edit and capture failure kinds. Keep paths private and omit causes.
 - Carry `verona_log::Span::current()` across task and worker hops.

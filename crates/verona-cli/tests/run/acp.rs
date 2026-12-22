@@ -1,4 +1,6 @@
 //! Editor protocol exercised through the installed CLI invocation (#287).
+#[path = "acp_approval_timeout.rs"]
+mod approval_timeout;
 #[path = "acp_compaction.rs"]
 mod compaction;
 #[path = "acp_mcp.rs"]
@@ -21,6 +23,7 @@ struct Editor {
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     updates: Vec<Value>,
+    withdrawals: Vec<Value>,
 }
 
 impl Editor {
@@ -43,9 +46,14 @@ impl Editor {
     }
 
     fn start(fixture: &Fixture, url: &str) -> Self {
+        Self::start_with(fixture, url, &[])
+    }
+
+    fn start_with(fixture: &Fixture, url: &str, args: &[&str]) -> Self {
         let mut child = fixture
             .subcommand(url, "serve")
             .arg("--acp")
+            .args(args)
             .spawn()
             .expect("launch ACP agent");
         Self {
@@ -53,6 +61,7 @@ impl Editor {
             lines: BufReader::new(child.stdout.take().expect("piped output")).lines(),
             child,
             updates: vec![],
+            withdrawals: vec![],
         }
     }
 
@@ -81,6 +90,9 @@ impl Editor {
                 let frame: Value = serde_json::from_str(&line).expect("ACP stdout is JSON-RPC");
                 if frame["method"] == "session/update" {
                     self.updates.push(frame["params"]["update"].clone());
+                }
+                if frame["method"] == "$/cancel_request" {
+                    self.withdrawals.push(frame["params"]["requestId"].clone());
                 }
                 if test(&frame) || frame.get("error").is_some() {
                     return frame;
@@ -141,17 +153,29 @@ fn policy(cwd: &Path) {
     .expect("ask before writes");
 }
 
+// Asks to write a file, then greets once the request carries the tool's result.
+fn write_turn(request: &wiremock::Request) -> ResponseTemplate {
+    let payload: Value = request.body_json().expect("provider request");
+    let messages = payload["messages"].as_array().expect("messages");
+    let sse = if messages.len() == 1 {
+        response_with(
+            &json!({"type":"tool_use","id":"edit-1","name":"write","input":{}}),
+            &json!({"type":"input_json_delta","partial_json":json!({"path":"hello.txt","content":"hello\n"}).to_string()}),
+            "tool_use",
+        )
+    } else {
+        response()
+    };
+    ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream")
+}
+
 async fn write_provider(requests: u64) -> MockServer {
     let provider = MockServer::start().await;
-    Mock::given(method("POST")).respond_with(|request:&wiremock::Request|{
-        let payload:Value=request.body_json().expect("provider request");
-        let messages=payload["messages"].as_array().expect("messages");
-        let sse=if messages.len()==1 {
-            response_with(&json!({"type":"tool_use","id":"edit-1","name":"write","input":{}}),
-              &json!({"type":"input_json_delta","partial_json":json!({"path":"hello.txt","content":"hello\n"}).to_string()}),"tool_use")
-        } else {response()};
-        ResponseTemplate::new(200).set_body_raw(sse,"text/event-stream")
-    }).expect(requests).mount(&provider).await;
+    Mock::given(method("POST"))
+        .respond_with(write_turn)
+        .expect(requests)
+        .mount(&provider)
+        .await;
     provider
 }
 

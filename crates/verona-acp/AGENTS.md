@@ -8,6 +8,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   the `SessionHost` trait (`crates/verona-acp/src/lib.rs`), prompt turns,
   permission requests, event mapping and editor-declared MCP servers
   (`McpServers`).
+- The NUL check on an editor-declared command line is
+  `verona_mcp::config::validate_command_line`, shared with configuration.
 - The CLI implements `SessionHost` (`crates/verona-cli/src/serve/acp.rs`).
   A change to the trait changes that host in the same PR.
 
@@ -21,9 +23,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `allow`, including an error or a closed connection, submits a denial
   (`answer`, `crates/verona-acp/src/prompt.rs`).
 - Keep `read_frames` answering `session/cancel` and permission replies
-  while turns run: slow work goes into its `JoinSet`. Today
-  `reserve_prompt` runs inline and calls `SessionHost::position`, which
-  the CLI host answers by replaying the journal (#793).
+  while turns run: slow work goes into its `JoinSet`. `reserve_prompt`
+  runs inline to claim the prompt slot in receive order, so it reads no
+  journal. `finish_prompt` reads the start position in the `JoinSet`.
 - `McpServers::parse` errors and `Debug` never show a declared value.
   Today variable names are checked by hand (#769).
 - Comment each wildcard arm over a protocol enum in

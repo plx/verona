@@ -217,6 +217,23 @@ fn import_respects_live_writers_and_preserves_diverged_histories() {
 }
 
 #[test]
+fn an_inherited_descriptor_cannot_block_the_next_writer_or_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = store(&dir, "from");
+    let target = store(&dir, "to");
+    let id = create(&source, put(&source, &MediaType::JSON, b"{}"), "old".into());
+    let bytes = export(&source, id);
+    let lease = target.try_session_writer(id).unwrap();
+    // Model a launch between fork and exec without depending on its timing.
+    let inherited = lease.duplicate_descriptor().unwrap();
+    drop(lease);
+    drop(target.try_session_writer(id).unwrap());
+    let state = target.import_session(&bytes[..]).unwrap();
+    assert_eq!(state, source.load_session(id).unwrap());
+    drop(inherited);
+}
+
+#[test]
 fn nested_runtime_receipts_include_their_typed_dependencies() {
     use super::edges::Kind;
     let dir = tempfile::tempdir().unwrap();

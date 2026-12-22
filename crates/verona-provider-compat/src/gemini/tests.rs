@@ -1,5 +1,7 @@
 //! Native stream boundaries and incomplete calls (#158).
 
+use std::time::Duration;
+
 use super::*;
 use futures::stream::iter;
 use proptest::prelude::*;
@@ -10,7 +12,9 @@ use verona_content::{
 };
 use verona_provider::{
     adapter::SourceMap,
+    error::ErrorDetail,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
+    http::HttpStatusError,
     request::RequestItem,
 };
 use verona_types::BilledTokens;
@@ -297,7 +301,7 @@ fn gemini_speaks_its_own_dialect_and_accepts_no_request_extras() {
 
 #[test]
 fn google_rpc_errors_classify_keys_context_and_retry_without_echoing_untrusted_details() {
-    let classify = |body| error::response(&body, None, Some("request".into()), None);
+    let classify = |body| error::response(&body, None, Some("request".into()));
     let invalid_key = classify(
         json!({"code":400,"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}],"message":"test-private-value"}),
     );
@@ -321,6 +325,98 @@ fn google_rpc_errors_classify_keys_context_and_retry_without_echoing_untrusted_d
         classify(json!({"status":"DEADLINE_EXCEEDED"})),
         ProviderError::Network(_)
     ));
+}
+
+/// Maps a rejected request whose error object is `error`.
+fn rejected(status: u16, error: &Value, should_retry: Option<bool>) -> ProviderError {
+    error::http(HttpError::Status(Box::new(HttpStatusError {
+        status: status.try_into().unwrap(),
+        headers: reqwest::header::HeaderMap::new(),
+        request_id: Some("request".into()),
+        retry_after: Some(Duration::from_secs(9)),
+        should_retry,
+        body: json!({ "error": error }).to_string(),
+    })))
+}
+
+#[test]
+fn a_rejection_without_a_known_tag_takes_the_shared_default_for_its_status() {
+    for should_retry in [None, Some(true), Some(false)] {
+        for code in 300..=599_u16 {
+            // Google sends ABORTED with a 409 for a conflict that can clear.
+            let payload = json!({"code": code, "status": "ABORTED", "message": "private"});
+            let error = rejected(code, &payload, should_retry);
+            let detail = error.detail().unwrap().clone();
+            assert_eq!(detail.message, "Gemini request failed");
+            assert_eq!(detail.code, None);
+            assert_eq!(detail.request_id.as_deref(), Some("request"));
+            let after = Some(Duration::from_secs(9));
+            let status = code.try_into().unwrap();
+            let expected = ProviderError::from_status(status, detail, after, should_retry);
+            assert_eq!(error, expected, "{code} {should_retry:?}");
+        }
+    }
+}
+
+#[test]
+fn a_status_tag_or_a_message_wins_over_the_status_and_the_should_retry_header() {
+    let too_long = "The input token count (200) exceeds the maximum (100).";
+    for (status, tag, message, kind) in [
+        (400, "INVALID_ARGUMENT", "private", "invalid_request"),
+        (400, "INVALID_ARGUMENT", too_long, "context_too_long"),
+        (500, "INTERNAL", too_long, "context_too_long"),
+        (400, "FAILED_PRECONDITION", "private", "invalid_request"),
+        (404, "NOT_FOUND", "private", "invalid_request"),
+        (400, "PERMISSION_DENIED", "private", "auth"),
+        (429, "RESOURCE_EXHAUSTED", too_long, "rate_limited"),
+        (500, "UNAVAILABLE", "private", "overloaded"),
+        (504, "DEADLINE_EXCEEDED", "private", "network"),
+    ] {
+        for should_retry in [None, Some(true), Some(false)] {
+            let error = rejected(
+                status,
+                &json!({"status": tag, "message": message}),
+                should_retry,
+            );
+            assert_eq!(error.kind(), kind, "{status} {tag} {should_retry:?}");
+            assert_eq!(error.detail().unwrap().code.as_deref(), Some(tag));
+        }
+    }
+    // A quota or a capacity limit can also count input tokens.
+    for (status, kind) in [(429, "rate_limited"), (503, "overloaded")] {
+        let error = rejected(status, &json!({ "message": too_long }), None);
+        assert_eq!(error.kind(), kind);
+    }
+}
+
+#[test]
+fn an_error_frame_maps_by_its_own_code() {
+    for (code, kind) in [
+        (409, "server"),
+        (413, "invalid_request"),
+        (501, "invalid_request"),
+        (504, "server"),
+        (529, "overloaded"),
+        // Neither is an HTTP status.
+        (7, "server"),
+        (70_000, "server"),
+    ] {
+        let error = error::response(&json!({ "code": code }), None, None);
+        assert_eq!(error.kind(), kind, "{code}");
+    }
+}
+
+#[test]
+fn transport_failures_keep_the_request_id_and_a_fixed_message() {
+    let error = error::http(HttpError::IdleTimeout {
+        after: Duration::from_secs(9),
+        request_id: Some("request".into()),
+    });
+    let detail = ErrorDetail {
+        request_id: Some("request".into()),
+        ..ErrorDetail::new("Gemini transport failed")
+    };
+    assert_eq!(error, ProviderError::Network(detail));
 }
 
 #[tokio::test]

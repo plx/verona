@@ -314,8 +314,8 @@ back here. A crate with no specific risks says so in one line.
   approval authority, stored plans, read-only hints, name matching in core,
   recorded answers, character limits.
 - [`verona-process`](crates/verona-process/REVIEW.md): process-tree cleanup
-  on exit, drop and timeout, deadlines for draining output, safe spawning
-  and credential helper output.
+  on exit, drop, timeout and shutdown, deadlines for draining output, safe
+  spawning and credential helper output.
 - [`verona-exec`](crates/verona-exec/REVIEW.md): backend contract,
   positional path pairs, process-tree kill, credential scrub order, confined
   shell, mounted guests and the Docker test, login snapshots, byte output.
