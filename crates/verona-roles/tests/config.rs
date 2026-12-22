@@ -349,6 +349,137 @@ fn unknown_role_field_is_an_error() {
     assert_eq!(err.location().map(|at| at.layer), Some(Layer::Local));
 }
 
+/// A role's `params` can hold a token, and a `-c` argument can hold the role
+/// (#1267).
+#[test]
+fn errors_and_warnings_leave_out_the_override_and_the_rejected_value() {
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let dir = tmp.path();
+    let file = dir.join("user.toml");
+    let levels = "one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`";
+    // Without its closing brace, a `-c` argument or a variable is one string.
+    let unclosed = "{model='m', params={token='sentinel'}";
+    for (at, value, at_fault, problem) in [
+        (
+            "providers.x.default",
+            "{model=1, params={token='sentinel'}}",
+            "providers.x.default.model",
+            "invalid value, expected a string".to_owned(),
+        ),
+        (
+            "providers.x.default",
+            "{model='m', effort='sentinel', params={token='sentinel'}}",
+            "providers.x.default.effort",
+            format!("invalid value, expected {levels}"),
+        ),
+        (
+            "providers.x.default",
+            "{params={token='sentinel'}}",
+            "providers.x.default",
+            "missing field `model`".to_owned(),
+        ),
+        (
+            "providers.x.default",
+            unclosed,
+            "providers.x.default",
+            "invalid value, expected a table".to_owned(),
+        ),
+        (
+            "roles.x",
+            "{params='sentinel'}",
+            "roles.x.params",
+            "invalid value, expected a table".to_owned(),
+        ),
+        (
+            "roles.x",
+            unclosed,
+            "roles.x",
+            "invalid value, expected a table".to_owned(),
+        ),
+        (
+            "roles.x",
+            "{fallback='y', params={token='sentinel'}}",
+            "roles.x.fallback",
+            "role `x` falls back to `y`, which is not a defined role".to_owned(),
+        ),
+        (
+            "roles.x",
+            "{fallback='x', params={token='sentinel'}}",
+            "roles.x.fallback",
+            "role fallbacks form a cycle: x -> x".to_owned(),
+        ),
+    ] {
+        let problem = format!("key `{at_fault}`: {problem}");
+        let error = |loader: Loader| {
+            let error = load_roles(&loader.load().expect("config loads")).expect_err(at_fault);
+            let debug = format!("{error:?}");
+            assert!(!debug.contains("sentinel"), "{debug}");
+            error.to_string()
+        };
+        assert_eq!(
+            error(Loader::new().flag(format!("{at}={value}"))),
+            format!("command-line overrides (flags layer): {problem}")
+        );
+        let variable = format!("VERONA_{}", at.replace('.', "__").to_uppercase());
+        assert_eq!(
+            error(Loader::new().env([(variable.as_str(), value)])),
+            format!("environment variable {variable} (env layer): {problem}")
+        );
+        // A file with an unclosed brace does not load at all.
+        if value != unclosed {
+            write(&file, &format!("{at} = {value}\n"));
+            let text = error(Loader::new().user_file(&file));
+            let start = format!("{}:1:", file.display());
+            assert!(text.starts_with(&start), "{text}");
+            assert!(
+                text.ends_with(&format!(" (user layer): {problem}")),
+                "{text}"
+            );
+        }
+    }
+
+    let config = Loader::new()
+        .flag("providers.x.roles.y={model='m', params={token='sentinel'}}")
+        .load()
+        .expect("config loads");
+    let roles = load_roles(&config).expect("a warning does not stop loading");
+    let [warning] = roles.warnings.as_slice() else {
+        panic!("{:?}", roles.warnings);
+    };
+    assert_eq!(
+        warning.to_string(),
+        "command-line overrides (flags layer): key `providers.x.roles.y`: \
+         provider `x` has a preference for `y`, which is not a defined role"
+    );
+}
+
+#[test]
+fn debug_output_names_parameters_without_their_values() {
+    let config = Loader::new()
+        .flag("roles.x.params={temperature=0.5, extra={token='sentinel'}, list=['sentinel']}")
+        .flag("providers.p.roles.x={model='m', params={token='sentinel'}}")
+        .flag("providers.p.default={model='m', params={token='sentinel'}}")
+        .load()
+        .expect("config loads");
+    let roles = load_roles(&config).expect("roles load");
+    let role = &roles.input.roles[&role("x")];
+    assert_eq!(role.params["temperature"], ParamValue::Float(0.5));
+    let preference = roles.input.providers[&provider("p")].default.as_ref();
+    let preference = preference.expect("a default preference");
+    assert_eq!(
+        preference.params["token"],
+        ParamValue::String("sentinel".into())
+    );
+    let shown = format!("{role:?}");
+    assert!(
+        shown.contains(r#""temperature": ParamValue { .. }"#),
+        "{shown}"
+    );
+    assert!(!shown.contains("0.5"), "{shown}");
+    let shown = format!("{shown}{preference:?}{roles:?}{roles:#?}");
+    assert!(!shown.contains("sentinel"), "{shown}");
+}
+
 #[test]
 fn shipped_defaults_load_cleanly() {
     let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));

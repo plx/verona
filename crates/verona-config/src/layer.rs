@@ -669,8 +669,9 @@ impl LayerData {
         let Some(definitions) = self.values.remove("profiles") else {
             return Ok((self, None));
         };
+        // A profile holds whole sections, so leave out the `-c` argument.
         let invalid = |key: KeyPath, message: &str| ConfigError::Invalid {
-            at: Some(self.source_of(&key).for_value_at(&key)),
+            at: Some(self.source_of(&key).without_override_value()),
             key,
             message: message.into(),
         };
@@ -968,9 +969,9 @@ fn record_key_locations(
     }
 }
 
-/// The path of the innermost key in `text` whose key or value contains the
-/// byte `offset`, relative to the document root. Used to turn a
-/// deserialization error's span back into a key.
+/// The path of the innermost key in `text`, an inline table, whose key or value
+/// contains the byte `offset`. `None` when only the table itself does. Used to
+/// turn a deserialization error's span back into a key.
 pub(crate) fn key_at_offset(text: &str, offset: usize) -> Option<KeyPath> {
     fn search(table: &DeTable<'_>, offset: usize) -> Option<Vec<String>> {
         let contains =
@@ -988,17 +989,19 @@ pub(crate) fn key_at_offset(text: &str, offset: usize) -> Option<KeyPath> {
         }
         None
     }
-    let parsed = DeTable::parse(text).ok()?;
-    search(parsed.get_ref(), offset).map(KeyPath)
+    let parsed = DeValue::parse(text).ok()?;
+    search(parsed.get_ref().as_table()?, offset).map(KeyPath)
 }
 
-/// Whether a key starts at the byte `offset` of `text`. The span of a
-/// deserialization error starts there when the key itself is wrong, as an
-/// unknown field is, and not at the value.
+/// Whether a key starts at the byte `offset` of `text`, an inline table. The
+/// span of a deserialization error starts there when the key itself is wrong,
+/// as an unknown field is, and not at the value.
 pub(crate) fn key_starts_at(text: &str, offset: usize) -> bool {
     let mut found = false;
-    if let Ok(table) = DeTable::parse(text) {
-        record_key_locations(table.get_ref(), &KeyPath::root(), &mut |_, start| {
+    if let Ok(value) = DeValue::parse(text)
+        && let Some(table) = value.get_ref().as_table()
+    {
+        record_key_locations(table, &KeyPath::root(), &mut |_, start| {
             found |= start == offset;
         });
     }
@@ -1265,12 +1268,11 @@ mod tests {
 
     #[test]
     fn key_at_offset_finds_the_innermost_key() {
-        let text = "x = 1\n[a]\nb = { c = 2 }\n";
-        let offset = text.find('2').expect("present");
-        assert_eq!(
-            key_at_offset(text, offset),
-            Some(KeyPath::new(["a", "b", "c"]))
-        );
-        assert_eq!(key_at_offset(text, 4), Some(KeyPath::new(["x"])));
+        let text = "{ x = 1, a = { b = { c = 2 } } }";
+        let at = |part: &str| key_at_offset(text, text.find(part).expect("present"));
+        assert_eq!(at("2"), Some(KeyPath::new(["a", "b", "c"])));
+        assert_eq!(at("{ c"), Some(KeyPath::new(["a", "b"])));
+        assert_eq!(at("1"), Some(KeyPath::new(["x"])));
+        assert_eq!(at("{ x"), None);
     }
 }

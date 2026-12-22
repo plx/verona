@@ -12,6 +12,7 @@
 mod trust;
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::LazyLock;
 
 use serde::de::DeserializeOwned;
@@ -78,7 +79,7 @@ pub enum SettingsError {
     MissingLoop,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "verona_settings", rename_all = "snake_case")]
 enum Values {
     Loop {
@@ -167,7 +168,6 @@ pub fn anthropic_cache_ttl(
 }
 
 /// Session settings materialized from the reducer's configuration projection.
-#[derive(Debug)]
 pub struct SessionSettings {
     pub(crate) role: RoleId,
     pub(crate) overrides: BTreeMap<RoleId, ModelOverride>,
@@ -179,6 +179,21 @@ pub struct SessionSettings {
     has_config_snapshot: bool,
     pub(crate) workspace_trusted: bool,
     pub(crate) check_authority: CheckAuthority,
+}
+
+/// Leaves out the recorded configuration and the starting loop configuration,
+/// whose request parameters can hold a token.
+impl fmt::Debug for SessionSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionSettings")
+            .field("role", &self.role)
+            .field("overrides", &self.overrides)
+            .field("permission_mode", &self.permission_mode)
+            .field("catalog_ref", &self.catalog_ref)
+            .field("workspace_trusted", &self.workspace_trusted)
+            .field("check_authority", &self.check_authority)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for SessionSettings {
@@ -894,6 +909,34 @@ mod tests {
             );
             session = Session::open(session.env().clone(), session.id()).unwrap();
         }
+    }
+
+    #[test]
+    fn debug_output_leaves_out_recorded_role_parameters() {
+        let mut session = Session::create(env()).unwrap();
+        let config = Loader::new()
+            .flag("roles.main.params={token='sentinel'}")
+            .load()
+            .unwrap();
+        let mut setup = LoopConfig::new(ModelConfig::new("fixture"));
+        setup
+            .model
+            .extras
+            .entry("fixture".into())
+            .or_default()
+            .insert("token".into(), "sentinel".into());
+        session
+            .initialize_settings("fixture".into(), &setup, Some(&config), None)
+            .unwrap();
+        let settings = session.settings().unwrap();
+        assert_eq!(
+            settings.ambient["roles"]["main"]["params"]["token"].as_str(),
+            Some("sentinel")
+        );
+        assert_eq!(settings.loop_config().unwrap(), &setup);
+        let shown = format!("{settings:?}\n{settings:#?}");
+        assert!(shown.contains(r#"role: RoleId("main")"#), "{shown}");
+        assert!(!shown.contains("sentinel"), "{shown}");
     }
 
     #[test]

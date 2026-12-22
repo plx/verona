@@ -15,7 +15,10 @@ use std::borrow::{Borrow, Cow};
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error as _, Unexpected},
+};
 
 use crate::answer::{AnswerError, DecisionAnswer};
 use crate::backend::{DecisionBackend, DecisionError, DecisionUsage};
@@ -112,8 +115,8 @@ pub struct UnknownMode {
 /// A key is not empty and has no whitespace. Otherwise it is free text, so
 /// configuration can name new points without a code change. Code names a
 /// point it knows when it is compiled with [`Self::from_static`].
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(into = "String")]
 pub struct DecisionPointKey(Cow<'static, str>);
 
 /// Why a string is not a [`DecisionPointKey`].
@@ -205,11 +208,11 @@ impl FromStr for DecisionPointKey {
     }
 }
 
-impl TryFrom<String> for DecisionPointKey {
-    type Error = InvalidPointKey;
-
-    fn try_from(key: String) -> Result<Self, Self::Error> {
-        Self::new(key)
+impl<'de> Deserialize<'de> for DecisionPointKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(String::deserialize(deserializer)?).map_err(|InvalidPointKey { key }| {
+            D::Error::invalid_value(Unexpected::Str(&key), &"a nonempty key without whitespace")
+        })
     }
 }
 
@@ -225,8 +228,8 @@ impl From<DecisionPointKey> for String {
 /// A decision point uses an answer whose confidence reaches its threshold.
 /// Offline approval evaluation applies one to the top option's probability
 /// and another to the answer's confidence (`eval::policy::Cutoffs`).
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(try_from = "f64", into = "f64")]
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize)]
+#[serde(into = "f64")]
 pub struct Threshold(f64);
 
 /// A threshold outside zero to one.
@@ -288,11 +291,11 @@ impl FromStr for Threshold {
     }
 }
 
-impl TryFrom<f64> for Threshold {
-    type Error = InvalidThreshold;
-
-    fn try_from(value: f64) -> Result<Self, Self::Error> {
-        Self::new(value)
+impl<'de> Deserialize<'de> for Threshold {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(f64::deserialize(deserializer)?).map_err(|InvalidThreshold { value }| {
+            D::Error::invalid_value(Unexpected::Float(value), &"a number from 0 to 1")
+        })
     }
 }
 

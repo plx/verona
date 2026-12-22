@@ -11,7 +11,10 @@
 
 use async_trait::async_trait;
 use regex::Regex;
-use serde::{Deserialize, Deserializer, de::Error as _};
+use serde::{
+    Deserialize, Deserializer,
+    de::{Error as _, Unexpected},
+};
 use verona_config::{
     load::{Config, ConfigError},
     schema::DECISION,
@@ -38,13 +41,24 @@ pub(super) struct Rule {
 }
 
 fn pattern<'de, D: Deserializer<'de>>(de: D) -> Result<Regex, D::Error> {
-    Regex::new(&String::deserialize(de)?).map_err(D::Error::custom)
+    let text = String::deserialize(de)?;
+    Regex::new(&text).map_err(|error| {
+        // Only the last line gives the reason. Those before it quote the pattern.
+        let error = error.to_string();
+        let reason = error.lines().next_back().unwrap_or_default();
+        let reason = reason.trim_start_matches("error: ");
+        let expected = format!("a valid regular expression ({reason})");
+        D::Error::invalid_value(Unexpected::Str(&text), &expected.as_str())
+    })
 }
 
 fn label<'de, D: Deserializer<'de>>(de: D) -> Result<String, D::Error> {
     let option = String::deserialize(de)?;
     if option.trim().is_empty() {
-        return Err(D::Error::custom("expected a nonempty option label"));
+        return Err(D::Error::invalid_value(
+            Unexpected::Str(&option),
+            &"a nonempty option label",
+        ));
     }
     Ok(option)
 }
@@ -234,6 +248,41 @@ confidence = 0.0
         ] {
             assert!(block_on(backend.answer(&state, std::slice::from_ref(&ready))).is_err());
             assert_eq!(block_on(backend.answer(&state, &[])).unwrap().answers, []);
+        }
+    }
+
+    #[test]
+    fn an_error_says_what_was_expected_without_the_value() {
+        let valid =
+            "[decision]\nrules = [{ question = 'q', state = 's', option = 'o', confidence = 1 }]";
+        from_layers(&[(valid, Layer::User)]).unwrap();
+        for (old, new, problem) in [
+            (
+                "'q'",
+                "'(private, expected private'",
+                "invalid value, expected a valid regular expression (unclosed group)",
+            ),
+            (
+                "'s'",
+                "\"private\\n[\"",
+                "invalid value, expected a valid regular expression (unclosed character class)",
+            ),
+            (
+                "'o'",
+                "' '",
+                "invalid value, expected a nonempty option label",
+            ),
+            ("1 }", "7 }", "invalid value, expected a number from 0 to 1"),
+            ("'o'", "['private']", "invalid value, expected a string"),
+            ("option = 'o',", "", "missing field `option`"),
+        ] {
+            let text = valid.replacen(old, new, 1);
+            let error = from_layers(&[(&text, Layer::User)]).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("user.toml:2:1 (user layer): key `decision.rules`: {problem}")
+            );
+            assert!(!format!("{error:?}").contains("private"), "{error:?}");
         }
     }
 

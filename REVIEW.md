@@ -170,7 +170,8 @@ before they ask for review.
   ([GLOSSARY.md](GLOSSARY.md#secrets))
 - A parser's error message (serde, TOML) can quote the value it rejected.
   For sensitive values, keep the key and location and omit both the message
-  and the original `-c` argument.
+  and the original `-c` argument. For a section with free-form values,
+  `Config::section` does this and keeps only what was expected.
   ([#791](https://github.com/plx/verona/issues/791))
 
 ## Logging

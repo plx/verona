@@ -339,6 +339,12 @@ fn cycle_key(cycle: &[RoleId]) -> KeyPath {
     cycle.last().map_or_else(|| ROLES.path(), fallback_key)
 }
 
+/// Where `key` was set, without the text of a `-c` argument, which can also
+/// hold a role's `params`.
+fn locate(config: &Config, key: &KeyPath) -> Option<Source> {
+    config.locate(key).map(Source::without_override_value)
+}
+
 /// Checks that every fallback names a defined role and that no chain of
 /// fallbacks loops. Roles are checked in name order, so the same
 /// configuration always reports the same error.
@@ -350,7 +356,7 @@ fn check_fallbacks(config: &Config, roles: &RolesSection) -> Result<(), RolesCon
             return Err(RolesConfigError::UnknownFallback {
                 role: role.clone(),
                 fallback: fallback.clone(),
-                at: config.locate(&fallback_key(role)),
+                at: locate(config, &fallback_key(role)),
             });
         }
     }
@@ -376,7 +382,7 @@ fn check_fallbacks(config: &Config, roles: &RolesSection) -> Result<(), RolesCon
                     .map_or(0, |(i, _)| i);
                 cycle.rotate_left(smallest);
                 return Err(RolesConfigError::FallbackCycle {
-                    at: config.locate(&cycle_key(&cycle)),
+                    at: locate(config, &cycle_key(&cycle)),
                     cycle,
                 });
             }
@@ -418,7 +424,7 @@ fn check_data_policies(
         {
             let key = DataPolicy::key(id, name);
             return Err(RolesConfigError::LooserDataPolicy {
-                at: config.locate(&key),
+                at: locate(config, &key),
                 key,
             });
         }
@@ -436,7 +442,7 @@ fn check_references(
     let mut warn = |kind, key: KeyPath| {
         warnings.push(RolesWarning {
             kind,
-            at: config.locate(&key),
+            at: locate(config, &key),
             key,
         });
     };
