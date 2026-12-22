@@ -7,8 +7,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns the adapter contract (`ProviderAdapter`), `ProviderError`, SSE and
   WebSocket decoding, retry and admission. `verona-catalog` depends on this
   crate, so no per-model table goes here.
-- Owns status-to-`ProviderError` mapping; adapters add only codes they
-  recognize. Today each adapter has its own table (#748).
+- Owns the status and transport mapping (`ProviderError::from_status`,
+  `from_http`, `malformed_stream`); adapters add only what they recognize.
 - Owns `HttpClient` and `BlockingHttpClient`
   (`crates/verona-provider/src/http.rs`), which build every `reqwest` client
   but the sandbox proxy's. Use `HttpResponse::bytes_limited` or

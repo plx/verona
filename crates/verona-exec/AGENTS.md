@@ -54,9 +54,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `cargo test -p verona-exec`
 - `cargo clippy -p verona-exec --all-targets -- -D warnings`
 - The mounted backend runs for real only in
-  `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`,
-  with the `VERONA_TEST_DOCKER*` variables CI's Linux job sets. No CI job
-  runs the `microsandbox` test.
+  `cargo test -p verona-tools-fs --test mounted -- --ignored`. CI's
+  Linux test job runs `docker` and its Micro-VM job runs `microsandbox`,
+  each with its `VERONA_TEST_*` variables.
 - A change to `ConfinedShell` also passes
   `bash crates/verona-sandbox/tests/check.sh`.
 

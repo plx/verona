@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 
 use process_wrap::std::{ChildWrapper, CommandWrap};
 
+#[cfg(unix)]
+use crate::running::process_id;
+use crate::running::{RUNS, Running, Runs};
+
 /// How long capture keeps reading after the process tree has ended. Pipes
 /// normally close at once; this bounds the wait when a process that left the
 /// tree still holds them.
@@ -25,7 +29,7 @@ const MAX_POLL: Duration = Duration::from_millis(10);
 /// Errors from [`run`].
 pub enum RunError {
     /// The command could not be started, for example because the program
-    /// does not exist.
+    /// does not exist or [`stop_runs`](crate::stop_runs) was called before.
     Spawn(io::Error),
     /// Waiting for the command, or reading its output, failed.
     Io(io::Error),
@@ -107,16 +111,27 @@ impl std::error::Error for RunError {
 /// With a timeout the main process is checked every few milliseconds;
 /// without one this waits for it without polling.
 ///
+/// All of this happens on the calling thread. If the harness exits while the
+/// command runs, that thread ends with it, and on Unix the tree is left
+/// running without a deadline. A harness that exits without waiting for this
+/// to return calls [`stop_runs`](crate::stop_runs) first, which kills the
+/// tree.
+///
 /// # Errors
 ///
 /// [`RunError::Spawn`] if the command cannot be started, [`RunError::Io`] if
 /// waiting for it or reading its output fails, and [`RunError::TimedOut`],
 /// with what it wrote, if `timeout` passes first.
+pub fn run(command: Command, timeout: Option<Duration>) -> Result<Output, RunError> {
+    run_among(&RUNS, command, timeout)
+}
+
+/// [`run`], with `command` recorded in `runs` while it is running.
 #[expect(
     clippy::disallowed_methods,
     reason = "a blocking run's deadline and drain grace, waited out on thread::sleep and recv_timeout, which follow std's clock (#762)"
 )]
-pub fn run(command: Command, timeout: Option<Duration>) -> Result<Output, RunError> {
+fn run_among(runs: &Runs, command: Command, timeout: Option<Duration>) -> Result<Output, RunError> {
     // This wait blocks its thread, on `thread::sleep` and `recv_timeout`, so
     // the deadline is std's `Instant`, which those follow. Under tokio's
     // paused test clock a `tokio::time::Instant` deadline would never arrive.
@@ -130,22 +145,13 @@ pub fn run(command: Command, timeout: Option<Duration>) -> Result<Output, RunErr
     // Last, so that it is the outermost layer and kills the tree on drop
     // whichever way this function returns.
     command.wrap(process_wrap::std::KillOnDrop);
-    let mut child = command.spawn().map_err(RunError::Spawn)?;
+    let (mut child, running) = runs.start(&mut command).map_err(RunError::Spawn)?;
 
-    drop(child.stdin().take());
-    let stdout = child.stdout().take().map(Capture::start).transpose();
-    let stderr = child.stderr().take().map(Capture::start).transpose();
-    let (stdout, stderr) = (stdout.map_err(RunError::Io)?, stderr.map_err(RunError::Io)?);
-
-    let exited = wait_until(main_process(child.as_mut()), deadline).map_err(RunError::Io)?;
-    // Kill what is left of the tree whether or not the main process exited
-    // on its own, so a background job stops and closes the pipes it holds.
-    // An empty tree is not an error.
-    let _ = child.start_kill();
-    let status = child.wait().map_err(RunError::Io)?;
-    // The tree is gone and the main process reaped. Remove the kill-on-drop
-    // layer so dropping the child does not signal the group again.
-    drop(child.into_inner());
+    let watched = watch(child.as_mut(), deadline);
+    // End the tree whether or not that failed.
+    let status = end(child, running);
+    let (stdout, stderr, exited) = watched.map_err(RunError::Io)?;
+    let status = status.map_err(RunError::Io)?;
 
     let until = Instant::now() + DRAIN_GRACE;
     let output = Output {
@@ -154,37 +160,101 @@ pub fn run(command: Command, timeout: Option<Duration>) -> Result<Output, RunErr
         stderr: Capture::finish(stderr, until).map_err(RunError::Io)?,
     };
     match (exited, timeout) {
-        (None, Some(timeout)) => Err(RunError::TimedOut { timeout, output }),
+        (false, Some(timeout)) => Err(RunError::TimedOut { timeout, output }),
         _ => Ok(output),
     }
 }
 
-/// Wait for `main` to exit until `deadline`, or without a limit. Returns
-/// `None` if the deadline passed first.
+/// Kill what is left of `child`'s tree, reap its main process and return its
+/// status. Nothing signals the group once the main process is reaped, because
+/// another group could then get its ID.
+fn end(mut child: Box<dyn ChildWrapper>, running: Running<'_>) -> io::Result<ExitStatus> {
+    // Kill whether or not the main process exited on its own, so a background
+    // job stops and closes the pipes it holds. An empty tree is not an error.
+    let _ = child.start_kill();
+    // The tree is killed, so `stop_runs` need not see it any more.
+    drop(running);
+    let status = child.wait();
+    // Remove the kill-on-drop layer, so that dropping the child does not
+    // signal the group again.
+    drop(child.into_inner());
+    status
+}
+
+/// Capture `child`'s output and wait for its main process to exit until
+/// `deadline`. Returns the captures of its standard output and error, and
+/// whether it exited in time.
+fn watch(
+    child: &mut dyn ChildWrapper,
+    deadline: Option<Instant>,
+) -> io::Result<(Option<Capture>, Option<Capture>, bool)> {
+    drop(child.stdin().take());
+    let stdout = child.stdout().take().map(Capture::start).transpose()?;
+    let stderr = child.stderr().take().map(Capture::start).transpose()?;
+    let exited = wait_until(main_process(child), deadline)?;
+    Ok((stdout, stderr, exited))
+}
+
+/// Wait for `main` to exit until `deadline`, or without a limit, and return
+/// whether it did. On Unix it is left for the caller to reap.
 #[expect(
     clippy::disallowed_methods,
     reason = "the time left before a blocking run's deadline, slept with thread::sleep, which follows std's clock (#762)"
 )]
-fn wait_until(
-    main: &mut dyn ChildWrapper,
-    deadline: Option<Instant>,
-) -> io::Result<Option<ExitStatus>> {
-    let Some(deadline) = deadline else {
-        return main.wait().map(Some);
-    };
-    // The standard library has no wait with a timeout, so poll, starting
-    // fast for short commands and backing off to `MAX_POLL`.
+#[cfg_attr(
+    unix,
+    expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "only the wait of other platforms changes `main`"
+    )
+)]
+fn wait_until(main: &mut dyn ChildWrapper, deadline: Option<Instant>) -> io::Result<bool> {
+    // The standard library has no wait with a timeout, so poll until a
+    // deadline, starting fast for short commands and backing off to
+    // `MAX_POLL`.
     let mut pause = Duration::from_millis(1);
     loop {
-        if let Some(status) = main.try_wait()? {
-            return Ok(Some(status));
+        if has_exited(main, deadline.is_none())? {
+            return Ok(true);
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(None);
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            pause = pause.min(left);
         }
-        thread::sleep(pause.min(left));
+        thread::sleep(pause);
         pause = (pause * 2).min(MAX_POLL);
+    }
+}
+
+/// Whether `main` has exited. With `block` this waits until it has, though on
+/// macOS it can also return `false` early, while `main` is stopped.
+///
+/// It does not reap `main`, which keeps the ID of its process group from
+/// being reused while [`Runs`] can still signal the group.
+#[cfg(unix)]
+fn has_exited(main: &dyn ChildWrapper, block: bool) -> io::Result<bool> {
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+
+    let main = WaitId::Pid(process_id(main)?);
+    let mut options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+    options.set(WaitIdOptions::NOHANG, !block);
+    let status = rustix::io::retry_on_intr(|| waitid(main.clone(), options))?;
+    // Go's `os` package found that Darwin's `waitid` also returns for a
+    // stopped process, although only an exit was asked for
+    // (https://go.dev/issue/19314), so check what happened.
+    Ok(status.is_some_and(|status| status.exited() || status.killed() || status.dumped()))
+}
+
+/// Whether `main` has exited. With `block` this waits until it has.
+#[cfg(not(unix))]
+fn has_exited(main: &mut dyn ChildWrapper, block: bool) -> io::Result<bool> {
+    if block {
+        main.wait().map(|_| true)
+    } else {
+        main.try_wait().map(|status| status.is_some())
     }
 }
 
@@ -387,6 +457,134 @@ fn read_into(
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use process_wrap::std::{CommandWrapper, KillOnDrop, ProcessGroup};
+
+    use super::*;
+
+    /// The commands of [`ending_a_command_never_signals_its_group_after_the_reap`],
+    /// which its [`Spy`] also reads.
+    static SPIED: Runs = Runs::new();
+
+    /// Notes how a command's group is signalled and reaped.
+    #[derive(Clone, Debug, Default)]
+    struct Spy(Arc<Mutex<Vec<&'static str>>>);
+
+    impl Spy {
+        fn note(&self, event: &'static str) {
+            self.0.lock().expect("notes").push(event);
+        }
+    }
+
+    impl CommandWrapper for Spy {
+        fn wrap_child(
+            &mut self,
+            child: Box<dyn ChildWrapper>,
+            _core: &CommandWrap,
+        ) -> io::Result<Box<dyn ChildWrapper>> {
+            Ok(Box::new(SpiedChild {
+                inner: child,
+                spy: self.clone(),
+            }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct SpiedChild {
+        inner: Box<dyn ChildWrapper>,
+        spy: Spy,
+    }
+
+    impl ChildWrapper for SpiedChild {
+        fn inner(&self) -> &dyn ChildWrapper {
+            self.inner.as_ref()
+        }
+
+        fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
+            self.inner.as_mut()
+        }
+
+        fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
+            self.inner
+        }
+
+        fn start_kill(&mut self) -> io::Result<()> {
+            self.spy.note("kill");
+            self.inner.start_kill()
+        }
+
+        fn wait(&mut self) -> io::Result<ExitStatus> {
+            self.spy.note(match SPIED.recorded() {
+                0 => "reap",
+                _ => "reap while recorded",
+            });
+            self.inner.wait()
+        }
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the tests build the std commands that verona_process::run takes"
+    )]
+    fn sh(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn a_command_is_forgotten_once_its_run_returns() {
+        let runs = Runs::new();
+        let output = run_among(&runs, sh("exit 3"), None).expect("run");
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(runs.recorded(), 0);
+
+        let error = run_among(&runs, sh("sleep 30"), Some(Duration::from_millis(50)))
+            .expect_err("times out");
+        assert!(matches!(error, RunError::TimedOut { .. }), "{error:?}");
+        assert_eq!(runs.recorded(), 0);
+    }
+
+    #[test]
+    fn ending_a_command_never_signals_its_group_after_the_reap() {
+        let spy = Spy::default();
+        let mut command = CommandWrap::from(sh("sleep 30"));
+        command
+            .wrap(ProcessGroup::leader())
+            .wrap(spy.clone())
+            .wrap(KillOnDrop);
+        let (child, running) = SPIED.start(&mut command).expect("start");
+        assert_eq!(SPIED.recorded(), 1);
+        let status = end(child, running).expect("end");
+        assert!(!status.success());
+        // Neither `stop_runs` nor dropping the child can signal the group
+        // after the reap.
+        assert_eq!(*spy.0.lock().expect("notes"), ["kill", "reap"]);
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test gives a wait on a real process a deadline on std's clock"
+    )]
+    fn waiting_leaves_the_main_process_to_be_reaped() {
+        for deadline in [None, Some(Instant::now() + Duration::from_secs(10))] {
+            let runs = Runs::new();
+            let mut command = CommandWrap::from(sh("exit 3"));
+            command.wrap(ProcessGroup::leader());
+            let (mut child, running) = runs.start(&mut command).expect("start");
+            assert!(wait_until(child.as_mut(), deadline).expect("wait"));
+            // The process still holds its ID, so the recorded group cannot
+            // be another command's. A reaped one would be an error here.
+            assert!(has_exited(child.as_ref(), false).expect("still a child"));
+            drop(running);
+            assert_eq!(child.wait().expect("reap").code(), Some(3));
         }
     }
 }

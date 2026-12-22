@@ -7519,6 +7519,7 @@ dependencies = [
  "verona-mcp",
  "verona-model",
  "verona-permissions",
+ "verona-process",
  "verona-prompt",
  "verona-protocol",
  "verona-provider",
@@ -7730,6 +7731,7 @@ dependencies = [
  "verona-log",
  "verona-model",
  "verona-process",
+ "verona-testkit",
  "verona-tools",
  "verona-types",
 ]
@@ -8138,6 +8140,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "verona-process",
+ "verona-testkit",
  "verona-tools",
  "verona-types",
 ]

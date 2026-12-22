@@ -104,17 +104,17 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[permissions]` | `verona-permissions` | All | Permission rules, modes and approvals. |
 | `[login_environment]` | `verona-exec` | Host only | Host-approved login shell and toolchain paths for trusted Unix sessions. |
 | `[ask_user]` | `verona-tools-session` | Host only | Default numbered answer and interactive question timeout. |
-| `[checks]` | `verona-core` | All | Check commands to run after file edits. |
-| `[hooks]` | `verona-hooks` | All | Lifecycle handlers and their execution limits. |
+| `[checks]` | `verona-core` | Host and trusted checkout | Check commands to run after file edits. |
+| `[hooks]` | `verona-hooks` | Host and trusted checkout | Lifecycle handlers and their execution limits. |
 | `[decision]` | `verona-decision` | All | Configured rules for answering typed decision questions. |
-| `[lsp]` | `verona-lsp` | All | Language server commands and file detection. |
+| `[lsp]` | `verona-lsp` | Host and trusted checkout | Language server commands and file detection. |
 | `[instructions]` | `verona-instructions` | All | Instruction file precedence and external imports. |
 | `[editing]` | `verona-tools-patch` | All | Per-model selection of patch or exact-replace editing. |
 | `[budgets]` | `verona-core` | Host only | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
 | `[prompt_cache]` | `verona-provider-anthropic` | All | Cache lifetime for Anthropic prompt breakpoints. |
 | `[chat_completions]` | `verona-provider-compat` | Host only | Chat Completions deployments, headers and model limits. |
 | `[web_search]` | `verona-tools-web` | Host only | Host permission for provider search and an optional SearXNG endpoint. |
-| `[mcp]` | `verona-mcp` | All | MCP server transports, enablement and tool filters. |
+| `[mcp]` | `verona-mcp` | Host and trusted checkout | MCP server transports, enablement and tool filters. |
 | `[sandbox]` | `verona-sandbox` | Host only | Shell confinement: the worker path, network domain rules and the write retry directory. |
 | `[credentials]` | `verona-credentials` | Host only | API key sources for each provider: environment variables, files and helper commands. |
 
@@ -187,7 +187,7 @@ server. Supply an HTTP or HTTPS URL without a user name or password.
 Queries and fragments are allowed. A rejected URL reports the setting
 and the failed rule without printing the value.
 
-Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables and `VERONA_LOG_PRIVATE` from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. Use `url` for a Streamable HTTP endpoint. Verona allows 10 seconds to connect to a Streamable HTTP server, identifies itself with a `verona/<version>` user agent and does not follow redirects.
+Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables and `VERONA_LOG_PRIVATE` from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. A NUL byte in the `command` or `args` of an enabled server rejects the declaration, with an error that names the server and the field and leaves out the value. Use `url` for a Streamable HTTP endpoint. Verona allows 10 seconds to connect to a Streamable HTTP server, identifies itself with a `verona/<version>` user agent and does not follow redirects.
 
 ```toml
 [mcp.servers.notes]
@@ -252,6 +252,8 @@ Use `with_sampling` with a resolved [Verona role](roles.md), a nonzero token lim
 ### Checkout approval
 
 A checkout starts untrusted. Its project and checkout-local files can restrict tool calls, while grants, wider default modes, project language servers, and automatic post-edit commands require an explicit trust decision. Host credentials, provider endpoints and spending limits keep their original authority rules. Your user settings and private per-project settings apply across the same worktrees as before.
+
+Sections marked "Host and trusted checkout" in the [section table](#built-in-sections), such as `[hooks]` and `[checks]`, need this decision. The project and checkout-local files can set them, but those values take effect only once you trust the checkout.
 
 Run `verona trust -C <checkout>` to review the exact directory and answer the prompt. Use `--status` to inspect the decision, `--yes` to grant it explicitly, and `--revoke` to withdraw it. Interactive text runs prompt the first time a checkout requests executable settings or wider permissions. Piped input and machine-readable runs use the recorded decision without reading an answer from the prompt stream.
 
@@ -377,6 +379,8 @@ An interactive approver can allow one tool call and remember the suggested rule.
 
 New sessions in a running engine can use grants saved in user or personal settings, and shared-project grants in a trusted checkout. The engine checks that each new grant still appears in its file. When an active profile defines its own rule array, Verona writes the grant to that array. A profile that inherits the base rules continues to use the base array. Verona preserves existing TOML comments, serializes simultaneous approvals for the same file and skips duplicate rules. The operation records the user's decision before updating configuration. If the write fails, the operation records the error and the tool does not run.
 
+A session's journal can hold a grant from a newer version of Verona. If the grant has a field that this version does not know, the field might limit it, so Verona does not apply the grant. The session still opens and keeps the grant, and a call that relied on it needs approval again.
+
 ## Approval timeout
 
 `verona serve` and ACP editors ask a person before a call that needs approval. By default Verona waits for the answer as long as it takes. To deny the call when no one answers in time, set `approval_timeout_ms`.
@@ -395,6 +399,18 @@ checkout cannot add an allowance. For an invalid glob or a failed example,
 `config validate` identifies the rule. `doctor` reports a failed
 `permissions` check without printing rule values and continues its other
 checks. Neither command runs the example calls.
+
+A field that Verona does not know is an error anywhere in a rule, including
+its argument patterns and its examples. If Verona ignored a misspelled
+`args`, an allow rule would cover every call to its tools. The error names
+the configuration layer, the field and the rule's place in that layer's
+`permissions.rules`, counting from 0. A tool selector and each argument
+pattern take exactly one key. If one has a second key, the error names
+`tool` or `args` instead of that key. `verona run` stops with the same error.
+
+```text
+reading permissions.rules from /home/me/.config/verona/config.toml:1:15 (user layer): rule 1 of the user rules: unknown field `arg`, expected one of `effect`, `tool`, `when_untrusted`, `mcp_description_id`, `args`, `examples`
+```
 
 ## Rules for untrusted observations
 

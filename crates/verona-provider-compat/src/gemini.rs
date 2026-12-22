@@ -2,6 +2,31 @@
 //!
 //! Native parts keep function IDs, thought signatures, and cache/usage
 //! accounting together. An invocation needs no remote conversation handle.
+//!
+//! # Errors
+//!
+//! A rejected request and an error frame in the stream carry the same Google
+//! RPC error. Its `status` tag, details and message decide first:
+//!
+//! - `UNAUTHENTICATED`, `PERMISSION_DENIED`, a 401, a 403 and a rejected API
+//!   key, which Google sends as an `INVALID_ARGUMENT`, are
+//!   [`Auth`](ProviderError::Auth).
+//! - `RESOURCE_EXHAUSTED` is [`RateLimited`](ProviderError::RateLimited) and
+//!   `UNAVAILABLE` is [`Overloaded`](ProviderError::Overloaded).
+//! - A message saying that the input token count exceeds the limit is
+//!   [`ContextTooLong`](ProviderError::ContextTooLong), unless the status is
+//!   429 or 503.
+//! - `DEADLINE_EXCEEDED` is [`Network`](ProviderError::Network): the request
+//!   ran out of time, as when the client's own timeout ends it.
+//! - `INVALID_ARGUMENT`, `NOT_FOUND` and `FAILED_PRECONDITION` are
+//!   [`InvalidRequest`](ProviderError::InvalidRequest).
+//!
+//! Anything else takes the
+//! [shared default](verona_provider::error#status-mapping) for its HTTP
+//! status, or for the `code` of an error frame. A frame without either is
+//! [`Server`](ProviderError::Server). A 413 has no meaning of its own:
+//! Google's [error reference](https://aistudio.google.com/docs/api-errors)
+//! does not list it.
 
 mod error;
 mod lower;

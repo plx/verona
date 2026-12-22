@@ -18,12 +18,15 @@
 //!   under the wrappers, to wait on it alone.
 //! - [`run`] runs a [`std::process::Command`] to completion or a timeout on
 //!   the calling thread, without an async runtime, and returns its output
-//!   once the tree is gone.
+//!   once the tree is gone. [`stop_runs`] kills every command that `run` is
+//!   running and refuses to start more, for a harness that is stopping.
 
 mod blocking;
+mod running;
 mod tree;
 
 pub use blocking::{RunError, run};
 #[doc(no_inline)]
 pub use process_wrap::tokio::{ChildWrapper, CommandWrap};
+pub use running::stop_runs;
 pub use tree::{Leader, main_process, terminate, wrap};

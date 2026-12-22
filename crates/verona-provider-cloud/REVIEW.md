@@ -32,5 +32,5 @@ cover the Bedrock, Vertex and Azure transports.
   invocation records that dialect, and replay applies its cut rules.
 - A Claude error classifies as the Anthropic adapter classifies it.
   Bedrock and Vertex use Anthropic's
-  [`is_prompt_too_long`](../verona-provider-anthropic/src/error.rs).
-  Today their status fallbacks still differ from Anthropic's (#748).
+  [`is_prompt_too_long`](../verona-provider-anthropic/src/error.rs), and all
+  three take the shared default for a status that nothing else explains.

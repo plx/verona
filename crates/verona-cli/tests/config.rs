@@ -8,6 +8,8 @@
 
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
+#[cfg(unix)]
+use verona_testkit::executable::write_executable;
 
 #[path = "fixtures/permission_rules.rs"]
 mod permission_rules;
@@ -66,11 +68,8 @@ impl Project {
 
     #[cfg(unix)]
     fn marker_program(&self, name: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-
         let path = self.root.join(name);
-        self.write(name, "#!/bin/sh\n: > \"$0.ran\"\nexit 1\n");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&path, "#!/bin/sh\n: > \"$0.ran\"\nexit 1\n").unwrap();
         path
     }
 
@@ -946,6 +945,60 @@ fn offline_permission_rules_explain_matcher_failures() {
             );
             assert!(data["error"].as_str().unwrap().contains(detail), "{data}");
         }
+    }
+}
+
+/// A misspelled `args` would leave an allow rule that covers every command.
+#[test]
+fn an_unknown_field_in_a_rule_is_an_error_from_every_source() {
+    const RULES: &str = "[{effect='ask',tool={name='edit'}},\
+        {effect='allow',tool={name='shell'},arg=[{command='git status'}]}]";
+    let table = format!("[permissions]\nrules={RULES}\n");
+    let profile = format!("[profiles.lab.permissions]\nrules={RULES}\n");
+    let setting = format!("permissions.rules={RULES}");
+    for (file, text, layer) in [
+        ("home/config/config.toml", &table, "user"),
+        ("home/config/config.toml", &profile, "user"),
+        ("work/.verona/config.toml", &table, "project"),
+        ("work/.verona/config.local.toml", &table, "local"),
+        ("", &setting, "flags"),
+        ("", &setting, "env"),
+    ] {
+        let project = Project::new();
+        let prepare = |command: &mut Command| {
+            if text == &profile {
+                command.args(["-c", "profile=lab"]);
+            }
+            match layer {
+                "flags" => command.args(["-c", text]),
+                "env" => command.env("VERONA_PERMISSIONS__RULES", RULES),
+                _ => command,
+            };
+        };
+        if !file.is_empty() {
+            project.write(file, text);
+        }
+        // Rules from the environment and from `-c` share one rule layer.
+        let rules = if layer == "env" { "flags" } else { layer };
+        let expected = format!("rule 1 of the {rules} rules: unknown field `arg`");
+        let mut validate = project.run(&["validate"]);
+        prepare(&mut validate);
+        let result = report(&mut validate, 1);
+        let error = result["error"].as_str().unwrap();
+        assert!(error.contains(&expected), "{layer}: {error}");
+        assert!(error.contains(&format!("({layer} layer)")), "{error}");
+
+        // A run stops on the same error before it can use the rule.
+        let mut run = project.command("run");
+        prepare(&mut run);
+        let out = run
+            .env("ANTHROPIC_API_KEY", "fixture")
+            .arg("Hello")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{layer}: {out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains(&expected), "{layer}: {stderr}");
     }
 }
 

@@ -52,7 +52,7 @@ impl PatchAccess {
     }
 }
 
-const DESCRIPTION: &str = "Apply a contextual patch to workspace files. Wrap the patch in *** Begin Patch and *** End Patch. Use *** Add File: path with +lines, *** Delete File: path, or *** Update File: path with optional *** Move to: destination and @@ chunks. Prefix context lines with a space, removals with -, and additions with +. Read existing files before changing them.";
+const DESCRIPTION: &str = "Apply a contextual patch to workspace files. Wrap the patch in *** Begin Patch and *** End Patch. Use *** Add File: path with +lines, *** Delete File: path, or *** Update File: path with optional *** Move to: destination and @@ chunks. Prefix context lines with a space, removals with -, and additions with +. Read existing files before changing them. An updated file keeps its encoding and line endings.";
 
 /// The built-in Codex-format patch tool, sharing read records with the other file tools.
 #[derive(Debug)]
