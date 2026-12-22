@@ -19,7 +19,7 @@ use verona_provider::{
     retry::{RetryPolicy, Retryable},
 };
 use verona_types::secret::{ExposeSecret, Secret};
-use verona_types::{Millis, ProviderRequestId, Usd, UsdPerMTok};
+use verona_types::{BilledTokens, Millis, ProviderRequestId, Usd, UsdPerMTok};
 
 use crate::{
     backend::{DecisionBackend, DecisionError, DecisionResponse, DecisionUsage},
@@ -187,7 +187,7 @@ impl SubqUsage {
     )]
     pub fn estimated_normal_usd(self) -> Usd {
         Self::REFERENCE_RATE
-            .cost(u128::from(self.input_tokens))
+            .cost(BilledTokens::new(self.input_tokens.into()))
             .expect("a u32 count at the reference rate is finite")
     }
 }

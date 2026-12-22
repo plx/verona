@@ -129,6 +129,62 @@ async fn sessions_list_show_and_resume_continue_the_selected_journal() {
     assert_eq!(policy_selections(&other).len(), 1);
 }
 
+#[tokio::test]
+async fn a_session_resumed_without_its_providers_key_names_what_to_set() {
+    let f = Fixture::new();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let url = server.uri();
+    let pin = ["--model", "claude-opus-5-5"];
+    // With `--model` the session pins its provider, so no other key helps.
+    // Without it, any provider in the recorded priority order can take over.
+    for (args, error, keys) in [
+        (
+            &pin[..],
+            "verona sessions: session override for role `main` on anthropic cannot serve it: \
+             unavailable (no credentials for provider `anthropic`; checked environment variable \
+             ANTHROPIC_API_KEY",
+            [1, 0, 0],
+        ),
+        (
+            &[],
+            "verona sessions: no provider can serve role `main` or its fallbacks: \
+             anthropic: unavailable (no credentials for provider `anthropic`; checked \
+             environment variable ANTHROPIC_API_KEY",
+            [1, 1, 1],
+        ),
+    ] {
+        let run = json_output(
+            &f.command(&url)
+                .args(args)
+                .args(["hello", "-o", "json"])
+                .output()
+                .await
+                .unwrap(),
+        );
+        let refused = sessions(&f, &url, true)
+            .args(["resume", run["session"].as_str().unwrap()])
+            .args(["--prompt", "Again."])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(1));
+        let stderr = String::from_utf8(refused.stderr).unwrap();
+        assert!(stderr.starts_with(error), "{stderr}");
+        assert_eq!(
+            ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"]
+                .map(|variable| stderr.matches(variable).count()),
+            keys,
+            "{stderr}"
+        );
+    }
+}
+
 fn archive_with_stale_catalog(f: &Fixture, archived: &str) -> (PathBuf, Vec<u8>) {
     use std::sync::Arc;
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};

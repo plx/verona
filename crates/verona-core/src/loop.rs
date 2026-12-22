@@ -42,8 +42,9 @@
 //! who can [`Session::catch_up`] and run again.
 //!
 //! Scoped preparation measures the resolved request with its finishing
-//! notice (#621). A retry sends the same frozen bytes. A fallback selects
-//! a new model and measures again before dispatch.
+//! notice (#621). A retry sends the same frozen bytes, unless they offer
+//! hosted web search that is no longer allowed. A fallback selects a new
+//! model and measures again before dispatch.
 
 mod catalog;
 #[cfg(unix)]
@@ -83,13 +84,13 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
 
 use crate::controls::{SessionSettings, SettingsError, read_object};
-use crate::interrupt::RunInput;
+use crate::interrupt::{RunInput, Waited};
 use crate::prepare::{
     CachePlacement, ModelConfig, PrepareError, PrepareInput, PreparedInvocation, RequestPreamble,
     build_request, freeze_selection,
 };
 use crate::roles::{RecordedResolution, RoleError, RoleProvider, RoleProviders, model_config};
-use crate::scheduler::{ScheduleError, SchedulerConfig};
+use crate::scheduler::{ScheduleError, SchedulerConfig, SearchChange, SentOffers};
 use crate::session::{EventDraft, Session, SessionError};
 use crate::stream::{self, InvocationEvents};
 use crate::structured::{OutputContract, OutputError};
@@ -369,6 +370,11 @@ pub enum InvocationFailure {
     /// The stream ended before the response was complete.
     #[error("the response ended before it was complete")]
     Incomplete,
+    /// The request offers hosted web search, which the user has since ruled
+    /// out. It was not sent, or was stopped before its answer started
+    /// (#1222). The loop prepares another request.
+    #[error("hosted web search is no longer allowed")]
+    SearchWithdrawn,
 }
 
 impl InvocationFailure {
@@ -378,6 +384,15 @@ impl InvocationFailure {
         } else {
             Self::ToolTimeout
         }
+    }
+
+    /// `provider`, if the next request must go to another one. A withdrawn
+    /// request says nothing about its provider.
+    pub(crate) fn failed_provider(
+        &self,
+        provider: verona_types::ProviderId,
+    ) -> Option<verona_types::ProviderId> {
+        (!matches!(self, Self::SearchWithdrawn)).then_some(provider)
     }
 }
 
@@ -448,7 +463,8 @@ impl FailureRecord {
             InvocationFailure::Provider(_)
             | InvocationFailure::ToolTimeout
             | InvocationFailure::Sequence(_)
-            | InvocationFailure::Incomplete => partial,
+            | InvocationFailure::Incomplete
+            | InvocationFailure::SearchWithdrawn => partial,
         };
         let ErrorInfo {
             kind,
@@ -489,6 +505,24 @@ struct Accepted {
     at: EventRef,
 }
 
+/// What preparing a request at one state gives.
+enum PreparedAt {
+    /// A frozen request, its transport and the cache breakpoints it placed.
+    Ready(Box<(PreparedInvocation, RoleProvider, Option<CachePlan>)>),
+    /// Nothing yet. The request's `web_search` needs a change first.
+    SearchChanged(SearchChange),
+}
+
+impl PreparedAt {
+    fn ready(
+        prepared: PreparedInvocation,
+        provider: RoleProvider,
+        plan: Option<CachePlan>,
+    ) -> Self {
+        Self::Ready(Box::new((prepared, provider, plan)))
+    }
+}
+
 pub(crate) struct TurnInput {
     pub(crate) prepared: PreparedInvocation,
     pub(crate) provider: RoleProvider,
@@ -513,6 +547,7 @@ pub struct AgentLoop {
     pub(crate) questions: Arc<crate::questions::Broker>,
     pub(crate) budgets: crate::budgets::Meter,
     pub(crate) request_counts: crate::prepare::RequestCounter,
+    pub(crate) search_offers: SentOffers,
     pub(crate) family: crate::budgets::family::Family,
     state: LoopState,
     output_schema: Option<CompiledSchema>,
@@ -680,6 +715,7 @@ impl AgentLoop {
             questions: Arc::default(),
             budgets: crate::budgets::Meter::default(),
             request_counts: crate::prepare::RequestCounter::default(),
+            search_offers: SentOffers::default(),
             family: crate::budgets::family::Family::default(),
         })
     }
@@ -987,12 +1023,21 @@ impl AgentLoop {
                 .as_ref()
                 .map(|draft| self.session.preview(std::slice::from_ref(draft)))
                 .transpose()?;
-            let (mut prepared, provider, plan) = self.prepare_at(
+            let (mut prepared, provider, plan) = match self.prepare_at(
                 choice,
                 settings,
                 compaction,
                 preview.as_ref().unwrap_or(state),
-            )?;
+            )? {
+                PreparedAt::Ready(ready) => *ready,
+                PreparedAt::SearchChanged(change) => {
+                    self.apply_search_change(change)?;
+                    // A new epoch holds only copies, so this request replays
+                    // nothing that could need another one. After a notice, no
+                    // paused turn ends the context.
+                    return self.prepare(choice, settings, compaction);
+                }
+            };
             let (estimate, pressure) = self.measure_input(
                 &prepared,
                 &choice.provider,
@@ -1046,7 +1091,7 @@ impl AgentLoop {
         settings: &SessionSettings,
         compaction: Option<&crate::compaction::Pending>,
         state: &SessionState,
-    ) -> Result<(PreparedInvocation, RoleProvider, Option<CachePlan>), LoopError> {
+    ) -> Result<PreparedAt, LoopError> {
         let session = &self.session;
         let epoch = session.epoch().ok_or(LoopError::NoEpoch)?;
         let path = state.context.head().ok_or(LoopError::NoEpoch)?;
@@ -1133,7 +1178,7 @@ impl AgentLoop {
                 session.store(),
                 Some(resolution_ref),
             )?;
-            return Ok((prepared, provider, None));
+            return Ok(PreparedAt::ready(prepared, provider, None));
         }
         let mut selection = build_request(
             &input,
@@ -1141,7 +1186,10 @@ impl AgentLoop {
                 .with_state(state)
                 .with_dialect(dialect),
         )?;
-        self.select_web_search(&mut selection.request, &adapter_id)?;
+        let changed = self.select_web_search(&mut selection, &input, choice, &provider, state)?;
+        if let Some(change) = changed {
+            return Ok(PreparedAt::SearchChanged(change));
+        }
         let prepared = freeze_selection(
             &input,
             selection,
@@ -1150,7 +1198,7 @@ impl AgentLoop {
             session.store(),
             Some(resolution_ref),
         )?;
-        Ok((prepared, provider, placement.into_plan()))
+        Ok(PreparedAt::ready(prepared, provider, placement.into_plan()))
     }
 
     /// Commits the frozen input and the intent to dispatch it, before
@@ -1204,6 +1252,25 @@ impl AgentLoop {
         })
     }
 
+    /// The credentials for one dispatch, within its deadline.
+    async fn dispatch_credentials(
+        &mut self,
+        dispatch: Dispatch,
+        provider_id: &verona_types::ProviderId,
+        provider: &RoleProvider,
+    ) -> Result<Credentials, Box<StreamFailure>> {
+        let credentials = dispatch
+            .deadline
+            .wait(self.stream_credentials(dispatch.invocation, provider_id, provider))
+            .await
+            .ok_or_else(|| StreamFailure::new(InvocationFailure::ToolTimeout, None))?
+            .map_err(|error| StreamFailure::new(InvocationFailure::Provider(error), None))?;
+        if dispatch.deadline.elapsed() {
+            return Err(StreamFailure::new(InvocationFailure::ToolTimeout, None));
+        }
+        Ok(credentials)
+    }
+
     /// Resolves a registered OAuth account again immediately before dispatch.
     async fn stream_credentials(
         &mut self,
@@ -1237,6 +1304,12 @@ impl AgentLoop {
     /// Sends the request and rebuilds the response. On failure, returns why
     /// and what was decoded before it.
     ///
+    /// The user can rule out hosted search while the request waits for its
+    /// credentials, and also later, because an adapter can hold it back, for
+    /// example in its rate-limit queue. So a request that offers hosted search
+    /// is checked before it goes to the adapter, and then after each command
+    /// until its answer starts (#1222).
+    ///
     /// A call that a tool call started passes that call's token as `owner`.
     /// The stream then listens on a child of it, so cancelling the tool call
     /// also stops its model call, while stopping the stream leaves the tool
@@ -1248,57 +1321,76 @@ impl AgentLoop {
         provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
         owner: Option<&CancellationToken>,
-    ) -> Result<DecodedResponse, Box<StreamFailure>> {
+    ) -> Result<Result<DecodedResponse, Box<StreamFailure>>, LoopError> {
         let invocation = dispatch.invocation;
-        let credentials = dispatch
-            .deadline
-            .wait(self.stream_credentials(invocation, provider_id, provider))
+        let withdrawn = || {
+            Ok(Err(StreamFailure::new(
+                InvocationFailure::SearchWithdrawn,
+                None,
+            )))
+        };
+        let credentials = match self
+            .dispatch_credentials(dispatch, provider_id, provider)
             .await
-            .ok_or_else(|| StreamFailure::new(InvocationFailure::ToolTimeout, None))?
-            .map_err(|error| StreamFailure::new(InvocationFailure::Provider(error), None))?;
-        if dispatch.deadline.elapsed() {
-            return Err(StreamFailure::new(InvocationFailure::ToolTimeout, None));
+        {
+            Ok(credentials) => credentials,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        if self.search_withdrawn(invocation)? {
+            return withdrawn();
         }
         let cancel = owner.map_or_else(CancellationToken::new, CancellationToken::child_token);
         let mut events = provider
             .adapter
             .stream(lowered, credentials, cancel.clone());
         let mut accumulator = ResponseAccumulator::new();
+        let mut answered = false;
         loop {
             let decoded = |accumulator: &ResponseAccumulator| {
                 let snapshot = accumulator.snapshot();
                 (snapshot != DecodedResponse::default()).then_some(snapshot)
             };
-            let Some(event) = dispatch
+            let Some(waited) = dispatch
                 .deadline
                 .wait(
                     self.steering
-                        .wait(&mut self.session, Some(invocation), events.next()),
+                        .step(&mut self.session, Some(invocation), events.next()),
                 )
                 .await
                 .flatten()
             else {
                 cancel.cancel();
-                return Err(StreamFailure::new(
+                return Ok(Err(StreamFailure::new(
                     InvocationFailure::stopped(self.steering.interrupted()),
                     decoded(&accumulator),
-                ));
+                )));
+            };
+            let event = match waited {
+                Waited::Done(event) => event,
+                Waited::Command => {
+                    if !answered && self.search_withdrawn(invocation)? {
+                        cancel.cancel();
+                        return withdrawn();
+                    }
+                    continue;
+                }
             };
             let Some(event) = event else { break };
+            answered = true;
             let event = match event {
                 Ok(event) => event,
                 Err(error) => {
-                    return Err(StreamFailure::new(
+                    return Ok(Err(StreamFailure::new(
                         InvocationFailure::Provider(error),
                         decoded(&accumulator),
-                    ));
+                    )));
                 }
             };
             if let Err(error) = accumulator.apply(&event) {
-                return Err(StreamFailure::new(
+                return Ok(Err(StreamFailure::new(
                     InvocationFailure::Sequence(error),
                     decoded(&accumulator),
-                ));
+                )));
             }
             // Only the tool can validate and publish its model's output.
             if dispatch.operation.is_none() || matches!(event, ProviderEvent::Usage(_)) {
@@ -1307,14 +1399,14 @@ impl AgentLoop {
             }
         }
         let response = accumulator.finish();
-        if response.is_complete() {
+        Ok(if response.is_complete() {
             Ok(response)
         } else {
             Err(StreamFailure::new(
                 InvocationFailure::Incomplete,
                 Some(response),
             ))
-        }
+        })
     }
 
     /// Commits `invocation.failed` with a record of why.

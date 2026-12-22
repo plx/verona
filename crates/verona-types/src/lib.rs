@@ -104,6 +104,8 @@ pub mod layout;
 mod line;
 pub use line::{LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};
 
+pub mod links;
+
 mod logging;
 pub use logging::{
     CONTENT_TARGET, LOG_ENV_VAR, LOG_PRIVATE_ENV_VAR, is_log_private_env_var, log_escape,

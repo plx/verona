@@ -38,8 +38,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   the client's `Approver`. A person answers with an `ApprovalDecision`
   (`allow-once`, `allow-and-remember` or `deny`). The `ApprovalOutcome`
   adds who answered (`ApprovalSource`). With no approver, a timeout or an
-  unavailable approver, the `Fallback` answers: `deny` unless configured,
-  and never remembered.
+  unavailable approver, the flow falls back to a denial that is never
+  remembered.
 - **Suggested and remembered rule**: `ApprovalRequest.suggested_rule` is
   the allow rule that covers exactly this call, or `None` when no rule
   can. Remembering it yields a `RememberedRule`. Its `RememberScope`
@@ -61,8 +61,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   malformed id; compiling it rejects an id on anything but an unconditional
   allow of one `mcp__` tool.
 - **Path policy**: `PathPolicy` (`crates/verona-permissions/src/paths.rs`)
-  checks the canonical path against the workspace, extra roots (`RootAccess`)
-  and `ProtectedPath` patterns (`Protection`: `WriteOnly` or `ReadWrite`).
+  checks the canonical path, and every link hop on the way to it, against the
+  workspace, extra roots (`RootAccess`) and `ProtectedPath` patterns
+  (`Protection`: `WriteOnly` or `ReadWrite`).
   Rule path patterns (`PathPattern`, `PathAnchor`) instead see lexically
   normalized paths and do no I/O. That normalization copies `verona-exec`'s;
   #757 keeps one.

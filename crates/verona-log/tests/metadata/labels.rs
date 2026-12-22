@@ -10,6 +10,8 @@ use super::{Context, Text, observed, render, vl};
 fn reviewed_fields_are_public_but_the_original_ids_are_private() {
     for (provider, model) in [
         (ProviderId::ANTHROPIC, "claude-opus-5-5"),
+        (ProviderId::ANTHROPIC, "claude-opus-5-6"),
+        (ProviderId::ANTHROPIC, "claude-sonnet-5-6"),
         (ProviderId::GOOGLE, "gemini-4-carbon"),
         (ProviderId::OPENAI, "gpt-6.2-astra"),
     ] {
