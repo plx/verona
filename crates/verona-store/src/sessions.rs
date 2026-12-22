@@ -63,7 +63,8 @@ pub enum SessionError {
 }
 
 /// Exclusive writer lease on one session, taken by
-/// [`ProjectStore::try_session_writer`]. Dropping it unlocks the lock file.
+/// [`ProjectStore::try_session_writer`]. Dropping it unlocks the lock file
+/// and leaves the file in place, so every writer locks the same one.
 ///
 /// A lock belongs to the open file, not to one descriptor. A child process
 /// that another thread starts holds a duplicate descriptor from its fork
