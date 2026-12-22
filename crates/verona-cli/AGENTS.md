@@ -26,8 +26,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Validate in clap with library types (bad arguments exit 2). Pass each
   `-c` value (`ConfigOverride` in `crates/verona-cli/src/args.rs`) to
   `Loader::overrides` once.
-- Use `EndpointParser` in `crates/verona-cli/src/args.rs` for HTTP
-  endpoint flags so clap never prints a rejected URL.
+- Use `EndpointParser` for HTTP endpoint flags and `OverrideParser` for
+  `-c`, in the same file, so clap prints no rejected value.
 - Build Tokio runtimes only in `crates/verona-cli/src/runtime.rs`, one per
   process. Unit tests that drive a command inject theirs. Add no
   `block_in_place` or `Handle::block_on`.

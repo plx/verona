@@ -21,6 +21,8 @@ mod sandbox;
 pub(super) mod scope_inspection;
 #[path = "search_epoch.rs"]
 mod search_epoch;
+#[path = "search_withdrawal.rs"]
+mod search_withdrawal;
 #[path = "telemetry/content.rs"]
 mod telemetry_content;
 #[cfg(unix)]

@@ -3,7 +3,7 @@
 use crate::settings::providers::HeadlessProviders;
 use crate::{
     Exit,
-    args::{ConfigOverride, EndpointParser},
+    args::{ConfigOverride, EndpointParser, OverrideParser},
     settings,
 };
 use anyhow::Result;
@@ -37,7 +37,7 @@ pub(crate) struct ModelsArgs {
     cwd: Option<PathBuf>,
 
     /// Override a configuration value. Later overrides win.
-    #[arg(short = 'c', long, global = true, value_name = "KEY=VALUE")]
+    #[arg(short = 'c', long, global = true, value_name = "KEY=VALUE", value_parser = OverrideParser)]
     config: Vec<ConfigOverride>,
 
     #[command(subcommand)]

@@ -331,8 +331,8 @@ fn check_permissions(report: &mut Report, config: &Config, host: &Config, cwd: &
     if settings::validate_permissions(config, host, cwd, settings::permission_home()).is_err() {
         report.failed(
             "permissions",
-            "The permission rules, default mode or approval timeout are invalid.",
-            "Correct permissions.rules, permissions.default_mode and permissions.approval_timeout_ms in your settings.",
+            "The [permissions] section has an unknown key or an invalid rule, default mode or approval timeout.",
+            "Run verona config validate to find the setting, then correct it.",
         );
     }
 }

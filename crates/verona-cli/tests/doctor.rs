@@ -345,6 +345,43 @@ fn flags_can_make_roles_unavailable_and_invalid_permissions_fail_independently()
 }
 
 #[test]
+fn an_unknown_permission_key_fails_and_other_unknown_keys_warn() {
+    let setup = Setup::new();
+    for (setting, name, status, message) in [
+        (
+            "permissions.denny=['private-sentinel']",
+            "permissions",
+            "failed",
+            "The [permissions] section has an unknown key",
+        ),
+        (
+            "checks.after_edti='private-sentinel'",
+            "config",
+            "warning",
+            "Unknown configuration key checks.after_edti.",
+        ),
+    ] {
+        let checks = report(
+            setup
+                .doctor()
+                .env("ANTHROPIC_API_KEY", "fixture")
+                .args(["-c", setting]),
+            i32::from(status == "failed"),
+        );
+        assert!(
+            checks.iter().any(|row| row["name"] == name
+                && row["status"] == status
+                && row["message"].as_str().unwrap().starts_with(message)),
+            "{checks:?}"
+        );
+        assert!(
+            !format!("{checks:?}").contains("private-sentinel"),
+            "{checks:?}"
+        );
+    }
+}
+
+#[test]
 fn project_helpers_and_servers_are_diagnosed_without_execution() {
     let setup = Setup::new();
     let marker = setup.root.join("did-run");
@@ -762,6 +799,15 @@ fn layouts_report_loaded_disabled_and_discovery_only_sources_without_printing_co
     }
 }
 
+/// The name, status and message of each instruction file in the report.
+fn instruction_checks(checks: &[Value]) -> Vec<[&str; 3]> {
+    checks
+        .iter()
+        .filter(|c| c["name"].as_str().unwrap().ends_with("instruction"))
+        .map(|c| [&c["name"], &c["status"], &c["message"]].map(|v| v.as_str().unwrap()))
+        .collect()
+}
+
 #[test]
 fn every_instruction_file_a_session_would_skip_or_cut_is_listed_once() {
     let setup = Setup::new();
@@ -780,11 +826,6 @@ fn every_instruction_file_a_session_would_skip_or_cut_is_listed_once() {
     )
     .unwrap();
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
-    let found: Vec<_> = checks
-        .iter()
-        .filter(|c| c["name"].as_str().unwrap().ends_with("instruction"))
-        .map(|c| [&c["name"], &c["status"], &c["message"]].map(|v| v.as_str().unwrap()))
-        .collect();
     let user = user.canonicalize().unwrap();
     let message = |path: PathBuf, state| format!("{} ({state})", path.display());
     let capped = "Limited by the instruction byte cap";
@@ -829,11 +870,61 @@ fn every_instruction_file_a_session_would_skip_or_cut_is_listed_once() {
         .iter()
         .map(|(name, status, message)| [*name, *status, message.as_str()])
         .collect();
-    assert_eq!(found, expected);
+    assert_eq!(instruction_checks(&checks), expected);
     assert!(
         !serde_json::to_string(&checks)
             .unwrap()
             .contains("private prompt text")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_override_that_cannot_be_read_is_a_warning() {
+    let setup = Setup::new();
+    let project = setup.root.join("project").canonicalize().unwrap();
+    fs::write(project.join("AGENTS.md"), "replaced rules").unwrap();
+    let path = project.join("AGENTS.override.md");
+    // A regular file that opens but cannot be read, even by root.
+    std::os::unix::fs::symlink("/proc/self/mem", &path).unwrap();
+    let error = fs::read(&path).unwrap_err();
+    // A second name for the same file gets its own warning.
+    let alias = project.join("CLAUDE.md");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let [path, alias] = [path, alias].map(|p| format!("{} ({error})", p.display()));
+    assert_eq!(
+        instruction_checks(&checks),
+        [
+            ["layouts.claude.instruction", "warning", alias.as_str()],
+            ["layouts.codex.instruction", "warning", path.as_str()],
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_home_import_without_a_home_directory_is_a_warning() {
+    let setup = Setup::new();
+    let project = setup.root.join("project").canonicalize().unwrap();
+    let path = project.join("CLAUDE.md");
+    fs::write(&path, "Read @~/notes.md.").unwrap();
+    let mut doctor = setup.doctor();
+    doctor
+        .env("HOME", "relative/home")
+        .env("ANTHROPIC_API_KEY", "fixture");
+    let checks = report(&mut doctor, 0);
+    let loaded = format!("{} (Loaded in prompt)", path.display());
+    assert_eq!(
+        instruction_checks(&checks),
+        [
+            ["layouts.claude.instruction", "ok", loaded.as_str()],
+            [
+                "layouts.instruction",
+                "warning",
+                "~/notes.md (instruction import needs a home directory)"
+            ],
+        ]
     );
 }
 

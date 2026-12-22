@@ -67,6 +67,11 @@ and region configuration. `Bedrock::from_config` accepts an existing
 `aws_sdk_bedrockruntime::Config`. Supply `Credentials::None` so that only the
 SDK handles authentication. The SDK signs the prepared request at dispatch.
 The adapter disables SDK retries. Each retry decision belongs to the caller.
+A rate limit or overload error carries the delay that the response names in
+[`x-amz-retry-after`](https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html#server-directed-retry-timing)
+(milliseconds), `retry-after-ms` or `Retry-After` (seconds or a date), in
+that order. The adapter does not limit the delay. `Bedrock::with_clock`
+replaces the clock that it measures a date against.
 
 `verona_catalog::bedrock::claude` maps a catalog name such as
 `claude-opus-4-6` to the foundation ID `anthropic.claude-opus-4-6-v1`. Some

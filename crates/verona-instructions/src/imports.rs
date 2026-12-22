@@ -51,7 +51,7 @@ pub struct InstructionSettings {
 
 /// Reads the discovered files and expands their `@` imports. A leading `~`
 /// in an import expands to `home`, the host's home directory; with no home,
-/// such an import is ignored.
+/// such an import is skipped.
 pub(crate) fn read(
     plan: &SearchPlan,
     discovery: Discovery,
@@ -172,16 +172,18 @@ impl Reader {
         {
             (location, group)
         } else {
-            // A directly discovered file keeps its own place in precedence
-            // order, even if an earlier file happens to import it first.
-            let (group, file) = self.direct.get(&path).cloned().unwrap_or((group, file));
             let bytes = match self.bytes(&path) {
                 Ok(bytes) => bytes,
                 Err(e) => {
+                    // Report the name that led here. Another name for the same
+                    // file gets its own record (#1213).
                     self.skip(file, e.to_string());
                     return;
                 }
             };
+            // A directly discovered file keeps its own place in precedence
+            // order, even if an earlier file happens to import it first.
+            let (group, file) = self.direct.get(&path).cloned().unwrap_or((group, file));
             let location = (group, self.groups[group].len());
             self.groups[group].push(Entry {
                 file,
@@ -210,6 +212,13 @@ impl Reader {
         for import in paths {
             let path = if let Ok(relative) = import.strip_prefix("~") {
                 let Some(home) = &self.home else {
+                    self.skip(
+                        Candidate {
+                            path: import,
+                            scope,
+                        },
+                        "instruction import needs a home directory".into(),
+                    );
                     continue;
                 };
                 home.join(relative)
