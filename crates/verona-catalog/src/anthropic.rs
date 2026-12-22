@@ -14,7 +14,7 @@
 //! [prefill](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#putting-words-in-claudes-mouth),
 //! [`system` messages](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#system-role-in-messages)
 //! and [forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use).
-//! A model leaves the table once no platform serves it
+//! A model leaves the table once no route Verona supports can call it
 //! ([model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations)).
 
 use verona_types::{ModelIdParts, ReasoningEffort};
@@ -99,7 +99,7 @@ pub fn default_effort(deployment: &str) -> Option<ReasoningEffort> {
 /// What the Messages API accepts from one Claude model.
 ///
 /// Every Claude model in the bundled catalog has an entry, and so does each
-/// older model that a platform still serves.
+/// older model that a route Verona supports can still call.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -311,8 +311,7 @@ impl ModelCapabilities {
                 default_effort: High,
                 effort_cap_without_thinking: None,
             },
-            "claude-sonnet-4-5" | "claude-haiku-4-5" | "claude-opus-4-1" | "claude-opus-4"
-            | "claude-sonnet-4" => Self {
+            "claude-sonnet-4-5" | "claude-haiku-4-5" => Self {
                 reasoning: Reasoning {
                     modes: Manual,
                     can_disable: true,
@@ -338,7 +337,7 @@ mod tests {
     use crate::{bedrock, family::ModelFamily};
 
     /// Every base id the table names.
-    const NAMED: [&str; 24] = [
+    const NAMED: [&str; 21] = [
         "claude-fable-5-2",
         "claude-mythos-5-2",
         "claude-fable-5-1",
@@ -360,9 +359,6 @@ mod tests {
         "claude-opus-4-5",
         "claude-sonnet-4-5",
         "claude-haiku-4-5",
-        "claude-opus-4-1",
-        "claude-opus-4",
-        "claude-sonnet-4",
     ];
 
     #[test]
@@ -404,6 +400,12 @@ mod tests {
         for id in [
             "claude-3-7-sonnet",
             "claude-3-7-sonnet-20250219",
+            "claude-opus-4-1",
+            "claude-opus-4-1@20250805",
+            "claude-opus-4",
+            "claude-opus-4@20250514",
+            "claude-sonnet-4",
+            "claude-sonnet-4@20250514",
             "claude-future-9",
             "gpt-5.1",
             "",

@@ -103,6 +103,13 @@ fn only_supported_adapters_with_a_surviving_approved_tool_offer_native_search() 
             "claude-mythos-5-2",
             Some("web_search_20250305"),
         ),
+        // The Claude API has retired these.
+        ("anthropic", "claude-opus-4-1", None),
+        ("anthropic", "claude-opus-4-1-20250805", None),
+        ("anthropic", "claude-opus-4", None),
+        ("anthropic", "claude-opus-4-20250514", None),
+        ("anthropic", "claude-sonnet-4", None),
+        ("anthropic", "claude-sonnet-4-20250514", None),
         // Only a base id, alone or dated, is accepted.
         ("anthropic", "anthropic/claude-haiku-4-5", None),
         ("anthropic", "us.anthropic.claude-haiku-4-5", None),
