@@ -9,7 +9,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent as Event, StopReason, Usage},
     sse::{SseDecoder, SseEvent},
 };
-use verona_types::{BilledTokens, BlockIndex};
+use verona_types::{BilledTokens, BlockIndex, ProviderRequestId};
 
 #[derive(Deserialize)]
 struct Chunk {
@@ -96,7 +96,7 @@ struct Slot {
 #[derive(Default)]
 pub(super) struct Decoder {
     local: Option<LocalServer>,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     response_id: Option<String>,
     started: bool,
     next: BlockIndex,
@@ -110,7 +110,7 @@ pub(super) struct Decoder {
 }
 
 impl Decoder {
-    pub(super) fn new(request_id: Option<String>, local: Option<LocalServer>) -> Self {
+    pub(super) fn new(request_id: Option<ProviderRequestId>, local: Option<LocalServer>) -> Self {
         Self {
             local,
             request_id,
@@ -398,10 +398,13 @@ impl SseDecoder for Decoder {
         if self.done {
             Ok(())
         } else {
-            Err(ProviderError::Network(ErrorDetail {
-                request_id: self.request_id.clone(),
-                ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
-            }))
+            Err(ProviderError::Network {
+                detail: ErrorDetail {
+                    request_id: self.request_id.clone(),
+                    ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
+                },
+                should_retry: None,
+            })
         }
     }
 
@@ -449,10 +452,13 @@ mod tests {
 
         assert_eq!(
             decoder().finish(),
-            Err(ProviderError::Network(ErrorDetail {
-                request_id: Some("req-1".into()),
-                ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
-            }))
+            Err(ProviderError::Network {
+                detail: ErrorDetail {
+                    request_id: Some("req-1".into()),
+                    ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
+                },
+                should_retry: None
+            })
         );
     }
 

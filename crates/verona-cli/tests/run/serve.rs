@@ -3,11 +3,15 @@
 mod approval_timeout;
 #[path = "catalog_resume.rs"]
 pub(super) mod catalog_resume;
+#[path = "edit_epoch.rs"]
+mod edit_epoch;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "sandbox/network.rs"]
 mod egress_sandbox;
 #[path = "mcp_elicitation.rs"]
 mod elicitation;
+#[path = "interrupted_answer.rs"]
+mod interrupted_answer;
 #[path = "mcp_provenance.rs"]
 mod mcp_provenance;
 #[path = "missing_instructions.rs"]

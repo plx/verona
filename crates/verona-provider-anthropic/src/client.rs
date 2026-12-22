@@ -142,7 +142,7 @@ impl CorrelationInput for RequestId<'_> {
 macro_rules! response_event {
     ($message:tt, $id:expr; $($fields:tt)+) => {
         if let Some(id) = $id {
-            verona_log::debug!($message; request_id = RequestId(id), $($fields)+);
+            verona_log::debug!($message; request_id = RequestId(id.as_str()), $($fields)+);
         } else {
             verona_log::debug!($message; $($fields)+);
         }
@@ -415,7 +415,7 @@ impl ProviderAdapter for AnthropicClient {
             };
             let response = response.map_err(map_http_error).inspect_err(|error| {
                 let detail = error.detail();
-                let id = detail.and_then(|detail| detail.request_id.as_deref());
+                let id = detail.and_then(|detail| detail.request_id.as_ref());
                 if let Some(status) = detail.and_then(|detail| detail.status) {
                     response_event!("Anthropic Messages request failed", id; model = label(),
                         status, kind = public!(error.kind(), "Closed ProviderError variant"));
@@ -424,8 +424,8 @@ impl ProviderAdapter for AnthropicClient {
                         kind = public!(error.kind(), "Closed ProviderError variant"));
                 }
             })?;
-            let request_id = response.request_id().map(str::to_owned);
-            response_event!("Anthropic Messages response started", request_id.as_deref();
+            let request_id = response.request_id().cloned();
+            response_event!("Anthropic Messages response started", request_id.as_ref();
                 model = label(), status = response.status());
             let chunks = response
                 .into_byte_stream()
