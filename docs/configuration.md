@@ -699,13 +699,13 @@ A role’s `effort` setting is checked against the selected Messages model befor
 
 | Model | Thinking configuration |
 | --- | --- |
-| Opus 5.5, Fable 5.x and Mythos 5.x | Adaptive thinking is always active. Use omitted display to hide the summary. |
+| Opus 5.6, Sonnet 5.6, Opus 5.5, Fable 5.x and Mythos 5.x | Adaptive thinking is always active. Use omitted display to hide the summary. |
 | Sonnet 5.5 | Adaptive thinking, with the provider-specific `between_tools` alternative at low, medium or high effort. |
 | Opus 5, Haiku 5.5, Sonnet 5, Opus 4.7 and 4.8 | Adaptive thinking. Opus 5 and Haiku 5.5 allow disabled thinking at high effort or below. |
 | Sonnet 4.6 and Opus 4.6 | Adaptive or manual thinking. Both support summarized and omitted display. |
 | Claude 4.5 models, Opus 4.1, Opus 4 and Sonnet 4 | Supply a manual token budget to enable thinking. Opus 4.5 also accepts low, medium or high effort independently. |
 
-The models in the last row are the only ones that accept a conversation ending with an assistant turn (prefill), and they accept a forced tool choice, which Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 reject. [Prefill](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#putting-words-in-claudes-mouth) · [Forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use)
+The models in the last row are the only ones that accept a conversation ending with an assistant turn (prefill), and they accept a forced tool choice, which Opus 5.6, Sonnet 5.6, Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 reject. [Prefill](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#putting-words-in-claudes-mouth) · [Forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use)
 
 Manual budgets start at 1,024 tokens and normally must leave room within `max_tokens`. With tools and the interleaved-thinking beta, a supported manual model such as Sonnet 4.6 can use a larger budget across tool calls. Opus 4.6 only interleaves in adaptive mode. The same checks apply to provider-specific extras. [Thinking configurations](https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting) · [Manual budget rules](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) · [Effort levels](https://platform.claude.com/docs/en/build-with-claude/effort)
 
