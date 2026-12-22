@@ -585,6 +585,8 @@ deny = ["Bash(git clean:*)"]
 
 A single leading slash anchors at the workspace for project rules and at `~/.claude` for user rules. Plain filenames can match at any depth. Use `./` for a workspace-relative path. Command patterns retain Verona’s shell parsing and argument boundaries.
 
+A path rule sees through symbolic links. An `ask` or `deny` rule applies when it matches the path as written, the file it leads to, or any name the path has in between as its links are followed. An `allow` rule has to match both the path as written and the file it leads to. [Where the file tools may go](user-guide.md#where-the-file-tools-may-go)
+
 The importer reports unsupported entries with the list name, original index and source text. One invalid entry rejects the list. Unsupported forms include negated path exceptions, scalar parameter matches, unpinned tool-name allow globs, and domain or URL rules. Path-scoped `Read` denies also require filtering search results and attachments. The importer reports this limitation. Run `verona config validate` to check a policy offline. [Claude Code permissions](https://code.claude.com/docs/en/permissions)
 
 ### Skill allowances
@@ -877,7 +879,7 @@ precedence = "agents_last"
 external_imports = ["/absolute/path/to/personal-instructions.md"]
 ```
 
-In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped.
+In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped. `verona run` and `verona serve` [log a warning](user-guide.md#understand-startup-warnings) for each skipped or cut file, and `verona doctor` names it.
 
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
 
@@ -1033,7 +1035,7 @@ agents = true
 
 For skills, each switch applies to both project and user directories. Native Verona skills stay enabled. The first valid manifest for each name wins in [skill discovery order](../crates/verona-skills/README.md#discovery-order).
 
-Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
+Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. A `layouts.instruction` check names every other instruction file or import that a new session would skip or cut. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
 
 Doctor reports one `server.<name>` check after merging Claude’s state file, the project `.mcp.json` and native `mcp.servers` settings in startup order. Either `enabled = false` or `disabled = true` turns a server off. A non-boolean flag fails the check for a native or project declaration and produces a warning for Claude’s state file. Doctor also identifies project servers awaiting checkout approval. An unapproved declaration cannot hide an active server of the same name. Doctor starts no servers and leaves other projects’ entries and configuration values out of the report.
 

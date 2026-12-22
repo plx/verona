@@ -3,6 +3,8 @@
 mod arguments;
 mod assessments;
 mod handoff;
+#[cfg(unix)]
+mod links;
 mod progress;
 mod refusals;
 mod scripts;
