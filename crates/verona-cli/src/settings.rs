@@ -282,6 +282,21 @@ pub(crate) fn validate_permissions(
     Ok(())
 }
 
+/// Decode one layer's `permissions.rules`, naming a rule that does not decode
+/// as `MatcherError` names one that does not compile (#1227).
+fn read_rules(layer: RuleLayer, raw: &toml::Value) -> Result<Vec<Rule>> {
+    let entries: Vec<toml::Value> = raw.clone().try_into()?;
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            entry
+                .try_into()
+                .with_context(|| format!("rule {index} of the {layer} rules"))
+        })
+        .collect()
+}
+
 pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
     let mut rules = RuleSet::new();
     for layer in config.layers() {
@@ -296,7 +311,7 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
         let key = PERMISSIONS.key(["rules"]);
         let mut entries: Vec<Rule> = key
             .lookup(layer.values())
-            .map(|raw| raw.clone().try_into())
+            .map(|raw| read_rules(source, raw))
             .transpose()
             .with_context(|| format!("reading {key} from {}", layer.source_of(&key)))?
             .unwrap_or_default();
@@ -435,6 +450,7 @@ mod shell_tests {
 #[cfg(test)]
 mod rule_tests {
     use super::*;
+    use verona_permissions::matcher::ToolInfo;
 
     /// A remembered MCP grant as the code before #761 wrote it.
     const STORED: &str = r#"[permissions]
@@ -447,6 +463,42 @@ mcp_description_id = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77
 
     fn read(text: &str) -> Result<RuleSet> {
         rules(&user_config(text))
+    }
+
+    /// What the rules that load from `text` say about one `shell` command.
+    fn decide(text: &str, command: &str) -> Result<Effect> {
+        let matcher = Matcher::new(&read(text)?, PathBases::new("/work"))?;
+        let shell = ToolInfo::new("shell").command_arg("command");
+        let args = serde_json::json!({ "command": command });
+        Ok(matcher
+            .decide(&shell, &args, verona_types::PermissionMode::Default)
+            .effect)
+    }
+
+    #[test]
+    fn a_misspelled_args_never_widens_an_allow_rule() {
+        const NARROW: &str = r#"
+[[permissions.rules]]
+effect = "deny"
+tool = { name = "write" }
+
+[[permissions.rules]]
+effect = "allow"
+tool = { name = "shell" }
+args = [{ command = "git status" }]
+"#;
+        assert_eq!(decide(NARROW, "git status").unwrap(), Effect::Allow);
+        assert_eq!(decide(NARROW, "git push").unwrap(), Effect::Ask);
+
+        let error = decide(&NARROW.replace("args", "arg"), "git push").unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.starts_with(
+                "reading permissions.rules from config.toml:2:15 (user layer): \
+                 rule 1 of the user rules: unknown field `arg`"
+            ),
+            "{message}"
+        );
     }
 
     #[test]
