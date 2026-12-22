@@ -507,6 +507,6 @@ The bundled catalog has fewer models than a refreshed one. If you configured a m
 
 ### Children of a resumed session
 
-A new [child session](user-guide.md#delegate-to-a-child-session) is a new session, even when a resumed session starts it. It takes its model from your current configuration, looks that model up in the current catalog and records that catalog. After an upgrade, the children of an older session can therefore use the new default models. The resumed session keeps its own model and catalog, and so does each child that it started before.
+A new [child session](user-guide.md#delegate-to-a-child-session) is a new session, even when a resumed session starts it. It takes its model and [data policy](#data-retention) from your current configuration, looks the model up in the current catalog and records that catalog. After an upgrade, the children of an older session can therefore use the new default models. The resumed session keeps its own model and catalog, and so does each child that it started before.
 
 A child also inherits the models that were chosen for a role in its parent, with `--model` or by a client. If the current catalog lacks such a model, a child in that role fails when the role has requirements, as `main` and `child` do. The resumed session itself still runs on the model. A new session with that `--model` would fail too. `verona models refresh` may add the model if its provider still offers it.
