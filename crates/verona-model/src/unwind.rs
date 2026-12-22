@@ -345,10 +345,7 @@ fn check_resolution(
 }
 
 /// The raiser's position on the stack.
-pub(super) fn raiser_position(
-    stack: &AttemptStack,
-    raiser: AttemptId,
-) -> Result<usize, UnwindError> {
+fn raiser_position(stack: &AttemptStack, raiser: AttemptId) -> Result<usize, UnwindError> {
     stack
         .frames()
         .iter()
@@ -371,7 +368,7 @@ fn ancestor_position(
 }
 
 /// Whether the scope of `attempt` hints at the signal's kind.
-pub(super) fn hints_at(state: &SessionState, attempt: AttemptId, signal: &Signal) -> bool {
+fn hints_at(state: &SessionState, attempt: AttemptId, signal: &Signal) -> bool {
     state
         .attempts
         .get(attempt)
@@ -1641,6 +1638,34 @@ mod tests {
             s.state.context.closure(discovery).unwrap().disposition,
             ClosureDisposition::Unwound
         );
+        assert_eq!(s.replay(), s.state);
+    }
+
+    /// A hint is evidence, not a limit: a requested receiver without one
+    /// receives the signal past a nearer ancestor whose scope hints at it.
+    #[test]
+    fn a_requested_receiver_wins_over_a_nearer_hint() {
+        let mut s = Session::new();
+        let task = s.enter("task", &[]);
+        let strategy = s.enter("strategy", &[SignalKind::GOAL_MOOT]);
+        let discovery = s.enter("discovery", &[]);
+
+        let (signal_id, resolution) = s.raise(discovery, SignalKind::GOAL_MOOT, Some(task));
+        assert_eq!(
+            resolution.verdict,
+            ResolutionVerdict::UnwindTo { receiver: task }
+        );
+        assert_eq!(
+            resolution
+                .considered
+                .iter()
+                .map(|c| (c.attempt_id, c.hint_matched, c.chosen))
+                .collect::<Vec<_>>(),
+            vec![(strategy, true, false), (task, false, true)]
+        );
+        let t = unwind(&s.state, s.unwind_command(signal_id), &Rules, &s.ids).unwrap();
+        s.commit_transition(t);
+        assert_eq!(s.stack(), vec![task]);
         assert_eq!(s.replay(), s.state);
     }
 
