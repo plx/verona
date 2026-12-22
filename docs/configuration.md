@@ -149,6 +149,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 <!-- END generated configuration sections -->
 
 For role definitions, model names and provider priority examples, see the [model roles guide](roles.md).
+To tell Verona that your organization has zero data retention with a provider, see [Data retention](roles.md#data-retention).
 For custom servers, see [Chat Completions providers](roles.md#chat-completions-providers).
 
 The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`. Like server commands, `[lsp.diagnostics]` comes from host settings and, once you [trust the checkout](#workspace-trust), from its project settings too.
@@ -186,7 +187,7 @@ Verona reads a host-only section from host settings only: the built-in defaults,
 Warning: /work/app/.verona/config.toml:3:2 (project layer): host-only section [sandbox] is ignored in the project file; set it in the user or personal configuration file
 ```
 
-Other sections can still take individual keys from host settings only, without a warning, such as `lsp.tools`, `instructions.external_imports` and `[decision.shadow]`.
+Other sections can still take individual keys from host settings only, without a warning, such as `lsp.tools`, `instructions.external_imports` and `[decision.shadow]`. For `providers.<name>.data_policy`, the project and checkout-local files can only make the [policy](roles.md#data-retention) stricter, and a looser value there is an error.
 
 ### Offline checks for shell access and web search
 

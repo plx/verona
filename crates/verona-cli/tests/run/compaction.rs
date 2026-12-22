@@ -35,8 +35,8 @@ pub(super) fn fixture(auxiliary_input: u64) -> Fixture {
     std::fs::create_dir_all(&cache).expect("create fixture catalog directory");
     let model = |context, input, output| json!({"tool_call":true,"limit":{"context":context,"input":input,"output":output}});
     let catalog = json!({"anthropic":{"models":{
-        "claude-opus-5-5":model(100_000,16_000,60_000),
-        "claude-sonnet-5-5":model(240_000,auxiliary_input,16_000)
+        "claude-opus-5-6":model(100_000,16_000,60_000),
+        "claude-sonnet-5-6":model(240_000,auxiliary_input,16_000)
     }}});
     std::fs::write(cache.join("models-dev.json"), catalog.to_string())
         .expect("write local catalog");
@@ -98,7 +98,7 @@ async fn hard_pressure_uses_the_compaction_role_and_inspects_the_summary_sources
     let sent = server.received_requests().await.unwrap();
     let bodies: Vec<Value> = sent.iter().map(|r| r.body_json().unwrap()).collect();
     assert_eq!(bodies.len(), 3);
-    assert_eq!(bodies[1]["model"], "claude-sonnet-5-5");
+    assert_eq!(bodies[1]["model"], "claude-sonnet-5-6");
     assert!(
         bodies[1]["messages"]
             .to_string()

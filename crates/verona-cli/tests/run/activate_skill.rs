@@ -10,7 +10,7 @@ use std::{
 
 fn calls(items: &[(&str, &str, Value)]) -> String {
     let mut events = vec![
-        json!({"type":"message_start","message":{"id":"activation","model":"claude-opus-5-5","role":"assistant","content":[],"usage":{"input_tokens":10,"output_tokens":1}}}),
+        json!({"type":"message_start","message":{"id":"activation","model":"claude-opus-5-6","role":"assistant","content":[],"usage":{"input_tokens":10,"output_tokens":1}}}),
     ];
     for (index, (id, name, args)) in items.iter().enumerate() {
         events.push(json!({"type":"content_block_start","index":index,"content_block":{"type":"tool_use","id":id,"name":name,"input":{}}}));

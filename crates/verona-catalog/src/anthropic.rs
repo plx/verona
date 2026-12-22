@@ -7,17 +7,28 @@
 //! [`Reasoning::supports_manual_interleaving`] and [`default_effort`] are
 //! views of it. Adapters read the table instead of matching model ids.
 //!
+//! The table also says how long Anthropic keeps data to serve a model (#1258),
+//! which [`Catalog::data_retention`](crate::model::Catalog::data_retention)
+//! reads for role resolution.
+//!
 //! The models.dev snapshot exposes a reasoning flag. The provider's
 //! documentation supplies the rest:
 //! [thinking modes](https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting),
 //! [effort levels](https://platform.claude.com/docs/en/build-with-claude/effort),
 //! [prefill](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#putting-words-in-claudes-mouth),
-//! [`system` messages](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#system-role-in-messages)
-//! and [forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use).
+//! [`system` messages](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#system-role-in-messages),
+//! [forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use)
+//! and [data retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements).
 //! A model can leave the table once no route Verona supports can call it
 //! ([model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations)).
 
+use std::time::Duration;
+
 use verona_types::{ModelIdParts, ReasoningEffort};
+
+/// How long Anthropic keeps prompts and output for a model that it designates
+/// a Covered Model, as documented on 22 December 2026.
+const COVERED_MODEL_RETENTION: Duration = Duration::from_hours(30 * 24);
 
 /// The base id of a model id, such as `claude-opus-4-5` for
 /// `us.anthropic.claude-opus-4-5-20251101-v1:0`: the id without its routing
@@ -124,6 +135,10 @@ pub struct ModelCapabilities {
     /// The most effort the model accepts with thinking disabled or between
     /// tools, when that is less than it accepts with thinking on.
     pub effort_cap_without_thinking: Option<ReasoningEffort>,
+    /// How long Anthropic keeps prompts and output to serve the model, unless
+    /// it has approved the organization to use the model without. Zero for a
+    /// model that an organization with zero data retention can use.
+    pub data_retention: Duration,
 }
 
 impl ModelCapabilities {
@@ -155,6 +170,7 @@ impl ModelCapabilities {
                     manual_interleaving: false,
                     default_effort: High,
                     effort_cap_without_thinking: None,
+                    data_retention: COVERED_MODEL_RETENTION,
                 }
             }
             "claude-fable-5" | "claude-mythos-5" => Self {
@@ -170,8 +186,9 @@ impl ModelCapabilities {
                 manual_interleaving: false,
                 default_effort: High,
                 effort_cap_without_thinking: None,
+                data_retention: COVERED_MODEL_RETENTION,
             },
-            "claude-opus-5-6" | "claude-sonnet-5-6" | "claude-opus-5-5" => Self {
+            "claude-opus-5-6" => Self {
                 reasoning: Reasoning {
                     modes: Adaptive,
                     can_disable: false,
@@ -184,6 +201,22 @@ impl ModelCapabilities {
                 manual_interleaving: false,
                 default_effort: Medium,
                 effort_cap_without_thinking: None,
+                data_retention: COVERED_MODEL_RETENTION,
+            },
+            "claude-sonnet-5-6" | "claude-opus-5-5" => Self {
+                reasoning: Reasoning {
+                    modes: Adaptive,
+                    can_disable: false,
+                    between_tools: false,
+                    efforts: All,
+                },
+                assistant_prefill: false,
+                forced_tool_choice: false,
+                system_messages: true,
+                manual_interleaving: false,
+                default_effort: Medium,
+                effort_cap_without_thinking: None,
+                data_retention: Duration::ZERO,
             },
             "claude-sonnet-5-5" => Self {
                 reasoning: Reasoning {
@@ -198,6 +231,7 @@ impl ModelCapabilities {
                 manual_interleaving: false,
                 default_effort: High,
                 effort_cap_without_thinking: Some(High),
+                data_retention: Duration::ZERO,
             },
             "claude-opus-5" => Self {
                 reasoning: Reasoning {
@@ -212,6 +246,7 @@ impl ModelCapabilities {
                 manual_interleaving: false,
                 default_effort: High,
                 effort_cap_without_thinking: Some(High),
+                data_retention: Duration::ZERO,
             },
             "claude-haiku-5-5" => Self {
                 reasoning: Reasoning {
@@ -226,6 +261,7 @@ impl ModelCapabilities {
                 manual_interleaving: false,
                 default_effort: Medium,
                 effort_cap_without_thinking: Some(High),
+                data_retention: Duration::ZERO,
             },
             "claude-opus-4-8" => Self {
                 reasoning: Reasoning {
@@ -240,6 +276,7 @@ impl ModelCapabilities {
                 manual_interleaving: false,
                 default_effort: High,
                 effort_cap_without_thinking: None,
+                data_retention: Duration::ZERO,
             },
             "claude-sonnet-5" | "claude-opus-4-7" => Self {
                 reasoning: Reasoning {
@@ -254,6 +291,7 @@ impl ModelCapabilities {
                 manual_interleaving: false,
                 default_effort: High,
                 effort_cap_without_thinking: None,
+                data_retention: Duration::ZERO,
             },
             "claude-mythos-preview" => Self {
                 reasoning: Reasoning {
@@ -268,6 +306,7 @@ impl ModelCapabilities {
                 manual_interleaving: false,
                 default_effort: High,
                 effort_cap_without_thinking: None,
+                data_retention: Duration::ZERO,
             },
             "claude-opus-4-6" => Self {
                 reasoning: Reasoning {
@@ -282,6 +321,7 @@ impl ModelCapabilities {
                 manual_interleaving: false,
                 default_effort: High,
                 effort_cap_without_thinking: None,
+                data_retention: Duration::ZERO,
             },
             "claude-sonnet-4-6" => Self {
                 reasoning: Reasoning {
@@ -296,6 +336,7 @@ impl ModelCapabilities {
                 manual_interleaving: true,
                 default_effort: High,
                 effort_cap_without_thinking: None,
+                data_retention: Duration::ZERO,
             },
             "claude-opus-4-5" => Self {
                 reasoning: Reasoning {
@@ -310,6 +351,7 @@ impl ModelCapabilities {
                 manual_interleaving: true,
                 default_effort: High,
                 effort_cap_without_thinking: None,
+                data_retention: Duration::ZERO,
             },
             "claude-haiku-4-5" => Self {
                 reasoning: Reasoning {
@@ -324,6 +366,7 @@ impl ModelCapabilities {
                 manual_interleaving: true,
                 default_effort: High,
                 effort_cap_without_thinking: None,
+                data_retention: Duration::ZERO,
             },
             _ => return None,
         };

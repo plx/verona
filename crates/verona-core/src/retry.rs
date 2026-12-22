@@ -162,7 +162,7 @@ impl StreamFailure {
         &self,
         schedule: &mut RetrySchedule<'_>,
     ) -> Result<(Duration, DelaySource), GiveUpReason> {
-        if let InvocationFailure::Provider(error) = &self.reason {
+        if let Some(error) = self.reason.provider_error() {
             // Some adapters report decoded output on the error itself. In
             // either case, replaying that output could duplicate streamed text
             // or tool calls already seen by the client.

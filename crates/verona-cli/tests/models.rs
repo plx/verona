@@ -151,6 +151,47 @@ fn explains_every_skipped_provider_fallback_and_field_layer_in_both_formats() {
 }
 
 #[test]
+fn explain_shows_the_model_that_a_data_policy_rules_out_and_who_set_the_policy() {
+    let p = Project::new();
+    fs::write(
+        p.root.join("home/config/config.toml"),
+        "[providers.anthropic.data_policy]\nretention = 'zero'\n",
+    )
+    .expect("user config");
+    let args = ["resolve", "main", "--explain"];
+    let resolve = || {
+        let mut command = p.models(&args);
+        command.env("ANTHROPIC_API_KEY", "fixture");
+        command
+    };
+    let report = json(&mut resolve(), 0);
+    assert_eq!(report["provider"], "anthropic");
+    assert_eq!(report["model"], "claude-opus-5-5");
+    assert_eq!(report["settings"]["effort"], "high");
+    let trace = report["trace"].as_array().expect("trace");
+    let step = trace
+        .iter()
+        .find(|step| step["step"] == "substitute")
+        .expect("a substitute step");
+    assert_eq!(step["model"], "claude-opus-5-5");
+    assert_eq!(step["reason"]["reason"], "data_retention");
+    assert_eq!(step["reason"]["model"], "claude-opus-5-6");
+    assert_eq!(step["reason"]["needs"]["secs"], 30 * 24 * 60 * 60);
+    let key = "providers.anthropic.data_policy.retention";
+    assert_eq!(report["sources"][key]["value"], "zero");
+    assert_eq!(report["sources"][key]["layer"], "user");
+
+    let text = String::from_utf8(output(&mut resolve(), 0).stdout).expect("text");
+    assert!(
+        text.contains(
+            "try anthropic/claude-opus-5-5 instead: claude-opus-5-6 needs 30-day data retention"
+        ),
+        "{text}"
+    );
+    assert!(text.contains(&format!("{key} = \"zero\" [user]")), "{text}");
+}
+
+#[test]
 fn missing_key_and_unknown_role_produce_an_explanation_and_exit_one() {
     let p = Project::new();
     fs::write(
@@ -337,7 +378,8 @@ async fn refresh_changes_offline_listing_and_keeps_the_previous_version_after_fa
 fn each_view_says_which_catalog_it_uses_and_why_it_passed_over_a_saved_one() {
     let project = Project::new();
     let home = project.root.join("home");
-    let feed = saved_catalog::feed_without("anthropic", "claude-opus-5-6").to_string();
+    // No role names this model by default, so every role still resolves.
+    let feed = saved_catalog::feed_without("anthropic", "claude-fable-5-2").to_string();
     let bundled = format!(
         "verona models: using the bundled model catalog of {}",
         verona_catalog::snapshot::SNAPSHOT_DATE

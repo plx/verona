@@ -41,11 +41,135 @@ provider names a strong model for `main`, a mid-sized model for `child` and
 `compaction`, and a smaller model for the utility roles. The crate's tests
 check every preference against the bundled model catalog.
 
+Anthropic defaults to Claude Opus 5.6 for `main`, Claude Sonnet 5.6 for
+`child` and `compaction`, and Claude Haiku 5.5 for utility work. Opus 5.6
+[needs 30-day data retention](#data-retention). For an organization with zero
+data retention, Verona can use Claude Opus 5.5 instead.
+
 Google defaults to Gemini 4 Carbon for `main`, Gemini 4 Neon for `child` and
 `compaction`, and Gemini 3.5 Flash-Lite for utility work. The CLI uses the
 [native Gemini API](user-guide.md#run-a-prompt) when it can resolve a Google
 credential. Use `GEMINI_API_KEY` or a host `[credentials.google]` setting.
 Model listing and role inspection work without sending a prompt.
+
+### Data retention
+
+Some models need the provider to keep your data for a time. Anthropic's
+[list](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements),
+read on 22 December 2026, names Claude Opus 5.6 and the Claude Fable and
+Mythos models from version 5 on. They need 30-day data retention, unless
+Anthropic has approved your organization to use them with zero data retention.
+An API organization with standard retention already meets this and has nothing
+to set.
+
+If your organization has zero data retention, say so in your
+[user configuration](configuration.md):
+
+```toml
+[providers.anthropic.data_policy]
+retention = "zero"
+```
+
+Verona then chooses no Anthropic model that needs retention. With the built-in
+preferences, `main` runs on Claude Opus 5.5 instead of Opus 5.6, at the same
+`high` effort. The other Anthropic roles keep their models, which need none.
+
+If Anthropic has approved your organization for a model, list it:
+
+```toml
+[providers.anthropic.data_policy]
+retention = "zero"
+zero_retention_models = ["claude-opus-5-6"]
+```
+
+Write each ID as a role preference or `--model` gives it.
+
+**Other providers.** The setting works for every provider, but Verona has a
+record only for Claude models. OpenAI and Google approve zero data retention
+for a customer or a project, and neither publishes a rule for each model. With
+`retention = "zero"`, Verona rules out a model without a record and says that
+the catalog does not know. Once you have checked that the provider serves the
+model to you without retention, add it to `zero_retention_models`. The records
+are part of Verona, so `verona models refresh` does not change them.
+
+**What a role uses instead.** If the policy rules out the model that a
+provider prefers for a role, Verona uses the preference's `policy_substitute`
+on the same provider, with the same effort and parameters. The built-in
+preferences set one for `main` on Anthropic, Claude Opus 5.5, which stays in
+effect if you change only the `model` of that role. You can set your own:
+
+```toml
+[providers.anthropic.roles.main]
+model = "claude-fable-5-2"
+policy_substitute = "claude-sonnet-5-6"
+```
+
+The substitute must meet the policy and the role's requirements too. If it
+does not, or if there is none, Verona skips the provider as it does for a
+missing key. A run fails if no provider is left. `--model` with a model that
+the policy rules out is always an error.
+
+`verona models resolve main --explain`, `verona doctor` and the error of a run
+name the model, the time it needs and the setting that rules it out.
+
+**Where to set it.** `retention` is `standard`, which rules out nothing and is
+the default, or `zero`. Any other value is an error. Your user file, your
+personal file for a project, `VERONA_*` variables and `-c` can set both keys.
+For example, a personal file can set `standard` for a project that uses a
+workspace with retention. The project file and the checkout-local file can
+only make the policy stricter. If one of them allows a model that your own
+settings rule out, Verona stops with an error that names the file and line. If
+you cannot change the project file, set the key in your personal file, which
+overrides it.
+
+The policy states what your account has. It does not change what a provider
+keeps. It covers the choice of a model, not a provider's features, which can
+have retention rules of their own. A session keeps the policy and the models
+that it recorded when it started, so start a new session after a change.
+
+#### The error without a policy
+
+If your organization has zero data retention and you set no policy, Anthropic
+refuses each request to Opus 5.6. The run fails with this error:
+
+```text
+invalid request: In order to access this model, your organization or workspace must have data retention enabled. (HTTP 400). A new session avoids such models when your user configuration sets providers.anthropic.data_policy.retention = "zero", unless providers.anthropic.data_policy.zero_retention_models lists them
+```
+
+Verona does not try another model or provider after it. Set the policy, or
+[turn on retention for your workspace](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#enable-30-day-retention-for-a-workspace),
+which covers its requests to every model. For a Mythos model Anthropic answers
+with a 404, which can also mean that you have no access to the model, so Verona
+shows that error without the hint.
+
+To use another model for `main` whatever the policy, name it in your user
+configuration, or for one new session:
+
+```sh
+verona run -c providers.anthropic.roles.main.model=claude-opus-5-5 "Read README.md"
+```
+
+This keeps the role's `high` effort. `--model claude-opus-5-5` also selects the
+model. Unless your configuration names that model for `main`, it sends no
+effort, and Opus 5.5 then uses its own default, `medium`.
+
+### Child sessions of an older session
+
+A session also keeps the model catalog that it recorded. When
+`verona sessions resume` continues a session, each new
+[child session](user-guide.md#delegate-to-a-child-session) takes its default
+model and [data policy](#data-retention) from your current configuration but
+looks the model up in that older catalog.
+If the catalog lacks Sonnet 5.6, Anthropic cannot serve `child` from it. The
+child then uses the next provider that you have a key for, or fails if nothing
+else can serve it. Refreshing the catalog does not change this. Start a new
+session, or name a model that the older catalog has in your user
+configuration:
+
+```toml
+[providers.anthropic.roles.child]
+model = "claude-sonnet-5-5"
+```
 
 ## Runtime provider health
 
@@ -65,7 +189,9 @@ The session records the request, role resolution and outcome, including a link t
 
 1. Providers are tried in priority order. A provider is skipped when it has
    no credentials, when it has no preference for the role, or when its
-   preferred model does not meet the role's requirements.
+   preferred model does not meet the role's requirements. A model that your
+   [data policy](#data-retention) rules out is replaced by the preference's
+   substitute, or the provider is skipped.
 2. If every provider is skipped, the role's fallback is tried the same way,
    keeping the original role's requirements. So `title` falls back to
    `utility`, then to `main`.
@@ -119,9 +245,10 @@ effort = "high"
 A role definition takes `description`, `kind` (`llm` or `decision`),
 `requirements` (`tools`, `vision`, `reasoning`, `min_context`), `fallback`
 and default request `params`. A provider preference takes `model`, `effort`
-(`none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`) and `params`.
-Inside the `providers` section, `priority` is reserved for the priority
-order and is not a provider name.
+(`none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`), `params` and
+[`policy_substitute`](#data-retention). Inside the `providers` section,
+`priority` is reserved for the priority order and is not a provider name. A
+provider's table also takes a [`data_policy`](#data-retention).
 
 `max_output_tokens`, `parallel_tool_calls` and `stop_sequences` set the
 matching request options. Every other parameter, such as `temperature`, is
@@ -139,8 +266,10 @@ none.
 
 An [engine decision point](configuration.md#engine-decision-points) can
 name a role of kind `decision`. Use host settings for both the point and
-its roles. A checkout cannot redirect these consultations. Existing direct
-`backend` settings continue to work. Specify just one of `role` or `backend`.
+its roles. A checkout cannot redirect these consultations, so they follow the
+[data policy](#data-retention) in host settings and not a stricter one in a
+project file. Existing direct `backend` settings continue to work. Specify
+just one of `role` or `backend`.
 
 ```toml
 [decision.points.route]
