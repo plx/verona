@@ -119,10 +119,7 @@ impl Decoder {
     }
 
     fn invalid(&self, reason: &'static str) -> ProviderError {
-        ProviderError::Server(ErrorDetail {
-            request_id: self.request_id.clone(),
-            ..ErrorDetail::new(reason)
-        })
+        ProviderError::malformed_stream(reason, self.request_id.clone())
     }
 
     // A data error's text can quote values from the chunk, which can echo
@@ -134,14 +131,12 @@ impl Decoder {
             Category::Data => "data",
             Category::Eof => "EOF",
         };
-        ProviderError::Server(ErrorDetail {
-            request_id: self.request_id.clone(),
-            ..ErrorDetail::new(format!(
-                "invalid Chat Completions chunk: {category} error at line {} column {}",
-                error.line(),
-                error.column()
-            ))
-        })
+        let message = format!(
+            "invalid Chat Completions chunk: {category} error at line {} column {}",
+            error.line(),
+            error.column()
+        );
+        ProviderError::malformed_stream(message, self.request_id.clone())
     }
 
     fn block(
@@ -360,12 +355,7 @@ impl SseDecoder for Decoder {
             // Without an `error` member, an `error` event's whole payload is
             // the error. One that is not JSON has nothing to classify.
             let payload = error.or(value.as_ref().ok()).unwrap_or(&Value::Null);
-            return Err(super::classify(
-                payload,
-                None,
-                self.request_id.clone(),
-                None,
-            ));
+            return Err(super::classify(payload, None, self.request_id.clone()));
         }
         let value = value.map_err(|error| self.unparsed(&error))?;
         let chunk: Chunk = serde_json::from_value(value).map_err(|error| {
@@ -431,6 +421,39 @@ mod tests {
                 .to_string(),
             id: String::new(),
         }
+    }
+
+    #[test]
+    fn a_broken_stream_is_malformed_and_a_cut_short_one_is_a_network_error() {
+        let decoder = || Decoder::new(Some("req-1".into()), None);
+        let malformed =
+            |message: &str| ProviderError::malformed_stream(message, Some("req-1".into()));
+        // The stream says it is done before the choice finished.
+        let done = SseEvent {
+            data: "[DONE]".into(),
+            ..frame(&json!({}))
+        };
+        assert_eq!(
+            decoder().decode(&done),
+            Err(malformed("missing Chat Completions finish reason"))
+        );
+        // A chunk of the wrong shape.
+        let wrong = SseEvent {
+            data: "[]".into(),
+            ..frame(&json!({}))
+        };
+        let error = decoder().decode(&wrong).expect_err("not a chunk");
+        let message = error.detail().expect("a detail").message.clone();
+        assert!(message.contains("data error at line 1"), "{message}");
+        assert_eq!(error, malformed(&message));
+
+        assert_eq!(
+            decoder().finish(),
+            Err(ProviderError::Network(ErrorDetail {
+                request_id: Some("req-1".into()),
+                ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
+            }))
+        );
     }
 
     #[test]

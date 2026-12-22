@@ -36,7 +36,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   each of `bash`, `python`, `rust` and `structural`. CI builds only the
   workspace, where features unify.
 - After a change to `crates/verona-syntax/src/shell.rs`, run
-  `cargo test -p verona-testkit --test parser_fuzz_shell` (#720 tracks a
-  SIGSEGV in it). Long fuzzing runs only in CI's "Parser fuzzing" workflow.
+  `cargo test -p verona-testkit --test parser_fuzz_shell`. Long fuzzing
+  runs only in CI's "Parser fuzzing" workflow.
 
 See also [REVIEW.md](REVIEW.md), [README.md](README.md).

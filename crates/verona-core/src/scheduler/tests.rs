@@ -10,6 +10,7 @@ mod search;
 mod shadow_capture;
 mod stored_grants;
 mod web_deadline;
+mod web_search;
 
 use std::sync::Mutex;
 

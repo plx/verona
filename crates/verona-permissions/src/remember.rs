@@ -12,6 +12,7 @@ use tempfile::NamedTempFile;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table};
 use verona_config::{
     load::project_file, lock::FileLock, paths::StorageLayout, personal::ProjectIdentity,
+    schema::PERMISSIONS,
 };
 
 use crate::{
@@ -280,7 +281,7 @@ fn parse_rules<'a>(
         let table = doc["profiles"][name]
             .as_table_like()
             .ok_or("selected profile must be a table")?;
-        if let Some(permissions) = table.get("permissions")
+        if let Some(permissions) = table.get(PERMISSIONS.name)
             && permissions
                 .as_table_like()
                 .ok_or("profile permissions must be a table")?
@@ -327,7 +328,7 @@ fn append(text: &str, rule: &Rule, profile: Option<&str>) -> Result<Option<Strin
         None => doc.as_table_mut(),
     };
     let permissions = target
-        .entry("permissions")
+        .entry(PERMISSIONS.name)
         .or_insert_with(|| Item::Table(Table::new()));
     let inline = permissions.is_inline_table();
     let rules = permissions

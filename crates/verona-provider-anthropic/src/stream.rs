@@ -74,10 +74,9 @@
 //! [`Server`](ProviderError::Server). Its [`ErrorDetail`] takes its code the
 //! same way too, and its request id from the event's own `request_id`
 //! ahead of the response headers. A stream that breaks the Messages
-//! protocol, such as a delta for a block that never started, fails as
-//! [`Server`](ProviderError::Server) with the code [`MALFORMED_STREAM`]. A
-//! stream that ends before `message_stop` fails as
-//! [`Network`](ProviderError::Network).
+//! protocol, such as a delta for a block that never started, fails as a
+//! [`malformed_stream`](ProviderError::malformed_stream). A stream that ends
+//! before `message_stop` fails as [`Network`](ProviderError::Network).
 //!
 //! [`StreamDecoder::into_stream`] ends after the first failure. A failure
 //! after it has yielded events becomes
@@ -141,11 +140,7 @@ use verona_provider::event::{Delta, ProviderEvent, RawEvent, StopReason, Usage};
 use verona_provider::sse::{SseDecoder, SseEvent, decoded_stream};
 use verona_types::{ANTHROPIC_NAMESPACE, BilledTokens, BlockIndex, ServerToolCallId};
 
-use crate::error::{AnthropicErrorType, classify, error_code};
-
-/// The [`ErrorDetail::code`] of a failure caused by a stream that breaks the
-/// Messages protocol, such as a delta for a block that never started.
-pub const MALFORMED_STREAM: &str = "malformed_stream";
+use crate::error::{AnthropicErrorType, Class, classify, error_code};
 
 /// Decodes the events of one streamed Messages response.
 ///
@@ -295,7 +290,7 @@ impl StreamDecoder {
     /// For an `error` event, the [`ProviderError`] it reports, mapped as
     /// [Failures](self#failures) describes. For an event that breaks the
     /// Messages protocol, or any event after `message_stop` or an earlier
-    /// error, [`ProviderError::Server`] with the code [`MALFORMED_STREAM`].
+    /// error, a [`ProviderError::malformed_stream`].
     #[expect(
         clippy::same_name_method,
         reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
@@ -325,7 +320,10 @@ impl StreamDecoder {
             Phase::Open | Phase::Failed => "the stream ended before the message stopped",
         };
         self.phase = Phase::Failed;
-        Err(ProviderError::Network(self.detail(message, None)))
+        Err(ProviderError::Network(ErrorDetail {
+            request_id: self.request_id.clone(),
+            ..ErrorDetail::new(message)
+        }))
     }
 
     /// Decode a response body into a stream that keeps the
@@ -641,19 +639,10 @@ impl StreamDecoder {
     }
 
     fn malformed(&self, message: impl fmt::Display) -> ProviderError {
-        ProviderError::Server(self.detail(
+        ProviderError::malformed_stream(
             format!("malformed Anthropic stream: {message}"),
-            Some(MALFORMED_STREAM.to_owned()),
-        ))
-    }
-
-    fn detail(&self, message: impl Into<String>, code: Option<String>) -> ErrorDetail {
-        ErrorDetail {
-            message: message.into(),
-            status: None,
-            code,
-            request_id: self.request_id.clone(),
-        }
+            self.request_id.clone(),
+        )
     }
 
     /// The error an `error` event reports, mapped and detailed as
@@ -678,7 +667,7 @@ impl StreamDecoder {
             code: error_code(kind, field("details")).map(str::to_owned),
             request_id,
         };
-        class.error(detail, None)
+        class.unwrap_or(Class::Server).error(detail, None)
     }
 }
 
@@ -1222,6 +1211,7 @@ mod tests {
     use futures::stream;
     use serde::Serialize;
     use serde_json::json;
+    use verona_provider::error::MALFORMED_STREAM;
     use verona_provider::event::{DecodedResponse, ResponseAccumulator};
 
     use super::*;

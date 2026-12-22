@@ -34,9 +34,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - End a `ScriptedProvider` test with `assert_finished`, and a
   `ReplayServer` or `CassetteSession` test with `finish()`. Nothing checks
   on drop.
-- Take temporary directories from `tempfile`. Today
-  `crates/verona-testkit/src/cassette.rs` and `tests/e2e/scenarios.rs`
-  build them by hand (#756).
+- Take temporary directories from `tempfile`.
 
 ## Types
 
@@ -54,9 +52,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   fixture runs with `cargo test -p verona-config --test loader --test profiles`
   and `cargo test -p verona-roles --test config`.
 - `cargo clippy -p verona-testkit --all-targets -- -D warnings`
-- `cargo test -p verona-testkit --test parser_fuzz_shell` crashes with
-  SIGSEGV about one run in ten. Rerun it before you blame your change
-  (#720).
 - Long fuzzing and live provider smoke run only in
   `.github/workflows/parser-fuzz.yml` and `provider-smoke.yml`.
 

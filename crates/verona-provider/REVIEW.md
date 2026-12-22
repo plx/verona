@@ -18,11 +18,10 @@ every adapter builds on.
   Keep errors and partial SSE data out of diagnostics.
 - Retry follows one rule: a status with no error code the adapter recognizes
   maps to the same `ProviderError`, with the same retry class, in every
-  adapter. The PR lists each error whose retry class changes. Today each
-  adapter maps statuses with its own table and the tables disagree. Only
-  Anthropic's and the WebSocket mapping use `is_retryable_status`
-  (`src/http.rs`), and no adapter's mapping reads
-  `HttpStatusError::should_retry` (#748).
+  adapter, through `ProviderError::from_status` (`src/error.rs`), which also
+  applies `x-should-retry`. An adapter lists its refinements in its module
+  docs and tests every other status against the default. The PR lists each
+  error whose retry class changes.
 - What verona-core stores for each invocation still reads: the serde form
   of `AdapterInfo`, `SourceMap`, `Transformation`, and `DecodedResponse`
   with `Usage`, `StopReason` and `RawEvent`
