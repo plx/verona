@@ -14,7 +14,8 @@
 //! - `R0.project`: [`OUTSIDE_WORKSPACE`] names every separate Cargo project
 //!   under `crates/`, and every directory on it and on [`SOURCE_DATA`]
 //!   exists. Their files are not scanned, so a new nested project fails
-//!   R0 until it is added to the list.
+//!   R0 until it is added to the list. The literals of those that ship
+//!   ([`Facts::separate_literals`]) are the exception.
 //!
 //! A file that only test roots (`tests/`, `benches/`, `examples/`, and the
 //! `[[test]]`, `[[bench]]` and `[[example]]` targets) reach, or only through
@@ -31,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::rules::Finding;
-use crate::scan::{self, Facts, ModDecl, Source};
+use crate::scan::{self, Facts, Literal, ModDecl, Source};
 
 pub(crate) use crate::metadata::OUTSIDE_WORKSPACE;
 
@@ -111,6 +112,11 @@ fn problem(rule: &'static str, path: String, line: usize, key: &str, message: St
         hint: hint.to_owned(),
         allowed: None,
     }
+}
+
+fn unparsed(path: String, line: usize, error: &str) -> Finding {
+    let message = format!("syn cannot parse it: {error}");
+    problem("R0.parse", path, line, "parse", message)
 }
 
 fn skipped(rel: &str) -> bool {
@@ -262,6 +268,30 @@ fn parse(root: &Path, file: &Path) -> Parsed {
         Err(err) => parsed.error = Some((scan::line(err.span()), err.to_string())),
     }
     parsed
+}
+
+/// The literals in the sources of the separate projects that ship: those
+/// that are not under a crate's `tests/`.
+fn separate_literals(root: &Path, out: &mut Vec<Finding>) -> Vec<Literal> {
+    let mut literals = Vec::new();
+    let mut pending: Vec<PathBuf> = OUTSIDE_WORKSPACE
+        .iter()
+        .filter(|(dir, _)| !dir.contains("/tests/"))
+        .map(|(dir, _)| root.join(dir).join("src"))
+        .collect();
+    while let Some(path) = pending.pop() {
+        if is_rust(&path) {
+            let parsed = parse(root, &path);
+            literals.extend(parsed.facts.literals);
+            if let Some((line, error)) = parsed.error {
+                out.push(unparsed(relative(root, &path), line, &error));
+            }
+        } else if path.is_dir() {
+            let entries = std::fs::read_dir(&path).expect("read a separate project's sources");
+            pending.extend(entries.map(|e| e.expect("directory entry").path()));
+        }
+    }
+    literals
 }
 
 /// Runs [`parse`] on every file, spread over the available cores. Syntax
@@ -421,13 +451,7 @@ pub(crate) fn workspace() -> Workspace {
     for (i, (file, parsed)) in files.iter().zip(parsed).enumerate() {
         let rel = relative(&root, file);
         if let Some((line, error)) = parsed.error {
-            problems.push(problem(
-                "R0.parse",
-                rel,
-                line,
-                "parse",
-                format!("syn cannot parse it: {error}"),
-            ));
+            problems.push(unparsed(rel, line, &error));
             continue;
         }
         let Some(&test) = reached.get(&i) else {
@@ -446,6 +470,7 @@ pub(crate) fn workspace() -> Workspace {
     }
     workspace.facts.resolve();
     workspace.facts.logging_dependencies = crate::metadata::backend_edges();
+    workspace.facts.separate_literals = separate_literals(&root, &mut problems);
     let names: BTreeSet<String> = crate_dirs
         .iter()
         .map(|dir| relative(&crates, dir))

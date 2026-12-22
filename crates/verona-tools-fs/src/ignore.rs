@@ -38,9 +38,10 @@
 //!   leads to. So a link into an excluded directory is refused, and so is a
 //!   chain of links that passes through one on the way back out.
 //!
-//! Path policies are checked at every hop of symbolic-link resolution, not
-//! only at the two ends of a path. [`link_hops`] is the walk for that, and a
-//! new path policy should use it too.
+//! A path policy checks every hop of symbolic-link resolution, not only the
+//! two ends of a path. This check shares its walk, [`verona_types::links`],
+//! with the path policy in `verona-permissions`, and [`link_hops`] drives it
+//! over an [`Environment`].
 //!
 //! File checkpoints (`verona-checkpoint`) read the agent ignore file
 //! differently, on purpose: only [`DEFAULT_AGENT_IGNORE_FILE`] at the root of
@@ -55,9 +56,10 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use ::ignore::{IncrementalIgnore, WalkBuilder};
-use verona_exec::env::{Environment, Roots, normalize_lexically};
+use verona_exec::env::{Environment, Roots};
 use verona_tools::result::ToolError;
 use verona_types::layout::GIT_MARKER;
+use verona_types::links::{Hop, LinkWalk, MAX_LINK_HOPS, TooManyLinks};
 
 /// The default name of the agent-specific ignore file.
 pub const DEFAULT_AGENT_IGNORE_FILE: &str = ".veronaignore";
@@ -359,48 +361,16 @@ impl IgnoreOptions {
     }
 }
 
-/// The most symbolic links [`link_hops`] follows while resolving one path,
-/// the limit Linux sets.
-pub const MAX_LINK_HOPS: usize = 40;
-
 /// Every path that resolving `path` in `env` passes through, following
-/// symbolic links one at a time, as the operating system does.
-///
-/// # Every path policy checks every hop
-///
-/// A policy that decides whether a tool may touch a path checks each hop
-/// this returns, not only the path as spelled and the file it finally leads
-/// to. Otherwise a link to a link inside a place the policy guards, which
-/// leads back out, would take the tool through that place unchecked. The
-/// agent ignore check ([`IgnoreOptions::refuse_agent_ignored`]) is the first
-/// policy that does this. A new path policy should use this walk the same
-/// way, rather than check the two ends. Such a check is a guardrail for
-/// Verona's own tools, not a security boundary: it sees the links as they
-/// are during the walk, and confining what a process reaches is the
-/// sandbox's job.
-///
-/// # The hops
+/// symbolic links one at a time with the walk that every path policy shares
+/// ([`verona_types::links`]).
 ///
 /// `path` is a path as [`Environment::resolve`] returns it: absolute, with
-/// `.` and `..` removed lexically. The hops are, in order:
-///
-/// 1. The path as spelled ([`HopKind::Spelled`]).
-/// 2. For each symbolic link the walk meets, the link itself
-///    ([`HopKind::Link`]) and where it points ([`HopKind::Target`]): its
-///    target, read relative to the link's directory, with `.` and `..`
-///    resolved lexically. The walk goes on through the target's own
-///    components, so it meets the links within a target in turn, wherever
-///    they are, inside the roots or not.
-/// 3. Where the path finally leads ([`HopKind::Final`]).
-///
-/// The walk starts below the deepest root that holds `path`, taking the root
-/// as the environment reports it. A component that is missing, is a file, or
-/// cannot be read ends the walk, and the rest of the path is appended as
-/// spelled: nothing below it is a link that a file operation could follow.
-/// The hops need not exist, and several can share a path, such as the
-/// spelled path and the end of a path without links.
-///
-/// The environment reads each link with [`Environment::read_link`].
+/// `.` and `..` removed lexically. The walk starts below the deepest root
+/// that holds `path`, taking the root as the environment reports it, and
+/// reads each link with [`Environment::read_link`], inside the roots or not.
+/// An entry that is missing, lies below a file or cannot be read ends the
+/// walk, and the rest of the path is appended as spelled.
 ///
 /// # Errors
 ///
@@ -408,128 +378,20 @@ pub const MAX_LINK_HOPS: usize = 40;
 /// links or a chain too long to follow. A policy should refuse such a path,
 /// since it cannot check every hop.
 pub async fn link_hops(env: &dyn Environment, path: &Path) -> Result<Vec<Hop>, TooManyLinks> {
-    let mut hops = vec![Hop {
-        path: path.to_path_buf(),
-        kind: HopKind::Spelled,
-        leads_on: false,
-    }];
-    // `resolved` is the part of the path walked so far, which has no links
-    // in it, and `rest` is the part still to walk.
-    let (mut resolved, mut rest) = env
+    let root = env
         .roots()
         .iter()
-        .filter_map(|root| Some((root, path.strip_prefix(root).ok()?)))
-        .max_by_key(|(root, _)| root.components().count())
-        .map_or_else(
-            || (PathBuf::new(), path.to_path_buf()),
-            |(root, rest)| (root.to_path_buf(), rest.to_path_buf()),
-        );
-    let mut links = 0;
-    loop {
-        let mut components = rest.components();
-        let Some(component) = components.next() else {
+        .filter(|root| path.starts_with(root))
+        .max_by_key(|root| root.components().count());
+    let mut walk = LinkWalk::new(path, root);
+    while let Some(entry) = walk.entry() {
+        let Ok(target) = env.read_link(entry).await else {
             break;
         };
-        let after = components.as_path().to_path_buf();
-        match component {
-            Component::Prefix(_) | Component::RootDir => resolved.push(component),
-            Component::CurDir => {}
-            // `resolved` has no links in it, so its lexical parent is the
-            // real one.
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::Normal(name) => {
-                let candidate = resolved.join(name);
-                match env.read_link(&candidate).await {
-                    Ok(Some(target)) => {
-                        links += 1;
-                        if links > MAX_LINK_HOPS {
-                            return Err(TooManyLinks);
-                        }
-                        let leads_on = !after.as_os_str().is_empty();
-                        let pointed = normalize_lexically(&resolved.join(&target));
-                        hops.push(Hop {
-                            path: candidate,
-                            kind: HopKind::Link,
-                            leads_on,
-                        });
-                        hops.push(Hop {
-                            path: pointed,
-                            kind: HopKind::Target,
-                            leads_on,
-                        });
-                        rest = if after.as_os_str().is_empty() {
-                            target
-                        } else {
-                            target.join(after)
-                        };
-                        continue;
-                    }
-                    Ok(None) => resolved = candidate,
-                    Err(_) => {
-                        resolved = candidate;
-                        rest = after;
-                        break;
-                    }
-                }
-            }
-        }
-        rest = after;
+        walk.found(target)?;
     }
-    hops.push(Hop {
-        path: normalize_lexically(&resolved.join(rest)),
-        kind: HopKind::Final,
-        leads_on: false,
-    });
-    Ok(hops)
+    Ok(walk.finish().hops)
 }
-
-/// One path that resolving a path passes through, as [`link_hops`] reports
-/// it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Hop {
-    /// The path, absolute, with `.` and `..` resolved. It need not exist,
-    /// and it can lie outside the environment's roots.
-    pub path: PathBuf,
-    /// What the path is to the resolution.
-    pub kind: HopKind,
-    /// Whether the resolution goes on below this hop, so that it is a
-    /// directory on the way rather than the end of the path. Only a
-    /// [`HopKind::Link`] or [`HopKind::Target`] hop can be.
-    pub leads_on: bool,
-}
-
-impl Hop {
-    /// Whether to check the hop as a directory, given whether the whole
-    /// path names one. Rules such as gitignore patterns that end in `/` need
-    /// to know.
-    #[must_use]
-    pub const fn is_dir(&self, path_is_dir: bool) -> bool {
-        self.leads_on || path_is_dir
-    }
-}
-
-/// What a [`Hop`] is to the resolution of a path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum HopKind {
-    /// The path as spelled. It is always the first hop.
-    Spelled,
-    /// A symbolic link the walk met and followed, where the link itself is.
-    Link,
-    /// Where a link points: its target, read relative to the link's
-    /// directory. It follows the link's own hop.
-    Target,
-    /// Where the path leads once every link is followed. It is always the
-    /// last hop.
-    Final,
-}
-
-/// [`link_hops`] gave up after [`MAX_LINK_HOPS`] symbolic links: the path
-/// goes through a loop of links, or a chain too long to follow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
-#[error("too many levels of symbolic links")]
-pub struct TooManyLinks;
 
 /// What a tool wants to do with a path it was handed. It words the refusal
 /// of a path the agent ignore file excludes.
@@ -718,7 +580,9 @@ mod tests {
     use std::collections::BTreeSet;
     use std::fs;
 
+    use verona_exec::env::normalize_lexically;
     use verona_exec::local::LocalEnvironment;
+    use verona_types::links::HopKind;
 
     use super::*;
 
@@ -1174,10 +1038,10 @@ mod tests {
         symlink("../secrets", repo.path().join("src/up")).expect("link");
         let env = LocalEnvironment::new(repo.path()).expect("environment");
         let root = env.roots().primary().to_path_buf();
-        let hop = |path: &str, kind, leads_on| Hop {
+        let hop = |path: &str, kind, rest: &str| Hop {
             path: normalize_lexically(&root.join(path)),
             kind,
-            leads_on,
+            rest: rest.into(),
         };
         let walk = async |path: &str| {
             link_hops(&env, &env.resolve(Path::new(path)).expect("resolves")).await
@@ -1186,12 +1050,12 @@ mod tests {
         assert_eq!(
             walk("chain").await,
             Ok(vec![
-                hop("chain", HopKind::Spelled, false),
-                hop("chain", HopKind::Link, false),
-                hop("secrets/out", HopKind::Target, false),
-                hop("secrets/out", HopKind::Link, false),
-                hop("README.md", HopKind::Target, false),
-                hop("README.md", HopKind::Final, false),
+                hop("chain", HopKind::Spelled, ""),
+                hop("chain", HopKind::Link, ""),
+                hop("secrets/out", HopKind::Target, ""),
+                hop("secrets/out", HopKind::Link, ""),
+                hop("README.md", HopKind::Target, ""),
+                hop("README.md", HopKind::Final, ""),
             ])
         );
         // A link the rest of the path goes on below is a directory on the
@@ -1199,18 +1063,18 @@ mod tests {
         assert_eq!(
             walk("src/up/missing/new.txt").await,
             Ok(vec![
-                hop("src/up/missing/new.txt", HopKind::Spelled, false),
-                hop("src/up", HopKind::Link, true),
-                hop("secrets", HopKind::Target, true),
-                hop("secrets/missing/new.txt", HopKind::Final, false),
+                hop("src/up/missing/new.txt", HopKind::Spelled, ""),
+                hop("src/up", HopKind::Link, "missing/new.txt"),
+                hop("secrets", HopKind::Target, "missing/new.txt"),
+                hop("secrets/missing/new.txt", HopKind::Final, ""),
             ])
         );
         // A path without links has only its two ends.
         assert_eq!(
             walk("README.md").await,
             Ok(vec![
-                hop("README.md", HopKind::Spelled, false),
-                hop("README.md", HopKind::Final, false),
+                hop("README.md", HopKind::Spelled, ""),
+                hop("README.md", HopKind::Final, ""),
             ])
         );
         assert_eq!(walk(".").await.map(|hops| hops.len()), Ok(2));
