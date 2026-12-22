@@ -1,4 +1,5 @@
-//! Translate common Claude tool declarations to Verona's exact tool names (#238, #744).
+//! Translate common Claude tool declarations to Verona's exact tool names (#238, #744),
+//! and spot a misspelled tool limit (#1234).
 
 use super::{ClaudeImportError, Sources};
 use std::collections::BTreeSet;
@@ -88,4 +89,47 @@ pub(super) fn names(
         }
     }
     Ok(result)
+}
+
+/// The tool limit that an unrecognized agent field could be meant as.
+///
+/// Skipping such a field would offer the child every tool its parent has.
+/// Ignoring case and punctuation, it is any field that mentions a tool, such
+/// as `tool`, `allowed-tools` or `denied_tools`, or is one typo away from a
+/// limit, such as `tolls`. Claude Code documented no other field like that on
+/// 22 December 2026.
+pub(super) fn misspelled_limit(field: &str) -> Option<&'static str> {
+    let word: String = field
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let close = word.contains("tool")
+        || ["tools", "disallowedtools"]
+            .iter()
+            .any(|limit| one_typo(word.as_bytes(), limit.as_bytes()));
+    // `disalowedTools`, `denied_tools` and `deny-tools` all mean the deny list.
+    close.then_some(if word.starts_with('d') {
+        "disallowedTools"
+    } else {
+        "tools"
+    })
+}
+
+/// Whether the words are equal, or differ by one added, missing or wrong
+/// letter or by two neighbors in the wrong order.
+fn one_typo(a: &[u8], b: &[u8]) -> bool {
+    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[start..], &b[start..]);
+    let end = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    match (&a[..a.len() - end], &b[..b.len() - end]) {
+        ([] | [_], [] | [_]) => true,
+        ([a, b], [c, d]) => a == d && b == c,
+        _ => false,
+    }
 }

@@ -1,4 +1,4 @@
-//! Local committed spans, OTLP/HTTP flush, MCP propagation and CLI warnings (#631, #263, #1066, #1071).
+//! Local committed spans, OTLP/HTTP flush, MCP propagation and CLI warnings (#631, #263, #1066, #1071, #1234).
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -242,6 +242,141 @@ async fn profile_warnings_keep_the_run_answer_separate_and_respect_quiet() {
         assert!(!profiles.contains("fixture-rejected"), "{profiles}");
         assert!(!profiles.contains("fixture-native"), "{profiles}");
     }
+}
+
+/// The keys in the files that `agent_field_fixture` writes, in the order that
+/// discovery reads them. Only the first two could be a misspelled tool limit.
+const AGENT_KEYS: [&str; 4] = ["tool", "disalowedTools", "color", "fixture-key"];
+
+/// Claude agents `fixture-0` to `fixture-3`, each with one of `AGENT_KEYS`.
+fn agent_field_fixture() -> Fixture {
+    let fixture = Fixture::new();
+    let agents = fixture.root.join(".claude/agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    for (index, key) in AGENT_KEYS.iter().enumerate() {
+        let text = format!(
+            "---\nname: fixture-{index}\ndescription: Test\n{key}: private-value\n---\nWork."
+        );
+        std::fs::write(agents.join(format!("{index}.md")), text).unwrap();
+    }
+    fixture
+}
+
+#[tokio::test]
+async fn a_misspelled_tool_limit_skips_the_agent_and_another_unused_field_only_warns() {
+    let fixture = agent_field_fixture();
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&model)
+        .await;
+    let output = fixture
+        .command(&model.uri())
+        .args(["Hello", "--log-format", "json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let requests = model.received_requests().await.unwrap();
+    let body: Value = requests[0].body_json().unwrap();
+    let spawn = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "child_spawn")
+        .unwrap();
+    let offered = spawn["description"].as_str().unwrap();
+    for (index, key) in AGENT_KEYS.iter().enumerate() {
+        let name = format!("fixture-{index}");
+        assert_eq!(offered.contains(&name), index > 1, "{key}: {offered}");
+    }
+
+    let hidden = verona_types::secret::REDACTED;
+    let skipped = |field: &str| {
+        json!({
+            "message": "skipping invalid Claude subagent",
+            "source": "Claude",
+            "path": hidden,
+            "field": field,
+            "failure": format!("Misspelled({hidden})"),
+        })
+    };
+    let partial = |field: &str| {
+        json!({
+            "message": "partially imported Claude subagent",
+            "source": "Claude",
+            "path": hidden,
+            "field": field,
+        })
+    };
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let logged: Vec<_> = records(&stderr)
+        .map(|mut event| event["fields"].take())
+        .collect();
+    // Discovery reports every skipped file before the first partial one.
+    assert_eq!(
+        logged,
+        [
+            skipped("Tools"),
+            skipped("DisallowedTools"),
+            partial("Color"),
+            partial(&format!("Unrecognized({hidden})")),
+        ],
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_a_development_terminal_shows_an_undocumented_agent_field_and_never_its_value() {
+    let fixture = agent_field_fixture();
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&model)
+        .await;
+    let output = terminal(&fixture, &model.uri())
+        .args(["run", "Hello", "--log-format", "json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let enabled = cfg!(all(debug_assertions, feature = "dev-disclosure"));
+    let key = |name: &str| {
+        if enabled {
+            format!("{name:?}")
+        } else {
+            verona_types::secret::REDACTED.to_owned()
+        }
+    };
+    let logged: Vec<_> = records(&stderr)
+        .filter(|event| event["target"] == "verona::run::profiles")
+        .map(|event| {
+            [
+                event["fields"]["field"].clone(),
+                event["fields"]["failure"].clone(),
+            ]
+        })
+        .collect();
+    let misspelled = |name| json!(format!("Misspelled({})", key(name)));
+    assert_eq!(
+        logged,
+        [
+            [json!("Tools"), misspelled("tool")],
+            [json!("DisallowedTools"), misspelled("disalowedTools")],
+            [json!("Color"), Value::Null],
+            [
+                json!(format!("Unrecognized({})", key("fixture-key"))),
+                Value::Null
+            ],
+        ],
+        "{stderr}"
+    );
+    assert!(!stderr.contains("private-value"), "{stderr}");
 }
 
 /// The complete fields of the warning for `section` in a checkout's file.

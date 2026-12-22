@@ -27,7 +27,7 @@ pub(crate) use setup::server_engine;
 #[cfg(unix)]
 pub(crate) use setup::socket_logging;
 
-/// Automatic discovery diagnostics share only these causes (#1071).
+/// Automatic discovery diagnostics share only these causes (#1071, #1234).
 /// A parser error can contain the entire rejected document.
 #[derive(verona_log::Loggable)]
 enum DiscoveryFailure {
@@ -36,6 +36,9 @@ enum DiscoveryFailure {
     NotFile,
     Invalid,
     Unsupported,
+    /// The unrecognized field as the file spells it. It can be any text, so
+    /// it stays private.
+    Misspelled(String),
 }
 
 enum RunInput {

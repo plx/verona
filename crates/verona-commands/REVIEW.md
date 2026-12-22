@@ -8,6 +8,12 @@ to `verona-commands`.
   or an unresolvable model is reported as a problem and does not load. Only
   an allowance it cannot map becomes a warning (`src/claude.rs`,
   `src/claude/tools.rs`).
+- An unrecognized agent field that could be a misspelled `tools` or
+  `disallowedTools` also rejects the file (`misspelled_limit`,
+  `src/claude/tools.rs`). Any other unrecognized field is a warning that
+  names it, because Claude Code adds fields. Does a new Claude Code field
+  mention tools? Handle it in `agent` (`src/claude.rs`), or its files stop
+  loading.
 - Claude tool groups come from `verona_permissions::claude`. Disallowing
   `Edit` on an agent removes `edit`, `multi_edit` and `apply_patch`.
   `Write` is separate. An `Edit` permission in a command's `allowed-tools`

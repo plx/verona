@@ -51,6 +51,15 @@ pub enum ClaudeImportError {
     /// Loading the file would silently drop a requested runtime restriction or model selection.
     #[error("cannot import Claude definition with unsupported {0}")]
     Unsupported(String),
+    /// An unrecognized agent field could be a tool limit. Loading the file
+    /// without it would offer the child every tool that its parent has.
+    #[error("unrecognized field {field} could be a misspelled tools or disallowedTools")]
+    Misspelled {
+        /// The field as the file spells it.
+        field: String,
+        /// The closer limit, for a caller that cannot show `field`.
+        limit: &'static str,
+    },
 }
 
 type Header = BTreeMap<String, Value>;
@@ -233,7 +242,8 @@ pub fn command(
 ///
 /// # Errors
 ///
-/// Reports missing required fields, unresolvable model names, or an unrepresentable restriction.
+/// Reports missing required fields, unresolvable model names, an unrepresentable restriction,
+/// or an unrecognized field that could be a misspelled `tools` or `disallowedTools`.
 pub fn agent(
     path: &Path,
     source: &str,
@@ -267,6 +277,16 @@ pub fn agent(
             "skills",
         ],
     )?;
+    // Only unrecognized field names are in `warnings` so far.
+    if let Some((field, limit)) = warnings
+        .iter()
+        .find_map(|field| Some((field, tools::misspelled_limit(field)?)))
+    {
+        return Err(ClaudeImportError::Misspelled {
+            field: field.clone(),
+            limit,
+        });
+    }
     let model = match model {
         None => None,
         Some(key) if sources.models.contains_key(&key) => sources.models.get(&key).cloned(),
