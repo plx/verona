@@ -547,7 +547,7 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
     let store = Arc::new(ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).unwrap());
     let env = SessionEnv::new(store.clone(), store.objects().clone());
     let reader = SessionReader::open(&env, id).unwrap();
-    let mut transcript = reader.subscribe(Seq::ZERO).unwrap();
+    let mut transcript = reader.subscribe(Seq::ZERO).await.unwrap();
     let mut saw_partial = false;
     while let Some(event) = transcript.next().await {
         if let ClientEvent::Durable(event) = event.unwrap()

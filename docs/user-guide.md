@@ -886,6 +886,16 @@ budget, send a request or store a new invocation.
 
 Treat the body and its source map as private session data.
 
+This read and the ones in the next two sections block while they replay the
+session. In async code, pass the read to `SessionReader::offload`, which runs
+it on a blocking thread. A debug build panics if a replay runs on an async
+worker. `SessionReader::subscribe` is async and reads on blocking threads
+itself.
+
+```rust
+let state = reader.offload(SessionReader::state).await?;
+```
+
 ### Read an archived request from Rust
 
 For a past invocation, use `verona inspect invocation` or pass the

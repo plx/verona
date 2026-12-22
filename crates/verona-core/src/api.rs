@@ -22,8 +22,12 @@
 //! on a blocking thread. Debug builds check the open and every commit of a
 //! session an engine owns. An [`AgentLoop`](crate::loop::AgentLoop) that a
 //! host runs without an engine commits wherever the host polls it, and the
-//! check skips it. [`SessionReader`] replays called from async code do not
-//! follow the rule yet (#793).
+//! check skips it.
+//!
+//! A [`SessionReader`] reads the journal a bounded batch of events at a time.
+//! [`SessionReader::subscribe`] does so on the blocking pool. The other reads
+//! block the thread that calls them, so async code runs them through
+//! [`SessionReader::offload`]. Debug builds check every replay.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -248,6 +252,15 @@ pub enum ApiError {
     /// A recorded value cannot be represented by this client protocol version.
     #[error("unsupported {0}")]
     Unsupported(&'static str),
+    /// The runtime is shutting down and dropped a read it had not started.
+    #[error("the session read did not finish")]
+    Unfinished(#[source] tokio::task::JoinError),
+}
+
+impl From<engine::blocking::Unfinished> for ApiError {
+    fn from(error: engine::blocking::Unfinished) -> Self {
+        Self::Unfinished(error.source)
+    }
 }
 
 /// Why the settings at a journal position could not be reconstructed.
@@ -263,6 +276,9 @@ pub enum SettingsReadError {
 
 /// Read handle to a session. Clones can follow the same writer with
 /// independent cursors. Keeping a reader alive does not keep the writer alive.
+///
+/// Every read but [`Self::subscribe`] blocks the calling thread while it uses
+/// the store. From async code, run it through [`Self::offload`].
 #[derive(Clone)]
 pub struct SessionReader {
     session: SessionId,
@@ -318,6 +334,44 @@ impl SessionReader {
         self.session
     }
 
+    /// Runs `read` with this reader on a blocking thread, under the caller's
+    /// tracing subscriber and span. Use it for every read from async code: a
+    /// replay takes as long as the session is, and even a short read can wait
+    /// for a commit in progress. If the caller stops waiting, the read still
+    /// finishes and its result is dropped. A panic in `read` resumes in the
+    /// caller.
+    ///
+    /// ```
+    /// # use verona_core::api::{ApiError, SessionReader};
+    /// # async fn show(reader: &SessionReader) -> Result<(), ApiError> {
+    /// let state = reader.offload(SessionReader::state).await?;
+    /// println!("{} invocations", state.invocations.records().count());
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime.
+    ///
+    /// # Errors
+    ///
+    /// The error of `read`, or [`ApiError::Unfinished`] when the runtime is
+    /// shutting down.
+    pub async fn offload<T, E>(
+        &self,
+        read: impl FnOnce(&Self) -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<ApiError> + Send + 'static,
+    {
+        let reader = self.clone();
+        engine::blocking::run("the session read", move || read(&reader))
+            .await
+            .map_err(ApiError::from)?
+    }
+
     /// The complete reduced state at a single journal frontier, including
     /// context paths and revisions, scopes and attempts, and invocation records.
     ///
@@ -360,10 +414,10 @@ impl SessionReader {
     ///
     /// When `through` is zero, is unavailable or the prefix cannot be reduced.
     pub fn state_at(&self, through: Seq) -> Result<SessionState, ApiError> {
-        if through == Seq::ZERO {
+        if through == Seq::ZERO || through > self.head()? {
             return Err(self.unavailable(through));
         }
-        Self::reduce(self.events(Seq::ZERO, through)?, |_| {})
+        self.reduce(through, |_| {})
     }
 
     /// Reads the journal in sequence order, excluding `after` and including
@@ -378,30 +432,54 @@ impl SessionReader {
     /// When the range is reversed, extends past the journal head, or a
     /// selected envelope cannot be read.
     pub fn events(&self, after: Seq, through: Seq) -> Result<Vec<RawEvent>, ApiError> {
+        self.check_range(after, through)?;
+        let mut rows = Vec::new();
+        self.scan(after, through, |row| {
+            rows.push(row);
+            Ok(())
+        })?;
+        Ok(rows)
+    }
+
+    fn check_range(&self, after: Seq, through: Seq) -> Result<(), ApiError> {
         if after > through {
             return Err(ApiError::ReversedRange { after, through });
         }
         if through > self.head()? {
             return Err(self.unavailable(through));
         }
-        if after == through {
-            return Ok(Vec::new());
-        }
-        let rows = self
-            .journal
-            .read_events_through(&self.session, after, through)?;
+        Ok(())
+    }
+
+    /// Passes the events in `(after, through]` to `each`, in order. It reads
+    /// at most [`BATCH`] of them at a time, so a long history is never in
+    /// memory at once, and the writer can commit between two reads.
+    fn scan(
+        &self,
+        after: Seq,
+        through: Seq,
+        mut each: impl FnMut(RawEvent) -> Result<(), ApiError>,
+    ) -> Result<(), ApiError> {
+        assert_blocking_allowed();
         let mut position = after;
-        for row in &rows {
-            let expected = position.next().ok_or_else(|| self.unavailable(through))?;
-            if expected != row.seq || row.session_id != self.session || row.seq > through {
-                return Err(self.unavailable(expected));
+        while position < through {
+            let end = batch_end(position, through);
+            for row in self
+                .journal
+                .read_events_through(&self.session, position, end)?
+            {
+                let expected = position.next().ok_or_else(|| self.unavailable(through))?;
+                if expected != row.seq || row.session_id != self.session || row.seq > end {
+                    return Err(self.unavailable(expected));
+                }
+                position = expected;
+                each(row)?;
             }
-            position = expected;
+            if position != end {
+                return Err(self.unavailable(end));
+            }
         }
-        if position != through {
-            return Err(self.unavailable(through));
-        }
-        Ok(rows)
+        Ok(())
     }
 
     /// Returns durable client events in journal order, excluding `after`
@@ -417,9 +495,9 @@ impl SessionReader {
     /// When the range is reversed or extends past the head, the required
     /// history cannot be reduced, or a selected event cannot be materialized.
     pub fn transcript(&self, after: Seq, through: Seq) -> Result<Vec<ClientEvent>, ApiError> {
-        if after >= through {
-            // Validate even an empty interval without replaying any history.
-            self.events(after, through)?;
+        // Validate even an empty interval without replaying any history.
+        self.check_range(after, through)?;
+        if after == through {
             return Ok(Vec::new());
         }
         let mut state = SessionState::default();
@@ -427,18 +505,18 @@ impl SessionReader {
         let mut events = Vec::new();
         // A settlement can refer to an operation started before the cursor (#672).
         // Reduce the prefix without projecting those earlier objects.
-        for row in self.events(Seq::ZERO, through)? {
+        self.scan(Seq::ZERO, through, |row| {
             let visible = row.seq > after;
-            if let Some(event) = transcript::project(
+            let event = transcript::project(
                 self.objects.as_ref(),
                 &mut state,
                 &mut origins,
                 row,
                 visible,
-            )? {
-                events.push(event);
-            }
-        }
+            )?;
+            events.extend(event);
+            Ok(())
+        })?;
         Ok(events)
     }
 
@@ -450,19 +528,21 @@ impl SessionReader {
     }
 
     fn state_observing(&self, observe: impl FnMut(&AnyEvent)) -> Result<SessionState, ApiError> {
-        Self::reduce(self.journal.read_events(&self.session, Seq::ZERO)?, observe)
+        self.reduce(self.head()?, observe)
     }
 
     fn reduce(
-        rows: Vec<RawEvent>,
+        &self,
+        through: Seq,
         mut observe: impl FnMut(&AnyEvent),
     ) -> Result<SessionState, ApiError> {
         let mut state = SessionState::default();
-        for row in rows {
+        self.scan(Seq::ZERO, through, |row| {
             let event = AnyEvent::from_raw(row)?;
             state.apply(&event)?;
             observe(&event);
-        }
+            Ok(())
+        })?;
         Ok(state)
     }
 
@@ -490,15 +570,21 @@ impl SessionReader {
     /// the journal. Previews are live only. The stream ends when the writer
     /// closes and all remaining durable events have been delivered.
     ///
+    /// The subscription follows the writer from the first poll of this
+    /// future. An event committed or previewed after it resolves is in the
+    /// stream. Both the future and the stream read the store on the blocking
+    /// pool, so poll them inside a Tokio runtime.
+    ///
     /// # Errors
     ///
     /// When the initial frontier or a subsequent journal fact cannot be read.
-    pub fn subscribe(
+    pub async fn subscribe(
         &self,
         after: Seq,
     ) -> Result<BoxStream<'static, Result<ClientEvent, ApiError>>, ApiError> {
         Ok(self
-            .subscribe_frames(after)?
+            .subscribe_frames(after)
+            .await?
             .filter_map(|frame| async move {
                 match frame {
                     Ok(CursorUpdate::Event(event)) => Some(Ok(*event)),
@@ -509,7 +595,7 @@ impl SessionReader {
             .boxed())
     }
 
-    fn subscribe_frames(
+    async fn subscribe_frames(
         &self,
         after: Seq,
     ) -> Result<BoxStream<'static, Result<CursorUpdate, ApiError>>, ApiError> {
@@ -520,21 +606,30 @@ impl SessionReader {
             .map(|tx| tx.subscribe());
         // Install the receiver before taking the snapshot so an append
         // concurrent with subscription cannot fall between these operations.
-        let target = self.head()?;
+        let target = self.offload(Self::head).await?;
         let cursor = Cursor {
-            reader: self.clone(),
             live,
-            after,
             target,
-            state: SessionState::default(),
-            origins: ScopeTextOrigins::default(),
-            rows: VecDeque::new(),
+            replay: Box::new(Replay {
+                reader: self.clone(),
+                after,
+                state: SessionState::default(),
+                origins: ScopeTextOrigins::default(),
+            }),
+            ready: VecDeque::new(),
         };
-        Ok(stream::try_unfold(cursor, |mut cursor| async move {
-            Ok(cursor.next().await?.map(|event| (event, cursor)))
-        })
-        .boxed())
+        Ok(stream::try_unfold(cursor, Cursor::next).boxed())
     }
+}
+
+/// The most journal events that a replay or a subscription reads at a time.
+/// It bounds what one read holds in memory and how long it keeps the
+/// session's connection, not what the caller receives.
+const BATCH: u64 = 256;
+
+/// Where a batch that starts after `position` ends, on the way to `through`.
+fn batch_end(position: Seq, through: Seq) -> Seq {
+    through.min(Seq::new(position.get().saturating_add(BATCH)))
 }
 
 enum CursorUpdate {
@@ -543,41 +638,28 @@ enum CursorUpdate {
 }
 
 struct Cursor {
-    reader: SessionReader,
     live: Option<broadcast::Receiver<Notice>>,
-    after: Seq,
     target: Seq,
-    state: SessionState,
-    origins: ScopeTextOrigins,
-    rows: VecDeque<RawEvent>,
+    replay: Box<Replay>,
+    /// The projected events of the last batch, in journal order.
+    ready: VecDeque<Result<ClientEvent, ApiError>>,
 }
 
 impl Cursor {
-    async fn next(&mut self) -> Result<Option<CursorUpdate>, ApiError> {
+    /// Delivers every durable event up to the target before it looks at the
+    /// writer's next notice.
+    async fn next(mut self) -> Result<Option<(CursorUpdate, Self)>, ApiError> {
         loop {
-            let seq = self.state.applied_through_seq.unwrap_or(Seq::ZERO);
-            if seq < self.target {
-                if self.rows.is_empty() {
-                    self.rows = self
-                        .reader
-                        .journal
-                        .read_events(&self.reader.session, seq)?
-                        .into();
-                }
-                let row = self
-                    .rows
-                    .pop_front()
-                    .ok_or(ApiError::Missing(self.reader.session))?;
-                let visible = row.seq > self.after;
-                if let Some(event) = transcript::project(
-                    self.reader.objects.as_ref(),
-                    &mut self.state,
-                    &mut self.origins,
-                    row,
-                    visible,
-                )? {
-                    return Ok(Some(CursorUpdate::Event(Box::new(event))));
-                }
+            if let Some(event) = self.ready.pop_front() {
+                return Ok(Some((CursorUpdate::Event(Box::new(event?)), self)));
+            }
+            if self.replay.position() < self.target {
+                let (mut replay, target) = (self.replay, self.target);
+                (self.replay, self.ready) = engine::blocking::run("the session read", move || {
+                    let ready = replay.batch(target);
+                    (replay, ready)
+                })
+                .await?;
                 continue;
             }
             let Some(live) = &mut self.live else {
@@ -585,21 +667,62 @@ impl Cursor {
             };
             match live.recv().await {
                 Ok(Notice::Committed(head)) => self.target = self.target.max(head),
-                Ok(Notice::Preview { at, event }) if at >= self.target && at >= self.after => {
-                    return Ok(Some(CursorUpdate::Event(Box::new((*event).clone()))));
+                Ok(Notice::Preview { at, event })
+                    if at >= self.target && at >= self.replay.after =>
+                {
+                    let event = CursorUpdate::Event(Box::new((*event).clone()));
+                    return Ok(Some((event, self)));
                 }
-                Ok(Notice::Preview { .. }) => return Ok(Some(CursorUpdate::PreviewGap)),
+                Ok(Notice::Preview { .. }) => return Ok(Some((CursorUpdate::PreviewGap, self))),
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     *live = live.resubscribe();
-                    self.target = self.reader.head()?;
-                    return Ok(Some(CursorUpdate::PreviewGap));
+                    self.target = self.replay.reader.offload(SessionReader::head).await?;
+                    return Ok(Some((CursorUpdate::PreviewGap, self)));
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     self.live = None;
-                    self.target = self.reader.head()?;
+                    self.target = self.replay.reader.offload(SessionReader::head).await?;
                 }
             }
         }
+    }
+}
+
+/// The history that a subscription has reduced so far. Its reads block, so
+/// [`Cursor`] lends it to a blocking thread for each batch.
+struct Replay {
+    reader: SessionReader,
+    after: Seq,
+    state: SessionState,
+    origins: ScopeTextOrigins,
+}
+
+impl Replay {
+    fn position(&self) -> Seq {
+        self.state.applied_through_seq.unwrap_or(Seq::ZERO)
+    }
+
+    /// Reduces the next events, at most [`BATCH`] and none past `target`,
+    /// and returns the client events among them. An error is the last item,
+    /// after every event before the one that failed.
+    fn batch(&mut self, target: Seq) -> VecDeque<Result<ClientEvent, ApiError>> {
+        let position = self.position();
+        let end = batch_end(position, target);
+        let mut ready = VecDeque::new();
+        let read = self.reader.scan(position, end, |row| {
+            let visible = row.seq > self.after;
+            let event = transcript::project(
+                self.reader.objects.as_ref(),
+                &mut self.state,
+                &mut self.origins,
+                row,
+                visible,
+            )?;
+            ready.extend(event.map(Ok));
+            Ok(())
+        });
+        ready.extend(read.err().map(Err));
+        ready
     }
 }
 
@@ -693,7 +816,7 @@ mod preview_tests {
             })
             .unwrap();
         };
-        let mut frames = reader.subscribe_frames(Seq::ZERO).unwrap();
+        let mut frames = reader.subscribe_frames(Seq::ZERO).await.unwrap();
         send("first");
         assert!(matches!(
             frames.next().await,
@@ -712,5 +835,212 @@ mod preview_tests {
         };
         assert!(matches!(*event,ClientEvent::Ephemeral(frame)
             if matches!(&frame.event, Ephemeral::TextDelta {text,..} if text=="after the gap")));
+    }
+}
+
+#[cfg(test)]
+mod subscription_tests {
+    use std::{
+        sync::{Mutex, mpsc},
+        time::Duration,
+    };
+
+    use super::*;
+    use crate::session::EventDraft;
+    use futures::TryStreamExt;
+    use verona_model::{id::SequentialIdGen, session::SessionResumed};
+    use verona_protocol::{
+        command::Control,
+        event::{Ephemeral, EphemeralEvent},
+    };
+    use verona_store::{
+        journal::{Appended, NewEvent, SqliteJournal, StoredEvent, WithinAppend},
+        objects::MemoryObjectStore,
+    };
+
+    /// A journal that records the range of each bounded read. A read waits
+    /// while the test holds it.
+    struct Observed {
+        inner: SqliteJournal,
+        ranges: Mutex<Vec<(Seq, Seq)>>,
+        held: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl Journal for Observed {
+        fn head(&self, session: &SessionId) -> Result<Seq, JournalError> {
+            self.inner.head(session)
+        }
+
+        fn read(&self, session: &SessionId, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
+            self.inner.read(session, after)
+        }
+
+        #[expect(
+            clippy::unwrap_in_result,
+            reason = "a test double fails the test instead of returning an error to the code under test"
+        )]
+        fn read_events_through(
+            &self,
+            session: &SessionId,
+            after: Seq,
+            through: Seq,
+        ) -> Result<Vec<RawEvent>, JournalError> {
+            let held = self.held.lock().expect("the held read").take();
+            if let Some(held) = held {
+                let _ = held.recv_timeout(Duration::from_secs(10));
+            }
+            self.ranges
+                .lock()
+                .expect("the ranges")
+                .push((after, through));
+            self.inner.read_events_through(session, after, through)
+        }
+
+        fn append_with(
+            &self,
+            session: &SessionId,
+            expected_head: Seq,
+            events: &[NewEvent],
+            within: &mut WithinAppend<'_>,
+        ) -> Result<Appended, JournalError> {
+            self.inner
+                .append_with(session, expected_head, events, within)
+        }
+    }
+
+    /// A session whose journal holds its creation and `resumes` more events.
+    fn session(resumes: usize) -> (Arc<Observed>, Session) {
+        let journal = Arc::new(Observed {
+            inner: SqliteJournal::open_in_memory().unwrap(),
+            ranges: Mutex::default(),
+            held: Mutex::default(),
+        });
+        let env = SessionEnv::new(journal.clone(), Arc::new(MemoryObjectStore::new()))
+            .with_ids(Arc::new(SequentialIdGen::new()));
+        let mut session = Session::create(env).unwrap();
+        resume(&mut session, resumes);
+        (journal, session)
+    }
+
+    fn resume(session: &mut Session, times: usize) {
+        let drafts = (0..times)
+            .map(|_| {
+                EventDraft::new(
+                    session.next_id(),
+                    ActorRef::Harness,
+                    Payload::SessionResumed(SessionResumed {}),
+                )
+            })
+            .collect();
+        session.commit(drafts).unwrap();
+    }
+
+    fn preview(session: &Session, text: &str) {
+        let event = Ephemeral::TextDelta {
+            invocation: session.next_id(),
+            index: verona_types::BlockIndex::FIRST,
+            text: text.into(),
+        };
+        let notice = Notice::Preview {
+            at: session.head(),
+            event: Arc::new(EphemeralEvent::new(session.id(), event).into()),
+        };
+        session.notices.send(notice).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_long_history_is_read_in_bounded_batches() {
+        let (journal, session) = session(600);
+        let reader = session.reader();
+        drop(session);
+        let after = Seq::new(300);
+        let events: Vec<_> = reader
+            .subscribe(after)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        let seen: Vec<_> = events
+            .iter()
+            .map(|event| event.seq().unwrap().get())
+            .collect();
+        assert_eq!(seen, (301..=601).collect::<Vec<_>>());
+        let batches = [(0, 256), (256, 512), (512, 601)]
+            .map(|(after, through)| (Seq::new(after), Seq::new(through)));
+        assert_eq!(
+            std::mem::take(&mut *journal.ranges.lock().unwrap()),
+            batches
+        );
+        let state = reader.offload(SessionReader::state).await.unwrap();
+        assert_eq!(state.applied_through_seq, Some(Seq::new(601)));
+        assert_eq!(*journal.ranges.lock().unwrap(), batches);
+    }
+
+    #[tokio::test]
+    async fn the_events_before_an_unreadable_one_arrive_before_its_error() {
+        let (journal, mut session) = session(1);
+        session
+            .set_control(Control::Role {
+                role: "lost".into(),
+            })
+            .unwrap();
+        // The same journal without the object that records the control.
+        let env = SessionEnv::new(journal, Arc::new(MemoryObjectStore::new()));
+        let reader = SessionReader {
+            objects: env.store.clone(),
+            live: None,
+            ..session.reader()
+        };
+        let mut events = reader.subscribe(Seq::ZERO).await.unwrap();
+        for kind in ["session_started", "session_resumed"] {
+            assert_eq!(events.next().await.unwrap().unwrap().kind(), kind);
+        }
+        assert!(matches!(
+            events.next().await,
+            Some(Err(ApiError::Object(ObjectError::NotFound(_))))
+        ));
+        assert!(events.next().await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_batch_that_waits_leaves_the_worker_free_and_keeps_the_order() {
+        let (journal, mut session) = session(1);
+        let (release, held) = mpsc::channel();
+        *journal.held.lock().unwrap() = Some(held);
+        let events = session.reader().subscribe(Seq::ZERO).await.unwrap();
+        // The subscriber runs on the only worker, and its first read waits.
+        let events = tokio::spawn(events.try_collect::<Vec<_>>());
+        while journal.held.lock().unwrap().is_some() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (free, ran) = mpsc::channel();
+        tokio::spawn(async move { free.send(()) });
+        ran.recv_timeout(Duration::from_secs(5))
+            .expect("a waiting read held the only worker");
+        // The writer goes on. The subscriber gets all of it in this order.
+        preview(&session, "before the commit");
+        resume(&mut session, 1);
+        preview(&session, "after the commit");
+        drop(session);
+        release.send(()).unwrap();
+        let seen: Vec<_> = events
+            .await
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .map(|event| match event {
+                ClientEvent::Durable(event) => event.seq.to_string(),
+                ClientEvent::Ephemeral(EphemeralEvent {
+                    event: Ephemeral::TextDelta { text, .. },
+                    ..
+                }) => text,
+                other => panic!("unexpected event {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            ["1", "2", "before the commit", "3", "after the commit"]
+        );
     }
 }

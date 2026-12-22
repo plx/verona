@@ -109,6 +109,7 @@ impl Scenario {
         let reader = SessionReader::open(&env, id).expect("reopen session reader");
         let events: Vec<ClientEvent> = reader
             .subscribe(Seq::ZERO)
+            .await
             .expect("subscribe from the beginning")
             .try_collect()
             .await

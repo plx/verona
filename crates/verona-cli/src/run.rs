@@ -188,7 +188,7 @@ async fn drive(
                     .open(command(Command::ResumeSession { session }))
                     .await
                     .map_err(|e| rejection(&e))?;
-                let head = handle.reader().head()?;
+                let head = handle.reader().offload(SessionReader::head).await?;
                 (handle, head)
             }
         })
@@ -199,7 +199,7 @@ async fn drive(
     let session = handle.id();
     let is_command = matches!(&input, RunInput::Command { .. });
     let reader = handle.reader();
-    let mut stream = reader.subscribe(after)?;
+    let mut stream = reader.subscribe(after).await?;
     // Submitting reads the prompt's attachments, which can be URLs. If the
     // turn has just started when Ctrl-C comes, it is cut off as by a crash,
     // and resuming the session settles it.
@@ -248,7 +248,7 @@ async fn drive(
         }
     };
     let command_result = if is_command {
-        command_result(&reader)?
+        reader.offload(command_result).await?
     } else {
         CommandResult::Plain
     };
@@ -256,16 +256,17 @@ async fn drive(
     while let Some(event) = stream.next().await {
         render_event(&event?, format, out, &mut reply)?;
     }
+    let final_text = match reply {
+        Some(reply) => reader.offload(move |r| reply.visible_text(r)).await?,
+        None => String::new(),
+    };
     render_result(
         session,
         done,
         format,
         require_structured,
         command_result,
-        reply
-            .map(|reply| reply.visible_text(&reader))
-            .transpose()?
-            .unwrap_or_default(),
+        final_text,
         out,
     )
 }

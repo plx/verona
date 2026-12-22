@@ -7,10 +7,11 @@ use futures::{
 use jsonrpsee::types::{ErrorCode, ErrorObjectOwned, TwoPointZero};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use verona_model::id::SessionId;
 
 use super::{
     ATTACHMENT_PATHS, INITIALIZE, Initialize, Initialized, LIVE_PREVIEWS, SUBSCRIBE, SessionRef,
-    Subscribe, UNSUBSCRIBE, VERSION, WireEngine, WireSession, available_commands,
+    Subscribe, Subscription, UNSUBSCRIBE, VERSION, WireEngine, WireSession, available_commands,
     connection::Connection,
 };
 use crate::{
@@ -21,6 +22,7 @@ use crate::{
 type Reply = Result<Value, ErrorObjectOwned>;
 type PendingReply = BoxFuture<'static, Reply>;
 type Opening<'a, S> = BoxFuture<'a, Result<S, Rejection>>;
+type Following<'a, S> = BoxFuture<'a, Result<Subscription<S>, ErrorInfo>>;
 
 fn complete(value: Value) -> PendingReply {
     future::ready(Ok(value)).boxed()
@@ -62,14 +64,22 @@ pub(super) enum Step<'a, S> {
     /// Every request is dispatched. This yields the frame's reply, if any.
     Reply(BoxFuture<'a, Option<Value>>),
     /// A session is opening, and the rest of the frame waits for it.
-    Open(BoxFuture<'a, Opened<'a, S>>),
+    Open(BoxFuture<'a, Attached<'a, S>>),
+    /// A subscription is being set up, and every later request waits for it.
+    Follow(BoxFuture<'a, Attached<'a, S>>),
 }
 
-/// A finished open, with the remainder of the frame that waited for it.
-pub(super) struct Opened<'a, S> {
+/// A finished open or subscribe, with the remainder of the frame that waited
+/// for it.
+pub(super) struct Attached<'a, S> {
     id: Option<Value>,
-    result: Result<S, Rejection>,
+    outcome: Outcome<S>,
     frame: Frame<'a>,
+}
+
+enum Outcome<S> {
+    Opened(Result<S, Rejection>),
+    Followed(SessionId, Result<Subscription<S>, ErrorInfo>),
 }
 
 /// A frame's dispatched replies and the requests not yet dispatched.
@@ -108,17 +118,24 @@ enum Request<'a, S> {
         id: Option<Value>,
         open: Opening<'a, S>,
     },
+    /// A subscription to set up before any later request.
+    Follow {
+        id: Option<Value>,
+        session: SessionId,
+        follow: Following<'a, S>,
+    },
 }
 
 /// A method's outcome after its connection-local setup.
 enum Dispatched<'a, S> {
     Reply(PendingReply),
     Open(Opening<'a, S>),
+    Follow(SessionId, Following<'a, S>),
 }
 
 impl<'a, E: WireEngine> Connection<'a, E> {
     /// Applies a frame's connection-local setup in order, up to the first
-    /// request that opens a session.
+    /// request that opens a session or subscribes to one.
     pub(super) fn frame(&mut self, value: Value) -> Step<'a, E::Session> {
         let (batch, requests) = match value {
             Value::Array(batch) if !batch.is_empty() => (true, batch),
@@ -131,20 +148,29 @@ impl<'a, E: WireEngine> Connection<'a, E> {
         })
     }
 
-    /// Attaches a session that finished opening and continues its frame.
-    pub(super) fn resume(&mut self, opened: Opened<'a, E::Session>) -> Step<'a, E::Session> {
-        let Opened {
+    /// Attaches a session that finished opening, or a subscription that is
+    /// ready, and continues its frame.
+    pub(super) fn resume(&mut self, attached: Attached<'a, E::Session>) -> Step<'a, E::Session> {
+        let Attached {
             id,
-            result,
+            outcome,
             mut frame,
-        } = opened;
-        let result = result
-            .map(|handle| {
-                let session = handle.id();
-                self.sessions.insert(session, handle);
-                json!(SessionRef { session })
-            })
-            .map_err(|e| rejected(&e));
+        } = attached;
+        let result = match outcome {
+            Outcome::Opened(result) => result
+                .map(|handle| {
+                    let session = handle.id();
+                    self.sessions.insert(session, handle);
+                    json!(SessionRef { session })
+                })
+                .map_err(|e| rejected(&e)),
+            Outcome::Followed(session, result) => result
+                .map(|subscription| {
+                    self.follow(session, subscription);
+                    json!(SessionRef { session })
+                })
+                .map_err(|e| ErrorObjectOwned::owned(-32004, &e.message, Some(&e))),
+        };
         frame
             .replies
             .push(future::ready(respond(id, result)).boxed());
@@ -154,15 +180,29 @@ impl<'a, E: WireEngine> Connection<'a, E> {
     fn proceed(&mut self, mut frame: Frame<'a>) -> Step<'a, E::Session> {
         // Apply connection-local setup in batch order. Commands awaiting the
         // writer can then finish independently, even within one batch. An open
-        // holds back the rest of its frame, which may name the new session.
+        // or a subscribe holds back the rest of its frame, which may name the
+        // session it attaches.
         while let Some(item) = frame.rest.next() {
             match self.request(item) {
                 Request::Reply(reply) => frame.replies.push(reply),
                 Request::Open { id, open } => {
                     return Step::Open(
                         async move {
-                            let result = open.await;
-                            Opened { id, result, frame }
+                            let outcome = Outcome::Opened(open.await);
+                            Attached { id, outcome, frame }
+                        }
+                        .boxed(),
+                    );
+                }
+                Request::Follow {
+                    id,
+                    session,
+                    follow,
+                } => {
+                    return Step::Follow(
+                        async move {
+                            let outcome = Outcome::Followed(session, follow.await);
+                            Attached { id, outcome, frame }
                         }
                         .boxed(),
                     );
@@ -204,6 +244,11 @@ impl<'a, E: WireEngine> Connection<'a, E> {
         };
         match result {
             Ok(Dispatched::Open(open)) => Request::Open { id, open },
+            Ok(Dispatched::Follow(session, follow)) => Request::Follow {
+                id,
+                session,
+                follow,
+            },
             Ok(Dispatched::Reply(pending)) => {
                 Request::Reply(async move { respond(id, pending.await) }.boxed())
             }
@@ -272,10 +317,9 @@ impl<'a, E: WireEngine> Connection<'a, E> {
         match method {
             SUBSCRIBE => {
                 let sub: Subscribe = decode(params)?;
-                self.follow(sub)?;
-                return Ok(Dispatched::Reply(complete(json!(SessionRef {
-                    session: sub.session
-                }))));
+                let approvals = self.negotiated(Interaction::Approvals.capability());
+                let follow = self.engine.subscribe(sub, approvals);
+                return Ok(Dispatched::Follow(sub.session, follow));
             }
             UNSUBSCRIBE => {
                 let target: SessionRef = decode(params)?;

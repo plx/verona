@@ -50,7 +50,7 @@ async fn closing_a_command_folds_the_conversation_and_ends_its_grant() {
     })
     .await
     .unwrap();
-    let state = handle.reader().state().unwrap();
+    let state = replayed(&handle).await;
     let attempt = state.attempts.attempts().next().unwrap().id;
     let grant = state.grants.active().next().unwrap();
     assert!(grant.ends_with(attempt));
@@ -68,7 +68,7 @@ async fn closing_a_command_folds_the_conversation_and_ends_its_grant() {
         .unwrap()
         .unwrap();
     provider.assert_finished();
-    let after = handle.reader().state().unwrap();
+    let after = replayed(&handle).await;
     assert!(after.context.is_closed(attempt));
     assert!(after.grants.get(grant.id).is_none());
     assert!(after.grants.ended(grant.id).is_some());

@@ -1020,6 +1020,7 @@ mod tests {
         let replay: Vec<_> = futures::TryStreamExt::try_collect(
             reader
                 .subscribe(verona_model::id::Seq::ZERO)
+                .await
                 .expect("history"),
         )
         .await

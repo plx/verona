@@ -101,7 +101,7 @@ async fn final_bytes(scoped: bool, extra: usize) -> usize {
     assert_eq!(has_body.matches(last), !scoped);
     assert_eq!(results(last, "open"), [false]);
     assert_eq!(results(last, "finish"), Vec::<bool>::new());
-    let replay = handle.reader().state().expect("replay");
+    let replay = replayed(&handle).await;
     let active = capability::active(replay.context.head().expect("context"));
     assert_eq!(active.len(), usize::from(!scoped));
     assert_eq!(replay.attempts.attempts().count(), usize::from(scoped));
@@ -181,10 +181,7 @@ async fn a_denied_missing_or_already_loaded_skill_never_opens_an_attempt() {
             Matcher::contains_text(MARKER).matches(last),
             case == "active"
         );
-        assert_eq!(
-            handle.reader().state().unwrap().attempts.attempts().count(),
-            0
-        );
+        assert_eq!(replayed(&handle).await.attempts.attempts().count(), 0);
     }
 }
 
@@ -240,7 +237,7 @@ async fn an_equivalent_skill_name_loads_the_installed_skill_and_an_invalid_one_i
             !valid,
             "{case}"
         );
-        let state = handle.reader().state().unwrap();
+        let state = replayed(&handle).await;
         assert_eq!(
             state.attempts.attempts().count(),
             usize::from(scoped),
@@ -285,10 +282,7 @@ async fn a_second_opening_in_the_same_response_stays_outside_the_first_scope() {
         assert_eq!(results(request, "other"), [true]);
         assert_eq!(results(request, "open"), [false]);
     }
-    assert_eq!(
-        handle.reader().state().unwrap().attempts.attempts().count(),
-        1
-    );
+    assert_eq!(replayed(&handle).await.attempts.attempts().count(), 1);
 }
 
 #[tokio::test]
@@ -321,7 +315,7 @@ async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
         h.submit(message(&h)).await.unwrap();
         approve_lifecycle(&h, &["scope_enter"]).await;
         h.wait_idle().await.unwrap();
-        let state = h.reader().state().unwrap();
+        let state = replayed(&h).await;
         let attempt_id = state.context.stack().unwrap().top().unwrap().attempt_id;
         let grants = state.grants.active().collect::<Vec<_>>();
         assert_eq!(grants.len(), 1);
@@ -354,7 +348,7 @@ async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
     .unwrap();
     approve_lifecycle(&h, &["scope_finish"]).await;
     h.wait_idle().await.unwrap();
-    assert_eq!(h.reader().state().unwrap().grants.active().count(), 0);
+    assert_eq!(replayed(&h).await.grants.active().count(), 0);
     provider.assert_finished();
     let requests = provider.canonical_requests();
     assert!(Matcher::contains_text(MARKER).matches(&requests[0]));

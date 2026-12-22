@@ -73,7 +73,7 @@ async fn check_recording(f: &Fixture, id: &Value, fail: bool) {
     let env = SessionEnv::new(store.clone(), store.objects().clone());
     let id = serde_json::from_value(id.clone()).expect("session id");
     let reader = SessionReader::open(&env, id).expect("recorded session");
-    let mut stream = reader.subscribe(Seq::ZERO).expect("replay");
+    let mut stream = reader.subscribe(Seq::ZERO).await.expect("replay");
     let mut handoffs = 0;
     while let Some(event) = stream.next().await {
         if let ClientEvent::Durable(frame) = event.expect("recorded event")
