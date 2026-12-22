@@ -2113,5 +2113,9 @@ mod sessions;
 #[path = "run/serve.rs"]
 mod serve;
 
+#[cfg(unix)]
+#[path = "run/interrupt.rs"]
+mod interrupt;
+
 #[path = "run/acp.rs"]
 mod acp;
