@@ -269,7 +269,7 @@ impl AgentLoop {
         reader: &BindingNamespace,
         state: &SessionState,
     ) -> Result<BTreeSet<Offer>, LoopError> {
-        let model = built.request.model.as_str();
+        let model = &built.request.model;
         let mut offers = BTreeSet::new();
         for (item, entry) in built.request.items.iter().zip(&built.item_entries) {
             let replays = item.provenance == Provenance::Original
