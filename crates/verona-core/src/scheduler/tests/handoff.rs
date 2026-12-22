@@ -233,6 +233,47 @@ async fn plan_reads_denials_legacy_results_and_lookalikes_cannot_replace_a_saved
 }
 
 #[tokio::test]
+async fn a_plan_survives_an_authorizing_rule_with_an_unknown_field() {
+    let (mut agent, _dir) = planning(two_turns(save(), "save"));
+    let run = agent.run().await.unwrap();
+    let mut result = recorded(&agent, run.operations[0]);
+    let session = agent.session_mut();
+    let op = session.state().operations.get(run.operations[0]).unwrap();
+    let invocation = op.origin_invocation_id;
+    let mut request: Value = crate::controls::read_object(session, op.request_ref).unwrap();
+    // A newer version recorded a rule with a field this one does not know.
+    // The rule authorizes nothing here, so the saved plan still counts.
+    let rule = json!({"effect":"allow","tool":{"name":plan::NAME},"until":"2027-01-01"});
+    let matched = |effect: &str| {
+        json!({
+            "effect":effect, "tool":plan::NAME, "mode":"default", "requested_mode":"default",
+            "reason":{"rule":{"layer":"session","index":0,"rule":rule}},
+        })
+    };
+    let approval = json!({
+        "id":"save", "source":{"kind":"approver"},
+        "decision":{"kind":"allow-and-remember","scope":"session"},
+        "remembered":{"scope":"session","rule":rule},
+    });
+    for (text, decision, approval) in [
+        ("allowed by a rule", matched("allow"), Value::Null),
+        ("allowed by a person", matched("ask"), approval),
+    ] {
+        request["authorization"]["decision"] = decision.clone();
+        request["authorization"]["approval"] = approval.clone();
+        result["decision"] = decision;
+        result["approval"] = approval;
+        result["plan_update"] = json!({"items":[{"text":text,"status":"pending"}]});
+        let request = session.put_json(&request).unwrap();
+        complete(session, invocation, request, &result);
+        let mut cold = Session::open(session.env().clone(), session.id()).unwrap();
+        for reader in [&mut *session, &mut cold] {
+            assert_eq!(reader.plan().unwrap().items[0].text, text);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_malformed_plan_update_fails_again_until_superseded() {
     let (mut agent, _dir) = planning(two_turns(save(), "save"));
     let run = agent.run().await.unwrap();

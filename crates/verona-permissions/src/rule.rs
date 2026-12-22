@@ -121,6 +121,7 @@ impl fmt::Display for PathAnchor {
 /// `?` stay inside one path component, `**` crosses components, and
 /// `src/**` matches everything inside `src` but not `src` itself.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PathPattern {
     /// The directory the glob is relative to.
     pub anchor: PathAnchor,
@@ -166,7 +167,7 @@ impl fmt::Display for PathPattern {
 /// needs to cover only part of it: one matching path, or one matching
 /// command in a chain, is enough.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ArgPattern {
     /// Exact HTTP(S) host or `*.example.org` subdomain of a web fetch.
     Domain(String),
@@ -251,6 +252,7 @@ impl fmt::Display for ArgPattern {
 
 /// A sample tool call for checking a permission rule when loading it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExampleCall {
     /// Full registered tool name.
     pub tool: String,
@@ -267,6 +269,7 @@ pub struct ExampleCall {
 /// Calls a rule should cover or exclude. A failed example prevents the
 /// matcher from installing the rule set.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuleExamples {
     /// Calls the rule must cover.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -287,7 +290,22 @@ impl RuleExamples {
 ///
 /// A rule without argument patterns covers every call to the selected tools,
 /// except that opaque shell commands are always excluded from allow rules.
+///
+/// Reading a rule therefore rejects a field it does not know, in the rule and
+/// in each of its parts (#1227). To ignore a misspelled `args`, or a condition
+/// that a newer version stored, would let an allow rule cover more calls than
+/// its author chose.
+///
+/// ```
+/// use verona_permissions::rule::Rule;
+///
+/// let stored = r#"{"effect":"allow","tool":{"name":"shell"},"arg":[{"command":"git status"}]}"#;
+/// let error = serde_json::from_str::<Rule>(stored).unwrap_err();
+/// assert!(error.to_string().starts_with("unknown field `arg`"));
+/// assert!(serde_json::from_str::<Rule>(&stored.replace("arg", "args")).is_ok());
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rule {
     /// What the rule says about the calls it covers.
     pub effect: Effect,
@@ -712,6 +730,56 @@ mod tests {
                 )),
                 "{error}"
             );
+        }
+    }
+
+    #[test]
+    fn an_unknown_field_in_a_rule_or_a_part_of_one_is_an_error() {
+        let read = |text: &str| serde_json::from_str::<Rule>(text);
+        // Each case is a whole rule once its unknown field is taken out.
+        for (field, rest, text) in [
+            (
+                "arg",
+                r#","arg":[{"command":"git status"}]"#,
+                r#"{"effect":"allow","tool":{"name":"shell"},"arg":[{"command":"git status"}]}"#,
+            ),
+            (
+                "exact",
+                r#","exact":true"#,
+                r#"{"effect":"allow","tool":{"name":"edit"},"args":[{"path":{"anchor":"home","glob":"notes/**","exact":true}}]}"#,
+            ),
+            (
+                "exact",
+                r#","exact":true"#,
+                r#"{"effect":"allow","tool":{"name":"edit"},"args":[{"field":{"name":"mode","pattern":"append","exact":true}}]}"#,
+            ),
+            (
+                "not_match",
+                r#","not_match":[]"#,
+                r#"{"effect":"allow","tool":{"name":"shell"},"examples":{"matches":[],"not_match":[]}}"#,
+            ),
+            (
+                "command",
+                r#","command":"command""#,
+                r#"{"effect":"allow","tool":{"name":"shell"},"examples":{"not_matches":[{"tool":"shell","args":{},"command":"command"}]}}"#,
+            ),
+        ] {
+            let error = read(text).unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("unknown field `{field}`")),
+                "{text}: {error}"
+            );
+            assert_eq!(text.matches(rest).count(), 1, "{text}");
+            read(&text.replace(rest, "")).unwrap();
+        }
+        // A selector and an argument pattern name exactly one kind.
+        for text in [
+            r#"{"effect":"allow","tool":{"names":"shell"}}"#,
+            r#"{"effect":"allow","tool":{"name":"shell","glob":"*"}}"#,
+            r#"{"effect":"allow","tool":{"name":"shell"},"args":[{"cmd":"git status"}]}"#,
+            r#"{"effect":"allow","tool":{"name":"shell"},"args":[{"command":"*","domain":"example.org"}]}"#,
+        ] {
+            read(text).unwrap_err();
         }
     }
 
