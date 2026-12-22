@@ -502,6 +502,43 @@ args = [{ command = "git status" }]
     }
 
     #[test]
+    fn an_unknown_field_in_a_part_of_a_rule_names_the_rule_and_the_field_or_part() {
+        for (rest, expected) in [
+            ("tool={nme='edit'}", "unknown variant `nme`"),
+            // A second key is refused by its count, so only the part is named.
+            ("tool={name='edit',exact=true}", "in `tool`"),
+            (
+                "tool={name='edit'},args=[{command='pwd',exact=true}]",
+                "in `args`",
+            ),
+            (
+                "tool={name='edit'},args=[{path={anchor='home',glob='a',exact=true}}]",
+                "unknown field `exact`",
+            ),
+            (
+                "tool={name='edit'},args=[{field={name='mode',pattern='a',exact=true}}]",
+                "unknown field `exact`",
+            ),
+            (
+                "tool={name='edit'},examples={not_match=[]}",
+                "unknown field `not_match`",
+            ),
+            (
+                "tool={name='edit'},examples={matches=[{tool='edit',args={},paths=[]}]}",
+                "unknown field `paths`",
+            ),
+        ] {
+            let error = read(&format!("permissions.rules=[{{effect='allow',{rest}}}]"));
+            let message = format!("{:#}", error.unwrap_err());
+            assert!(
+                message.contains("(user layer): rule 0 of the user rules: ")
+                    && message.contains(expected),
+                "{rest}: {message}"
+            );
+        }
+    }
+
+    #[test]
     fn a_stored_mcp_grant_loads_with_its_description_id() {
         let rules = read(STORED).unwrap();
         let [rule] = rules.layer(RuleLayer::User) else {

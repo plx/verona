@@ -402,7 +402,9 @@ A field that Verona does not know is an error anywhere in a rule, including
 its argument patterns and its examples. If Verona ignored a misspelled
 `args`, an allow rule would cover every call to its tools. The error names
 the configuration layer, the field and the rule's place in that layer's
-`permissions.rules`, counting from 0. `verona run` stops with the same error.
+`permissions.rules`, counting from 0. A tool selector and each argument
+pattern take exactly one key. If one has a second key, the error names
+`tool` or `args` instead of that key. `verona run` stops with the same error.
 
 ```text
 reading permissions.rules from /home/me/.config/verona/config.toml:1:15 (user layer): rule 1 of the user rules: unknown field `arg`, expected one of `effect`, `tool`, `when_untrusted`, `mcp_description_id`, `args`, `examples`
