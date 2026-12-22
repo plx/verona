@@ -37,6 +37,7 @@ struct Definition {
 /// A requested rule becomes active only with explicit client authorization.
 /// The model's grant index expires it at attempt closure.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CommandGrant {
     command_tool: String,
 }

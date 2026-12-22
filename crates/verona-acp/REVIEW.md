@@ -23,8 +23,10 @@ Agent Client Protocol adapter between an editor and a served project.
 - The reader loop (`read_frames`, `src/wire.rs`) keeps answering
   `session/cancel` and permission replies while turns run: opening, loading and
   prompt turns run in its `JoinSet`, and `dispatch` does only quick work
-  inline. Today `reserve_prompt` runs inline and calls `SessionHost::position`,
-  which the CLI host answers by replaying the whole journal (#793).
+  inline. `reserve_prompt` runs inline to claim the prompt slot in receive
+  order, so it reads no journal. `finish_prompt` calls `SessionHost::position`
+  from the `JoinSet`, and the CLI host replays the journal for it on a blocking
+  thread. (`a_prompt_reading_its_start_position_leaves_the_reader_dispatching`)
 - Each piece of model text reaches the editor once. `Events`
   (`src/events.rs`) keeps the durable cursor, the text each preview showed
   and the invocations to keep silent: `finish_output` sends only the

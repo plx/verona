@@ -763,6 +763,81 @@ fn layouts_report_loaded_disabled_and_discovery_only_sources_without_printing_co
 }
 
 #[test]
+fn every_instruction_file_a_session_would_skip_or_cut_is_listed_once() {
+    let setup = Setup::new();
+    let user = setup.root.join("store/config/AGENTS.md");
+    fs::create_dir_all(user.parent().unwrap()).unwrap();
+    fs::write(&user, "private prompt text ".repeat(2_000)).unwrap();
+    fs::write(setup.root.join("outside.md"), "private prompt text").unwrap();
+    let project = setup.root.join("project").canonicalize().unwrap();
+    // A directory in place of a file is unusable for every user.
+    for blocked in ["AGENTS.md", ".claude/CLAUDE.md"] {
+        fs::create_dir_all(project.join(blocked)).unwrap();
+    }
+    fs::write(
+        project.join("CLAUDE.md"),
+        "Read @CLAUDE.md, @AGENTS.md and @../outside.md.",
+    )
+    .unwrap();
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let found: Vec<_> = checks
+        .iter()
+        .filter(|c| c["name"].as_str().unwrap().ends_with("instruction"))
+        .map(|c| [&c["name"], &c["status"], &c["message"]].map(|v| v.as_str().unwrap()))
+        .collect();
+    let user = user.canonicalize().unwrap();
+    let message = |path: PathBuf, state| format!("{} ({state})", path.display());
+    let capped = "Limited by the instruction byte cap";
+    let claude = "layouts.claude.instruction";
+    let other = "layouts.instruction";
+    let expected = [
+        (claude, "ok", message(project.join("CLAUDE.md"), capped)),
+        (
+            claude,
+            "warning",
+            message(project.join(".claude/CLAUDE.md"), "not a regular file"),
+        ),
+        (
+            other,
+            "warning",
+            message(project.join("AGENTS.md"), "not a regular file"),
+        ),
+        (
+            other,
+            "warning",
+            message(project.join("CLAUDE.md"), "instruction import cycle"),
+        ),
+        (
+            other,
+            "warning",
+            message(
+                project.join("AGENTS.md"),
+                "instruction import is not a regular file",
+            ),
+        ),
+        (
+            other,
+            "warning",
+            message(
+                project.join("../outside.md"),
+                "external import requires host authorization",
+            ),
+        ),
+        (other, "ok", message(user, capped)),
+    ];
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(name, status, message)| [*name, *status, message.as_str()])
+        .collect();
+    assert_eq!(found, expected);
+    assert!(
+        !serde_json::to_string(&checks)
+            .unwrap()
+            .contains("private prompt text")
+    );
+}
+
+#[test]
 fn claude_state_declarations_are_read_with_the_session_startup_rules() {
     let setup = Setup::new();
     fs::create_dir_all(setup.root.join("home")).unwrap();
