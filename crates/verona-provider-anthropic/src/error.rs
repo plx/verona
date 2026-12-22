@@ -28,23 +28,35 @@
 //! | any other `invalid_request_error` | [`InvalidRequest`](AnthropicErrorType::InvalidRequest) | 400 | [`InvalidRequest`](ProviderError::InvalidRequest) |
 //! | `not_found_error` | [`NotFound`](AnthropicErrorType::NotFound) | 404 | [`InvalidRequest`](ProviderError::InvalidRequest) |
 //! | `request_too_large` | [`RequestTooLarge`](AnthropicErrorType::RequestTooLarge) | 413 | [`InvalidRequest`](ProviderError::InvalidRequest), code `request_too_large` |
-//! | `conflict_error` | [`Conflict`](AnthropicErrorType::Conflict) | 409 | [`Server`](ProviderError::Server) |
-//! | `api_error` | [`Api`](AnthropicErrorType::Api) | 500 | [`Server`](ProviderError::Server) |
-//! | `timeout_error` | [`Timeout`](AnthropicErrorType::Timeout) | 504 | [`Server`](ProviderError::Server) |
+//! | `conflict_error` | [`Conflict`](AnthropicErrorType::Conflict) | 409 | by its status, which is [`Server`](ProviderError::Server) |
+//! | `api_error` | [`Api`](AnthropicErrorType::Api) | 500 | by its status, which is [`Server`](ProviderError::Server) |
+//! | `timeout_error` | [`Timeout`](AnthropicErrorType::Timeout) | 504 | by its status, which is [`Server`](ProviderError::Server) |
 //!
-//! An error response without a documented type (an
+//! The last three types say no more than their status does. An error response
+//! with one of them, or without a documented type (an
 //! [`Unknown`](AnthropicErrorType::Unknown) one, or a body that is not an API
-//! error object) maps by its status: 401, 402 and 403 are
-//! [`Auth`](ProviderError::Auth), 429 is
-//! [`RateLimited`](ProviderError::RateLimited), 529 is
-//! [`Overloaded`](ProviderError::Overloaded), a 400 whose message says the
-//! prompt is too long is [`ContextTooLong`](ProviderError::ContextTooLong), a
-//! status worth retrying ([`is_retryable_status`]: 408, 409 and most 5xx) is
-//! [`Server`](ProviderError::Server), and anything else is
-//! [`InvalidRequest`](ProviderError::InvalidRequest). That covers bodies a
-//! proxy wrote, such as an HTML 413 page. A stream's `error` event has no
-//! status of its own, so without a documented type it is
-//! [`Server`](ProviderError::Server).
+//! error object, such as an HTML page from a proxy), maps by its status. Two
+//! statuses have a meaning of their own here:
+//!
+//! - 402 is [`Auth`](ProviderError::Auth), as for a `billing_error`: the
+//!   account needs attention, not the request.
+//! - 400 is [`ContextTooLong`](ProviderError::ContextTooLong) when the
+//!   message says the prompt is too long.
+//!
+//! Every other status takes the
+//! [shared default](verona_provider::error#status-mapping), which also
+//! follows the response's `x-should-retry` header, as the API's
+//! [documentation](https://platform.claude.com/docs/en/api/errors#retries)
+//! asks. So an `api_error` with `x-should-retry: false` is not retried. A
+//! stream's `error` event has no status of its own, so when its type does not
+//! decide it is [`Server`](ProviderError::Server).
+//!
+//! The header does not change a type that decides. In particular, a
+//! `rate_limit_error` or an `overloaded_error` is still retried with
+//! `x-should-retry: false`, although the documentation asks clients not to.
+//! The taxonomy has no rate limit or overload that is not retried, and as an
+//! [`InvalidRequest`](ProviderError::InvalidRequest) the error would hide its
+//! cause and keep a role from moving to another provider.
 //!
 //! The taxonomy has no variant for a request over the API's size limit in
 //! bytes, so that is an [`InvalidRequest`](ProviderError::InvalidRequest)
@@ -104,7 +116,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use verona_provider::error::{ErrorDetail, ProviderError};
-use verona_provider::http::{HttpError, HttpStatusError, is_retryable_status};
+use verona_provider::http::{HttpError, HttpStatusError};
 
 use crate::wire::ErrorResponse;
 use verona_types::error::ErrorChain;
@@ -125,7 +137,7 @@ const MAX_RAW_MESSAGE_CHARS: usize = 512;
 /// or a stream's `error` event.
 ///
 /// The documented types each have a variant. A type the API adds later is
-/// [`Unknown`](Self::Unknown), which maps by status where there is one (see
+/// [`Unknown`](Self::Unknown), which maps by status when there is one (see
 /// the [module docs](self)). The wire string itself is kept as the error's
 /// [`ErrorDetail::code`], so nothing is lost.
 ///
@@ -221,36 +233,14 @@ pub fn is_prompt_too_long(message: &str) -> bool {
 /// Map a failure from [`HttpClient`](verona_provider::http::HttpClient) while
 /// sending a Messages request or reading its response.
 ///
-/// - [`HttpError::Status`] maps as [`map_status_error`] describes.
-/// - Failing to connect, a first-byte or idle timeout, and a connection that
-///   breaks while the body is read are [`ProviderError::Network`], carrying
-///   the request id when a response had arrived.
-/// - An invalid client configuration or a request that could not be built
-///   never reached the API; both are
-///   [`ProviderError::InvalidRequest`] with no status, since sending again
-///   cannot help.
+/// [`HttpError::Status`] maps as [`map_status_error`] describes, and the
+/// rest as [`ProviderError::from_http`] does, with the error and its causes
+/// as the message.
 #[must_use]
 pub fn map_http_error(error: HttpError) -> ProviderError {
-    let request_id = error.request_id().map(str::to_owned);
-    let detail = |message: String| ErrorDetail {
-        message,
-        status: None,
-        code: None,
-        request_id: request_id.clone(),
-    };
-    match error {
-        HttpError::Status(status) => map_status_error(&status),
-        HttpError::Admission(error) => ProviderError::Admission(error),
-        HttpError::Config(_) | HttpError::Request(_) => {
-            ProviderError::InvalidRequest(detail(ErrorChain::new(&error).to_string()))
-        }
-        HttpError::Connect(_)
-        | HttpError::FirstByteTimeout { .. }
-        | HttpError::IdleTimeout { .. }
-        | HttpError::Transport { .. } => {
-            ProviderError::Network(detail(ErrorChain::new(&error).to_string()))
-        }
-    }
+    ProviderError::from_http(error, map_status_error, |error| {
+        ErrorChain::new(error).to_string()
+    })
 }
 
 /// Map a non-success response from the Messages API.
@@ -285,10 +275,18 @@ pub fn map_status_error(response: &HttpStatusError) -> ProviderError {
         code,
         request_id,
     };
-    class.error(detail, response.retry_after)
+    match class {
+        Some(class) => class.error(detail, response.retry_after),
+        None => ProviderError::from_status(
+            response.status,
+            detail,
+            response.retry_after,
+            response.should_retry,
+        ),
+    }
 }
 
-/// The [`ProviderError`] variant a failure maps to.
+/// The [`ProviderError`] variant that the API's own error reporting picks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Class {
     Auth,
@@ -321,37 +319,32 @@ impl Class {
 }
 
 /// Classify an error the API reported, in an error response or a stream's
-/// `error` event.
+/// `error` event, by what the API documents.
 ///
-/// A documented `kind` decides. Without one, an error response's `status`
-/// decides, and an error with no status (a stream event) is
-/// [`Class::Server`]. `message` tells a prompt that is too long from other
-/// invalid requests.
+/// A documented `kind` decides first, unless it only restates its status.
+/// Then a response's `status` may have a meaning of its own. `message` tells
+/// a prompt that is too long from other invalid requests. `None` means that
+/// nothing here decides: a response takes the shared default for its status,
+/// and a stream event, which has none, is a server error.
 pub(crate) fn classify(
     kind: Option<AnthropicErrorType>,
     status: Option<u16>,
     message: &str,
-) -> Class {
+) -> Option<Class> {
     use AnthropicErrorType as Type;
     match kind {
-        Some(Type::Authentication | Type::Permission | Type::Billing) => Class::Auth,
-        Some(Type::RateLimit) => Class::RateLimited,
-        Some(Type::Overloaded) => Class::Overloaded,
-        Some(Type::InvalidRequest) if is_prompt_too_long(message) => Class::ContextTooLong,
+        Some(Type::Authentication | Type::Permission | Type::Billing) => Some(Class::Auth),
+        Some(Type::RateLimit) => Some(Class::RateLimited),
+        Some(Type::Overloaded) => Some(Class::Overloaded),
+        Some(Type::InvalidRequest) if is_prompt_too_long(message) => Some(Class::ContextTooLong),
         Some(Type::InvalidRequest | Type::NotFound | Type::RequestTooLarge) => {
-            Class::InvalidRequest
+            Some(Class::InvalidRequest)
         }
-        Some(Type::Api | Type::Timeout | Type::Conflict) => Class::Server,
-        Some(Type::Unknown) | None => match status {
-            Some(401..=403) => Class::Auth,
-            Some(429) => Class::RateLimited,
-            Some(529) => Class::Overloaded,
-            Some(400) if is_prompt_too_long(message) => Class::ContextTooLong,
-            Some(code) if http::StatusCode::from_u16(code).is_ok_and(is_retryable_status) => {
-                Class::Server
-            }
-            Some(_) => Class::InvalidRequest,
-            None => Class::Server,
+        Some(Type::Api | Type::Timeout | Type::Conflict | Type::Unknown) | None => match status {
+            // A billing problem, whatever wrote the body.
+            Some(402) => Some(Class::Auth),
+            Some(400) if is_prompt_too_long(message) => Some(Class::ContextTooLong),
+            _ => None,
         },
     }
 }
@@ -573,9 +566,14 @@ mod tests {
 
     #[test]
     fn without_a_status_an_unknown_or_missing_type_is_a_server_error() {
-        for kind in [Some(AnthropicErrorType::Unknown), None] {
-            assert_eq!(classify(kind, None, "it failed"), Class::Server);
-            assert_eq!(classify(kind, None, "prompt is too long"), Class::Server);
+        for message in ["it failed", "prompt is too long"] {
+            for error in [
+                json!({"type": "brand_new_error", "message": message}),
+                json!({"message": message}),
+            ] {
+                let (_, from_stream) = both_ways(500, &error);
+                assert_eq!(from_stream.kind(), "server", "{error}");
+            }
         }
     }
 
@@ -596,35 +594,59 @@ mod tests {
 
     #[test]
     fn unknown_types_and_raw_bodies_map_by_status() {
-        let cases = [
-            (400, "invalid_request"),
-            (401, "auth"),
-            (402, "auth"),
-            (403, "auth"),
-            (404, "invalid_request"),
-            (408, "server"),
-            (409, "server"),
-            (413, "invalid_request"),
-            (429, "rate_limited"),
-            (500, "server"),
-            (501, "invalid_request"),
-            (502, "server"),
-            (503, "server"),
-            (529, "overloaded"),
-        ];
-        for (status, expected) in cases {
-            let unknown = map_status_error(&response(status, api_body("brand_new_error", "x")));
-            assert_eq!(unknown.kind(), expected, "{status} with an unknown type");
-            assert_eq!(
-                unknown.detail().and_then(|d| d.code.as_deref()),
-                Some("brand_new_error")
-            );
-            let raw = map_status_error(&response(status, "<html>upstream said no</html>"));
-            assert_eq!(raw.kind(), expected, "{status} with a raw body");
-            assert_eq!(
-                raw.detail().map(|d| d.message.as_str()),
-                Some("<html>upstream said no</html>")
-            );
+        for status in 300..=599 {
+            for should_retry in [None, Some(true), Some(false)] {
+                for (body, code) in [
+                    (api_body("brand_new_error", "x"), Some("brand_new_error")),
+                    ("<html>upstream said no</html>".to_owned(), None),
+                ] {
+                    let mut failed = response(status, body);
+                    failed.retry_after = Some(Duration::from_secs(2));
+                    failed.should_retry = should_retry;
+                    let error = map_status_error(&failed);
+                    let detail = error.detail().expect("a detail").clone();
+                    let code = code.or((status == 413).then_some(REQUEST_TOO_LARGE));
+                    assert_eq!(detail.code.as_deref(), code, "{status}");
+                    let expected = if status == 402 {
+                        ProviderError::Auth(detail)
+                    } else {
+                        let after = failed.retry_after;
+                        ProviderError::from_status(failed.status, detail, after, should_retry)
+                    };
+                    assert_eq!(error, expected, "{status} {should_retry:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_should_retry_header_decides_for_types_that_restate_their_status() {
+        let retried = |status, kind, should_retry| {
+            let mut failed = response(status, api_body(kind, "x"));
+            failed.should_retry = should_retry;
+            map_status_error(&failed).is_retryable()
+        };
+        for (status, kind) in [
+            (500, "api_error"),
+            (504, "timeout_error"),
+            (500, "timeout_error"),
+            (409, "conflict_error"),
+        ] {
+            assert!(retried(status, kind, None), "{kind}");
+            assert!(retried(status, kind, Some(true)), "{kind}");
+            assert!(!retried(status, kind, Some(false)), "{kind}");
+        }
+        // The other types decide, so the header does not change them.
+        for (status, kind, expected) in [
+            (400, "invalid_request_error", false),
+            (401, "authentication_error", false),
+            (413, "request_too_large", false),
+            (429, "rate_limit_error", true),
+            (529, "overloaded_error", true),
+        ] {
+            for should_retry in [None, Some(true), Some(false)] {
+                assert_eq!(retried(status, kind, should_retry), expected, "{kind}");
+            }
         }
     }
 
@@ -693,7 +715,7 @@ mod tests {
         );
         assert_eq!(
             empty.to_string(),
-            "provider error: Service Unavailable (HTTP 503)"
+            "provider overloaded: Service Unavailable (HTTP 503)"
         );
 
         let long = "é".repeat(MAX_RAW_MESSAGE_CHARS * 2);
