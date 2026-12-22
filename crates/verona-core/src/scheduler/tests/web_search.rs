@@ -346,6 +346,7 @@ fn busy() -> Turn {
     Turn::error(ProviderError::Overloaded {
         detail: ErrorDetail::new("busy"),
         retry_after: Some(Duration::from_secs(3)),
+        should_retry: None,
     })
 }
 
