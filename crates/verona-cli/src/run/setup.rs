@@ -13,6 +13,8 @@ use std::{
 use verona_checkpoint::git::InspectionStage;
 use verona_commands::agent::ModelPin;
 use verona_config::{
+    layer::Layer,
+    load::WarningKind,
     paths::{ProjectDataPaths, ProjectSource, StorageLayout},
     personal::ProjectIdentity,
     schema::EDITING,
@@ -180,6 +182,7 @@ impl Configured {
             .context("resolved transport is unavailable")?
             .clone();
         let secrets = provider_logging(&providers, &logging, launch)?;
+        report_config_warnings(&config);
         Ok(Self {
             launch,
             args,
@@ -564,6 +567,49 @@ fn process_logging(
         }
     }
     Ok(secrets)
+}
+
+/// The loader warnings this process has logged. `verona serve` loads its
+/// configuration again after a failed build, and an edit between two builds
+/// can move a setting. So this keeps the layer without the line.
+static REPORTED_WARNINGS: Mutex<Vec<(Layer, WarningKind)>> = Mutex::new(Vec::new());
+
+/// Logs each loader warning that this process has not logged yet (#942).
+///
+/// Leaves out the warning's own text, which `verona config validate` prints.
+/// It can quote a file path, a name from the checkout or a whole `-c`
+/// argument.
+fn report_config_warnings(config: &verona_config::load::Config) {
+    for warning in config.warnings() {
+        let reported = (warning.source.layer, warning.kind.clone());
+        {
+            let mut seen = REPORTED_WARNINGS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if seen.contains(&reported) {
+                continue;
+            }
+            seen.push(reported);
+        }
+        let layer = warning.source.layer.name();
+        match &warning.kind {
+            WarningKind::UnknownKey { key } => verona_log::warn!(
+                "unknown configuration key; run `verona config validate` for details";
+                layer = public!(layer, "Only the fixed labels in Layer::name"),
+                key = key.to_string()
+            ),
+            WarningKind::IgnoredEnvVar { var, .. } => verona_log::warn!(
+                "ignored environment variable; run `verona config validate` for details";
+                layer = public!(layer, "Only the fixed labels in Layer::name"),
+                variable = var
+            ),
+            WarningKind::HostOnlySection { section } => verona_log::warn!(
+                "ignored host-only section; run `verona config validate` for details";
+                layer = public!(layer, "Only the fixed labels in Layer::name"),
+                section = public!(section.name, "Only section names from the built-in schema")
+            ),
+        }
+    }
 }
 
 struct Recorded {

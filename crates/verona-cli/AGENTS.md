@@ -53,8 +53,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 
 - Run binary scenarios, ACP included, in `crates/verona-cli/tests/run.rs`.
   Check `--help` in `crates/verona-cli/src/snapshots/`.
-- Take temporary directories from `tempfile`. Today most files in
-  `crates/verona-cli/tests/` build them by hand (#756).
+- Take temporary directories from `tempfile`.
 - `cargo test -p verona-cli`
 - `cargo clippy -p verona-cli --all-targets -- -D warnings`
 
