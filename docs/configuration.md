@@ -566,6 +566,12 @@ request. It selects [Responses web search](https://developers.openai.com/api/doc
 for supported GPT models, including GPT-5.4 and GPT-6.2 Astra. Native
 results and citations retain their provider format when a session resumes.
 
+A session can continue on another provider after a hosted search, for
+example when Verona falls back to it. A provider with a different message
+format cannot read the search. It receives the text of the answer, but not
+the query, the results or the links of the citations. Those stay in the
+session.
+
 When hosted search is off or unavailable for the selected model or policy,
 Verona can offer the ordinary `web_search` tool. It sends one GET request
 with `q` and `format=json` to the configured [SearXNG API](https://docs.searxng.org/dev/search_api.html).

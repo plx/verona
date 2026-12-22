@@ -6,7 +6,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use verona_catalog::model::MediaInputs;
 use verona_content::{
-    block::{ContentBlock, MediaSource, ReasoningBlock, ToolResultBlock},
+    block::{
+        ContentBlock, MediaSource, ReasoningBlock, ServerToolCallBlock, ServerToolResultBlock,
+        ToolResultBlock,
+    },
     item::Role,
 };
 use verona_provider::{
@@ -139,6 +142,7 @@ impl History {
             _ if role != Role::Assistant && !self.pending.is_empty() => {
                 Err(unsupported("expected Gemini function results"))
             }
+            ContentBlock::Text(text) => Ok(json!({"text":text.text})),
             _ => ordinary(block, self.media, false),
         }
     }
@@ -258,6 +262,17 @@ impl History {
                 previous = None;
                 continue;
             }
+            // The decoder makes no server tool block, so one of Google's own
+            // is refused below.
+            if let ContentBlock::ServerToolCall(ServerToolCallBlock { provider, .. })
+            | ContentBlock::ServerToolResult(ServerToolResultBlock { provider, .. }) = block
+                && *provider != *GOOGLE_NAMESPACE
+            {
+                let omission = Change::other_provider(provider, block.kind());
+                evidence.note(source, at, omission);
+                previous = None;
+                continue;
+            }
             if let ContentBlock::ToolResult(result) = block {
                 let (pointer, reordered) = self.reply(result)?;
                 if reordered {
@@ -290,6 +305,19 @@ impl History {
                 }
                 self.reasoning(thought, previous.take().as_deref())?
             } else {
+                if let ContentBlock::Text(text) = block
+                    && !text.citations.is_empty()
+                {
+                    evidence.note(
+                        source,
+                        at,
+                        Change::Omitted {
+                            reason: "citations with no Gemini form; the text was sent \
+                                     without them"
+                                .into(),
+                        },
+                    );
+                }
                 let part = self.part(block, role)?;
                 let pointer = self.push(role, part);
                 previous = Some(pointer.clone());
