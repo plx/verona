@@ -105,7 +105,7 @@ pub use media::MediaError;
 
 /// The lowering version recorded in [`AdapterInfo`]. It changes whenever the
 /// same canonical request would lower to a different body.
-pub const ADAPTER_VERSION: &str = "3";
+pub const ADAPTER_VERSION: &str = "4";
 
 /// `max_tokens` when the request does not set a limit. Every current model
 /// accepts it; responses stream, so a large value does not risk a timeout.
