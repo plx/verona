@@ -139,7 +139,7 @@ use verona_provider::error::{ErrorDetail, EventSequenceError, ProviderError};
 use verona_provider::event::{Delta, ProviderEvent, RawEvent, StopReason, Usage};
 use verona_provider::sse::{SseDecoder, SseEvent, decoded_stream};
 use verona_types::{
-    ANTHROPIC_NAMESPACE, BilledTokens, BlockIndex, ProviderRequestId, ServerToolCallId,
+    ANTHROPIC_NAMESPACE, BilledTokens, BlockIndex, ModelId, ProviderRequestId, ServerToolCallId,
 };
 
 use crate::error::{AnthropicErrorType, Class, classify, error_code};
@@ -411,7 +411,7 @@ impl StreamDecoder {
         let message = start.message;
         events.push(ProviderEvent::ResponseStart {
             response_id: message.id,
-            model: message.model,
+            model: message.model.map(ModelId::from),
         });
         let mut lossless = only_known(&start.extra, &["type"])
             && only_known(&message.extra, &["type", "role"])
@@ -1373,8 +1373,8 @@ mod tests {
                 "{name}"
             );
             assert_eq!(
-                streamed.model.as_deref(),
-                message["model"].as_str(),
+                streamed.model,
+                message["model"].as_str().map(ModelId::from),
                 "{name}"
             );
             let (stop, _) = stop(

@@ -168,7 +168,7 @@ impl Args {
     fn limits(&self, plan: &Plan, clock: &dyn Clock) -> Result<Limits> {
         let live = self.mode == Mode::Live;
         if live {
-            ensure!(plan.model == MODEL, "live mode requires {MODEL}");
+            ensure!(plan.model.as_str() == MODEL, "live mode requires {MODEL}");
             ensure!(
                 self.max_requests.is_some_and(|r| r > 0)
                     && self.max_tokens.is_some_and(|t| t > 0)
@@ -177,7 +177,7 @@ impl Args {
             );
         } else {
             ensure!(
-                plan.model == "scripted-v1" && self.attempts == 1,
+                plan.model.as_str() == "scripted-v1" && self.attempts == 1,
                 "scripted mode requires scripted-v1 and one attempt"
             );
         }

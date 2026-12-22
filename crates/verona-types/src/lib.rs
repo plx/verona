@@ -93,6 +93,8 @@ pub use endpoint::{HttpEndpoint, InvalidEndpoint};
 
 pub mod error;
 
+pub mod escape;
+
 pub mod fingerprint;
 pub use fingerprint::McpDescriptionId;
 

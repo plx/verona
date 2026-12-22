@@ -34,10 +34,9 @@ table are in the [root glossary](../../GLOSSARY.md).
   digest](../../GLOSSARY.md#digests) and tokenizer family to a
   `TokenEstimate`. It is not the prompt cache or the catalog cache.
 - **Whole-request count**: `TokenEstimator::count_request` counts a text-only
-  `CountRequest`; `TokenEstimator::count_lowered` counts the provider's full
-  input, a `LoweredCountRequest` (`crates/verona-tokens/src/endpoint.rs`).
-  Offline estimators return `None` for `count_lowered`; the Anthropic count
-  endpoint answers it.
+  `CountRequest`. Offline estimators return `None`; the Anthropic count
+  endpoint answers it. The engine never asks for one. Only the scheduled
+  token drift check (`crates/verona-tokens/tests/token_drift.rs`) does.
 - **Frame**: the tokens a provider adds around content for each message or
   request. Text counts leave it out, and `ClaudeEstimator::count_user_message`
   (`crates/verona-tokens/src/ctok.rs`) puts it back for one user message.

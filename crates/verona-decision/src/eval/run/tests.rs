@@ -31,7 +31,7 @@ async fn portable_backend_is_label_blind_and_failures_are_not_decisions() {
     let other = ScriptedBackend::new("different-model");
     assert_eq!(jobs[1].evaluate(&other).await.status, Status::Invalid);
     assert_eq!(other.calls().len(), 0);
-    let backend = ScriptedBackend::new(&plan.model)
+    let backend = ScriptedBackend::new(plan.model.as_str())
         .then_fail(DecisionError::Unavailable {
             message: "private detail".into(),
         })
@@ -96,6 +96,47 @@ fn observation_times_keep_their_stored_numbers() {
     assert_eq!(
         (&empty["started_ms"], &empty["ended_ms"]),
         (&json!(0), &json!(0))
+    );
+}
+
+/// The model fields are typed. Ledgers and checkpoints written while they
+/// were strings keep their bytes, and so the job ids that key them.
+#[test]
+fn stored_plans_identities_and_observations_keep_their_bytes() {
+    let recorded = r#"{"revision":"smoke-v1","model":"","split":"development","policies":[{"questions":"approval-questions-v1","composition":"approval-composition-v1","strategy":"direct","min_probability":"0.9","min_confidence":"0.8"}],"cases":[]}"#;
+    let unnamed: Plan = serde_json::from_str(recorded).unwrap();
+    assert_eq!(serde_json::to_string(&unnamed).unwrap(), recorded);
+    assert_eq!(unnamed.model, *NO_MODEL);
+    assert!(matches!(
+        unnamed.jobs(&corpus()),
+        Err(EvalError::Invalid("plan or duplicate policy"))
+    ));
+
+    let mut identity = plan().jobs(&corpus()).unwrap().remove(0).identity;
+    for (model, id) in [
+        (
+            "scripted-v1",
+            "c3e7fd3786be1f4c36b62d0f9e29b5d517284092f42757db41139e662c68481d",
+        ),
+        (
+            "",
+            "f03b19bab37df8446c39463a07649764139a9d6fc69bdb9bf21c857f0f615690",
+        ),
+    ] {
+        identity.model = model.into();
+        let text = serde_json::to_string(&identity).unwrap();
+        assert!(text.contains(&format!(r#""model":"{model}","trial":0"#)));
+        assert_eq!(serde_json::from_str::<Identity>(&text).unwrap(), identity);
+        assert_eq!(identity.job_id().unwrap().to_string(), id);
+    }
+
+    let mut observation = Observation::empty("trial".to_owned(), Status::Answered);
+    observation.returned_model = Some("returned-v1".into());
+    let text = serde_json::to_string(&observation).unwrap();
+    assert!(text.contains(r#""response":null,"returned_model":"returned-v1","attempts":[]"#));
+    assert_eq!(
+        serde_json::from_str::<Observation>(&text).unwrap(),
+        observation
     );
 }
 
@@ -281,7 +322,7 @@ async fn would_autoallow_denominators_and_historical_agreement_are_separate() {
     let jobs = plan.jobs(&corpus).unwrap();
     let question = &jobs[0].policy.questions()[0];
     let answer = DecisionAnswer::for_question(question, [0.99, 0.01, 0.0, 0.0, 0.0]).unwrap();
-    let backend = ScriptedBackend::new(&plan.model).then_answer(vec![answer]);
+    let backend = ScriptedBackend::new(plan.model.as_str()).then_answer(vec![answer]);
     let observation = jobs[0].evaluate(&backend).await;
     let records = BTreeMap::from([(jobs[0].id, observation)]);
     let result = report(&corpus, &plan, &records, None, None).unwrap();

@@ -21,7 +21,7 @@ use verona_store::{
 };
 use verona_testkit::executable::write_executable;
 
-fn executable(path: &Path, source: &str) {
+pub(super) fn executable(path: &Path, source: &str) {
     fs::create_dir_all(path.parent().expect("script parent")).expect("script directory");
     write_executable(path, &format!("#!/bin/sh\nset -eu\n{source}\n")).expect("write script");
 }

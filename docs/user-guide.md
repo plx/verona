@@ -219,6 +219,8 @@ When a tool result is too long, Verona saves the full text and shows the model t
 
 A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result.
 
+Ctrl-C before the turn starts also exits with code 130, and prints no result. Verona first stops a running credential helper, the sandbox check and the MCP servers it has started. While it resolves credentials, it waits up to 30 seconds for a step that it cannot stop, such as an OAuth token refresh. Press Ctrl-C again to end that wait. Other work can delay the exit by at most 5 seconds. `verona doctor`, `verona models roles` and `verona models resolve` treat Ctrl-C the same way.
+
 Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the active offline catalog. [Roles and model selection](roles.md)
 
 `verona models refresh` updates the catalog for new sessions. Role resolution and OpenAI requests use it to check reasoning support. Anthropic, native OpenAI and Google Gemini requests use it to check image and PDF support. Anthropic also uses it to set the image and page limits for the whole request. A resumed session keeps its original catalog, whether `verona sessions resume`, `verona serve` or an ACP editor reopens it. [Refresh the model catalog](roles.md#refresh-the-model-catalog)
