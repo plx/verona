@@ -11,6 +11,8 @@ use std::{fs, path::PathBuf, process::Command};
 #[cfg(unix)]
 use verona_testkit::executable::write_executable;
 
+#[path = "config/escapes.rs"]
+mod escapes;
 #[path = "fixtures/permission_rules.rs"]
 mod permission_rules;
 #[path = "config/sections.rs"]

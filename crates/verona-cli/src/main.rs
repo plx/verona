@@ -40,6 +40,7 @@ mod usage;
 use std::process::ExitCode;
 
 use clap::Parser;
+use verona_types::escape::Escaped;
 
 use crate::args::Cli;
 
@@ -130,7 +131,9 @@ where
         args::Command::Doctor(args) => doctor::run(args, &mut out),
     };
     result.unwrap_or_else(|error| {
-        eprintln!("verona {}: {error:#}", cli.command.name());
+        // The error can quote a file from an untrusted checkout.
+        let error = Escaped::block(format!("{error:#}"));
+        eprintln!("verona {}: {error}", cli.command.name());
         Exit::Failure
     })
 }

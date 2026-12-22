@@ -40,6 +40,11 @@ settings, and what it runs and serves.
   them once with `{error:#}`. Nothing on the way flattens a cause into text
   with `anyhow!("{e}")`, `.to_string()` or `format!`, and a `.context(..)`
   message names only its own step.
+- An error, a configuration value or a diagnostic can quote an untrusted
+  checkout. `dispatch`, `verona config` and `verona doctor` print such text
+  through `Escaped` or `escape_toml`. Their JSON goes through `write_json`
+  (`src/config.rs`), whose escapes read back as the original characters.
+  The tests in `tests/config/escapes.rs` check both forms.
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes

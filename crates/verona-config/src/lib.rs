@@ -4,6 +4,7 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod env_snapshot;
+pub mod escape;
 pub mod layer;
 pub mod load;
 pub mod paths;

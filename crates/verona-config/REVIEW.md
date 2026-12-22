@@ -18,6 +18,13 @@ to `verona-config`.
   names the key, the file and the line. Use `ConfigError::redact_value` for
   sensitive input. Today some callers, including the credential check in
   `crates/verona-cli/src/doctor.rs`, still drop the location (#791).
+- A message shows text from a file, a variable or an argument through
+  `Escaped` (`crates/verona-types/src/escape.rs`), and TOML that a person
+  reads goes through `escape_toml` (`src/escape.rs`), which keeps the
+  values. Use `Escaped::line` for a key, a path or an argument, so that a
+  line break in it cannot add a line to the message. The fields of
+  `ConfigError`, `WarningKind` and `Origin` hold the original text. A new
+  variant needs a case in `tests/escape.rs`.
 - A setting that a repository must never control, such as a credential
   helper, a provider endpoint or `instructions.external_imports`, is read
   from `Config::host_settings`. A setting that runs a command or starts a

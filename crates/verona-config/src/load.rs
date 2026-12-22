@@ -55,6 +55,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use toml::{Table, Value};
+use verona_types::escape::Escaped;
 
 use crate::layer::{
     KeyPath, Layer, LayerData, Origin, Override, Source, env_pair, key_at_offset, key_starts_at,
@@ -92,10 +93,14 @@ pub(crate) fn is_host_layer(layer: Layer) -> bool {
 }
 
 /// Why configuration could not be loaded or read.
+///
+/// The messages escape control characters and direction overrides in text
+/// that comes from a file, a variable or an argument. The fields keep it as
+/// it was written.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     /// A file exists but could not be read.
-    #[error("could not read {}", path.display())]
+    #[error("could not read {}", Escaped::line(path.display()))]
     Io {
         /// The file.
         path: PathBuf,
@@ -103,7 +108,7 @@ pub enum ConfigError {
         source: io::Error,
     },
     /// A file is not valid TOML.
-    #[error("{}:{location}: {message}", path.display())]
+    #[error("{}:{location}: {}", Escaped::line(path.display()), Escaped::block(message))]
     Parse {
         /// The file.
         path: PathBuf,
@@ -113,7 +118,11 @@ pub enum ConfigError {
         message: String,
     },
     /// A command-line override is malformed.
-    #[error("invalid override `{text}`: {message}")]
+    #[error(
+        "invalid override `{}`: {}",
+        Escaped::line(text),
+        Escaped::block(message)
+    )]
     InvalidOverride {
         /// The override as given.
         text: String,
@@ -121,7 +130,7 @@ pub enum ConfigError {
         message: String,
     },
     /// Text that should be a dotted key is not one.
-    #[error("invalid key `{text}`: {message}")]
+    #[error("invalid key `{}`: {}", Escaped::line(text), Escaped::block(message))]
     InvalidKey {
         /// The text.
         text: String,
@@ -129,7 +138,11 @@ pub enum ConfigError {
         message: String,
     },
     /// A value has the wrong shape for its key.
-    #[error("{}key `{key}`: {message}", at.as_ref().map_or_default(|at| format!("{at}: ")))]
+    #[error(
+        "{}key `{key}`: {}",
+        at.as_ref().map_or_default(|at| format!("{at}: ")),
+        Escaped::block(message)
+    )]
     Invalid {
         /// The key whose value is wrong.
         key: KeyPath,
@@ -209,6 +222,7 @@ impl fmt::Display for Warning {
                 write!(f, "{}: unknown configuration key `{key}`", self.source)
             }
             WarningKind::IgnoredEnvVar { var, reason } => {
+                let var = Escaped::line(var);
                 write!(f, "ignored environment variable {var}: {reason}")
             }
             WarningKind::HostOnlySection { section } => write!(
@@ -788,6 +802,14 @@ impl Config {
                 unknown_key = key_starts_at(&text, offset);
             }
         }
+        // The message can quote the key or the value at fault. Keep the line
+        // breaks that a deserializer writes, as a regex error has, but not
+        // one from the file, which could pass for a line of Verona's own.
+        if key.segments().iter().any(|name| name.contains('\n'))
+            || self.get(&key).is_none_or(has_line_break)
+        {
+            message = Escaped::line(message).to_string();
+        }
         // Only a wrong value is part of the problem. The value of an unknown
         // key can be anything, such as a credential under a mistyped name.
         let at = self.locate(&key).map(|source| {
@@ -798,6 +820,18 @@ impl Config {
             }
         });
         Err(ConfigError::Invalid { at, key, message })
+    }
+}
+
+/// Whether a string or a key in `value` holds a line break.
+fn has_line_break(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\n'),
+        Value::Array(items) => items.iter().any(has_line_break),
+        Value::Table(table) => table
+            .iter()
+            .any(|(name, value)| name.contains('\n') || has_line_break(value)),
+        _ => false,
     }
 }
 
