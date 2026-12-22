@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use async_lsp::ResponseError;
@@ -12,16 +12,25 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWr
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
-use crate::client::ClientError;
+use crate::client::{ClientError, CloseReason};
 
 const MAX_HEADERS_BYTES: usize = 8192;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
-fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(ErrorKind::InvalidData, message)
+// Reading a line reports text that is not UTF-8 as invalid data, and reading a
+// body reports a stream that ends inside it as an unexpected end.
+fn read_failure(error: io::Error) -> CloseReason {
+    match error.kind() {
+        ErrorKind::InvalidData => CloseReason::Protocol("LSP header is not UTF-8"),
+        ErrorKind::UnexpectedEof => CloseReason::OutputClosed,
+        _ => CloseReason::Read(error),
+    }
 }
 
-pub(super) async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Value> {
+pub(super) async fn read_frame(
+    reader: &mut (impl AsyncBufRead + Unpin),
+) -> Result<Value, CloseReason> {
+    let invalid = CloseReason::Protocol;
     let mut remaining = MAX_HEADERS_BYTES;
     let mut length = None;
     loop {
@@ -29,14 +38,13 @@ pub(super) async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> io::
         let n = (&mut *reader)
             .take(remaining as u64)
             .read_line(&mut line)
-            .await?;
-        if n == 0 {
-            return Err(io::Error::new(
-                ErrorKind::UnexpectedEof,
-                "language server closed stdout",
-            ));
-        }
+            .await
+            .map_err(read_failure)?;
         remaining -= n;
+        // A line stops early only at the size limit or where the output ends.
+        if remaining > 0 && !line.ends_with('\n') {
+            return Err(CloseReason::OutputClosed);
+        }
         if remaining == 0 || !line.ends_with("\r\n") {
             return Err(invalid("invalid or oversized LSP frame header"));
         }
@@ -57,7 +65,7 @@ pub(super) async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> io::
         }
     }
     let mut bytes = vec![0; length.ok_or_else(|| invalid("missing Content-Length"))?];
-    reader.read_exact(&mut bytes).await?;
+    reader.read_exact(&mut bytes).await.map_err(read_failure)?;
     let message: Value = serde_json::from_slice(&bytes)?;
     if message["jsonrpc"] != "2.0" {
         return Err(invalid("invalid JSON-RPC version"));
@@ -67,7 +75,7 @@ pub(super) async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> io::
 
 pub(super) async fn write_frames(
     mut writer: impl AsyncWrite + Unpin,
-    mut outgoing: mpsc::Receiver<Value>,
+    outgoing: &mut mpsc::Receiver<Value>,
 ) -> io::Result<()> {
     while let Some(value) = outgoing.recv().await {
         let bytes = serde_json::to_vec(&value)?;
@@ -96,19 +104,12 @@ fn method_message(method: &str, params: Value) -> Value {
     message
 }
 
-impl<T> From<mpsc::error::TrySendError<T>> for ClientError {
-    fn from(error: mpsc::error::TrySendError<T>) -> Self {
-        match error {
-            mpsc::error::TrySendError::Full(_) => ClientError::Busy,
-            mpsc::error::TrySendError::Closed(_) => ClientError::Closed,
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct Connection {
     outgoing: mpsc::Sender<Value>,
     pending: Mutex<Option<Requests>>,
+    // Set before `pending` is emptied or the queue closes.
+    reason: OnceLock<Arc<CloseReason>>,
 }
 
 impl Connection {
@@ -118,12 +119,15 @@ impl Connection {
             Arc::new(Self {
                 outgoing,
                 pending: Mutex::new(Some(Requests::default())),
+                reason: OnceLock::new(),
             }),
             reader,
         )
     }
 
-    pub(super) fn close(&self) {
+    /// End the connection and its pending requests. The first reason is kept.
+    pub(super) fn close(&self, reason: CloseReason) {
+        self.reason.get_or_init(|| Arc::new(reason));
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -137,43 +141,60 @@ impl Connection {
             .is_none()
     }
 
+    /// The error for a call that the closed connection fails.
+    pub(super) fn closed(&self) -> ClientError {
+        ClientError::Closed(self.reason.get().cloned())
+    }
+
+    fn check_open(&self) -> Result<(), ClientError> {
+        if self.is_closed() {
+            return Err(self.closed());
+        }
+        Ok(())
+    }
+
+    fn unsent<T>(&self, error: &mpsc::error::TrySendError<T>) -> ClientError {
+        match error {
+            mpsc::error::TrySendError::Full(_) => ClientError::Busy,
+            mpsc::error::TrySendError::Closed(_) => self.closed(),
+        }
+    }
+
     pub(super) async fn writable(&self) -> Result<(), ClientError> {
-        let permit = self
-            .outgoing
-            .reserve()
-            .await
-            .map_err(|_| ClientError::Closed)?;
+        let permit = self.outgoing.reserve().await.map_err(|_| self.closed())?;
         drop(permit);
         Ok(())
     }
 
     fn send(&self, value: Value) -> Result<(), ClientError> {
-        self.outgoing.try_send(value).map_err(ClientError::from)
+        self.outgoing
+            .try_send(value)
+            .map_err(|error| self.unsent(&error))
     }
 
     pub(super) fn notify(&self, method: &str, params: Value) -> Result<(), ClientError> {
-        if self.is_closed() {
-            return Err(ClientError::Closed);
-        }
+        self.check_open()?;
         self.send(method_message(method, params))
     }
 
-    pub(super) async fn reply(&self, value: Value) -> Result<(), ClientError> {
+    pub(super) async fn reply(&self, value: Value) -> Result<(), CloseReason> {
+        // The queue closes after a failed write, whose own error is already
+        // recorded and stays the reason.
         self.outgoing
             .send(value)
             .await
-            .map_err(|_| ClientError::Closed)
+            .map_err(|_| CloseReason::Write(ErrorKind::BrokenPipe.into()))
     }
 
-    pub(super) fn deliver(&self, message: &Value) -> Result<(), ClientError> {
+    pub(super) fn deliver(&self, message: &Value) -> Result<(), CloseReason> {
         let id = message["id"]
             .as_i64()
             .and_then(|id| i32::try_from(id).ok())
-            .ok_or(ClientError::Protocol("invalid response id"))?;
+            .ok_or(CloseReason::Protocol("invalid response id"))?;
         let result = match (message.get("error"), message.get("result")) {
             (Some(error), None) => Err(serde_json::from_value(error.clone())?),
             (None, Some(result)) => Ok(result.clone()),
-            _ => return Err(ClientError::Protocol("invalid response payload")),
+            _ => return Err(CloseReason::Protocol("invalid response payload")),
         };
         if let Some(tx) = self
             .pending
@@ -192,16 +213,17 @@ impl Connection {
         params: R::Params,
         limit: Duration,
     ) -> Result<R::Result, ClientError> {
+        self.check_open()?;
         let mut message = method_message(R::METHOD, serde_json::to_value(params)?);
         let (tx, rx) = oneshot::channel();
         let cancel = self
             .outgoing
             .clone()
             .try_reserve_owned()
-            .map_err(ClientError::from)?;
+            .map_err(|error| self.unsent(&error))?;
         let id = {
             let mut lock = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-            let pending = lock.as_mut().ok_or(ClientError::Closed)?;
+            let pending = lock.as_mut().ok_or_else(|| self.closed())?;
             // Keep room for server-to-client replies even with stalled requests.
             if pending.replies.len() >= 128 {
                 return Err(ClientError::Busy);
@@ -224,7 +246,7 @@ impl Connection {
         let response = timeout(limit, rx)
             .await
             .map_err(|_| ClientError::Timeout(R::METHOD))?
-            .map_err(|_| ClientError::Closed)??;
+            .map_err(|_| self.closed())??;
         Ok(serde_json::from_value(response)?)
     }
 }
@@ -257,7 +279,9 @@ impl Drop for Pending<'_> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use tokio::io::{BufReader, duplex};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, BufReader, ReadBuf, duplex};
 
     #[tokio::test]
     async fn invalid_frames_fail_before_allocating_a_body() {
@@ -277,6 +301,86 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn output_that_ends_early_is_told_apart_from_a_malformed_frame() {
+        for input in [
+            "",
+            "Content-Le",
+            "Content-Length: 4\r\n",
+            "Content-Length: 4\r\n\r\n{}",
+        ] {
+            let reason = read_frame(&mut input.as_bytes()).await.unwrap_err();
+            assert!(
+                matches!(reason, CloseReason::OutputClosed),
+                "{input:?}: {reason:?}"
+            );
+        }
+        let oversized = "a".repeat(MAX_HEADERS_BYTES + 1).into_bytes();
+        for input in [
+            b"usage: server\n".as_slice(),
+            b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+            b"Content-Type: text\r\n\r\n",
+            b"Content-Length: 2\r\n\r\n{}",
+            b"\xff\r\n",
+            &oversized,
+        ] {
+            let reason = read_frame(&mut &*input).await.unwrap_err();
+            assert!(
+                matches!(reason, CloseReason::Protocol(_)),
+                "{input:?}: {reason:?}"
+            );
+        }
+        // The body is complete, so JSON that ends early is the server's mistake.
+        let reason = read_frame(&mut "Content-Length: 1\r\n\r\n{".as_bytes())
+            .await
+            .unwrap_err();
+        assert!(matches!(reason, CloseReason::Decode(_)), "{reason:?}");
+    }
+
+    struct FailingRead;
+
+    impl AsyncRead for FailingRead {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(ErrorKind::ConnectionReset.into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_keeps_its_error() {
+        for received in ["", "Content-Length: 4\r\n\r\n{}"] {
+            let mut input = BufReader::new(received.as_bytes().chain(FailingRead));
+            let reason = read_frame(&mut input).await.unwrap_err();
+            assert!(
+                matches!(&reason, CloseReason::Read(error) if error.kind() == ErrorKind::ConnectionReset),
+                "{received:?}: {reason:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closed_connection_reports_its_first_reason_even_with_a_full_queue() {
+        let (connection, _outgoing) = Connection::new();
+        while connection.notify("fixture", Value::Null).is_ok() {}
+        let busy = connection.notify("fixture", Value::Null);
+        assert!(matches!(busy, Err(ClientError::Busy)), "{busy:?}");
+        connection.close(CloseReason::OutputClosed);
+        connection.close(CloseReason::Protocol("second"));
+        let notified = connection.notify("fixture", Value::Null);
+        let requested = connection
+            .request::<lsp_types::request::Shutdown>((), Duration::ZERO)
+            .await;
+        for result in [notified, requested] {
+            let Err(ClientError::Closed(Some(reason))) = result else {
+                panic!("expected a closed connection and its reason, got {result:?}");
+            };
+            assert!(matches!(*reason, CloseReason::OutputClosed), "{reason:?}");
+        }
+    }
+
     proptest! {
         #[test]
         fn framed_messages_round_trip_through_fragmented_pipes(values in prop::collection::vec(".{0,64}", 1..10)) {
@@ -284,8 +388,8 @@ mod tests {
             runtime.block_on(async {
                 let (write,read) = duplex(17);
                 let mut read = BufReader::new(read);
-                let (sender,receiver) = mpsc::channel(values.len());
-                let write_task = tokio::spawn(write_frames(write,receiver));
+                let (sender,mut receiver) = mpsc::channel(values.len());
+                let write_task = tokio::spawn(async move { write_frames(write,&mut receiver).await });
                 let messages: Vec<_> = values.iter().map(|value| method_message("fixture",json!([value]))).collect();
                 for message in &messages { sender.send(message.clone()).await.unwrap(); }
                 drop(sender);
