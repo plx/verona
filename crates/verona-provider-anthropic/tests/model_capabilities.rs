@@ -12,7 +12,9 @@
 //! id, a cloud-prefixed id, an unknown `claude-` id and a non-Claude id. It
 //! reads the last two through what the adapter does with them, so the rows
 //! hold however the lookups are arranged. A change to a row is a change in
-//! behavior, and the pull request that makes it says why.
+//! behavior, and the pull request that makes it says why. A new row can change
+//! what a request for that model lowers to, for example a `system` message
+//! where user text went before, and then `lower::ADAPTER_VERSION` changes too.
 
 #![cfg(test)]
 
