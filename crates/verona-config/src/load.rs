@@ -11,7 +11,8 @@
 //! 4. the personal file, the person's own settings for this project, kept
 //!    outside it and shared by all its worktrees (see [`crate::personal`]),
 //! 5. the local file, `.verona/config.local.toml`, for one checkout,
-//! 6. `VERONA_*` environment variables,
+//! 6. `VERONA_*` environment variables, without the reserved names and the
+//!    provider keys (see [`crate::layer`]),
 //! 7. command-line overrides.
 //!
 //! A missing file is an absent layer, not an error.
@@ -88,6 +89,35 @@ pub fn local_file(root: &Path) -> PathBuf {
 /// but the project file and the checkout-local file.
 pub(crate) fn is_host_layer(layer: Layer) -> bool {
     !matches!(layer, Layer::Project | Layer::Local)
+}
+
+/// The variables that the host's layers name as provider keys, in the `env`
+/// list of a `credentials.<provider>` table.
+///
+/// The project and checkout-local files do not count. `credentials` is
+/// host-only, and a repository that could name any variable here could
+/// switch off one of the user's settings. A list that a higher layer
+/// replaces, or in a profile that is not selected, does count: its variable
+/// holds a key all the same. So does a single string, which the section's
+/// owner rejects.
+fn provider_key_vars<'a>(layers: impl Iterator<Item = &'a LayerData>) -> BTreeSet<&'a str> {
+    layers
+        .filter(|layer| is_host_layer(layer.layer()))
+        .map(LayerData::values)
+        .flat_map(|values| {
+            let profiles = values.get("profiles").and_then(Value::as_table);
+            let profiles = profiles.into_iter().flat_map(Table::values);
+            profiles.filter_map(Value::as_table).chain([values])
+        })
+        .filter_map(|values| values.get(CREDENTIALS.name).and_then(Value::as_table))
+        .flat_map(Table::values)
+        .filter_map(|provider| provider.get("env"))
+        .flat_map(|names| match names {
+            Value::Array(names) => names.as_slice(),
+            name => std::slice::from_ref(name),
+        })
+        .filter_map(Value::as_str)
+        .collect()
 }
 
 /// Why configuration could not be loaded or read.
@@ -350,7 +380,10 @@ impl Loader {
     }
 
     /// Adds environment variables, as `(name, value)` pairs. Only
-    /// `VERONA_*` names are used.
+    /// `VERONA_*` names are used, except [the reserved ones] and those that
+    /// a host layer names as a provider key.
+    ///
+    /// [the reserved ones]: crate::layer::RESERVED_ENV_VARS
     #[must_use]
     pub fn env<I, K, V>(mut self, vars: I) -> Self
     where
@@ -453,7 +486,6 @@ impl Loader {
     ) -> Result<Config, ConfigError> {
         let mut layers = vec![LayerData::defaults(self.defaults.clone())];
         layers.extend(files);
-        layers.push(LayerData::from_env(self.env.iter().cloned()));
         let mut flags = LayerData::empty_flags();
         for flag in &self.flags {
             match flag {
@@ -472,7 +504,16 @@ impl Loader {
                     .find(|(key, _)| key == PROFILE_ENV)
                     .map(|(_, value)| value.as_str())
             });
-        layers.push(flags);
+        // The environment can itself name a provider's key variable, so
+        // read it once for the names and again without those variables.
+        let all = LayerData::from_env(self.env.iter().cloned());
+        let keys = provider_key_vars(layers.iter().chain([&all, &flags]));
+        let settings = self
+            .env
+            .iter()
+            .filter(|(var, _)| !keys.contains(var.as_str()));
+        let env = LayerData::from_env(settings.cloned());
+        layers.extend([env, flags]);
         Config::from_profile_layers(self.schema.clone(), layers, selected)
     }
 }
