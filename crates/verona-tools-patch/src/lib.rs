@@ -19,7 +19,7 @@ use verona_exec::env::{EnvError, Environment, FileKind};
 use verona_tools_fs::{
     ignore::{AgentAccess, IgnoreOptions},
     state::{FileSnapshot, FileStateTracker, ReadRange, WriteCheck},
-    text::{self, DecodeError, Decoded, EncodeError},
+    text,
 };
 use verona_types::ByteSize;
 
@@ -468,15 +468,18 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
                         .contents
                         .as_deref()
                         .ok_or_else(|| format!("{} does not exist", path.display()))?;
-                    let decoded = decode_for_update(path, bytes)?;
-                    let updated =
-                        file_update::updated_text(&path.to_string_lossy(), &decoded.text, chunks)?;
+                    // A failed decode or encode is refused in the edit
+                    // tools' words (#944).
+                    let shown = path.to_string_lossy();
+                    let decoded =
+                        text::decode_for_edit(&shown, bytes).map_err(|error| error.to_string())?;
+                    let updated = file_update::updated_text(&shown, &decoded.text, chunks)?;
                     // Unchanged lines keep their own endings, so encode the
                     // text as it is. A moved file keeps the source's encoding.
                     let updated = decoded
                         .format
                         .encode_verbatim(&updated)
-                        .map_err(|error| encode_error(path, &error))?;
+                        .map_err(|error| text::encode_refusal(&shown, &error))?;
                     if let Some(dest) = move_path {
                         let target = self.current(dest, true).await?;
                         if target.path != source.path && target.physical == source.physical {
@@ -500,39 +503,6 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         }
         Ok(())
     }
-}
-
-/// Decodes the file an update hunk changes, as the edit tool does.
-///
-/// Binary content, an unsupported encoding and a lossy decode are refused
-/// with the edit tool's messages, so the model gets the same answer from
-/// either tool.
-fn decode_for_update(given: &Path, bytes: &[u8]) -> Result<Decoded, String> {
-    let display = given.display();
-    let decoded = text::decode(bytes).map_err(|error| match error {
-        DecodeError::Binary(info) => {
-            format!("{display} is a binary file ({info}), so it cannot be edited as text.")
-        }
-        DecodeError::UnsupportedEncoding(encoding) => {
-            format!("{display} is encoded as {encoding}, which the edit tools cannot write.")
-        }
-    })?;
-    if decoded.lossy {
-        return Err(format!(
-            "{display} has bytes that are not valid {}, and editing it as text would change them. Change it another way, such as with a shell command.",
-            decoded.format.encoding
-        ));
-    }
-    Ok(decoded)
-}
-
-/// Refuses an update whose text the file's encoding cannot hold, with the
-/// message the edit and write tools give.
-fn encode_error(given: &Path, error: &EncodeError) -> String {
-    format!(
-        "{} was not changed: {error}. The file keeps its encoding when it is written, so use only characters that encoding has.",
-        given.display()
-    )
 }
 
 #[cfg(test)]

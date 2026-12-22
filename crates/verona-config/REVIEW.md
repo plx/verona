@@ -7,6 +7,13 @@ to `verona-config`.
   `Schema::register`, with its owner and summary, and is read through its
   `SectionSpec`. `just config-reference` regenerates the table in
   `docs/configuration.md`. ([GLOSSARY.md](GLOSSARY.md))
+- An unknown key in a section gets a message. An owner that decodes the
+  section refuses it. An owner that looks up single keys lists them in
+  `SectionSpec::known_keys` (`src/schema.rs`), so that the loader warns, or
+  refuses the rest itself, as `check_keys` does for `[permissions]`
+  (`crates/verona-permissions/src/section.rs`). The test
+  `no_section_accepts_an_unknown_key_without_a_message`
+  (`crates/verona-cli/tests/config/sections.rs`) checks each section.
 - Callers keep the `ConfigError::Invalid` that `Config::section` returns, which
   names the key, the file and the line. Use `ConfigError::redact_value` for
   sensitive input. Today some callers, including the credential check in
@@ -40,7 +47,10 @@ to `verona-config`.
   cannot read another project's settings. Storage stays owner-only:
   `create_dir` makes directories `0o700`, and `ensure_personal_file`
   creates the personal file `0o600`.
-- A `VERONA_*` variable that Verona reads directly is in `RESERVED_ENV_VARS`
-  (`src/layer.rs`); any other `VERONA_*` name sets a configuration key. The
+- A `VERONA_*` variable that Verona reads directly or sets for a child
+  process is in `RESERVED_ENV_VARS` (`src/layer.rs`), which `R7.reserved`
+  of the conventions test checks. A variable that a host layer names as a
+  provider key stays out of the environment layer (`provider_key_vars` in
+  `src/load.rs`). Any other `VERONA_*` name sets a configuration key. The
   home directory comes from one resolver in `verona_config::paths`, and the
   other variables Verona interprets from one `EnvSnapshot`.

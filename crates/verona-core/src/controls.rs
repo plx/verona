@@ -157,10 +157,7 @@ pub fn validate_host_controls(host: &Config) -> Result<(), ConfigError> {
 pub fn anthropic_cache_ttl(
     values: &toml::Table,
 ) -> Result<verona_provider::request::CacheTtl, SettingsError> {
-    let Some(value) = values
-        .get("prompt_cache")
-        .and_then(|section| section.get("anthropic_ttl"))
-    else {
+    let Some(value) = PROMPT_CACHE.key(["anthropic_ttl"]).lookup(values) else {
         return Ok(verona_provider::request::CacheTtl::Default);
     };
     value
@@ -299,10 +296,7 @@ impl SessionSettings {
     }
 
     fn apply_layer(&mut self, values: &toml::Table) -> Result<(), SettingsError> {
-        if let Some(mode) = values
-            .get("permissions")
-            .and_then(|p| p.get("default_mode"))
-        {
+        if let Some(mode) = default_permission_mode_key().lookup(values) {
             let mode = parse_mode(mode)?;
             if !self.mode_from_user {
                 self.permission_mode = mode;
@@ -554,8 +548,11 @@ impl Session {
         let mode = settings.permission_mode.limited_by(parent);
         let mut layer = toml::Table::new();
         if mode != settings.permission_mode {
-            layer =
-                toml::Table::try_from(serde_json::json!({"permissions": {"default_mode":mode}}))?;
+            insert(
+                &mut layer,
+                default_permission_mode_key().segments(),
+                toml::Value::try_from(mode)?,
+            );
         }
         let limits = crate::budgets::Limits::parse(settings.ambient.get(BUDGETS.name))?;
         let quota = limits.session.tightened(allowance);
@@ -958,6 +955,32 @@ mod tests {
     }
 
     #[test]
+    fn a_child_records_only_its_parents_lower_mode() {
+        let mut session = Session::create(env()).unwrap();
+        let cause = session.apply_config(&config("bypass")).unwrap()[0];
+        session
+            .inherit_child_settings(
+                PermissionMode::Plan,
+                crate::budgets::Quota::default(),
+                cause,
+            )
+            .unwrap();
+        let layer = session.state().config.applied().last().unwrap();
+        let object = session
+            .store()
+            .get(layer.config.values_ref.as_digest())
+            .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&object.bytes).unwrap(),
+            r#"{"verona_settings":"layer","reset":false,"toml":"[permissions]\ndefault_mode = \"plan\"\n"}"#
+        );
+        assert_eq!(
+            session.settings().unwrap().permission_mode,
+            PermissionMode::Plan
+        );
+    }
+
+    #[test]
     fn budgets_preserve_host_ceilings_and_reject_invalid_values_before_commit() {
         let host = LayerData::from_toml(
             Layer::User,
@@ -1299,7 +1322,11 @@ mod tests {
             .flag("permissions.default_mode=unknown")
             .load()
             .expect("raw");
-        assert!(session.apply_config(&invalid).is_err());
+        assert_eq!(
+            session.apply_config(&invalid).unwrap_err().to_string(),
+            "command-line overrides (flags layer): key `permissions.default_mode`: \
+             expected one of `plan`, `default`, `accept-edits`, `bypass`"
+        );
         assert_eq!(session.state(), &before);
         session
             .apply_config(&config("accept-edits"))

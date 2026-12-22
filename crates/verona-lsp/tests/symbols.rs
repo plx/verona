@@ -4,12 +4,15 @@
 
 use serde_json::{Value, json};
 use std::{
+    error::Error,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 use verona_lsp::{
+    client::{ClientError, CloseReason},
+    manager::ManagerError,
     registry::Registry,
     symbols::{AuthorizedFile, NAME, SymbolTool},
 };
@@ -17,7 +20,7 @@ use verona_permissions::paths::{Access, PathPolicy};
 use verona_tools::{
     context::{EnvironmentHandle, ReadPathFilter, ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
-    result::ToolError,
+    result::{ToolError, ToolResult},
 };
 
 #[derive(Debug)]
@@ -104,6 +107,57 @@ impl Fixture {
         }
         value
     }
+
+    /// Run a query that the server fails. The model must see only `text`.
+    async fn failed_query(&self, mut args: Value, text: &str) -> ToolError {
+        args["path"] = json!("names #1.sym");
+        let error = self
+            .tools
+            .try_call(NAME, &self.ctx, args)
+            .await
+            .expect_err("the server fails the query");
+        assert_eq!(error.clone().into_result(), ToolResult::error(text));
+        error
+    }
+
+    /// Wait for the server to create a file in its working directory.
+    async fn signal(&self, name: &str) {
+        let path = self.root.join(name);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fixture signal");
+    }
+}
+
+/// The client's error, which the tool error keeps as its source.
+fn client_error(error: &ToolError) -> &ClientError {
+    match error.source().and_then(|source| source.downcast_ref()) {
+        Some(ManagerError::Client(source)) => source,
+        _ => panic!("expected the client's error, got {error:?}"),
+    }
+}
+
+/// The text the model sees when the server fails, whatever the reason.
+const UNAVAILABLE: &str = "The language server was unavailable or did not support this request.";
+
+/// A method the server can fail and a query that then fails with it: while
+/// the server starts, in the outline, and in the operation's own request.
+fn failing_queries() -> [(&'static str, Value); 3] {
+    [
+        ("initialize", json!({"operation":"document_symbols"})),
+        (
+            "textDocument/documentSymbol",
+            json!({"operation":"document_symbols"}),
+        ),
+        (
+            "textDocument/hover",
+            json!({"operation":"hover","symbol":"greet"}),
+        ),
+    ]
 }
 
 #[tokio::test]
@@ -291,24 +345,12 @@ async fn cancelling_a_pending_symbol_request_notifies_the_server_and_releases_th
         &f.ctx,
         json!({"path":"names #1.sym","operation":"hover","symbol":"greet"}),
     );
-    let marker = |name: &str| {
-        let path = f.root.join(name);
-        async move {
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while !path.exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("fixture signal");
-        }
-    };
     let (result, ()) = tokio::join!(request, async {
-        marker("request-seen").await;
+        f.signal("request-seen").await;
         f.ctx.cancellation().cancel();
     });
     assert!(matches!(result, Err(ToolError::Cancelled)));
-    marker("request-cancelled").await;
+    f.signal("request-cancelled").await;
     let next = ToolContext::new(test_operation_id(1))
         .with_environment(f.ctx.environment().unwrap().clone())
         .with_read_filter(Arc::new(Filter));
@@ -320,4 +362,52 @@ async fn cancelling_a_pending_symbol_request_notifies_the_server_and_releases_th
         )
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_query_error_keeps_the_disconnect_of_a_server_that_exits() {
+    for (method, args) in failing_queries() {
+        let f = Fixture::new(&format!("--exit={method}"));
+        let error = f.failed_query(args, UNAVAILABLE).await;
+        let ClientError::Closed(Some(reason)) = client_error(&error) else {
+            panic!("{method}: {error:?}");
+        };
+        assert!(
+            matches!(**reason, CloseReason::OutputClosed),
+            "{method}: {reason:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_query_error_keeps_the_error_that_the_server_returned() {
+    for (method, args) in failing_queries() {
+        let f = Fixture::new(&format!("--reject={method}"));
+        let error = f.failed_query(args, UNAVAILABLE).await;
+        let ClientError::Response(response) = client_error(&error) else {
+            panic!("{method}: {error:?}");
+        };
+        assert_eq!(response.message, "private server text", "{method}");
+    }
+}
+
+#[tokio::test]
+async fn a_query_that_reaches_its_deadline_keeps_the_servers_timeout() {
+    let f = Fixture::new("--hold");
+    let (error, ()) = tokio::join!(
+        f.failed_query(
+            json!({"operation":"hover","symbol":"greet"}),
+            "The tool call timed out after 30s.",
+        ),
+        async {
+            f.signal("request-seen").await;
+            // The server stays silent from here, so skip to the deadline.
+            tokio::time::pause();
+        }
+    );
+    assert!(matches!(error, ToolError::Timeout { .. }), "{error:?}");
+    assert!(
+        matches!(client_error(&error), ClientError::Timeout(_)),
+        "{error:?}"
+    );
 }

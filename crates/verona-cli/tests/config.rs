@@ -8,6 +8,8 @@
 
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
+#[cfg(unix)]
+use verona_testkit::executable::write_executable;
 
 #[path = "fixtures/permission_rules.rs"]
 mod permission_rules;
@@ -66,11 +68,8 @@ impl Project {
 
     #[cfg(unix)]
     fn marker_program(&self, name: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-
         let path = self.root.join(name);
-        self.write(name, "#!/bin/sh\n: > \"$0.ran\"\nexit 1\n");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&path, "#!/bin/sh\n: > \"$0.ran\"\nexit 1\n").unwrap();
         path
     }
 
@@ -187,6 +186,215 @@ fn rejected_urls_keep_the_key_and_location_without_the_override_value() {
         "decision.local.endpoint",
     ] {
         check_rejected_value(key, "https://fixture:private-sentinel@example.invalid/v1");
+    }
+}
+
+#[test]
+fn validation_names_an_unknown_override_without_its_value() {
+    let project = Project::new();
+    let invalid = |key: &str| format!("command-line overrides (flags layer): key `{key}`: ");
+    let unknown = "command-line overrides (flags layer): unknown configuration key `mystery`";
+    for (setting, status, expected) in [
+        ("mystery=private-sentinel", 0, unknown.to_owned()),
+        ("mystery.inner=private-sentinel", 0, unknown.to_owned()),
+        (
+            "profiles.lab.mystery=private-sentinel",
+            0,
+            unknown.to_owned(),
+        ),
+        (
+            "providers.anthropic.mystery=private-sentinel",
+            1,
+            invalid("providers.anthropic.mystery"),
+        ),
+        // The message names only the section for a key inside a list.
+        (
+            "decision.rules=[{mystery='private-sentinel'}]",
+            1,
+            invalid("decision") + "unknown field `mystery`",
+        ),
+        // The key above it is known, but takes no table.
+        (
+            "lsp.tools.mystery=private-sentinel",
+            1,
+            invalid("lsp.tools"),
+        ),
+        (
+            "providers.priority.global=[{mystery='private-sentinel'}]",
+            1,
+            invalid("providers.priority.global"),
+        ),
+        // Another key in the same argument has the wrong value.
+        (
+            "lsp.servers.x={command=['a'], mystery='private-sentinel'}",
+            1,
+            invalid("lsp.servers.x.command"),
+        ),
+        (
+            "profiles={lab={mystery='private-sentinel'}, other=1}",
+            1,
+            invalid("profiles.other"),
+        ),
+        ("profile.mystery=private-sentinel", 1, invalid("profile")),
+        (
+            "permissions.rules.mystery=private-sentinel",
+            1,
+            "reading permissions.rules from command-line overrides (flags layer): ".to_owned(),
+        ),
+        (
+            "profiles.lab.profiles.mystery=private-sentinel",
+            1,
+            invalid("profiles.lab.profiles"),
+        ),
+    ] {
+        check_override(&project, setting, status, &expected);
+    }
+}
+
+/// These sections accepted an unknown key, or a value in place of a table,
+/// without a message (#1228).
+#[test]
+fn validation_names_an_unknown_override_in_a_section_read_key_by_key() {
+    let project = Project::new();
+    let invalid = |key: &str| format!("command-line overrides (flags layer): key `{key}`: ");
+    let unknown = |key: &str| {
+        format!("command-line overrides (flags layer): unknown configuration key `{key}`")
+    };
+    for (setting, status, expected) in [
+        (
+            "checks.mystery=private-sentinel",
+            0,
+            unknown("checks.mystery"),
+        ),
+        (
+            "prompt_cache={anthropic_ttl='1h', mystery='private-sentinel'}",
+            0,
+            unknown("prompt_cache.mystery"),
+        ),
+        (
+            "mcp={servers={}, mystery='private-sentinel'}",
+            0,
+            unknown("mcp.mystery"),
+        ),
+        (
+            "permissions.denny=['private-sentinel']",
+            1,
+            invalid("permissions.denny") + "unknown key, expected one of `rules`, `deny`, ",
+        ),
+        (
+            "permissions.default_mode=private-sentinel",
+            1,
+            invalid("permissions.default_mode") + "expected one of `plan`, ",
+        ),
+        (
+            "decision.subq.mystery=private-sentinel",
+            1,
+            invalid("decision.subq.mystery") + "unknown field `mystery`",
+        ),
+        (
+            "decision.jev.mystery=private-sentinel",
+            1,
+            invalid("decision.jev.mystery") + "unknown field `mystery`",
+        ),
+        (
+            "decision.subq=private-sentinel",
+            1,
+            invalid("decision.subq") + "expected a table",
+        ),
+        (
+            "decision.jev=private-sentinel",
+            1,
+            invalid("decision.jev") + "expected a table",
+        ),
+    ] {
+        check_override(&project, setting, status, &expected);
+    }
+}
+
+/// Validates with `setting` as text and JSON. `expected` appears once, and
+/// the value on neither stream.
+fn check_override(project: &Project, setting: &str, status: i32, expected: &str) {
+    for json in [false, true] {
+        let mut cmd = project.run(&["validate"]);
+        if setting.starts_with("profiles") {
+            cmd.args(["-c", "profile=lab"]);
+        }
+        cmd.args(["-c", setting]);
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(status), "{setting}: {out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        if json {
+            let report: Value = serde_json::from_str(&stdout).unwrap();
+            assert_eq!(report["valid"], status == 0, "{setting}: {report}");
+        }
+        let printed = format!("{stdout}{stderr}");
+        assert_eq!(printed.matches(expected).count(), 1, "{printed}");
+        assert!(!printed.contains("private-sentinel"), "{printed}");
+    }
+}
+
+/// A misspelled `deny` or `ask` list would leave a session with fewer
+/// restrictions than its settings hold (#1228).
+#[test]
+fn an_unknown_permission_key_stops_a_run_from_every_source() {
+    let table = "[permissions]\ndenny=['private-sentinel']\n";
+    let profile = "[profiles.lab.permissions]\ndenny=['private-sentinel']\n";
+    let setting = "permissions.denny=['private-sentinel']";
+    for (file, text, layer) in [
+        ("home/config/config.toml", table, "user"),
+        ("home/config/config.toml", profile, "user"),
+        ("work/.verona/config.toml", table, "project"),
+        ("work/.verona/config.local.toml", table, "local"),
+        ("", setting, "flags"),
+        ("", setting, "env"),
+    ] {
+        let project = Project::new();
+        if !file.is_empty() {
+            project.write(file, text);
+        }
+        let prepare = |command: &mut Command| {
+            match layer {
+                "flags" => command.args(["-c", text]),
+                "env" => command.env("VERONA_PERMISSIONS__DENNY", "['private-sentinel']"),
+                _ if text == profile => command.args(["-c", "profile=lab"]),
+                _ => command,
+            };
+        };
+        let source = match layer {
+            "flags" => "command-line overrides".to_owned(),
+            "env" => "environment variable VERONA_PERMISSIONS__DENNY".to_owned(),
+            // The start of the path depends on how the platform resolves
+            // a temporary directory.
+            _ => format!("{file}:2:1"),
+        };
+        let expected = format!(
+            "{source} ({layer} layer): key `permissions.denny`: unknown key, expected one of \
+             `rules`, `deny`, `ask`, `allow`, `default_mode`, `approval_timeout_ms`, `skill_grants`"
+        );
+        let mut validate = project.run(&["validate"]);
+        prepare(&mut validate);
+        let mut run = project.command("run");
+        prepare(&mut run);
+        // The run stops before it can send a request to this address.
+        run.env("ANTHROPIC_API_KEY", "fixture")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+            .arg("Hello");
+        for mut command in [validate, run] {
+            let out = command.output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{layer}: {out:?}");
+            assert!(out.stdout.is_empty(), "{layer}: {out:?}");
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            assert!(stderr.trim_end().ends_with(&expected), "{layer}: {stderr}");
+            assert!(!stderr.contains("private-sentinel"), "{stderr}");
+        }
+        // The person can still inspect the setting to correct it.
+        let mut explain = project.run(&["explain", "permissions.denny"]);
+        prepare(&mut explain);
+        output(&mut explain, 0);
     }
 }
 
@@ -477,6 +685,44 @@ fn explain_a_key_or_subtree_across_files_env_and_flags() {
 }
 
 #[test]
+fn variables_that_are_not_settings_stay_out_of_every_view() {
+    let p = Project::new();
+    p.write(
+        "home/config/config.toml",
+        "[credentials.lab]\nenv = ['VERONA_LAB_KEY']\n",
+    );
+    let run = |args: &[&str]| {
+        let mut command = p.run(args);
+        // What the sandbox worker sets for a command, and a provider key.
+        command
+            .env("VERONA_PROXY", "/run/egress-sentinel.sock")
+            .env("VERONA_LAB_KEY", "key-sentinel");
+        command
+    };
+    assert_eq!(report(&mut run(&["validate"]), 0)["warnings"], json!([]));
+    assert_eq!(
+        output(&mut run(&["validate"]), 0),
+        "Configuration is valid.\n"
+    );
+    for key in ["proxy", "lab_key"] {
+        let missing = report(&mut run(&["explain", key]), 1);
+        assert_eq!(
+            missing["error"],
+            format!("configuration key {key} is unset")
+        );
+    }
+    for args in [
+        &["show"][..],
+        &["show", "--json"],
+        &["explain", "credentials"],
+    ] {
+        let shown = output(&mut run(args), 0);
+        assert!(shown.contains("VERONA_LAB_KEY"), "{args:?}: {shown}");
+        assert!(!shown.contains("sentinel"), "{args:?}: {shown}");
+    }
+}
+
+#[test]
 fn overrides_and_explain_accept_quoted_key_segments() {
     let p = Project::new();
     p.write(
@@ -564,7 +810,10 @@ fn overrides_accept_equals_in_quoted_key_segments() {
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert_eq!(out.stdout, b"");
     let stderr = String::from_utf8(out.stderr).unwrap();
-    assert!(stderr.contains(r#"invalid key `"a`"#), "{stderr}");
+    assert!(
+        stderr.contains("expected KEY=VALUE: the text before `=` is not a TOML dotted key"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -946,6 +1195,60 @@ fn offline_permission_rules_explain_matcher_failures() {
             );
             assert!(data["error"].as_str().unwrap().contains(detail), "{data}");
         }
+    }
+}
+
+/// A misspelled `args` would leave an allow rule that covers every command.
+#[test]
+fn an_unknown_field_in_a_rule_is_an_error_from_every_source() {
+    const RULES: &str = "[{effect='ask',tool={name='edit'}},\
+        {effect='allow',tool={name='shell'},arg=[{command='git status'}]}]";
+    let table = format!("[permissions]\nrules={RULES}\n");
+    let profile = format!("[profiles.lab.permissions]\nrules={RULES}\n");
+    let setting = format!("permissions.rules={RULES}");
+    for (file, text, layer) in [
+        ("home/config/config.toml", &table, "user"),
+        ("home/config/config.toml", &profile, "user"),
+        ("work/.verona/config.toml", &table, "project"),
+        ("work/.verona/config.local.toml", &table, "local"),
+        ("", &setting, "flags"),
+        ("", &setting, "env"),
+    ] {
+        let project = Project::new();
+        let prepare = |command: &mut Command| {
+            if text == &profile {
+                command.args(["-c", "profile=lab"]);
+            }
+            match layer {
+                "flags" => command.args(["-c", text]),
+                "env" => command.env("VERONA_PERMISSIONS__RULES", RULES),
+                _ => command,
+            };
+        };
+        if !file.is_empty() {
+            project.write(file, text);
+        }
+        // Rules from the environment and from `-c` share one rule layer.
+        let rules = if layer == "env" { "flags" } else { layer };
+        let expected = format!("rule 1 of the {rules} rules: unknown field `arg`");
+        let mut validate = project.run(&["validate"]);
+        prepare(&mut validate);
+        let result = report(&mut validate, 1);
+        let error = result["error"].as_str().unwrap();
+        assert!(error.contains(&expected), "{layer}: {error}");
+        assert!(error.contains(&format!("({layer} layer)")), "{error}");
+
+        // A run stops on the same error before it can use the rule.
+        let mut run = project.command("run");
+        prepare(&mut run);
+        let out = run
+            .env("ANTHROPIC_API_KEY", "fixture")
+            .arg("Hello")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{layer}: {out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains(&expected), "{layer}: {stderr}");
     }
 }
 

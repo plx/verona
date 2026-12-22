@@ -8,11 +8,13 @@
 //! (which cache reports compare), and the effort cap with disabled or
 //! between-tools thinking. They come from one catalog table,
 //! `verona_catalog::anthropic::ModelCapabilities`. This test records what
-//! each answers for every model any of them named before they became one
-//! table, plus a dated id, a cloud-prefixed id, an unknown `claude-` id and a
-//! non-Claude id. It reads the last two through what the adapter does with
-//! them, so the rows hold however the lookups are arranged. A change to a row
-//! is a change in behavior, and the pull request that makes it says why.
+//! each answers for every model the table names, plus a retired model, a dated
+//! id, a cloud-prefixed id, an unknown `claude-` id and a non-Claude id. It
+//! reads the last two through what the adapter does with them, so the rows
+//! hold however the lookups are arranged. A change to a row is a change in
+//! behavior, and the pull request that makes it says why. A new row can change
+//! what a request for that model lowers to, for example a `system` message
+//! where user text went before, and then `lower::ADAPTER_VERSION` changes too.
 
 #![cfg(test)]
 
@@ -25,14 +27,16 @@ use verona_provider_anthropic::cache::CacheHistory;
 use verona_provider_anthropic::lower::{ModelRules, Rejection, Violation, lower};
 use verona_types::time::Timestamp;
 
-/// Every model any of the five lookups named, then the edge cases.
-const MODELS: [&str; 27] = [
+/// Every model the table names, then the edge cases.
+const MODELS: [&str; 29] = [
     "claude-fable-5-2",
     "claude-mythos-5-2",
     "claude-fable-5-1",
     "claude-mythos-5-1",
     "claude-fable-5",
     "claude-mythos-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
     "claude-opus-5",
@@ -73,6 +77,8 @@ claude-fable-5-1 | Adaptive All | - | --S | high | -
 claude-mythos-5-1 | Adaptive All | - | --S | high | -
 claude-fable-5 | Adaptive All | - | -FS | high | -
 claude-mythos-5 | Adaptive All | - | -FS | high | -
+claude-opus-5-6 | Adaptive All | - | --S | medium | -
+claude-sonnet-5-6 | Adaptive All | - | --S | medium | -
 claude-opus-5-5 | Adaptive All | - | --S | medium | -
 claude-sonnet-5-5 | Adaptive All between | - | --S | high | between_tools+xhigh between_tools+max
 claude-opus-5 | Adaptive All disable | - | -FS | high | disabled+xhigh disabled+max

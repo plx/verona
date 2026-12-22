@@ -195,14 +195,53 @@ impl<P: EndpointPolicy + Send + Sync + 'static> TypedValueParser for EndpointPar
             .and_then(str::parse)
             .map_err(|rule| {
                 let rule = format!("expected {}: {}", self.expected, ErrorChain::new(&rule));
-                let message = match arg {
-                    Some(arg) => format!("invalid value for '{arg}': {rule}"),
-                    None => format!("invalid value: {rule}"),
-                };
-                // `Command::error` adds clap's usage line and help hint. It
-                // takes `&mut self`, so it formats a copy of the command.
-                cmd.clone().error(ErrorKind::ValueValidation, message)
+                rejected(cmd, arg, &rule)
             })
+    }
+}
+
+/// The error for a value that breaks `rule`. It names the flag and the rule,
+/// not the value.
+fn rejected(cmd: &clap::Command, arg: Option<&clap::Arg>, rule: &str) -> clap::Error {
+    let message = match arg {
+        Some(arg) => format!("invalid value for '{arg}': {rule}"),
+        None => format!("invalid value: {rule}"),
+    };
+    // `Command::error` adds clap's usage line and help hint. It takes
+    // `&mut self`, so it formats a copy of the command.
+    cmd.clone().error(ErrorKind::ValueValidation, message)
+}
+
+/// Parses `-c` arguments for every command that takes them.
+///
+/// An argument that is not `KEY=VALUE` can still hold a credential, so its
+/// text never reaches standard error (#1228). There is no key to name in its
+/// place: a value can hold the first `=` too, as padded Base64 does.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OverrideParser;
+
+impl TypedValueParser for OverrideParser {
+    type Value = ConfigOverride;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<Self::Value, clap::Error> {
+        let rule = match value.to_str() {
+            None => "the argument is not valid UTF-8",
+            Some(text) => match text.parse() {
+                Ok(parsed) => return Ok(parsed),
+                // The parser's own error quotes the argument.
+                Err(_) if text.contains('=') => {
+                    "the text before `=` is not a TOML dotted key; quote a segment that \
+                     contains spaces, dots or `=`"
+                }
+                Err(_) => "the argument has no `=`",
+            },
+        };
+        Err(rejected(cmd, arg, &format!("expected KEY=VALUE: {rule}")))
     }
 }
 
@@ -306,7 +345,7 @@ pub(crate) struct RunArgs {
     pub(crate) permission_mode: Option<PermissionMode>,
 
     /// Override a configuration value. Repeatable; later overrides win.
-    #[arg(short = 'c', long = "config", value_name = "KEY=VALUE")]
+    #[arg(short = 'c', long = "config", value_name = "KEY=VALUE", value_parser = OverrideParser)]
     pub(crate) config: Vec<ConfigOverride>,
 }
 
@@ -386,12 +425,13 @@ impl From<PermissionMode> for verona_types::PermissionMode {
 
 /// A `-c key=value` configuration override.
 ///
-/// clap parses each argument once, with the configuration layer's own
-/// grammar ([`Override::parse`]), and the loader takes the result as it is
-/// ([`verona_config::load::Loader::overrides`]). The key is a TOML dotted
-/// key, so a quoted segment such as `roles."my role".model` names a key with
-/// a space in it, and `roles."a=b".model` one with `=`. The value is kept as
-/// written. The configuration layer decides how to interpret it for the key.
+/// clap parses each argument once with [`OverrideParser`], which uses the
+/// configuration layer's own grammar ([`Override::parse`]), and the loader
+/// takes the result as it is ([`verona_config::load::Loader::overrides`]).
+/// The key is a TOML dotted key, so a quoted segment such as
+/// `roles."my role".model` names a key with a space in it, and
+/// `roles."a=b".model` one with `=`. The value is kept as written. The
+/// configuration layer decides how to interpret it for the key.
 pub(crate) type ConfigOverride = Override;
 
 /// Arguments for `verona doctor`.
@@ -406,7 +446,7 @@ pub(crate) struct DoctorArgs {
     pub(crate) cwd: Option<PathBuf>,
 
     /// Check with a configuration override. Later overrides win.
-    #[arg(short = 'c', long = "config", value_name = "KEY=VALUE")]
+    #[arg(short = 'c', long = "config", value_name = "KEY=VALUE", value_parser = OverrideParser)]
     pub(crate) config: Vec<ConfigOverride>,
 }
 
@@ -661,15 +701,63 @@ mod tests {
             assert_eq!(err.kind(), ErrorKind::ValueValidation, "{text}");
             assert_eq!(err.exit_code(), 2, "{text}");
         }
-        // The message is the key error for the text before the first `=`.
-        for (text, key) in [("a b=x", "a b"), (r#""a=b""#, r#""a"#)] {
-            let Err(err) = parse(&["run", "-c", text]) else {
-                panic!("{text} should be rejected");
-            };
-            assert!(
-                err.to_string().contains(&format!("invalid key `{key}`")),
-                "the TOML key error: {err}"
-            );
+    }
+
+    #[test]
+    fn no_command_prints_a_malformed_config_override() {
+        fn collect<'a>(
+            command: &'a clap::Command,
+            path: &[&'a str],
+            found: &mut Vec<Vec<&'a str>>,
+        ) {
+            if command
+                .get_arguments()
+                .any(|arg| arg.get_short() == Some('c'))
+            {
+                found.push(path.to_vec());
+            }
+            for inner in command.get_subcommands() {
+                collect(inner, &[path, &[inner.get_name()]].concat(), found);
+            }
+        }
+        let mut root = Cli::command();
+        // Building copies the global options into the subcommands.
+        root.build();
+        let mut commands = Vec::new();
+        collect(&root, &[], &mut commands);
+        for expected in [
+            &["run"][..],
+            &["serve"],
+            &["doctor"],
+            &["config", "validate"],
+        ] {
+            assert!(commands.iter().any(|c| c == expected), "{commands:?}");
+        }
+        for command in commands {
+            for (text, reason) in [
+                (r#"mystery "sentinel""#, "the argument has no `=`"),
+                (
+                    "my key=sentinel",
+                    "the text before `=` is not a TOML dotted key",
+                ),
+                // The first `=` can belong to the value.
+                (
+                    "my_key: sentinel==",
+                    "the text before `=` is not a TOML dotted key",
+                ),
+            ] {
+                let Err(err) = parse(&[&command[..], &["-c", text]].concat()) else {
+                    panic!("{command:?} should reject {text}");
+                };
+                assert_eq!(err.kind(), ErrorKind::ValueValidation, "{command:?}");
+                let message = err.render().to_string();
+                let expected = format!(
+                    "invalid value for '--config <KEY=VALUE>': expected KEY=VALUE: {reason}"
+                );
+                assert!(message.contains(&expected), "{command:?}: {message}");
+                assert!(!message.contains("sentinel"), "{command:?}: {message}");
+                assert!(!message.contains("my"), "{command:?}: {message}");
+            }
         }
     }
 

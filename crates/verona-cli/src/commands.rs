@@ -1,6 +1,9 @@
 //! Keyless client for listing slash commands and inspecting their invocation results (#237, #1071).
 
-use crate::{args::ConfigOverride, settings};
+use crate::{
+    args::{ConfigOverride, OverrideParser},
+    settings,
+};
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use std::{
@@ -24,7 +27,7 @@ pub(crate) struct CommandsArgs {
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     cwd: Option<PathBuf>,
     /// Override a configuration value.
-    #[arg(short = 'c', long = "config", global = true, value_name = "KEY=VALUE")]
+    #[arg(short = 'c', long = "config", global = true, value_name = "KEY=VALUE", value_parser = OverrideParser)]
     overrides: Vec<ConfigOverride>,
     #[command(subcommand)]
     action: Action,

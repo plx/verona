@@ -9,6 +9,7 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 
+use verona_config::lock::FileLock;
 use verona_model::apply::Payload;
 use verona_model::control::ConfigApplied;
 use verona_model::event::{EventPayload, RawEvent};
@@ -62,21 +63,32 @@ pub enum SessionError {
     Projection(#[from] ProjectionError),
 }
 
+/// Exclusive writer lease on one session, taken by
+/// [`ProjectStore::try_session_writer`]. Dropping it unlocks the lock file
+/// and leaves the file in place, so every writer locks the same one.
+#[derive(Debug)]
+pub struct SessionLease(FileLock);
+
+impl SessionLease {
+    /// Duplicates the lock file's descriptor, as a fork does. Tests use it to
+    /// model a child process without depending on its timing.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the descriptor cannot be duplicated.
+    #[doc(hidden)]
+    pub fn duplicate_descriptor(&self) -> std::io::Result<File> {
+        self.0.file().try_clone()
+    }
+}
+
 /// Exclusive writer for a session ID, including while a host prepares its
 /// workspace (#216). Drop the reservation to release the lease.
 #[derive(Debug)]
 pub struct SessionReservation<'a> {
     store: &'a ProjectStore,
     session: SessionId,
-    lease: File,
-}
-
-impl Drop for SessionReservation<'_> {
-    fn drop(&mut self) {
-        // A concurrent process launch can temporarily inherit a descriptor.
-        // Closing our handle alone need not release the lock immediately.
-        let _ = self.lease.unlock();
-    }
+    _lease: SessionLease,
 }
 
 impl SessionReservation<'_> {
@@ -114,7 +126,7 @@ impl ProjectStore {
         Ok(SessionReservation {
             store: self,
             session,
-            lease: self.try_session_writer(session)?,
+            _lease: self.try_session_writer(session)?,
         })
     }
 
@@ -175,14 +187,14 @@ impl ProjectStore {
         self.commit_lifecycle(session, expected_head, &ActorRef::Harness, payloads)
     }
 
-    /// Acquires the session's exclusive writer lease. The file handle holds
-    /// the lease until dropped. Engine writers and offline management use the
-    /// same lock even when they open the project from different processes.
+    /// Acquires the session's exclusive writer lease. Dropping the returned
+    /// [`SessionLease`] releases it. Engine writers and offline management use
+    /// the same lock even when they open the project from different processes.
     ///
     /// # Errors
     ///
     /// Returns [`SessionError::ActiveWriter`] on contention, or a filesystem error.
-    pub fn try_session_writer(&self, id: SessionId) -> Result<File, SessionError> {
+    pub fn try_session_writer(&self, id: SessionId) -> Result<SessionLease, SessionError> {
         let path = self.sessions_dir().join(format!("{id}.writer-lock"));
         let lock = OpenOptions::new()
             .read(true)
@@ -194,7 +206,7 @@ impl ProjectStore {
             TryLockError::WouldBlock => SessionError::ActiveWriter(id),
             TryLockError::Error(e) => SessionError::Lease(e),
         })?;
-        Ok(lock)
+        Ok(SessionLease(FileLock::new(lock)))
     }
 
     /// Records the user's chosen session title at the expected journal head.
@@ -373,7 +385,8 @@ mod tests {
         let other = dirs.open("one");
         let id = SystemIdGen.next_id();
         let writer = store.reserve_session(id).unwrap();
-        let inherited = writer.lease.try_clone().unwrap();
+        let SessionReservation { _lease: lease, .. } = &writer;
+        let inherited = lease.duplicate_descriptor().unwrap();
         assert!(matches!(
             other.reserve_session(id),
             Err(SessionError::ActiveWriter(_))

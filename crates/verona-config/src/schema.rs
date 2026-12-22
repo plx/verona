@@ -14,9 +14,18 @@
 //! constant such as [`ROLES`]. A crate that adds a section registers it with
 //! [`Schema::register`] before loading.
 //!
+//! An owner whose type rejects unknown fields reports a misspelled key when it
+//! reads the section. An owner that looks up single keys does not notice one,
+//! and a session can start without reading a section at all. Such a section
+//! lists its keys in [`SectionSpec::known_keys`], and the loader warns about any
+//! other (#1228). [`PERMISSIONS`] lists none, because its owner refuses an
+//! unknown key instead.
+//!
 //! Each section has a [`SectionScope`]. A [`SectionScope::HostOnly`]
 //! section, such as [`SANDBOX`], is read only from host settings, and the
-//! loader warns when a project or checkout-local file sets it.
+//! loader warns when a project or checkout-local file sets it. A
+//! [`SectionScope::Trusted`] section, such as [`HOOKS`], takes effect from
+//! those two files only in a trusted checkout.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -35,6 +44,20 @@ pub struct SectionSpec {
     pub scope: SectionScope,
     /// One line on what the section configures.
     pub summary: &'static str,
+    /// The tables whose keys the loader checks, because a session can start
+    /// without a reader that reports an unknown one. Empty when the owner
+    /// refuses an unknown key itself each time it reads the section.
+    pub known_keys: &'static [KnownKeys],
+}
+
+/// Every key that one table of a section takes. The loader warns about any
+/// other key there ([`crate::load::WarningKind::UnknownKey`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KnownKeys {
+    /// The table's path inside the section, empty for the section itself.
+    pub table: &'static [&'static str],
+    /// The keys.
+    pub keys: &'static [&'static str],
 }
 
 /// Which configuration layers a section takes effect from.
@@ -42,14 +65,27 @@ pub struct SectionSpec {
 /// The scope describes how the section's owner reads it; the loader does
 /// not filter values by scope. It warns instead when a project or
 /// checkout-local file sets a [`SectionScope::HostOnly`] section (see
-/// [`crate::load::WarningKind::HostOnlySection`]).
+/// [`crate::load::WarningKind::HostOnlySection`]). The command line asks
+/// for checkout trust when either file sets a [`SectionScope::Trusted`]
+/// section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SectionScope {
-    /// Every layer can set the section, subject to its owner's own rules:
-    /// executable settings such as `[hooks]` need a trusted checkout, and
-    /// an owner may take individual keys, such as `lsp.tools`, from host
-    /// settings only.
+    /// Every layer can set the section, subject to its owner's own rules
+    /// for single keys: allow rules and a wider default mode in
+    /// `[permissions]` need a trusted checkout, and
+    /// `instructions.external_imports` comes from host settings only.
     Any,
+    /// Every layer can set the section, but the owner ignores what the
+    /// project file and the checkout-local file set until the host trusts
+    /// the checkout ([`crate::load::Config::workspace_trusted`]). Use this
+    /// scope for a section that runs commands or starts servers and that a
+    /// repository may supply.
+    ///
+    /// Trust makes those two files count, which it never does for a
+    /// [`SectionScope::HostOnly`] section, so the loader does not warn
+    /// about them. An owner may still take single keys, such as
+    /// `lsp.tools`, from host settings only.
+    Trusted,
     /// The owner reads the section only from
     /// [`crate::load::Config::host_settings`], so the project file and the
     /// checkout-local file cannot set it, even in a trusted checkout.
@@ -57,8 +93,12 @@ pub enum SectionScope {
 }
 
 impl SectionScope {
-    /// Whether a value that `layer` sets for a section of this scope takes
-    /// effect.
+    /// Whether a value that `layer` sets for a section of this scope can
+    /// take effect.
+    ///
+    /// Trust is decided for a checkout, not for a layer, so
+    /// [`SectionScope::Trusted`] admits every layer, as
+    /// [`SectionScope::Any`] does. The section's owner checks the trust.
     ///
     /// ```
     /// use verona_config::layer::Layer;
@@ -67,11 +107,12 @@ impl SectionScope {
     /// assert!(SectionScope::HostOnly.admits(Layer::Personal));
     /// assert!(!SectionScope::HostOnly.admits(Layer::Project));
     /// assert!(SectionScope::Any.admits(Layer::Local));
+    /// assert!(SectionScope::Trusted.admits(Layer::Local));
     /// ```
     #[must_use]
     pub fn admits(self, layer: Layer) -> bool {
         match self {
-            Self::Any => true,
+            Self::Any | Self::Trusted => true,
             Self::HostOnly => crate::load::is_host_layer(layer),
         }
     }
@@ -129,6 +170,7 @@ builtin_sections! {
         owner: "verona-roles",
         scope: SectionScope::Any,
         summary: "Role definitions and per-role preferences.",
+        known_keys: &[],
     };
 
     /// Provider settings and priority (#78).
@@ -137,6 +179,7 @@ builtin_sections! {
         owner: "verona-roles",
         scope: SectionScope::Any,
         summary: "Provider settings, per-provider role preferences and provider priority.",
+        known_keys: &[],
     };
 
     /// Permission rules and modes.
@@ -145,6 +188,7 @@ builtin_sections! {
         owner: "verona-permissions",
         scope: SectionScope::Any,
         summary: "Permission rules, modes and approvals.",
+        known_keys: &[],
     };
 
     /// The host-approved login environment for shell tools.
@@ -153,6 +197,7 @@ builtin_sections! {
         owner: "verona-exec",
         scope: SectionScope::HostOnly,
         summary: "Host-approved login shell and toolchain paths for trusted Unix sessions.",
+        known_keys: &[],
     };
 
     /// Structured user questions and unattended fallback.
@@ -161,22 +206,28 @@ builtin_sections! {
         owner: "verona-tools-session",
         scope: SectionScope::HostOnly,
         summary: "Default numbered answer and interactive question timeout.",
+        known_keys: &[],
     };
 
     /// Checks the engine runs after successful file edits.
     pub const CHECKS: SectionSpec = SectionSpec {
         name: "checks",
         owner: "verona-core",
-        scope: SectionScope::Any,
+        scope: SectionScope::Trusted,
         summary: "Check commands to run after file edits.",
+        known_keys: &[KnownKeys {
+            table: &[],
+            keys: &["after_edit"],
+        }],
     };
 
     /// Configured lifecycle handlers.
     pub const HOOKS: SectionSpec = SectionSpec {
         name: "hooks",
         owner: "verona-hooks",
-        scope: SectionScope::Any,
+        scope: SectionScope::Trusted,
         summary: "Lifecycle handlers and their execution limits.",
+        known_keys: &[],
     };
 
     /// Offline rules for typed decision questions.
@@ -185,14 +236,29 @@ builtin_sections! {
         owner: "verona-decision",
         scope: SectionScope::Any,
         summary: "Configured rules for answering typed decision questions.",
+        known_keys: &[
+            KnownKeys {
+                table: &[],
+                keys: &["points", "shadow", "rules", "local", "subq", "jev"],
+            },
+            KnownKeys {
+                table: &["subq"],
+                keys: &["timeout_ms", "max_attempts"],
+            },
+            KnownKeys {
+                table: &["jev"],
+                keys: &["timeout_ms"],
+            },
+        ],
     };
 
     /// Host-configured language servers.
     pub const LSP: SectionSpec = SectionSpec {
         name: "lsp",
         owner: "verona-lsp",
-        scope: SectionScope::Any,
+        scope: SectionScope::Trusted,
         summary: "Language server commands and file detection.",
+        known_keys: &[],
     };
 
     /// Project instruction precedence and host-authorized import paths.
@@ -201,6 +267,7 @@ builtin_sections! {
         owner: "verona-instructions",
         scope: SectionScope::Any,
         summary: "Instruction file precedence and external imports.",
+        known_keys: &[],
     };
 
     /// Model-family preferences for the built-in edit tools.
@@ -209,6 +276,7 @@ builtin_sections! {
         owner: "verona-tools-patch",
         scope: SectionScope::Any,
         summary: "Per-model selection of patch or exact-replace editing.",
+        known_keys: &[],
     };
 
     /// Cumulative engine limits for sessions, scopes and child sessions.
@@ -217,6 +285,7 @@ builtin_sections! {
         owner: "verona-core",
         scope: SectionScope::HostOnly,
         summary: "Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions.",
+        known_keys: &[],
     };
 
     /// Prompt cache lifetimes for provider requests.
@@ -225,6 +294,10 @@ builtin_sections! {
         owner: "verona-provider-anthropic",
         scope: SectionScope::Any,
         summary: "Cache lifetime for Anthropic prompt breakpoints.",
+        known_keys: &[KnownKeys {
+            table: &[],
+            keys: &["anthropic_ttl"],
+        }],
     };
 
     /// Host-configured Chat Completions deployments.
@@ -233,6 +306,7 @@ builtin_sections! {
         owner: "verona-provider-compat",
         scope: SectionScope::HostOnly,
         summary: "Chat Completions deployments, headers and model limits.",
+        known_keys: &[],
     };
 
     /// Provider web search and a self-hosted search endpoint.
@@ -241,14 +315,19 @@ builtin_sections! {
         owner: "verona-tools-web",
         scope: SectionScope::HostOnly,
         summary: "Host permission for provider search and an optional SearXNG endpoint.",
+        known_keys: &[],
     };
 
     /// MCP servers and the tools they expose.
     pub const MCP: SectionSpec = SectionSpec {
         name: "mcp",
         owner: "verona-mcp",
-        scope: SectionScope::Any,
+        scope: SectionScope::Trusted,
         summary: "MCP server transports, enablement and tool filters.",
+        known_keys: &[KnownKeys {
+            table: &[],
+            keys: &["servers"],
+        }],
     };
 
     /// OS confinement for approved local shell calls.
@@ -257,6 +336,7 @@ builtin_sections! {
         owner: "verona-sandbox",
         scope: SectionScope::HostOnly,
         summary: "Shell confinement: the worker path, network domain rules and the write retry directory.",
+        known_keys: &[],
     };
 
     /// Where to find each provider's API key.
@@ -265,6 +345,7 @@ builtin_sections! {
         owner: "verona-credentials",
         scope: SectionScope::HostOnly,
         summary: "API key sources for each provider: environment variables, files and helper commands.",
+        known_keys: &[],
     };
 }
 
@@ -499,12 +580,29 @@ mod tests {
     }
 
     #[test]
+    fn the_sections_that_run_code_need_a_trusted_checkout() {
+        let trusted: Vec<&str> = BUILTIN_SECTIONS
+            .iter()
+            .filter(|spec| spec.scope == SectionScope::Trusted)
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(trusted, ["checks", "hooks", "lsp", "mcp"]);
+        // A layer does not know whether its checkout is trusted.
+        assert!(
+            Layer::ALL
+                .into_iter()
+                .all(|layer| SectionScope::Trusted.admits(layer))
+        );
+    }
+
+    #[test]
     fn registering_a_section_makes_it_known() {
         let extra = SectionSpec {
             name: "extra",
             owner: "external",
             scope: SectionScope::Any,
             summary: "Test extension.",
+            known_keys: &[],
         };
         let schema = Schema::builtin().with_section(extra);
         assert!(schema.is_known("extra"));

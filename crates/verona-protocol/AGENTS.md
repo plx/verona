@@ -29,10 +29,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Only CI's Docs job type-checks `client.ts`; `just ci` does not.
 - Give a `verona-model` type on the wire a schema marker from
   `event::model_schema`, and a new id type an `id_schema!` marker.
-- Never wait inside `Connection::frame`, `WireEngine::open` or
-  `WireEngine::subscribe`: `serve` calls them inside its `select!` loop.
-  Today `WireEngine::open` is synchronous, and the CLI host replays a
-  journal in it (#792, #793).
+- Never wait inside `Connection::frame` or `WireEngine::subscribe`, and
+  never block inside `WireEngine::open`'s future: `serve` calls them, and
+  polls that future, in its `select!` loop. Today `subscribe` reads the
+  journal inline (#793).
 
 ## Types
 

@@ -19,7 +19,7 @@ use wiremock::{
 };
 
 use super::*;
-use crate::resolve::{CredentialResolver, CredentialsConfig, KeySource};
+use crate::resolve::{CredentialError, CredentialResolver, CredentialsConfig, KeySource};
 
 fn fixture(name: &str) -> (TempDir, CredentialStore, OAuthAccount) {
     let dir = TempDir::new().unwrap();
@@ -600,5 +600,103 @@ fn an_account_stamps_new_grants_and_decides_freshness_by_its_clock() {
     assert!(matches!(
         OAuthAccount::new(&store, "clocked".parse().unwrap()).access_token(),
         Err(OAuthError::Expired)
+    ));
+}
+
+#[tokio::test]
+async fn a_resolver_refreshes_an_oauth_grant_when_its_clock_reaches_the_refresh_time() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(|request: &Request| {
+            assert_eq!(fields(&request.body)["refresh_token"], "stored-refresh");
+            ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "refreshed-access",
+                "token_type": "bearer",
+                "expires_in": 100,
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (_home, store, account) = fixture("service");
+    account
+        .save(&Record {
+            client_id: "app".into(),
+            resource: None,
+            scopes: Vec::new(),
+            token_url: format!("{}/token", server.uri()),
+            access_token: "stored-access".into(),
+            refresh_token: Some("stored-refresh".into()),
+            expires_at: Some(20),
+            refresh_at: Some(18),
+        })
+        .unwrap();
+    tokio::task::spawn_blocking(move || {
+        let clock = at(17);
+        let resolver =
+            CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
+                .with_store(store)
+                .with_clock(clock.clone());
+        let credential = resolver.resolve(&"service".into()).unwrap();
+        assert_eq!(credential.key.expose_secret(), "stored-access");
+        assert_eq!(credential.source, KeySource::OAuth(account.clone()));
+
+        clock.set(Timestamp::from_unix_secs(18));
+        let credential = resolver.resolve(&"service".into()).unwrap();
+        assert_eq!(credential.key.expose_secret(), "refreshed-access");
+        assert_eq!(credential.source, KeySource::OAuth(account.clone()));
+        let record = account.read().unwrap().unwrap();
+        assert_eq!(
+            (record.expires_at, record.refresh_at),
+            (Some(118), Some(108))
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn a_resolver_reports_an_expired_oauth_grant_by_its_clock_and_passes_the_clock_on() {
+    let (_home, store, account) = fixture("service");
+    account
+        .save(&Record {
+            client_id: "app".into(),
+            resource: None,
+            scopes: Vec::new(),
+            token_url: "https://issuer.example/token".into(),
+            access_token: "stored-access".into(),
+            refresh_token: None,
+            expires_at: Some(20),
+            refresh_at: Some(18),
+        })
+        .unwrap();
+    let clock = at(19);
+    let system = CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
+        .with_store(store);
+    let resolver = system.clone().with_clock(clock.clone());
+    let credential = resolver.resolve(&"service".into()).unwrap();
+    assert_eq!(credential.key.expose_secret(), "stored-access");
+    let KeySource::OAuth(returned) = credential.source else {
+        panic!("resolved from {}", credential.source);
+    };
+    assert_eq!(
+        returned.access_token().unwrap().unwrap().expose_secret(),
+        "stored-access"
+    );
+
+    clock.set(Timestamp::from_unix_secs(20));
+    assert!(matches!(
+        resolver.resolve(&"service".into()),
+        Err(CredentialError::OAuth(OAuthError::Expired))
+    ));
+    assert!(matches!(returned.access_token(), Err(OAuthError::Expired)));
+
+    // By the system's clock, the default, the grant expired long ago.
+    clock.set(Timestamp::UNIX_EPOCH);
+    assert!(resolver.has_credentials(&"service".into()));
+    assert!(matches!(
+        system.resolve(&"service".into()),
+        Err(CredentialError::OAuth(OAuthError::Expired))
     ));
 }
