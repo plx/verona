@@ -9,7 +9,9 @@ use crate::prepare::RequestCosts;
 use verona_model::invocation::WireDialect as RecordedDialect;
 use verona_model::pressure::TokenCosts;
 use verona_permissions::provenance::TOOL_NOTICE;
+use verona_provider::request::ToolLoad;
 use verona_tokens::{estimator::TokenEstimator, heuristic::HeuristicEstimator};
+use verona_tools::tool::{ToolDefinition, ToolVariant};
 use verona_types::BaselineTokens;
 
 type Costs = BTreeMap<EntryId, BaselineTokens>;
@@ -134,6 +136,45 @@ fn an_epoch_without_tool_labels_counts_no_notice() {
     assert_eq!(
         costs(&s, None)[&result],
         item_cost(&answer("read-1", "observed!"))
+    );
+}
+
+#[test]
+fn a_loaded_tool_costs_the_definition_for_the_latest_model() {
+    let schema = json!({"type":"object"});
+    let variant = ToolVariant {
+        description: "A longer description for one model family".into(),
+        input_schema: schema.clone(),
+    };
+    let mut tool = ToolDefinition::new("mcp__demo__echo", "Echo", schema.clone());
+    tool.variants = [("claude".parse().unwrap(), variant.clone())].into();
+    let mut load = ToolLoad {
+        call_id: "search-1".into(),
+        name: tool.name.clone(),
+        description: tool.description.clone(),
+        input_schema: schema,
+    };
+    let mut preamble = serde_json::to_value(RequestPreamble::default()).unwrap();
+    preamble["deferred_tools"] = json!([tool]);
+    let preamble: RequestPreamble = serde_json::from_value(preamble).unwrap();
+    let mut s = Session::create(session().env().clone()).unwrap();
+    s.start_epoch(&preamble).unwrap();
+    let entry = NewEntry::new(
+        s.next_id(),
+        EntryBody::Capability {
+            action: CapabilityAction::Add,
+            capability_ref: s.put_json(&load).unwrap(),
+        },
+    );
+    append_items(&mut s, vec![entry]);
+
+    assert_eq!(costs(&s, None)[&last(&s)], item_cost(&load.manual()));
+    // `costs` gives the settings of a Claude model with an invocation.
+    let input = frozen(&session()).input;
+    load.description = variant.description;
+    assert_eq!(
+        costs(&s, Some(&input))[&last(&s)],
+        item_cost(&load.manual())
     );
 }
 

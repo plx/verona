@@ -36,7 +36,7 @@ fn first_party_body(model: &str) -> Value {
 }
 
 /// Records an answered invocation and returns its id.
-fn answered(
+pub(super) fn answered(
     s: &mut Session,
     adapter: &str,
     dialect: Option<WireDialect>,

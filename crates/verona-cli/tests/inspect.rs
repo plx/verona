@@ -380,9 +380,14 @@ fn check_plain_text(fixture: &Fixture, attempts: &[Value]) {
             .any(|line| line == "  Check passed")
     );
     // No request can carry this host's plain-text result, so the view
-    // counts the text as one message.
+    // says so and counts the text as one message.
     let context = fixture.json(&["context"]);
     let result = context["entries"].as_array().unwrap().last().unwrap();
+    let error = context["preparation_error"].as_str().unwrap();
+    let id = result["entry"]["id"].as_str().unwrap();
+    assert!(error.contains(id), "{error}");
+    let display = fixture.output(&["context"]);
+    assert!(display.contains(&format!("No request can carry it: {error}")));
     assert_eq!(
         result["estimated_tokens"],
         RequestCosts::item_tokens(

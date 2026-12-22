@@ -780,7 +780,7 @@ The inspector reads an existing store using the same project identity and storag
 
 Context inspection uses the last received invocation’s model in the displayed epoch. For recognized OpenAI and versioned Claude models, `verona inspect context --json` names the tokenizer family and reports offline text estimates plus estimated message framing. Claude uses the pinned ctok reconstruction for its 3.x–4.6, 4.7 and 4.8-or-newer families. The estimator removes the provider’s fixed per-message frame from each text fragment. Newer Claude versions share the 4.8 approximation. Unmapped model names and sessions without an observed model use the heuristic.
 
-Each entry's estimate counts what the entry adds to a request. A scope result counts as the message, tool result or replayed trace that the model receives, or as the line that reports the closure when no result was stored. A tool result includes the notice that marks its output as untrusted. If no request can carry the recorded entries, the view counts the stored content of each entry instead.
+Each entry's estimate counts what the entry adds to a request. A scope result counts as the message, tool result or replayed trace that the model receives, or as the line that reports the closure when no result was stored. A tool result includes the notice that marks its output as untrusted. If no request can carry the recorded entries, the view counts the stored content of each entry instead and gives the reason, in JSON as `preparation_error`.
 
 ### Preview a request from Rust
 

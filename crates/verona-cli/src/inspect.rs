@@ -18,13 +18,13 @@ use serde_json::{Value, json};
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_content::item::{Item, Role};
 use verona_core::api::{PreviewError, ScopeTextOrigins, entry_costs};
-use verona_core::prepare::{FrozenModelConfig, PrepareError, RequestCosts};
+use verona_core::prepare::{FrozenModelConfig, ModelConfig, PrepareError, RequestCosts};
 use verona_core::session::track_epoch;
 use verona_model::{
     entry::{ContextEntry, EntryBody},
     epoch::Epoch,
     id::{AttemptId, EntryId, InvocationId, ObjectRef, ProjectionId, RevisionId, SessionId},
-    invocation::InvocationRecord,
+    invocation::{InvocationInput, InvocationRecord},
     outcome::Outcome,
     scope::ScopeAttempt,
     state::SessionState,
@@ -38,7 +38,7 @@ use verona_store::{
     schema::StoreOptions,
 };
 use verona_tokens::estimator::{EstimatorRegistry, TokenEstimator};
-use verona_types::{BaselineTokens, MediaType};
+use verona_types::{BaselineTokens, MediaType, error::ErrorChain};
 
 /// Arguments shared by the inspector's views.
 #[derive(Debug, Args)]
@@ -541,6 +541,26 @@ fn context_row<'a>(
     })
 }
 
+/// The live epoch's last invocation that a model received, and its settings.
+fn last_received<'a>(
+    state: &'a SessionState,
+    objects: &Path,
+) -> Result<Option<(&'a InvocationInput, ModelConfig)>> {
+    state
+        .invocations
+        .records()
+        .filter(|r| r.model_received() && Some(r.input.epoch_id) == state.epoch_id)
+        .max_by_key(|r| r.input.observed_through_seq)
+        .map(|record| {
+            let input = &record.input;
+            let settings = object(objects, input.model_config_ref)?;
+            let frozen: FrozenModelConfig = serde_json::from_slice(&settings.bytes)
+                .with_context(|| format!("decoding model settings of {}", input.invocation_id))?;
+            Ok((input, frozen.config))
+        })
+        .transpose()
+}
+
 fn show_context(
     out: &mut impl Write,
     json_output: bool,
@@ -550,16 +570,7 @@ fn show_context(
 ) -> Result<()> {
     let state = &history.state;
     let registry = EstimatorRegistry::default();
-    let latest = state
-        .invocations
-        .records()
-        .filter(|r| r.model_received() && Some(r.input.epoch_id) == state.epoch_id)
-        .max_by_key(|r| r.input.observed_through_seq)
-        .and_then(|record| {
-            let frozen = object(objects, record.input.model_config_ref).ok()?;
-            let frozen: FrozenModelConfig = serde_json::from_slice(&frozen.bytes).ok()?;
-            Some((&record.input, frozen.config))
-        });
+    let latest = last_received(state, objects)?;
     let latest = latest.as_ref().map(|(input, config)| (*input, config));
     let estimator = latest.map_or_else(
         || registry.fallback().clone(),
@@ -571,13 +582,15 @@ fn show_context(
         .as_ref()
         .map(|epoch| entry_costs(&store, state, epoch, latest, estimator.as_ref()))
         .transpose();
-    let costs = match costs {
-        Ok(costs) => costs,
+    let (costs, preparation_error) = match costs {
+        Ok(costs) => (costs, None),
         // A host can record a result that no request can carry, such as a
         // plain-text projection. The entries are still worth reading, so
-        // count what is stored. An object that a shown entry is missing still
-        // fails below, when its row reads it.
-        Err(PreviewError::Prepare(PrepareError::Materialize { .. })) => None,
+        // count what is stored and say why. An object that a shown entry is
+        // missing still fails below, when its row reads it.
+        Err(PreviewError::Prepare(error @ PrepareError::Materialize { .. })) => {
+            (None, Some(ErrorChain::new(&error).to_string()))
+        }
         Err(error) => return Err(error).context("counting the entries"),
     };
     let entries = state
@@ -607,6 +620,7 @@ fn show_context(
                 "revision_id": state.head_revision_id,
                 "estimator": estimator.family().as_str(),
                 "estimated_entry_tokens": total,
+                "preparation_error": preparation_error,
                 "entries": entries
             }),
         );
@@ -619,6 +633,12 @@ fn show_context(
         "Context {revision} ({} entries, {total} estimated tokens)",
         entries.len()
     )?;
+    if let Some(error) = preparation_error {
+        writeln!(
+            out,
+            "Estimates count the stored content. No request can carry it: {error}"
+        )?;
+    }
     for row in entries {
         writeln!(
             out,

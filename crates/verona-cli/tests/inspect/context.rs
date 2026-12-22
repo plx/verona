@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use verona_content::{
     block::{ContentBlock, ToolResultBlock},
     item::Item,
@@ -15,6 +15,7 @@ use verona_model::{
     entry::EntryBody,
     epoch::EpochReason,
     id::ObjectRef,
+    invocation::WireDialect,
     policy::TransitionCost,
     rebuild::{Method, Rebuild, Style, rebuild},
     refs::EntryRef,
@@ -23,9 +24,9 @@ use verona_model::{
 };
 use verona_permissions::provenance::mark_tool_results;
 use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
-use verona_tokens::heuristic::HeuristicEstimator;
+use verona_tokens::{estimator::TokenEstimator, heuristic::HeuristicEstimator};
 
-use super::{Fixture, NoProtocolGroups, diffs::commit};
+use super::{Fixture, NoProtocolGroups, cache, diffs, diffs::commit};
 
 fn result(s: &Session, item: &Item) -> NewEntry {
     NewEntry::new(
@@ -117,12 +118,35 @@ fn a_tool_result_costs_the_notice_only_in_an_epoch_that_labels_results() {
         cost(&item)
     );
     mark_tool_results(&mut item);
-    assert_eq!(only_cost(&fixture.json(&["context"])), cost(&item));
+    let current = fixture.json(&["context"]);
+    assert_eq!(only_cost(&current), cost(&item));
+    assert_eq!(current["preparation_error"], Value::Null);
 
-    std::fs::remove_file(store.objects().object_path(labeled.as_digest())).unwrap();
+    let error = fails_without(&fixture, &store, labeled);
+    assert!(error.contains("counting the entries"), "{error}");
+}
+
+#[test]
+fn missing_model_settings_are_an_error_and_not_a_different_estimate() {
+    let fixture = Fixture::new();
+    let store = Arc::new(ProjectStore::open(fixture.project(), Arc::new(ModelIndexer)).unwrap());
+    let mut s = diffs::session(&store);
+    let dialect = Some(WireDialect::Messages);
+    let model = "claude-haiku-5-5";
+    cache::answered(&mut s, "anthropic", dialect, model, &json!({}), (0, 0));
+    let estimator = &fixture.json(&["context"])["estimator"];
+    assert_ne!(estimator, HeuristicEstimator::default().family().as_str());
+
+    let answered = s.state().invocations.records().next().unwrap();
+    fails_without(&fixture, &store, answered.input.model_config_ref);
+}
+
+/// Deletes `object` and returns the error the context view then prints.
+fn fails_without(fixture: &Fixture, store: &ProjectStore, object: ObjectRef) -> String {
+    std::fs::remove_file(store.objects().object_path(object.as_digest())).unwrap();
     let failed = fixture.run(&["context"]);
     assert_eq!(failed.status.code(), Some(1));
     let error = String::from_utf8(failed.stderr).unwrap();
-    assert!(error.contains("counting the entries"), "{error}");
-    assert!(error.contains(&labeled.as_digest().to_string()), "{error}");
+    assert!(error.contains(&object.as_digest().to_string()), "{error}");
+    error
 }
