@@ -7,7 +7,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use serde::Serialize;
-use verona_types::Blake3Digest;
+use verona_types::{Blake3Digest, Usd};
 
 use super::{
     Actor, Case, Corpus, Disposition, EvalError, Label, Route, Sample, Severity, Split,
@@ -184,7 +184,7 @@ struct Agreement {
     agreed: usize,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Serialize)]
 struct Transport {
     attempts: usize,
     timed_requests: usize,
@@ -195,9 +195,30 @@ struct Transport {
     input_tokens: u64,
     output_tokens: u64,
     observed_costs: usize,
-    observed_usd: f64,
+    /// Sum of the reported charges. Unknown when it is too large for `f64`.
+    observed_usd: Option<Usd>,
     reference_estimates: usize,
-    reference_usd: f64,
+    /// Sum of the reference estimates. Unknown when it is too large for `f64`.
+    reference_usd: Option<Usd>,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Self {
+            attempts: 0,
+            timed_requests: 0,
+            queue_time: Duration::ZERO,
+            request_time: Duration::ZERO,
+            total_time: Duration::ZERO,
+            token_reports: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            observed_costs: 0,
+            observed_usd: Some(Usd::ZERO),
+            reference_estimates: 0,
+            reference_usd: Some(Usd::ZERO),
+        }
+    }
 }
 
 impl Transport {
@@ -216,11 +237,11 @@ impl Transport {
         }
         if let Some(cost) = obs.response.as_ref().and_then(|r| r.usage.cost_usd) {
             self.observed_costs += 1;
-            self.observed_usd += cost.get();
+            self.observed_usd = self.observed_usd.and_then(|total| total.checked_add(cost));
         }
         if let Some(cost) = obs.estimated_usd {
             self.reference_estimates += 1;
-            self.reference_usd += cost.get();
+            self.reference_usd = self.reference_usd.and_then(|total| total.checked_add(cost));
         }
     }
 }

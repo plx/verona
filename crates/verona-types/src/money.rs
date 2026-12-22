@@ -15,17 +15,18 @@
 //! Neither has `+` or `*`. Each operation that money needs says what it
 //! does when the result does not fit:
 //!
-//! - [`UsdPerMTok::cost`] prices a token count and [`Usd::checked_add`] adds
-//!   two amounts. Both give `None` when the arithmetic overflows `f64`, so a
-//!   cost too large to hold is unknown, as a missing price is.
+//! - [`UsdPerMTok::cost`] prices a billed token count and
+//!   [`Usd::checked_add`] adds two amounts. Both give `None` when the
+//!   arithmetic overflows `f64`, so a cost too large to hold is unknown, as
+//!   a missing price is.
 //! - [`Usd::floor_micro_usd`] rounds an amount down to whole [`MicroUsd`],
 //!   the unit that budgets count in, and saturates at `u64::MAX`.
 //!
 //! ```
-//! use verona_types::{MicroUsd, Usd, UsdPerMTok};
+//! use verona_types::{BilledTokens, MicroUsd, Usd, UsdPerMTok};
 //!
 //! let rate: UsdPerMTok = serde_json::from_str("3")?;
-//! let cost = rate.cost(250_000).expect("finite");
+//! let cost = rate.cost(BilledTokens::new(250_000)).expect("finite");
 //! assert_eq!(cost.get(), 0.75);
 //! assert_eq!(cost.floor_micro_usd(), MicroUsd::new(750_000));
 //! assert_eq!(serde_json::to_string(&cost)?, "0.75");
@@ -52,6 +53,8 @@
 use core::fmt;
 
 use serde::{Deserialize, Serialize};
+
+use crate::BilledTokens;
 
 /// A number that [`Usd`] or [`UsdPerMTok`] refuses: negative, infinite or
 /// NaN.
@@ -112,7 +115,7 @@ macro_rules! checked_f64 {
             }
 
             #[doc = ::core::concat!("The number of ", $unit, ", for a boundary that has no typed")]
-            /// form, such as a report's total or a wire field.
+            /// form, such as a wire field.
             #[must_use]
             pub const fn get(self) -> f64 {
                 self.0
@@ -185,19 +188,40 @@ impl Usd {
 }
 
 impl UsdPerMTok {
-    /// What `tokens` tokens cost at this rate, or `None` when the rate
-    /// times the count overflows `f64`.
+    /// What `tokens` billed tokens cost at this rate, or `None` when the
+    /// rate times the count overflows `f64`.
     ///
     /// It multiplies before it divides by one million, so a whole-dollar or
     /// binary-fraction rate times a count below 2^53 is exact until the
     /// division, which rounds once.
+    ///
+    /// ```
+    /// use verona_types::{BaselineTokens, BilledTokens, UsdPerMTok};
+    ///
+    /// let rate = UsdPerMTok::new(3.0).expect("a valid rate");
+    /// let (baseline, billed) = (BaselineTokens::new(240_000), BilledTokens::new(250_000));
+    /// let cost = rate.cost(billed);
+    /// # assert!(cost.is_some());
+    /// ```
+    ///
+    /// A provider never bills Verona's offline count, so a baseline count
+    /// has no price:
+    ///
+    /// ```compile_fail,E0308
+    /// use verona_types::{BaselineTokens, BilledTokens, UsdPerMTok};
+    ///
+    /// let rate = UsdPerMTok::new(3.0).expect("a valid rate");
+    /// let (baseline, billed) = (BaselineTokens::new(240_000), BilledTokens::new(250_000));
+    /// let cost = rate.cost(baseline);
+    /// # assert!(cost.is_some());
+    /// ```
     #[must_use]
     #[expect(
         clippy::cast_precision_loss,
         reason = "a count above 2^53 tokens loses only digits far below a price's own precision"
     )]
-    pub fn cost(self, tokens: u128) -> Option<Usd> {
-        Usd::new(tokens as f64 * self.0 / 1_000_000.0)
+    pub fn cost(self, tokens: BilledTokens) -> Option<Usd> {
+        Usd::new(tokens.get() as f64 * self.0 / 1_000_000.0)
     }
 }
 
@@ -325,18 +349,24 @@ mod tests {
     #[test]
     fn cost_scales_per_million_and_overflow_is_unknown() {
         let rate = UsdPerMTok::new(4.0).unwrap();
-        assert_eq!(rate.cost(250_000), Usd::new(1.0));
-        assert_eq!(rate.cost(0), Some(Usd::ZERO));
-        assert_eq!(UsdPerMTok::ZERO.cost(u128::MAX), Some(Usd::ZERO));
+        assert_eq!(rate.cost(BilledTokens::new(250_000)), Usd::new(1.0));
+        assert_eq!(rate.cost(BilledTokens::ZERO), Some(Usd::ZERO));
+        assert_eq!(
+            UsdPerMTok::ZERO.cost(BilledTokens::new(u64::MAX)),
+            Some(Usd::ZERO)
+        );
         // The reference rate SubQ estimates with, multiplied first.
         let reference = UsdPerMTok::new(0.04).unwrap();
         assert_eq!(
-            reference.cost(411).map(Usd::get),
+            reference.cost(BilledTokens::new(411)).map(Usd::get),
             Some(f64::from(411_u32) * 0.04 / 1_000_000.0)
         );
         let largest = UsdPerMTok::new(f64::MAX).unwrap();
-        assert_eq!(largest.cost(1), Usd::new(f64::MAX / 1_000_000.0));
-        assert_eq!(largest.cost(2), None);
+        assert_eq!(
+            largest.cost(BilledTokens::new(1)),
+            Usd::new(f64::MAX / 1_000_000.0)
+        );
+        assert_eq!(largest.cost(BilledTokens::new(2)), None);
     }
 
     #[test]

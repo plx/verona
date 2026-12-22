@@ -1,13 +1,13 @@
 //! Account for work done in detached sessions and arbitrate shared provider allowances (#451).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{OpenOptions, TryLockError};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use verona_catalog::model::Catalog;
-use verona_config::schema::BUDGETS;
+use verona_config::{lock::FileLock, schema::BUDGETS};
 use verona_model::{
     id::{AttemptId, ObjectRef, ScopeId, Seq, SessionId},
     refs::Timestamp,
@@ -384,7 +384,7 @@ pub(super) struct Gate {
 #[derive(Debug)]
 pub(crate) enum Permit {
     Disk {
-        _file: File,
+        _lock: FileLock,
     },
     Memory {
         _guard: tokio::sync::OwnedMutexGuard<()>,
@@ -407,7 +407,11 @@ impl Gate {
                 .map_err(LoopError::BudgetLock)?;
             loop {
                 match file.try_lock() {
-                    Ok(()) => return Ok(Permit::Disk { _file: file }),
+                    Ok(()) => {
+                        return Ok(Permit::Disk {
+                            _lock: FileLock::new(file),
+                        });
+                    }
                     Err(TryLockError::Error(e)) => return Err(LoopError::BudgetLock(e)),
                     Err(TryLockError::WouldBlock) => {
                         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -432,5 +436,35 @@ impl Gate {
         Ok(Permit::Memory {
             _guard: lock.lock_owned().await,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+
+    use verona_model::id::{IdGen, SequentialIdGen};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn an_inherited_descriptor_cannot_delay_the_next_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = SequentialIdGen::new().next_id();
+        let gate = Gate {
+            root,
+            directory: Some(dir.path().to_owned()),
+        };
+        let permit = gate.acquire().await.unwrap();
+        let Permit::Disk { _lock: lock } = &permit else {
+            panic!("expected a file lock");
+        };
+        // Model a launch between fork and exec without depending on its timing.
+        let inherited = lock.file().try_clone().unwrap();
+        let next = File::open(dir.path().join(format!("{root}.budget-lock"))).unwrap();
+        assert!(matches!(next.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(permit);
+        next.try_lock().unwrap();
+        drop(inherited);
     }
 }

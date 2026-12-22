@@ -397,6 +397,7 @@ enum Ending {
 /// let rejected = Turn::error(ProviderError::Overloaded {
 ///     detail: ErrorDetail::new("busy"),
 ///     retry_after: None,
+///     should_retry: None,
 /// });
 /// # let _ = (thinking, calling, cut_short, rejected);
 /// ```
@@ -1614,6 +1615,7 @@ mod tests {
         let overloaded = ProviderError::Overloaded {
             detail: ErrorDetail::new("busy"),
             retry_after: Some(Duration::from_secs(2)),
+            should_retry: None,
         };
         let provider = one(Turn::error(overloaded.clone()));
         let events = events(&provider, &request()).await;

@@ -312,6 +312,31 @@ async fn each_api_error_maps_onto_the_taxonomy() {
 }
 
 #[tokio::test]
+async fn a_limit_with_should_retry_false_keeps_its_class_and_is_not_retryable() {
+    for (status, kind, variant) in [
+        (429, "rate_limit_error", "rate_limited"),
+        (529, "overloaded_error", "overloaded"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                api_error(status, kind, "no room", "req_final")
+                    .insert_header("retry-after", "7")
+                    .insert_header("x-should-retry", "false"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client_for(&server);
+
+        let error = only_error(collect(&client, hello(&client), api_key()).await);
+        assert_eq!(error.kind(), variant, "{status}");
+        assert_eq!(error.retry_after(), Some(Duration::from_secs(7)));
+        assert!(!error.is_retryable(), "{status}");
+    }
+}
+
+#[tokio::test]
 async fn a_proxy_error_page_maps_by_status() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

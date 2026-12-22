@@ -361,6 +361,7 @@ impl Pending {
         Ok(BuiltRequest {
             request,
             tool_variants: BTreeMap::new(),
+            edit_style: input.preamble.edit_style(&input.config.model),
             item_entries: entries,
             included_source_refs: refs,
             resume_points: vec![],

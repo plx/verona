@@ -7,6 +7,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
+use verona_config::lock::FileLock;
 
 // Compile only the source adapter, keeping the simulation and mock-server
 // dependencies of the testkit library out of normal CLI builds.
@@ -67,7 +68,7 @@ fn collect(path: &Path) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(path)?;
+    let file = options.open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -76,15 +77,13 @@ fn collect(path: &Path) -> Result<()> {
             "expected a private file"
         );
     }
-    append(&mut file, row.len() as u64, |file| file.write_all(&row))
+    append(file, row.len() as u64, |mut file| file.write_all(&row))
 }
 
-fn append(
-    file: &mut File,
-    size: u64,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
-) -> Result<()> {
+fn append(file: File, size: u64, write: impl FnOnce(&File) -> io::Result<()>) -> Result<()> {
     file.lock()?;
+    let lock = FileLock::new(file);
+    let mut file = lock.file();
     let mut prior = file.metadata()?.len();
     ensure!(prior <= FILE_LIMIT, "observation file full");
     if prior != 0 {
@@ -93,7 +92,7 @@ fn append(
         file.read_exact(&mut last)?;
         if last[0] != b'\n' {
             file.rewind()?;
-            let records = limited(&mut *file, FILE_LIMIT)?;
+            let records = limited(file, FILE_LIMIT)?;
             prior = adapter::committed(&records)?.len() as u64;
             file.set_len(prior)?;
         }
@@ -127,7 +126,7 @@ pub(crate) fn run(args: &ImportArgs, out: &mut impl Write) -> Result<()> {
         Operation::Export { file, notes } => {
             let log = File::open(file)?;
             log.lock_shared()?;
-            let records = limited(log, FILE_LIMIT)?;
+            let records = limited(FileLock::new(log).file(), FILE_LIMIT)?;
             let notes = notes
                 .as_ref()
                 .map(|p| limited(File::open(p)?, MIB))
@@ -143,6 +142,8 @@ pub(crate) fn run(args: &ImportArgs, out: &mut impl Write) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::TryLockError;
+
     use super::*;
 
     #[test]
@@ -150,12 +151,28 @@ mod tests {
         let mut file = tempfile::tempfile().unwrap();
         let original = b"committed\n";
         file.write_all(original).unwrap();
-        let result = append(&mut file, 12, |file| {
+        let result = append(file.try_clone().unwrap(), 12, |mut file| {
             file.write_all(b"partial")?;
             Err(io::Error::other("synthetic write failure"))
         });
         assert!(result.is_err());
         file.rewind().unwrap();
         assert_eq!(limited(file, MIB).unwrap(), original);
+    }
+
+    #[test]
+    fn an_inherited_descriptor_cannot_delay_the_next_append() {
+        let observations = tempfile::NamedTempFile::new().unwrap();
+        let file = observations.reopen().unwrap();
+        // Model a launch between fork and exec without depending on its timing.
+        let inherited = file.try_clone().unwrap();
+        let next = observations.reopen().unwrap();
+        append(file, 4, |mut file| {
+            assert!(matches!(next.try_lock(), Err(TryLockError::WouldBlock)));
+            file.write_all(b"row\n")
+        })
+        .unwrap();
+        next.try_lock().unwrap();
+        drop(inherited);
     }
 }

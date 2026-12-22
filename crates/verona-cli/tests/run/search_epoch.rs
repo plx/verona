@@ -19,7 +19,7 @@ const ASK: &str = "[[permissions.rules]]\neffect='ask'\ntool={name='web_search'}
 
 /// How a request offers `web_search`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Offer {
+pub(super) enum Offer {
     Absent,
     Local,
     Hosted,
@@ -28,14 +28,10 @@ enum Offer {
 /// What one request offered, and how many thinking blocks it replayed.
 type Sent = (Offer, usize);
 
-/// Removes what the prefix check does not compare: cache markers and the
-/// thinking blocks themselves.
+/// Removes what the prefix check does not compare: cache markers.
 fn compared(value: &mut Value) {
     match value {
-        Value::Array(items) => {
-            items.retain(|item| item["type"] != "thinking");
-            items.iter_mut().for_each(compared);
-        }
+        Value::Array(items) => items.iter_mut().for_each(compared),
         Value::Object(fields) => {
             fields.remove("cache_control");
             fields.values_mut().for_each(compared);
@@ -44,34 +40,40 @@ fn compared(value: &mut Value) {
     }
 }
 
-/// The signature of a thinking block that follows `messages` and the
-/// thinking block signed `previous`.
-fn signature(body: &Value, messages: &[Value], previous: Option<&str>) -> String {
-    let mut prefix = json!([body["system"], body["tools"], messages]);
+/// The signature of a thinking block that follows the content `before` it and
+/// the thinking block signed `previous`.
+fn signature(body: &Value, before: &[Value], previous: Option<&str>) -> String {
+    let mut prefix = json!([body["system"], body["tools"], before]);
     compared(&mut prefix);
     Blake3Digest::of(json!([prefix, previous]).to_string().as_bytes()).to_string()
 }
 
 /// Whether every replayed thinking block passes the check, and the signature
-/// for the next one.
-fn check(body: &Value) -> (bool, String) {
-    let messages = body["messages"].as_array().expect("messages");
+/// for the next one. A redacted block carries its signature in `data`.
+pub(super) fn check(body: &Value) -> (bool, String) {
     let mut valid = true;
+    let mut before = Vec::new();
     let mut previous = None;
-    for (at, message) in messages.iter().enumerate() {
+    for message in body["messages"].as_array().expect("messages") {
         for block in message["content"].as_array().expect("content blocks") {
-            if block["type"] == "thinking" {
-                let sent = block["signature"].as_str().expect("signature");
-                valid &= sent == signature(body, &messages[..at], previous);
-                previous = Some(sent);
-            }
+            let sent = match block["type"].as_str() {
+                Some("thinking") => &block["signature"],
+                Some("redacted_thinking") => &block["data"],
+                _ => {
+                    before.push(json!([message["role"], block]));
+                    continue;
+                }
+            };
+            let sent = sent.as_str().expect("signature");
+            valid &= sent == signature(body, &before, previous);
+            previous = Some(sent);
         }
     }
-    (valid, signature(body, messages, previous))
+    (valid, signature(body, &before, previous))
 }
 
 /// One answer: a call to the named tool, or the final text.
-type Step = Option<(&'static str, Value)>;
+pub(super) type Step = Option<(&'static str, Value)>;
 
 fn answer(step: usize, action: &Step, signature: Option<&str>) -> String {
     let (block, delta, reason) = match action {
@@ -95,7 +97,7 @@ fn answer(step: usize, action: &Step, signature: Option<&str>) -> String {
 
 /// Answers with `steps` in order, then with text. Each answer starts with a
 /// thinking block if `thinks`.
-async fn provider(thinks: bool, steps: Vec<Step>) -> MockServer {
+pub(super) async fn provider(thinks: bool, steps: Vec<Step>) -> MockServer {
     let server = MockServer::start().await;
     let next = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -120,32 +122,39 @@ async fn provider(thinks: bool, steps: Vec<Step>) -> MockServer {
     server
 }
 
+pub(super) fn offer(body: &Value) -> Offer {
+    match search_tools(body)[..] {
+        [] => Offer::Absent,
+        [tool] if tool["type"] == "web_search_20250305" => Offer::Hosted,
+        [_] => Offer::Local,
+        ref tools => panic!("several search tools: {tools:?}"),
+    }
+}
+
+/// How many thinking blocks a request replays.
+pub(super) fn thinking(body: &Value) -> usize {
+    body["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .flat_map(|message| message["content"].as_array().expect("content blocks"))
+        .filter(|block| block["type"] == "thinking")
+        .count()
+}
+
 async fn sent(server: &MockServer) -> Vec<Sent> {
     let requests = server.received_requests().await.expect("recorded requests");
     requests
         .iter()
         .map(|request| {
             let body: Value = request.body_json().expect("JSON request");
-            let offer = match search_tools(&body)[..] {
-                [] => Offer::Absent,
-                [tool] if tool["type"] == "web_search_20250305" => Offer::Hosted,
-                [_] => Offer::Local,
-                ref tools => panic!("several search tools: {tools:?}"),
-            };
-            let thinking = body["messages"]
-                .as_array()
-                .expect("messages")
-                .iter()
-                .flat_map(|message| message["content"].as_array().expect("content blocks"))
-                .filter(|block| block["type"] == "thinking")
-                .count();
-            (offer, thinking)
+            (offer(&body), thinking(&body))
         })
         .collect()
 }
 
 /// Why each epoch after the first started, with the bound entries it dropped.
-fn later_epochs(fixture: &Fixture, session: &str) -> Vec<(Value, usize)> {
+pub(super) fn later_epochs(fixture: &Fixture, session: &str) -> Vec<(Value, usize)> {
     super::super::session_events(fixture, session)
         .iter()
         .filter(|event| event.data["rebuild"].is_object())
@@ -157,7 +166,7 @@ fn later_epochs(fixture: &Fixture, session: &str) -> Vec<(Value, usize)> {
         .collect()
 }
 
-async fn resume(fixture: &Fixture, url: &str, session: &str) {
+pub(super) async fn resume(fixture: &Fixture, url: &str, session: &str) {
     let output = fixture
         .subcommand(url, "sessions")
         .args(["resume", session, "--prompt", "Continue.", "--json"])
@@ -168,7 +177,9 @@ async fn resume(fixture: &Fixture, url: &str, session: &str) {
 }
 
 /// Waits for the final text of a run.
-async fn finished<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(client: &mut Client<R, W>) {
+pub(super) async fn finished<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    client: &mut Client<R, W>,
+) {
     client
         .until(|n| {
             n["params"]["event"]["type"] == "invocation_finished"
@@ -179,18 +190,32 @@ async fn finished<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(client: &mut C
         .await;
 }
 
-async fn set_mode<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+pub(super) async fn set_mode<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     client: &mut Client<R, W>,
     id: u32,
     session: &Value,
     mode: &str,
 ) {
-    let control = json!({"kind":"permission_mode","mode":mode});
+    set_control(
+        client,
+        id,
+        session,
+        json!({"kind":"permission_mode","mode":mode}),
+    )
+    .await;
+}
+
+pub(super) async fn set_control<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    client: &mut Client<R, W>,
+    id: u32,
+    session: &Value,
+    control: Value,
+) {
     client
         .send(
             id,
             "session/set_control",
-            json!({"session":session,"command_id":format!("mode-{id}"),"control":control}),
+            json!({"session":session,"command_id":format!("control-{id}"),"control":control}),
         )
         .await;
     client.until(|frame| frame["id"] == id).await;

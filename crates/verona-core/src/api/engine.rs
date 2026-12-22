@@ -20,7 +20,6 @@ use crate::{
 use futures::FutureExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
     path::Path,
     sync::{
         Arc, Mutex, MutexGuard, Weak,
@@ -28,7 +27,7 @@ use std::{
     },
 };
 use tokio::sync::{oneshot, watch};
-use verona_config::load::Config;
+use verona_config::{load::Config, lock::FileLock};
 use verona_exec::env::Environment;
 use verona_model::{
     apply::Payload,
@@ -346,7 +345,7 @@ impl Engine {
                     .open(store.dir().join("session-start.lock"))
                     .map_err(storage)?;
                 file.lock().map_err(storage)?;
-                let _start = StartLock(file);
+                let _start = FileLock::new(file);
                 let mut existing = None;
                 for session in store.session_ids().map_err(storage)? {
                     let db =
@@ -648,35 +647,6 @@ impl Receipts {
 enum RunState {
     Running(Steering),
     Idle(Result<Option<RunOutcome>, ErrorInfo>),
-}
-
-/// The locked `session-start.lock`. Keep the same lock file in place across
-/// normal releases and crashes.
-#[derive(Debug)]
-struct StartLock(File);
-
-impl Drop for StartLock {
-    fn drop(&mut self) {
-        // A concurrent launch can inherit a duplicate before exec. Closing
-        // our file alone would then keep a finished start's lock alive.
-        let _ = self.0.unlock();
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn an_inherited_descriptor_cannot_delay_the_next_session_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let locked = || {
-        let file = File::create(dir.path().join("session-start.lock")).unwrap();
-        file.try_lock().map(|()| StartLock(file))
-    };
-    let first = locked().unwrap();
-    let inherited = first.0.try_clone().unwrap();
-    assert!(matches!(locked(), Err(std::fs::TryLockError::WouldBlock)));
-    drop(first);
-    locked().unwrap();
-    drop(inherited);
 }
 
 #[cfg(test)]

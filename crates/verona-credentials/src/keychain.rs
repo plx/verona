@@ -16,7 +16,7 @@ mod tests;
 
 use std::{io, path::PathBuf, sync::Arc};
 
-use verona_config::paths::StorageLayout;
+use verona_config::{lock::FileLock, paths::StorageLayout};
 
 use self::{files::Directory, native::Native};
 use verona_types::secret::{ExposeSecret, Secret};
@@ -166,10 +166,10 @@ impl CredentialStore {
     }
 
     /// Serializes a read/refresh/replace sequence for one credential across processes.
-    pub(crate) fn account_lock(&self, name: &CredentialName) -> Result<std::fs::File, StoreError> {
+    pub(crate) fn account_lock(&self, name: &CredentialName) -> Result<FileLock, StoreError> {
         let file = Directory::create(&self.directory)?.account_lock(name)?;
         file.lock()?;
-        Ok(file)
+        Ok(FileLock::new(file))
     }
 
     pub(crate) fn same_location(&self, other: &Self) -> bool {

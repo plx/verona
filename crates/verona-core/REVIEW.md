@@ -27,6 +27,9 @@ conversions to the client protocol.
   request bytes, source map, model config and transformations as objects and
   commits `invocation.prepared`, dispatch intent is committed before the
   request goes out, and a retry resends the frozen bytes (`src/retry.rs`).
+  A frozen request that offers hosted search is replaced once
+  `search_withdrawn` holds. That is checked before each send, and after each
+  command until the answer starts, because an adapter can queue a request.
   After a crash, `recovery::reconcile` records what may have happened in one
   commit and calls no model or tool. A frozen object is read through
   `controls::read_object`, which keeps missing, corrupt and undecodable apart.
@@ -69,8 +72,10 @@ conversions to the client protocol.
   recorded without one.
   ([spec 13.1](../../docs/spec/data-model.md))
 - A request replays provider-bound content only under the `web_search` offer
-  that the content was produced under. `src/scheduler/web_search.rs` keeps an
-  earlier offer, and starts a new epoch when that offer is no longer allowed.
+  and the edit tools that the content was produced under. `select_tools`
+  (`src/scheduler/web_search.rs`) keeps an earlier choice, and starts a new
+  epoch when that choice is no longer allowed or the content comes from two of
+  them. Any new choice of tools per request goes through it.
   A request is never prepared with hosted search in plan mode or against a
   rule.
   ([spec 4.3](../../docs/spec/data-model.md#43-epochs-and-the-preamble),

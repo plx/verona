@@ -106,6 +106,10 @@ dependencies for `verona-types` and for the two pure crates.
 - Use `verona_types::layout` for shared path components. Keep the Git
   remote suffix separate from the checkout marker. Codex and each
   Verona settings layer own their configuration filenames independently.
+- A path policy checks every hop of symbolic-link resolution: the path as
+  spelled, each link, where each one points and the final file. Drive the
+  one walk, `verona_types::links::LinkWalk`. Never check only the two ends,
+  and never follow links by hand (#869).
 - Ids that the data-model spec names come from `verona_model::id`. Other
   shared vocabulary comes from `verona-types`, whose crate documentation
   describes the two kinds of string newtype: tagging names and validated
@@ -127,8 +131,10 @@ dependencies for `verona-types` and for the two pure crates.
   [glossary's conversions](GLOSSARY.md#tokens)
   for whole requests and differences. Keep raw wire integers at the
   boundary. Convert on input and check narrowing on output.
-  #939 covers spill counts and #969 covers role context limits and
-  Gemini cap checks.
+- Put each `VERONA_*` variable that production code reads directly or sets
+  for a child process in `RESERVED_ENV_VARS`
+  (`crates/verona-config/src/layer.rs`). The configuration loader takes any
+  other `VERONA_*` name for a setting.
 - Convert a wire mirror in one place whose match names every variant, not
   field by field: a `From` impl where the orphan rule allows one, otherwise
   one function in the crate that converts.
