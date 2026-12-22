@@ -192,6 +192,14 @@ impl AgentLoop {
     }
 }
 
+/// How one step of a wait ended.
+pub(crate) enum Waited<T> {
+    /// The future finished.
+    Done(T),
+    /// A command was applied. The caller can wait again.
+    Command,
+}
+
 impl RunInput {
     pub(crate) fn stop_for_budget(&mut self, reason: crate::budgets::BudgetStop) {
         self.interrupted = true;
@@ -236,6 +244,21 @@ impl RunInput {
     ) -> Option<T> {
         tokio::pin!(future);
         loop {
+            if let Waited::Done(value) = self.step(session, invocation, &mut future).await? {
+                return Some(value);
+            }
+        }
+    }
+
+    /// As [`Self::wait`], but also returns after a command, so that the caller
+    /// can look at what it changed.
+    pub(crate) async fn step<T>(
+        &mut self,
+        session: &mut Session,
+        invocation: Option<InvocationId>,
+        mut future: impl Future<Output = T> + Unpin,
+    ) -> Option<Waited<T>> {
+        loop {
             self.tick_budget(session);
             if self.interrupted {
                 return None;
@@ -244,9 +267,9 @@ impl RunInput {
                 () = self.budget_timers.wait() => {},
                 Some(command) = self.commands.recv() => {
                     self.apply(session, invocation, command);
-                    if self.interrupted { return None; }
+                    return (!self.interrupted).then_some(Waited::Command);
                 }
-                value = &mut future => return Some(value),
+                value = &mut future => return Some(Waited::Done(value)),
             }
         }
     }

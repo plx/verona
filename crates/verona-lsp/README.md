@@ -64,6 +64,17 @@ Verona checks the `lsp` and `read` rules for the requested file. It filters retu
 
 Source files must be UTF-8 and at most 2 MiB. Queries have a 30-second deadline. Lists report truncation beyond 200 items. Oversized edits and results above 128 KiB fail without returning a partial edit.
 
+When the server cannot answer, the model learns only that it was unavailable or did not support the request, or that the query timed out. Verona also logs one warning, `the language server failed a symbol query`. Check its `failure` field to decide what to do.
+
+- For `server_executable_missing`, install the server or check its command and search path.
+- For `server_unavailable`, check that the command runs on its own.
+- For `server_disconnected`, check why the server exited. It may print the reason to its standard error.
+- For `server_protocol_error`, check that the command and its arguments start a language server on stdio. Verona could not use something the server sent.
+- For `timeout`, check whether the server is still indexing the workspace, then ask again.
+- For `request_rejected`, check whether the server supports the operation. It answered with an error.
+
+The warning omits the path, the symbol and the server's own text.
+
 ## Feedback after edits
 
 Enable diagnostics in your user settings, or in the project settings of a checkout you have trusted, as for server commands. An untrusted checkout cannot change them. The default mode is `off`.

@@ -15,6 +15,7 @@ mod refusal;
 mod scripts;
 mod skills;
 mod spill_reader;
+mod symbol_failure;
 mod tool_search;
 mod web_search;
 mod web_summary;
@@ -23,7 +24,7 @@ mod patch;
 
 pub(crate) use skills::install_skill_tool;
 pub(crate) use spill_reader::install_spill_reader;
-pub(crate) use web_search::{ChangedOffer, SentOffers};
+pub(crate) use web_search::{SearchChange, SentOffers};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -147,6 +148,9 @@ pub enum ScheduleError {
     /// The diagnostics notice template could not be rendered.
     #[error("could not render diagnostic notice")]
     DiagnosticNotice(#[source] verona_prompt::template::TemplateError),
+    /// The notice that ends a paused hosted search could not be rendered.
+    #[error("could not render web search notice")]
+    SearchNotice(#[source] verona_prompt::template::TemplateError),
     /// A permission rule could not be compiled.
     #[error(transparent)]
     Rules(#[from] MatcherError),
@@ -1900,7 +1904,10 @@ fn tool_outcome(op: &Pending<'_>, value: Result<ToolResult, ToolError>) -> (Tool
         }
         Ok(result) => (result, End::Known),
         Err(ToolError::Cancelled) => (ToolError::Cancelled.into_result(), End::Cancelled),
-        Err(error) => (error.into_result(), End::Known),
+        Err(error) => {
+            symbol_failure::log(&error);
+            (error.into_result(), End::Known)
+        }
     }
 }
 

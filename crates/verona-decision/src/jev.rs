@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, time::Duration};
 use async_trait::async_trait;
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use tokio::time::{Instant, timeout_at};
-use verona_config::{load::Config, schema::DECISION};
+use verona_config::load::{Config, ConfigError};
 use verona_credentials::resolve::{CredentialResolver, EnvSource};
 use verona_provider::{
     adapter::Credentials,
@@ -21,7 +21,7 @@ use verona_types::{Millis, Usd};
 use crate::{
     answer::DecisionAnswer,
     backend::{DecisionBackend, DecisionError, DecisionResponse, DecisionUsage},
-    local::DecisionSection,
+    local::host_section,
     question::{DecisionQuestion, DecisionState, QuestionKind},
     system_one::{self, unique},
 };
@@ -50,12 +50,25 @@ impl Default for JevConfig {
     }
 }
 
+impl JevConfig {
+    /// The `[decision.jev]` settings, when a host layer supplies them. This
+    /// resolves no credential, so an offline check can call it too.
+    ///
+    /// # Errors
+    ///
+    /// Reports an unknown key or a value of the wrong type.
+    pub fn from_config(config: &Config) -> Result<Option<Self>, ConfigError> {
+        let section = host_section::<IgnoredAny, Self>(config, "jev")?;
+        Ok(section.and_then(|section| section.jev))
+    }
+}
+
 /// Failure constructing a Jev backend from host settings.
 #[derive(Debug, thiserror::Error)]
 pub enum JevError {
     /// Invalid settings.
     #[error(transparent)]
-    Config(#[from] verona_config::load::ConfigError),
+    Config(#[from] ConfigError),
     /// The host supplied no usable OpenRouter key.
     #[error("OpenRouter credential unavailable")]
     Credential,
@@ -122,10 +135,7 @@ impl JevBackend {
         config: &Config,
         credentials: &CredentialResolver<E>,
     ) -> Result<Option<Self>, JevError> {
-        let section = config
-            .host_settings()?
-            .section::<DecisionSection<IgnoredAny, IgnoredAny, JevConfig>>(&DECISION)?;
-        let Some(settings) = section.and_then(|s| s.jev) else {
+        let Some(settings) = JevConfig::from_config(config)? else {
             return Ok(None);
         };
         let key = credentials

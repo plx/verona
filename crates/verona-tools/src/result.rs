@@ -9,6 +9,9 @@
 //! with the error flag set: the model sees every failure as a tool result,
 //! never as a broken protocol.
 
+use std::error::Error;
+use std::ops::Deref;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -230,11 +233,44 @@ impl From<ToolError> for ToolResult {
     }
 }
 
+/// The failure behind a [`ToolError`], kept for the host.
+///
+/// It dereferences to the failure, so `source()` on the [`ToolError`] returns
+/// the original error and the host can downcast it. Two causes are equal only
+/// when they are the same failure, because an arbitrary error has no equality
+/// of its own.
+#[derive(Clone, Debug)]
+pub struct ErrorCause(Arc<dyn Error + Send + Sync>);
+
+impl ErrorCause {
+    fn new(cause: impl Error + Send + Sync + 'static) -> Self {
+        Self(Arc::new(cause))
+    }
+}
+
+impl Deref for ErrorCause {
+    type Target = dyn Error + Send + Sync;
+
+    fn deref(&self) -> &Self::Target {
+        &*self.0
+    }
+}
+
+impl PartialEq for ErrorCause {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ErrorCause {}
+
 /// Why a tool call could not run to completion.
 ///
 /// Every variant lowers to a model-visible result with the error flag set,
 /// through [`ToolError::into_result`] or `From<ToolError> for ToolResult`.
-/// The `Display` text is the same text the model sees.
+/// The `Display` text is the same text the model sees. The `source()` is for
+/// the host only, because it can hold text that the model must not see. A tool
+/// puts a cause that the model should see in the message.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ToolError {
     /// The arguments did not fit the tool's input.
@@ -254,6 +290,8 @@ pub enum ToolError {
     Timeout {
         /// The limit that was reached.
         after: Duration,
+        /// What the call was waiting for, if the tool reports it.
+        source: Option<ErrorCause>,
     },
     /// The call was cancelled before it finished.
     #[error("The tool call was cancelled before it finished.")]
@@ -263,6 +301,8 @@ pub enum ToolError {
     Failed {
         /// What went wrong, written for the model.
         message: String,
+        /// The failure that the message leaves out, if the tool reports it.
+        source: Option<ErrorCause>,
     },
 }
 
@@ -286,7 +326,19 @@ impl ToolError {
     /// A [`Timeout`](Self::Timeout) error.
     #[must_use]
     pub const fn timeout(after: Duration) -> Self {
-        Self::Timeout { after }
+        Self::Timeout {
+            after,
+            source: None,
+        }
+    }
+
+    /// A [`Timeout`](Self::Timeout) error that keeps `cause` as its source.
+    #[must_use]
+    pub fn timeout_with_cause(after: Duration, cause: impl Error + Send + Sync + 'static) -> Self {
+        Self::Timeout {
+            after,
+            source: Some(ErrorCause::new(cause)),
+        }
     }
 
     /// A [`Failed`](Self::Failed) error.
@@ -294,11 +346,24 @@ impl ToolError {
     pub fn failed(message: impl Into<String>) -> Self {
         Self::Failed {
             message: message.into(),
+            source: None,
+        }
+    }
+
+    /// A [`Failed`](Self::Failed) error that keeps `cause` as its source.
+    #[must_use]
+    pub fn failed_with_cause(
+        message: impl Into<String>,
+        cause: impl Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::Failed {
+            message: message.into(),
+            source: Some(ErrorCause::new(cause)),
         }
     }
 
     /// Lowers the error to the result the model sees: one text block with
-    /// the error's message, and the error flag set.
+    /// the error's message, and the error flag set. The source is left out.
     #[must_use]
     pub fn into_result(self) -> ToolResult {
         ToolResult::error(self.to_string())
@@ -339,6 +404,33 @@ mod tests {
             assert_eq!(result.structured, None);
             assert_eq!(result.rendering, None);
         }
+    }
+
+    #[test]
+    fn a_cause_is_the_source_and_stays_out_of_the_models_result() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("private detail")]
+        struct Cause;
+
+        for (error, expected) in [
+            (
+                ToolError::failed_with_cause("no answer", Cause),
+                "no answer",
+            ),
+            (
+                ToolError::timeout_with_cause(Duration::from_secs(30), Cause),
+                "The tool call timed out after 30s.",
+            ),
+        ] {
+            let source = error.source().expect("the cause");
+            assert!(source.is::<Cause>(), "{source:?}");
+            assert_eq!(error, error.clone());
+            assert_eq!(error.into_result(), ToolResult::error(expected));
+        }
+        let failed = || ToolError::failed_with_cause("no answer", Cause);
+        assert_ne!(failed(), failed());
+        assert_ne!(failed(), ToolError::failed("no answer"));
+        assert!(ToolError::failed("no answer").source().is_none());
     }
 
     #[test]

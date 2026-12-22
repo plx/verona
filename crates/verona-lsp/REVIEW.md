@@ -38,11 +38,11 @@ to `verona-lsp`.
   `src/registry.rs`). `Definition` and `ClientOptions` have a hand-written
   `Debug` that leaves the three out. `RegistryError::Invalid` quotes only
   a server's name or a file extension.
-- The model may see a generic "unavailable", but the cause is not lost. Today
-  the symbol tool drops the client and manager errors with `map_err(|_| ..)`,
-  and the crate logs nothing; #791 files the follow-up. Diagnostics return
-  the cause as a `CollectionError`. A diagnostics failure leaves the edit
-  result intact.
+- The model may see a generic "unavailable", but the cause is not lost.
+  Edit diagnostics return a `CollectionError`, and the symbol tool's
+  `ToolError` has the `ManagerError` as its source. `verona-core` logs only a
+  category for each, never server text or a path. A diagnostics failure
+  leaves the edit result intact.
 - A change to the client or the server protocol runs the clangd test,
   which is `#[ignore]`d and runs only in CI:
   `cargo test -p verona-lsp --locked --test client -- --ignored`.
