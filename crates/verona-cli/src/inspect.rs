@@ -16,12 +16,14 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
-use verona_content::item::Item;
-use verona_core::api::ScopeTextOrigins;
-use verona_core::prepare::{FrozenModelConfig, RequestCosts};
+use verona_content::item::{Item, Role};
+use verona_core::api::{PreviewError, ScopeTextOrigins, entry_costs};
+use verona_core::prepare::{FrozenModelConfig, PrepareError, RequestCosts};
+use verona_core::session::track_epoch;
 use verona_model::{
     entry::{ContextEntry, EntryBody},
-    id::{AttemptId, InvocationId, ObjectRef, ProjectionId, RevisionId, SessionId},
+    epoch::Epoch,
+    id::{AttemptId, EntryId, InvocationId, ObjectRef, ProjectionId, RevisionId, SessionId},
     invocation::InvocationRecord,
     outcome::Outcome,
     scope::ScopeAttempt,
@@ -36,7 +38,7 @@ use verona_store::{
     schema::StoreOptions,
 };
 use verona_tokens::estimator::{EstimatorRegistry, TokenEstimator};
-use verona_types::MediaType;
+use verona_types::{BaselineTokens, MediaType};
 
 /// Arguments shared by the inspector's views.
 #[derive(Debug, Args)]
@@ -161,8 +163,8 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
             show_invocation(out, args.json, session, &record, &objects)
         }
         View::Context { revision } => {
-            let (state, origins) = scope_history(project, *first, revision)?;
-            show_context(out, args.json, *first, &state, &origins, &objects)
+            let history = scope_history(project, *first, revision)?;
+            show_context(out, args.json, *first, &history, &objects)
         }
         View::Diff(target) => diff::show(out, args.json, target, project, &sessions, &objects),
         View::Cache => cache::show(out, args.json, project, *first, &objects),
@@ -174,7 +176,7 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
         }
         View::Transitions => transitions::show(out, args.json, project, *first),
         View::Scopes => {
-            let (state, origins) = scope_history(project, *first, None)?;
+            let History { state, origins, .. } = scope_history(project, *first, None)?;
             show_scopes(out, args.json, *first, &state, &origins, &objects)
         }
     }
@@ -250,16 +252,25 @@ pub(super) fn state_at(
     replay_through(project, id, revision, |_, _| {})
 }
 
-fn scope_history(
-    project: &Path,
-    id: SessionId,
-    revision: Option<RevisionId>,
-) -> Result<(SessionState, ScopeTextOrigins)> {
+/// A replayed state, and what its events record beyond it.
+struct History {
+    state: SessionState,
+    origins: ScopeTextOrigins,
+    epoch: Option<Epoch>,
+}
+
+fn scope_history(project: &Path, id: SessionId, revision: Option<RevisionId>) -> Result<History> {
     let mut origins = ScopeTextOrigins::default();
+    let mut epoch = None;
     let state = replay_through(project, id, revision, |state, event| {
         origins.observe(state, event);
+        track_epoch(&mut epoch, event);
     })?;
-    Ok((state, origins))
+    Ok(History {
+        state,
+        origins,
+        epoch,
+    })
 }
 
 fn replay_through(
@@ -293,7 +304,7 @@ fn object(root: &Path, reference: ObjectRef) -> Result<Object> {
 
 // Scope tools and repair checks store JSON strings for goals and narratives
 // and a canonical user Item for a projection. Other writers can use plain text.
-// Preserve the stored form for both JSON inspection and accounting (#632).
+// Preserve the stored form for JSON inspection (#632).
 struct ScopeText {
     raw: String,
     media_type: MediaType,
@@ -458,29 +469,30 @@ struct ContextRow<'a> {
     content: Option<Value>,
 }
 
+/// One row of the context view. `costs` holds what preparation counts for
+/// each entry. Without it, the row counts the stored content as one message.
 fn context_row<'a>(
     entry: &'a ContextEntry,
-    state: &SessionState,
-    origins: &ScopeTextOrigins,
+    history: &History,
+    costs: Option<&BTreeMap<EntryId, BaselineTokens>>,
     objects: &Path,
     estimator: &dyn TokenEstimator,
     json_output: bool,
 ) -> Result<ContextRow<'a>> {
-    let (cost, content) = match &entry.body {
+    let (stored, content) = match &entry.body {
         EntryBody::Content { content_ref, .. } => {
             let item: Item = serde_json::from_slice(&object(objects, *content_ref)?.bytes)
                 .with_context(|| format!("decoding content of entry {}", entry.id()))?;
-            (
-                RequestCosts::item_tokens(&item, estimator).get(),
-                Some(serde_json::to_value(item)?),
-            )
+            let content = serde_json::to_value(&item)?;
+            (Some(item), Some(content))
         }
         EntryBody::ScopeResult {
             outcome_id,
             projection_id,
             ..
         } => {
-            let outcome = state
+            let outcome = history
+                .state
                 .context
                 .outcome(*outcome_id)
                 .with_context(|| format!("missing outcome {outcome_id}"))?;
@@ -493,13 +505,13 @@ fn context_row<'a>(
                 Some(r) => {
                     let text = ScopeText::read(objects, r)?;
                     (
-                        estimator.count_text(&text.raw).tokens.get(),
+                        Some(Item::text(Role::User, text.raw.clone())),
                         Some(Value::String(text.render(json_output, || {
-                            origins.projection(outcome, projection)
+                            history.origins.projection(outcome, projection)
                         }))),
                     )
                 }
-                None => (0, None),
+                None => (None, None),
             }
         }
         EntryBody::Capability {
@@ -513,16 +525,18 @@ fn context_row<'a>(
             )
             .with_context(|| format!("decoding capability of entry {}", entry.id()))?
             .item;
-            (
-                RequestCosts::item_tokens(&item, estimator).get(),
-                Some(serde_json::to_value(item)?),
-            )
+            let content = serde_json::to_value(&item)?;
+            (Some(item), Some(content))
         }
-        EntryBody::ScopeOpen { .. } | EntryBody::ScopeSuccession { .. } => (0, None),
+        EntryBody::ScopeOpen { .. } | EntryBody::ScopeSuccession { .. } => (None, None),
+    };
+    let cost = match costs {
+        Some(costs) => costs.get(&entry.id()).copied(),
+        None => stored.map(|item| RequestCosts::item_tokens(&item, estimator)),
     };
     Ok(ContextRow {
         entry,
-        estimated_tokens: cost,
+        estimated_tokens: cost.unwrap_or_default().get(),
         content,
     })
 }
@@ -531,28 +545,56 @@ fn show_context(
     out: &mut impl Write,
     json_output: bool,
     session: SessionId,
-    state: &SessionState,
-    origins: &ScopeTextOrigins,
+    history: &History,
     objects: &Path,
 ) -> Result<()> {
+    let state = &history.state;
     let registry = EstimatorRegistry::default();
-    let estimator = state
+    let latest = state
         .invocations
         .records()
         .filter(|r| r.model_received() && Some(r.input.epoch_id) == state.epoch_id)
         .max_by_key(|r| r.input.observed_through_seq)
         .and_then(|record| {
             let frozen = object(objects, record.input.model_config_ref).ok()?;
-            let config: FrozenModelConfig = serde_json::from_slice(&frozen.bytes).ok()?;
-            Some(registry.estimator_for(&record.input.adapter_id, config.config.model.as_str()))
-        })
-        .unwrap_or_else(|| registry.fallback().clone());
+            let frozen: FrozenModelConfig = serde_json::from_slice(&frozen.bytes).ok()?;
+            Some((&record.input, frozen.config))
+        });
+    let latest = latest.as_ref().map(|(input, config)| (*input, config));
+    let estimator = latest.map_or_else(
+        || registry.fallback().clone(),
+        |(input, config)| registry.estimator_for(&input.adapter_id, config.model.as_str()),
+    );
+    let store = FsObjectStore::existing(objects);
+    let costs = history
+        .epoch
+        .as_ref()
+        .map(|epoch| entry_costs(&store, state, epoch, latest, estimator.as_ref()))
+        .transpose();
+    let costs = match costs {
+        Ok(costs) => costs,
+        // A host can record a result that no request can carry, such as a
+        // plain-text projection. The entries are still worth reading, so
+        // count what is stored. An object that a shown entry is missing still
+        // fails below, when its row reads it.
+        Err(PreviewError::Prepare(PrepareError::Materialize { .. })) => None,
+        Err(error) => return Err(error).context("counting the entries"),
+    };
     let entries = state
         .context
         .head()
         .into_iter()
         .flat_map(|p| p.entries())
-        .map(|e| context_row(e, state, origins, objects, estimator.as_ref(), json_output))
+        .map(|e| {
+            context_row(
+                e,
+                history,
+                costs.as_ref(),
+                objects,
+                estimator.as_ref(),
+                json_output,
+            )
+        })
         .collect::<Result<Vec<_>>>()?;
     let total = entries
         .iter()
@@ -737,7 +779,6 @@ fn show_scopes(
 mod scope_text_tests {
     use super::*;
     use proptest::prelude::*;
-    use verona_content::item::Role;
 
     fn stored(raw: &str, media_type: MediaType) -> ScopeText {
         ScopeText {
