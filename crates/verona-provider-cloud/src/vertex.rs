@@ -29,6 +29,17 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! # Errors
+//!
+//! A rejected request with status 400 whose message says that the prompt is
+//! too long, or that the input tokens exceed the limit, is
+//! [`ContextTooLong`](ProviderError::ContextTooLong). Any other status takes
+//! the [shared default](verona_provider::error#status-mapping). A 413 has no
+//! meaning of its own: Google's
+//! [error reference](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/model-reference/api-errors)
+//! does not list it. An error inside a stream maps as the publisher's own
+//! adapter maps it.
 
 mod endpoint;
 mod protocol;

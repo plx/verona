@@ -19,7 +19,7 @@ use verona_content::{
 use verona_provider::{
     adapter::Change,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
-    http::ProxyConfig,
+    http::{HttpError, HttpStatusError, ProxyConfig},
     request::{Provenance, RequestItem, ToolDefinition, ToolLoad},
 };
 use verona_types::secret::Secret;
@@ -700,6 +700,45 @@ async fn failures_preserve_retry_information_without_echoing_or_retrying() {
         }
     }
     assert_eq!(server.received_requests().await.expect("traffic").len(), 2);
+}
+
+#[test]
+fn a_rejection_takes_the_shared_default_for_its_status() {
+    // The message would be too long a prompt, but only with status 400.
+    let body = json!({"error":{"message":"prompt is too long: private"}}).to_string();
+    let retry_after = Some(Duration::from_secs(3));
+    for code in (300..=599).filter(|code| *code != 400) {
+        for should_retry in [None, Some(true), Some(false)] {
+            let status = http::StatusCode::from_u16(code).unwrap();
+            let error = protocol::http(HttpError::Status(Box::new(HttpStatusError {
+                status,
+                headers: HeaderMap::new(),
+                request_id: Some("req-001".into()),
+                retry_after,
+                should_retry,
+                body: body.clone(),
+            })));
+            let detail = ErrorDetail {
+                request_id: Some("req-001".into()),
+                ..ErrorDetail::new("Vertex request failed")
+            };
+            let expected = ProviderError::from_status(status, detail, retry_after, should_retry);
+            assert_eq!(error, expected, "{code} {should_retry:?}");
+        }
+    }
+}
+
+#[test]
+fn transport_failures_keep_the_request_id_and_a_fixed_message() {
+    let error = protocol::http(HttpError::IdleTimeout {
+        after: Duration::from_secs(3),
+        request_id: Some("req-001".into()),
+    });
+    let detail = ErrorDetail {
+        request_id: Some("req-001".into()),
+        ..ErrorDetail::new("Vertex transport failed")
+    };
+    assert_eq!(error, ProviderError::Network(detail));
 }
 
 #[derive(Debug)]

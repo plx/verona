@@ -25,8 +25,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `crates/verona-provider-compat/src/gemini.rs` for native Google
   capabilities and lowering, including function responses. Keep the
   original inline media profile for unknown models and for Vertex.
-- Status fallbacks come from `verona-provider`. Today `chat::http_error` and
-  `gemini::error::response` keep their own tables (#748).
+- Status fallbacks and malformed-stream errors come from `verona-provider`.
 - A change in lowered bytes bumps that adapter's version, including
   `open-responses-v1` when OpenAI's `lower_for` changes. Bump
   `gemini::ADAPTER_VERSION` for native Google and

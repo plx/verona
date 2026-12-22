@@ -51,9 +51,6 @@ use verona_types::{
     SummaryPartIndex,
 };
 
-/// Error code used when a known Responses event violates the wire protocol.
-pub const MALFORMED_STREAM: &str = "malformed_stream";
-
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
 enum Phase {
     #[default]
@@ -238,7 +235,7 @@ impl StreamDecoder {
         }
     }
     fn malformed(&self, message: impl Into<String>) -> ProviderError {
-        ProviderError::Server(self.detail(message, Some(MALFORMED_STREAM)))
+        ProviderError::malformed_stream(message, self.request_id.clone())
     }
 
     fn frame(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {

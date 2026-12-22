@@ -224,6 +224,24 @@ When the provider limits the total media in a request, Verona reserves space for
 
 For Jupyter notebooks, `offset` and `limit` select cells. The tool returns source and recorded outputs in file order, including stream text, errors, display results and PNG or JPEG images. Each read includes up to 20 image previews within a shared 3.5 MB budget. When images are omitted, the result gives the count and includes their plain-text captions when available. Notebook reads support nbformat 3 and 4. They display saved results without executing cells.
 
+### Provider errors and retries
+
+When a provider rejects a model request, Verona looks first for an error code it knows in the response. Without one, the HTTP status decides how the error is reported and whether Verona sends the request again:
+
+| Status | Reported as | Retried |
+| --- | --- | --- |
+| 401, 403 | Authentication error | No |
+| 408 | Network error | Yes |
+| 429 | Rate limit | Yes |
+| 503, 529 | Provider overloaded | Yes |
+| 409, 500, 502, 504 and any other 5xx | Provider error | Yes |
+| 501, 505 | Invalid request | No |
+| 400, 404, 413 and any other status | Invalid request | No |
+
+These rules are the same for every provider. An `x-should-retry: true` or `x-should-retry: false` response header replaces the Retried column, except for 401 and 403, which are never retried. A failed connection, a timeout or a response stream that breaks its protocol is also retried. Verona makes at most three attempts for one request. If a rate limit or an overload names a delay, Verona waits that long, or gives up when the delay is over 60 seconds. It does not retry once part of the answer has arrived.
+
+A known error code can change the result. For example, OpenAI reports a spent quota with status 429, and Verona does not retry it. The source documents the [shared rules](../crates/verona-provider/src/error.rs) and the codes for [Anthropic](../crates/verona-provider-anthropic/src/error.rs), [OpenAI, Azure and Open Responses](../crates/verona-provider-openai/src/error.rs), [Chat Completions](../crates/verona-provider-compat/src/chat.rs), [Gemini](../crates/verona-provider-compat/src/gemini.rs), [Vertex](../crates/verona-provider-cloud/src/vertex.rs) and [Bedrock](../crates/verona-provider-cloud/src/bedrock.rs). When the retries run out, a role can [move to another provider](roles.md#runtime-provider-health).
+
 ### Diagnose provider requests
 
 Set `VERONA_LOG=verona_provider=debug,verona_provider_anthropic=debug`
