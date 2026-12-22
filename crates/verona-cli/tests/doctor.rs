@@ -1251,19 +1251,28 @@ fn the_report_says_which_model_catalog_is_in_use_and_when_to_refresh_it() {
     let home = setup.root.join("store");
     let feed = saved_catalog::feed_without("anthropic", "claude-opus-5-6").to_string();
     let newer_main = "[providers.anthropic.roles.main]\nmodel = 'claude-opus-5-6'\n";
-    saved_catalog::save(&home, &feed, saved_catalog::OLDER);
-    let checks = doctor(newer_main, 0);
-    let catalog = check(&checks, "catalog");
-    assert_eq!(catalog["status"], "warning");
-    assert_eq!(
-        catalog["message"],
-        format!("{bundled} Passed over the saved one: older than the bundled one.")
-    );
-    assert_eq!(
-        catalog["fix"],
-        "Run `verona models refresh` to replace the saved catalog."
-    );
-    assert_eq!(check(&checks, "role.main")["status"], "ok");
+    for (text, at, reason) in [
+        (&*feed, saved_catalog::OLDER, "older than the bundled one."),
+        (
+            "{",
+            verona_catalog::snapshot::SNAPSHOT_CHANGED,
+            "catalog JSON is invalid: EOF while parsing an object at line 1 column 1.",
+        ),
+    ] {
+        saved_catalog::save(&home, text, at);
+        let checks = doctor(newer_main, 0);
+        let catalog = check(&checks, "catalog");
+        assert_eq!(catalog["status"], "warning");
+        assert_eq!(
+            catalog["message"],
+            format!("{bundled} Passed over the saved one: {reason}")
+        );
+        assert_eq!(
+            catalog["fix"],
+            "Run `verona models refresh` to replace the saved catalog."
+        );
+        assert_eq!(check(&checks, "role.main")["status"], "ok");
+    }
 
     saved_catalog::save(&home, &feed, verona_catalog::snapshot::SNAPSHOT_CHANGED);
     let checks = doctor(newer_main, 1);

@@ -59,7 +59,8 @@ enum View {
     },
     /// Fetch and validate the latest model catalog, keeping the previous copy on failure.
     Refresh {
-        /// Skip the fetch when a valid cache is younger than this many seconds.
+        /// Skip the fetch when the saved catalog is valid, younger than this many
+        /// seconds and no older than the bundled one.
         #[arg(long, value_name = "SECONDS")]
         if_older_than: Option<u64>,
         /// Fetch this models.dev-compatible URL.
