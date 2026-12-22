@@ -187,7 +187,7 @@ server. Supply an HTTP or HTTPS URL without a user name or password.
 Queries and fragments are allowed. A rejected URL reports the setting
 and the failed rule without printing the value.
 
-Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables and `VERONA_LOG_PRIVATE` from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. Use `url` for a Streamable HTTP endpoint. Verona allows 10 seconds to connect to a Streamable HTTP server, identifies itself with a `verona/<version>` user agent and does not follow redirects.
+Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables and `VERONA_LOG_PRIVATE` from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. A NUL byte in the `command` or `args` of an enabled server rejects the declaration, with an error that names the server and the field and leaves out the value. Use `url` for a Streamable HTTP endpoint. Verona allows 10 seconds to connect to a Streamable HTTP server, identifies itself with a `verona/<version>` user agent and does not follow redirects.
 
 ```toml
 [mcp.servers.notes]
