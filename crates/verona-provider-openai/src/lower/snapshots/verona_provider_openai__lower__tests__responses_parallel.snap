@@ -21,7 +21,7 @@ expression: body
       "content": [
         {
           "text": "Reading.",
-          "type": "input_text"
+          "type": "output_text"
         }
       ],
       "role": "assistant",

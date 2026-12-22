@@ -394,7 +394,7 @@ back here. A crate with no specific risks says so in one line.
 - [`verona-cli`](crates/verona-cli/REVIEW.md): host-only and trusted
   settings, one secret list, stdout for frames, `anyhow` and error chains,
   exit codes and JSON status, argument parsing, doctor through library
-  parsers, one runtime.
+  parsers, one runtime, Ctrl-C while a command starts.
 - [`verona-acp`](crates/verona-acp/REVIEW.md): editor cannot widen a
   session, MCP declarations, fail-closed permissions, responsive reader
   loop, text shown once, wildcard arms and inputs, tool call ids and kinds,

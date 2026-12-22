@@ -27,6 +27,8 @@ use verona_types::{BilledTokens, ReasoningEffort};
 use super::{Anthropic, Check, Failure, Gemini, INPUT, Jev, OUTPUT, OpenAi, Provider, Subq};
 
 const PROMPTS: [&str; 2] = ["Reply with the word red.", "Reply with the word blue."];
+/// An answer to the first prompt.
+const ANSWER: &str = "red";
 
 pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Check {
     let origin = format!("http://127.0.0.1:{port}");
@@ -54,6 +56,14 @@ pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Chec
         Subq | Jev => return decisions(provider, port, case).await,
     };
     let mut request = CanonicalRequest::new(provider.model());
+    // OpenAI's second request is the second turn of a session. The API checks
+    // the type of an earlier answer's text (#1260).
+    if provider == OpenAi && case == 1 {
+        request.items = vec![
+            RequestItem::new("earlier", Item::text(Role::User, PROMPTS[0])),
+            RequestItem::new("answer", Item::text(Role::Assistant, ANSWER)),
+        ];
+    }
     request.items.push(RequestItem::new(
         "probe",
         Item::text(Role::User, PROMPTS[case]),

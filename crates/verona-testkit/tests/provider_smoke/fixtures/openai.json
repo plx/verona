@@ -51,7 +51,7 @@
               "text/event-stream"
             ]
           ],
-          "body": "{\"model\":\"gpt-5.4-nano-2026-03-17\",\"stream\":true,\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"input\":[{\"content\":[{\"text\":\"Reply with the word blue.\",\"type\":\"input_text\"}],\"role\":\"user\",\"type\":\"message\"}],\"max_output_tokens\":128,\"reasoning\":{\"effort\":\"none\"}}"
+          "body": "{\"model\":\"gpt-5.4-nano-2026-03-17\",\"stream\":true,\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"input\":[{\"content\":[{\"text\":\"Reply with the word red.\",\"type\":\"input_text\"}],\"role\":\"user\",\"type\":\"message\"},{\"content\":[{\"text\":\"red\",\"type\":\"output_text\"}],\"role\":\"assistant\",\"type\":\"message\"},{\"content\":[{\"text\":\"Reply with the word blue.\",\"type\":\"input_text\"}],\"role\":\"user\",\"type\":\"message\"}],\"max_output_tokens\":128,\"reasoning\":{\"effort\":\"none\"}}"
         },
         "response": {
           "status": 200,
