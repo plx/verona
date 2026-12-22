@@ -1210,14 +1210,8 @@ impl<'a> Lowering<'a> {
         call: &ServerToolCallBlock,
     ) -> Option<ContentBlockParam> {
         if call.provider != *ANTHROPIC_NAMESPACE {
-            self.omit(
-                source,
-                Some(position),
-                format!(
-                    "{} server tool call; only that provider can read it",
-                    call.provider
-                ),
-            );
+            let omission = Change::other_provider(&call.provider, "server tool call");
+            self.record(source, Some(position), omission);
             return None;
         }
         Some(ContentBlockParam::ServerToolUse(ServerToolUseParam {
@@ -1236,14 +1230,8 @@ impl<'a> Lowering<'a> {
         result: &ServerToolResultBlock,
     ) -> Option<ContentBlockParam> {
         if result.provider != *ANTHROPIC_NAMESPACE {
-            self.omit(
-                source,
-                Some(position),
-                format!(
-                    "{} server tool result; only that provider can read it",
-                    result.provider
-                ),
-            );
+            let omission = Change::other_provider(&result.provider, "server tool result");
+            self.record(source, Some(position), omission);
             return None;
         }
         let mut raw = Map::new();
@@ -1269,14 +1257,8 @@ impl<'a> Lowering<'a> {
         opaque: &OpaqueBlock,
     ) -> Option<ContentBlockParam> {
         if opaque.provider != *ANTHROPIC_NAMESPACE {
-            self.omit(
-                &item.source,
-                Some(position),
-                format!(
-                    "{} content; only that provider can read it",
-                    opaque.provider
-                ),
-            );
+            let omission = Change::other_provider(&opaque.provider, "content");
+            self.record(&item.source, Some(position), omission);
             return None;
         }
         if !self.may_replay(item, opaque.binding.as_ref()) {
