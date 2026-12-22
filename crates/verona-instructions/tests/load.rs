@@ -362,6 +362,25 @@ fn two_names_for_one_file_load_once() {
     assert_eq!(snapshot.text.matches("shared").count(), 1);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn two_names_for_one_unreadable_file_are_both_reported() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempRoot::new();
+    // A regular file that opens but cannot be read, even by root.
+    symlink("/proc/self/mem", tmp.path().join("AGENTS.override.md")).unwrap();
+    symlink("AGENTS.override.md", tmp.path().join("CLAUDE.md")).unwrap();
+
+    let snapshot = InstructionLoader::new(tmp.path()).load().unwrap();
+
+    let skipped: Vec<_> = snapshot.skipped.into_iter().map(|file| file.path).collect();
+    assert_eq!(
+        skipped,
+        ["AGENTS.override.md", "CLAUDE.md"].map(|name| tmp.path().join(name))
+    );
+}
+
 #[test]
 fn a_directory_named_agents_md_is_skipped() {
     let tmp = TempRoot::new();

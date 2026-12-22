@@ -172,16 +172,18 @@ impl Reader {
         {
             (location, group)
         } else {
-            // A directly discovered file keeps its own place in precedence
-            // order, even if an earlier file happens to import it first.
-            let (group, file) = self.direct.get(&path).cloned().unwrap_or((group, file));
             let bytes = match self.bytes(&path) {
                 Ok(bytes) => bytes,
                 Err(e) => {
+                    // Report the name that led here. Another name for the same
+                    // file gets its own record (#1213).
                     self.skip(file, e.to_string());
                     return;
                 }
             };
+            // A directly discovered file keeps its own place in precedence
+            // order, even if an earlier file happens to import it first.
+            let (group, file) = self.direct.get(&path).cloned().unwrap_or((group, file));
             let location = (group, self.groups[group].len());
             self.groups[group].push(Entry {
                 file,

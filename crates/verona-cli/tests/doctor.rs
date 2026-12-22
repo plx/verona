@@ -851,11 +851,17 @@ fn an_override_that_cannot_be_read_is_a_warning() {
     // A regular file that opens but cannot be read, even by root.
     std::os::unix::fs::symlink("/proc/self/mem", &path).unwrap();
     let error = fs::read(&path).unwrap_err();
+    // A second name for the same file gets its own warning.
+    let alias = project.join("CLAUDE.md");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
-    let message = format!("{} ({error})", path.display());
+    let [path, alias] = [path, alias].map(|p| format!("{} ({error})", p.display()));
     assert_eq!(
         instruction_checks(&checks),
-        [["layouts.codex.instruction", "warning", message.as_str()]]
+        [
+            ["layouts.claude.instruction", "warning", alias.as_str()],
+            ["layouts.codex.instruction", "warning", path.as_str()],
+        ]
     );
 }
 
