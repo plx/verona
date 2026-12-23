@@ -223,7 +223,7 @@ Ctrl-C before the turn starts also exits with code 130, and prints no result. Ve
 
 Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the active offline catalog. [Roles and model selection](roles.md)
 
-`verona models refresh` updates the catalog for new sessions. After an upgrade that brings a newer catalog, new sessions use that one until you refresh again. Role resolution and OpenAI requests use it to check reasoning support. Anthropic, native OpenAI and Google Gemini requests use it to check image and PDF support. Anthropic also uses it to set the image and page limits for the whole request. A resumed session keeps its original catalog, whether `verona sessions resume`, `verona serve` or an ACP editor reopens it. [Refresh the model catalog](roles.md#refresh-the-model-catalog)
+`verona models refresh` updates the catalog for new sessions. After an upgrade that brings a newer catalog, new sessions use that one until you refresh again. Role resolution and OpenAI requests use it to check reasoning support. Anthropic, native OpenAI and Google Gemini requests use it to check image and PDF support. Anthropic also uses it to set the image and page limits for the whole request. A resumed session keeps its original catalog, whether `verona sessions resume`, `verona serve` or an ACP editor reopens it. A [new child](roles.md#children-of-a-resumed-session) that it starts uses the current one. [Refresh the model catalog](roles.md#refresh-the-model-catalog)
 
 For text files, `read` returns numbered lines. If the byte limit stops a page early, use the `offset` in the notice to continue at the first omitted line. The notice about shortened lines and the structured `lines_cut` count cover only the lines shown on this page. A read is complete only when it returns every line in full.
 
@@ -886,6 +886,16 @@ budget, send a request or store a new invocation.
 
 Treat the body and its source map as private session data.
 
+This read and the other `SessionReader` reads in this guide block while they
+use the store. In async code, pass the read to `SessionReader::offload`, which
+runs it on a blocking thread. A debug build panics if a replay runs on an async
+worker. `SessionReader::subscribe` is async and reads on blocking threads
+itself.
+
+```rust
+let state = reader.offload(SessionReader::state).await?;
+```
+
 ### Read an archived request from Rust
 
 For a past invocation, use `verona inspect invocation` or pass the
@@ -1103,8 +1113,21 @@ Search indexes text and JSON objects whatever the case of their media type, so a
 ## Understand startup warnings
 
 If Verona skips a child profile, the warning identifies its source
-(`Native` or `Claude`), the field and a failure category. A partial
-Claude import can report a skipped tool or an unrecognized setting.
+(`Native` or `Claude`), the field and a failure category. The failure
+`Misspelled` means that a Claude profile has an unrecognized field that
+could be a misspelled `tools` or `disallowedTools`. The field `Tools` or
+`DisallowedTools` says which is closer. Verona skips the profile, because
+its child could otherwise get more tools than the author intended. The log
+hides the file's path, so look for the field in the project's
+`.claude/agents/` and in the personal
+[Claude directory](configuration.md#other-harness-layouts)'s `agents/`.
+[Fields that could be a tool limit](../crates/verona-commands/README.md#claude-code-compatibility)
+
+A partial Claude import can report a skipped tool or a field that Verona
+does not use. The log names a field that Claude Code documents, such as
+`Color`. It shows any other as `Unrecognized` and hides the name, as it
+hides the spelling of a misspelled field, because it could be any text.
+
 Rejected values and parser messages stay out of the log. A Git warning
 identifies the failed step, such as `head` or `status`. The model sees
 that Git information is unavailable. A directory outside a Git repository

@@ -27,8 +27,8 @@ async fn restore_replays_attachments_and_supports_an_independent_next_turn() {
     );
     handle.submit(original.clone()).await.unwrap();
     handle.wait_idle().await.unwrap();
-    let state = handle.reader().state().unwrap();
-    let stream = handle.reader().subscribe(Seq::ZERO).unwrap();
+    let state = replayed(&handle).await;
+    let stream = handle.reader().subscribe(Seq::ZERO).await.unwrap();
     drop(handle);
     drop(engine);
     let replay = stream.try_collect::<Vec<_>>().await.unwrap();
@@ -55,23 +55,14 @@ async fn restore_replays_attachments_and_supports_an_independent_next_turn() {
     let engine = fixture.builder_with_provider(provider.clone()).build();
     let handle = engine.open(start()).await.unwrap();
     assert_eq!(id, handle.id());
-    let stream = handle.reader().subscribe(Seq::ZERO).unwrap();
+    let stream = handle.reader().subscribe(Seq::ZERO).await.unwrap();
     // Repeating the imported command must use its recorded receipt even
     // though the local attachment is now gone.
     handle.submit(original).await.unwrap();
     handle.submit(message(&handle)).await.unwrap();
     handle.wait_idle().await.unwrap();
     provider.assert_finished();
-    assert_eq!(
-        handle
-            .reader()
-            .state()
-            .unwrap()
-            .invocations
-            .records()
-            .count(),
-        2
-    );
+    assert_eq!(replayed(&handle).await.invocations.records().count(), 2);
     drop(handle);
     drop(engine);
     let restored: Vec<_> = stream.try_collect::<Vec<_>>().await.unwrap();

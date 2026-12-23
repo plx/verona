@@ -40,8 +40,8 @@ fn scope_agent(writer: Session, adapter: Arc<ScriptedProvider>, model: ModelConf
     agent
 }
 
-#[tokio::test]
-async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() {
+#[test]
+fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(ProjectStore::open(dir.path(), Arc::new(ModelIndexer)).unwrap());
     let mut writer =
@@ -76,7 +76,7 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
     let model = ModelConfig::new("demo");
     let mut agent = scope_agent(writer, provider.clone(), model.clone());
     agent.submit(&Item::text(Role::User, "Inspect")).unwrap();
-    agent.run().await.unwrap();
+    block_on(agent.run()).unwrap();
     let reader = agent.session().reader();
     let view = reader.preview(&model, provider.as_ref()).unwrap();
     let at = view.as_of_seq;
@@ -85,7 +85,7 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
     let open = agent.session().state().clone();
     assert_eq!(open.context.stack().unwrap().len(), 1);
     assert_eq!(open.invocations.records().count(), 1);
-    agent.run().await.unwrap();
+    block_on(agent.run()).unwrap();
     agent
         .session_mut()
         .set_control(Control::PermissionMode {
@@ -118,12 +118,8 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
     let cold = SessionReader::open(&env, id).unwrap();
     assert_eq!(cold.events(at, end).unwrap(), closed);
     assert_eq!(cold.transcript(at, end).unwrap(), suffix);
-    let replay: Vec<_> = cold
-        .subscribe(Seq::ZERO)
-        .unwrap()
-        .try_collect()
-        .await
-        .unwrap();
+    let replay: Vec<_> =
+        block_on(async { cold.subscribe(Seq::ZERO).await?.try_collect().await }).unwrap();
     assert_eq!([prefix, suffix].concat(), replay);
     assert_eq!(cold.state_at(at).unwrap(), open);
     assert_eq!(cold.state().unwrap(), finished);
@@ -131,13 +127,14 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
         cold.object(brief_ref).unwrap().meta.media_type,
         MediaType::TEXT_UTF8
     );
-    assert_eq!(replayed_goals(&cold).await, [brief]);
+    assert_eq!(block_on(replayed_goals(&cold)), [brief]);
     assert_eq!(cold.head().unwrap(), end);
 }
 
 async fn replayed_goals(reader: &SessionReader) -> Vec<String> {
     let rows: Vec<_> = reader
         .subscribe(Seq::ZERO)
+        .await
         .expect("open cold transcript")
         .try_collect()
         .await
@@ -321,9 +318,9 @@ proptest::proptest! {
         let read = reader.events(after, through).unwrap();
         proptest::prop_assert_eq!(read.as_slice(), &history[lo..hi]);
         let cold = SessionReader::open(&env, writer.id()).unwrap();
-        let replay = futures::executor::block_on(
-            cold.subscribe(after).unwrap().try_collect::<Vec<_>>()
-        ).unwrap();
+        let replay: Vec<_> = block_on(async {
+            cold.subscribe(after).await?.try_collect().await
+        }).unwrap();
         let expected: Vec<_> = replay.into_iter()
             .take_while(|event| event.seq().unwrap() <= through)
             .collect();

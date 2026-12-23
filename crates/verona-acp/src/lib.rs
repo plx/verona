@@ -91,11 +91,12 @@ pub trait SessionHost: WireEngine + 'static {
     async fn position(&self, session: &Self::Session) -> std::result::Result<Position, ErrorInfo>;
 
     /// Replays a finite snapshot of events strictly after the supplied cursor.
+    /// Like [`Self::position`], this reads the journal on a blocking thread.
     ///
     /// # Errors
     ///
     /// Returns a read error if the history is unavailable.
-    fn history(
+    async fn history(
         &self,
         request: Subscribe,
     ) -> std::result::Result<Subscription<Self::Session>, ErrorInfo>;
@@ -281,6 +282,7 @@ impl<H: SessionHost> Project<H> {
                 session: session.id(),
                 after: events.after,
             })
+            .await
             .map_err(engine_error)?
             .feed;
         while let Some(item) = feed.next().await {

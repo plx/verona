@@ -29,20 +29,17 @@ impl WireEngine for Engine {
         self.open(command).await
     }
 
-    fn subscribe(
+    async fn subscribe(
         &self,
         request: Subscribe,
         approvals: bool,
     ) -> Result<Subscription<SessionHandle>, ErrorInfo> {
         let id = request.session;
-        let active = super::lock(&self.sessions)
-            .get(&id)
-            .and_then(std::sync::Weak::upgrade)
-            .map(|inner| SessionHandle { inner });
+        let active = self.active(id);
         let Some(handle) = active.as_ref() else {
-            return Self::replay(self.builder.store.dir(), request);
+            return Self::replay(self.builder.store.dir(), request).await;
         };
-        let events = event_feed(&handle.reader(), request)?;
+        let events = event_feed(&handle.reader(), request).await?;
         let feed = if approvals {
             stream::select(events, approval_feed(id, handle.approvals())).boxed()
         } else {
@@ -54,15 +51,32 @@ impl WireEngine for Engine {
 
 impl Engine {
     /// Replays a project session without a writer, credentials, or initialized engine.
+    /// Opens and reads the journal on the blocking pool.
     ///
     /// # Errors
     ///
     /// Returns a read error if the session or its durable history is unavailable.
-    pub fn replay(
+    pub async fn replay(
         project_dir: &std::path::Path,
         request: Subscribe,
     ) -> Result<Subscription<SessionHandle>, ErrorInfo> {
-        let id = request.session;
+        let (project_dir, id) = (project_dir.to_owned(), request.session);
+        let reader = super::blocking::run("the session replay", move || {
+            Self::closed_reader(&project_dir, id)
+        })
+        .await??;
+        Ok(Subscription {
+            active: None,
+            feed: event_feed(&reader, request).await?,
+        })
+    }
+
+    /// Opens a session's journal read-only, which blocks.
+    fn closed_reader(
+        project_dir: &std::path::Path,
+        id: SessionId,
+    ) -> Result<super::SessionReader, ErrorInfo> {
+        crate::api::assert_blocking_allowed();
         let path = project_dir.join(verona_store::layout::session_file(&id));
         if !path.try_exists().map_err(super::storage)? {
             return Err(ErrorInfo::new(
@@ -80,20 +94,17 @@ impl Engine {
         );
         let env =
             crate::session::SessionEnv::new(std::sync::Arc::new(db), std::sync::Arc::new(objects));
-        let reader = super::SessionReader::open(&env, id).map_err(super::storage)?;
-        Ok(Subscription {
-            active: None,
-            feed: event_feed(&reader, request)?,
-        })
+        super::SessionReader::open(&env, id).map_err(super::storage)
     }
 }
 
-fn event_feed(
+async fn event_feed(
     reader: &super::SessionReader,
     request: Subscribe,
 ) -> Result<stream::BoxStream<'static, Result<FeedItem, ErrorInfo>>, ErrorInfo> {
     Ok(reader
         .subscribe_frames(request.after)
+        .await
         .map_err(super::storage)?
         .map(|item| {
             item.map(|frame| match frame {

@@ -406,34 +406,38 @@ pub(crate) async fn check_repair_display(
         use verona_protocol::event::{ClientEvent, Durable};
 
         let env = SessionEnv::for_project(&Arc::new(project_store(fixture)));
-        let reader = SessionReader::open(&env, session.parse().unwrap()).unwrap();
-        let head = reader.head().unwrap();
-        let events = reader.transcript(Seq::ZERO, head).unwrap();
-        let entered = events
-            .iter()
-            .position(|event| event.kind() == "scope_entered")
-            .unwrap();
-        let after = events[entered].seq().unwrap();
-        assert_eq!(
-            reader.transcript(after, head).unwrap(),
-            events[entered + 1..]
-        );
-        events
-            .into_iter()
-            .filter_map(|event| {
-                let ClientEvent::Durable(row) = event else {
-                    return None;
-                };
-                match row.event {
-                    Durable::ScopeEntered { goal, .. } => Some(goal),
-                    Durable::ScopeClosed { headline, .. } => headline,
-                    _ => None,
-                }
-            })
-            .collect::<Vec<_>>()
+        let id = session.parse().unwrap();
+        // A replay may not run on an async worker.
+        tokio::task::spawn_blocking(move || {
+            let reader = SessionReader::open(&env, id).unwrap();
+            let head = reader.head().unwrap();
+            let events = reader.transcript(Seq::ZERO, head).unwrap();
+            let entered = events
+                .iter()
+                .position(|event| event.kind() == "scope_entered")
+                .unwrap();
+            let after = events[entered].seq().unwrap();
+            assert_eq!(
+                reader.transcript(after, head).unwrap(),
+                events[entered + 1..]
+            );
+            events
+                .into_iter()
+                .filter_map(|event| {
+                    let ClientEvent::Durable(row) = event else {
+                        return None;
+                    };
+                    match row.event {
+                        Durable::ScopeEntered { goal, .. } => Some(goal),
+                        Durable::ScopeClosed { headline, .. } => headline,
+                        _ => None,
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
     };
     let expected = [brief, headline];
-    assert_eq!(transcript(), expected);
+    assert_eq!(transcript().await.unwrap(), expected);
     check_repair_origins(fixture, session);
     let store = project_store(fixture);
     let alternate = FsObjectStore::open(fixture.root.join("text-first")).unwrap();
@@ -456,7 +460,7 @@ pub(crate) async fn check_repair_display(
         )
         .unwrap();
     }
-    assert_eq!(transcript(), expected);
+    assert_eq!(transcript().await.unwrap(), expected);
     assert_eq!(inspect_output(fixture, session, &["scopes"]).await, tree);
     assert_eq!(
         inspect_output(fixture, session, &["context"]).await,

@@ -276,8 +276,8 @@ pub enum LoopError {
     #[error("could not compact working context: {0}")]
     Compaction(String),
     /// The shared provider-dispatch lock could not be used.
-    #[error("could not lock the session family budget: {0}")]
-    BudgetLock(std::io::Error),
+    #[error("could not lock the session family budget")]
+    BudgetLock(#[source] std::io::Error),
     /// Cross-session accounting could not verify the journaled links.
     #[error("invalid session family budget: {0}")]
     BudgetFamily(String),
@@ -338,11 +338,12 @@ pub enum LoopError {
     #[error("the transition was refused")]
     Transition(#[from] TransitionError),
     /// The model's response failed. It was recorded as `invocation.failed`.
-    #[error("invocation {invocation} failed: {reason}")]
+    #[error("invocation {invocation} failed")]
     Invocation {
         /// The invocation.
         invocation: InvocationId,
         /// Why it failed.
+        #[source]
         reason: InvocationFailure,
     },
 }
@@ -364,20 +365,21 @@ pub enum InvocationFailure {
     #[error("the tool execution deadline elapsed")]
     ToolTimeout,
     /// The provider reported an error.
-    #[error("{0}")]
+    #[error(transparent)]
     Provider(ProviderError),
     /// The provider does not serve the model to an organization that keeps no
     /// data with it (#1258).
-    #[error("{error}. {}", retention_hint(provider))]
+    #[error("{}", retention_hint(provider))]
     DataRetention {
         /// The provider that refused.
         provider: verona_types::ProviderId,
         /// What it reported.
+        #[source]
         error: Box<ProviderError>,
     },
     /// The provider's events broke the stream contract.
-    #[error("the response stream broke its contract: {0}")]
-    Sequence(EventSequenceError),
+    #[error("the response stream broke its contract")]
+    Sequence(#[source] EventSequenceError),
     /// The stream ended before the response was complete.
     #[error("the response ended before it was complete")]
     Incomplete,
@@ -392,8 +394,8 @@ pub enum InvocationFailure {
 /// organization without data retention.
 fn retention_hint(provider: &verona_types::ProviderId) -> String {
     format!(
-        "A new session avoids such models when your user configuration sets {} = \"zero\", \
-         unless {} lists them",
+        "the provider must keep data to serve this model; a new session avoids such models \
+         when your user configuration sets {} = \"zero\", unless {} lists them",
         DataPolicy::key(provider, DataPolicy::RETENTION),
         DataPolicy::key(provider, DataPolicy::ZERO_RETENTION_MODELS)
     )
@@ -1759,7 +1761,7 @@ mod tests {
     use verona_content::block::ToolResultBlock;
     use verona_content::item::Role;
     use verona_model::apply::AnyEvent;
-    use verona_model::id::{Seq, SequentialIdGen, SessionId};
+    use verona_model::id::{IdGen as _, Seq, SequentialIdGen, SessionId};
     use verona_model::operation::OperationState;
     use verona_model::session::SessionRenamed;
     use verona_provider::error::ErrorDetail;
@@ -1774,6 +1776,7 @@ mod tests {
     use verona_tools::registry::ToolOrigin;
     use verona_tools::result::ToolError;
     use verona_tools::tool::Tool;
+    use verona_types::error::ErrorChain;
     use verona_types::{BilledTokens, BlockIndex};
 
     use super::*;
@@ -2400,6 +2403,54 @@ mod tests {
         }
     }
 
+    /// A message leaves its cause to `source()`, and the text that the
+    /// journal and clients get still names it once.
+    #[test]
+    fn failures_show_their_causes_once() {
+        let sequence = InvocationFailure::Sequence(EventSequenceError::UnknownBlock {
+            index: BlockIndex::new(3),
+        });
+        assert_eq!(
+            sequence.to_string(),
+            "the response stream broke its contract"
+        );
+        let interrupted = InvocationFailure::Provider(ProviderError::StreamInterrupted {
+            cause: Box::new(ProviderError::Network {
+                detail: ErrorDetail::new("connection reset"),
+                should_retry: None,
+            }),
+            decoded: Box::default(),
+        });
+        for (failure, shown) in [
+            (
+                sequence,
+                "the response stream broke its contract: block 3 was never started",
+            ),
+            (
+                interrupted,
+                "stream interrupted: network error: connection reset",
+            ),
+        ] {
+            assert_eq!(FailureRecord::of(&failure, None).message, shown);
+            let invocation = SequentialIdGen::new().next_id();
+            let error = LoopError::Invocation {
+                invocation,
+                reason: failure,
+            };
+            assert_eq!(error.to_string(), format!("invocation {invocation} failed"));
+            assert_eq!(
+                ErrorChain::new(&error).to_string(),
+                format!("invocation {invocation} failed: {shown}")
+            );
+        }
+        let lock = LoopError::BudgetLock(std::io::Error::other("access denied"));
+        assert_eq!(lock.to_string(), "could not lock the session family budget");
+        assert_eq!(
+            ErrorChain::new(&lock).to_string(),
+            "could not lock the session family budget: access denied"
+        );
+    }
+
     #[tokio::test]
     async fn a_provider_failure_is_recorded_against_its_invocation() {
         let mut h = Harness::new(
@@ -2450,9 +2501,10 @@ mod tests {
         let record: FailureRecord = read_object(h.agent.session(), reference).expect("readable");
         assert_eq!(
             record.message,
-            "invalid request: turn retention on. A new session avoids such models when your \
-             user configuration sets providers.scripted.data_policy.retention = \"zero\", unless \
-             providers.scripted.data_policy.zero_retention_models lists them"
+            "the provider must keep data to serve this model; a new session avoids such models \
+             when your user configuration sets providers.scripted.data_policy.retention = \
+             \"zero\", unless providers.scripted.data_policy.zero_retention_models lists them: \
+             invalid request: turn retention on"
         );
         assert_eq!(record.kind, ErrorKind::InvalidRequest);
         assert_eq!(record.request_id, Some("req_1".into()));
@@ -2471,6 +2523,7 @@ mod tests {
         let reader = crate::api::SessionReader::open(&h.env, h.agent.session.id()).unwrap();
         reader
             .subscribe(Seq::ZERO)
+            .await
             .unwrap()
             .try_collect::<Vec<_>>()
             .await
@@ -2626,6 +2679,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_usage_prices_recorded_responses_and_partial_failures_once() {
+        use crate::api::SessionReader;
         use verona_catalog::snapshot::from_models_dev_value;
         use verona_provider::event::Usage;
         use verona_types::Usd;
@@ -2666,7 +2720,7 @@ mod tests {
         let catalog = from_models_dev_value(json!({"scripted":{"models":{
             "served": {"limit":{"context":1000,"output":20},"cost":{"input":4,"output":16,"cache_read":1}}
         }}}), None).unwrap();
-        let usage = reader.usage().unwrap();
+        let usage = reader.offload(SessionReader::usage).await.unwrap();
         let first = &usage.invocations[&a.invocations[0]];
         assert_eq!(
             (
@@ -2685,7 +2739,7 @@ mod tests {
         else {
             panic!("expected a recorded partial failure")
         };
-        let usage = reader.usage().unwrap();
+        let usage = reader.offload(SessionReader::usage).await.unwrap();
         assert_eq!(
             usage.invocations[&failed].cost_usd(&catalog).map(Usd::get),
             Some(2.0)
@@ -2693,7 +2747,7 @@ mod tests {
         assert_eq!(usage.total(&catalog).cost_usd.map(Usd::get), Some(5.5));
         h.agent.submit(&Item::text(Role::User, "one more")).unwrap();
         let c = h.agent.run().await.unwrap();
-        let usage = reader.usage().unwrap();
+        let usage = reader.offload(SessionReader::usage).await.unwrap();
         assert_eq!(
             usage.invocations[&c.invocations[0]].model.as_str(),
             "unlisted"
@@ -2706,8 +2760,8 @@ mod tests {
             Some(3.5)
         );
         assert_eq!(usage.by_role(&catalog)["main"].cost_usd, None);
-        let cold = crate::api::SessionReader::open(&h.env, h.agent.session().id()).unwrap();
-        assert_eq!(cold.usage().unwrap(), usage);
+        let cold = SessionReader::open(&h.env, h.agent.session().id()).unwrap();
+        assert_eq!(cold.offload(SessionReader::usage).await.unwrap(), usage);
     }
 
     #[tokio::test]
@@ -2946,7 +3000,7 @@ mod tests {
         let record: FailureRecord =
             read_object(h.agent.session(), invocation.error_ref.unwrap()).unwrap();
         let reader = crate::api::SessionReader::open(&h.env, h.agent.session().id()).unwrap();
-        let mut history = reader.subscribe(Seq::ZERO).unwrap();
+        let mut history = reader.subscribe(Seq::ZERO).await.unwrap();
         let mut finished = Vec::new();
         while let Some(event) = history.next().await {
             let event = event.unwrap();

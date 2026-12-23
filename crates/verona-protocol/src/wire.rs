@@ -280,10 +280,15 @@ pub trait WireEngine: Send + Sync {
 
     /// Subscribes to a running writer or replays the project journal without opening one.
     ///
+    /// The connection keeps serving subscription feeds and unfinished replies
+    /// while this runs. The requests that follow it wait, in the same batch
+    /// and in later frames, so a command sent after a subscribe finds the
+    /// session attached and the feed in place.
+    ///
     /// # Errors
     ///
     /// Returns a read error for a missing session or inaccessible history.
-    fn subscribe(
+    async fn subscribe(
         &self,
         request: Subscribe,
         approvals: bool,

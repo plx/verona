@@ -161,6 +161,7 @@ impl<H: SessionHost> Project<H> {
                 },
                 true,
             )
+            .await
             .map_err(engine_error)?
             .feed;
         if !self
@@ -397,11 +398,7 @@ mod tests {
             })
         }
 
-        #[expect(
-            clippy::unwrap_in_result,
-            reason = "a test double fails the test instead of returning an error to the code under test"
-        )]
-        fn subscribe(
+        async fn subscribe(
             &self,
             _: Subscribe,
             _: bool,
@@ -420,7 +417,10 @@ mod tests {
             })
         }
 
-        fn history(&self, _: Subscribe) -> std::result::Result<Subscription<Session>, ErrorInfo> {
+        async fn history(
+            &self,
+            _: Subscribe,
+        ) -> std::result::Result<Subscription<Session>, ErrorInfo> {
             Ok(Subscription {
                 active: None,
                 feed: futures::stream::empty().boxed(),

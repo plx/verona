@@ -1041,7 +1041,7 @@ async fn an_unresponsive_tool_has_an_unknown_outcome_and_a_model_visible_answer(
         None,
     );
     let after = agent.session.head();
-    let mut live = agent.session.reader().subscribe(after).unwrap();
+    let mut live = agent.session.reader().subscribe(after).await.unwrap();
     let steer = agent.steering();
     let (outcome, _) = tokio::join!(agent.run(), async {
         while trace.seen.lock().unwrap().is_empty() {
@@ -1064,6 +1064,7 @@ async fn an_unresponsive_tool_has_an_unknown_outcome_and_a_model_visible_answer(
     let mut replay = crate::api::SessionReader::open(agent.session.env(), agent.session.id())
         .unwrap()
         .subscribe(after)
+        .await
         .unwrap();
     let mut finishes = Vec::new();
     for stream in [&mut live, &mut replay] {
@@ -1336,7 +1337,7 @@ async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions(
     // #664. A check stores a canonical item. The client gets its one line.
     let s = agent.session();
     let reader = crate::api::SessionReader::open(s.env(), s.id()).unwrap();
-    let mut stream = reader.subscribe(Seq::ZERO).unwrap();
+    let mut stream = reader.subscribe(Seq::ZERO).await.unwrap();
     let mut closed = Vec::new();
     while let Some(event) = stream.try_next().await.unwrap() {
         if let ClientEvent::Durable(row) = event

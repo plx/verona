@@ -3,6 +3,7 @@
 use verona_lsp::client::{ClientError, CloseReason};
 use verona_lsp::manager::ManagerError;
 use verona_lsp::registry::RegistryError;
+use verona_lsp::source::SourceError;
 
 use super::*;
 use crate::diagnostics::tests::observe;
@@ -81,6 +82,25 @@ fn each_failure_logs_its_category_without_server_text_or_paths() {
     symbol_failure::log(&ToolError::failed_with_cause("no answer", io_error()));
     symbol_failure::log(&ToolError::timeout(Duration::from_secs(30)));
     check(&expected, &[TEXT, "/private/server", "no answer"]);
+}
+
+#[test]
+fn a_failed_read_of_the_source_file_logs_its_category_without_the_cause() {
+    let io_error = || std::io::Error::other(TEXT);
+    let check = observe_warnings();
+    let mut expected = Vec::new();
+    for (cause, failure) in [
+        (SourceError::Metadata(io_error()), "file_metadata"),
+        (SourceError::Open(io_error()), "file_read"),
+        (SourceError::Read(io_error()), "file_read"),
+    ] {
+        symbol_failure::log(&ToolError::failed_with_cause("no answer", cause));
+        expected.push(json!({
+            "message": "could not read the source file of a symbol query",
+            "failure": failure,
+        }));
+    }
+    check(&expected, &[TEXT, "no answer"]);
 }
 
 // `/bin/sh` finds `python3` on the inherited `PATH` and starts the scripted

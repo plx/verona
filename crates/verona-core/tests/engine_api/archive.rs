@@ -99,7 +99,7 @@ async fn a_closed_note_loads_as_a_new_entry_with_its_original_receipt_after_resu
         .expect("search found the archived note")
         .clone();
     assert_eq!(hit["snippet"], phrase);
-    let state = handle.reader().state().unwrap();
+    let state = replayed(&handle).await;
     let receipt = state.notes.values().next().unwrap().defined_by;
     assert_eq!(hit["handle"]["event"], json!(receipt));
     let path = state.context.head().unwrap();
@@ -152,7 +152,7 @@ async fn a_closed_note_loads_as_a_new_entry_with_its_original_receipt_after_resu
     let loaded = result(&p, "load");
     assert_eq!(loaded["handle"], hit["handle"]);
     assert_eq!(loaded["page"]["text"], phrase);
-    let state = handle.reader().state().unwrap();
+    let state = replayed(&handle).await;
     let source = SourceRef::Event { event: receipt };
     let path = state.context.head().unwrap();
     assert!(path.ids().starts_with(&before));
@@ -230,10 +230,8 @@ async fn check_other_session(
     );
     assert!(tool_result(p, "foreign").is_error);
     assert!(
-        !other
-            .reader()
-            .state()
-            .expect("second session fixture")
+        !replayed(&other)
+            .await
             .invocations
             .records()
             .any(|i| i.input.included_source_refs.contains(source))

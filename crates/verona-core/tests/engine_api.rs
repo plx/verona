@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use futures::TryStreamExt;
 use serde_json::{Value, json};
 use verona_core::{
-    api::{EngineBuilder, SessionHandle},
+    api::{EngineBuilder, SessionHandle, SessionReader},
     r#loop::{LoopConfig, LoopSetup},
     prepare::{ModelConfig, RequestPreamble},
 };
@@ -34,6 +34,16 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+
+/// The session's state, replayed on a blocking thread. A replay may not run
+/// on an async worker.
+async fn replayed(handle: &SessionHandle) -> verona_model::state::SessionState {
+    handle
+        .reader()
+        .offload(SessionReader::state)
+        .await
+        .expect("replay the session")
+}
 
 /// A directory for an engine's project and workspace.
 struct Fixture {
@@ -452,6 +462,119 @@ async fn a_running_writer_waiting_for_another_process_leaves_the_worker_free() {
     assert_eq!(outcome.invocations.len(), 1);
 }
 
+// Models another process that writes to this session's database. It holds the
+// database's write lock until the returned sender is dropped, or for ten
+// seconds, and then rolls back.
+fn hold_session_lock(f: &Fixture, session: SessionId) -> std::sync::mpsc::Sender<()> {
+    use verona_store::{
+        journal::{Journal, JournalError, SqliteJournal},
+        layout::session_file,
+    };
+    let path = f.root.join("data").join(session_file(&session));
+    let (locked, wait) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let journal = SqliteJournal::open(&path).expect("open the session's journal");
+        let head = journal.head(&session).expect("the session's head");
+        let _ = journal.append_with(&session, head, &[], &mut |_, _| {
+            locked.send(()).expect("report the held lock");
+            let _ = released.recv_timeout(Duration::from_secs(10));
+            Err(JournalError::OutOfRange("the other process stopped"))
+        });
+    });
+    wait.recv().expect("the session's write lock is held");
+    release
+}
+
+// A commit that waits for another process keeps the session's connection, so
+// every read of that session waits behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn reads_that_wait_for_a_commit_leave_the_worker_free() {
+    use futures::StreamExt;
+    use verona_protocol::wire::{FeedItem, Subscribe, WireEngine};
+
+    let f = Fixture::new();
+    let engine = f.builder(Script::new()).build();
+    let handle = engine.open(start()).await.unwrap();
+    let session = handle.id();
+    let reader = handle.reader();
+    let lock = hold_session_lock(&f, session);
+    let submit = |id: &'static str, mode| {
+        let handle = handle.clone();
+        let control = Control::PermissionMode { mode };
+        let command = ClientCommand::new(id, Command::SetControl { session, control });
+        tokio::spawn(async move { handle.submit(command).await })
+    };
+    let first = submit("mode/a", PermissionMode::Plan);
+    the_only_worker_stays_free().await;
+    // The search for this command's receipt reads the journal.
+    let second = submit("mode/b", PermissionMode::AcceptEdits);
+    let after = Seq::ZERO;
+    let feed = tokio::spawn(async move {
+        let request = Subscribe { session, after };
+        let mut feed = engine.subscribe(request, false).await.unwrap().feed;
+        feed.next().await
+    });
+    let state = tokio::spawn({
+        let reader = reader.clone();
+        async move { reader.offload(SessionReader::state).await }
+    });
+    the_only_worker_stays_free().await;
+    assert!(!first.is_finished() && !second.is_finished());
+    assert!(!feed.is_finished() && !state.is_finished());
+    drop(lock);
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    assert!(matches!(
+        feed.await.unwrap(),
+        Some(Ok(FeedItem::Event(event))) if event.kind() == "session_started"
+    ));
+    state.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_resume_waiting_for_another_process_holds_back_commands_and_not_the_worker() {
+    let f = Fixture::new();
+    let engine = f
+        .builder(Script::new().turn(Turn::new().text("done")))
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    let session = handle.id();
+    let lock = hold_catalog_lock(&f);
+    let resume = tokio::spawn(async move {
+        let resume = Command::ResumeSession { session };
+        engine.open(ClientCommand::new("resume", resume)).await
+    });
+    the_only_worker_stays_free().await;
+    let submit = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.submit(message(&handle)).await }
+    });
+    the_only_worker_stays_free().await;
+    assert!(!resume.is_finished() && !submit.is_finished());
+    drop(lock);
+    resume.await.unwrap().unwrap();
+    submit.await.unwrap().unwrap();
+    handle.wait_idle().await.unwrap();
+    let head = handle.reader().offload(SessionReader::head).await.unwrap();
+    let transcript = handle
+        .reader()
+        .offload(move |reader| reader.transcript(Seq::ZERO, head))
+        .await
+        .unwrap();
+    let kinds: Vec<_> = transcript.iter().map(ClientEvent::kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            "session_started",
+            "session_resumed",
+            "message_received",
+            "invocation_started",
+            "invocation_finished"
+        ]
+    );
+}
+
 #[tokio::test]
 async fn suspending_waits_for_an_open_in_progress() {
     let f = Fixture::new();
@@ -487,9 +610,9 @@ async fn commands_drive_a_session_and_replay_after_restart() {
         .build();
     let handle = engine.open(start()).await.unwrap();
     let id = handle.id();
-    let live = handle.reader().subscribe(Seq::ZERO).unwrap();
+    let live = handle.reader().subscribe(Seq::ZERO).await.unwrap();
     let checkpoint = handle.reader().head().unwrap();
-    let other = handle.reader().subscribe(checkpoint).unwrap();
+    let other = handle.reader().subscribe(checkpoint).await.unwrap();
     let (first, duplicate) = tokio::join!(
         handle.submit(message(&handle)),
         handle.submit(message(&handle))
@@ -507,7 +630,7 @@ async fn commands_drive_a_session_and_replay_after_restart() {
         },
     );
     handle.submit(control.clone()).await.unwrap();
-    let state = handle.reader().state().unwrap();
+    let state = replayed(&handle).await;
     assert_eq!(state.invocations.records().count(), 1);
     assert_eq!(engine.open(start()).await.unwrap().id(), id);
     drop(handle);
@@ -533,16 +656,16 @@ async fn commands_drive_a_session_and_replay_after_restart() {
     let engine = f.builder(Script::new()).build();
     let handle = engine.open(start()).await.unwrap();
     assert_eq!(handle.id(), id);
-    assert_eq!(handle.reader().state().unwrap(), state);
+    assert_eq!(replayed(&handle).await, state);
     handle.submit(message(&handle)).await.unwrap();
     handle.submit(control).await.unwrap();
-    assert_eq!(handle.reader().state().unwrap(), state);
+    assert_eq!(replayed(&handle).await, state);
     let resume = ClientCommand::new("resume/1", Command::ResumeSession { session: id });
     let reader = engine.open(resume.clone()).await.unwrap().reader();
     let head = reader.head().unwrap();
     engine.open(resume).await.unwrap();
     assert_eq!(reader.head().unwrap(), head);
-    let stream = reader.subscribe(Seq::ZERO).unwrap();
+    let stream = reader.subscribe(Seq::ZERO).await.unwrap();
     drop(handle);
     let replay: Vec<_> = stream.try_collect().await.unwrap();
     assert_eq!(&replay[..durable.len()], &durable);
@@ -561,7 +684,7 @@ async fn an_approval_answer_reaches_the_active_writer_and_a_late_client_sees_the
     let engine = f.builder(script).interactive_approvals().build();
     let handle = engine.open(start()).await.unwrap();
     let mut requests = handle.approvals();
-    let live = handle.reader().subscribe(Seq::ZERO).unwrap();
+    let live = handle.reader().subscribe(Seq::ZERO).await.unwrap();
     handle.submit(message(&handle)).await.unwrap();
     let questions =
         tokio::time::timeout(Duration::from_secs(5), requests.wait_for(|q| !q.is_empty()))
@@ -626,16 +749,7 @@ async fn independent_engines_respect_the_writer_lease_and_reuse_the_original_sta
     let acquired = two.open(start()).await.unwrap();
     assert_eq!(acquired.id(), id);
     two.open(resume).await.unwrap();
-    assert_eq!(
-        acquired
-            .reader()
-            .state()
-            .unwrap()
-            .invocations
-            .records()
-            .count(),
-        1
-    );
+    assert_eq!(replayed(&acquired).await.invocations.records().count(), 1);
 }
 
 #[tokio::test]
@@ -711,7 +825,7 @@ async fn active_controls_input_and_interrupt_commit_without_waiting_for_an_appro
         handle.submit(command).await.unwrap();
     }
     assert_eq!(reader.head().unwrap(), interrupted);
-    let live = reader.subscribe(head).unwrap();
+    let live = reader.subscribe(head).await.unwrap();
     drop(handle);
     let events: Vec<_> = live.try_collect().await.unwrap();
     assert!(events.iter().any(|e|matches!(e,ClientEvent::Durable(e) if e.command.as_ref().is_some_and(|id|id.as_str()=="input-2"))));
@@ -812,7 +926,7 @@ async fn startup_controls_and_config_select_a_registered_provider() {
         ))
         .await
         .unwrap();
-    let events = handle.reader().subscribe(Seq::ZERO).unwrap();
+    let events = handle.reader().subscribe(Seq::ZERO).await.unwrap();
     handle.submit(message(&handle)).await.unwrap();
     assert!(handle.wait_idle().await.unwrap().is_some());
     selected.assert_finished();
@@ -900,7 +1014,7 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
     );
     child.kill().await.unwrap();
     let handle = engine.open(resume.clone()).await.unwrap();
-    let state = handle.reader().state().unwrap();
+    let state = replayed(&handle).await;
     let ops: Vec<_> = state.operations.records().map(|op| op.state).collect();
     assert_eq!(ops.len(), 3);
     for expected in [
@@ -931,10 +1045,8 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
         .unwrap();
     handle.wait_idle().await.unwrap();
     assert_eq!(
-        handle
-            .reader()
-            .state()
-            .unwrap()
+        replayed(&handle)
+            .await
             .operations
             .get(unknown)
             .unwrap()
@@ -945,7 +1057,7 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
         std::fs::read_to_string(fixture.root.join("effects")).unwrap(),
         "completed\nuncertain\n"
     );
-    let events = handle.reader().subscribe(Seq::ZERO).unwrap();
+    let events = handle.reader().subscribe(Seq::ZERO).await.unwrap();
     drop(handle);
     let events = events.try_collect::<Vec<_>>().await.unwrap();
     let unknown_receipts = events.iter().filter(|event| {
@@ -1013,7 +1125,7 @@ async fn file_change_waits_for_both_tool_results_before_the_next_invocation() {
             std::fs::write(f.root.join("module.rs"), b"fn added() {}").unwrap();
             handle.notify(notice.clone()).await.unwrap();
         }
-        let state = handle.reader().state().unwrap();
+        let state = replayed(&handle).await;
         let queued = state
             .inbox
             .messages()
@@ -1039,12 +1151,14 @@ async fn file_change_waits_for_both_tool_results_before_the_next_invocation() {
             .unwrap();
     }
     handle.wait_idle().await.unwrap();
-    assert_presented_notice(&handle, &provider, &notice);
+    let state = replayed(&handle).await;
+    assert_presented_notice(&handle, &state, &provider, &notice);
 }
 
 #[track_caller]
 fn assert_presented_notice(
     handle: &SessionHandle,
+    state: &verona_model::state::SessionState,
     provider: &ScriptedProvider,
     notice: &verona_prompt::notices::Notice,
 ) {
@@ -1079,7 +1193,6 @@ fn assert_presented_notice(
             .count(),
         1
     );
-    let state = handle.reader().state().expect("fixture notice");
     let receipt = state
         .inbox
         .messages()
@@ -1164,16 +1277,7 @@ async fn attachments_and_idle_notices_replay_without_reading_the_original_file()
         change: FileChange::Removed,
     };
     handle.notify(notice).await.unwrap();
-    assert_eq!(
-        handle
-            .reader()
-            .state()
-            .unwrap()
-            .invocations
-            .records()
-            .count(),
-        1
-    );
+    assert_eq!(replayed(&handle).await.invocations.records().count(), 1);
     drop(handle);
     drop(engine);
     let provider = ScriptedProvider::new(Script::new().turn(Turn::new().text("continued")));
@@ -1187,7 +1291,7 @@ async fn attachments_and_idle_notices_replay_without_reading_the_original_file()
     let text = serde_json::to_string(&requests[0].items).unwrap();
     assert!(text.find("original bytes").unwrap() < text.find("was removed").unwrap());
     assert!(text.find("was removed").unwrap() < text.find("Hello.").unwrap());
-    let state = handle.reader().state().unwrap();
+    let state = replayed(&handle).await;
     let attachment = state
         .context
         .head()

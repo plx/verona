@@ -1,6 +1,6 @@
 //! Project engine, session command dispatch and the active writer (#116, #631, #693, #793).
 
-mod blocking;
+pub(super) mod blocking;
 mod child_tools;
 mod children;
 mod client_tools;
@@ -404,7 +404,7 @@ impl Engine {
         }
         client_tools::validate_epoch(&session, client.as_ref())?;
         let resume = matches!(command.command, Command::ResumeSession { .. })
-            && !Receipts::default().contains(&session.reader(), &command.id)?;
+            && !Receipts::contains(&Mutex::default(), &session.reader(), &command.id)?;
         // Only the new owner of the on-disk lease may declare another
         // writer's work interrupted. Reconnecting clients never do this.
         crate::recovery::reconcile(&mut session).map_err(run_error)?;
@@ -459,7 +459,7 @@ impl Engine {
         );
         let lease = self.lease(id)?;
         let mut session = Session::empty(staged, id);
-        let initialize = |session: &mut Session| {
+        let initialize = |session: &mut Session| -> CommandResult {
             let mut startup = vec![EventDraft::new(
                 session.next_id(),
                 ActorRef::Harness,
@@ -589,7 +589,7 @@ impl Engine {
                 .and_then(|h| h.downcast_ref::<Arc<dyn Environment>>())
                 .cloned(),
             questions: agent.questions.clone(),
-            writer: Mutex::new(Some(agent)),
+            writer: tokio::sync::Mutex::new(Some(agent)),
             reader,
             approvals,
             phase: watch::channel(RunState::Idle(Ok(None))).0,
@@ -626,20 +626,35 @@ struct Receipts {
 }
 
 impl Receipts {
-    fn contains(&mut self, reader: &SessionReader, id: &CommandId) -> Result<bool, ErrorInfo> {
-        if !self.commands.contains(id) {
-            for row in reader
-                .journal
-                .read_events(&reader.id(), self.through)
-                .map_err(storage)?
-            {
-                self.through = row.seq;
-                if let Some(command) = super::transcript::client_id(&row) {
-                    self.commands.insert(command);
-                }
+    /// Blocks while it reads the journal. It does not hold `seen` for that
+    /// time, because async callers lock it too. Two scans can overlap. Each
+    /// adds every command from the position it found to the head it read, so
+    /// `seen` never misses one before `through`.
+    fn contains(
+        seen: &Mutex<Self>,
+        reader: &SessionReader,
+        id: &CommandId,
+    ) -> Result<bool, ErrorInfo> {
+        let after = {
+            let seen = lock(seen);
+            if seen.commands.contains(id) {
+                return Ok(true);
             }
-        }
-        Ok(self.commands.contains(id))
+            seen.through
+        };
+        super::assert_blocking_allowed();
+        let through = reader.head().map_err(storage)?;
+        let mut commands = Vec::new();
+        reader
+            .scan(after, through, |row| {
+                commands.extend(super::transcript::client_id(&row));
+                Ok(())
+            })
+            .map_err(storage)?;
+        let mut seen = lock(seen);
+        seen.through = seen.through.max(through);
+        seen.commands.extend(commands);
+        Ok(seen.commands.contains(id))
     }
 }
 
@@ -681,7 +696,9 @@ struct Active {
     commands: Arc<verona_commands::registry::Registry>,
     environment: Option<Arc<dyn Environment>>,
     reader: SessionReader,
-    writer: Mutex<Option<AgentLoop>>,
+    // Held while an idle writer commits. Blocking work waits for it with
+    // `blocking_lock`, and async code awaits it, so no worker is held.
+    writer: tokio::sync::Mutex<Option<AgentLoop>>,
     approvals: Arc<Approvals>,
     questions: Arc<crate::questions::Broker>,
     phase: watch::Sender<RunState>,
@@ -758,13 +775,11 @@ impl SessionHandle {
     async fn suspend(&self) -> Result<(), ErrorInfo> {
         // Pair with dispatch_idle and run_pending_child before deciding that
         // an idle writer has no work left to settle. They hold the writer
-        // while they commit, so wait for it on a blocking thread.
-        let current = self
-            .idle(|handle| {
-                let _writer = lock(&handle.inner.writer);
-                handle.inner.phase.borrow().clone()
-            })
-            .await?;
+        // while they commit.
+        let current = {
+            let _writer = self.inner.writer.lock().await;
+            self.inner.phase.borrow().clone()
+        };
         if let RunState::Running(steering) = current {
             let receipt = steering.interrupt(None).await;
             // The writer publishes Idle after journaling the terminal outcome.
@@ -781,15 +796,23 @@ impl SessionHandle {
         Ok(())
     }
 
+    /// Records a client's resume of this already open session. It commits, so
+    /// the open calls it on its blocking thread.
     fn resume(&self, id: &CommandId) -> CommandResult {
-        if lock(&self.inner.received).contains(&self.inner.reader, id)? {
+        if self.received(id)? {
             return Ok(());
         }
-        let mut writer = lock(&self.inner.writer);
+        let mut writer = self.inner.writer.blocking_lock();
         let agent = writer
             .as_mut()
             .ok_or_else(|| invalid("a turn is already running"))?;
         record_resume(agent.session_mut(), id)
+    }
+
+    /// Whether the journal has this command already. This reads the journal,
+    /// so it runs on a blocking thread.
+    fn received(&self, id: &CommandId) -> Result<bool, ErrorInfo> {
+        Receipts::contains(&self.inner.received, &self.inner.reader, id)
     }
 
     /// Submits session input, controls, interrupts, or a pending approval
@@ -834,7 +857,8 @@ impl SessionHandle {
     }
 
     async fn apply(&self, command: ClientCommand) -> CommandResult {
-        if lock(&self.inner.received).contains(&self.inner.reader, &command.id)? {
+        let id = command.id.clone();
+        if self.idle(move |handle| handle.received(&id)).await?? {
             return Ok(());
         }
         if let Command::AnswerQuestion {
@@ -990,14 +1014,14 @@ impl SessionHandle {
     }
 
     /// Runs `work` with this handle on a blocking thread. Use it for work on
-    /// the idle writer, which commits, and for waiting for the writer's lock,
-    /// which such work holds while it commits.
+    /// the idle writer, which commits, and for finding a command's receipt,
+    /// which reads the journal.
     async fn idle<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Self) -> T + Send + 'static,
     ) -> Result<T, ErrorInfo> {
         let handle = self.clone();
-        blocking::run("the session writer", move || work(&handle)).await
+        Ok(blocking::run("the session writer", move || work(&handle)).await?)
     }
 
     /// Runs the writer's turn as one task, with each poll of the turn on the
@@ -1031,11 +1055,11 @@ impl SessionHandle {
         let inner = self.inner.clone();
         tokio::spawn(async move {
             // An error means the runtime is shutting down and dropped the turn.
-            let (agent, outcome) = turn.await.unwrap_or_else(|error| (None, Err(error)));
+            let (agent, outcome) = turn.await.unwrap_or_else(|error| (None, Err(error.into())));
             // Until now the writer looked busy, so other callers waited for
             // this change of phase. Return the writer and report it idle
             // together.
-            let mut writer = lock(&inner.writer);
+            let mut writer = inner.writer.lock().await;
             *writer = agent;
             inner.phase.send_replace(RunState::Idle(outcome));
         });
@@ -1046,7 +1070,7 @@ impl SessionHandle {
         id: &CommandId,
         action: &Action,
     ) -> Result<Option<Steering>, ErrorInfo> {
-        let mut writer = lock(&self.inner.writer);
+        let mut writer = self.inner.writer.blocking_lock();
         if self.inner.stopping.load(Ordering::Acquire) {
             return Err(invalid("the host is stopping"));
         }

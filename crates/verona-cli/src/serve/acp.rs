@@ -86,8 +86,8 @@ impl SessionHost for Host {
             revision: state.head_revision_id,
         })
     }
-    fn history(&self, request: Subscribe) -> Result<Subscription<SessionHandle>, ErrorInfo> {
-        Engine::replay(&self.project, request)
+    async fn history(&self, request: Subscribe) -> Result<Subscription<SessionHandle>, ErrorInfo> {
+        Engine::replay(&self.project, request).await
     }
 
     async fn internal_output(
@@ -157,13 +157,9 @@ async fn read_state(
     session: &SessionHandle,
     read: impl FnOnce(&SessionReader) -> Result<SessionState, ApiError> + Send + 'static,
 ) -> Result<SessionState, ErrorInfo> {
-    let reader = session.reader();
-    match tokio::task::spawn_blocking(move || read(&reader)).await {
-        Ok(state) => state
-            .map_err(|err| ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&err).to_string())),
-        Err(error) => match error.try_into_panic() {
-            Ok(panic) => std::panic::resume_unwind(panic),
-            Err(error) => Err(ErrorInfo::new(ErrorKind::Internal, error.to_string())),
-        },
-    }
+    session
+        .reader()
+        .offload(read)
+        .await
+        .map_err(|err| ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&err).to_string()))
 }

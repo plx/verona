@@ -363,6 +363,7 @@ async fn reconnect_during_approval() {
             },
             true,
         )
+        .await
         .expect("reattach to waiting writer");
     let handle = subscribed.active.expect("active writer");
     assert_eq!(handle.reader().head().expect("journal head"), head);
