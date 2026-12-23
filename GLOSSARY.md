@@ -662,7 +662,8 @@ See [Add a diagnostic](docs/logging.md) for the contributor workflow.
   the cause once.
 - Text from an untrusted checkout can hold characters that control a
   terminal or change the direction of the text around them. `Escaped`
-  (`crates/verona-types/src/escape.rs`) shows them as escapes. A log line
+  (`crates/verona-types/src/escape.rs`) shows them as escapes. It can also
+  hold a dependency's error whose message quotes such text. A log line
   escapes the same characters.
 
 ### Other words with more than one meaning
@@ -1101,8 +1102,8 @@ by line, so every row keeps this format:
 | Name a stored credential or OAuth grant is filed under | `CredentialName` | `crates/verona-credentials/src/keychain.rs` |  | 1 to 120 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit, such as `openai` |  |
 | Hook handler name | `HandlerName` | `crates/verona-hooks/src/handler.rs` |  | any nonblank string, preserved exactly and unique per hook point |  |
 | Skill name | `SkillName` | `crates/verona-skills/src/skill.rs` |  | normalized to NFKC; 1 to 64 lowercase letters, digits and single inner hyphens, such as `review-notes` |  |
-| Slash command name, without the leading slash | `CommandName` | `crates/verona-commands/src/command.rs` |  | not empty, with no `/`, `\` or whitespace, such as `review` or `maintenance:describe` |  |
-| Name that selects a child agent profile | `AgentName` | `crates/verona-commands/src/agent.rs` |  | not empty, with no `/`, `\` or whitespace, such as `auditor` |  |
+| Slash command name, without the leading slash | `CommandName` | `crates/verona-commands/src/command.rs` |  | not empty, with no `/`, `\`, whitespace or control characters, such as `review` or `maintenance:describe` |  |
+| Name that selects a child agent profile | `AgentName` | `crates/verona-commands/src/agent.rs` |  | not empty, with no `/`, `\`, whitespace or control characters, such as `auditor` |  |
 | Material captured for a decision backend | `Context` | `crates/verona-core/src/decisions/context.rs` |  |  |  |
 | Decision point key | `DecisionPointKey` | `crates/verona-decision/src/mode.rs` |  | not empty, with no whitespace, such as `stop_check` |  |
 | Cutoff that a probability or a confidence has to reach | `Threshold` | `crates/verona-decision/src/mode.rs` |  | a number from 0 to 1 |  |

@@ -18,6 +18,7 @@
 //! - Leave quotes and backslashes alone, so that escaping twice changes
 //!   nothing.
 
+use std::error::Error;
 use std::fmt::{self, Write as _};
 
 use crate::log_escape;
@@ -34,6 +35,10 @@ use crate::log_escape;
 /// assert_eq!(Escaped::line(key).to_string(), r"é\u001B[2J\n\u202E");
 /// assert_eq!(Escaped::block(key).to_string(), "é\\u001B[2J\n\\u202E");
 /// ```
+///
+/// An escaped error is an error too, so it can hold the place of a
+/// dependency's error whose message quotes such text. Its `source()` is that
+/// error's own, which stays as it is.
 #[derive(Debug, Clone, Copy)]
 pub struct Escaped<T> {
     text: T,
@@ -72,6 +77,12 @@ impl<T: fmt::Display> fmt::Display for Escaped<T> {
     }
 }
 
+impl<T: Error> Error for Escaped<T> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.text.source()
+    }
+}
+
 struct Escaper<'a, 'f> {
     out: &'a mut fmt::Formatter<'f>,
     keeps_layout: bool,
@@ -93,6 +104,7 @@ impl fmt::Write for Escaper<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ErrorChain;
 
     const DIRECTIONS: &str = "\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\
                               \u{2066}\u{2067}\u{2068}\u{2069}";
@@ -135,5 +147,18 @@ mod tests {
         let once = Escaped::line("a\u{9b}\n\"\\").to_string();
         assert_eq!(once, "a\\u009B\\n\"\\");
         assert_eq!(Escaped::line(&once).to_string(), once);
+    }
+
+    #[test]
+    fn an_escaped_error_keeps_its_cause() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("no glob `a\n`")]
+        struct Glob(#[source] fmt::Error);
+
+        let error = Escaped::line(Glob(fmt::Error));
+        assert_eq!(
+            ErrorChain::new(&error).to_string(),
+            format!(r"no glob `a\n`: {}", fmt::Error)
+        );
     }
 }

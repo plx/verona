@@ -155,7 +155,7 @@ effort, and Opus 5.5 then uses its own default, `medium`.
 
 ## Runtime provider health
 
-If a provider exhausts its transport retries for an overload, quota, network or server error, Verona skips that registration when it next resolves a role. An account credit or spend-limit error switches providers immediately. So does an overload, rate limit, network or server error that the provider [asks clients not to retry](user-guide.md#provider-errors-and-retries). If that error has status 408 or 409, the role changes provider for that request only, and Verona does not skip the first provider afterward. A local rate-limit queue timeout also permits fallback. The cooldown lasts at least 30 seconds and honors a longer server retry delay. Each role keeps its usual requirements, order and hard model pins.
+If a provider exhausts its transport retries for an overload, quota, network or server error, Verona skips that registration when it next resolves a role. An account credit or spend-limit error switches providers immediately. So does an overload, rate limit, network or server error that the provider [asks clients not to retry](user-guide.md#provider-errors-and-retries). If that error has status 408 or 409, the role changes provider for that request only, and Verona does not skip the first provider afterward. A local rate-limit queue timeout also permits fallback. The cooldown lasts at least 30 seconds and honors a longer server retry delay. Each role keeps its usual requirements, order and hard model pins. A new session gets the system prompt for the model that can serve it when it starts, and keeps that prompt after a cooldown. If a cooldown leaves no such model, the session gets the prompt for the model that serves it afterward.
 
 The failed transport attempt records the cause, originating session and invocation, and the earliest retry time. The next resolution trace explains why it skipped that provider. A successful call after the cooldown records recovery. Shared registrations carry these observations between active sessions, and reopening a session restores observations for the same account and deployment. A replacement account or endpoint starts eligible. Adapters without a stable deployment identity share health only through their live registration. Request-specific errors and partial output keep their existing handling.
 
@@ -457,14 +457,16 @@ and MCP tools available through [tool search](user-guide.md#find-and-load-deferr
 The same permissions apply after a load. Resuming preserves the original
 tool selection. Even this smaller preamble needs room for project instructions
 and the active conversation. If the first request cannot fit, shorten the
-instructions or allocate a larger serving window.
+instructions or allocate a larger serving window. All this also holds for a
+session that a client starts [on such a model](protocol.md).
 
 For a new [child session](user-guide.md#delegate-to-a-child-session), the
 window of its own model counts, not the window of its parent's model. There is
 one exception. If the tool list of its agent profile leaves out `tool_search`
 or `call_tool`, the child cannot load a tool. Verona then keeps the tools on
 the list inline, as for a larger window, unless the model that a new session
-starts on has such a small window too. In that case the child does not get the
+starts on has such a small window too. For `verona serve`, that is the model of
+a session whose client chose none. In that case the child does not get the
 tools that Verona holds back. Add `tool_search` and `call_tool` to the list to
 let the child load them.
 

@@ -40,13 +40,16 @@ settings, and what it runs and serves.
   them once with `{error:#}`. Nothing on the way flattens a cause into text
   with `anyhow!("{e}")`, `.to_string()` or `format!`, and a `.context(..)`
   message names only its own step.
-- An error, a configuration value or a diagnostic can quote an untrusted
-  checkout. `dispatch`, `render_result` (`src/run.rs`), `verona config` and
-  `verona doctor` print such text through `Escaped` or `escape_toml`. JSON
-  from `config` and `doctor` goes through `write_json` (`src/config.rs`),
-  whose escapes read back as the original characters. `config watch` needs
-  neither, because it prints only key paths and errors from
-  `verona-config`. The tests in `tests/config/escapes.rs` check both forms.
+- Text from a checkout, a provider or a recorded session is printed through
+  `Escaped` or `escape_toml`: a name, a path or a row with `Escaped::line`,
+  and text with a layout of its own with `Escaped::block`, or with `lines`
+  (`src/output.rs`) if its lines can end with `\r\n`. JSON goes through
+  `write_json` or `write_json_pretty` in the same file, whose escapes read
+  back as the original characters. Only the model's answer and the request in
+  `inspect invocation` keep their bytes in a file or a pipe
+  (`Output::write_original`). `config watch` needs none of these, because it
+  prints only key paths and errors from `verona-config`. A new view has a test
+  with `tests/fixtures/hostile.rs`, as text and as JSON.
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes
@@ -84,13 +87,14 @@ settings, and what it runs and serves.
 - `assemble` (`src/run/setup.rs`) builds the preamble of a new session for
   every command, also when the command resumes a session. That session
   replays its own preamble. `Loaded::startup_model` selects the model of a new
-  session for the same reason. Each new child gets a preamble for the model that it
-  starts on (`child_preamble`). `Prompts::load` reads what the preambles have
-  in common, once for each command. A file, Git or clock read in
-  `Prompts::preamble` would give two children on one model different prompts,
-  and the provider's cache would miss. The contract of `--output-schema` goes to
-  `EngineBuilder::output_contract` and not into the setup, so no child gets
-  it. ([tests](tests/run/child_setup.rs))
+  session for the same reason. Each new session gets a preamble for the model that
+  it starts on (`session_preamble`). That can be another model for a child, or
+  when a client of `verona serve` starts a session with a model or role control.
+  `Prompts::load` reads what the preambles have in common, once for each command.
+  A file, Git or clock read in `Prompts::preamble` would give two sessions on one
+  model different prompts, and the provider's cache would miss. The contract of
+  `--output-schema` goes to `EngineBuilder::output_contract` and not into the
+  setup, so no child gets it. ([tests](tests/run/child_setup.rs))
 - `verona serve` keeps one engine (`BuildCell`, `src/serve.rs`). If no provider
   can serve `main`, that engine is set up for a recorded session and must never
   start a new one, or resume one that recorded no model: it would run on the

@@ -43,6 +43,16 @@ fn a_stored_profile_with_an_empty_name_still_replays() {
 }
 
 #[test]
+fn a_stored_profile_with_a_control_character_in_its_name_still_replays() {
+    // Before #1262 the name of an agent's file could hold one.
+    let json = stored(r"auditor\u001b[2J");
+    let profile: Profile = serde_json::from_str(&json).unwrap();
+    let recorded = ProfileName::Recorded("auditor\u{1b}[2J".to_owned());
+    assert_eq!(profile.name, recorded);
+    assert_eq!(serde_json::to_string(&profile).unwrap(), json);
+}
+
+#[test]
 fn a_new_profile_names_its_agent() {
     let agent = Agent::parse(
         Path::new("auditor.md"),

@@ -1,7 +1,6 @@
 //! Client tool bindings scoped to one session, never to sibling or child sessions (#296).
 use super::{
-    ClientCommand, Engine, ErrorInfo, LoopSetup, Rejection, Session, SessionHandle, invalid,
-    storage,
+    ClientCommand, Engine, ErrorInfo, Rejection, Session, SessionHandle, invalid, storage,
 };
 use crate::{controls::read_object, prepare::RequestPreamble};
 use std::{
@@ -10,9 +9,52 @@ use std::{
 };
 use verona_provider::request::{PreambleSource, ToolDefinition};
 use verona_tools::{
-    registry::ToolOrigin,
+    registry::{ToolOrigin, ToolRegistry},
     source::{MCP_INLINE_LIMIT, SourceTrust, ToolSource},
 };
+
+/// The MCP tools that a client adds to one session.
+#[derive(Debug)]
+pub(super) struct ClientTools {
+    /// The tools of the engine and of the client.
+    pub(super) tools: Arc<ToolRegistry>,
+    /// The client's servers.
+    origins: Vec<ToolOrigin>,
+}
+
+impl ClientTools {
+    /// Adds the client's tools to the preamble of the host, which can depend on
+    /// the model of the session (#1329).
+    pub(super) fn declare(&self, preamble: &mut RequestPreamble) {
+        let mut deferred = BTreeSet::new();
+        for origin in &self.origins {
+            for (index, entry) in self
+                .tools
+                .iter()
+                .filter(|entry| entry.origin() == origin)
+                .enumerate()
+            {
+                if index >= MCP_INLINE_LIMIT {
+                    deferred.insert(entry.name().to_owned());
+                    continue;
+                }
+                let tool = entry.definition();
+                if let Some(id) = tool.mcp_description_id {
+                    preamble.mcp_descriptions.insert(tool.name.clone(), id);
+                }
+                preamble.base.tools.push(ToolDefinition::function(
+                    PreambleSource::ClientTool(&tool.name),
+                    tool.name.clone(),
+                    tool.description.clone(),
+                    tool.input_schema.clone(),
+                ));
+            }
+        }
+        if !self.origins.is_empty() {
+            preamble.defer_client_tools(&self.tools, deferred);
+        }
+    }
+}
 
 impl Engine {
     /// Whether the host has reserved this MCP namespace, even if its catalogue is empty.
@@ -38,13 +80,12 @@ impl Engine {
         command: ClientCommand,
         sources: BTreeMap<String, Arc<dyn ToolSource>>,
     ) -> Result<SessionHandle, Rejection> {
-        let mut setup = self.builder.setup.clone();
-        let tools = Arc::make_mut(&mut setup.tools);
-        let has_client_sources = !sources.is_empty();
-        let mut deferred = BTreeSet::new();
+        let mut tools = self.builder.setup.tools.clone();
+        let registry = Arc::make_mut(&mut tools);
+        let mut origins = Vec::new();
         for (name, source) in sources {
             let origin = ToolOrigin::mcp(name);
-            tools
+            registry
                 .attach_source(origin.clone(), SourceTrust::Untrusted, source)
                 .await
                 .map_err(|_| {
@@ -54,34 +95,10 @@ impl Engine {
                         invalid("could not register client MCP tools"),
                     )
                 })?;
-            for (index, entry) in tools
-                .iter()
-                .filter(|entry| *entry.origin() == origin)
-                .enumerate()
-            {
-                if index >= MCP_INLINE_LIMIT {
-                    deferred.insert(entry.name().to_owned());
-                    continue;
-                }
-                let tool = entry.definition();
-                if let Some(id) = tool.mcp_description_id {
-                    setup
-                        .preamble
-                        .mcp_descriptions
-                        .insert(tool.name.clone(), id);
-                }
-                setup.preamble.base.tools.push(ToolDefinition::function(
-                    PreambleSource::ClientTool(&tool.name),
-                    tool.name.clone(),
-                    tool.description.clone(),
-                    tool.input_schema.clone(),
-                ));
-            }
+            origins.push(origin);
         }
-        if has_client_sources {
-            setup.preamble.defer_client_tools(tools, deferred);
-        }
-        self.open_with(command, Some(setup)).await
+        self.open_with(command, Some(ClientTools { tools, origins }))
+            .await
     }
 }
 
@@ -89,7 +106,7 @@ impl Engine {
 // implementation or replace a configured tool when resuming a frozen epoch.
 pub(super) fn validate_epoch(
     session: &Session,
-    client: Option<&LoopSetup>,
+    client: Option<&ClientTools>,
 ) -> Result<(), ErrorInfo> {
     let Some(epoch) = session.epoch() else {
         return Ok(());
@@ -101,10 +118,11 @@ pub(super) fn validate_epoch(
             Some(PreambleSource::ClientTool(_))
         )
     };
-    let supplied = client
-        .into_iter()
-        .flat_map(|setup| &setup.preamble.base.tools)
-        .filter(is_client);
+    let mut preamble = RequestPreamble::default();
+    if let Some(client) = client {
+        client.declare(&mut preamble);
+    }
+    let supplied = preamble.base.tools.iter().filter(is_client);
     if !recorded
         .base
         .tools
@@ -116,17 +134,17 @@ pub(super) fn validate_epoch(
     }
     // Every source with deferred tools has an inline prefix. Check the
     // remaining definitions under those same namespaces, including removals.
-    if let Some(setup) = client {
+    if let Some(client) = client {
         if supplied.clone().any(|tool| {
             let name = tool.spec.name();
-            recorded.mcp_description_id(name) != setup.preamble.mcp_description_id(name)
+            recorded.mcp_description_id(name) != preamble.mcp_description_id(name)
         }) {
             return Err(invalid(
                 "client MCP descriptions must match the saved session",
             ));
         }
         let origins: BTreeSet<_> = supplied
-            .filter_map(|tool| setup.tools.get(tool.spec.name()))
+            .filter_map(|tool| client.tools.get(tool.spec.name()))
             .map(|entry| entry.origin().prefix())
             .collect();
         let belongs = |tool: &&verona_tools::tool::ToolDefinition| {
@@ -137,8 +155,7 @@ pub(super) fn validate_epoch(
             .definitions()
             .iter()
             .filter(belongs)
-            .eq(setup
-                .preamble
+            .eq(preamble
                 .deferred_tools()
                 .definitions()
                 .iter()
