@@ -8,7 +8,6 @@ use std::{
 };
 use thiserror::Error;
 use verona_config::{load::PROJECT_DIR, paths::StorageLayout};
-use verona_types::error::ErrorChain;
 
 /// Configured source of a command file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -40,13 +39,15 @@ pub struct Discovery {
     pub problems: Vec<Problem>,
 }
 
-/// One command file or directory could not be read.
+/// One command file or directory could not be read. The message is only its
+/// path.
 #[derive(Debug, Error)]
-#[error("{}: {}", path.display(), ErrorChain::new(cause))]
+#[error("{}", path.display())]
 pub struct Problem {
     /// Original discovery path.
     pub path: PathBuf,
     /// Underlying input or filesystem error.
+    #[source]
     pub cause: Cause,
 }
 

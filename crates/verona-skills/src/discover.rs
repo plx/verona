@@ -9,7 +9,6 @@ use std::{
 use thiserror::Error;
 
 use crate::skill::Skill;
-use verona_types::error::ErrorChain;
 
 /// One directory of skill packages and the filesystem boundary for its links.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,13 +34,14 @@ pub struct LocatedSkill {
     pub source: String,
 }
 
-/// One file or root that could not be loaded.
+/// One file or root that could not be loaded. The message is only its path.
 #[derive(Debug, Error)]
-#[error("{}: {}", path.display(), ErrorChain::new(cause))]
+#[error("{}", path.display())]
 pub struct Problem {
     /// Path of the failing entry.
     pub path: PathBuf,
     /// Why this entry was skipped.
+    #[source]
     pub cause: Cause,
 }
 
