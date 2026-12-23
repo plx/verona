@@ -209,11 +209,11 @@ fn validation_names_an_unknown_override_without_its_value() {
             1,
             invalid("providers.anthropic.mystery"),
         ),
-        // The message names only the section for a key inside a list.
+        // The key names the list for a key inside it.
         (
             "decision.rules=[{mystery='private-sentinel'}]",
             1,
-            invalid("decision") + "unknown field `mystery`",
+            invalid("decision.rules") + "unknown field `mystery`",
         ),
         // The key above it is known, but takes no table.
         (
@@ -301,15 +301,162 @@ fn validation_names_an_unknown_override_in_a_section_read_key_by_key() {
         (
             "decision.subq=private-sentinel",
             1,
-            invalid("decision.subq") + "expected a table",
+            invalid("decision.subq") + "invalid value, expected a table",
         ),
         (
             "decision.jev=private-sentinel",
             1,
-            invalid("decision.jev") + "expected a table",
+            invalid("decision.jev") + "invalid value, expected a table",
         ),
     ] {
         check_override(&project, setting, status, &expected);
+    }
+}
+
+/// These sections have a table that takes any value, which can be a token
+/// (#1253, #1267).
+#[test]
+fn validation_leaves_out_every_value_of_a_section_with_a_free_form_table() {
+    let project = Project::new();
+    let params = "params={token='private-sentinel'}";
+    let table = "invalid value, expected a table";
+    for (key, value, at_fault, problem) in [
+        ("roles.x", format!("{{{params}"), "roles.x", table),
+        (
+            "roles.x",
+            format!("{{kind='private-sentinel', {params}}}"),
+            "roles.x.kind",
+            "invalid value, expected `llm` or `decision`",
+        ),
+        (
+            "roles.x",
+            format!("{{fallback='y', {params}}}"),
+            "roles.x.fallback",
+            "role `x` falls back to a role that is not defined",
+        ),
+        (
+            "providers.x.default",
+            format!("{{model=1, {params}}}"),
+            "providers.x.default.model",
+            "invalid value, expected a string",
+        ),
+        (
+            "providers.x",
+            format!("{{default={{{params}}}}}"),
+            "providers.x.default",
+            "missing field `model`",
+        ),
+        (
+            "lsp.servers.x",
+            "{settings={token='private-sentinel'}}".to_owned(),
+            "lsp.servers.x",
+            "missing field `command`",
+        ),
+    ] {
+        check_free_form(&project, key, &value, at_fault, problem);
+    }
+    check_override(
+        &project,
+        "profiles.lab={lsp={servers={x={settings={token='private-sentinel'}}}}",
+        1,
+        "command-line overrides (flags layer): key `profiles.lab`: expected a profile table",
+    );
+}
+
+/// `chat_template_kwargs` takes any value, and each table has its own reader
+/// (#1267).
+#[test]
+fn validation_leaves_out_every_value_of_the_decision_section() {
+    let project = Project::new();
+    let local =
+        "endpoint='https://h/v1', model='m', chat_template_kwargs={token='private-sentinel'}";
+    let point = "policy_id='pol_a@1', backend='b', prompt_version='1', timeout_ms=1";
+    let table = "invalid value, expected a table";
+    for (key, value, at_fault, problem) in [
+        (
+            "decision.points.a",
+            format!("{{{point}, policy={{mode='private-sentinel', threshold=1}}}}"),
+            "decision.points.a.policy.mode",
+            "invalid value, expected one of `replace`, `cascade`, `assist`, `guard`, `trigger`",
+        ),
+        (
+            "decision.points.a",
+            format!("{{{point}, policy={{mode='assist', threshold=7}}}}"),
+            "decision.points.a.policy.threshold",
+            "invalid value, expected a number from 0 to 1",
+        ),
+        (
+            "decision.shadow",
+            "{revision=['private-sentinel']}".to_owned(),
+            "decision.shadow.revision",
+            "invalid value, expected a string",
+        ),
+        (
+            "decision.rules",
+            "[{question='(private-sentinel'}]".to_owned(),
+            "decision.rules",
+            "invalid value, expected a valid regular expression (unclosed group)",
+        ),
+        (
+            "decision.local",
+            format!("{{{local}"),
+            "decision.local",
+            table,
+        ),
+        (
+            "decision.local",
+            format!("{{{local}, calibration_temperature='private-sentinel'}}"),
+            "decision.local.calibration_temperature",
+            "invalid value, expected f64",
+        ),
+        (
+            "decision.subq",
+            "{max_attempts='private-sentinel'}".to_owned(),
+            "decision.subq.max_attempts",
+            "invalid value, expected u32",
+        ),
+        (
+            "decision.jev",
+            "{timeout_ms='private-sentinel'}".to_owned(),
+            "decision.jev.timeout_ms",
+            "invalid value, expected a whole number of milliseconds from 1 to 60000",
+        ),
+    ] {
+        check_free_form(&project, key, &value, at_fault, problem);
+    }
+}
+
+/// Validates with `key` set to `value` in a `-c` argument, a variable and a
+/// file. Each error names its source, `at_fault` and `problem`, without the
+/// value.
+fn check_free_form(project: &Project, key: &str, value: &str, at_fault: &str, problem: &str) {
+    let check = |command: &mut Command, source: &str| {
+        let out = command.output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{key}={value}: {out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        let expected = format!("{source} layer): key `{at_fault}`: {problem}");
+        assert!(stderr.trim_end().ends_with(&expected), "{stderr}");
+        assert!(out.stdout.is_empty(), "{key}={value}: {stderr}");
+        assert!(!stderr.contains("private-sentinel"), "{stderr}");
+    };
+    check(
+        project
+            .run(&["validate", "-c"])
+            .arg(format!("{key}={value}")),
+        "command-line overrides (flags",
+    );
+    let variable = format!("VERONA_{}", key.replace('.', "__").to_uppercase());
+    check(
+        project.run(&["validate"]).env(&variable, value),
+        &format!("environment variable {variable} (env"),
+    );
+    // Without its closing brace, a `-c` argument or a variable is one string
+    // that holds the table. A file without it does not load at all.
+    if value.matches('{').count() == value.matches('}').count() {
+        let file = "home/config/config.toml";
+        project.write(file, &format!("{key} = {value}\n"));
+        check(&mut project.run(&["validate"]), "(user");
+        project.write(file, "");
     }
 }
 
@@ -751,8 +898,8 @@ fn overrides_and_explain_accept_quoted_key_segments() {
         "work/.verona/config.toml",
         "[roles.\"my role\"]\ndescription = \"d\"\n",
     );
-    let flag = "providers.anthropic.roles.'my role'.effort=extreme";
-    let spaced = flag.replace("'.effort=", "'.effort =");
+    let flag = "editing.families.'gpt'=extreme";
+    let spaced = flag.replace("'=", "' =");
     let invalid = report(&mut p.run(&["validate", "-c", &format!(" {spaced}")]), 1);
     let error = invalid["error"].as_str().unwrap();
     assert!(
@@ -792,16 +939,11 @@ fn overrides_accept_equals_in_quoted_key_segments() {
     assert_eq!(shown["a"]["b"], "c=d");
     assert_eq!(shown["roles"]["a=b"]["model"], "x");
 
-    // `config explain` names an override that it rejects by the override's
-    // text as written, which quotes the segment differently from the key.
-    let flag = "profiles.'a=b'=1";
-    let rejected = report(&mut p.run(&["explain", key, "-c", flag]), 1);
-    let error = rejected["error"].as_str().unwrap();
-    assert!(
-        error.contains(&format!(
-            "command-line override `{flag}` (flags layer): key `profiles.\"a=b\"`"
-        )),
-        "{error}"
+    // `config explain` names the key of an override that it rejects.
+    let rejected = report(&mut p.run(&["explain", key, "-c", "profiles.'a=b'=1"]), 1);
+    assert_eq!(
+        rejected["error"],
+        "command-line overrides (flags layer): key `profiles.\"a=b\"`: expected a profile table"
     );
 
     // A quoted `=` with no `=` after the key is still a usage error.
@@ -1039,7 +1181,10 @@ fn validation_compiles_offline_decision_rules_and_reports_the_source_file() {
     let invalid = report(&mut project.run(&["validate"]), 1);
     let message = invalid["error"].as_str().unwrap();
     assert!(message.contains("config.toml"));
-    assert!(message.contains("regex"));
+    assert!(
+        message.ends_with("expected a valid regular expression (unclosed character class)"),
+        "{message}"
+    );
 }
 
 #[test]

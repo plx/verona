@@ -50,7 +50,7 @@ fn an_error_about_a_checkout_file_shows_control_characters_as_escapes() {
     // `verona-roles` builds this message, and the CLI escapes it.
     let fallback = format!(
         ":2:1 (project layer): key `roles.\"{SHOWN}\".fallback`: \
-         role `{SHOWN}` falls back to `none`, which is not a defined role"
+         role `{SHOWN}` falls back to a role that is not defined"
     );
     for (text, expected) in [
         (format!("[editing]\n\"{WRITTEN}\" = 1\n"), unknown),
