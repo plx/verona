@@ -97,6 +97,8 @@ pub enum CheckpointError {
     #[error("link restoration requires a Unix workspace")]
     LinksUnsupported,
     /// Another store failed for a reason that no variant above describes.
+    /// Return an I/O error as [`Self::Io`] instead, so that `verona-core` can
+    /// log its kind.
     #[error(transparent)]
     Backend(Box<dyn Error + Send + Sync>),
 }

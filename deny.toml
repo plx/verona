@@ -35,8 +35,8 @@ allow-wildcard-paths = true
 # Library crates return thiserror types (AGENTS.md, "Working agreement"), so
 # only verona-cli may depend on anyhow. The other wrappers are third-party
 # crates that use it: three in the workspace's lockfile and the last two in the
-# isolated ACP conformance client's. Each lockfile's audit warns about the
-# wrappers that only the other one has.
+# isolated ACP conformance client's. The audit of each lockfile, including the
+# isolated nono worker's, warns about the wrappers that the lockfile lacks.
 deny = [
     { crate = "anyhow", wrappers = [
         "verona-cli",

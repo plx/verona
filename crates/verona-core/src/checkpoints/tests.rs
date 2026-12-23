@@ -19,7 +19,12 @@ use verona_model::{
     transition::{Append, LifecycleDecision, NewEntry, append},
 };
 use verona_permissions::provenance::Observations;
-use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
+use verona_store::{
+    catalog::ModelIndexer,
+    journal::Journal,
+    layout::ProjectStore,
+    objects::{MemoryObjectStore, ObjectError},
+};
 use verona_types::error::ErrorChain;
 
 use super::*;
@@ -396,6 +401,45 @@ fn a_failed_capture_logs_its_kind_and_never_its_text() {
             &["private", "drawing"],
         );
     }
+}
+
+#[test]
+fn an_evidence_failure_is_logged_apart_from_a_backend_failure() {
+    let storing = EvidenceError::Store(io::Error::other("private").into());
+    assert!(matches!(
+        CaptureFailure::from(&storing),
+        CaptureFailure::ObjectStore
+    ));
+    let encoding = EvidenceError::Encoding(serde_json::from_str::<Value>("{").unwrap_err());
+    assert!(matches!(
+        CaptureFailure::from(&encoding),
+        CaptureFailure::Encoding
+    ));
+}
+
+#[test]
+fn a_restore_without_its_descriptor_reports_the_missing_object() {
+    let project = Project::new();
+    let mut host = project.files();
+    let mut s = project.start();
+    let file = project.root.join("drawing");
+    fs::write(&file, "before").unwrap();
+    let cut = host.checkpoint(&mut s, None).unwrap();
+    fs::write(&file, "after").unwrap();
+    let env = SessionEnv::new(project.open("journal"), Arc::new(MemoryObjectStore::new()));
+    let mut emptied = Session::open(env, s.id()).unwrap();
+    let error = host.restore(&mut emptied, cut.checkpoint.id).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            CheckpointsError::Restore {
+                source: EvidenceError::Read(ObjectError::NotFound(_)),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"after");
 }
 
 #[test]

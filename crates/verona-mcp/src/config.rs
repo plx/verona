@@ -90,8 +90,11 @@ impl std::fmt::Debug for Servers {
     }
 }
 
-/// Why the configured servers could not be discovered or attached. Messages
-/// name a file, a setting or a server, never a declaration's values.
+/// Why the configured servers could not be discovered or attached. Each
+/// message names a file, a setting or a server, never a declaration's values.
+///
+/// The source of [`Self::Start`] and [`Self::Catalogue`] has the text of the
+/// server or its transport, which can hold the declared URL.
 #[derive(Debug, thiserror::Error)]
 pub enum ServersError {
     /// The project manifest or the Claude state file could not be used.
@@ -141,7 +144,11 @@ pub enum ServersError {
         /// Why its tools were not attached.
         source: SourceError,
     },
-    /// The server did not start and list its tools before the deadline.
+    /// The attachment as a whole passed its deadline.
+    ///
+    /// The handshake and the listing each have a deadline of the same length.
+    /// If that one passes first, the error is [`Self::Start`] or
+    /// [`Self::Catalogue`] with a [`ToolError::Timeout`] inside.
     #[error("MCP server {name} timed out")]
     TimedOut {
         /// The server's name.
