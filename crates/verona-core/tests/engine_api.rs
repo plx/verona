@@ -1013,6 +1013,9 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
         "a live writer retains ownership"
     );
     child.kill().await.unwrap();
+    // Check a copy of what the writer left, so that the engine below still
+    // finds the original (#536).
+    store_crash::check_copy_of(fixture.root.join("data"), id).await;
     let handle = engine.open(resume.clone()).await.unwrap();
     let state = replayed(&handle).await;
     let ops: Vec<_> = state.operations.records().map(|op| op.state).collect();
@@ -1336,3 +1339,5 @@ mod commands;
 mod proposals;
 #[path = "engine_api/scoped_skills.rs"]
 mod scoped_skills;
+#[path = "engine_api/store_crash.rs"]
+mod store_crash;
