@@ -42,6 +42,13 @@ use std::path::{Component, Path, PathBuf};
 pub struct NormalizedPath(PathBuf);
 
 impl NormalizedPath {
+    /// Whether the file systems that this host uses by default take `SECRETS`
+    /// and `secrets` for the same name, as those of macOS and Windows do.
+    ///
+    /// This is the default for every policy that holds a path against
+    /// patterns, so that they agree (#1296). It says nothing about one volume.
+    pub const HOST_IGNORES_CASE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
     /// Removes `.` and `..` components from a path without touching any file
     /// system.
     ///

@@ -163,7 +163,7 @@ impl Tool for Command {
             }
 
             Self::Raise => {
-                "Report a finding beyond the current goal. Give the signal kind and finding. The harness selects a receiving ancestor, or escalates to the user. You may request an ancestor by its opening handle."
+                "Report a finding beyond the current goal. Give the signal kind and finding. The harness selects a receiving ancestor, or escalates to the user. You may request an ancestor by its opening handle, which still names it after a compaction. An unknown handle is refused with a list of the open ones."
             }
 
             Self::Rewind => {
@@ -174,7 +174,7 @@ impl Tool for Command {
             }
 
             Self::Retry => {
-                "Start a fresh attempt of the same goal. By default retry the current attempt from its opening. For an earlier closed attempt, give its handle and choose result to replace its visible result, or head to begin a fresh try here. Provide any lessons that should survive."
+                "Start a fresh attempt of the same goal. By default retry the current attempt from its opening. For an earlier closed attempt, give its handle and choose result to replace its visible result, or head to begin a fresh try here. An attempt keeps its handle through a compaction. Provide any lessons that should survive."
             }
             Self::Enter => {
                 "Open a nested attempt. Give its full goal, including success criteria. Optionally supply a shorter brief and a JSON Schema for the structured outcome."

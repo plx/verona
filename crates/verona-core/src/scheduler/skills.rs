@@ -111,7 +111,9 @@ impl AgentLoop {
             .ok_or("No active context.")?;
         let name = skill.as_str().ok_or("Expected a skill name.")?;
         let name = SkillName::new(name).map_err(|error| error.to_string())?;
-        ScopedSkill::resolve(catalog, path, &name, self.session.next_id()).map(Some)
+        ScopedSkill::resolve(catalog, path, &name, self.session.next_id())
+            .map(Some)
+            .map_err(|error| error.to_string())
     }
 
     pub(super) fn first_context_change(&self, calls: &[ToolCallBlock]) -> Option<usize> {
@@ -201,7 +203,8 @@ impl AgentLoop {
                 {
                     return Err("load the skill before reading its bundled files".to_owned());
                 }
-                resolve_resource(skill, Path::new(relative))?
+                resolve_resource(skill, Path::new(relative))
+                    .map_err(|error| error.to_string())?
                     .into_os_string()
                     .into_string()
                     .map(Some)

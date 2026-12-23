@@ -183,9 +183,15 @@ async fn plain_startup_stdout_contributes_context_and_only_explicit_env_is_confi
 
 #[tokio::test]
 async fn limits_are_mandatory_and_partial_output_is_never_accepted() {
-    assert!(CommandHook::new(spec("bad")).is_err());
+    assert!(matches!(
+        CommandHook::new(spec("bad")),
+        Err(SetupError::NoTimeout(HandlerKind::Command))
+    ));
     for limit in [Duration::ZERO, Duration::MAX] {
-        assert!(CommandHook::new(spec("bad").timeout(limit)).is_err());
+        assert!(matches!(
+            CommandHook::new(spec("bad").timeout(limit)),
+            Err(SetupError::Timeout(HandlerKind::Command))
+        ));
     }
     for (case, timeout, diagnostic) in [
         ("timeout", Duration::from_millis(200), "timed out"),
@@ -194,7 +200,7 @@ async fn limits_are_mandatory_and_partial_output_is_never_accepted() {
     ] {
         let hook = CommandHook::new(spec(case).timeout(timeout)).unwrap();
         let err = hook.run(&request(before())).await.unwrap_err();
-        assert!(err.contains(diagnostic), "{err}");
+        assert!(err.to_string().contains(diagnostic), "{err}");
     }
 }
 

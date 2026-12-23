@@ -122,8 +122,7 @@ before they ask for review.
 - A library crate's public functions and public trait methods return a
   `thiserror` type, not `anyhow::Error`, `String` or `&'static str`. `anyhow`
   is for `verona-cli` only, which the `[bans]` list in [deny.toml](deny.toml)
-  enforces. Today `verona-hooks`, `verona-skills` and `PromptClient::get` in
-  `verona-commands` return strings.
+  enforces. Today `PromptClient::get` in `verona-commands` returns a string.
   ([AGENTS.md](AGENTS.md#working-agreement),
   [#790](https://github.com/plx/verona/issues/790))
 

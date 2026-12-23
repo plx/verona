@@ -174,12 +174,19 @@ impl AgentLoop {
         Ok(result.ok())
     }
 
+    /// Runs `handler` within the engine's own limits. The error is the text
+    /// that the journal records, so it leaves out a handler error's causes.
     async fn invoke_handler(
         &mut self,
         request: &Request,
         handler: &dyn Handler,
     ) -> Result<Outcome, String> {
-        let future = AssertUnwindSafe(async { handler.run(request).await }).catch_unwind();
+        // A host's own error type writes its message, so that can panic too.
+        let future = AssertUnwindSafe(async {
+            let result = handler.run(request).await;
+            result.map_err(|error| error.to_string())
+        })
+        .catch_unwind();
         let bounded = tokio::time::timeout(self.scheduler.timeout, future);
         let result = match request.event {
             Event::SessionStart | Event::SessionEnd => bounded.await,
@@ -198,7 +205,9 @@ impl AgentLoop {
         let mut outcome = result
             .map_err(|_| "handler timed out")?
             .map_err(|_| "handler panicked")??;
-        outcome.validate(request.event.point())?;
+        outcome
+            .validate(request.event.point())
+            .map_err(|error| error.to_string())?;
         if let Some(text) = outcome.message_mut() {
             *text = self.scheduler.secrets.redact(text).into_owned();
         }

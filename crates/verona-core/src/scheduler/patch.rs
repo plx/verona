@@ -4,7 +4,6 @@
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    iter,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -38,8 +37,6 @@ pub(super) struct Arguments {
 struct NamedPath {
     /// The path resolved lexically inside the environment's roots.
     absolute: PathBuf,
-    /// The canonical path that the path policy allowed.
-    canonical: PathBuf,
     /// The path as the call's tool shows it in a refusal.
     shown: String,
 }
@@ -146,7 +143,6 @@ fn evaluate(
             let named = targets.into_iter().map(|target| NamedPath {
                 shown: target.given.display().to_string(),
                 absolute: target.absolute,
-                canonical: target.checked.canonical().to_owned(),
             });
             (checked, named.collect())
         }
@@ -163,18 +159,12 @@ fn evaluate(
     }
 }
 
-/// The path that a call to a tool other than `apply_patch` names, in `env`,
-/// for which the path policy gave `checked`.
+/// The path that a call to a tool other than `apply_patch` names, in `env`.
 ///
 /// It is `None` for a tool that runs a command. Such a tool names the
 /// directory that the command starts in, and the command can go anywhere from
 /// there without asking the filter.
-fn named_path(
-    info: &ToolInfo,
-    call: &ToolCallBlock,
-    env: &SharedEnvironment,
-    checked: &CheckedPath,
-) -> Option<NamedPath> {
+fn named_path(info: &ToolInfo, call: &ToolCallBlock, env: &SharedEnvironment) -> Option<NamedPath> {
     if info.command_arg.is_some() {
         return None;
     }
@@ -191,11 +181,7 @@ fn named_path(
     } else {
         given.to_owned()
     };
-    Some(NamedPath {
-        absolute,
-        canonical: checked.canonical().to_owned(),
-        shown,
-    })
+    Some(NamedPath { absolute, shown })
 }
 
 impl AgentLoop {
@@ -228,9 +214,8 @@ impl AgentLoop {
 
     /// The refusal for the first of these paths that the model may not see.
     ///
-    /// The filter follows the links in a path itself, and takes each name as
-    /// spelled. The canonical path also has the letter case that the disk
-    /// has, which another spelling can differ from on macOS.
+    /// The filter follows the links in a path itself, and also looks at the
+    /// spelling that the disk has for each name.
     async fn hidden_path(
         &self,
         info: &ToolInfo,
@@ -244,14 +229,11 @@ impl AgentLoop {
             AgentAccess::Read
         };
         for path in named {
-            let stored = (path.canonical != path.absolute).then_some(&path.canonical);
-            for name in iter::once(&path.absolute).chain(stored) {
-                let reason = visibility
-                    .reason_to_refuse(env.as_ref(), name, &path.shown, access)
-                    .await;
-                if let Some(reason) = reason {
-                    return Some(Refusal::permission(reason));
-                }
+            let reason = visibility
+                .reason_to_refuse(env.as_ref(), &path.absolute, &path.shown, access)
+                .await;
+            if let Some(reason) = reason {
+                return Some(Refusal::permission(reason));
             }
         }
         None
@@ -286,8 +268,8 @@ impl AgentLoop {
             };
         let decision = super::call_decision(matcher, info, call, &args, path.as_ref(), mode);
         let named = env
-            .zip(path.as_ref())
-            .and_then(|(env, checked)| named_path(info, call, env, checked));
+            .filter(|_| path.is_some())
+            .and_then(|env| named_path(info, call, env));
         let checked = Arguments {
             args,
             decision,

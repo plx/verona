@@ -423,6 +423,31 @@ async fn another_letter_case_of_a_hidden_path_is_hidden() {
     }
 }
 
+/// The scheduler asks about every spelling of a path at once, so a file in a
+/// hidden directory is not named, whatever is wrong with it (#1296).
+#[tokio::test]
+async fn another_letter_case_names_no_ignore_file_in_a_hidden_directory() {
+    let dir = workspace();
+    // A volume that tells case apart needs the second name for this.
+    std::fs::create_dir_all(dir.path().join("VAULT/.veronaignore")).unwrap();
+    let key = "VAULT/key.txt";
+    let calls = [
+        ("read", json!({"path": key})),
+        ("write", json!({"path": key, "content": "new"})),
+        ("list", json!({"path": "VAULT"})),
+    ];
+    let visibility = PathVisibility::default().case_insensitive(true);
+    let (agent, operations, asked) =
+        run(dir.path(), &calls, visibility, None, Person::default()).await;
+    assert_eq!(asked, [""; 0]);
+    for (id, (tool, arguments)) in operations.into_iter().zip(&calls) {
+        let denial = recorded(&agent, id)["denial"].as_str().unwrap().to_owned();
+        let path = arguments["path"].as_str().unwrap();
+        let expected = format!("`{path}` is excluded by a .veronaignore file, ");
+        assert!(denial.starts_with(&expected), "{tool}: {denial}");
+    }
+}
+
 /// A patch is refused for any one of its paths, and a path for any name that
 /// its links give it.
 #[cfg(unix)]
