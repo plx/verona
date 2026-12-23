@@ -64,6 +64,7 @@ every adapter builds on.
   URL origin and credential digest. The same allowance spans HTTP and
   WebSocket requests even when their paths differ. Keep the credential
   and its digest out of debug output.
-- A WebSocket failure keeps its cause, as `HttpError` does. Today `network` in
-  `src/ws.rs` takes a `&'static str`, so connect, upgrade and write failures
-  lose it (#791).
+- A WebSocket failure keeps the text of its causes in its `ErrorDetail`, as
+  the adapters keep an `HttpError`'s. `failed` in `src/ws.rs` writes it. The
+  text has no URL and nothing from a message, a close frame or a header that
+  the peer sent. It can name the hosts in a certificate that was refused.

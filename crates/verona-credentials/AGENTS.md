@@ -34,8 +34,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Use `HttpEndpoint<OAuthUrl>` in `crates/verona-credentials/src/oauth.rs`.
   Write `as_str()` into `Record.token_url`. Keep the issuer spelling in
   `Target` (`crates/verona-credentials/src/oauth/mcp.rs`) exact.
-- A keyring error keeps its kind. Today every kind but "no entry" becomes
-  `StoreError::Keychain`, and a failed probe picks the file backend (#791).
+- A keyring error keeps its kind, `KeychainFailure`, and loses its payload.
+  Only a missing Secret Service picks the file backend.
 - Test helpers (`CredentialStore::simulated`, the memory keychain) stay
   behind `cfg(any(test, feature = "test-support"))`.
 - Read the time from the account's `Clock` (`OAuthAccount::with_clock`,

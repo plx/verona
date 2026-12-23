@@ -26,9 +26,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Load handlers only from the execution settings, and project Claude
   settings only in a trusted workspace (`config::load`).
 - An error never shows a command, its arguments or a settings file's text.
-  Today `Handler::run` returns `String` and `Definition::register`
-  `&'static str` (#790), and `load` drops the section error's key, file and
-  line for fields other than the HTTP URL (#791).
+  `Config::section` keeps rejected `[hooks]` values out. A field with its own
+  check refuses a value with `Error::invalid_value` and names itself, as
+  `handler_url` does. Today `Handler::run` returns `String` and
+  `Definition::register` `&'static str` (#790).
 - Every point and stop reason in `README.md` comes from a production path.
   Today only a library host fires `session_end`, as `README.md` says: the
   CLI cannot end a session (#399).

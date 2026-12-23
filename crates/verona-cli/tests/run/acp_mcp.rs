@@ -114,6 +114,27 @@ fn starts(cwd: &Path) -> usize {
 }
 
 #[tokio::test]
+async fn a_malformed_credential_source_is_named_with_its_location() {
+    let fixture = Fixture::new();
+    settings(&fixture);
+    trust(&fixture, "--yes").await;
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, "http://127.0.0.1:1");
+    editor.init().await;
+    // The agent reads the settings again for each client server.
+    let file = fixture.root.join("home/config/config.toml");
+    std::fs::write(&file, "[credentials.openai]\nenv='private-sentinel'\n").unwrap();
+    let open = json!({"cwd":cwd,"mcpServers":[server()]});
+    let message = editor.rejected(2, "session/new", open).await;
+    assert!(
+        message.contains("config.toml:2:1 (user layer): key `credentials.openai.env`: "),
+        "{message}"
+    );
+    assert!(!message.contains("private-sentinel"), "{message}");
+    editor.close().await;
+}
+
+#[tokio::test]
 async fn new_load_and_call_bind_the_editor_server_only_to_its_session() {
     let provider = echo_provider().await;
     let fixture = Fixture::new();

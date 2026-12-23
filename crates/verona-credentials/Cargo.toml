@@ -29,6 +29,10 @@ secrecy = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { workspace = true }
+zbus = { workspace = true }
+
 [dev-dependencies]
 wiremock = { workspace = true }
 tokio = { workspace = true }

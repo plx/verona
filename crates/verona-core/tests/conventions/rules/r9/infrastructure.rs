@@ -451,6 +451,7 @@ const SOURCE: &[Boundary] = &[
             "prod file / use opentelemetry::trace::TraceContextExt",
             "prod file / use opentelemetry::trace::TracerProvider",
             "prod file / use opentelemetry_otlp::WithExportConfig",
+            "prod file / use opentelemetry_otlp::WithHttpConfig",
             "prod file / use opentelemetry_sdk::Resource",
             "prod file / use opentelemetry_sdk::propagation::TraceContextPropagator",
             "prod file / use opentelemetry_sdk::trace::SdkTracer",

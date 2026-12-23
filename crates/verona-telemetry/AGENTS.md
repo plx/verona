@@ -35,6 +35,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   labels with `ModelLabels` and `OperationName::registered`.
 - Pass a checked `OtlpEndpoint` to `Exporter::otlp`
   (`crates/verona-telemetry/src/export.rs`). Keep the URL out of errors.
+  Build its client through `verona_provider::http::BlockingHttpClient` and
+  follow no redirect.
 
 ## Types
 

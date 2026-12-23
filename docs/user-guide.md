@@ -1405,6 +1405,13 @@ status 2 if the URL is
 invalid. The error names the flag and the rule but not the URL. The
 OpenTelemetry SDK supports collector headers through
 `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
+
+Use the collector's final address. Verona follows no redirect from it,
+because the next host could get the headers, which often hold a key, and
+the trace data. A URL that redirects, for example from `http://` to
+`https://`, fails every export. Verona does not report a failed export,
+so check the URL if traces are missing.
+
 The flag also applies to a session writer started by `sessions resume` or
 `serve`. Offline inspection never exports. Restarting a writer begins a
 new trace for the same conversation ID. Already recorded calls stay in
