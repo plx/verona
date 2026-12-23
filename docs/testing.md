@@ -2,7 +2,8 @@
 
 This page helps you choose a kind of test, run it and replay a failure.
 Run all commands from the repository root. They need no key and call no
-live service. `just test` runs the whole suite.
+live service. `just test` runs all tests except those that are marked
+`#[ignore]` or need a Cargo feature.
 
 ## Choose a kind of test
 
@@ -69,12 +70,17 @@ the printed case, as in the next section.
 VERONA_SIM_SEED=17 cargo test -p verona-core --test e2e interleavings::replay_engine_seed
 ```
 
+This command replays only the scenario in
+[`interleavings.rs`](../crates/verona-testkit/tests/e2e/interleavings.rs).
+If you write another scenario, give it a replay test like that one.
+
 ## Keep the failing case as a plain test
 
 A seed stands for another case as soon as someone changes the generator. So
 write the smallest failing case as a plain test, which calls the same checks
-as the property test. Commit it with the fix. Add the type names that the
-printed case leaves out. In `invariants.rs`, such a test looks like this:
+as the property test. Commit it with the fix. The printed case is not quite
+Rust: add the type names that it leaves out, and write `vec![..]` or `&[..]`
+where the type needs it. In `invariants.rs`, such a test looks like this:
 
 ```rust
 #[test]
