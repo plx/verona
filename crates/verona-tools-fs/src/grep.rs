@@ -46,7 +46,6 @@ use grep_searcher::{
     BinaryDetection, Encoding as SearchEncoding, Searcher, SearcherBuilder, Sink, SinkContext,
     SinkMatch,
 };
-use ignore::WalkBuilder;
 use ignore::overrides::{Override, OverrideBuilder};
 use ignore::types::{Types, TypesBuilder};
 use serde::{Deserialize, Serialize};
@@ -61,7 +60,8 @@ use verona_tools::tool::Tool;
 use verona_types::{ByteSize, error::ErrorChain};
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
-use crate::ignore::IgnoreOptions;
+use crate::glob::unless_cancelled;
+use crate::ignore::{FilteredWalk, IgnoreOptions};
 use crate::read::cut_line;
 use crate::structural::Dialect;
 use crate::text::{self, DecodeError};
@@ -394,7 +394,8 @@ impl Tool for GrepTool {
         // asks it about the path itself.
         let visibility = &self.config.visibility;
         let walk = if is_dir {
-            Some(visibility.walk(env.as_ref(), &target, requested).await?)
+            let walk = visibility.walk(env.as_ref(), &target, requested);
+            Some(unless_cancelled(ctx, walk).await?)
         } else {
             visibility
                 .refuse(env.as_ref(), &target, false, requested, AgentAccess::Read)
@@ -406,9 +407,12 @@ impl Tool for GrepTool {
         let mut search = Search::new(&self.config, &args, target, walk, roots)?;
         search.read_filter = ctx.read_filter();
         let cancel = ctx.cancellation().clone();
-        tokio::task::spawn_blocking(move || search.run(&cancel))
-            .await
-            .map_err(|error| ToolError::failed(format!("The search failed: {error}")))?
+        let searched = async {
+            tokio::task::spawn_blocking(move || search.run(&cancel))
+                .await
+                .map_err(|error| ToolError::failed(format!("The search failed: {error}")))?
+        };
+        unless_cancelled(ctx, searched).await
     }
 }
 
@@ -542,7 +546,7 @@ impl Search {
             cancel,
         };
         if let Some(visible) = &self.walk {
-            for entry in self.walk_builder(visible).build() {
+            for entry in self.start_walk(visible)? {
                 if run.cancel.is_cancelled() {
                     return Err(ToolError::Cancelled);
                 }
@@ -575,15 +579,16 @@ impl Search {
         Ok(run.finish())
     }
 
-    /// The walker for a directory search.
-    fn walk_builder(&self, visible: &VisibleWalk) -> WalkBuilder {
-        let mut builder = self.ignore.filtered_walk(visible, self.read_filter.clone());
-        builder
-            .types(self.types.clone())
-            .overrides(self.overrides.clone())
-            .follow_links(false)
-            .sort_by_file_name(Ord::cmp);
-        builder
+    /// The walk for a directory search.
+    fn start_walk(&self, visible: &VisibleWalk) -> Result<FilteredWalk, ToolError> {
+        self.ignore
+            .filtered_walk(visible, self.read_filter.clone(), |builder| {
+                builder
+                    .types(self.types.clone())
+                    .overrides(self.overrides.clone())
+                    .follow_links(false)
+                    .sort_by_file_name(Ord::cmp);
+            })
     }
 
     /// A searcher for this search, transcoding from `encoding` when given.

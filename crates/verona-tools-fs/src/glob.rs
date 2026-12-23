@@ -262,11 +262,8 @@ impl Tool for GlobTool {
         let path_arg = args.path.as_deref().unwrap_or(".");
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
         let ignore = walk_options(&self.config.ignore, args.include_ignored);
-        let visible = self
-            .config
-            .visibility
-            .walk(env.as_ref(), &dir, path_arg)
-            .await?;
+        let filter = &self.config.visibility;
+        let visible = unless_cancelled(ctx, filter.walk(env.as_ref(), &dir, path_arg)).await?;
         ctx.check_cancelled()?;
 
         let scan = GlobScan {
@@ -280,7 +277,7 @@ impl Tool for GlobTool {
             max_scanned: self.config.max_scanned,
         };
         let cancel = ctx.cancellation().clone();
-        let found = run_blocking(move || scan.run(&cancel)).await?;
+        let found = unless_cancelled(ctx, run_blocking(move || scan.run(&cancel))).await?;
 
         let paths: Vec<String> = found
             .paths
@@ -409,17 +406,20 @@ struct GlobFound {
 
 impl GlobScan {
     fn run(self, cancel: &CancellationToken) -> Result<GlobFound, ToolError> {
-        let mut builder = self.ignore.filtered_walk(&self.visible, self.read_filter);
-        builder
-            .follow_links(false)
-            .max_depth(self.max_depth)
-            .sort_by_file_name(Ord::cmp);
+        let walk = self
+            .ignore
+            .filtered_walk(&self.visible, self.read_filter, |builder| {
+                builder
+                    .follow_links(false)
+                    .max_depth(self.max_depth)
+                    .sort_by_file_name(Ord::cmp);
+            })?;
 
         let mut found = GlobFound::default();
         // Matches with their modification times, for `GlobSort::Modified`.
         let mut by_time: Vec<(Option<SystemTime>, PathBuf)> = Vec::new();
         let mut scanned = 0_usize;
-        for entry in builder.build() {
+        for entry in walk {
             if cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
@@ -630,6 +630,17 @@ pub(crate) fn walk_options(base: &IgnoreOptions, include_ignored: bool) -> Ignor
     } else {
         base.clone()
     }
+}
+
+/// Waits for `step`, or until the call is cancelled. A step that waits for the
+/// file system cannot look at the token. Its blocking thread is then left
+/// behind and stops once it can, so `step` must change nothing.
+pub(crate) async fn unless_cancelled<T>(
+    ctx: &ToolContext,
+    step: impl Future<Output = Result<T, ToolError>>,
+) -> Result<T, ToolError> {
+    let ended = ctx.cancellation().run_until_cancelled(step).await;
+    ended.unwrap_or(Err(ToolError::Cancelled))
 }
 
 /// Runs a walk on a blocking thread, so it does not stall the runtime.

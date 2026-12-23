@@ -50,6 +50,12 @@
 //!   and the ones in it. If one of those cannot be read, the call fails. One
 //!   further down does not fail the walk, which leaves out everything in that
 //!   directory and ends with a notice.
+//! - A walk never opens an ignore file that is not a regular file, since a
+//!   named pipe would keep it waiting for a writer (#1322). That goes for the
+//!   files that only hold search rules, such as `.gitignore`, too: the walk
+//!   treats one as it treats any ignore file that cannot be read. The check
+//!   comes right before the file is opened, so it does not see a file that
+//!   something else takes the place of in between.
 //! - A refusal or a notice names the unreadable file, never what is in it,
 //!   since a pattern can spell out a hidden name. It names one only in a
 //!   directory that the model may see.
@@ -380,6 +386,7 @@ impl PathVisibility {
                 filter: self.clone(),
                 roots: env.roots().clone(),
                 names: Arc::new(Mutex::new(names)),
+                closed: Arc::default(),
                 unreadable: Arc::default(),
             }),
             Err(exclusion) => Err(self.refusal(shown, exclusion, AgentAccess::Read, true)),
@@ -724,7 +731,7 @@ impl Matcher {
 
 /// An ignore file that is there and cannot be read, or not all of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct UnreadableFile {
+pub(crate) struct UnreadableFile {
     path: PathBuf,
     /// What is wrong with it, for a sentence. It quotes nothing in the file.
     problem: String,
@@ -744,6 +751,18 @@ impl UnreadableFile {
     }
 }
 
+/// What is wrong with an ignore file that is not a regular file, or a link to
+/// one. Opening a pipe would wait for a writer.
+fn irregularity(found: &fs::Metadata) -> Option<&'static str> {
+    if found.is_file() {
+        None
+    } else if found.is_dir() {
+        Some("it is a directory")
+    } else {
+        Some("it is not a regular file")
+    }
+}
+
 /// The patterns in the ignore file at `path`, for the paths in `dir`. There
 /// are none when there is no such file. Patterns that ignore case match only a
 /// [folded](spelling::fold_path) path.
@@ -754,10 +773,10 @@ impl UnreadableFile {
 /// read, or that nobody can tell whether there is one.
 fn read_patterns(dir: &Path, path: &Path, ignores_case: bool) -> Result<Gitignore, String> {
     let is_missing = match fs::metadata(path) {
-        Ok(found) if found.is_file() => false,
-        Ok(found) if found.is_dir() => return Err("it is a directory".to_owned()),
-        // Opening a pipe would wait for a writer.
-        Ok(_) => return Err("it is not a regular file".to_owned()),
+        Ok(found) => match irregularity(&found) {
+            None => false,
+            Some(problem) => return Err(problem.to_owned()),
+        },
         Err(error) if error.kind() == ErrorKind::PermissionDenied => {
             // The file is there when it can be looked at without following a
             // link. Otherwise nobody can tell.
@@ -849,6 +868,9 @@ pub(crate) struct VisibleWalk {
     ignores_case: bool,
     /// The rules for each name of `dir`.
     names: Arc<Mutex<Vec<Rules>>>,
+    /// The directories that the walk [does not go into](Self::close), each
+    /// with the reason.
+    closed: Arc<Mutex<HashMap<PathBuf, UnreadableFile>>>,
     /// The unreadable ignore files that the walk came to, one for each
     /// directory that it left out for that, in the order of the walk.
     unreadable: Arc<Mutex<Vec<UnreadableFile>>>,
@@ -885,6 +907,42 @@ impl VisibleWalk {
             .find_map(|rules| rules.hide_inside(below).err())
     }
 
+    /// The first ignore file that the walk would open in the directory `dir`
+    /// and that is not a regular file. `search_files` are those that only hold
+    /// search rules. This looks at the disk each time, so ask right before the
+    /// walk goes on.
+    pub(crate) fn irregular_in(
+        &self,
+        dir: &Path,
+        search_files: Vec<PathBuf>,
+    ) -> Option<UnreadableFile> {
+        let own = self.filter.ignore_files.iter();
+        own.map(|file| dir.join(file.as_str()))
+            .chain(search_files)
+            .find_map(|path| {
+                let problem = irregularity(&fs::metadata(&path).ok()?)?.to_owned();
+                Some(UnreadableFile { path, problem })
+            })
+    }
+
+    /// Records that the walk shows the directory `dir` and does not go into
+    /// it, because of `file`. [`hidden_in`](Self::hidden_in) then counts it.
+    pub(crate) fn close(&self, dir: &Path, file: UnreadableFile) {
+        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        closed.insert(dir.to_path_buf(), file);
+    }
+
+    /// The error, worded for the model, for a walk that cannot start because
+    /// of `file`.
+    pub(crate) fn cannot_start(&self, file: &UnreadableFile) -> ToolError {
+        let dir = self.roots.display(&self.dir);
+        let (file, problem) = (self.roots.display(&file.path), &file.problem);
+        ToolError::failed(format!(
+            "`{dir}` cannot be searched, because the ignore file `{file}` cannot be read: \
+             {problem}. Ask the user to fix or remove `{file}`."
+        ))
+    }
+
     /// Tells `builder`, which applies the search rules, about the ignore
     /// files. A pattern in one that starts with `!` brings back into a listing
     /// what `.gitignore`, `.ignore` or the rule on hidden files leaves out.
@@ -914,7 +972,19 @@ impl VisibleWalk {
         // The start can be a link to a directory.
         let goes_in = (entry.depth() == 0 || is_dir(entry.file_type()))
             && max_depth.is_none_or(|max| entry.depth() < max);
-        if self.filter.ignore_files.is_empty() || !goes_in {
+        if !goes_in {
+            return 0;
+        }
+        let closed = self
+            .closed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(entry.path());
+        if let Some(file) = closed {
+            self.leave_out(file);
+            return 0;
+        }
+        if self.filter.ignore_files.is_empty() {
             return 0;
         }
         let Ok(children) = fs::read_dir(entry.path()) else {
@@ -922,17 +992,22 @@ impl VisibleWalk {
             return 0;
         };
         if let Some(file) = self.unreadable_in(entry.path()) {
-            let mut unreadable = self
-                .unreadable
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            unreadable.push(file);
+            self.leave_out(file);
             return 0;
         }
         children
             .flatten()
             .filter(|child| self.hides(&child.path(), is_dir(child.file_type().ok())))
             .count()
+    }
+
+    /// Keeps `file` for [`unreadable_notice`](Self::unreadable_notice).
+    fn leave_out(&self, file: UnreadableFile) {
+        let mut unreadable = self
+            .unreadable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        unreadable.push(file);
     }
 
     /// Says how many entries a listing left out, or `None` for none. It
@@ -2064,6 +2139,7 @@ pub(crate) mod tests {
             roots: Roots::new(root.path()).expect("absolute"),
             ignores_case: false,
             names: Arc::default(),
+            closed: Arc::default(),
             unreadable: Arc::default(),
         };
         let one = walk(PathVisibility::default());
