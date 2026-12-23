@@ -441,6 +441,30 @@ fn errors_leave_out_the_override_and_the_rejected_value() {
 }
 
 #[test]
+fn a_line_break_in_a_role_name_cannot_add_a_line_to_an_error() {
+    for (fallback, expected) in [
+        (
+            "none",
+            r"role `a\nb\u001B` falls back to a role that is not defined",
+        ),
+        (
+            r"a\nb\u001b",
+            r"role fallbacks form a cycle: a\nb\u001B -> a\nb\u001B",
+        ),
+    ] {
+        let flag = format!(r#"roles={{"a\nb\u001b"={{fallback="{fallback}"}}}}"#);
+        let config = Loader::new().flag(flag).load();
+        let error = load_roles(&config.expect("config loads")).expect_err(expected);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "command-line overrides (flags layer): key `roles.\"a\\nb\\u001B\".fallback`: {expected}"
+            )
+        );
+    }
+}
+
+#[test]
 fn a_warning_leaves_out_the_override() {
     let config = Loader::new()
         .flag("providers.x.roles.y={model='m', params={token='sentinel'}}")

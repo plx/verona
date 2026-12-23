@@ -18,8 +18,9 @@ use verona_store::{
     projections::open_read_only,
     schema::StoreOptions,
 };
+use verona_types::escape::Escaped;
 
-use crate::{Exit, args::LoggingArgs};
+use crate::{Exit, args::LoggingArgs, output::write_json};
 
 #[derive(Debug, Args)]
 pub(crate) struct SessionsArgs {
@@ -134,11 +135,7 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
     }
     let mut out = std::io::stdout().lock();
     if args.json {
-        writeln!(
-            out,
-            "{}",
-            json!(rows.iter().map(record).collect::<Vec<_>>())
-        )?;
+        write_json(&mut out, &rows.iter().map(record).collect::<Vec<_>>())?;
     } else {
         for r in rows {
             writeln!(
@@ -146,7 +143,7 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
                 "{}  {}  {}",
                 r.session_id,
                 r.status.map_or("unknown", SessionStatus::as_str),
-                r.title.as_deref().unwrap_or_default()
+                Escaped::line(r.title.as_deref().unwrap_or_default())
             )?;
         }
     }
@@ -285,12 +282,12 @@ fn show(project: &Path, id: SessionId, json_output: bool, out: &mut impl Write) 
             "last_used_at_ms":state.last_recorded_at, "project":project, "sealed":state.session.sealed.map(|s|s.sealed),
             "revision":state.head_revision_id, "epoch":state.epoch_id, "invocations":invocations,"operations":operations
         });
-        writeln!(out, "{summary}")?;
+        write_json(out, &summary)?;
     } else {
         writeln!(
             out,
             "{id}  {status}  {}",
-            state.session.title.as_deref().unwrap_or_default()
+            Escaped::line(state.session.title.as_deref().unwrap_or_default())
         )?;
         writeln!(
             out,
@@ -298,7 +295,7 @@ fn show(project: &Path, id: SessionId, json_output: bool, out: &mut impl Write) 
             state.applied_through_seq.unwrap_or_default()
         )?;
         if let Some(dir) = project.and_then(|p| p.working_directory) {
-            writeln!(out, "Directory {dir}")?;
+            writeln!(out, "Directory {}", Escaped::line(dir))?;
         }
     }
     Ok(())

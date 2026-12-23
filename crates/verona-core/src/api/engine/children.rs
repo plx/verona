@@ -167,7 +167,8 @@ impl Profile {
 ///
 /// Every new profile is built from an [`AgentName`]. Before #775,
 /// `EngineBuilder::with_child_tools` accepted an agent with any name,
-/// including `""`, so a journal can hold a name that is not an `AgentName`.
+/// including `""`, and before #1262 an agent's file name could hold a control
+/// character, so a journal can hold a name that is not an `AgentName`.
 /// [`Self::recorded`] reads such a name as it was written, so the session
 /// replays and the name re-encodes unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]

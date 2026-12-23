@@ -126,7 +126,7 @@ fn history_keeps_user_controls_and_only_displays_layer_references() {
     assert_eq!(layers[1]["layer"], "user_action");
     assert_eq!(layers[4]["source"], json!({"type":"unknown"}));
     let text = f.output(&["settings", "--session", &id]);
-    assert!(text.contains("auditor\\n\\u{1b}[31m"), "{text}");
+    assert!(text.contains(r"auditor\n\u001B[31m"), "{text}");
     assert!(text.contains("demo\\tpin") && text.contains("high"));
     assert!(
         text.contains("plan")

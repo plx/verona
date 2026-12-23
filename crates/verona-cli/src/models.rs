@@ -4,6 +4,7 @@ use crate::settings::providers::HeadlessProviders;
 use crate::{
     Exit,
     args::{ConfigOverride, EndpointParser, OverrideParser},
+    output::write_json_pretty,
     settings,
 };
 use anyhow::Result;
@@ -25,6 +26,7 @@ use verona_roles::{
 };
 use verona_types::{
     HttpEndpoint, ModelId, ProviderId, RoleId, endpoint::LocalApiRoot, error::ErrorChain,
+    escape::Escaped,
 };
 
 /// Options for catalog and role inspection.
@@ -124,7 +126,7 @@ fn write_roles(
     let (config, providers, roles) = match settings {
         Ok(settings) => settings,
         Err(error) if args.json => {
-            write_json(out, &json!({"error":format!("{error:#}")}))?;
+            write_json_pretty(out, &json!({"error":format!("{error:#}")}))?;
             return Ok(Exit::Failure);
         }
         Err(error) => return Err(error),
@@ -153,12 +155,12 @@ fn write_roles(
                 value["trace"] = json!(trace);
                 value["sources"] = json!(prefs);
             }
-            write_json(out, &value)?;
+            write_json_pretty(out, &value)?;
         } else {
             selection.write(out, role)?;
             if *explain {
                 for step in trace.steps() {
-                    writeln!(out, "{step}")?;
+                    writeln!(out, "{}", Escaped::line(step))?;
                 }
                 write_sources(out, &prefs)?;
             }
@@ -172,7 +174,7 @@ fn write_roles(
         if !args.json {
             choice.write(out, role)?;
             if !definition.description.is_empty() {
-                writeln!(out, "  {}", definition.description)?;
+                writeln!(out, "  {}", Escaped::line(&definition.description))?;
             }
         }
         choices.insert(
@@ -184,7 +186,7 @@ fn write_roles(
     add_sources(&mut sources, &config, &ROLES.path());
     add_sources(&mut sources, &config, &PROVIDERS.path());
     if args.json {
-        write_json(
+        write_json_pretty(
             out,
             &json!({"roles":choices,"sources":sources,"catalog":in_use.json}),
         )?;
@@ -219,25 +221,25 @@ impl InUse {
         reason = "stdout holds only the answer, which scripts read"
     )]
     fn print(&self) {
-        eprintln!("verona models: using {}", self.text);
+        eprintln!("verona models: using {}", Escaped::line(&self.text));
     }
 }
 
 fn list(loaded: &Loaded, in_use: &InUse, json_output: bool, out: &mut impl Write) -> Result<Exit> {
     let models = loaded.catalog.models();
     if json_output {
-        write_json(
+        write_json_pretty(
             out,
             &json!({"models": models.collect::<Vec<_>>(), "catalog": in_use.json}),
         )?;
     } else {
         in_use.print();
         for model in models {
-            writeln!(
-                out,
+            let row = format!(
                 "{}/{}  {}  ({} context, {} output tokens)",
                 model.provider, model.id, model.name, model.context_window, model.output_limit
-            )?;
+            );
+            writeln!(out, "{}", Escaped::line(row))?;
         }
     }
     Ok(Exit::Success)
@@ -251,7 +253,7 @@ fn discover(
 ) -> Result<Exit> {
     let models = crate::runtime::one_shot(server.discover(base_url.clone()))??;
     if json_output {
-        write_json(out, &json!({"profile":server,"models":models}))?;
+        write_json_pretty(out, &json!({"profile":server,"models":models}))?;
     } else {
         for model in models {
             match (model.context_window, model.suggested_output_limit) {
@@ -288,7 +290,7 @@ fn refresh(
     ))??;
     let version = loaded.version()?;
     if json_output {
-        write_json(
+        write_json_pretty(
             out,
             &json!({"source":loaded.source, "version":version, "models":loaded.catalog.len()}),
         )?;
@@ -311,12 +313,6 @@ fn load(args: &ModelsArgs, loaded: Loaded) -> Result<RoleSettings> {
     ))
 }
 
-fn write_json(out: &mut impl Write, value: &Value) -> Result<()> {
-    serde_json::to_writer_pretty(&mut *out, value)?;
-    writeln!(out)?;
-    Ok(())
-}
-
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Choice {
@@ -333,21 +329,23 @@ enum Choice {
 
 impl Choice {
     fn write(&self, out: &mut impl Write, role: &RoleId) -> Result<()> {
-        match self {
+        let row = match self {
             Self::Selected {
                 served_by,
                 provider,
                 model,
                 ..
             } => {
-                write!(out, "{role}: {provider}/{model}")?;
-                if role != served_by {
-                    write!(out, " (via {served_by})")?;
-                }
-                writeln!(out)?;
+                let via = if served_by == role {
+                    String::new()
+                } else {
+                    format!(" (via {served_by})")
+                };
+                format!("{role}: {provider}/{model}{via}")
             }
-            Self::Unavailable { error } => writeln!(out, "{role}: {error}")?,
-        }
+            Self::Unavailable { error } => format!("{role}: {error}"),
+        };
+        writeln!(out, "{}", Escaped::line(row))?;
         Ok(())
     }
 }
@@ -439,7 +437,8 @@ fn trace_sources(config: &Config, input: &ResolverInput, trace: &Trace) -> Sourc
 
 fn write_sources(out: &mut impl Write, sources: &Sources) -> Result<()> {
     for (key, source) in sources {
-        writeln!(out, "  {key} = {} [{}]", source.value, source.layer)?;
+        let row = format!("{key} = {} [{}]", source.value, source.layer);
+        writeln!(out, "  {}", Escaped::line(row))?;
     }
     Ok(())
 }
