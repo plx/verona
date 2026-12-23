@@ -16,6 +16,8 @@ mod data_policy;
 mod documents;
 #[path = "run/edit_tools.rs"]
 mod edit_tools;
+#[path = "run/escapes.rs"]
+mod escapes;
 #[path = "run/file_changes.rs"]
 mod file_changes;
 #[path = "run/gemini.rs"]
@@ -25,6 +27,8 @@ mod git;
 #[cfg(unix)]
 #[path = "run/hooks.rs"]
 mod hooks;
+#[path = "fixtures/hostile.rs"]
+mod hostile;
 #[cfg(unix)]
 #[path = "run/interrupted_creation.rs"]
 mod interrupted_creation;

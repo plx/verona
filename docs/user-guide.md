@@ -85,7 +85,7 @@ resume uses your configured provider and can incur charges.
 
 Run `verona commands list` to see available slash commands with their names, argument hints and sources. Add `--json` to inspect the path and origin for each active definition and any definitions it shadows. The built-in `/help` command lists the same registry. Project files take precedence over personal files, and native Verona definitions take precedence over Claude definitions in the same scope.
 
-Use `verona commands invoke /review main` to print the rendered goal for a local `review.md` command. A command name is not empty and has no `/`, `\` or whitespace, and one leading slash is optional, so `verona commands invoke //review` and `verona run --command "two words"` are usage errors that exit with status 2. `verona commands invoke /review main --json` also prints its template identity, requested capabilities, tool grants, role and result contract. Listing and local invocation work without provider credentials. Embedded clients can register a connected MCP server's prompts in this registry and invoke them by qualified name. [Slash command definitions and runtime](../crates/verona-commands/README.md#list-and-invoke-commands)
+Use `verona commands invoke /review main` to print the rendered goal for a local `review.md` command. A command name is not empty and has no `/`, `\`, whitespace or control characters, and one leading slash is optional, so `verona commands invoke //review` and `verona run --command "two words"` are usage errors that exit with status 2. `verona commands invoke /review main --json` also prints its template identity, requested capabilities, tool grants, role and result contract. Listing and local invocation work without provider credentials. Embedded clients can register a connected MCP server's prompts in this registry and invoke them by qualified name. [Slash command definitions and runtime](../crates/verona-commands/README.md#list-and-invoke-commands)
 
 The template identity includes an id like `commands/review.md` and a digest of the whole file, including its front matter. Verona checks the id when registering a template and when reading a saved reference. Use a nonempty relative path with `/` separators. Backslashes, empty path segments, `.` and `..` are invalid, so a saved id such as `commands/../review.md` fails even with a valid digest.
 
@@ -184,7 +184,7 @@ For Anthropic, a 200k-context model accepts up to 100 images and 100 PDF pages a
 
 An engine host can report a workspace change with `SessionHandle::notify(Notice::FileChanged { path, change })`. The session records that observation immediately and inserts the harness-labelled notice after any outstanding tool results, before preparing the next invocation. An idle session keeps the notice for its next turn.
 
-The default text output prints the final model reply. JSON output includes the session ID, status, final text and any turn error. If a turn stops during compaction or after a local tool call without a final answer, the text is empty. A refusal or partial reply to you can still appear when the turn fails. Check the exit code or JSON status.
+The default text output prints the final model reply. If standard output is a terminal, Verona shows [control characters](#text-that-could-control-your-terminal) in the reply as escapes. A file or a pipe gets the reply's original bytes. JSON output includes the session ID, status, final text and any turn error. If a turn stops during compaction or after a local tool call without a final answer, the text is empty. A refusal or partial reply to you can still appear when the turn fails. Check the exit code or JSON status.
 
 Stream JSON writes one client event per line as it arrives, including live output deltas, internal compaction and text accompanying tool calls. Use the session ID to inspect the recorded run. Logs go to standard error or the file selected by `--log-file`. Command errors still go to standard error.
 
@@ -390,7 +390,7 @@ Use the other scope tools when the next step changes the direction of the work.
 | --- | --- |
 | `scope_raise` | Report a finding beyond the current goal. The resolver chooses the nearest ancestor with a matching signal hint, then the parent. You can suggest a receiver by its opening handle. If the handle is unknown, the refusal lists the open ones. A signal from the root attempt goes to the user. |
 | `scope_succeed` | Revise the current model-created goal while keeping the work already in view. Give the new `goal` with success criteria and any `brief`, `signal_hints` or `outcome_contract` that should apply. |
-| `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. The new attempt starts with what the scope opened with: its skill, or a command's manuals and result contract. Permissions granted to the earlier attempt end with it. |
+| `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. The new attempt starts with what the scope opened with: its skill, or a command's manuals. It also sees the result contract that applies now, even if `scope_succeed` brought it. Permissions granted to the earlier attempt end with it. |
 | `scope_rewind` | Call with no cut to request the offered positions. Call again with a returned handle and any lessons to keep. |
 | `scope_fold` | Request the offered positions, then give a cut, the retroactive goal and an optional outcome. To show a trace, select tool call IDs from the covered work and note IDs for stated facts. |
 | `scope_note` | Save a finding with optional metadata. Its ID remains available after a fold or unwind. |
@@ -422,6 +422,8 @@ provider-reported token counts.
 During a live session, Verona reuses up to 4,096 token counts for unchanged text. This in-memory cache stores only content digests, tokenizer families and counts. Each request still uses the selected model’s budget and current usage calibration. Reopening a session starts with an empty count cache. The byte-length fallback counts directly.
 
 Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. An open attempt’s handle then names its successor. Attempt-scoped grants expire at their original boundary.
+
+Each open scope then shows again what `scope_finish` holds it to and what it opened with: its result contract and its skill, or a command’s manuals. A manual that an outer scope already shows is not repeated. This text counts in the size of the new context. It takes at most half of the room that the carried inputs leave, so that the summary and new work fit too. Contracts come first, then the manuals of the innermost scope. Verona leaves out whole what does not fit, and a short notice tells the model. A session compacted by an earlier version stays as it was until its next compaction or retry.
 
 The focus comes from the latest retained message sent by the user. A later reminder or message from another session travels with the rebuilt context without changing that focus. If no user input is present, Verona records a neutral instruction to continue the task and omits the user excerpt.
 
@@ -884,7 +886,7 @@ verona inspect scopes --json
 The scopes view shows each attempt’s goal or brief, its narrative and the
 available result projections. The context view shows the projection selected
 for that revision. Both commands display plain scope text on a single line,
-escaping control characters. Verona recognizes text from model scope tools
+[escaping control characters](#text-that-could-control-your-terminal). Verona recognizes text from model scope tools
 and after-edit checks even when another session already stored the same
 bytes as plain text. Replaying a repair shows the original brief and passing
 headline. Inspection also shows the check output in the narrative and result.
@@ -1064,7 +1066,8 @@ applied each layer and the reference to its stored values. A refresh can
 replace earlier ambient settings. The inspector reads the recorded state
 without consulting current settings files. It omits the ambient values,
 external source locations and unrecognized source data. Role and model
-names are visible. Text output escapes control characters.
+names are visible.
+[Control characters](#text-that-could-control-your-terminal) show as escapes.
 
 ### Inspect recorded settings from Rust
 
@@ -1488,6 +1491,20 @@ collector outage does not roll back a committed session event. Embedders
 can supply a provider with `EngineBuilder::telemetry` and
 `verona_telemetry::export::Exporter::new`. Verona does not log the failed
 exports of that provider.
+
+## Text that could control your terminal
+
+A checkout, a provider or a recorded session can hold characters that
+control a terminal or change the direction of the text around them. Verona
+shows such a character as an escape, for example `\u001B`. In a name or
+another text that belongs on one line, a line break shows as `\n`. JSON
+output uses the same escapes, and a JSON parser reads back the original
+values.
+
+Two outputs can go to another program that needs the exact bytes: the
+reply that `verona run` or `verona sessions resume` prints as text, and the
+request in `verona inspect invocation`. Verona escapes them only when
+standard output is a terminal, and their line breaks and tabs stay.
 
 ## Report recorded token usage
 

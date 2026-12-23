@@ -26,6 +26,7 @@ use verona_permissions::section::{check_keys, default_mode};
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
 use verona_sandbox::Sandbox;
 use verona_tools_fs::visibility::PathVisibility;
+use verona_types::escape::Escaped;
 
 /// The host's shell choice before any worker or shell runs (#1013).
 pub(crate) enum ShellSettings {
@@ -329,9 +330,21 @@ fn read_rules(layer: RuleLayer, raw: &toml::Value) -> Result<Vec<Rule>> {
         .map(|(index, entry)| {
             entry
                 .try_into()
+                .map_err(shown_rule_error)
                 .with_context(|| format!("rule {index} of the {layer} rules"))
         })
         .collect()
+}
+
+/// Keeps the line that the decoder adds to name the field at fault. The
+/// decoder's own message is one line, so a line break in it comes from the
+/// file and could pass for a line of Verona's own.
+fn shown_rule_error(error: toml::de::Error) -> Escaped<toml::de::Error> {
+    if error.message().contains('\n') {
+        Escaped::line(error)
+    } else {
+        Escaped::block(error)
+    }
 }
 
 fn rules(config: &Config) -> Result<LocatedRules> {

@@ -38,7 +38,10 @@ use verona_types::{
     time::{Clock, SystemClock, Timestamp},
 };
 
-use crate::Exit;
+use crate::{
+    Exit,
+    output::{write_json, write_json_pretty},
+};
 use ledger::Ledger;
 use worker::Worker;
 
@@ -238,8 +241,7 @@ fn run_with(
         );
         review::native(&corpus, &plan)?;
         plan.jobs(&corpus)?;
-        serde_json::to_writer_pretty(&mut *out, &review::Worksheet::blank(&corpus)?)?;
-        writeln!(out)?;
+        write_json_pretty(out, &review::Worksheet::blank(&corpus)?)?;
         return Ok(Exit::Success);
     }
     if args.shadow_records.is_some() {
@@ -276,15 +278,13 @@ fn run_with(
             "adjudicate development cases before exploring shadow thresholds"
         );
         let result = report(&corpus, &plan, &records, args.confirm, sweep)?;
-        serde_json::to_writer(&mut *out, &result)?;
-        writeln!(out)?;
+        write_json(out, &result)?;
         return Ok(Exit::Success);
     }
     if args.mode == Mode::Freeze {
-        writeln!(
+        write_json(
             out,
-            "{}",
-            serde_json::json!({"freeze":freeze,"experiments":jobs.len(),"model":plan.model,"split":plan.split})
+            &serde_json::json!({"freeze":freeze,"experiments":jobs.len(),"model":plan.model,"split":plan.split}),
         )?;
         return Ok(Exit::Success);
     }
@@ -316,8 +316,7 @@ fn run_with(
         }
     }
     let result = report(&corpus, &plan, &log.records, args.confirm, sweep)?;
-    serde_json::to_writer(&mut *out, &result)?;
-    writeln!(out)?;
+    write_json(out, &result)?;
     Ok(exit)
 }
 

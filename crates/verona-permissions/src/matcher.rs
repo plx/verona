@@ -73,7 +73,7 @@ use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_syntax::shell::{self, CommandLine, SimpleCommand};
-use verona_types::{McpDescriptionId, NormalizedPath};
+use verona_types::{McpDescriptionId, NormalizedPath, escape::Escaped};
 
 use crate::provenance::Observations;
 use crate::rule::{
@@ -211,7 +211,10 @@ pub enum MatcherError {
         index: usize,
     },
     /// A tool-name or path glob does not parse.
-    #[error("rule {index} of the {layer} rules has an invalid glob `{glob}`")]
+    #[error(
+        "rule {index} of the {layer} rules has an invalid glob `{}`",
+        Escaped::line(glob)
+    )]
     InvalidGlob {
         /// The rule's layer.
         layer: Layer,
@@ -219,9 +222,9 @@ pub enum MatcherError {
         index: usize,
         /// The glob as compiled, after anchoring.
         glob: String,
-        /// The parse error.
+        /// The parse error, which quotes the glob.
         #[source]
-        source: globset::Error,
+        source: Escaped<globset::Error>,
     },
     /// A web fetch domain is neither a hostname nor a subdomain pattern.
     #[error("rule {index} of the {layer} rules has an invalid web fetch domain")]
@@ -243,7 +246,8 @@ pub enum MatcherError {
     },
     /// An [`PathAnchor::Absolute`] pattern is not an absolute path.
     #[error(
-        "rule {index} of the {layer} rules has an absolute path pattern `{glob}` that is not absolute"
+        "rule {index} of the {layer} rules has an absolute path pattern `{}` that is not absolute",
+        Escaped::line(glob)
     )]
     NotAbsolute {
         /// The rule's layer.
@@ -869,7 +873,7 @@ fn compile_rule(
                 layer,
                 index,
                 glob,
-                source,
+                source: Escaped::line(source),
             })
     };
     let tool = match &rule.tool {
@@ -2218,6 +2222,27 @@ mod tests {
             Matcher::new(&relative_absolute, PathBases::new(WORKSPACE)),
             Err(MatcherError::NotAbsolute { .. })
         ));
+
+        // A checkout's file can supply the glob, which each message quotes.
+        for (tool, glob, expected) in [
+            (
+                ToolSelector::glob("[a\nb\u{1b}"),
+                "/ok",
+                r"has an invalid glob `[a\nb\u001B`: error parsing glob '[a\nb\u001B': unclosed",
+            ),
+            (
+                named("Read"),
+                "a\nb\u{1b}",
+                r"has an absolute path pattern `a\nb\u001B` that is not absolute",
+            ),
+        ] {
+            let rule = Rule::deny(tool).with_arg(ArgPattern::absolute_path(glob));
+            let rules = RuleSet::new().with(Layer::Project, rule);
+            let error = Matcher::new(&rules, PathBases::new(WORKSPACE)).unwrap_err();
+            let shown = verona_types::error::ErrorChain::new(&error).to_string();
+            let expected = format!("rule 0 of the project rules {expected}");
+            assert!(shown.starts_with(&expected), "{shown}");
+        }
 
         let err = Matcher::new(&RuleSet::new(), PathBases::new("work/repo")).unwrap_err();
         assert_eq!(err.rule(), None);

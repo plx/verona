@@ -52,7 +52,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use verona_catalog::model::ModelKind;
-use verona_types::{BilledTokens, ModelId, ProviderId, RoleId};
+use verona_types::{BilledTokens, ModelId, ProviderId, RoleId, escape::Escaped};
 
 use crate::prefs::{
     DataPolicy, Params, PreferenceSource, PrioritySource, ProviderPreferences, ProviderPriority,
@@ -554,7 +554,8 @@ pub struct Resolution {
 }
 
 /// Why a role could not be resolved. Every variant carries the trace up to
-/// the failure.
+/// the failure. The message is one line, whatever the names in it hold,
+/// because a checkout's configuration can supply them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ResolveError {
     /// A role, or a fallback named by one, is not defined.
@@ -568,7 +569,10 @@ pub enum ResolveError {
         trace: Trace,
     },
     /// The fallback chain returns to a role already tried.
-    #[error("fallback cycle: {}", cycle.iter().map(RoleId::as_str).collect::<Vec<_>>().join(" -> "))]
+    #[error(
+        "fallback cycle: {}",
+        Escaped::line(cycle.iter().map(RoleId::as_str).collect::<Vec<_>>().join(" -> "))
+    )]
     FallbackCycle {
         /// The roles in the cycle, starting and ending with the repeated one.
         cycle: Vec<RoleId>,
@@ -577,7 +581,12 @@ pub enum ResolveError {
     },
     /// A session override pins a role to a provider and model that cannot
     /// serve it.
-    #[error("session override for role `{role}` on {provider} cannot serve it: {reason}")]
+    #[error(
+        "session override for role `{}` on {} cannot serve it: {}",
+        Escaped::line(role),
+        Escaped::line(provider),
+        Escaped::line(reason)
+    )]
     OverrideRejected {
         /// The pinned role.
         role: RoleId,
@@ -591,8 +600,9 @@ pub enum ResolveError {
     /// No provider could serve the role or any role in its fallback chain.
     /// The message gives each reason that comes from a data policy.
     #[error(
-        "no provider can serve role `{role}` or its fallbacks{}",
-        policy_reasons(trace)
+        "no provider can serve role `{}` or its fallbacks{}",
+        Escaped::line(role),
+        Escaped::line(policy_reasons(trace))
     )]
     Unresolved {
         /// The role that was asked for.
@@ -626,7 +636,8 @@ fn policy_reasons(trace: &Trace) -> String {
 }
 
 fn unknown_role(role: &RoleId, referenced_by: Option<&RoleId>) -> String {
-    match referenced_by {
+    let role = Escaped::line(role);
+    match referenced_by.map(Escaped::line) {
         Some(by) => format!("role `{role}`, the fallback of `{by}`, is not defined"),
         None => format!("role `{role}` is not defined"),
     }
@@ -1407,6 +1418,46 @@ mod tests {
         assert_eq!(cycle, &[RoleId::from("b"), "c".into(), "b".into()]);
         assert_eq!(fallbacks(trace), [("a", "b"), ("b", "c"), ("c", "b")]);
         assert_eq!(err.to_string(), "fallback cycle: b -> c -> b");
+    }
+
+    /// A checkout's configuration can name a role, a provider or a model.
+    #[test]
+    fn a_line_break_in_a_name_cannot_add_a_line_to_an_error() {
+        for (settings, expected) in [
+            (
+                "[roles.NAME]\ndescription = ''\nfallback = NAME",
+                r"fallback cycle: a\nb -> a\nb",
+            ),
+            (
+                "[roles.NAME]\ndescription = ''\nfallback = 'none'",
+                r"role `none`, the fallback of `a\nb`, is not defined",
+            ),
+            ("", r"role `a\nb` is not defined"),
+            (
+                "[roles.NAME]\ndescription = ''",
+                r"no provider can serve role `a\nb` or its fallbacks",
+            ),
+            (
+                "[roles.NAME]\ndescription = ''\n\
+                 [overrides.NAME]\nprovider = NAME\nmodel = NAME",
+                r"session override for role `a\nb` on a\nb cannot serve it: unavailable",
+            ),
+            (
+                "[roles.NAME]\ndescription = ''\nrequirements = { tools = true }\n\
+                 [overrides.NAME]\nprovider = 'openai'\nmodel = NAME",
+                r"session override for role `a\nb` on openai cannot serve it: a\nb is not in the catalog",
+            ),
+            (
+                "[roles.NAME]\ndescription = ''\n[providers.openai]\n\
+                 default = { model = NAME }\ndata_policy = { retention = 'zero' }",
+                r"no provider can serve role `a\nb` or its fallbacks: the catalog does not say whether a\nb needs",
+            ),
+        ] {
+            let input = input(&settings.replace("NAME", r#""a\nb""#));
+            let message = resolve(&input, "a\nb").expect_err(expected).to_string();
+            assert!(message.starts_with(expected), "{message}");
+            assert_eq!(message.lines().count(), 1, "{message}");
+        }
     }
 
     #[test]

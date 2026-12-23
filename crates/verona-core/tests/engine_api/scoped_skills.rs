@@ -1,5 +1,8 @@
 //! Compare plain activation with a skill loaded by an enter proposal (#275).
-use super::{commands::approve_lifecycle, *};
+use super::{
+    commands::{approve_lifecycle, input_limit},
+    *,
+};
 use verona_core::scheduler::SchedulerConfig;
 use verona_model::{capability, control::GrantEndReason};
 use verona_permissions::rule::{Layer, Rule, ToolSelector};
@@ -282,6 +285,90 @@ async fn a_retried_scope_shows_its_skill_without_the_allowance() {
     assert_eq!(items.matches(MARKER).count(), 1);
     let state = replayed(&handle).await;
     assert_eq!(state.context.stack().unwrap().len(), 1);
+    assert_eq!(
+        state.grants.ended(grant).unwrap().ended.reason,
+        GrantEndReason::AttemptClosed { attempt_id }
+    );
+    assert_eq!(state.grants.active().count(), 0);
+}
+
+#[tokio::test]
+async fn a_scope_shows_its_skill_after_a_compaction_without_the_allowance() {
+    let f = Fixture::new();
+    let skills = install_skill(&f, 0, "allowed-tools: Read\n");
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(enter("guide"))
+            .turn(Turn::new().text("finding ".repeat(60_000)))
+            .turn(Turn::new().text("Summary of the work so far."))
+            // The skill is active, so this neither loads it nor renews the grant.
+            .turn(Turn::new().tool_call("reload", "load_skill", json!({"name":"guide"})))
+            .turn(finish())
+            .turn(Turn::new().text("Done.")),
+    );
+    let mut roles = verona_core::roles::RoleProviders::new(
+        verona_catalog::snapshot::from_models_dev_value(
+            json!({"local":{"models":{"main":input_limit(20_000),"compact":input_limit(200_000)}}}),
+            None,
+        )
+        .unwrap(),
+    );
+    roles.register("local", Arc::new(provider.clone()), Credentials::None);
+    let config = verona_config::load::Loader::new()
+        .defaults(toml::toml! {
+            [roles.main]
+            [roles.compaction]
+            [providers.priority]
+            global = ["local"]
+            [providers.local.roles.main]
+            model = "main"
+            [providers.local.roles.compaction]
+            model = "compact"
+        })
+        .load()
+        .unwrap();
+    let mut policy = permissions();
+    policy.skill_grants = preapproved(&f, &skills);
+    let engine = f
+        .builder_with_catalog(provider.clone(), true, &[], Some(&skills))
+        .permissions(policy)
+        .roles(roles)
+        .config(config)
+        .interactive_approvals()
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    approve_lifecycle(&handle, &["scope_enter"]).await;
+    handle.wait_idle().await.unwrap();
+    let state = replayed(&handle).await;
+    let [attempt_id] = state.context.stack().unwrap().attempt_ids()[..] else {
+        panic!("the scope is the one open attempt");
+    };
+    let grant = state.grants.active().next().unwrap().id;
+
+    let again = Command::SendMessage {
+        session: handle.id(),
+        content: vec![InputPart::text("Go on.")],
+    };
+    handle
+        .submit(ClientCommand::new("msg/2", again))
+        .await
+        .unwrap();
+    approve_lifecycle(&handle, &["scope_finish"]).await;
+    handle.wait_idle().await.unwrap();
+    provider.assert_finished();
+    let requests = provider.canonical_requests();
+    let [.., compacted, reloaded, finished] = &requests[..] else {
+        panic!("three requests follow the summary");
+    };
+    let shown = |request: &CanonicalRequest| {
+        let items = serde_json::to_string(&request.items).unwrap();
+        items.matches(MARKER).count()
+    };
+    assert!(Matcher::contains_text("Summary of the work so far.").matches(compacted));
+    assert_eq!(results(reloaded, "reload"), [false]);
+    assert_eq!([compacted, reloaded, finished].map(shown), [1, 1, 0]);
+    let state = replayed(&handle).await;
     assert_eq!(
         state.grants.ended(grant).unwrap().ended.reason,
         GrantEndReason::AttemptClosed { attempt_id }
