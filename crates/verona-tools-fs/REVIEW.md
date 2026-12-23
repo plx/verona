@@ -15,11 +15,17 @@ to `verona-tools-fs`.
   resolving their start inside the roots. A change to this I/O passes the
   Docker test that only CI's Linux job runs:
   `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`.
-- A tool that walks a tree builds its walker with
-  `IgnoreOptions::filtered_walk` and the call's `ToolContext::read_filter`.
-  Every tool that takes a path, a walk's start included, refuses one the agent
-  ignore file excludes with `IgnoreOptions::refuse_agent_ignored`, which checks
-  each symbolic link on the way.
+- Every tool that takes a path refuses one the model may not see with
+  `PathVisibility::refuse` (`src/visibility.rs`), which checks each name the path
+  has on the way. A tool that walks a tree makes that check for the start with
+  `PathVisibility::walk`, then builds its walker with
+  `IgnoreOptions::filtered_walk` and the call's `ToolContext::read_filter`. No
+  tool reads an ignore file or names one by itself.
+- A listing's count of hidden entries depends only on the directories it went
+  into. A count that changed with the pattern, a filter or the search text
+  would let the model guess a hidden name
+  (`the_count_of_hidden_entries_says_nothing_about_their_names`,
+  `src/glob.rs`).
 - `verona-core` picks behavior by tool name: the read-rule filter for `list`,
   `glob` and `grep` (`authorize`), path arguments (`tool_info`), the after-edit
   check (`changed_file`, `checks.rs`) and the file watch

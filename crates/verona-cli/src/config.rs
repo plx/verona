@@ -121,6 +121,8 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             settings::web_search(&host)?;
             settings::shell(&host, &cwd)?;
             settings::instruction_settings(&config, &host)?;
+            settings::visibility(&config)?;
+            verona_config::ignore_files::checkpoints(&config)?;
             let hooks = settings::hooks(&config, &host, &cwd)?;
             config.section::<verona_tools_patch::selection::EditPolicy>(&EDITING)?;
             let roles = load_roles(&config)?;

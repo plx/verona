@@ -13,7 +13,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - The process environment is `verona-config`'s. The host passes the
   search path to `Registry::with_search_path`.
 - Path authorization is `verona-permissions`': `AuthorizedFile::new`
-  takes only a `CheckedPath`.
+  takes only a `CheckedPath`. What the model may see is `PathVisibility`'s
+  (`crates/verona-tools-fs/src/visibility.rs`).
 
 ## Rules
 
@@ -21,8 +22,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   from the execution settings, `lsp.tools` from host settings, commands
   without a shell, installers only with `with_installation(true)`.
 - The tool reads only the approved file, canonicalized again after it is
-  read, hides results outside the read filter, and never applies an edit or
-  runs a server command.
+  read, hides results outside the read filter or that the model may not see,
+  and never applies an edit or runs a server command.
 - Use `crates/verona-lsp/src/position.rs` for position arithmetic and
   display. LSP counts from 0 and output from 1, with UTF-16 columns.
   Use `diagnostic_intersects` for code actions. The model names a symbol,

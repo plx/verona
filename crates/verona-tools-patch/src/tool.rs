@@ -1,6 +1,7 @@
 //! Model-callable patch tool backed by the scheduler's per-call authorizations (#202).
 //!
-//! The tool honors the agent ignore file like the other file tools (#745).
+//! The tool refuses what the model may not see, like the other file tools
+//! (#745).
 
 use std::{
     collections::BTreeMap,
@@ -17,7 +18,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-use verona_tools_fs::{ignore::IgnoreOptions, state::FileStateTracker};
+use verona_tools_fs::{state::FileStateTracker, visibility::PathVisibility};
 
 use crate::{Change, Patch, Physical};
 
@@ -58,7 +59,7 @@ const DESCRIPTION: &str = "Apply a contextual patch to workspace files. Wrap the
 #[derive(Debug)]
 pub struct PatchTool {
     files: Arc<FileStateTracker>,
-    ignore: IgnoreOptions,
+    visibility: PathVisibility,
     description: String,
 }
 
@@ -66,24 +67,31 @@ impl PatchTool {
     /// Use the session's existing file read tracker.
     #[must_use]
     pub fn new(files: Arc<FileStateTracker>) -> Self {
+        let visibility = PathVisibility::default();
         Self {
             files,
-            ignore: IgnoreOptions::default(),
-            description: String::new(),
+            description: describe(&visibility),
+            visibility,
         }
-        .with_ignore(IgnoreOptions::default())
     }
 
-    /// Take the agent ignore file from these options, the ones the search
-    /// tools walk with.
+    /// Asks this filter which paths are off limits, the one that every tool
+    /// of the session shares.
     #[must_use]
-    pub fn with_ignore(mut self, ignore: IgnoreOptions) -> Self {
-        self.description = match ignore.agent_ignore_note("added, changed, moved or deleted") {
-            Some(note) => format!("{DESCRIPTION} {note}"),
-            None => DESCRIPTION.to_owned(),
-        };
-        self.ignore = ignore;
-        self
+    pub fn with_visibility(self, visibility: PathVisibility) -> Self {
+        Self {
+            files: self.files,
+            description: describe(&visibility),
+            visibility,
+        }
+    }
+}
+
+/// The tool's description, with the paths that `visibility` hides.
+fn describe(visibility: &PathVisibility) -> String {
+    match visibility.note("added, changed, moved or deleted") {
+        Some(note) => format!("{DESCRIPTION} {note}"),
+        None => DESCRIPTION.to_owned(),
     }
 }
 
@@ -110,10 +118,10 @@ impl Tool for PatchTool {
         let operations =
             Patch::parse(text).map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
         let applied = operations
-            .apply_with_ignore(
+            .apply_with_visibility(
                 access.env.as_ref(),
                 &self.files,
-                &self.ignore,
+                &self.visibility,
                 |given, physical| {
                     !ctx.cancellation().is_cancelled() && access.paths.get(given) == Some(physical)
                 },

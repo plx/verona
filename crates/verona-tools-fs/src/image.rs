@@ -23,9 +23,9 @@ use verona_tools::{
 use verona_types::{ByteSize, MediaType};
 
 use crate::{
-    ignore::IgnoreOptions,
     read::ReadTool,
     state::{FileSnapshot, FileStateTracker, ReadRange},
+    visibility::PathVisibility,
 };
 use verona_types::error::ErrorChain;
 
@@ -242,11 +242,11 @@ impl ViewImageTool {
         }
     }
 
-    /// Honors the agent ignore file in these options, as
-    /// [`ReadTool::with_ignore`] does.
+    /// Asks this filter which paths are off limits, as
+    /// [`ReadTool::with_visibility`] does.
     #[must_use]
-    pub fn with_ignore(mut self, ignore: IgnoreOptions) -> Self {
-        self.read = self.read.with_ignore(ignore);
+    pub fn with_visibility(mut self, visibility: PathVisibility) -> Self {
+        self.read = self.read.with_visibility(visibility);
         self
     }
 }
