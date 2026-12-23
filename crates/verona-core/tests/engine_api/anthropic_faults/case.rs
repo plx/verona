@@ -5,6 +5,9 @@ use proptest::{prelude::*, sample::Index};
 /// One run of two model requests, and what goes wrong in it. The server
 /// answers the first request with text and a tool call, and the second, which
 /// returns the tool's result, with text.
+///
+/// Its waits are plain numbers and not `Duration`s, so that a printed case
+/// reads like the code that builds it.
 #[derive(Debug, Clone)]
 pub(super) struct Case {
     /// The request that the rest applies to.

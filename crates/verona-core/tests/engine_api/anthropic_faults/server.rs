@@ -121,13 +121,14 @@ impl Server {
             self.script().incomplete += 1;
             return;
         };
+        let journal = journal();
         let (n, reply) = {
             let mut script = self.script();
             let reply = script.replies.pop_front();
             script.exchanges.push(Exchange {
                 head,
                 body,
-                journal: journal(),
+                journal,
                 reply,
                 sent: 0,
                 holding: false,
@@ -274,6 +275,7 @@ async fn status(stream: &mut TcpStream, n: usize, code: u16, wait: Option<u64>) 
          {hint}content-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
+    // A client that misses this answer fails the checks of the case.
     let _ = stream.write_all(response.as_bytes()).await;
 }
 

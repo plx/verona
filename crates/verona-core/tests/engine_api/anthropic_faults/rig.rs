@@ -1,6 +1,7 @@
 //! One session, the server that answers it, and the clocks. Owned by #537.
 
 use std::cell::Cell;
+use std::pin::pin;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -157,6 +158,18 @@ impl Time {
     pub(super) async fn until(&self, what: &str, done: impl Fn() -> bool) {
         while !done() {
             self.step(what).await;
+        }
+    }
+
+    /// Waits for `done`, while the other tasks run.
+    pub(super) async fn finish<T>(&self, what: &str, done: impl Future<Output = T>) -> T {
+        let mut done = pin!(done);
+        loop {
+            tokio::select! {
+                biased;
+                value = &mut done => return value,
+                () = self.step(what) => {}
+            }
         }
     }
 

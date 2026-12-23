@@ -163,7 +163,7 @@ impl Evidence<'_> {
         let expected = match ended {
             None if k + 1 < MAX_SENDS => "retry_scheduled",
             Some(Ending::Completed) => "succeeded",
-            None | Some(_) => "gave_up",
+            None | Some(Ending::Failed | Ending::Interrupted | Ending::Raced) => "gave_up",
         };
         assert_eq!(outcome["type"], expected, "send {n}: {outcome}");
         if expected == "succeeded" {
@@ -188,7 +188,9 @@ impl Evidence<'_> {
                     u128::from(hint),
                     "the wait that the server asked for"
                 ),
-                _ => assert!(delay >= 500 << k, "{delay} ms before retry {}", k + 1),
+                Some(Reply::Status(_, None) | Reply::NoResponse | Reply::Answer { .. }) | None => {
+                    assert!(delay >= 500 << k, "{delay} ms before retry {}", k + 1);
+                }
             }
         }
     }

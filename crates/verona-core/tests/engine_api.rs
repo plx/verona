@@ -1,4 +1,5 @@
 //! Complete scripted sessions driven by client commands alone (#116, #693).
+//! `anthropic_faults` (#537) and `store_crash` (#536) work below that API.
 
 #![cfg(test)]
 #![expect(

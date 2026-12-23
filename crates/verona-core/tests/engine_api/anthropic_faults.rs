@@ -247,8 +247,7 @@ impl User<'_> {
     async fn act(&self, now: When) -> bool {
         match self.case.act {
             Act::Interrupt(when) if when == now => {
-                let interrupted = self.steering.interrupt(None).await;
-                interrupted.expect("the run takes the interrupt");
+                self.interrupt().await;
                 true
             }
             Act::Plan(when) if when == now => {
@@ -256,7 +255,9 @@ impl User<'_> {
                 let plan = self
                     .steering
                     .set_control(Control::PermissionMode { mode }, None);
-                plan.await.expect("the run takes the mode");
+                let time = &self.rig.time;
+                let plan = time.finish("the run to take the mode", plan).await;
+                plan.expect("the mode is recorded");
                 false
             }
             Act::Nothing | Act::Interrupt(_) | Act::Plan(_) => false,
@@ -302,9 +303,15 @@ impl User<'_> {
             for _ in 0..polls {
                 yield_now().await;
             }
-            let interrupted = self.steering.interrupt(None).await;
-            interrupted.expect("the run takes the interrupt");
+            self.interrupt().await;
         }
+    }
+
+    async fn interrupt(&self) {
+        let interrupted = self.steering.interrupt(None);
+        let time = &self.rig.time;
+        let interrupted = time.finish("the run to take the interrupt", interrupted);
+        interrupted.await.expect("the interrupt is recorded");
     }
 }
 
