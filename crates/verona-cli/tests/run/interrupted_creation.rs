@@ -7,7 +7,7 @@
 //! writes past the limit.
 
 use super::*;
-use std::{fs, os::unix::process::ExitStatusExt, path::Path, sync::Arc};
+use std::{fs, io::ErrorKind, os::unix::process::ExitStatusExt, path::Path, sync::Arc};
 use verona_model::session::{ProjectBasis, SessionProjectAssigned};
 use verona_store::{
     catalog::ModelIndexer,
@@ -64,36 +64,69 @@ fn kill_creation(project: &Path, session: SessionId, blocks: u8) {
     assert_eq!(killed.status.signal(), Some(SIGXFSZ), "{killed:?}");
 }
 
+/// The file with `suffix` that SQLite keeps beside `database`.
+fn beside(database: &Path, suffix: &str) -> PathBuf {
+    let mut path = database.as_os_str().to_owned();
+    path.push(suffix);
+    path.into()
+}
+
 /// The contents of the session's database and of SQLite's files beside it.
 /// Any reader can rebuild the `-shm` index.
 fn files(database: &Path) -> [Option<Vec<u8>>; 3] {
-    ["", "-journal", "-wal"].map(|suffix| {
-        let mut path = database.as_os_str().to_owned();
-        path.push(suffix);
-        fs::read(path).ok()
+    ["", "-journal", "-wal"].map(|suffix| match fs::read(beside(database, suffix)) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => panic!("read a leftover {suffix:?}: {error}"),
     })
+}
+
+/// Whether a database and SQLite's files beside it have the sizes that a kill
+/// after `blocks` blocks leaves.
+fn is_left_after(blocks: u8, sizes: [Option<usize>; 3]) -> bool {
+    match blocks {
+        0 => sizes[0] == Some(0),
+        // SQLite has begun the first page and still has its rollback journal.
+        1 => sizes[1] > Some(0),
+        // The database has SQLite's header and no tables.
+        _ => sizes == [Some(4096), None, Some(0)],
+    }
+}
+
+/// Repeats `kill`, which kills a creation after `blocks` blocks and returns
+/// its database, until that has [the files](is_left_after) that it should.
+///
+/// Linux stops the thread that writes past the limit. On macOS the writer can
+/// go on for a moment after the signal. SQLite then undoes the transaction, and
+/// what is left is not what a kill at that write leaves.
+fn kill_until_left(blocks: u8, mut kill: impl FnMut() -> PathBuf) -> PathBuf {
+    let mut found = Vec::new();
+    for _ in 0..10 {
+        let database = kill();
+        let sizes = files(&database).map(|file| file.map(|bytes| bytes.len()));
+        if is_left_after(blocks, sizes) {
+            return database;
+        }
+        found.push(sizes);
+    }
+    panic!("no kill after {blocks} blocks left the expected files, only {found:?}");
 }
 
 /// Kills the creation of four sessions, each one later than the one before,
 /// and returns their databases.
 fn interrupt_creations(store: &ProjectStore) -> [PathBuf; 4] {
     let killed_after = |blocks| {
-        let session = SystemIdGen.next_id();
-        kill_creation(store.dir(), session, blocks);
-        (session, store.session_path(&session))
+        let mut session = SystemIdGen.next_id();
+        let database = kill_until_left(blocks, || {
+            session = SystemIdGen.next_id();
+            kill_creation(store.dir(), session, blocks);
+            store.session_path(&session)
+        });
+        (session, database)
     };
     let (_, empty) = killed_after(0);
-    assert_eq!(files(&empty)[0].as_deref(), Some(&[][..]));
-
-    // SQLite has begun the first page and still has its rollback journal.
     let (_, first_page) = killed_after(1);
-    let [_, journal, _] = files(&first_page);
-    assert!(journal.is_some_and(|bytes| !bytes.is_empty()));
-
     let (_, no_tables) = killed_after(8);
-    let [database, journal, wal] = files(&no_tables);
-    assert_eq!(database.map(|bytes| bytes.len()), Some(4096));
-    assert_eq!((journal, wal), (None, Some(Vec::new())));
 
     // A second process goes on with such a file and dies while it commits the
     // tables. A reader keeps the log's index in place, because the index is
@@ -187,17 +220,16 @@ async fn commands_do_without_a_catalog_whose_creation_was_killed() {
     let verona = async |args| verona(&fixture, &server, args).await.expect("success");
     for (blocks, next) in [(0, RUN), (1, RUN), (8, RESUME)] {
         let listed = verona(LIST).await;
-        fs::remove_file(&catalog).expect("remove the catalog");
-        kill_creation(&project, SystemIdGen.next_id(), blocks);
+        kill_until_left(blocks, || {
+            for file in ["", "-journal", "-wal"].map(|suffix| beside(&catalog, suffix)) {
+                if file.exists() {
+                    fs::remove_file(file).expect("remove a file of the catalog");
+                }
+            }
+            kill_creation(&project, SystemIdGen.next_id(), blocks);
+            catalog.clone()
+        });
         let before = files(&catalog);
-        let sizes = before.each_ref().map(|file| file.as_ref().map(Vec::len));
-        match blocks {
-            0 => assert_eq!(sizes[0], Some(0)),
-            // The first page is unfinished, and the rollback journal is there.
-            1 => assert!(sizes[1] > Some(0)),
-            // The catalog has SQLite's header and no tables.
-            _ => assert_eq!(sizes, [Some(4096), None, Some(0)]),
-        }
 
         assert_eq!(verona(LIST).await, listed);
         assert_eq!(verona(INSPECT).await["session_id"], listed[0]["session"]);
