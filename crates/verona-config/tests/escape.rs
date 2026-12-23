@@ -229,7 +229,7 @@ fn a_deserializer_message_escapes_the_key_or_value_that_it_quotes() {
              unknown variant `{SHOWN}`, expected `One`"
         )
     );
-    // In a list of tables, the error names the section, so the line break is
+    // In a list of tables, the error names the list, so the line break is
     // further inside the value at fault.
     for (item, message) in [
         (
@@ -244,7 +244,7 @@ fn a_deserializer_message_escapes_the_key_or_value_that_it_quotes() {
         let error = section_error(&project(&format!("[permissions]\nlist = [{item}]\n")));
         assert_eq!(
             error,
-            format!("p.toml:1:2 (project layer): key `permissions`: {message}")
+            format!("p.toml:2:1 (project layer): key `permissions.list`: {message}")
         );
     }
     assert_eq!(

@@ -11,7 +11,8 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
-use verona_checkpoint::git::InspectionStage;
+use verona_catalog::{model::Catalog, refresh::CatalogCache};
+use verona_checkpoint::git::InspectError;
 use verona_commands::agent::ModelPin;
 use verona_config::{
     layer::Layer,
@@ -39,7 +40,7 @@ use verona_prompt::system::{
 };
 use verona_protocol::command::{Control, PermissionMode};
 use verona_provider::request::{PreambleSource, SystemBlock};
-use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
+use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::ObjectStore};
 use verona_telemetry::init::{self, FileSink, LogConfig, LogFormat, SecretList};
 use verona_tools::{
     context::EnvironmentHandle,
@@ -48,12 +49,13 @@ use verona_tools::{
 };
 use verona_tools_fs::{
     edit::{EditTool, MultiEditTool},
-    glob::GlobTool,
-    grep::GrepTool,
+    glob::{GlobConfig, GlobTool},
+    grep::{GrepConfig, GrepTool},
     image::ViewImageTool,
-    list::ListTool,
+    list::{ListConfig, ListTool},
     read::ReadTool,
     state::FileStateTracker,
+    visibility::PathVisibility,
     write::WriteTool,
 };
 use verona_types::{ProviderId, RoleId, time::Timestamp};
@@ -170,7 +172,13 @@ impl Checkout {
             .map(|id| Recorded::open(id, &paths))
             .transpose()?;
         let chat = settings::providers::chat::Clients::load(&self.host)?;
-        let (catalog, refreshable) = catalog(&self.layout, &paths, recorded.as_ref(), &chat)?;
+        // New sessions use the current catalog. So do the new children of a
+        // resumed session, because they start with the current configuration
+        // (#1266). The engine gives the resumed session itself the catalog
+        // that it recorded.
+        let loaded = CatalogCache::new(self.layout.cache_dir()).load()?;
+        let refreshable = loaded.has_saved();
+        let catalog = chat.catalog(loaded.catalog)?;
         let aliases = super::profiles::aliases(&catalog);
         let providers =
             settings::providers::HeadlessProviders::load(&self.host, catalog, refreshable, &chat)?;
@@ -244,8 +252,9 @@ impl Tooling {
             providers,
             ..
         } = configured;
-        let (mut tools, files) = tools(egress)?;
-        let diagnostics = language_tools(config, cwd, &mut tools)?;
+        let visibility = settings::visibility(config)?;
+        let (mut tools, files) = tools(egress, &visibility)?;
+        let diagnostics = language_tools(config, cwd, visibility, &mut tools)?;
         let registration = register_search(&mut tools, host)?;
         let instructions = settings::instruction_settings(config, host)?;
         let servers = settings::mcp_servers(config, host, layout, cwd, &providers.secret_env)?;
@@ -305,21 +314,17 @@ fn assemble(
         Some(recorded) => recorded.store.clone(),
         None => Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?),
     };
-    let mut preamble = if recorded.as_ref().is_some_and(|r| r.frozen_epoch) {
-        // The engine loads the complete frozen preamble for this epoch.
-        RequestPreamble::default()
-    } else {
-        let mut preamble = preamble(
-            &cwd,
-            &layout,
-            &tools,
-            PromptModel::new(&selection, &chat),
-            instructions,
-            &store,
-        )?;
-        preamble.set_editing(Some(config.section(&EDITING)?.unwrap_or_default()));
-        preamble
-    };
+    // A session that already has a preamble replays that one. The children that
+    // it starts are new sessions, so they need this one (#1282).
+    let mut preamble = preamble(
+        &cwd,
+        &layout,
+        &tools,
+        PromptModel::new(&selection, &chat),
+        instructions,
+        &store,
+    )?;
+    preamble.set_editing(Some(config.section(&EDITING)?.unwrap_or_default()));
     preamble.set_web_search(registration);
     let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.clone()));
     loop_config.output_contract = output_contract;
@@ -420,20 +425,31 @@ fn permission_settings(
     })
 }
 
+/// Selects the model that a new session starts on, which is what the engine is
+/// set up for. A resumed session keeps the model that it recorded, and this
+/// only checks that a provider can serve that one. The children that it starts
+/// are new sessions (#1282).
 fn startup_model(
     providers: &settings::providers::HeadlessProviders,
     config: &verona_config::load::Config,
     args: &RunArgs,
     recorded: Option<&Recorded>,
 ) -> Result<verona_roles::resolve::Resolution> {
-    if let Some(recorded) = recorded
-        && recorded.settings.loop_config().is_ok()
-    {
-        return providers.resume(&recorded.settings);
-    }
     let main = RoleId::new("main");
     let role = args.role.as_ref().unwrap_or(&main);
-    providers.select(config, role, args.model.as_ref())
+    let new = providers.select(config, role, args.model.as_ref());
+    let Some(recorded) = recorded.filter(|r| r.settings.loop_config().is_ok()) else {
+        return new;
+    };
+    let resumed = match &recorded.catalog {
+        Some(catalog) => providers
+            .with_recorded(catalog.clone())
+            .resume(&recorded.settings),
+        None => providers.resume(&recorded.settings),
+    }?;
+    // The session can still run when the current settings have no usable model.
+    // A child reports the problem to its parent if it cannot start or run.
+    Ok(new.unwrap_or(resumed))
 }
 
 fn register_search(
@@ -503,29 +519,6 @@ fn output_contract(args: &RunArgs, cwd: &Path) -> Result<Option<OutputContract>>
             Ok(contract)
         })
         .transpose()
-}
-
-/// The session's model catalog, and whether a refresh may add a model to it.
-fn catalog(
-    layout: &StorageLayout,
-    paths: &ProjectDataPaths,
-    recorded: Option<&Recorded>,
-    chat: &settings::providers::chat::Clients,
-) -> Result<(verona_catalog::model::Catalog, bool)> {
-    Ok(
-        if let Some(reference) = recorded.and_then(|r| r.settings.catalog_ref()) {
-            let objects = verona_store::layout::objects_dir(paths.dir());
-            let object = verona_store::objects::FsObjectStore::read_existing(
-                &objects,
-                reference.as_digest(),
-            )?;
-            (verona_catalog::model::Catalog::thaw(&object.bytes)?, false)
-        } else {
-            let loaded = verona_catalog::refresh::CatalogCache::new(layout.cache_dir()).load()?;
-            let refreshable = loaded.has_saved();
-            (chat.catalog(loaded.catalog)?, refreshable)
-        },
-    )
 }
 
 fn trace_sessions(builder: EngineBuilder, logging: &LoggingArgs) -> Result<EngineBuilder> {
@@ -671,7 +664,9 @@ struct Recorded {
     id: SessionId,
     store: Arc<ProjectStore>,
     settings: verona_core::controls::SessionSettings,
-    frozen_epoch: bool,
+    /// The model catalog that the session recorded. An older session can lack
+    /// one.
+    catalog: Option<Arc<Catalog>>,
 }
 
 impl Recorded {
@@ -696,11 +691,19 @@ impl Recorded {
                 "session {id} belongs to a different project"
             );
         }
+        let settings = session.settings()?;
+        let catalog = settings
+            .catalog_ref()
+            .map(|reference| -> Result<_> {
+                let object = store.objects().get(reference.as_digest())?;
+                Ok(Arc::new(Catalog::thaw(&object.bytes)?))
+            })
+            .transpose()?;
         Ok(Self {
             id,
             store,
-            settings: session.settings()?,
-            frozen_epoch: session.epoch().is_some(),
+            settings,
+            catalog,
         })
     }
 }
@@ -755,19 +758,36 @@ fn warn_disclosure(format: LogFormat, warning: &str) -> std::io::Result<()> {
     }
 }
 
-fn tools(egress: bool) -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
+/// The built-in tools, with the one filter that says which paths the model
+/// may see.
+fn tools(
+    egress: bool,
+    visibility: &PathVisibility,
+) -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
+    let visibility = || visibility.clone();
     let files = Arc::new(FileStateTracker::new());
     let mut registry = ToolRegistry::new();
     let builtins: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(ReadTool::new(files.clone())),
-        Arc::new(ViewImageTool::new(files.clone())),
-        Arc::new(EditTool::new(files.clone())),
-        Arc::new(MultiEditTool::new(files.clone())),
-        Arc::new(WriteTool::new(files.clone())),
-        Arc::new(verona_tools_patch::tool::PatchTool::new(files.clone())),
-        Arc::new(GlobTool::new()),
-        Arc::new(ListTool::new()),
-        Arc::new(GrepTool::new()),
+        Arc::new(ReadTool::new(files.clone()).with_visibility(visibility())),
+        Arc::new(ViewImageTool::new(files.clone()).with_visibility(visibility())),
+        Arc::new(EditTool::new(files.clone()).with_visibility(visibility())),
+        Arc::new(MultiEditTool::new(files.clone()).with_visibility(visibility())),
+        Arc::new(WriteTool::new(files.clone()).with_visibility(visibility())),
+        Arc::new(
+            verona_tools_patch::tool::PatchTool::new(files.clone()).with_visibility(visibility()),
+        ),
+        Arc::new(GlobTool::with_config(GlobConfig {
+            visibility: visibility(),
+            ..GlobConfig::default()
+        })),
+        Arc::new(ListTool::with_config(ListConfig {
+            visibility: visibility(),
+            ..ListConfig::default()
+        })),
+        Arc::new(GrepTool::with_config(GrepConfig {
+            visibility: visibility(),
+            ..GrepConfig::default()
+        })),
         Arc::new(ShellTool::new().with_egress(egress)),
         Arc::new(verona_tools_web::fetch::WebFetch::new()?),
         Arc::new(verona_tools_session::plan::PlanTool),
@@ -783,14 +803,17 @@ fn tools(egress: bool) -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
 fn language_tools(
     config: &verona_config::load::Config,
     cwd: &Path,
+    visibility: PathVisibility,
     registry: &mut ToolRegistry,
 ) -> Result<Option<Arc<verona_core::diagnostics::DiagnosticFeedback>>> {
     let lsp = verona_lsp::registry::Registry::from_config(config)?
         .with_search_path(settings::env_snapshot().search_path().to_vec());
     if let Some(symbols) = verona_lsp::symbols::SymbolTool::configured(&lsp, cwd)? {
+        let symbols = symbols.with_visibility(visibility.clone());
         registry.register(ToolOrigin::Builtin, Arc::new(symbols))?;
     }
-    let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, cwd)?;
+    let diagnostics =
+        verona_core::diagnostics::DiagnosticFeedback::configured(lsp, cwd, visibility)?;
     if diagnostics
         .as_deref()
         .is_some_and(verona_core::diagnostics::DiagnosticFeedback::on_request)
@@ -954,16 +977,15 @@ fn git_state(cwd: &Path) -> GitFacts {
         Ok(Some(state)) => state,
         Ok(None) => return GitFacts::NoRepository,
         Err(error) => {
-            let failure = match error.downcast_ref::<InspectionStage>() {
-                Some(InspectionStage::Discovery) => "discovery",
-                Some(InspectionStage::NoWorktree) => "no_worktree",
-                Some(InspectionStage::Head) => "head",
-                Some(InspectionStage::StatusOptions) => "status_options",
-                Some(InspectionStage::Status) => "status",
-                None => "unknown",
+            let failure = match error {
+                InspectError::Discovery(_) => "discovery",
+                InspectError::NoWorktree => "no_worktree",
+                InspectError::Head(_) => "head",
+                InspectError::StatusOptions(_) => "status_options",
+                InspectError::Status(_) => "status",
             };
             verona_log::warn!("could not read the Git state of the working directory";
-                cwd, failure = public!(failure, "Only fixed Git inspection stages or unknown"));
+                cwd, failure = public!(failure, "Only fixed Git inspection steps"));
             return GitFacts::Unavailable;
         }
     };

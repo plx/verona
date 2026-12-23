@@ -98,6 +98,10 @@ pub struct EngineBuilder {
 impl EngineBuilder {
     /// One project store and the recorded identity and working directory
     /// that its session commands use.
+    ///
+    /// Each new child session starts with a copy of `setup`. Give it the full
+    /// preamble even if the engine only resumes a session, which replays the
+    /// one it recorded (#1282).
     #[must_use]
     pub fn new(
         store: Arc<ProjectStore>,

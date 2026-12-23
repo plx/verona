@@ -8,18 +8,19 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
+    error::Error,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
 };
 
-use anyhow::{Context, bail};
 use proptest::prelude::*;
 use tempfile::{TempDir, tempdir};
 use verona_checkpoint::{
     journal::Evidence,
     snapshot::{
-        CheckpointPath, CheckpointStore, DEFAULT_UNTRACKED_LIMIT, GitCheckpoints, Snapshot,
+        CheckpointError, CheckpointPath, CheckpointStore, DEFAULT_UNTRACKED_LIMIT, GitCheckpoints,
+        Snapshot,
     },
 };
 use verona_model::{
@@ -28,7 +29,7 @@ use verona_model::{
     workspace::{Workspace, WorkspaceHistory},
 };
 use verona_store::objects::MemoryObjectStore;
-use verona_tools_fs::ignore::DEFAULT_AGENT_IGNORE_FILE;
+use verona_types::{IgnoreFileName, error::ErrorChain};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let result = Command::new("git")
@@ -304,10 +305,57 @@ fn rewriting_an_executable_preserves_its_existing_execute_bits() {
 }
 
 #[test]
+fn overlapping_directories_are_refused_before_anything_is_written() {
+    let p = Project::new();
+    // The database would be inside the workspace.
+    let inside = GitCheckpoints::open(&p.root, &p.root);
+    assert!(matches!(inside, Err(CheckpointError::Overlap)));
+    assert!(fs::read_dir(&p.root).unwrap().next().is_none());
+    // The workspace is inside the database.
+    let nested = p.data.join("file-checkpoints.git/checkout");
+    fs::create_dir_all(&nested).unwrap();
+    let around = GitCheckpoints::open(&nested, &p.data);
+    assert!(matches!(around, Err(CheckpointError::Overlap)));
+    assert!(fs::read_dir(&nested).unwrap().next().is_none());
+}
+
+#[test]
+fn a_failed_file_operation_keeps_its_cause() {
+    fn missing(error: &CheckpointError) -> bool {
+        error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<io::Error>())
+            .is_some_and(|cause| cause.kind() == io::ErrorKind::NotFound)
+    }
+
+    let p = Project::new();
+    let absent = p.root.join("absent");
+    let error = GitCheckpoints::open(&absent, &p.data).unwrap_err();
+    assert!(matches!(error, CheckpointError::Workspace(_)), "{error:?}");
+    assert!(missing(&error), "{error:?}");
+    let error = GitCheckpoints::open(&p.root, &absent).unwrap_err();
+    assert!(
+        matches!(error, CheckpointError::DataDirectory(_)),
+        "{error:?}"
+    );
+    assert!(missing(&error), "{error:?}");
+    // Each message describes its own layer, so the chain has the cause once.
+    let chain = ErrorChain::new(&error).to_string();
+    let cause = error.source().unwrap().to_string();
+    assert_eq!(chain, format!("opening checkpoint data directory: {cause}"));
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("nowhere", p.data.join("file-checkpoints.git")).unwrap();
+        let error = GitCheckpoints::open(&p.root, &p.data).unwrap_err();
+        assert!(matches!(error, CheckpointError::Io(_)), "{error:?}");
+        assert!(missing(&error), "{error:?}");
+    }
+}
+
+#[test]
 fn failures_leave_additions_and_excluded_files_in_place() {
     let p = Project::new();
-    assert!(GitCheckpoints::open(&p.root, &p.root).is_err());
-    assert!(fs::read_dir(&p.root).unwrap().next().is_none());
     let store = p.store();
     p.write(".veronaignore", "node/keep\n");
     p.write("node", "leaf");
@@ -318,8 +366,13 @@ fn failures_leave_additions_and_excluded_files_in_place() {
     let before = contents(&p.root);
     let mut missing = saved.clone();
     missing.tree = "a".repeat(40);
-    assert!(store.restore(&missing).is_err());
-    assert!(store.restore(&saved).is_err());
+    let error = store.restore(&missing).unwrap_err();
+    assert!(matches!(error, CheckpointError::Objects(_)), "{error:?}");
+    let error = store.restore(&saved).unwrap_err();
+    assert!(
+        matches!(&error, CheckpointError::Obstructed { path } if path == Path::new("node/keep")),
+        "{error:?}"
+    );
     assert_eq!(contents(&p.root), before);
     fs::remove_file(p.root.join("node/keep")).unwrap();
     p.write("node/nested/file", "new");
@@ -499,17 +552,31 @@ fn stored_skipped_names_must_stay_inside_the_workspace() {
 
 struct Unavailable;
 
+/// An error type of another store, which no variant of [`CheckpointError`]
+/// describes.
+#[derive(Debug, thiserror::Error)]
+#[error("listing workspace files")]
+struct ListingError {
+    source: io::Error,
+}
+
 impl CheckpointStore for Unavailable {
-    fn snapshot(&self) -> anyhow::Result<Snapshot> {
-        Err(std::io::Error::other("device not ready")).context("listing workspace files")
+    fn snapshot(&self) -> Result<Snapshot, CheckpointError> {
+        Err(CheckpointError::Backend(Box::new(ListingError {
+            source: io::Error::other("device not ready"),
+        })))
     }
 
-    fn changed_paths(&self, _: &Snapshot, _: &Snapshot) -> anyhow::Result<Vec<CheckpointPath>> {
-        bail!("no snapshots to compare")
+    fn changed_paths(
+        &self,
+        _: &Snapshot,
+        _: &Snapshot,
+    ) -> Result<Vec<CheckpointPath>, CheckpointError> {
+        Err(CheckpointError::Backend("no snapshots to compare".into()))
     }
 
-    fn restore(&self, _: &Snapshot) -> anyhow::Result<()> {
-        bail!("no snapshots to restore")
+    fn restore(&self, _: &Snapshot) -> Result<(), CheckpointError> {
+        Err(CheckpointError::Backend("no snapshots to restore".into()))
     }
 }
 
@@ -527,7 +594,7 @@ fn a_failed_capture_keeps_its_cause_and_records_nothing() {
     assert_eq!(evidence.capture(at), None);
     let error = evidence.capture_error().expect("capture error");
     assert_eq!(
-        format!("{error:#}"),
+        ErrorChain::new(error).to_string(),
         "listing workspace files: device not ready"
     );
     assert!(objects.is_empty());
@@ -736,13 +803,10 @@ fn only_the_root_agent_ignore_file_excludes_paths() {
     // the workspace. Checkpoints read the one at the root on purpose.
     let p = Project::new();
     let empty = p.store().snapshot().unwrap();
-    fs::write(
-        p.root.parent().unwrap().join(DEFAULT_AGENT_IGNORE_FILE),
-        "outer\n",
-    )
-    .unwrap();
-    p.write(DEFAULT_AGENT_IGNORE_FILE, "secret\n");
-    p.write(&format!("sub/{DEFAULT_AGENT_IGNORE_FILE}"), "nested\n");
+    let name = IgnoreFileName::default();
+    fs::write(p.root.parent().unwrap().join(name.as_str()), "outer\n").unwrap();
+    p.write(name.as_str(), "secret\n");
+    p.write(&format!("sub/{name}"), "nested\n");
     for name in ["secret", "sub/secret", "sub/nested", "outer"] {
         p.write(name, "local");
     }
@@ -751,4 +815,65 @@ fn only_the_root_agent_ignore_file_excludes_paths() {
         p.store().changed_paths(&empty, &saved).unwrap(),
         [".veronaignore", "outer", "sub/.veronaignore", "sub/nested"].map(PathBuf::from)
     );
+}
+
+/// The names are the host's to choose, and each file counts by itself.
+#[test]
+fn the_named_ignore_files_exclude_paths_and_no_other_file_does() {
+    let p = Project::new();
+    let empty = p.store().snapshot().unwrap();
+    p.write(".veronaignore", "secret\n");
+    p.write(".cache-ignore", "cache\n!secret\n");
+    for name in ["secret", "cache", "plain"] {
+        p.write(name, "local");
+    }
+    let captured = |names: &[&str]| {
+        let names = names.iter().map(|name| IgnoreFileName::new(*name).unwrap());
+        let store = p.store().with_ignore_files(names.collect());
+        let saved = store.snapshot().unwrap();
+        let mut paths = store.changed_paths(&empty, &saved).unwrap();
+        paths.retain(|path| !path.to_string_lossy().starts_with('.'));
+        paths
+    };
+    let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    assert_eq!(captured(&[]), paths(&["cache", "plain", "secret"]));
+    assert_eq!(captured(&[".cache-ignore"]), paths(&["plain", "secret"]));
+    // An added file cannot bring back what another one excludes.
+    for names in [
+        [".veronaignore", ".cache-ignore"],
+        [".cache-ignore", ".veronaignore"],
+    ] {
+        assert_eq!(captured(&names), paths(&["plain"]), "{names:?}");
+    }
+}
+
+/// A restore leaves alone what either set of names excludes, the one at
+/// capture and the one now.
+#[test]
+fn a_restore_with_other_ignore_files_keeps_what_the_capture_excluded() {
+    let p = Project::new();
+    p.write(".veronaignore", ".veronaignore\n.other\nkept\n");
+    p.write(".other", "also-kept\n");
+    p.write("kept", "before");
+    p.write("file", "before");
+    let saved = p.store().snapshot().unwrap();
+    for name in ["kept", "also-kept", "file", "added"] {
+        p.write(name, "after");
+    }
+    let store = p
+        .store()
+        .with_ignore_files(vec![IgnoreFileName::new(".other").unwrap()]);
+    store.restore(&saved).unwrap();
+    assert_eq!(p.read("kept"), b"after");
+    assert_eq!(p.read("also-kept"), b"after");
+    assert_eq!(p.read("file"), b"before");
+    assert!(!p.root.join("added").exists());
+
+    // A captured file that is excluded now stops the restore first.
+    p.write(".other", "file\n");
+    p.write("file", "after");
+    p.write("added", "after");
+    assert!(store.restore(&saved).is_err());
+    assert_eq!(p.read("file"), b"after");
+    assert_eq!(p.read("added"), b"after");
 }

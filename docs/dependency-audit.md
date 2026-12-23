@@ -7,7 +7,7 @@ cargo install cargo-deny --version '=0.22.3' --locked
 just audit
 ```
 
-The audit fetches RustSec’s advisory database. A vulnerability affecting a resolved version fails the job. Update or replace the affected crate, then rerun the audit. The bans check rejects wildcard versions for registry dependencies and reports duplicate crate versions with their dependency chains. Workspace path dependencies can omit a version. [RustSec](https://rustsec.org/advisories/) · [Audit configuration](../deny.toml)
+The audit fetches RustSec’s advisory database. A vulnerability affecting a resolved version fails the job. Update or replace the affected crate, then rerun the audit. The bans check rejects wildcard versions for registry dependencies and reports duplicate crate versions with their dependency chains. Workspace path dependencies can omit a version. It also rejects `anyhow` in every workspace crate except `verona-cli`, because a library crate returns its own error types. If a third-party dependency starts to use `anyhow`, add that crate to `wrappers` in the configuration. [RustSec](https://rustsec.org/advisories/) · [Audit configuration](../deny.toml)
 
 ## License review
 

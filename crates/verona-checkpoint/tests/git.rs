@@ -11,7 +11,8 @@ use std::{
     path::Path,
     process::{Command, Output},
 };
-use verona_checkpoint::git::{DiffSummary, InspectionStage, inspect};
+use verona_checkpoint::git::{DiffSummary, InspectError, inspect};
+use verona_types::error::ErrorChain;
 
 fn run(dir: &Path, args: &[&str]) -> Output {
     Command::new("git")
@@ -117,17 +118,14 @@ fn only_a_missing_repository_is_none() {
     assert_eq!(inspect(&outside).unwrap(), None);
     // A start that cannot be read is not evidence that no repository exists.
     let missing = inspect(&temp.path().join("missing")).expect_err("unreadable starting point");
-    assert_eq!(missing.downcast_ref(), Some(&InspectionStage::Discovery));
+    assert!(matches!(missing, InspectError::Discovery(_)), "{missing:?}");
 
     let bare = temp.path().join("bare.git");
     fs::create_dir(&bare).unwrap();
     git(&bare, &["init", "--bare", "-b", "main"]);
     let error = inspect(&bare).expect_err("a bare repository has no working tree");
-    assert_eq!(error.downcast_ref(), Some(&InspectionStage::NoWorktree));
-    assert!(
-        format!("{error:#}").contains("no working tree"),
-        "{error:#}"
-    );
+    assert!(matches!(error, InspectError::NoWorktree), "{error:?}");
+    assert!(error.to_string().contains("no working tree"), "{error}");
 }
 
 #[test]
@@ -146,12 +144,9 @@ fn damaged_metadata_is_an_error_not_a_missing_repository() {
     let intact = fs::read(&index).unwrap();
     fs::write(&index, b"DIRC not an index").unwrap();
     let error = inspect(root).expect_err("a corrupt index");
-    assert_eq!(error.downcast_ref(), Some(&InspectionStage::Status));
-    assert!(error.chain().nth(1).is_some());
-    assert!(
-        format!("{error:#}").starts_with("reading Git status: "),
-        "{error:#}"
-    );
+    assert!(matches!(error, InspectError::Status(_)), "{error:?}");
+    let chain = ErrorChain::new(&error).to_string();
+    assert!(chain.starts_with("reading Git status: "), "{chain}");
     fs::write(&index, intact).unwrap();
 
     let config = root.join(".git/config");

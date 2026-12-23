@@ -26,9 +26,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Authorize every path from `Patch::plan_paths` before the first write, and
   `recheck` before each mutation. A failed hunk keeps earlier changes and
   lists them in `Failure.completed`, as Codex does.
-- Never touch a path the agent ignore file covers. Check each path with
-  `Applier::refuse_agent_ignored` (`crates/verona-tools-patch/src/lib.rs`),
-  which calls the file tools' check.
+- Never touch a path the model may not see. Check each path with
+  `Applier::refuse_hidden` (`crates/verona-tools-patch/src/lib.rs`), which
+  asks the file tools' `PathVisibility`.
 - `MAX_BYTES` bounds the patch and each file, read with `read_prefix`.
   Messages state it as `ByteSize::from_len(MAX_BYTES)`, never a literal.
 - `EditStyle` names and `EditPolicy` are stored in every epoch, so a change

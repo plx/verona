@@ -17,9 +17,9 @@ outcome. The lower-level API below manages file trees alone.
 
 ```rust
 use std::path::Path;
-use verona_checkpoint::snapshot::{CheckpointStore, GitCheckpoints};
+use verona_checkpoint::snapshot::{CheckpointError, CheckpointStore, GitCheckpoints};
 
-fn capture(root: &Path, project_data: &Path) -> anyhow::Result<()> {
+fn capture(root: &Path, project_data: &Path) -> Result<(), CheckpointError> {
     let store = GitCheckpoints::open(root, project_data)?;
     let before = store.snapshot()?;
     // Run the intended edits here.
@@ -45,18 +45,31 @@ its tracked paths and repository-specific ignore rules.
 
 ## What gets captured
 
-1. A matching `.veronaignore` rule excludes the file, even when tracked.
+1. A matching rule in an ignore file, `.veronaignore` by default, excludes the
+   file, even when tracked.
 2. A matching `.worktreeinclude` rule includes an otherwise ignored file.
 3. Other files follow Git's standard ignore rules.
 
 Put the first two files at the workspace root. Both use Git ignore pattern
 syntax. For example, include `build/` in `.worktreeinclude` and exclude
 `build/cache/` in `.veronaignore`. Checkpoints read only these root files.
-The file tools also honor `.veronaignore` files in subdirectories and above
-the workspace, but a checkpoint's coverage decides what a later restore
-leaves alone, so it comes from the checkout alone. A file that only a nested
-`.veronaignore` excludes is still captured. Set
-`store.with_untracked_limit(bytes)` to change the default 10,000,000-byte
+
+The `.veronaignore` files also
+[hide paths from the model](../../docs/user-guide.md#keep-the-agent-away-from-files),
+and there they apply in subdirectories and above the workspace too. A
+checkpoint's coverage decides what a later restore leaves alone, so it comes
+from the checkout alone. A file that only a nested `.veronaignore` excludes is
+still captured.
+
+To keep other files out of checkpoints than out of the model's sight, pass the
+names of the ignore files to `store.with_ignore_files(names)`. A file is left
+out when any one of them excludes it, and an empty list excludes nothing. The
+[`checkpoints.ignore_files` setting](../../docs/configuration.md#ignore-files)
+is for this, and `verona_config::ignore_files::checkpoints(&config)` reads it.
+The names can change between a capture and its restore. A restore stops before
+any change when a captured file is excluded now.
+
+Set `store.with_untracked_limit(bytes)` to change the default 10,000,000-byte
 limit for each untracked file. Larger untracked files appear in `skipped`.
 Compare those paths separately when reporting the coverage of a tree diff.
 Restoration uses the exact names, even those that are not UTF-8. Drift

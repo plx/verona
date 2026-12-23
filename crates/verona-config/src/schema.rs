@@ -74,8 +74,9 @@ pub struct KnownKeys {
 pub enum SectionScope {
     /// Every layer can set the section, subject to its owner's own rules
     /// for single keys: allow rules and a wider default mode in
-    /// `[permissions]` need a trusted checkout, and
-    /// `instructions.external_imports` comes from host settings only.
+    /// `[permissions]` need a trusted checkout,
+    /// `instructions.external_imports` comes from host settings only, and a
+    /// checkout can only add to the lists in [`crate::ignore_files`].
     Any,
     /// Every layer can set the section, but the owner ignores what the
     /// project file and the checkout-local file set until the host trusts
@@ -272,6 +273,29 @@ builtin_sections! {
         known_keys: &[],
     };
 
+    /// Which paths the model may see (#869). [`crate::ignore_files`] reads it
+    /// for the owner, because its list has a merge rule of its own.
+    pub const VISIBILITY: SectionSpec = SectionSpec {
+        name: "visibility",
+        owner: "verona-tools-fs",
+        scope: SectionScope::Any,
+        summary: "Ignore files that keep paths away from the model.",
+        known_keys: &[],
+    };
+
+    /// What file checkpoints leave out (#869). [`crate::ignore_files`] reads
+    /// it for the owner. No session reads it, so the loader checks its keys.
+    pub const CHECKPOINTS: SectionSpec = SectionSpec {
+        name: "checkpoints",
+        owner: "verona-checkpoint",
+        scope: SectionScope::Any,
+        summary: "Ignore files that keep paths out of file checkpoints.",
+        known_keys: &[KnownKeys {
+            table: &[],
+            keys: &["ignore_files"],
+        }],
+    };
+
     /// Model-family preferences for the built-in edit tools.
     pub const EDITING: SectionSpec = SectionSpec {
         name: "editing",
@@ -350,6 +374,15 @@ builtin_sections! {
         known_keys: &[],
     };
 }
+
+/// The sections with a table that takes any key and value, such as a role's
+/// `params`, which can hold a token. [`crate::load::Config::section`] leaves
+/// every rejected value of these sections out of its errors, because a missing
+/// brace can turn the whole section into one string.
+///
+/// [`MCP`], [`HOOKS`] and [`CHAT_COMPLETIONS`] have such a table too, and their
+/// owners keep its values out of errors themselves.
+pub(crate) const FREE_FORM: &[SectionSpec] = &[ROLES, PROVIDERS, DECISION, LSP];
 
 /// `permissions.default_mode`, the permission mode a session starts in.
 /// The engine and the command line both read it.
@@ -474,6 +507,10 @@ pub struct TopLevel {
     pub lsp: Table,
     /// The `instructions` section.
     pub instructions: Table,
+    /// The `visibility` section.
+    pub visibility: Table,
+    /// The `checkpoints` section.
+    pub checkpoints: Table,
     /// The `prompt_cache` section.
     pub prompt_cache: Table,
     /// The `web_search` section.

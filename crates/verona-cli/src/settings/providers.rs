@@ -26,7 +26,7 @@ use verona_roles::{
     prefs::SessionOverride,
     resolve::{
         Availability, ProviderAvailability, Resolution, ResolveError, Resolver, ResolverInput,
-        SkipReason,
+        SkipReason, TraceStep,
     },
 };
 use verona_types::{
@@ -289,6 +289,7 @@ pub(crate) struct Refused {
 }
 
 /// A single resolution snapshot. A credential helper is evaluated at most once per provider.
+#[derive(Clone)]
 pub(crate) struct HeadlessProviders {
     pub(crate) registry: RoleProviders,
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
@@ -299,8 +300,8 @@ pub(crate) struct HeadlessProviders {
 }
 
 impl HeadlessProviders {
-    /// `refreshable` is [`Loaded::has_saved`] for a new session's catalog. It
-    /// is false for one that a session recorded, which a refresh never changes.
+    /// `catalog` is the one that new sessions use, and `refreshable` is its
+    /// [`Loaded::has_saved`].
     ///
     /// [`Loaded::has_saved`]: verona_catalog::refresh::Loaded::has_saved
     pub(crate) fn load(
@@ -361,8 +362,9 @@ impl HeadlessProviders {
             };
             registry.register_resolved(id, transport, key);
         }
-        // A server builds these transports once. A session it resumes swaps
-        // in the catalog it recorded, and the built-in clients follow.
+        // All the sessions of an engine share these transports. A session it
+        // resumes swaps in the catalog it recorded, and the built-in clients
+        // follow.
         for (provider, rebuild) in rebuilds {
             registry.bind_catalog(provider, rebuild);
         }
@@ -373,6 +375,16 @@ impl HeadlessProviders {
             refreshable,
             unavailable,
         })
+    }
+
+    /// The same providers with the catalog that a resumed session recorded,
+    /// which a refresh never changes.
+    pub(crate) fn with_recorded(&self, catalog: Arc<Catalog>) -> Self {
+        let mut providers = self.clone();
+        providers.registry.set_catalog(Arc::clone(&catalog));
+        providers.catalog = catalog;
+        providers.refreshable = false;
+        providers
     }
 
     /// Select the startup transport against the same role and model the engine will pin.
@@ -390,7 +402,8 @@ impl HeadlessProviders {
     }
 
     /// Select the transport of a resumed session from the settings and pins
-    /// that it recorded.
+    /// that it recorded. Call it on [`with_recorded`](Self::with_recorded) for
+    /// a session that recorded a catalog.
     pub(crate) fn resume(&self, settings: &SessionSettings) -> Result<Resolution> {
         let role = settings.role();
         match self.registry.candidates(settings, role) {
@@ -419,7 +432,23 @@ impl HeadlessProviders {
         };
         let role = role.clone();
         let mut skipped: Vec<(RoleId, ProviderId, SkipReason)> = Vec::new();
-        for (tried, provider, reason) in trace.skipped() {
+        for step in trace.steps() {
+            // A policy that ruled out the preferred model is why its
+            // substitute was tried, so its reason comes first.
+            let (TraceStep::Skip {
+                role: tried,
+                provider,
+                reason,
+            }
+            | TraceStep::Substitute {
+                role: tried,
+                provider,
+                reason,
+                ..
+            }) = step
+            else {
+                continue;
+            };
             let reason = self
                 .skip_with_credentials(input, &role, tried, provider)
                 .unwrap_or_else(|| reason.clone());
@@ -502,7 +531,15 @@ impl HeadlessProviders {
                 Ok(choice) => return Ok(choice),
                 Err(ResolveError::OverrideRejected {
                     provider, reason, ..
-                }) => reasons.push((provider, reason)),
+                }) => {
+                    // Without the policy this provider would get an
+                    // uncataloged model, so no other one gets it instead.
+                    let settled = !known && reason.is_data_policy();
+                    reasons.push((provider, reason));
+                    if settled {
+                        break;
+                    }
+                }
                 // The role itself is at fault, so no other provider would help.
                 Err(
                     error @ (ResolveError::UnknownRole { .. }
@@ -522,7 +559,8 @@ impl HeadlessProviders {
             model: model.clone(),
             reasons,
         };
-        if known {
+        // A policy refuses an uncataloged model that the role itself would take.
+        if known || refused.reasons.iter().any(|(_, r)| r.is_data_policy()) {
             return Err(refused.into());
         }
         // An available provider refuses an uncataloged model only because the

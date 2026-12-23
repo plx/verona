@@ -152,13 +152,13 @@ verona doctor
 verona doctor -C ./example --json
 ```
 
-Each check names the setting or component it examined. The `home` check shows the home directory Verona uses for its default storage roots and for `~` in permission rules, key file paths and instruction imports, and warns when there is none. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog and the transports present in this build. The `catalog` check says whether that is the saved or the bundled catalog, and warns when Verona passed over a saved one. The command makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent. If Verona cannot read the Git metadata that identifies the project, such as `.git/config`, commands stop with an error that names the file, and `verona doctor` reports it under `storage.project`.
+Each check names the setting or component it examined. The `home` check shows the home directory Verona uses for its default storage roots and for `~` in permission rules, key file paths and instruction imports, and warns when there is none. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog, your [data policies](roles.md#data-retention) and the transports present in this build. The `catalog` check says whether that is the saved or the bundled catalog, and warns when Verona passed over a saved one. The command makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent. If Verona cannot read the Git metadata that identifies the project, such as `.git/config`, commands stop with an error that names the file, and `verona doctor` reports it under `storage.project`.
 
 The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning. Session startup connects enabled servers.
 
 ## Run a prompt
 
-Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or configure a host credential source for your provider. The default order is Anthropic Messages, OpenAI Responses, then Google Gemini. Select a provider explicitly with an override such as `-c "providers.priority.global=['google']"`. For an OpenAI-compatible Responses gateway, set `OPENAI_BASE_URL` to its versioned API root, such as `https://gateway.example/v1`.
+Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or configure a host credential source for your provider. The default order is Anthropic Messages, OpenAI Responses, then Google Gemini. The default Anthropic model, Claude Opus 5.6, needs 30-day data retention. If your organization has zero data retention, [set a data policy](roles.md#data-retention) first, and Verona uses a model that allows it. Select a provider explicitly with an override such as `-c "providers.priority.global=['google']"`. For an OpenAI-compatible Responses gateway, set `OPENAI_BASE_URL` to its versioned API root, such as `https://gateway.example/v1`.
 
 Run Verona inside the project, or select its working directory with `-C`. The command loads the applicable `AGENTS.md` and `CLAUDE.md` files and registers tools for the filesystem, shell, and nested task scopes. Its headless approver denies calls that require a person's approval.
 
@@ -202,9 +202,9 @@ The default output is the validated JSON value. With `-o json`, the result envel
 
 Choose another configured role with `--role`, override its model with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
 
-`--model` takes the model's id alone, such as `gpt-6.2-astra`, not the `openai/gpt-6.2-astra` form that `verona models list` prints. Verona uses the first provider in the role's priority order that has the model in the catalog and can serve the role with it. If each of those providers is refused, the error gives every reason, such as a missing key.
+`--model` takes the model's id alone, such as `gpt-6.2-astra`, not the `openai/gpt-6.2-astra` form that `verona models list` prints. Verona uses the first provider in the role's priority order that has the model in the catalog and can serve the role with it. If each of those providers is refused, the error gives every reason, such as a missing key or a [data policy](roles.md#data-retention) that rules out the model.
 
-If the catalog lists the model under none of the providers in the order, a role with requirements, such as `main`, refuses it, and a role without requirements sends it to the first available provider. The refusal says which case applies:
+If the catalog lists the model under none of the providers in the order, a role with requirements, such as `main`, refuses it, and a role without requirements sends it to the first available provider. If that provider's [data policy](roles.md#data-retention) rules out the model, the run stops with that reason and no other provider gets the request. In every other case the refusal says which of these applies:
 
 - You passed a provider and an id that the catalog has together. The error gives the id to pass alone.
 - The catalog does not know the model. `verona models refresh` may add it.
@@ -223,7 +223,7 @@ Ctrl-C before the turn starts also exits with code 130, and prints no result. Ve
 
 Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the active offline catalog. [Roles and model selection](roles.md)
 
-`verona models refresh` updates the catalog for new sessions. After an upgrade that brings a newer catalog, new sessions use that one until you refresh again. Role resolution and OpenAI requests use it to check reasoning support. Anthropic, native OpenAI and Google Gemini requests use it to check image and PDF support. Anthropic also uses it to set the image and page limits for the whole request. A resumed session keeps its original catalog, whether `verona sessions resume`, `verona serve` or an ACP editor reopens it. [Refresh the model catalog](roles.md#refresh-the-model-catalog)
+`verona models refresh` updates the catalog for new sessions. After an upgrade that brings a newer catalog, new sessions use that one until you refresh again. Role resolution and OpenAI requests use it to check reasoning support. Anthropic, native OpenAI and Google Gemini requests use it to check image and PDF support. Anthropic also uses it to set the image and page limits for the whole request. A resumed session keeps its original catalog, whether `verona sessions resume`, `verona serve` or an ACP editor reopens it. A [new child](roles.md#children-of-a-resumed-session) that it starts uses the current one. [Refresh the model catalog](roles.md#refresh-the-model-catalog)
 
 For text files, `read` returns numbered lines. If the byte limit stops a page early, use the `offset` in the notice to continue at the first omitted line. The notice about shortened lines and the structured `lines_cut` count cover only the lines shown on this page. A read is complete only when it returns every line in full.
 
@@ -521,6 +521,8 @@ printf '%s\n' 'Summarize the remaining work.' | verona sessions resume --latest 
 
 A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. A session whose model was chosen with `--model`, or later by a client, can use only the provider recorded with that choice. Any other session can use each provider in its recorded priority order. If no provider that it can use has a key, the error says which environment variables and other sources Verona checked. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
 
+The resumed session keeps the system prompt, instructions and tool definitions that it recorded. A change to your settings can still [turn off its web search](configuration.md#web-search). A new [child session](#delegate-to-a-child-session) that it starts gets its prompt, instructions and tools from your current files and configuration instead, as a child of a new session does. The child's permission mode is never wider than that of the resumed session.
+
 ## Confine the local shell
 
 On macOS and Linux, install the optional worker from the same trusted
@@ -735,7 +737,8 @@ List the paths the agent must not touch in a `.veronaignore` file. It uses
 `.gitignore` syntax and applies to its own directory and everything below
 it, so you can put one at the workspace root or in any subdirectory. A
 deeper file overrides a shallower one, and files in the directories above the
-workspace apply too.
+workspace apply too. The `visibility.ignore_files` setting
+[names other files](configuration.md#ignore-files) instead, or more of them.
 
 ```gitignore
 .env
@@ -751,18 +754,39 @@ The built-in file tools treat a matching path as off limits:
 - `glob`, `list` and `grep` leave excluded files out of their results, even
   with `include_ignored` or a `glob` filter that names them, and refuse to
   search an excluded directory.
+- `lsp` refuses a query about an excluded file. It leaves locations in
+  excluded files out of its results and withholds an edit proposal that would
+  change one.
+- Verona collects no diagnostics for an excluded file after an edit, and
+  `lsp_diagnostics` refuses to report on one.
+
+A listing ends with a notice when it left something out, so that the agent
+does not take it for complete:
+
+```text
+[Left out 3 entries that a .veronaignore file excludes.]
+```
+
+The notice never names an entry. An excluded directory counts as one entry.
+The count covers every excluded entry in the directories that the tool went
+through, whether or not it matches what the agent searched for, so the agent
+cannot use a search to guess a name. `lsp` gives no such notice.
 
 The tools check the path as written, after resolving `.` and `..`. Then they
 follow its symbolic links one at a time, as the operating system does, and
-check every hop: each link on the way, where each link points (read relative
-to the link's own directory), and the file the path finally leads to. The
-path is refused if any hop is excluded. So a link to an excluded file is
-refused, and so is a path through a link to an excluded directory. A chain of
-links that passes through an excluded directory is refused too, even when it
-leads back out to a file that is not excluded. A path that goes through more
-than 40 links, such as a loop of links, is refused because it cannot be
-checked. The check happens before the tool opens the file, so it does not
-see a link that changes in the meantime.
+check every name the path has on the way: the full name that each link gives
+the file, and the file it finally leads to. The path is refused if any of
+these names is excluded. So a link to an excluded file is refused, and so is a
+path through a link to an excluded directory. A chain of links that passes
+through an excluded directory is refused too, even when it leads back out to a
+file that is not excluded. If `.veronaignore` lists `vault/private/`, `vault`
+is a link to `pub` and `a` is a link to `vault`, then `a/private/key` is
+refused, and a listing of `a` or `vault` leaves `private` out. A listing still
+shows a link that leads to an excluded file, under the link's own name.
+
+A path that goes through more than 40 links, such as a loop of links, is
+refused because it cannot be checked. The check happens before the tool opens
+the file, so it does not see a link that changes in the meantime.
 
 Nothing in a session lifts the refusal: no permission rule, permission mode
 or approval, and no instruction in the conversation. To give the agent a
@@ -773,13 +797,17 @@ file is an ordinary write under the usual permission rules. List
 `.gitignore` and `.ignore` rules only keep files out of `glob`, `list` and
 `grep` results. The agent can still read or edit such a file by name.
 
-The agent ignore file is a request that Verona's file tools honor, not a
-sandbox. The shell tool and the commands it runs can still reach excluded
-files, even [inside the sandbox](#confine-the-local-shell), so keep secrets
-outside the workspace when the agent must not reach them at all. An
-embedding application can rename the file or turn it off by passing
-`IgnoreOptions` to each file tool's `with_ignore`. File checkpoints read only
-the `.veronaignore` at the workspace root. [What gets captured](../crates/verona-checkpoint/README.md#what-gets-captured)
+This is a guardrail against careless reads and edits by Verona's own tools,
+not a sandbox. The shell tool and the commands it runs can still reach
+excluded files, even [inside the sandbox](#confine-the-local-shell). So can a
+language server, whose hover text can quote one. Keep secrets outside the
+workspace when the agent must not reach them at all.
+
+An embedding application passes one `PathVisibility` value to every tool,
+through `with_visibility` or the tool's configuration. File checkpoints have
+a list of ignore files of their own, which also holds only `.veronaignore` by
+default and applies only at the workspace root.
+[What gets captured](../crates/verona-checkpoint/README.md#what-gets-captured)
 
 ## Changes to files you have read
 
@@ -1113,8 +1141,21 @@ Search indexes text and JSON objects whatever the case of their media type, so a
 ## Understand startup warnings
 
 If Verona skips a child profile, the warning identifies its source
-(`Native` or `Claude`), the field and a failure category. A partial
-Claude import can report a skipped tool or an unrecognized setting.
+(`Native` or `Claude`), the field and a failure category. The failure
+`Misspelled` means that a Claude profile has an unrecognized field that
+could be a misspelled `tools` or `disallowedTools`. The field `Tools` or
+`DisallowedTools` says which is closer. Verona skips the profile, because
+its child could otherwise get more tools than the author intended. The log
+hides the file's path, so look for the field in the project's
+`.claude/agents/` and in the personal
+[Claude directory](configuration.md#other-harness-layouts)'s `agents/`.
+[Fields that could be a tool limit](../crates/verona-commands/README.md#claude-code-compatibility)
+
+A partial Claude import can report a skipped tool or a field that Verona
+does not use. The log names a field that Claude Code documents, such as
+`Color`. It shows any other as `Unrecognized` and hides the name, as it
+hides the spelling of a misspelled field, because it could be any text.
+
 Rejected values and parser messages stay out of the log. A Git warning
 identifies the failed step, such as `head` or `status`. The model sees
 that Git information is unavailable. A directory outside a Git repository
@@ -1158,9 +1199,10 @@ Verona also logs each instruction file that a new session skips or cuts:
 `verona run` logs these before the session starts. `verona serve` loads the
 files when a client first starts or resumes a session, so it logs them then.
 
-A session records its instructions when it starts. `verona sessions resume`
-uses that record and reads no instruction files, so it logs these only for a
-session without one. To use a file you have fixed, start a new session. With
+A session records its instructions when it starts, and uses that record when
+it is resumed. `verona sessions resume` still loads the files for the
+[child sessions](#delegate-to-a-child-session) that the session may start, so
+it logs these too. To use a file you have fixed, start a new session. With
 `verona serve`, restart the server first, because it keeps the files it
 loaded until it stops.
 

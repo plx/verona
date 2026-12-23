@@ -75,8 +75,9 @@ use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcome};
 use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, WireDialect};
-use verona_provider::error::{EventSequenceError, ProviderError};
+use verona_provider::error::{DATA_RETENTION_REQUIRED, EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
+use verona_roles::prefs::DataPolicy;
 use verona_roles::resolve::Resolution;
 use verona_tokens::endpoint::InputEstimate;
 use verona_tools::context::EnvironmentHandle;
@@ -275,8 +276,8 @@ pub enum LoopError {
     #[error("could not compact working context: {0}")]
     Compaction(String),
     /// The shared provider-dispatch lock could not be used.
-    #[error("could not lock the session family budget: {0}")]
-    BudgetLock(std::io::Error),
+    #[error("could not lock the session family budget")]
+    BudgetLock(#[source] std::io::Error),
     /// Cross-session accounting could not verify the journaled links.
     #[error("invalid session family budget: {0}")]
     BudgetFamily(String),
@@ -337,11 +338,12 @@ pub enum LoopError {
     #[error("the transition was refused")]
     Transition(#[from] TransitionError),
     /// The model's response failed. It was recorded as `invocation.failed`.
-    #[error("invocation {invocation} failed: {reason}")]
+    #[error("invocation {invocation} failed")]
     Invocation {
         /// The invocation.
         invocation: InvocationId,
         /// Why it failed.
+        #[source]
         reason: InvocationFailure,
     },
 }
@@ -363,11 +365,21 @@ pub enum InvocationFailure {
     #[error("the tool execution deadline elapsed")]
     ToolTimeout,
     /// The provider reported an error.
-    #[error("{0}")]
+    #[error(transparent)]
     Provider(ProviderError),
+    /// The provider does not serve the model to an organization that keeps no
+    /// data with it (#1258).
+    #[error("{}", retention_hint(provider))]
+    DataRetention {
+        /// The provider that refused.
+        provider: verona_types::ProviderId,
+        /// What it reported.
+        #[source]
+        error: Box<ProviderError>,
+    },
     /// The provider's events broke the stream contract.
-    #[error("the response stream broke its contract: {0}")]
-    Sequence(EventSequenceError),
+    #[error("the response stream broke its contract")]
+    Sequence(#[source] EventSequenceError),
     /// The stream ended before the response was complete.
     #[error("the response ended before it was complete")]
     Incomplete,
@@ -378,7 +390,42 @@ pub enum InvocationFailure {
     SearchWithdrawn,
 }
 
+/// How a new session avoids the models that `provider` refuses to an
+/// organization without data retention.
+fn retention_hint(provider: &verona_types::ProviderId) -> String {
+    format!(
+        "the provider must keep data to serve this model; a new session avoids such models \
+         when your user configuration sets {} = \"zero\", unless {} lists them",
+        DataPolicy::key(provider, DataPolicy::RETENTION),
+        DataPolicy::key(provider, DataPolicy::ZERO_RETENTION_MODELS)
+    )
+}
+
 impl InvocationFailure {
+    /// The failure that `error` from `provider` amounts to.
+    fn reported(provider: &verona_types::ProviderId, error: ProviderError) -> Self {
+        let code = error.detail().and_then(|detail| detail.code.as_deref());
+        if code == Some(DATA_RETENTION_REQUIRED) {
+            Self::DataRetention {
+                provider: provider.clone(),
+                error: Box::new(error),
+            }
+        } else {
+            Self::Provider(error)
+        }
+    }
+
+    /// The provider's own error, if it reported one.
+    pub(crate) fn provider_error(&self) -> Option<&ProviderError> {
+        match self {
+            Self::Provider(error) => Some(error),
+            Self::DataRetention { error, .. } => Some(error),
+            Self::ToolTimeout | Self::Sequence(_) | Self::Incomplete | Self::SearchWithdrawn => {
+                None
+            }
+        }
+    }
+
     pub(crate) fn stopped(interrupted: bool) -> Self {
         if interrupted {
             Self::Provider(ProviderError::Cancelled)
@@ -462,6 +509,7 @@ impl FailureRecord {
                 Some((**decoded).clone())
             }
             InvocationFailure::Provider(_)
+            | InvocationFailure::DataRetention { .. }
             | InvocationFailure::ToolTimeout
             | InvocationFailure::Sequence(_)
             | InvocationFailure::Incomplete
@@ -1384,7 +1432,7 @@ impl AgentLoop {
                 Ok(event) => event,
                 Err(error) => {
                     return Ok(Err(StreamFailure::new(
-                        InvocationFailure::Provider(error),
+                        InvocationFailure::reported(provider_id, error),
                         decoded(&accumulator),
                     )));
                 }
@@ -1713,7 +1761,7 @@ mod tests {
     use verona_content::block::ToolResultBlock;
     use verona_content::item::Role;
     use verona_model::apply::AnyEvent;
-    use verona_model::id::{Seq, SequentialIdGen, SessionId};
+    use verona_model::id::{IdGen as _, Seq, SequentialIdGen, SessionId};
     use verona_model::operation::OperationState;
     use verona_model::session::SessionRenamed;
     use verona_provider::error::ErrorDetail;
@@ -1728,6 +1776,7 @@ mod tests {
     use verona_tools::registry::ToolOrigin;
     use verona_tools::result::ToolError;
     use verona_tools::tool::Tool;
+    use verona_types::error::ErrorChain;
     use verona_types::{BilledTokens, BlockIndex};
 
     use super::*;
@@ -2354,6 +2403,54 @@ mod tests {
         }
     }
 
+    /// A message leaves its cause to `source()`, and the text that the
+    /// journal and clients get still names it once.
+    #[test]
+    fn failures_show_their_causes_once() {
+        let sequence = InvocationFailure::Sequence(EventSequenceError::UnknownBlock {
+            index: BlockIndex::new(3),
+        });
+        assert_eq!(
+            sequence.to_string(),
+            "the response stream broke its contract"
+        );
+        let interrupted = InvocationFailure::Provider(ProviderError::StreamInterrupted {
+            cause: Box::new(ProviderError::Network {
+                detail: ErrorDetail::new("connection reset"),
+                should_retry: None,
+            }),
+            decoded: Box::default(),
+        });
+        for (failure, shown) in [
+            (
+                sequence,
+                "the response stream broke its contract: block 3 was never started",
+            ),
+            (
+                interrupted,
+                "stream interrupted: network error: connection reset",
+            ),
+        ] {
+            assert_eq!(FailureRecord::of(&failure, None).message, shown);
+            let invocation = SequentialIdGen::new().next_id();
+            let error = LoopError::Invocation {
+                invocation,
+                reason: failure,
+            };
+            assert_eq!(error.to_string(), format!("invocation {invocation} failed"));
+            assert_eq!(
+                ErrorChain::new(&error).to_string(),
+                format!("invocation {invocation} failed: {shown}")
+            );
+        }
+        let lock = LoopError::BudgetLock(std::io::Error::other("access denied"));
+        assert_eq!(lock.to_string(), "could not lock the session family budget");
+        assert_eq!(
+            ErrorChain::new(&lock).to_string(),
+            "could not lock the session family budget: access denied"
+        );
+    }
+
     #[tokio::test]
     async fn a_provider_failure_is_recorded_against_its_invocation() {
         let mut h = Harness::new(
@@ -2385,6 +2482,32 @@ mod tests {
         h.provider.push(Turn::new().text("Recovered."));
         let outcome = h.agent.run().await.expect("run again");
         assert_eq!(outcome.stop, LoopStop::EndTurn);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_for_data_retention_names_the_setting_of_its_provider() {
+        let refusal = ProviderError::InvalidRequest(ErrorDetail {
+            code: Some(DATA_RETENTION_REQUIRED.to_owned()),
+            request_id: Some("req_1".into()),
+            ..ErrorDetail::new("turn retention on")
+        });
+        let mut h = Harness::new(Script::new().turn(Turn::error(refusal)), 10);
+        let error = h.agent.run().await.expect_err("the model was refused");
+        let LoopError::Invocation { invocation, .. } = error else {
+            panic!("not an invocation failure: {error}");
+        };
+        let failed = h.state().invocations.get(invocation).expect("invocation");
+        let reference = failed.error_ref.expect("a failure record");
+        let record: FailureRecord = read_object(h.agent.session(), reference).expect("readable");
+        assert_eq!(
+            record.message,
+            "the provider must keep data to serve this model; a new session avoids such models \
+             when your user configuration sets providers.scripted.data_policy.retention = \
+             \"zero\", unless providers.scripted.data_policy.zero_retention_models lists them: \
+             invalid request: turn retention on"
+        );
+        assert_eq!(record.kind, ErrorKind::InvalidRequest);
+        assert_eq!(record.request_id, Some("req_1".into()));
     }
 
     fn budget(agent: &mut AgentLoop, setting: &str) {

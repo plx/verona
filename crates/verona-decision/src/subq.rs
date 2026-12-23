@@ -66,7 +66,7 @@ impl SubqConfig {
     /// # Errors
     /// Reports an unknown key or a value of the wrong type.
     pub fn from_config(config: &Config) -> Result<Option<Self>, ConfigError> {
-        let section = host_section::<Self, IgnoredAny>(config, "subq")?;
+        let section = host_section::<Self, IgnoredAny>(config)?;
         Ok(section.and_then(|section| section.subq))
     }
 }

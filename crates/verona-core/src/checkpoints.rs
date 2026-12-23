@@ -6,8 +6,8 @@
 
 use serde_json::json;
 use verona_checkpoint::{
-    journal::{self, Evidence},
-    snapshot::CheckpointStore,
+    journal::{self, Evidence, EvidenceError},
+    snapshot::{CheckpointError, CheckpointStore},
 };
 use verona_model::{
     apply::Payload,
@@ -29,8 +29,7 @@ use crate::{
 
 /// Errors from the host checkpoint API. Capture failure alone is best effort.
 #[derive(Debug, thiserror::Error)]
-#[expect(clippy::error_impl_error, reason = "renamed by #790")]
-pub enum Error {
+pub enum CheckpointsError {
     /// Journal, immutable storage or concurrent writer failure.
     #[error(transparent)]
     Session(#[from] SessionError),
@@ -44,12 +43,21 @@ pub enum Error {
     #[error("expected a checkpoint recorded in this session")]
     UnknownCheckpoint,
     /// The operation was recorded as failed. Some files may have changed.
-    #[error("file restore {operation} failed: {reason}")]
+    #[error("file restore {operation} failed")]
     Restore {
         /// Recorded operation.
         operation: OperationId,
-        /// Explanation for the host.
-        reason: String,
+        /// Why the backend could not restore the files. It can hold private
+        /// local paths, so the journal records only that the restore failed.
+        source: EvidenceError,
+    },
+    /// The checkpoint has no workspace reference, because the capture failed
+    /// when it was made. The operation was recorded as failed and no file
+    /// changed.
+    #[error("file restore {operation} failed: workspace capture unavailable")]
+    CaptureUnavailable {
+        /// Recorded operation.
+        operation: OperationId,
     },
     /// Files may have changed but settlement could not be committed. Reconcile
     /// the outstanding operation before deciding whether to try again.
@@ -103,6 +111,47 @@ enum CaptureFailure {
     Snapshot,
 }
 
+impl From<&EvidenceError> for CaptureFailure {
+    fn from(error: &EvidenceError) -> Self {
+        match error {
+            EvidenceError::Files(files) => files.into(),
+            EvidenceError::Store(_) | EvidenceError::Read(_) => Self::ObjectStore,
+            EvidenceError::Encoding(_) => Self::Encoding,
+            EvidenceError::Unavailable | EvidenceError::Mismatch => Self::Snapshot,
+        }
+    }
+}
+
+impl From<&CheckpointError> for CaptureFailure {
+    fn from(error: &CheckpointError) -> Self {
+        match error {
+            CheckpointError::Workspace(io)
+            | CheckpointError::DataDirectory(io)
+            | CheckpointError::Inspect { source: io, .. }
+            | CheckpointError::Io(io) => Self::Io(io.kind()),
+            CheckpointError::NotDirectories
+            | CheckpointError::Overlap
+            | CheckpointError::DatabaseLink
+            | CheckpointError::NotBare
+            | CheckpointError::OpenDatabase(_)
+            | CheckpointError::Objects(_)
+            | CheckpointError::RunGit(_)
+            | CheckpointError::Git(_)
+            | CheckpointError::Path(_)
+            | CheckpointError::IgnoreFile { .. }
+            | CheckpointError::IgnoreRules(_)
+            | CheckpointError::UnsupportedFile { .. }
+            | CheckpointError::IncompleteExclusions
+            | CheckpointError::Tree(_)
+            | CheckpointError::Obstructed { .. }
+            | CheckpointError::NestedCheckout { .. }
+            | CheckpointError::UnexpectedParent
+            | CheckpointError::LinksUnsupported
+            | CheckpointError::Backend(_) => Self::Snapshot,
+        }
+    }
+}
+
 /// Explicit host operations bound to one project's file backend.
 #[derive(Debug)]
 pub struct Checkpoints<S> {
@@ -154,16 +203,7 @@ impl<S: CheckpointStore> Checkpoints<S> {
             // The journal records only that the reference is missing.
             verona_log::warn!("workspace capture failed; recording no workspace reference";
                 operation = public!("capture", "Fixed workspace operation"),
-                failure = if let Some(io) = error.downcast_ref::<std::io::Error>() {
-                    CaptureFailure::Io(io.kind())
-                } else if error.is::<verona_store::objects::ObjectError>() {
-                    CaptureFailure::ObjectStore
-                } else if error.is::<serde_json::Error>() {
-                    CaptureFailure::Encoding
-                } else {
-                    CaptureFailure::Snapshot
-                }
-            );
+                failure = CaptureFailure::from(error));
         }
         Observation {
             cache,
@@ -182,7 +222,7 @@ impl<S: CheckpointStore> Checkpoints<S> {
         &mut self,
         session: &mut Session,
         label: Option<String>,
-    ) -> Result<WorkspaceCheckpoint, Error> {
+    ) -> Result<WorkspaceCheckpoint, CheckpointsError> {
         let state = session.state();
         let live = state.context.head().ok_or(TransitionError::NoEpoch)?;
         let tree = state.context.tree().ok_or(TransitionError::NoEpoch)?;
@@ -216,12 +256,16 @@ impl<S: CheckpointStore> Checkpoints<S> {
     ///
     /// # Errors
     /// Rejects an unknown or stale cut and journal or content storage failures.
-    pub fn rewind(&mut self, session: &mut Session, command: Rewind) -> Result<RevisionId, Error> {
+    pub fn rewind(
+        &mut self,
+        session: &mut Session,
+        command: Rewind,
+    ) -> Result<RevisionId, CheckpointsError> {
         let state = session.state();
         let checkpoint = command
             .checkpoint
             .and_then(|id| state.workspace.checkpoint(id))
-            .ok_or(Error::UnknownCheckpoint)?;
+            .ok_or(CheckpointsError::UnknownCheckpoint)?;
         let observation = self.observe(session);
         let rules = StoreMaterializer::new(session.store())
             .with_state(state)
@@ -268,17 +312,17 @@ impl<S: CheckpointStore> Checkpoints<S> {
     ///
     /// # Errors
     /// Returns an error for a missing checkpoint, failed restore or journal
-    /// failure. Never blindly retry an [`Error::Unsettled`] operation.
+    /// failure. Never blindly retry an [`CheckpointsError::Unsettled`] operation.
     pub fn restore(
         &mut self,
         session: &mut Session,
         id: CheckpointId,
-    ) -> Result<OperationId, Error> {
+    ) -> Result<OperationId, CheckpointsError> {
         let checkpoint = session
             .state()
             .workspace
             .checkpoint(id)
-            .ok_or(Error::UnknownCheckpoint)?;
+            .ok_or(CheckpointsError::UnknownCheckpoint)?;
         let reference = checkpoint.workspace_ref.clone();
         let request = session.put_json(&json!({
             "kind": "workspace.restore", "checkpoint":id,
@@ -307,14 +351,14 @@ impl<S: CheckpointStore> Checkpoints<S> {
         ])?;
         self.files_may_have_changed();
         let outcome = match reference.as_ref() {
-            None => Err("workspace capture unavailable".to_owned()),
+            None => Err(CheckpointsError::CaptureUnavailable { operation }),
             Some(reference) => journal::restore(
                 &self.files,
                 session.store(),
                 &session.state().workspace,
                 reference,
             )
-            .map_err(|error| format!("{error:#}")),
+            .map_err(|source| CheckpointsError::Restore { operation, source }),
         };
         // Keep machine-readable failures in the journal. Backend messages
         // can contain private local paths, so only the caller gets details.
@@ -326,8 +370,8 @@ impl<S: CheckpointStore> Checkpoints<S> {
             }
         });
         settle(session, operation, id, started, failure)
-            .map_err(|source| Error::Unsettled { operation, source })?;
-        outcome.map_err(|reason| Error::Restore { operation, reason })?;
+            .map_err(|source| CheckpointsError::Unsettled { operation, source })?;
+        outcome?;
         Ok(operation)
     }
 }

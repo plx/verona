@@ -3,6 +3,7 @@
 //! See spec 8.7. Capturing, comparing and restoring file trees are separate
 //! operations. Replaying a session or rewinding a context never restores files.
 
+mod error;
 mod restore;
 mod select;
 mod tree;
@@ -15,9 +16,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use verona_types::layout::GIT_MARKER;
+use verona_types::{IgnoreFileName, layout::GIT_MARKER};
+
+pub use error::{CheckpointError, CheckpointPathError, TreeError};
 
 /// Default maximum size for a single untracked file, in bytes (10 MB).
 pub const DEFAULT_UNTRACKED_LIMIT: u64 = 10_000_000;
@@ -54,17 +56,17 @@ impl CheckpointPath {
     /// # Errors
     /// Rejects an empty path, and a path with a root, a prefix, a `.` or
     /// `..` component, or a `.git` component.
-    pub fn new(path: impl Into<PathBuf>) -> Result<Self> {
+    pub fn new(path: impl Into<PathBuf>) -> Result<Self, CheckpointPathError> {
         let path = path.into();
-        ensure!(
-            !path.as_os_str().is_empty()
-                && path.components().all(|c| {
-                    matches!(c, Component::Normal(name) if !name.eq_ignore_ascii_case(GIT_MARKER))
-                }),
-            "invalid checkpoint path {}",
-            path.display()
-        );
-        Ok(Self(path))
+        let valid = !path.as_os_str().is_empty()
+            && path.components().all(
+                |c| matches!(c, Component::Normal(name) if !name.eq_ignore_ascii_case(GIT_MARKER)),
+            );
+        if valid {
+            Ok(Self(path))
+        } else {
+            Err(CheckpointPathError { path })
+        }
     }
 
     /// The path, relative to the workspace root.
@@ -131,7 +133,7 @@ pub trait CheckpointStore {
     ///
     /// # Errors
     /// Returns an error if the selection or its contents cannot be recorded.
-    fn snapshot(&self) -> Result<Snapshot>;
+    fn snapshot(&self) -> Result<Snapshot, CheckpointError>;
 
     /// Return sorted workspace-relative additions, deletions and modifications.
     /// Only changes covered by the two trees can be detected. Equal tree
@@ -139,7 +141,11 @@ pub trait CheckpointStore {
     ///
     /// # Errors
     /// Returns an error if either tree cannot be read.
-    fn changed_paths(&self, before: &Snapshot, after: &Snapshot) -> Result<Vec<CheckpointPath>>;
+    fn changed_paths(
+        &self,
+        before: &Snapshot,
+        after: &Snapshot,
+    ) -> Result<Vec<CheckpointPath>, CheckpointError>;
 
     /// Explicitly replace selected files with their saved versions and remove
     /// selected additions. This never resets the project's Git index or HEAD.
@@ -148,7 +154,7 @@ pub trait CheckpointStore {
     /// Fails on missing objects, an excluded path in the way, or an I/O error.
     /// File replacement is atomic per file. A filesystem failure may leave
     /// part of a multi-file restore applied.
-    fn restore(&self, target: &Snapshot) -> Result<()>;
+    fn restore(&self, target: &Snapshot) -> Result<(), CheckpointError>;
 }
 
 /// A working directory and the private per-project data directory supplied
@@ -158,6 +164,7 @@ pub struct GitCheckpoints {
     root: PathBuf,
     database: PathBuf,
     limit: u64,
+    ignore_files: Vec<IgnoreFileName>,
 }
 
 impl GitCheckpoints {
@@ -166,28 +173,28 @@ impl GitCheckpoints {
     /// may be a Git checkout, a linked worktree or a plain directory.
     ///
     /// # Errors
-    /// Rejects overlapping directories and inaccessible storage.
-    pub fn open(workspace: &Path, project_data: &Path) -> Result<Self> {
+    /// Rejects overlapping directories with [`CheckpointError::Overlap`],
+    /// and inaccessible storage.
+    pub fn open(workspace: &Path, project_data: &Path) -> Result<Self, CheckpointError> {
         let root = workspace
             .canonicalize()
-            .context("opening checkpoint workspace")?;
+            .map_err(CheckpointError::Workspace)?;
         let data = project_data
             .canonicalize()
-            .context("opening checkpoint data directory")?;
+            .map_err(CheckpointError::DataDirectory)?;
         let database = data.join("file-checkpoints.git");
-        ensure!(
-            root.is_dir() && data.is_dir(),
-            "expected checkpoint directories"
-        );
-        ensure!(
-            !database.starts_with(&root) && !root.starts_with(&database),
-            "checkpoint storage must be outside the workspace"
-        );
-        tree::initialize(&database)?;
+        if !root.is_dir() || !data.is_dir() {
+            return Err(CheckpointError::NotDirectories);
+        }
+        if database.starts_with(&root) || root.starts_with(&database) {
+            return Err(CheckpointError::Overlap);
+        }
+        tree::initialize(&data, &database)?;
         Ok(Self {
             root,
             database,
             limit: DEFAULT_UNTRACKED_LIMIT,
+            ignore_files: vec![IgnoreFileName::default()],
         })
     }
 
@@ -195,6 +202,21 @@ impl GitCheckpoints {
     #[must_use]
     pub const fn with_untracked_limit(mut self, bytes: u64) -> Self {
         self.limit = bytes;
+        self
+    }
+
+    /// Leave out what the ignore files with these names at the workspace root
+    /// exclude, instead of what `.veronaignore` does. A path is left out when
+    /// any one of them excludes it, even when it is tracked.
+    ///
+    /// The names can change between a capture and its restore. A restore
+    /// leaves alone what these exclude and what the ones named at capture
+    /// excluded. It stops before any change when a captured file is excluded
+    /// now. `verona_config::ignore_files::checkpoints` reads the names from
+    /// the settings.
+    #[must_use]
+    pub fn with_ignore_files(mut self, names: Vec<IgnoreFileName>) -> Self {
+        self.ignore_files = names;
         self
     }
 }
@@ -208,7 +230,7 @@ struct Entry {
 type Files = BTreeMap<CheckpointPath, Entry>;
 
 impl CheckpointStore for GitCheckpoints {
-    fn snapshot(&self) -> Result<Snapshot> {
+    fn snapshot(&self) -> Result<Snapshot, CheckpointError> {
         let selected = self.select(true)?;
         let tree = self.write_tree(&selected.files)?;
         Ok(Snapshot {
@@ -218,7 +240,11 @@ impl CheckpointStore for GitCheckpoints {
         })
     }
 
-    fn changed_paths(&self, before: &Snapshot, after: &Snapshot) -> Result<Vec<CheckpointPath>> {
+    fn changed_paths(
+        &self,
+        before: &Snapshot,
+        after: &Snapshot,
+    ) -> Result<Vec<CheckpointPath>, CheckpointError> {
         if before.tree == after.tree {
             gix::ObjectId::from_hex(before.tree.as_bytes())?;
             return Ok(Vec::new());
@@ -235,16 +261,19 @@ impl CheckpointStore for GitCheckpoints {
         Ok(changed)
     }
 
-    fn restore(&self, target: &Snapshot) -> Result<()> {
+    fn restore(&self, target: &Snapshot) -> Result<(), CheckpointError> {
         self.restore_files(target)
     }
 }
 
-fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+fn metadata(path: &Path) -> Result<Option<fs::Metadata>, CheckpointError> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(|| format!("inspecting {}", path.display())),
+        Err(source) => Err(CheckpointError::Inspect {
+            path: path.to_owned(),
+            source,
+        }),
     }
 }
 

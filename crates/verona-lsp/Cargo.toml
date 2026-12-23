@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 async-trait = { workspace = true }
 verona-tools = { workspace = true }
+verona-tools-fs = { workspace = true }
 verona-credentials = { workspace = true }
 verona-exec = { workspace = true }
 serde = { workspace = true }

@@ -37,6 +37,12 @@ Shared terms and the Types table are in the
   Its `SectionScope` says which layers it takes effect from: `Any`,
   `Trusted` (the project and local files only in a trusted checkout) or
   `HostOnly`.
+- **Ignore file list**: `visibility.ignore_files` or
+  `checkpoints.ignore_files`, which `ignore_files::visibility` and
+  `ignore_files::checkpoints` (`crates/verona-config/src/ignore_files.rs`)
+  read for `verona-tools-fs` and `verona-checkpoint`. Unlike other arrays, a
+  list in the project or local file adds to the lower layers' list instead of
+  replacing it. `Config::get` still returns the highest layer's value alone.
 - **Profile**: a table under `[profiles.<name>]` that a layer applies after
   its own keys. A `profile=<name>` flag, `Loader::profile` or
   `VERONA_PROFILE` selects it, in that order of precedence

@@ -98,6 +98,9 @@ pub mod escape;
 pub mod fingerprint;
 pub use fingerprint::McpDescriptionId;
 
+mod ignore_file;
+pub use ignore_file::{IgnoreFileName, InvalidIgnoreFileName};
+
 mod index;
 pub use index::{BlockIndex, SummaryPartIndex};
 

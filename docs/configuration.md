@@ -54,7 +54,7 @@ Run `verona config show` for the merged TOML. To see which file, environment var
 
 `verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks, the configured after-edit command, question defaults and timeouts, and budgets. It prints warnings for unknown sections, for host-only sections in project or checkout-local files and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. Its section warnings name each file and line, which the [startup log](user-guide.md#understand-startup-warnings) leaves out. These commands read local settings without invoking hooks, credential helpers or provider requests.
 
-All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces, dots or `=`, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the `=` that ends the key. An argument that is not `KEY=VALUE` is a usage error, which leaves the argument out. For an [unknown key](#unknown-keys) set with `-c`, the message from `validate` names the key and the `flags` layer without the value. An error about a wrong value can quote it. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
+All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces, dots or `=`, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the `=` that ends the key. An argument that is not `KEY=VALUE` is a usage error, which leaves the argument out. For an [unknown key](#unknown-keys) set with `-c`, the message from `validate` names the key and the `flags` layer without the value. An error about a wrong value can quote it. `[decision]`, `[lsp]`, `[providers]` and `[roles]` have a table that takes any value, such as `params`, which can hold a token. When a value in one of these sections has the wrong type or form, the error names the key, where it was set and what was expected there, without the value. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
 
 A file in a checkout can hold characters that control a terminal or change
 the direction of the text around them. These commands, `verona doctor` and
@@ -143,6 +143,8 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[decision]` | `verona-decision` | All | Configured rules for answering typed decision questions. |
 | `[lsp]` | `verona-lsp` | Host and trusted checkout | Language server commands and file detection. |
 | `[instructions]` | `verona-instructions` | All | Instruction file precedence and external imports. |
+| `[visibility]` | `verona-tools-fs` | All | Ignore files that keep paths away from the model. |
+| `[checkpoints]` | `verona-checkpoint` | All | Ignore files that keep paths out of file checkpoints. |
 | `[editing]` | `verona-tools-patch` | All | Per-model selection of patch or exact-replace editing. |
 | `[budgets]` | `verona-core` | Host only | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
 | `[prompt_cache]` | `verona-provider-anthropic` | All | Cache lifetime for Anthropic prompt breakpoints. |
@@ -155,6 +157,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 <!-- END generated configuration sections -->
 
 For role definitions, model names and provider priority examples, see the [model roles guide](roles.md).
+To tell Verona that your organization has zero data retention with a provider, see [Data retention](roles.md#data-retention).
 For custom servers, see [Chat Completions providers](roles.md#chat-completions-providers).
 
 The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`. Like server commands, `[lsp.diagnostics]` comes from host settings and, once you [trust the checkout](#workspace-trust), from its project settings too.
@@ -162,6 +165,53 @@ The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifec
 Set `lsp.tools = true` in host settings to enable [symbol queries](../crates/verona-lsp/README.md#symbol-queries) in new sessions. This is independent of diagnostic mode and defaults to false. Project settings cannot enable it.
 
 For `code_actions`, Verona includes diagnostics that overlap the selected symbol and skips adjacent ranges. Point diagnostics count from the symbol's start up to its exclusive end. Symbol previews and edit diagnostics both show one-based lines and UTF-16 columns.
+
+### Ignore files
+
+Two settings list the ignore files that Verona reads. An ignore file holds
+patterns in `.gitignore` syntax.
+
+```toml
+[visibility]
+ignore_files = [".veronaignore"]
+
+[checkpoints]
+ignore_files = [".veronaignore"]
+```
+
+- `visibility.ignore_files` hides paths from the model.
+  [Keep the agent away from files](user-guide.md#keep-the-agent-away-from-files)
+  describes what the tools do. The files apply in every directory.
+- `checkpoints.ignore_files` keeps paths out of file checkpoints, so a restore
+  leaves them alone. Only the files at the workspace root apply. Library hosts
+  that [take checkpoints](../crates/verona-checkpoint/README.md#what-gets-captured)
+  use this list. The `verona` command takes none yet.
+
+These are the defaults, so one `.veronaignore` serves both. To separate them,
+name different files. To share patterns, name a file in both lists. For
+example, list `build/cache/` in a `.checkpointignore` file to keep a build cache
+out of checkpoints and leave it visible to the model:
+
+```toml
+[checkpoints]
+ignore_files = [".veronaignore", ".checkpointignore"]
+```
+
+Each file on a list counts by itself. A path is excluded when any one of them
+excludes it, so a pattern such as `!secrets/` in one file does not bring back
+what another file excludes.
+
+Your own settings replace a list, and `[]` turns it off. That covers the user
+file, your personal file for the project, `VERONA_*` variables and `-c`. The
+project file and the checkout-local file can only add to it, and need no
+[trust](#workspace-trust) for that. A setting still counts only against the
+layers below it, so to drop a file that a project adds, set the list in your
+personal file for that project. `verona config show` and
+`verona config explain` print the value of the highest layer that sets the key,
+not the combined list.
+
+A name is one plain file name of at most 64 ASCII letters, digits, `.`, `_`
+and `-`, without a directory. Each setting lists at most 16 names.
 
 ### Provider endpoints
 
@@ -192,7 +242,7 @@ Verona reads a host-only section from host settings only: the built-in defaults,
 Warning: /work/app/.verona/config.toml:3:2 (project layer): host-only section [sandbox] is ignored in the project file; set it in the user or personal configuration file
 ```
 
-Other sections can still take individual keys from host settings only, without a warning, such as `lsp.tools`, `instructions.external_imports` and `[decision.shadow]`.
+Other sections can still take individual keys from host settings only, without a warning, such as `lsp.tools`, `instructions.external_imports` and `[decision.shadow]`. For `providers.<name>.data_policy`, the project and checkout-local files can only make the [policy](roles.md#data-retention) stricter, and a looser value there is an error.
 
 ### Offline checks for shell access and web search
 

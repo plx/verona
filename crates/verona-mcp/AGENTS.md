@@ -23,7 +23,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Start a server only from a host-approved declaration: `.mcp.json` only in
   a trusted workspace, and `validate_namespace` before any launch.
 - An error names the file and the server, never a value: `env` can hold
-  secrets. Today public functions return `anyhow::Result` (#790).
+  secrets.
 - Apply a declaration's `env` before `SecretEnvironment::scrub`. Today `env`
   keys are unchecked, so `ANTHROPIC_API_KEY=x` passes the scrub (#769).
 - Check a declared `command` and `args` with `validate_command_line`

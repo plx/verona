@@ -200,8 +200,8 @@ pub(crate) fn failure_info(failure: &InvocationFailure) -> ErrorInfo {
     ) {
         return ErrorInfo::new(ErrorKind::Internal, failure.to_string());
     }
-    let mut info = ErrorInfo::new(ErrorKind::Provider, failure.to_string());
-    if let InvocationFailure::Provider(provider) = failure {
+    let mut info = ErrorInfo::new(ErrorKind::Provider, ErrorChain::new(failure).to_string());
+    if let Some(provider) = failure.provider_error() {
         let mut cause = provider;
         while let ProviderError::StreamInterrupted { cause: inner, .. } = cause {
             cause = inner;

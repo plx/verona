@@ -20,7 +20,10 @@ pub mod turn;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error as _, Unexpected},
+};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use verona_decision::{
@@ -109,12 +112,23 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     value == &T::default()
 }
 
+fn policy_id<'de, D: Deserializer<'de>>(de: D) -> Result<PolicyId, D::Error> {
+    let text = String::deserialize(de)?;
+    text.parse().map_err(|_| {
+        D::Error::invalid_value(
+            Unexpected::Str(&text),
+            &"a policy id such as `pol_route.suggest@1`",
+        )
+    })
+}
+
 /// One resolved, credential-free configuration entry. The host supplies
 /// an already configured backend separately. No provider is enabled by default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Point {
     /// Versioned identity of the host policy making this decision.
+    #[serde(deserialize_with = "policy_id")]
     pub policy_id: PolicyId,
     /// Mode and confidence threshold for an ordinary decision.
     pub policy: DecisionPolicy,

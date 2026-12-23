@@ -79,6 +79,11 @@ use crate::request::RequestSourceRef;
 /// [`ProviderError::malformed_stream`] sets it.
 pub const MALFORMED_STREAM: &str = "malformed_stream";
 
+/// The [`ErrorDetail::code`] of a refusal to serve a model to an organization
+/// that keeps no data with the provider (#1258). An adapter that recognizes
+/// the refusal sets it in place of the provider's code.
+pub const DATA_RETENTION_REQUIRED: &str = "data_retention_required";
+
 /// A provider-neutral protocol rule the request breaks.
 ///
 /// [`CanonicalRequest::validate`](crate::request::CanonicalRequest::validate)
@@ -317,9 +322,10 @@ pub enum ProviderError {
         should_retry: Option<bool>,
     },
     /// The stream ended early after some of the response had been decoded.
-    #[error("stream interrupted: {cause}")]
+    #[error("stream interrupted")]
     StreamInterrupted {
         /// Why it ended.
+        #[source]
         cause: Box<ProviderError>,
         /// Everything decoded before it ended.
         decoded: Box<DecodedResponse>,
@@ -609,6 +615,8 @@ pub enum EventSequenceError {
 
 #[cfg(test)]
 mod tests {
+    use verona_types::error::ErrorChain;
+
     use super::*;
     use crate::http::{HttpClient, HttpConfig, ProxyConfig};
     use crate::ratelimit::RateLimitError;
@@ -857,8 +865,9 @@ mod tests {
             overloaded.detail().and_then(|d| d.request_id.as_ref()),
             Some(&"req_1".into())
         );
+        assert_eq!(overloaded.to_string(), "stream interrupted");
         assert_eq!(
-            overloaded.to_string(),
+            ErrorChain::new(&overloaded).to_string(),
             "stream interrupted: provider overloaded: busy (HTTP 529)"
         );
         assert!(!interrupted(ProviderError::Cancelled).is_retryable());

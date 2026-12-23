@@ -8,12 +8,14 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
+    thread::{self, ThreadId},
     time::Duration,
 };
 use verona_lsp::{
     client::{ClientError, CloseReason},
     manager::ManagerError,
     registry::Registry,
+    source::SourceError,
     symbols::{AuthorizedFile, NAME, SymbolTool},
 };
 use verona_permissions::paths::{Access, PathPolicy};
@@ -23,10 +25,13 @@ use verona_tools::{
     result::{ToolError, ToolResult},
 };
 
+/// Allows every file but `denied.sym`, and is never asked on the thread that
+/// made it, which runs the async runtime.
 #[derive(Debug)]
-struct Filter;
+struct Filter(ThreadId);
 impl ReadPathFilter for Filter {
     fn allows(&self, path: &Path) -> bool {
+        assert_ne!(thread::current().id(), self.0, "on a runtime worker");
         !path.ends_with("denied.sym")
     }
 }
@@ -74,7 +79,7 @@ impl Fixture {
             .expect("authorized source");
         let ctx = ToolContext::new(test_operation_id(1))
             .with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)))
-            .with_read_filter(Arc::new(Filter));
+            .with_read_filter(Arc::new(Filter(thread::current().id())));
         Self {
             root,
             tools,
@@ -108,14 +113,14 @@ impl Fixture {
         value
     }
 
-    /// Run a query that the server fails. The model must see only `text`.
+    /// Run a query that fails. The model must see only `text`.
     async fn failed_query(&self, mut args: Value, text: &str) -> ToolError {
         args["path"] = json!("names #1.sym");
         let error = self
             .tools
             .try_call(NAME, &self.ctx, args)
             .await
-            .expect_err("the server fails the query");
+            .expect_err("the query fails");
         assert_eq!(error.clone().into_result(), ToolResult::error(text));
         error
     }
@@ -187,6 +192,121 @@ async fn symbol_name_selects_the_declaration_and_filters_secondary_locations() {
         .query(json!({"operation":"workspace_symbols","symbol":"greet"}))
         .await;
     assert_eq!(workspace["items"].as_array().unwrap().len(), 1);
+}
+
+/// The read filter allows each of these files. The ignore file hides it (#869).
+#[tokio::test]
+async fn locations_in_a_file_the_model_may_not_see_are_left_out() {
+    let references = json!({"operation":"references","symbol":"greet"});
+    let f = Fixture::new("--record");
+    fs::write(f.root.join(".veronaignore"), "other.sym\n").unwrap();
+    let seen = f.query(references.clone()).await;
+    assert_eq!(seen["items"].as_array().unwrap().len(), 2);
+    assert!(!seen.to_string().contains("other.sym"), "{seen}");
+    // The result says nothing of what it left out, since a count would tell
+    // whether a hidden file mentions the symbol.
+    assert_eq!(seen["truncated"], false);
+    assert_eq!(seen.as_object().unwrap().len(), 2);
+    // A rename that would change a hidden file is not previewed at all.
+    let rename = json!({
+        "operation":"rename","symbol":"greet","new_name":"welcome","path":"names #1.sym"
+    });
+    let blocked = f.tools.try_call(NAME, &f.ctx, rename).await;
+    assert!(blocked.is_err(), "{blocked:?}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        // The same file, reached through a hidden directory on the way.
+        let f = Fixture::new("--record");
+        fs::rename(f.root.join("other.sym"), f.root.join("real.sym")).unwrap();
+        fs::create_dir(f.root.join("secrets")).unwrap();
+        symlink("../real.sym", f.root.join("secrets/out")).unwrap();
+        symlink("secrets/out", f.root.join("other.sym")).unwrap();
+        let seen = f.query(references.clone()).await;
+        assert!(seen.to_string().contains("real.sym"), "{seen}");
+        fs::write(f.root.join(".veronaignore"), "secrets/\n").unwrap();
+        let seen = f.query(references).await;
+        assert_eq!(seen["items"].as_array().unwrap().len(), 2);
+        assert!(!seen.to_string().contains("real.sym"), "{seen}");
+    }
+}
+
+#[tokio::test]
+async fn a_file_the_model_may_not_see_is_refused_before_a_server_starts() {
+    let f = Fixture::new("--record");
+    fs::write(f.root.join(".veronaignore"), "names*\n").unwrap();
+    let query = json!({"operation":"document_symbols","path":"names #1.sym"});
+    let source = f.root.join("names #1.sym");
+    for exists in [true, false] {
+        // The answer does not say whether the file exists.
+        if !exists {
+            fs::remove_file(&source).unwrap();
+        }
+        let error = f.tools.try_call(NAME, &f.ctx, query.clone()).await;
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "Permission denied: `names #1.sym` is excluded by a .veronaignore file, so the agent \
+             may not read it. That file asks to keep the agent away from the path, and no \
+             permission rule or approval overrides it. Ask the user to change .veronaignore if \
+             you need this path."
+        );
+    }
+    fs::write(&source, SOURCE).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        // An allowed name that leads through a hidden directory to an allowed
+        // file.
+        fs::write(f.root.join(".veronaignore"), "secrets/\n").unwrap();
+        fs::create_dir(f.root.join("secrets")).unwrap();
+        symlink("../names #1.sym", f.root.join("secrets/out")).unwrap();
+        symlink("secrets/out", f.root.join("chain.sym")).unwrap();
+        let checked = PathPolicy::new(&f.root)
+            .unwrap()
+            .check(Path::new("chain.sym"), Access::Read)
+            .unwrap();
+        let ctx = f
+            .ctx
+            .clone()
+            .with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)));
+        let chain = json!({"operation":"document_symbols","path":"chain.sym"});
+        let error = f.tools.try_call(NAME, &ctx, chain).await.unwrap_err();
+        assert!(
+            error.to_string().starts_with(
+                "Permission denied: `chain.sym` follows symbolic links through a path a \
+                 .veronaignore file excludes, so the agent may not read it."
+            ),
+            "{error}"
+        );
+    }
+    assert!(!f.root.join("server-started").exists());
+
+    fs::remove_file(f.root.join(".veronaignore")).unwrap();
+    assert!(f.tools.try_call(NAME, &f.ctx, query).await.is_ok());
+    assert!(f.root.join("server-started").exists());
+}
+
+#[test]
+fn the_description_names_the_filter_it_was_given() {
+    use verona_tools::tool::Tool;
+    use verona_tools_fs::visibility::PathVisibility;
+
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Registry::new(std::collections::BTreeMap::new()).unwrap();
+    let tool = SymbolTool::new(registry, dir.path()).unwrap();
+    let base = "Rename, code actions and formatting return edit previews only.";
+    assert!(
+        tool.description().contains(&format!(
+            "{base} Paths that a .veronaignore file excludes cannot be queried,"
+        )),
+        "{}",
+        tool.description()
+    );
+    let open = tool.with_visibility(PathVisibility::everything());
+    assert!(open.description().ends_with(base), "{}", open.description());
 }
 
 #[tokio::test]
@@ -307,34 +427,59 @@ async fn invalid_inputs_and_changed_targets_are_rejected_before_startup() {
 }
 
 #[tokio::test]
-async fn the_symbol_tool_refuses_unsupported_sources_and_accepts_an_exact_fit() {
+async fn the_symbol_tool_refuses_missing_and_unsupported_sources_and_accepts_an_exact_fit() {
+    const UNSUPPORTED: &str = "Expected a UTF-8 source file of at most 2 MiB.";
     let f = Fixture::new("--record");
     let file = f.root.join("names #1.sym");
     let limit = 2 * 1024 * 1024;
-    for contents in [Some(vec![0; limit + 1]), Some(vec![0xff]), None] {
-        if let Some(bytes) = contents {
-            fs::write(&file, bytes).unwrap();
-        } else {
-            fs::remove_file(&file).unwrap();
-        }
+    let refused = async |text| {
         let error = f
-            .tools
-            .try_call(
-                NAME,
-                &f.ctx,
-                json!({"operation":"document_symbols","path":"names #1.sym"}),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Expected a UTF-8 source file of at most 2 MiB."
-        );
+            .failed_query(json!({"operation":"document_symbols"}), text)
+            .await;
+        assert!(error.source().is_none(), "{error:?}");
+    };
+    for contents in [vec![0; limit + 1], vec![0xff]] {
+        fs::write(&file, contents).unwrap();
+        refused(UNSUPPORTED).await;
     }
+    fs::remove_file(&file).unwrap();
+    refused("The source file does not exist. Check the path.").await;
+    fs::create_dir(&file).unwrap();
+    refused(UNSUPPORTED).await;
+    fs::remove_dir(&file).unwrap();
     assert!(!f.root.join("server-started").exists());
     fs::write(file, SOURCE.to_owned() + &" ".repeat(limit - SOURCE.len())).unwrap();
     let outline = f.query(json!({"operation":"document_symbols"})).await;
     assert_eq!(outline["items"][1]["name"], "greet");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_source_file_that_cannot_be_opened_keeps_the_cause_and_starts_no_server() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("--record");
+    let file = f.root.join("names #1.sym");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&file).is_ok() {
+        // Root can open any file. A unit test in `src/symbols.rs` checks the
+        // result of a failed open for every user.
+        return;
+    }
+    let error = f
+        .failed_query(
+            json!({"operation":"document_symbols"}),
+            "The source file could not be read.",
+        )
+        .await;
+    let source = error.source().and_then(|source| source.downcast_ref());
+    assert!(
+        matches!(
+            source,
+            Some(SourceError::Open(cause)) if cause.kind() == std::io::ErrorKind::PermissionDenied
+        ),
+        "{error:?}"
+    );
+    assert!(!f.root.join("server-started").exists());
 }
 
 #[tokio::test]
@@ -353,7 +498,7 @@ async fn cancelling_a_pending_symbol_request_notifies_the_server_and_releases_th
     f.signal("request-cancelled").await;
     let next = ToolContext::new(test_operation_id(1))
         .with_environment(f.ctx.environment().unwrap().clone())
-        .with_read_filter(Arc::new(Filter));
+        .with_read_filter(Arc::new(Filter(thread::current().id())));
     f.tools
         .try_call(
             NAME,

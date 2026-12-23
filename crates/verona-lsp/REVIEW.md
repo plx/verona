@@ -14,7 +14,10 @@ to `verona-lsp`.
   `AuthorizedFile` with the named path, both canonicalized again after the
   file is read, and refuses a mismatch (`SymbolTool::execute`). Results outside
   the call's read filter are hidden, an edit with an inaccessible target is
-  withheld, and nothing applies an edit or runs a server command.
+  withheld, and nothing applies an edit or runs a server command. The tool
+  asks its `PathVisibility` about the file and each result, at every link on the
+  way, whatever the read filter says. It gives no count of what it left out,
+  because one would tell whether a hidden file mentions the symbol.
   `AuthorizedFile::new` takes only a `CheckedPath`. ([GLOSSARY.md](GLOSSARY.md))
 - LSP positions use zero-based lines and UTF-16 columns. The tool and edit
   diagnostics display both from 1. Conversions go through `src/position.rs`.
@@ -34,15 +37,16 @@ to `verona-lsp`.
   `a_timed_out_installer_leaves_no_process_behind`, `tests/manager.rs`).
 - A server's `settings`, `args` and `install` can hold a token. An error
   from reading `[lsp]` keeps the key, its source and what was expected,
-  never the rejected value or a `-c` argument (`Section::read` in
-  `src/registry.rs`). `Definition` and `ClientOptions` have a hand-written
-  `Debug` that leaves the three out. `RegistryError::Invalid` quotes only
-  a server's name or a file extension.
+  never the rejected value or a `-c` argument (`Config::section`).
+  `Definition` and `ClientOptions` have a hand-written `Debug` that leaves
+  the three out. `RegistryError::Invalid` quotes only a server's name or a
+  file extension.
 - The model may see a generic "unavailable", but the cause is not lost.
-  Edit diagnostics return a `CollectionError`, and the symbol tool's
-  `ToolError` has the `ManagerError` as its source. `verona-core` logs only a
-  category for each, never server text or a path. A diagnostics failure
-  leaves the edit result intact.
+  Edit diagnostics return a `CollectionError`. The symbol tool's
+  `ToolError` has the `ManagerError` as its source, or the `SourceError`
+  if the source file could not be read. `verona-core` logs only a category
+  for each, never server text, a path or the operating system's error. A
+  diagnostics failure leaves the edit result intact.
 - A change to the client or the server protocol runs the clangd test,
   which is `#[ignore]`d and runs only in CI:
   `cargo test -p verona-lsp --locked --test client -- --ignored`.

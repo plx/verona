@@ -7,7 +7,7 @@
 )]
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
@@ -15,7 +15,8 @@ use std::{
 };
 
 use tempfile::{TempDir, tempdir};
-use verona_checkpoint::worktree::{create_session, remove};
+use verona_checkpoint::git::InspectError;
+use verona_checkpoint::worktree::{WorktreeError, create_session, remove};
 use verona_model::{
     control::{ConfigApplied, ConfigLayer},
     id::{IdGen, ObjectRef, Seq, SessionId, SystemIdGen},
@@ -23,7 +24,10 @@ use verona_model::{
     state::SessionState,
 };
 use verona_store::{
-    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, sessions::SessionStart,
+    catalog::ModelIndexer,
+    journal::Journal,
+    layout::ProjectStore,
+    sessions::{SessionError, SessionStart},
 };
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -230,23 +234,32 @@ fn removal_requires_an_idle_checkout_with_no_unpreserved_work() {
     let id = SystemIdGen.next_id();
     let root = f.create(&store, id);
     let lease = store.reserve_session(id).unwrap();
-    assert!(remove(&f.open(), id).is_err());
+    assert!(matches!(
+        remove(&f.open(), id),
+        Err(WorktreeError::Session(SessionError::ActiveWriter(busy))) if busy == id
+    ));
     drop(lease);
     for file in ["untracked", "ignored"] {
         let path = root.join(file);
         fs::write(&path, "keep").unwrap();
-        assert!(remove(&store, id).is_err());
+        assert!(matches!(remove(&store, id), Err(WorktreeError::Changed)));
         assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
         fs::remove_file(path).unwrap();
     }
     git(&root, &["update-index", "--assume-unchanged", "shared"]);
     fs::write(root.join("shared"), "changed").unwrap();
-    assert!(remove(&store, id).is_err());
+    assert!(matches!(
+        remove(&store, id),
+        Err(WorktreeError::UncheckedEntries)
+    ));
     git(&root, &["update-index", "--no-assume-unchanged", "shared"]);
     git(&root, &["add", "shared"]);
-    assert!(remove(&store, id).is_err());
+    assert!(matches!(remove(&store, id), Err(WorktreeError::Changed)));
     git(&root, &["commit", "-m", "keep this detached commit"]);
-    assert!(remove(&store, id).is_err());
+    assert!(matches!(
+        remove(&store, id),
+        Err(WorktreeError::HeadChanged)
+    ));
     assert_eq!(fs::read_to_string(root.join("shared")).unwrap(), "changed");
 }
 
@@ -276,11 +289,17 @@ fn failed_journal_creation_rolls_back_and_duplicate_session_keeps_its_checkout()
         values_ref: ObjectRef::of(b"absent"),
         source: None,
     });
-    assert!(create_session(&store, &f.checkout, id, start).is_err());
+    assert!(matches!(
+        create_session(&store, &f.checkout, id, start),
+        Err(WorktreeError::Session(SessionError::Object(_)))
+    ));
     assert_eq!(store.head(&id).unwrap(), Seq::ZERO);
     assert_eq!(f.worktrees(), worktrees);
     let root = f.create(&store, id);
-    assert!(create_session(&store, &f.checkout, id, f.start()).is_err());
+    assert!(matches!(
+        create_session(&store, &f.checkout, id, f.start()),
+        Err(WorktreeError::SessionExists)
+    ));
     assert_eq!(path(&store.load_session(id).unwrap()), root);
     remove(&store, id).unwrap();
 }
@@ -291,13 +310,19 @@ fn unmanaged_or_replaced_checkouts_are_never_removed() {
     let store = f.open();
     let ordinary = SystemIdGen.next_id();
     store.create_session(ordinary, f.start()).unwrap();
-    assert!(remove(&store, ordinary).is_err());
+    assert!(matches!(
+        remove(&store, ordinary),
+        Err(WorktreeError::NotManaged)
+    ));
     let id = SystemIdGen.next_id();
     let root = f.create(&store, id);
     let path = root.to_str().unwrap();
     git(&f.checkout, &["worktree", "remove", path]);
     git(&f.checkout, &["worktree", "add", "--detach", path, "HEAD"]);
-    assert!(remove(&store, id).is_err());
+    assert!(matches!(
+        remove(&store, id),
+        Err(WorktreeError::MissingRecord(_))
+    ));
     assert!(root.join("shared").is_file());
 }
 
@@ -309,11 +334,17 @@ fn unborn_and_occupied_destinations_never_record_a_session() {
     let unborn = f.data.join("unborn");
     fs::create_dir(&unborn).unwrap();
     git(&unborn, &["init", "--template=", "--quiet"]);
-    assert!(create_session(&store, &unborn, id, f.start()).is_err());
+    assert!(matches!(
+        create_session(&store, &unborn, id, f.start()),
+        Err(WorktreeError::Inspect(InspectError::Head(_)))
+    ));
     let occupied = f.data.join("session-worktrees").join(id.to_string());
     fs::create_dir_all(&occupied).unwrap();
     fs::write(occupied.join("note"), "keep").unwrap();
-    assert!(create_session(&store, &f.checkout, id, f.start()).is_err());
+    assert!(matches!(
+        create_session(&store, &f.checkout, id, f.start()),
+        Err(WorktreeError::Reserve(cause)) if cause.kind() == io::ErrorKind::AlreadyExists
+    ));
     assert_eq!(fs::read_to_string(occupied.join("note")).unwrap(), "keep");
     assert_eq!(store.head(&id).unwrap(), Seq::ZERO);
 }

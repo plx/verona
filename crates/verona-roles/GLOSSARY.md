@@ -31,6 +31,12 @@ In this crate "provider" always means the registration key, `ProviderId`.
   provider's model, effort and params for one role. `ProviderPreferences`
   holds them by role, with a `default` for roles it does not list;
   `PreferenceSource` records which applied.
+- **Data policy**: `DataPolicy` (`crates/verona-roles/src/prefs.rs`), what a
+  provider may do with the data of the user's organization, configured at
+  `[providers.<name>.data_policy]`. Its one property is `RetentionPolicy`,
+  `standard` or `zero`, with the models that the organization may use without
+  retention. A preference's `policy_substitute` is the model used instead of
+  one that the policy rules out. It is not a permission policy.
 - **Provider priority**: `ProviderPriority`
   (`crates/verona-roles/src/prefs.rs`), the order in which providers are
   tried, `global` or per role. It is configured at `[providers.priority]`, so

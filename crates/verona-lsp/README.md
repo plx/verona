@@ -60,9 +60,9 @@ For `code_actions`, Verona sends the server diagnostics that overlap the selecte
 
 For call hierarchies, `path` and `range` locate each returned symbol. The ranges in `call_sites` belong to `caller_path`. An outgoing call can point to a callee declared in another file. If the caller has more than 200 sites for that call, `call_sites_truncated` is true.
 
-Verona checks the `lsp` and `read` rules for the requested file. It filters returned locations to readable workspace files and withholds an edit proposal if any of its targets are inaccessible. The tool returns untrusted evidence. It never executes a server command or applies the suggested changes. To use a proposal, have Verona make the change through its ordinary editing tools and permission checks.
+Verona checks the `lsp` and `read` rules for the requested file. It filters returned locations to readable workspace files and withholds an edit proposal if any of its targets are inaccessible. A file that [a `.veronaignore` file excludes](../../docs/user-guide.md#keep-the-agent-away-from-files) is inaccessible, whatever the rules say. The tool returns untrusted evidence. It never executes a server command or applies the suggested changes. To use a proposal, have Verona make the change through its ordinary editing tools and permission checks.
 
-Source files must be UTF-8 and at most 2 MiB. Queries have a 30-second deadline. Lists report truncation beyond 200 items. Oversized edits and results above 128 KiB fail without returning a partial edit.
+Source files must be UTF-8 and at most 2 MiB. The model learns whether the requested file is missing, could not be read, or is not such a file. Queries have a 30-second deadline. Lists report truncation beyond 200 items. Oversized edits and results above 128 KiB fail without returning a partial edit.
 
 When the server cannot answer, the model learns only that it was unavailable or did not support the request, or that the query timed out. Verona also logs one warning, `the language server failed a symbol query`. Check its `failure` field to decide what to do.
 
@@ -73,7 +73,9 @@ When the server cannot answer, the model learns only that it was unavailable or 
 - For `timeout`, check whether the server is still indexing the workspace, then ask again.
 - For `request_rejected`, check whether the server supports the operation. It answered with an error.
 
-The warning omits the path, the symbol and the server's own text.
+If Verona cannot read the source file, it logs `could not read the source file of a symbol query` instead. The `failure` field is `file_metadata` when Verona could not look the file up, and `file_read` when it could not open or read it. Check that the user who runs Verona may read the file. Verona logs nothing for a file that is missing, too large or not UTF-8.
+
+These warnings omit the path, the symbol, the server's own text and the operating system's error.
 
 ## Feedback after edits
 

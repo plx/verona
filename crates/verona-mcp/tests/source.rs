@@ -9,6 +9,7 @@ mod resources;
 
 use serde_json::{Value, json};
 use std::{
+    error::Error,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
@@ -21,8 +22,9 @@ use verona_tools::{
     context::{ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
     result::ToolError,
-    source::{SourceTrust, ToolSource},
+    source::{SourceError, SourceTrust, ToolSource},
 };
+use verona_types::error::ErrorChain;
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{header, method, path},
@@ -338,6 +340,85 @@ async fn http_failures_identify_the_transport_before_and_after_startup() {
     );
     assert_eq!(call.to_string(), list.to_string());
     assert_eq!(resources.to_string(), "MCP server: transport failed");
+}
+
+#[tokio::test]
+async fn a_failed_attachment_names_the_server_and_keeps_its_cause() {
+    use verona_config::load::Loader;
+    use verona_credentials::environment::SecretEnvironment;
+    use verona_mcp::config::{Servers, ServersError};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|req: &Request| {
+            if req.url.path() == "/rejected" {
+                return ResponseTemplate::new(400);
+            }
+            let request: Value = req.body_json().unwrap();
+            if request["method"] == "server/discover" {
+                let result = json!({
+                    "resultType":"complete","supportedVersions":["2026-07-28"],
+                    "capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"
+                });
+                // The handshake takes long enough that the deadline of the
+                // whole attachment passes before that of the listing.
+                return ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(50))
+                    .set_body_json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}));
+            }
+            let failed = ResponseTemplate::new(500);
+            if req.url.path() == "/silent" {
+                return failed.set_delay(LIMIT);
+            }
+            failed
+        })
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user.toml");
+    let attach = async |path: &str, limit| {
+        std::fs::write(
+            &user,
+            format!("[mcp.servers.docs]\nurl = '{}/{path}'\n", server.uri()),
+        )
+        .unwrap();
+        let config = Loader::new().user_file(&user).load().unwrap();
+        let secrets = SecretEnvironment::default();
+        let servers =
+            Servers::discover(&config, dir.path(), dir.path(), false, None, &secrets).unwrap();
+        let mut tools = ToolRegistry::new();
+        let error = servers.attach(&mut tools, limit).await.unwrap_err();
+        assert_eq!(tools.definitions().len(), 0);
+        error
+    };
+
+    let error = attach("rejected", LIMIT).await;
+    assert!(
+        matches!(&error, ServersError::Start { name, .. } if name == "docs"),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), "starting MCP server docs");
+    let cause = error.source().expect("why the server did not start");
+    assert!(cause.is::<ToolError>(), "{cause:?}");
+
+    let error = attach("unlisted", LIMIT).await;
+    assert!(
+        matches!(&error, ServersError::Catalogue { name, .. } if name == "docs"),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), "starting MCP server docs");
+    let cause = error.source().expect("why the tools were not listed");
+    assert!(cause.is::<SourceError>(), "{cause:?}");
+
+    let error = attach("silent", Duration::from_secs(1)).await;
+    assert!(
+        matches!(&error, ServersError::TimedOut { name, .. } if name == "docs"),
+        "{error:?}"
+    );
+    assert_eq!(
+        ErrorChain::new(&error).to_string(),
+        "MCP server docs timed out: deadline has elapsed"
+    );
 }
 
 #[tokio::test]

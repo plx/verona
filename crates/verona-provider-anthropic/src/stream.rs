@@ -669,7 +669,7 @@ impl StreamDecoder {
         let detail = ErrorDetail {
             message: message.to_owned(),
             status: None,
-            code: error_code(kind, field("details")).map(str::to_owned),
+            code: error_code(kind, field("details"), message).map(str::to_owned),
             request_id,
         };
         class.unwrap_or(Class::Server).error(detail, None, None)
@@ -1218,6 +1218,7 @@ mod tests {
     use serde_json::json;
     use verona_provider::error::MALFORMED_STREAM;
     use verona_provider::event::{DecodedResponse, ResponseAccumulator};
+    use verona_types::error::ErrorChain;
 
     use super::*;
 
@@ -1309,7 +1310,7 @@ mod tests {
             let (events, error) = run(&body, body.len());
             let actual = Golden {
                 events,
-                error: error.as_ref().map(ToString::to_string),
+                error: error.as_ref().map(|e| ErrorChain::new(e).to_string()),
             };
             let path = fixture_dir().join(format!("{name}.json"));
             if update {
@@ -1336,7 +1337,7 @@ mod tests {
                 let (events, error) = run(&body, chunk);
                 assert_eq!(events, actual.events, "{name} in {chunk}-byte chunks");
                 assert_eq!(
-                    error.as_ref().map(ToString::to_string),
+                    error.as_ref().map(|e| ErrorChain::new(e).to_string()),
                     actual.error,
                     "{name} in {chunk}-byte chunks"
                 );

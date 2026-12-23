@@ -119,11 +119,13 @@ before they ask for review.
   adds nothing is `#[error(transparent)]`. Code that shows an error to a
   person, a client or the model shows its causes too.
   ([Error messages and chains](GLOSSARY.md#error-messages-and-chains))
-- A library crate's public functions return a `thiserror` type, not
-  `anyhow::Error`, `String` or `&'static str`. `anyhow` is for `verona-cli`
-  only. Today `verona-checkpoint` and `verona-mcp` use `anyhow`, and
-  `verona-hooks` returns strings.
-  ([#790](https://github.com/plx/verona/issues/790))
+- A library crate's public functions and public trait methods return a
+  `thiserror` type, not `anyhow::Error`, `String` or `&'static str`. `anyhow`
+  is for `verona-cli` only, which the `[bans]` list in [deny.toml](deny.toml)
+  enforces. Today `verona-hooks`, `verona-skills` and `PromptClient::get` in
+  `verona-commands` return strings.
+  ([AGENTS.md](AGENTS.md#working-agreement),
+  [#790](https://github.com/plx/verona/issues/790))
 
 ## Async code
 
@@ -145,14 +147,20 @@ before they ask for review.
   limit on links. It refuses a path whose hops it cannot all check. Its tests
   include a chain of links that passes through a place it guards and leads
   back out, and a workspace that is itself reached through a link.
-  Today `LocalEnvironment::confine` (`crates/verona-exec/src/local.rs`), which
-  keeps file operations in the roots, follows dangling links by itself and
-  checks only where a path ends.
+  A check that matches names, such as a permission rule or an ignore file,
+  matches the full name that each hop gives the file (`Hop::names`).
   ([AGENTS.md](AGENTS.md#types-and-shared-definitions),
   [#869](https://github.com/plx/verona/issues/869))
 - A permission rule on a path is held against the path as given, the
   canonical path and [`CheckedPath::route`](crates/verona-permissions/src/paths.rs).
   On the route only deny and ask rules count.
+- Whether the model may see a path is
+  [`PathVisibility`](crates/verona-tools-fs/src/visibility.rs)'s answer alone. A
+  tool that takes, lists or reports a path asks the session's one value, and
+  no other code reads an ignore file to decide it. Today the scheduler asks
+  only for edit diagnostics, so a person can still be asked to approve a call
+  that the tool then refuses.
+  ([#873](https://github.com/plx/verona/issues/873))
 
 ## Secrets
 
@@ -170,7 +178,8 @@ before they ask for review.
   ([GLOSSARY.md](GLOSSARY.md#secrets))
 - A parser's error message (serde, TOML) can quote the value it rejected.
   For sensitive values, keep the key and location and omit both the message
-  and the original `-c` argument.
+  and the original `-c` argument. For a section with free-form values,
+  `Config::section` does this and keeps only what was expected.
   ([#791](https://github.com/plx/verona/issues/791))
 
 ## Logging
@@ -317,7 +326,7 @@ back here. A crate with no specific risks says so in one line.
   registry order, qualified names, atomic source refresh, stored types and
   fingerprints, protocol mirrors, schema checks and argument parsing.
 - [`verona-tools-fs`](crates/verona-tools-fs/REVIEW.md): read before write,
-  I/O through the environment, walk filters and the agent ignore file, tools
+  I/O through the environment, walk filters and what the model may see, tools
   matched by name, byte-preserving edits, stable model-facing text, blocking
   work.
 - [`verona-tools-patch`](crates/verona-tools-patch/REVIEW.md): paths

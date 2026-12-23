@@ -460,19 +460,21 @@ fn check_roles(
     for role in roles.input.roles.keys() {
         let name = format!("role.{role}");
         match resolver.resolve(role) {
-            Ok(choice) => report.add(
-                name,
-                Status::Ok,
-                format!(
+            Ok(choice) => {
+                let selected = format!(
                     "{} / {} (role {})",
                     choice.provider, choice.model, choice.served_by
-                ),
-                None,
-            ),
+                );
+                // The policy can change the choice. An error says so itself.
+                let reasons = choice.trace.data_policy_reasons();
+                let message = reasons
+                    .iter()
+                    .fold(selected, |text, reason| format!("{text}. {reason}"));
+                report.add(name, Status::Ok, message, None);
+            }
             Err(err) => {
-                let mut fix =
-                    "Check the provider credentials, model preferences and role requirements."
-                        .to_owned();
+                let mut fix = "Check the provider credentials, model preferences, data policies and role requirements."
+                    .to_owned();
                 let reasons = err.trace().skipped().map(|(_, _, reason)| reason);
                 if let Some(advice) = settings::catalog::refresh_advice(refreshable, reasons) {
                     fix = format!("{fix} {advice}.");
