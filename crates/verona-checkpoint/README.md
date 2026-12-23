@@ -17,9 +17,9 @@ outcome. The lower-level API below manages file trees alone.
 
 ```rust
 use std::path::Path;
-use verona_checkpoint::snapshot::{CheckpointStore, GitCheckpoints};
+use verona_checkpoint::snapshot::{CheckpointError, CheckpointStore, GitCheckpoints};
 
-fn capture(root: &Path, project_data: &Path) -> anyhow::Result<()> {
+fn capture(root: &Path, project_data: &Path) -> Result<(), CheckpointError> {
     let store = GitCheckpoints::open(root, project_data)?;
     let before = store.snapshot()?;
     // Run the intended edits here.

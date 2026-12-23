@@ -188,7 +188,7 @@ expect_used = "warn"
 #   external traits included. allow-renamed-params-for keeps its default.
 # - str_to_string: write to_owned(). The two parsers adapted from Codex keep
 #   upstream's to_string() under a file-level #[expect], so syncs stay small.
-# - error_impl_error: name an error type <Concept>Error. The four types that
+# - error_impl_error: name an error type <Concept>Error. The three types that
 #   #790 reworks keep the name Error under an #[expect] until it renames them.
 unwrap_in_result = "warn"
 renamed_function_params = "warn"

@@ -6,8 +6,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 
 - Owns the `verona` binary: arguments (`crates/verona-cli/src/args.rs`),
   exit codes (`Exit`), settings loading and the commands.
-- Only this crate may print to stdout or stderr and use `anyhow`. Today
-  `verona-checkpoint` and `verona-mcp` also use `anyhow` (#790).
+- Only this crate may print to stdout or stderr.
 - Share parsers with `doctor`. Inspect effective servers once with
   `Servers::inspect` (`crates/verona-mcp/src/config.rs`).
 - Share `settings::mcp_servers` (`crates/verona-cli/src/settings.rs`) between

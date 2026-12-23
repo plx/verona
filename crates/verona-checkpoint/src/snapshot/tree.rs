@@ -8,10 +8,11 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context, Result, ensure};
 use gix::{ObjectId, bstr::ByteSlice};
 
-use super::{CheckpointPath, Entry, Files, GitCheckpoints, Snapshot, metadata};
+use super::{
+    CheckpointError, CheckpointPath, Entry, Files, GitCheckpoints, Snapshot, TreeError, metadata,
+};
 pub(super) use crate::git::command as git;
 
 pub(super) const REGULAR: u32 = 0o100_644;
@@ -26,16 +27,16 @@ fn private_git(database: &Path) -> Command {
     cmd
 }
 
-pub(super) fn run(cmd: Command) -> Result<Vec<u8>> {
-    let output = crate::git::output(cmd).context("running Git for file checkpoints")?;
-    crate::git::checked_output(output, "checkpoint")
+pub(super) fn run(cmd: Command) -> Result<Vec<u8>, CheckpointError> {
+    let output = crate::git::output(cmd)?;
+    Ok(crate::git::checked_output(output, "checkpoint")?)
 }
 
-pub(super) fn initialize(database: &Path) -> Result<()> {
+pub(super) fn initialize(data: &Path, database: &Path) -> Result<(), CheckpointError> {
     if metadata(database)?.is_none() {
         // Publish a complete bare database, even when two captures race to
         // open a project for the first time. No commit or branch is needed.
-        let temp = tempfile::tempdir_in(database.parent().context("checkpoint parent")?)?;
+        let temp = tempfile::tempdir_in(data)?;
         let mut init = private_git(temp.path());
         init.args(["init", "--bare", "--template=", "--quiet"]);
         run(init)?;
@@ -45,34 +46,36 @@ pub(super) fn initialize(database: &Path) -> Result<()> {
             return Err(error.into());
         }
     }
-    ensure!(
-        database.canonicalize()? == database,
-        "unexpected checkpoint directory link"
-    );
+    if database.canonicalize()? != database {
+        return Err(CheckpointError::DatabaseLink);
+    }
     let repo = open(database)?;
-    ensure!(
-        repo.workdir().is_none() && repo.git_dir() == database,
-        "expected a bare checkpoint database"
-    );
+    if repo.workdir().is_some() || repo.git_dir() != database {
+        return Err(CheckpointError::NotBare);
+    }
     Ok(())
 }
 
-pub(super) fn open(database: &Path) -> Result<gix::Repository> {
+pub(super) fn open(database: &Path) -> Result<gix::Repository, CheckpointError> {
     gix::open::Options::isolated()
         .open(database)
-        .context("opening checkpoint objects")
+        .map_err(CheckpointError::OpenDatabase)
 }
 
 /// The checkpoint path for a name Git reported as bytes.
-pub(super) fn relative(bytes: &[u8]) -> Result<CheckpointPath> {
-    CheckpointPath::new(gix::path::from_bstr(bytes.as_bstr())?.into_owned())
+pub(super) fn relative(bytes: &[u8]) -> Result<CheckpointPath, CheckpointError> {
+    let path = gix::path::from_bstr(bytes.as_bstr())?.into_owned();
+    Ok(CheckpointPath::new(path)?)
 }
 
 impl GitCheckpoints {
     // Save effective exclusions, not copies of rule files. A rule may come
     // from outside the workspace or exclude itself. A later index can also
     // start tracking an ignored file. Only the covered tree counts for drift.
-    pub(super) fn write_exclusions(&self, excluded: &BTreeSet<CheckpointPath>) -> Result<String> {
+    pub(super) fn write_exclusions(
+        &self,
+        excluded: &BTreeSet<CheckpointPath>,
+    ) -> Result<String, CheckpointError> {
         let repo = open(&self.database)?;
         let mut bytes = Vec::new();
         for path in excluded {
@@ -82,7 +85,10 @@ impl GitCheckpoints {
         Ok(repo.write_blob(bytes)?.to_string())
     }
 
-    pub(super) fn read_exclusions(&self, snapshot: &Snapshot) -> Result<BTreeSet<CheckpointPath>> {
+    pub(super) fn read_exclusions(
+        &self,
+        snapshot: &Snapshot,
+    ) -> Result<BTreeSet<CheckpointPath>, CheckpointError> {
         let repo = open(&self.database)?;
         let id = ObjectId::from_hex(snapshot.exclusions.as_bytes())?;
         let blob = repo.find_blob(id)?;
@@ -91,7 +97,7 @@ impl GitCheckpoints {
             let bytes = blob
                 .data
                 .strip_suffix(&[0])
-                .context("incomplete exclusion list")?;
+                .ok_or(CheckpointError::IncompleteExclusions)?;
             for name in bytes.split(|&b| b == 0) {
                 paths.insert(relative(name)?);
             }
@@ -99,7 +105,10 @@ impl GitCheckpoints {
         Ok(paths)
     }
 
-    pub(super) fn write_tree(&self, files: &BTreeMap<CheckpointPath, u32>) -> Result<String> {
+    pub(super) fn write_tree(
+        &self,
+        files: &BTreeMap<CheckpointPath, u32>,
+    ) -> Result<String, CheckpointError> {
         let repo = open(&self.database)?;
         let temp = tempfile::tempdir_in(&self.database)?;
         let index = temp.path().join("index");
@@ -128,13 +137,10 @@ impl GitCheckpoints {
         let mut write = private_git(&self.database);
         write.env("GIT_INDEX_FILE", index).arg("write-tree");
         let output = run(write)?;
-        Ok(std::str::from_utf8(&output)?
-            .trim()
-            .parse::<ObjectId>()?
-            .to_string())
+        Ok(ObjectId::from_hex(output.trim_ascii())?.to_string())
     }
 
-    pub(super) fn read_tree(&self, snapshot: &Snapshot) -> Result<Files> {
+    pub(super) fn read_tree(&self, snapshot: &Snapshot) -> Result<Files, CheckpointError> {
         let id = ObjectId::from_hex(snapshot.tree.as_bytes())?;
         open(&self.database)?.find_tree(id)?;
         let mut list = private_git(&self.database);
@@ -143,19 +149,21 @@ impl GitCheckpoints {
         let mut files = Files::new();
         for line in output.split(|&b| b == 0).filter(|s| !s.is_empty()) {
             let mut fields = line.splitn(2, |&b| b == b'\t');
-            let header = std::str::from_utf8(fields.next().context("missing tree header")?)?;
-            let path = relative(fields.next().context("missing tree path")?)?;
-            let (mode, oid) = header.split_once(" blob ").context("expected file entry")?;
-            let mode = u32::from_str_radix(mode, 8)?;
-            ensure!(
-                matches!(mode, REGULAR | EXECUTABLE | SYMLINK),
-                "unsupported file mode"
-            );
+            let header =
+                std::str::from_utf8(fields.next().unwrap_or_default()).map_err(TreeError::Text)?;
+            let path = relative(fields.next().ok_or(TreeError::MissingPath)?)?;
+            let (mode, oid) = header.split_once(" blob ").ok_or(TreeError::NotAFile)?;
+            let mode = u32::from_str_radix(mode, 8).map_err(TreeError::Mode)?;
+            if !matches!(mode, REGULAR | EXECUTABLE | SYMLINK) {
+                return Err(TreeError::UnsupportedMode.into());
+            }
             let entry = Entry {
                 mode,
                 id: oid.parse()?,
             };
-            ensure!(files.insert(path, entry).is_none(), "duplicate file entry");
+            if files.insert(path, entry).is_some() {
+                return Err(TreeError::Duplicate.into());
+            }
         }
         Ok(files)
     }

@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 use verona_catalog::{model::Catalog, refresh::CatalogCache};
-use verona_checkpoint::git::InspectionStage;
+use verona_checkpoint::git::InspectError;
 use verona_commands::agent::ModelPin;
 use verona_config::{
     layer::Layer,
@@ -955,16 +955,15 @@ fn git_state(cwd: &Path) -> GitFacts {
         Ok(Some(state)) => state,
         Ok(None) => return GitFacts::NoRepository,
         Err(error) => {
-            let failure = match error.downcast_ref::<InspectionStage>() {
-                Some(InspectionStage::Discovery) => "discovery",
-                Some(InspectionStage::NoWorktree) => "no_worktree",
-                Some(InspectionStage::Head) => "head",
-                Some(InspectionStage::StatusOptions) => "status_options",
-                Some(InspectionStage::Status) => "status",
-                None => "unknown",
+            let failure = match error {
+                InspectError::Discovery(_) => "discovery",
+                InspectError::NoWorktree => "no_worktree",
+                InspectError::Head(_) => "head",
+                InspectError::StatusOptions(_) => "status_options",
+                InspectError::Status(_) => "status",
             };
             verona_log::warn!("could not read the Git state of the working directory";
-                cwd, failure = public!(failure, "Only fixed Git inspection stages or unknown"));
+                cwd, failure = public!(failure, "Only fixed Git inspection steps"));
             return GitFacts::Unavailable;
         }
     };
