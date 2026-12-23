@@ -3,6 +3,8 @@
 //! The session object store retains a small descriptor and any size omissions.
 //! File contents and the names of excluded files stay in the project database.
 
+use std::cell::OnceCell;
+
 use verona_model::{
     id::{ObjectRef, WorkspaceRefId},
     refs::EventRef,
@@ -48,6 +50,7 @@ pub struct Evidence<'a> {
     id: WorkspaceRefId,
     captured: Option<(WorkspaceRef, ObjectRef)>,
     capture_error: Option<EvidenceError>,
+    paths_error: OnceCell<EvidenceError>,
 }
 
 impl std::fmt::Debug for Evidence<'_> {
@@ -74,6 +77,7 @@ impl<'a> Evidence<'a> {
             id,
             captured: None,
             capture_error: None,
+            paths_error: OnceCell::new(),
         }
     }
 
@@ -82,6 +86,25 @@ impl<'a> Evidence<'a> {
     #[must_use]
     pub const fn capture_error(&self) -> Option<&EvidenceError> {
         self.capture_error.as_ref()
+    }
+
+    /// Why [`Workspace::changed_paths`] or [`Workspace::skipped_paths`] first
+    /// returned `None`, if one did (#791). A rewind notice then leaves out
+    /// those paths, so log this cause. A later failure is not kept.
+    #[must_use]
+    pub fn paths_error(&self) -> Option<&EvidenceError> {
+        self.paths_error.get()
+    }
+
+    /// The paths, or `None` with the failure left for [`Self::paths_error`].
+    fn paths(&self, result: Result<Vec<String>, EvidenceError>) -> Option<Vec<String>> {
+        match result {
+            Ok(paths) => Some(paths),
+            Err(error) => {
+                self.paths_error.get_or_init(|| error);
+                None
+            }
+        }
     }
 
     /// Immutable descriptor to record alongside a fresh or reused reference.
@@ -141,6 +164,26 @@ impl<'a> Evidence<'a> {
             Err(EvidenceError::Mismatch)
         }
     }
+
+    fn changed(
+        &self,
+        before: &WorkspaceRef,
+        now: &WorkspaceRef,
+    ) -> Result<Vec<String>, EvidenceError> {
+        let from = self.snapshot(before)?;
+        let to = self.snapshot(now)?;
+        let changed = self.files.changed_paths(&from, &to)?;
+        // These names only describe drift. A name that is not UTF-8 is shown
+        // with replacement characters rather than hiding every other change.
+        Ok(changed
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect())
+    }
+
+    fn skipped(&self, object: ObjectRef) -> Result<Vec<String>, EvidenceError> {
+        Ok(serde_json::from_slice(&self.read(object)?)?)
+    }
 }
 
 impl Workspace for Evidence<'_> {
@@ -161,21 +204,11 @@ impl Workspace for Evidence<'_> {
     }
 
     fn changed_paths(&self, before: &WorkspaceRef, now: &WorkspaceRef) -> Option<Vec<String>> {
-        let from = self.snapshot(before).ok()?;
-        let to = self.snapshot(now).ok()?;
-        let changed = self.files.changed_paths(&from, &to).ok()?;
-        // These names only describe drift. A name that is not UTF-8 is shown
-        // with replacement characters rather than hiding every other change.
-        Some(
-            changed
-                .iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
-        )
+        self.paths(self.changed(before, now))
     }
 
     fn skipped_paths(&self, object: ObjectRef) -> Option<Vec<String>> {
-        serde_json::from_slice(&self.read(object).ok()?).ok()
+        self.paths(self.skipped(object))
     }
 }
 

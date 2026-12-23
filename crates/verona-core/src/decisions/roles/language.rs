@@ -18,7 +18,7 @@ use verona_decision::{
 };
 use verona_provider::{
     adapter::{AdapterInfo, LoweredRequest, SourceMap, Transformation},
-    error::LowerError,
+    error::{LowerError, MALFORMED_STREAM, ProviderError},
     event::{ResponseAccumulator, StopReason},
     request::{CanonicalRequest, RequestItem, SystemBlock, ToolChoice},
 };
@@ -28,7 +28,7 @@ use verona_types::BilledTokens;
 use super::{Call, Context, Session};
 use crate::{
     prepare::ModelConfig,
-    roles::{RoleProvider, model_config},
+    roles::{HealthFailure, RoleProvider, model_config},
 };
 
 /// The most output the advice may use, also capped by the role's own cap.
@@ -132,6 +132,30 @@ pub(super) fn prepare(
     )
 }
 
+/// The status that `error` is recorded as. An observation holds the kind of
+/// a failure and never the provider's text (#791).
+fn failed(error: &ProviderError) -> Status {
+    let code = error.detail().and_then(|detail| detail.code.as_deref());
+    match error {
+        // The adapters report a stream that breaks the protocol as a server
+        // error, and a spent account under several variants.
+        _ if code == Some(MALFORMED_STREAM) => Status::Invalid,
+        _ if HealthFailure::account_quota(error) => Status::Account,
+        ProviderError::Auth(_) => Status::Account,
+        ProviderError::Admission(_) | ProviderError::RateLimited { .. } => Status::RateLimited,
+        ProviderError::Overloaded { .. } => Status::Overloaded,
+        // Without a status or a code no provider answered, so Verona could not
+        // build the request.
+        ProviderError::InvalidRequest(detail) if detail.status.is_none() && code.is_none() => {
+            Status::Invalid
+        }
+        ProviderError::InvalidRequest(_) | ProviderError::ContextTooLong(_) => Status::Unsupported,
+        ProviderError::Network { .. } | ProviderError::Server { .. } => Status::Unavailable,
+        ProviderError::StreamInterrupted { cause, .. } => failed(cause),
+        ProviderError::Cancelled => Status::Cancelled,
+    }
+}
+
 impl Prepared {
     pub(in crate::decisions) async fn answer(
         &self,
@@ -147,8 +171,9 @@ impl Prepared {
         );
         let mut accumulator = ResponseAccumulator::new();
         while let Some(event) = stream.next().await {
-            let Ok(event) = event else {
-                return Observation::empty(id.to_owned(), Status::Unavailable);
+            let event = match event {
+                Ok(event) => event,
+                Err(error) => return Observation::empty(id.to_owned(), failed(&error)),
             };
             if accumulator.apply(&event).is_err() {
                 return Observation::empty(id.to_owned(), Status::Invalid);

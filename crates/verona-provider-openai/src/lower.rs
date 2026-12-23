@@ -318,10 +318,12 @@ fn max_output_tokens(request: &CanonicalRequest) -> Result<Option<u32>, Rejectio
     if tokens == BilledTokens::ZERO {
         return Err(Rejection::Setting("zero max_output_tokens".into()));
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversion error says only that the count does not fit, which the rejection says with the count and the field"
+    )]
     u32::try_from(tokens.get())
         .map(Some)
-        // The conversion error says only that the count does not fit, which
-        // the rejection says with the count and the field.
         .map_err(|_| Rejection::TokensOutOfRange {
             field: "max_output_tokens",
             tokens,
@@ -385,6 +387,10 @@ fn tool_choice(request: &CanonicalRequest) -> Result<Option<Value>, Rejection> {
                 ToolSpec::Function { .. } => json!({"type":"function","name":name}),
                 ToolSpec::Native { definition, .. } => {
                     let selector = json!({"type":definition["type"]});
+                    #[expect(
+                        clippy::map_err_ignore,
+                        reason = "serde's error lists the SDK's names for the types, and the rejection says what is wrong"
+                    )]
                     serde_json::from_value::<sdk::ToolChoiceTypes>(selector.clone()).map_err(
                         |_| {
                             invalid(
