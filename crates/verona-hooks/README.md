@@ -363,9 +363,26 @@ Refusals at other observational points record a failed hook.
 
 Exit 2 always refuses a proposed tool, even with an `allow` reply.
 The model sees the JSON refusal reason when present, otherwise stderr
-or a generic explanation. Other exit codes apply JSON decisions. Plain
-text on exit 0 supplies context for `SessionStart` and `UserPromptSubmit`.
-Other plain output leaves the event unchanged.
+or a generic explanation. Plain text on exit 0 supplies context for
+`SessionStart` and `UserPromptSubmit`. Other plain output on exit 0 leaves
+the event unchanged.
+
+With any other exit code, a JSON reply still decides. Without one the run
+fails: it adds no context and gives no decision of its own. A shell exits
+with 127 when it cannot find a program and 126 when it cannot run it. Verona
+follows the [exit code table](https://code.claude.com/docs/en/hooks#exit-code-output)
+of Claude Code, as read on 23 December 2026:
+
+| Stdout, with an exit code other than 0 and 2 | Claude Code | Verona |
+| --- | --- | --- |
+| A valid JSON reply | Success. The fields alone decide. With `onFailure: "block"` it is a failure | The same. For `before_tool`, `failure_policy = "block"` has that effect too |
+| JSON that is not valid | Non-blocking error, with a notice | The run fails, with a warning in the log |
+| Plain text or nothing | Non-blocking error, with a notice | The run fails, with a warning in the log |
+
+There are two differences. A `before_tool` command from Verona's own settings
+blocks the call when it fails, unless its `failure_policy` is `"continue"`.
+And a `CommandHook` that a library host registers at `BeforeTool` has no
+policy for exit codes, so there such a run completes and the call goes on.
 
 Verona treats stdout enclosed in braces as a JSON reply. Invalid JSON,
 wrong event names, process errors and timeouts fail the handler. The

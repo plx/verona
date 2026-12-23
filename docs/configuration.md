@@ -492,7 +492,7 @@ hook, as in `claude.user.PreToolUse.0.0`. The `failure` field gives the reason:
 | `could not start (OS error 20)`, or another number | The operating system could not start the program for another reason. |
 | `timed out` | The hook's own timeout passed. |
 | `stopped at the engine's time limit` | The engine's deadline for a handler came before the hook's timeout. |
-| `exited with status 127`, or another number | A `before_tool` command left with a status other than 0 or 2. A shell uses 127 for a command that it cannot find and 126 for one that it cannot run. |
+| `exited with status 127`, or another number | A command left with a status other than 0 or 2. If it also printed a JSON reply, the reply counts and the run has not failed, except at `before_tool` with the failure policy `"block"`. A shell uses 127 for a command that it cannot find and 126 for one that it cannot run. |
 | `ended by a signal` | The command ended without a status. |
 | `connection refused` | Nothing listens at the address of an HTTP hook. |
 | `could not connect` | No connection for another reason, such as an unknown host or a certificate that is not trusted. |
@@ -514,9 +514,12 @@ The warning leaves out the command, its arguments and environment, the URL,
 and the hook's output. It does show the name, which the journal also stores
 and the model can read, so keep secrets out of names.
 
-Outside `before_tool`, a command that leaves with a status other than 0 or 2
-has not failed. So a command without `args` gives no warning there when the
-shell cannot find the program.
+Only a failed `before_tool` hook can stop anything: the
+[failure policy](../crates/verona-hooks/README.md#settings-files) says whether
+the tool call goes on. At every other point the turn goes on as if the hook had
+said nothing. A script that has nothing to report must exit with 0. For
+example, `grep -q` as the last command exits with 1 when it finds no match, and
+that counts as a failed run.
 
 ## Editing tools by model
 

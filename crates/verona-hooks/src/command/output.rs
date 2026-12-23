@@ -81,13 +81,19 @@ impl Reply {
     }
 }
 
+/// Whether a command's trimmed stdout is a JSON reply and not plain text. The
+/// reply can still be invalid.
+pub(super) fn is_json(stdout: &str) -> bool {
+    stdout.starts_with('{') && stdout.ends_with('}')
+}
+
 pub(super) fn decode(
     event: CommandEvent,
     code: i32,
     stdout: &str,
     stderr: &str,
 ) -> Result<Outcome, HandlerError> {
-    let reply = if stdout.starts_with('{') && stdout.ends_with('}') {
+    let reply = if is_json(stdout) {
         match Reply::parse(event, stdout) {
             Ok(reply) => reply,
             // Exit 2 is still a refusal even if the JSON was malformed.

@@ -18,8 +18,9 @@ to `verona-hooks`.
   them.
 - The Claude command contract follows Claude Code's hook documentation,
   as the tables in `README.md` record: the stdin fields, exit 2 always
-  refuses, and `ask` and `defer` withhold the call. A change cites the
-  current Claude Code page.
+  refuses, an exit code other than 0 and 2 fails a run without a JSON reply,
+  and `ask` and `defer` withhold the call. A change cites the current Claude
+  Code page.
 - Handlers come only from trusted layers: `config::load` reads the
   execution settings, and project Claude settings only when
   `config.workspace_trusted()`. An unsupported Claude entry or condition
