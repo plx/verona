@@ -486,6 +486,22 @@ pub fn open_read_only(path: &Path, options: &StoreOptions) -> Result<Connection,
     Ok(crate::schema::open_read_only(path, options)?)
 }
 
+/// As [`open_read_only`], for a session database that a scan of the project
+/// found. Returns `None` if no session was ever created in it, for example
+/// because the process that was creating one was killed (see
+/// [`crate::schema`]).
+///
+/// # Errors
+///
+/// Returns [`ProjectionError::Sqlite`] if the database cannot be opened or
+/// its schema version cannot be read.
+pub fn open_if_created(
+    path: &Path,
+    options: &StoreOptions,
+) -> Result<Option<Connection>, ProjectionError> {
+    Ok(crate::schema::open_if_created(path, options)?)
+}
+
 /// The version of the projection tables in `conn`'s database, or `None` if
 /// it has none.
 ///

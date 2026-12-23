@@ -33,7 +33,7 @@ use verona_types::error::ForeignError;
 use crate::{
     journal::{Journal, JournalError, Seq, SqlText, seq_from_sql},
     layout::{LayoutError, ProjectStore},
-    projections::{ProjectionError, Projector, open_read_only},
+    projections::{ProjectionError, Projector, open_if_created},
     schema::StoreOptions,
 };
 
@@ -228,7 +228,10 @@ impl ProjectStore {
         };
         let projector = Projector::new();
         for id in sessions {
-            let conn = open_read_only(&self.session_path(&id), &StoreOptions::default())?;
+            let Some(conn) = open_if_created(&self.session_path(&id), &StoreOptions::default())?
+            else {
+                continue;
+            };
             let tx = snapshot(&conn, self, &projector, id)?;
             let project: Option<String> = tx
                 .query_row(

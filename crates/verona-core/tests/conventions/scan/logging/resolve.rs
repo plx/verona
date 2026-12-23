@@ -28,6 +28,7 @@ fn root(name: &str) -> Route {
         | "tracing_log"
         | "log"
         | "opentelemetry"
+        | "opentelemetry_http"
         | "opentelemetry_sdk"
         | "opentelemetry_otlp"
         | "tracing_opentelemetry" => Route::Native,

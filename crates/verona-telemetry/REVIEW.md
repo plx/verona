@@ -54,6 +54,13 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   the checked endpoint. The client is made on its own thread, because a host
   can build the exporter on an async runtime. The tests in
   `src/export/otlp_tests.rs` run the exporter against real servers.
+- A failed export gives one local warning, from `ReportingExporter`
+  (`src/export/report.rs`). `ExportFailure` holds fixed text and at most a
+  status number, so no URL, header, response body, redirect target or error
+  text reaches the log. Check a new variant for this, and check that
+  repeated failures stay quiet for `WARNING_INTERVAL`. Never turn on the
+  SDK's `internal-logs` feature, because its events hold the URL and the
+  body. ([user guide](../../docs/user-guide.md#export-session-traces))
 - `init` installs the process-wide subscriber, which a process can do once.
   A test that calls it gets its own integration-test binary, as
   `tests/global_init.rs` does; other tests build a scoped `Dispatch` with
