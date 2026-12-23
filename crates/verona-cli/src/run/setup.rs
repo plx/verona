@@ -232,6 +232,8 @@ struct Tooling {
     tools: ToolRegistry,
     files: Arc<FileStateTracker>,
     diagnostics: Option<Arc<verona_core::diagnostics::DiagnosticFeedback>>,
+    /// The filter that every one of the tools has, for the scheduler too.
+    visibility: PathVisibility,
     registration: Option<verona_tools_web::search::Registration>,
     instructions: verona_instructions::imports::InstructionSettings,
 }
@@ -254,7 +256,7 @@ impl Tooling {
         } = configured;
         let visibility = settings::visibility(config)?;
         let (mut tools, files) = tools(egress, &visibility)?;
-        let diagnostics = language_tools(config, cwd, visibility, &mut tools)?;
+        let diagnostics = language_tools(config, cwd, &visibility, &mut tools)?;
         let registration = register_search(&mut tools, host)?;
         let instructions = settings::instruction_settings(config, host)?;
         let servers = settings::mcp_servers(config, host, layout, cwd, &providers.secret_env)?;
@@ -263,6 +265,7 @@ impl Tooling {
                 tools,
                 files,
                 diagnostics,
+                visibility,
                 registration,
                 instructions,
             },
@@ -306,6 +309,7 @@ fn assemble(
         tools,
         files,
         diagnostics,
+        visibility,
         registration,
         instructions,
     } = tooling;
@@ -348,6 +352,7 @@ fn assemble(
         shell_sandbox,
         file_tracker: Some(files),
         diagnostics,
+        visibility,
         secrets,
         ..permission_settings(&config, &host, &cwd, &layout)?
     };
@@ -803,7 +808,7 @@ fn tools(
 fn language_tools(
     config: &verona_config::load::Config,
     cwd: &Path,
-    visibility: PathVisibility,
+    visibility: &PathVisibility,
     registry: &mut ToolRegistry,
 ) -> Result<Option<Arc<verona_core::diagnostics::DiagnosticFeedback>>> {
     let lsp = verona_lsp::registry::Registry::from_config(config)?
@@ -812,8 +817,7 @@ fn language_tools(
         let symbols = symbols.with_visibility(visibility.clone());
         registry.register(ToolOrigin::Builtin, Arc::new(symbols))?;
     }
-    let diagnostics =
-        verona_core::diagnostics::DiagnosticFeedback::configured(lsp, cwd, visibility)?;
+    let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, cwd)?;
     if diagnostics
         .as_deref()
         .is_some_and(verona_core::diagnostics::DiagnosticFeedback::on_request)
@@ -1024,7 +1028,58 @@ fn controls(args: &RunArgs, provider: &ProviderId) -> Vec<Control> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+    use verona_model::id::{IdGen, SystemIdGen};
+    use verona_tools::context::ToolContext;
+    use verona_tools_patch::tool::PatchAccess;
+
     use super::*;
+
+    /// Each file tool checks a path by itself too, for what changes after the
+    /// scheduler looked, and with the same filter.
+    #[tokio::test]
+    async fn no_file_tool_is_left_with_a_filter_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("vault")).unwrap();
+        std::fs::write(dir.path().join("vault/key"), "marker\n").unwrap();
+        std::fs::write(dir.path().join(".other"), "vault/\n").unwrap();
+        let visibility = PathVisibility::from_ignore_files(vec![".other".parse().unwrap()]);
+        let (tools, _) = tools(false, &visibility).unwrap();
+        let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(dir.path()).unwrap());
+
+        let edit = json!({"old_string": "marker", "new_string": "new"});
+        let patch = "*** Begin Patch\n*** Delete File: vault/key\n*** End Patch";
+        for (tool, arguments) in [
+            ("read", json!({"path": "vault/key"})),
+            ("view_image", json!({"path": "vault/key"})),
+            (
+                "edit",
+                json!({"path": "vault/key", "old_string": "marker", "new_string": "new"}),
+            ),
+            ("multi_edit", json!({"path": "vault/key", "edits": [edit]})),
+            ("write", json!({"path": "vault/key", "content": "new"})),
+            ("apply_patch", json!({"patch": patch})),
+            ("glob", json!({"path": "vault", "pattern": "**"})),
+            ("list", json!({"path": "vault"})),
+            ("grep", json!({"path": "vault", "pattern": "marker"})),
+        ] {
+            let handle = if tool == "apply_patch" {
+                let key = env.roots().primary().join("vault/key");
+                let allowed = [("vault/key".into(), key)].into();
+                EnvironmentHandle::new(PatchAccess::new(env.clone(), allowed))
+            } else {
+                EnvironmentHandle::new(env.clone())
+            };
+            let context = ToolContext::new(SystemIdGen.next_id()).with_environment(handle);
+            let result = tools.call(tool, &context, arguments).await;
+            assert!(result.is_error, "{tool}");
+            let text = serde_json::to_string(&result.content).unwrap();
+            assert!(
+                text.contains("is excluded by a .other file"),
+                "{tool}: {text}"
+            );
+        }
+    }
 
     #[test]
     fn the_prompt_date_is_the_clock_time_as_an_http_date() {

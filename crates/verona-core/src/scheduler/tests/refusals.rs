@@ -35,7 +35,7 @@ fn reads(id: &str, text: &str) -> Turn {
 
 /// Asserts that operation `id` was refused before it started: the model read
 /// `text`, and the authorization and the result record `reason` alone.
-fn assert_refused(agent: &AgentLoop, id: OperationId, text: &str, reason: &str) {
+pub(super) fn assert_refused(agent: &AgentLoop, id: OperationId, text: &str, reason: &str) {
     let result = recorded(agent, id);
     assert_eq!(result["is_error"], true, "{result}");
     assert_eq!(result["content"], json!([{"type": "text", "text": text}]));

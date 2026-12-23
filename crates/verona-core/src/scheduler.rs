@@ -66,6 +66,7 @@ use verona_tools::context::{EnvironmentHandle, ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
+use verona_tools_fs::visibility::PathVisibility;
 use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
 use verona_types::{McpDescriptionId, PermissionMode, ToolCallId};
@@ -89,6 +90,11 @@ pub struct SchedulerConfig {
     pub file_tracker: Option<Arc<verona_tools_fs::state::FileStateTracker>>,
     /// Optional local language servers for post-edit diagnostics.
     pub diagnostics: Option<Arc<crate::diagnostics::DiagnosticFeedback>>,
+    /// Which paths the model may see. The scheduler refuses a call that names
+    /// a hidden one before it asks anyone to approve the call (#873), and
+    /// collects no diagnostics for it. Pass the value that the file tools
+    /// have, since each tool also asks its own when it runs.
+    pub visibility: PathVisibility,
     /// Known credentials removed from tool output before storage and projection.
     pub secrets: Arc<verona_telemetry::init::SecretList>,
     /// The layered rules and managed ceiling.
@@ -125,6 +131,7 @@ impl Default for SchedulerConfig {
             approval_shadow: None,
             file_tracker: None,
             diagnostics: None,
+            visibility: PathVisibility::default(),
             secrets: Arc::default(),
             rules: RuleSet::new(),
             skill_grants: verona_skills::grants::Policy::default(),
@@ -1091,14 +1098,10 @@ impl AgentLoop {
         let state = self.session.state();
         let control_revision = state.controls.revision.or(state.session.created_by);
         let refusal = source.refusal();
-        let mut checked = self.checked_arguments(
-            &info,
-            call,
-            matcher,
-            paths.filter(|_| refusal.is_none()),
-            env,
-            mode,
-        );
+        let policy = paths.filter(|_| refusal.is_none());
+        let mut checked = self
+            .checked_arguments(&info, call, matcher, policy, env, mode)
+            .await;
         let diagnostic_paths = self
             .diagnostic_targets(call, checked.access.as_ref(), env, paths, matcher, mode)
             .await;
@@ -1497,16 +1500,18 @@ impl AgentLoop {
         if verona_permissions::paths::resolve(&resolved).ok()?.0 != path {
             return None;
         }
-        let checked = check_argument_path(&read, &mut canonical, paths?, Some(env));
-        let allowed = checked.ok().flatten().filter(|checked| {
-            let decision = matcher.decide(&read, args, mode);
-            decide_paths(matcher, &read, &canonical, Some(checked), decision, mode).effect
-                == Effect::Allow
-        });
-        let readable = match allowed {
-            Some(checked) => feedback.shows(env.roots(), checked).await,
-            None => false,
-        };
+        let allowed =
+            check_argument_path(&read, &mut canonical, paths?, Some(env)).is_ok_and(|checked| {
+                let decision = matcher.decide(&read, args, mode);
+                decide_paths(matcher, &read, &canonical, checked.as_ref(), decision, mode).effect
+                    == Effect::Allow
+            });
+        let visibility = &self.scheduler.visibility;
+        let readable = allowed
+            && visibility
+                .exclusion(env.as_ref(), &resolved, false)
+                .await
+                .is_none();
         Some(DiagnosticTarget {
             named: resolved,
             path,

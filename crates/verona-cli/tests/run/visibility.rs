@@ -1,4 +1,5 @@
-//! `[visibility]` reaches every file tool of a real session (#869).
+//! `[visibility]` reaches every file tool of a real session (#869), and its
+//! scheduler (#873).
 
 use std::fs;
 
@@ -34,9 +35,10 @@ fn reply(calls: &[(&str, Value)]) -> String {
 
 /// The project adds an ignore file, and tries to take the default one off the
 /// list by leaving it out. The person's settings let the tools do anything
-/// else. No tool is left with a filter of its own.
+/// else. The scheduler refuses each call that names a hidden path before its
+/// tool runs, and what the tools list comes from the same filter.
 #[tokio::test]
-async fn every_file_tool_asks_the_filter_that_the_settings_name() {
+async fn every_call_and_listing_goes_by_the_filter_that_the_settings_name() {
     let f = Fixture::new();
     let write = |path: &str, text: &str| {
         let path = f.root.join(path);
@@ -118,6 +120,9 @@ async fn every_file_tool_asks_the_filter_that_the_settings_name() {
         assert_eq!(result["tool_use_id"], format!("call-{index}"));
         let text = result["content"].to_string();
         let expected = if index < refused {
+            // The tool's own refusal does not name the tool.
+            let denied = format!("Permission denied for {tool}: `");
+            assert!(text.contains(&denied), "{tool} {input}: {text}");
             "is excluded by a .veronaignore or .aiexclude file, so the agent may not "
         } else {
             assert!(text.contains("open/file.sym"), "{tool} {input}: {text}");

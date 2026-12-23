@@ -18,7 +18,7 @@ use verona_types::error::ErrorChain;
 pub(super) enum Refusal {
     /// A permission decision: a permission rule, the permission mode, an
     /// approval that was denied or no longer holds, the session controls,
-    /// or the path policy.
+    /// the path policy, or the filter for what the model may see.
     Permission(String),
     /// Any other reason, which no permission changes: an unknown,
     /// unavailable or unloaded tool, arguments that do not match the
