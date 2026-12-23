@@ -1,4 +1,4 @@
-//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1287).
+//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1287, #1294).
 
 pub(crate) mod blocking;
 mod child_tools;
@@ -6,14 +6,15 @@ mod children;
 mod client_tools;
 mod order;
 mod wire;
-pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
+pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus, NewChild};
 pub(crate) use children::{apply_child_profile, child_permission_ceiling, recorded_child_ceiling};
 
 use super::{SessionReader, approvals::Approvals};
 use crate::inputs::Incoming;
 use crate::{
     interrupt::{Steering, SteeringError},
-    r#loop::{AgentLoop, LoopError, LoopSetup, RunOutcome},
+    r#loop::{AgentLoop, LoopError, LoopSetup, RunOutcome, Starting},
+    prepare::RequestPreamble,
     roles::RoleProviders,
     scheduler::SchedulerConfig,
     session::{EventDraft, Session, SessionEnv},
@@ -85,6 +86,7 @@ pub struct EngineBuilder {
     child_limits: ChildLimits,
     child_profiles:
         Option<BTreeMap<verona_commands::agent::AgentName, verona_commands::agent::Agent>>,
+    child_preambles: Option<children::Preambles>,
     store: Arc<ProjectStore>,
     project: SessionProjectAssigned,
     setup: LoopSetup,
@@ -103,7 +105,8 @@ impl EngineBuilder {
     ///
     /// Each new child session starts with a copy of `setup`. Give it the full
     /// preamble even if the engine only resumes a session, which replays the
-    /// one it recorded (#1282).
+    /// one it recorded (#1282). [`Self::child_preambles`] gives a child a
+    /// preamble for its own model instead.
     #[must_use]
     pub fn new(
         store: Arc<ProjectStore>,
@@ -125,6 +128,7 @@ impl EngineBuilder {
             output_contract: None,
             child_limits: ChildLimits::default(),
             child_profiles: None,
+            child_preambles: None,
         }
     }
 
@@ -165,6 +169,27 @@ impl EngineBuilder {
             profiles.entry(agent.name.clone()).or_insert(agent);
         }
         self.child_profiles = Some(profiles);
+        self
+    }
+
+    /// Builds the preamble of each new child for the model that it starts on.
+    /// Without this, a child gets the preamble of the setup, whatever its model
+    /// (#1294).
+    ///
+    /// The engine calls `build` once for each child that it creates, and adds
+    /// what it adds to the setup's preamble. A child that no provider can serve
+    /// yet also gets the preamble of the setup. Return equal preambles for
+    /// children on one model, so that they share a cached prefix. If the setup
+    /// has scope tools, call [`RequestPreamble::declare_scope_tools`].
+    ///
+    /// `build` runs on a blocking thread. Its error is the reason that the
+    /// child could not start.
+    #[must_use]
+    pub fn child_preambles(
+        mut self,
+        build: impl Fn(NewChild<'_>) -> Result<RequestPreamble, ErrorInfo> + Send + Sync + 'static,
+    ) -> Self {
+        self.child_preambles = Some(children::Preambles(Arc::new(build)));
         self
     }
 
@@ -433,7 +458,7 @@ impl Engine {
         // Only the new owner of the on-disk lease may declare another
         // writer's work interrupted. Reconnecting clients never do this.
         crate::recovery::reconcile(&mut session).map_err(run_error)?;
-        let mut agent = self.start(session, client)?;
+        let mut agent = self.start(session, client, None)?;
         if resume {
             record_resume(agent.session_mut(), &command.id)?;
         }
@@ -520,7 +545,7 @@ impl Engine {
         if let Some(child) = child {
             children::receive(&mut session, &child.task)?;
         }
-        let mut agent = self.start(session, client)?;
+        let mut agent = self.start(session, client, child.map(|child| &child.initial))?;
         if let Some(child) = child {
             let session = agent.session_mut();
             session
@@ -548,6 +573,7 @@ impl Engine {
         &self,
         mut session: Session,
         client: Option<LoopSetup>,
+        new_child: Option<&children::InitialTask>,
     ) -> Result<AgentLoop, ErrorInfo> {
         if self.builder.archive {
             session.archive = Some(verona_context::archive::ArchiveTools::new(
@@ -562,16 +588,23 @@ impl Engine {
         {
             setup.config.output_contract = Some(contract.clone());
         }
-        if self.builder.child_profiles.is_some() {
-            child_tools::install(self, &session, &mut setup)?;
-        }
         let config = self.builder.config.as_ref();
-        let mut agent = if let Some(providers) = &self.builder.roles {
-            AgentLoop::start_with_providers(session, setup, config, providers.clone())
+        let starting = if let Some(providers) = &self.builder.roles {
+            Starting::with_providers(session, &setup, config, providers.clone())
         } else {
-            AgentLoop::start_configured(session, setup, config)
+            Starting::configured(session, &setup, config)
         }
         .map_err(run_error)?;
+        if let Some(build) = &self.builder.child_preambles
+            && let Some(task) = new_child
+            && let Some(preamble) = build.for_child(&starting, task)?
+        {
+            setup.preamble = preamble;
+        }
+        if self.builder.child_profiles.is_some() {
+            child_tools::install(self, &starting.session, &mut setup)?;
+        }
+        let mut agent = starting.start(setup).map_err(run_error)?;
         if !self.builder.hooks.is_empty() {
             agent
                 .stage_hooks(self.builder.hooks.clone())
