@@ -1,11 +1,14 @@
 //! A registered command's definition, capability, grant and contract survive in the journal.
 use super::*;
+use verona_catalog::model::Catalog;
 use verona_commands::{
     discover::{LocatedCommand, Origin},
     registry::Registry,
 };
 use verona_core::scheduler::SchedulerConfig;
-use verona_model::{capability::Manual, outcome::ContractResult, refs::ActorRef};
+use verona_model::{
+    capability::Manual, control::GrantEndReason, outcome::ContractResult, refs::ActorRef,
+};
 use verona_permissions::rule::{Layer, Rule, ToolSelector};
 use verona_testkit::scripted::Matcher;
 
@@ -13,6 +16,9 @@ mod decision_evaluation;
 mod telemetry;
 
 const REVIEW: &str = "---\ndescription: Review one branch\nrole: reviewer\ncapabilities: [guide]\ntool_grants: [change]\nresult_contract: {type: object, required: [passed], properties: {passed: {type: boolean}}}\n---\nReview {{ args[0] }}.";
+
+/// A command for the outer model, to invoke while `review` is open.
+const CHECK: &str = "---\ndescription: Check one detail\nrole: main\ntool_grants: [change]\nresult_contract: {type: boolean}\n---\nCheck {{ args[0] }}.";
 
 pub(super) fn registry(definitions: &[(&str, &str)]) -> Registry {
     let mut registry = Registry::new();
@@ -214,8 +220,16 @@ fn scoped_engine(
     outer: &ScriptedProvider,
     reviewer: &ScriptedProvider,
 ) -> verona_core::api::Engine {
-    let mut roles =
-        verona_core::roles::RoleProviders::new(verona_catalog::model::Catalog::default());
+    engine_with_catalog(fixture, outer, reviewer, Catalog::default())
+}
+
+fn engine_with_catalog(
+    fixture: &Fixture,
+    outer: &ScriptedProvider,
+    reviewer: &ScriptedProvider,
+    catalog: Catalog,
+) -> verona_core::api::Engine {
+    let mut roles = verona_core::roles::RoleProviders::new(catalog);
     roles.register("outer", Arc::new(outer.clone()), Credentials::None);
     roles.register("reviewer", Arc::new(reviewer.clone()), Credentials::None);
     let config = verona_config::load::Loader::new()
@@ -224,7 +238,11 @@ fn scoped_engine(
             params={}
             [roles.reviewer]
             params={}
+            [roles.compaction]
+            params={}
             [providers.outer.roles.main]
+            model="outer-model"
+            [providers.outer.roles.compaction]
             model="outer-model"
             [providers.reviewer.roles.reviewer]
             model="review-model"
@@ -239,13 +257,14 @@ fn scoped_engine(
         body: "Follow the durable manual.".into(),
     };
     let mut scheduler = SchedulerConfig::default();
-    scheduler.rules.push(
-        Layer::Session,
-        Rule::allow(ToolSelector::name("scope_finish")),
-    );
+    for name in ["scope_finish", "scope_retry"] {
+        scheduler
+            .rules
+            .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
+    }
     fixture
         .builder_with_manuals(outer.clone(), true, &[manual])
-        .with_commands(registry(&[("review", REVIEW)]))
+        .with_commands(registry(&[("review", REVIEW), ("check", CHECK)]))
         .permissions(scheduler)
         .roles(roles)
         .config(config)
@@ -282,6 +301,199 @@ pub(super) async fn approve_lifecycle(handle: &SessionHandle, expected: &[&str])
             .await
             .expect("record approval");
     }
+}
+
+fn finish(call: &str, structured: &Value) -> Turn {
+    Turn::new().tool_call(call, "scope_finish", json!({ "structured": structured }))
+}
+
+#[tokio::test]
+async fn a_new_command_id_runs_again_and_a_nested_command_returns_to_its_parent() {
+    let fixture = Fixture::new();
+    let outer = ScriptedProvider::new(
+        Script::new()
+            .turn(
+                finish("first-check", &json!(true)).expect(Matcher::contains_text("Check topic.")),
+            )
+            .turn(finish("second-check", &json!(true)))
+            .turn(Turn::new().text("Finished.")),
+    );
+    let reviewer = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().text("The review needs a check."))
+            .turn(Turn::new().text("The review needs another check."))
+            .turn(Turn::new().tool_call("again", "scope_retry", json!({"lessons":"Check first."})))
+            .turn(
+                finish("reviewed", &json!({"passed":true}))
+                    .expect(Matcher::contains_text("Check first.")),
+            ),
+    );
+    let engine = scoped_engine(&fixture, &outer, &reviewer);
+    let handle = engine.open(start()).await.unwrap();
+
+    // The model ends its turn without a finish, so the command stays open.
+    handle
+        .submit(invoke(&handle, "review/1", "review", &["change"]))
+        .await
+        .unwrap();
+    handle.wait_idle().await.unwrap();
+    let state = replayed(&handle).await;
+    let [review] = state.context.stack().unwrap().attempt_ids()[..] else {
+        panic!("the review is the one open attempt");
+    };
+    let [grant] = state.grants.active().collect::<Vec<_>>()[..] else {
+        panic!("the review has the one grant");
+    };
+    assert!(grant.ends_with(review));
+
+    // A finish of the nested command ends its own grant and role alone.
+    let check = invoke(&handle, "check/1", "check", &["change"]);
+    handle.submit(check.clone()).await.unwrap();
+    approve_lifecycle(&handle, &["scope_finish"]).await;
+    handle.wait_idle().await.unwrap();
+    let checked = replayed(&handle).await;
+    assert_eq!(checked.context.stack().unwrap().attempt_ids(), [review]);
+    assert_eq!(checked.grants.active().collect::<Vec<_>>(), [grant]);
+    assert_eq!(outer.canonical_requests().len(), 1);
+    assert_eq!(reviewer.canonical_requests().len(), 2);
+
+    // The same command and arguments under a new id run again. The outer
+    // command then retries itself, which ends its grant.
+    handle
+        .submit(invoke(&handle, "check/2", "check", &["change"]))
+        .await
+        .unwrap();
+    approve_lifecycle(&handle, &["scope_finish", "scope_retry", "scope_finish"]).await;
+    handle.wait_idle().await.unwrap();
+    outer.assert_finished();
+    reviewer.assert_finished();
+    let done = replayed(&handle).await;
+    assert!(done.context.stack().unwrap().is_empty());
+    assert_eq!(done.grants.active().count(), 0);
+    assert_eq!(
+        done.grants.ended(grant.id).unwrap().ended.reason,
+        GrantEndReason::AttemptClosed { attempt_id: review }
+    );
+    let nested: Vec<_> = done
+        .attempts
+        .attempts()
+        .filter(|attempt| attempt.parent_attempt_id == Some(review))
+        .collect();
+    let [first, second] = nested[..] else {
+        panic!("each id opened one nested attempt, not {nested:?}");
+    };
+    assert_ne!(first.scope_id, second.scope_id);
+    let template = |attempt: &verona_model::scope::ScopeAttempt| {
+        let scope = done.scopes.get(attempt.scope_id).unwrap();
+        scope.template_ref().unwrap()
+    };
+    assert_eq!(template(first), template(second));
+    let retried = done.attempts.get(review).unwrap();
+    let retry = done
+        .attempts
+        .attempts()
+        .find(|attempt| attempt.retry_of == Some(review))
+        .unwrap();
+    assert_eq!(retry.scope_id, retried.scope_id);
+
+    // The first id again adds nothing, even after the later work.
+    let head = handle.reader().head().unwrap();
+    handle.submit(check).await.unwrap();
+    handle.wait_idle().await.unwrap();
+    assert_eq!(handle.reader().head().unwrap(), head);
+    assert_eq!(outer.canonical_requests().len(), 3);
+    assert_eq!(reviewer.canonical_requests().len(), 4);
+    for (provider, model) in [(&outer, "outer-model"), (&reviewer, "review-model")] {
+        let requests = provider.canonical_requests();
+        assert!(requests.iter().all(|r| r.model.as_str() == model));
+    }
+}
+
+/// How many times each request shows the manual and the result contract that
+/// `review` opens with.
+fn opened_with(provider: &ScriptedProvider) -> Vec<[usize; 2]> {
+    let requests = provider.canonical_requests();
+    let shown = requests.iter().map(|request| {
+        let items = serde_json::to_string(&request.items).unwrap();
+        ["Follow the durable manual.", "must match this JSON Schema"]
+            .map(|text| items.matches(text).count())
+    });
+    shown.collect()
+}
+
+#[tokio::test]
+async fn a_retried_command_starts_with_its_manual_and_contract() {
+    let fixture = Fixture::new();
+    let retry = |call| {
+        Turn::new()
+            .expect(Matcher::contains_text("Review topic."))
+            .tool_call(call, "scope_retry", json!({}))
+    };
+    let outer = ScriptedProvider::new(Script::new().turn(Turn::new().text("Finished.")));
+    let reviewer = ScriptedProvider::new(
+        Script::new()
+            .turn(retry("first"))
+            // A retry of a retry starts the same way.
+            .turn(retry("second"))
+            .turn(finish("reviewed", &json!({"passed":true}))),
+    );
+    let engine = scoped_engine(&fixture, &outer, &reviewer);
+    let handle = engine.open(start()).await.unwrap();
+    handle
+        .submit(invoke(&handle, "review/1", "review", &[]))
+        .await
+        .unwrap();
+    approve_lifecycle(&handle, &["scope_retry", "scope_retry", "scope_finish"]).await;
+    handle.wait_idle().await.unwrap();
+    reviewer.assert_finished();
+    outer.assert_finished();
+    assert_eq!(opened_with(&reviewer), [[1, 1]; 3]);
+    assert_eq!(opened_with(&outer), [[0, 0]]);
+}
+
+#[tokio::test]
+async fn a_command_retried_after_a_compaction_starts_with_its_manual_and_contract() {
+    let fixture = Fixture::new();
+    let outer = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().text("Summary of the review so far."))
+            .turn(Turn::new().text("Finished.")),
+    );
+    let reviewer = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().text("finding ".repeat(60_000)))
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text("Summary of the review so far."))
+                    .tool_call("again", "scope_retry", json!({})),
+            )
+            .turn(finish("reviewed", &json!({"passed":true}))),
+    );
+    let limits =
+        |input| json!({"tool_call":true,"limit":{"context":240_000,"input":input,"output":4096}});
+    let catalog = verona_catalog::snapshot::from_models_dev_value(
+        json!({
+            "outer":{"models":{"outer-model":limits(200_000)}},
+            "reviewer":{"models":{"review-model":limits(20_000)}},
+        }),
+        None,
+    )
+    .unwrap();
+    let engine = engine_with_catalog(&fixture, &outer, &reviewer, catalog);
+    let handle = engine.open(start()).await.unwrap();
+    handle
+        .submit(invoke(&handle, "review/1", "review", &[]))
+        .await
+        .unwrap();
+    handle.wait_idle().await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    approve_lifecycle(&handle, &["scope_retry", "scope_finish"]).await;
+    handle.wait_idle().await.unwrap();
+    reviewer.assert_finished();
+    outer.assert_finished();
+    // The summary replaces what the command opened with, and the retry
+    // brings it back.
+    assert_eq!(opened_with(&reviewer), [[1, 1], [0, 0], [1, 1]]);
 }
 
 #[tokio::test]

@@ -8,10 +8,11 @@ use std::collections::BTreeMap;
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
 use verona_model::entry::EntryBody;
-use verona_model::id::{AttemptId, ProtocolGroupId};
+use verona_model::id::{AttemptId, ObjectRef, ProtocolGroupId};
 use verona_model::refs::{EventRef, SourceRef};
 use verona_model::retry::{EarlierClosure, Retry, RetryPlacement, retry};
-use verona_model::scope::ClosureDisposition;
+use verona_model::rewind::copy_of;
+use verona_model::scope::{ClosureDisposition, ScopeAttempt};
 use verona_model::transition::{ContextTransition, LifecycleDecision, NewEntry, TransitionError};
 use verona_tools::result::ToolResult;
 
@@ -35,6 +36,47 @@ pub(super) fn handles(s: &Session) -> BTreeMap<String, AttemptId> {
         next = revision.previous_head;
     }
     handles
+}
+
+/// Copies of what the scope opened with beside its goal: its manuals and, for
+/// a command, the message that states its result contract (spec 11.4). They
+/// lie in the first attempt's region, which has left the context or leaves
+/// with this retry, so the new attempt starts with its own.
+fn opening_material(
+    s: &Session,
+    attempt: &ScopeAttempt,
+    contract: Option<ObjectRef>,
+) -> Vec<NewEntry> {
+    let state = s.state();
+    let mut first = attempt;
+    while let Some(earlier) = first
+        .retry_of
+        .or(first.continues)
+        .and_then(|id| state.attempts.get(id))
+    {
+        first = earlier;
+    }
+    // A fold's attempt never opened, and what it adds belongs to the parent.
+    if first.opened_by.is_none() {
+        return Vec::new();
+    }
+    state
+        .context
+        .revision(first.started_revision_id)
+        .into_iter()
+        .flat_map(|opening| &opening.added)
+        .filter_map(|id| state.context.tree_containing(*id)?.get(*id))
+        .filter(|entry| match &entry.body {
+            EntryBody::Capability { .. } => true,
+            EntryBody::Content { source_refs, .. } => {
+                contract.is_some_and(|object| source_refs.contains(&SourceRef::Object { object }))
+            }
+            EntryBody::ScopeOpen { .. }
+            | EntryBody::ScopeSuccession { .. }
+            | EntryBody::ScopeResult { .. } => false,
+        })
+        .map(|entry| copy_of(s.id(), entry, s.next_id()))
+        .collect()
 }
 
 impl ScopeCall<'_> {
@@ -141,7 +183,7 @@ impl ScopeCall<'_> {
                 marker_id: s.next_id(),
                 acknowledgment: Some(opening),
                 lessons,
-                initial: Vec::new(),
+                initial: opening_material(s, attempt, scope.outcome_contract_ref()),
                 decision,
                 trigger: None,
                 cost: None,

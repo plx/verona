@@ -30,7 +30,7 @@ fn install_skill(f: &Fixture, extra: usize, metadata: &str) -> Discovery {
 
 fn permissions() -> SchedulerConfig {
     let mut config = SchedulerConfig::default();
-    for name in ["scope_enter", "scope_finish"] {
+    for name in ["scope_enter", "scope_finish", "scope_retry"] {
         config
             .rules
             .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
@@ -123,6 +123,36 @@ async fn scoped_skill_body_leaves_context_with_its_attempt() {
     assert_eq!(plain - short, EXTRA.len() * 256);
     assert_eq!(small_scope, scoped);
     assert!(scoped < plain);
+}
+
+#[tokio::test]
+async fn a_retried_scope_loads_its_skill_again() {
+    let f = Fixture::new();
+    let skills = install(&f, 0);
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(enter("guide"))
+            .turn(Turn::new().tool_call("again", "scope_retry", json!({})))
+            .turn(finish())
+            .turn(Turn::new().text("Done.")),
+    );
+    let engine = f
+        .builder_with_catalog(provider.clone(), true, &[], Some(&skills))
+        .permissions(permissions())
+        .interactive_approvals()
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    approve_lifecycle(&handle, &["scope_enter", "scope_retry", "scope_finish"]).await;
+    handle.wait_idle().await.unwrap();
+    provider.assert_finished();
+    let has_body = Matcher::contains_text(MARKER);
+    let sent: Vec<_> = provider
+        .canonical_requests()
+        .iter()
+        .map(|request| has_body.matches(request))
+        .collect();
+    assert_eq!(sent, [false, true, true, false]);
 }
 
 #[tokio::test]
