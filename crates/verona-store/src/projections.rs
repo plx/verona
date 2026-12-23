@@ -487,8 +487,9 @@ pub fn open_read_only(path: &Path, options: &StoreOptions) -> Result<Connection,
 }
 
 /// As [`open_read_only`], for a session database that a scan of the project
-/// found. Returns `None` if no session was ever created in it, for example
-/// because the process that was creating one was killed (see
+/// found, or for the project's catalog. Returns `None` if no session was ever
+/// created in it, or nothing was ever indexed in the catalog, for example
+/// because the process that was creating the database was killed (see
 /// [`crate::schema`]).
 ///
 /// # Errors

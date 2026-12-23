@@ -24,7 +24,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Open a session database that a scan found (`ProjectStore::session_ids`)
   with `open_if_created`, and pass over it on `None`. Decide nowhere else
   whether a file holds a session. Never migrate or delete the file: another
-  process may be creating the session.
+  process may be creating the session. A read-only command opens the catalog
+  in the same way.
+- Migrate a database with `schema::migrate`, never with
+  `Migrations::to_latest` alone. Two processes can open one database at once,
+  and only `migrate` reads the version under the write lock.
 - Keep the `Payload` matches in `ModelIndexer::facts` and `index_event`
   exhaustive. Explain why an event adds no catalog fact or search record.
 - Hold a `rusqlite` or `rusqlite_migration` error in a `ForeignError`
