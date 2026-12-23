@@ -23,11 +23,10 @@
 //!   byte order mark and line-ending style. Text the model sends with `\n`
 //!   line endings is converted to the file's style. A new file is written as
 //!   UTF-8, exactly as given.
-//! - **The agent ignore file is off limits.** A tool refuses to create,
-//!   change or delete a path when the agent ignore file excludes any hop of
-//!   its symbolic-link resolution, with
-//!   [`PathVisibility::refuse`]. No permission rule or approval
-//!   lifts the refusal (#745).
+//! - **What the model may not see is off limits.** A tool refuses to create,
+//!   change or delete a path that is hidden at any hop of its symbolic-link
+//!   resolution, with [`PathVisibility::refuse`]. No permission rule or
+//!   approval lifts the refusal (#745).
 //! - **Writes are atomic.** Every write goes through
 //!   [`Environment::write_atomic`], so a reader sees the old contents or the
 //!   new, never a mix.

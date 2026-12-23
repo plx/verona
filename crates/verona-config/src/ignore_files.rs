@@ -23,6 +23,9 @@
 //! Each file on a list counts by itself. A path is hidden, or left out, when
 //! any one of them says so, so a file that a checkout adds cannot take back
 //! what another one excludes.
+//!
+//! A layer lists at most 16 files. The tools name each file to the model in
+//! every request, and a checkout that nobody trusts can list some.
 
 use serde::Deserialize;
 use verona_types::IgnoreFileName;
@@ -30,12 +33,37 @@ use verona_types::IgnoreFileName;
 use crate::load::{Config, ConfigError, is_host_layer};
 use crate::schema::{CHECKPOINTS, SectionSpec, VISIBILITY};
 
+/// The most files that one layer can list.
+const MAX_FILES: usize = 16;
+
 /// What one layer sets in either section.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Lists {
-    ignore_files: Option<Vec<IgnoreFileName>>,
+    ignore_files: Option<Files>,
 }
+
+/// The files that one layer lists, at most [`MAX_FILES`].
+#[derive(Deserialize)]
+#[serde(try_from = "Vec<IgnoreFileName>")]
+struct Files(Vec<IgnoreFileName>);
+
+impl TryFrom<Vec<IgnoreFileName>> for Files {
+    type Error = TooManyFiles;
+
+    fn try_from(names: Vec<IgnoreFileName>) -> Result<Self, Self::Error> {
+        if names.len() <= MAX_FILES {
+            Ok(Self(names))
+        } else {
+            Err(TooManyFiles(names.len()))
+        }
+    }
+}
+
+/// A list with more than [`MAX_FILES`] files.
+#[derive(Debug, thiserror::Error)]
+#[error("{0} ignore files are too many: list at most {MAX_FILES}")]
+struct TooManyFiles(usize);
 
 /// The ignore files that hide paths from the model, from `[visibility]`.
 ///
@@ -54,7 +82,7 @@ struct Lists {
 /// # Errors
 ///
 /// [`ConfigError::Invalid`] for an unknown key in the section, or a value
-/// that is not a list of file names, in any layer.
+/// that is not a list of at most 16 file names, in any layer.
 pub fn visibility(config: &Config) -> Result<Vec<IgnoreFileName>, ConfigError> {
     list(config, &VISIBILITY)
 }
@@ -80,7 +108,7 @@ fn list(
         // and not a higher one that sets the same key.
         let alone = Config::from_layers(config.schema().clone(), vec![layer.clone()])?;
         let Some(Lists {
-            ignore_files: Some(names),
+            ignore_files: Some(Files(names)),
         }) = alone.section(section)?
         else {
             continue;
@@ -162,6 +190,22 @@ mod tests {
         for own in [Layer::Personal, Layer::Env, Layer::Flags] {
             assert_lists(&[project, (own, "[]")], &[]);
         }
+    }
+
+    #[test]
+    fn a_layer_lists_a_bounded_number_of_files() {
+        let list = |count: usize| {
+            let names: Vec<_> = (0..count).map(|n| format!("'.ignore-{n}'")).collect();
+            format!("[{}]", names.join(", "))
+        };
+        let most = read(&[(Layer::Project, &list(MAX_FILES))]).expect("valid");
+        assert_eq!(most.map(|files| files.len()), [MAX_FILES + 1; 2]);
+        let error = read(&[(Layer::Project, &list(MAX_FILES + 1))]).expect_err("refused");
+        assert_eq!(
+            error.to_string(),
+            "project.toml:2:1 (project layer): key `visibility.ignore_files`: 17 ignore files are \
+             too many: list at most 16"
+        );
     }
 
     #[test]

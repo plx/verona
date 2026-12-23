@@ -21,12 +21,11 @@
 //! Raster images return a bounded native image preview (#201). PDFs can be
 //! read by page and Jupyter notebooks by cell (#227).
 //!
-//! A path that the agent ignore file excludes is refused as soon as it is
-//! resolved, through [`PathVisibility::refuse`], so the refusal
-//! does not reveal whether the file exists. The same check covers every hop
-//! of symbolic-link resolution, so a link that leads to an excluded file, or
-//! through one, is refused too. A missing file's suggestions leave excluded
-//! files out (#745).
+//! A path that the model may not see is refused as soon as it is resolved,
+//! through [`PathVisibility::refuse`], so the refusal does not reveal whether
+//! the file exists. The same check covers every hop of symbolic-link
+//! resolution, so a link that leads to a hidden file, or through one, is
+//! refused too. A missing file's suggestions leave hidden files out (#745).
 //!
 //! The tool expects the call's environment to be an
 //! `Arc<dyn verona_exec::env::Environment>`, wrapped in an

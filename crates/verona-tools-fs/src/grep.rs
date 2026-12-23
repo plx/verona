@@ -213,8 +213,8 @@ fn describe(config: &GrepConfig) -> String {
 Use this instead of running grep or rg in the shell.
 
 Searches every file under `path` (default: the workspace root), skipping files excluded by \
-.gitignore, .ignore or the agent ignore file, hidden files, and binary files. Files are \
-searched in path order.
+.gitignore or .ignore, hidden files, and binary files. Files that you may not see are left out, \
+and a notice says how many entries that was. Files are searched in path order.
 
 Output modes (`output_mode`):
 - files_with_matches (default): the paths of files that contain a match.
@@ -1834,7 +1834,7 @@ mod tests {
         .await;
         assert_eq!(out, "src/lib.rs");
 
-        // The agent ignore file is a hard boundary, which a glob that
+        // What the model may not see is a hard boundary, which a glob that
         // names the excluded files does not cross. The notice is the same
         // whatever the glob names.
         for glob in ["*.txt", "secrets/**", "**/key.txt", "nothing"] {

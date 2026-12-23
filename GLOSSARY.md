@@ -885,8 +885,8 @@ defined once, in its module docs.
   environment handle, tool timeouts, validation and repair, inline limit.
 - [`verona-tools-fs`](crates/verona-tools-fs/GLOSSARY.md): file state
   tracker, read before write, file snapshot, text format, dominant line
-  ending, binary, not editable, agent-ignored, near match, structural
-  pattern, file watch.
+  ending, binary, not editable, ignored and excluded, near match,
+  structural pattern, file watch.
 - [`verona-tools-patch`](crates/verona-tools-patch/GLOSSARY.md): patch,
   hunk, environment ID line, planned path, patch access, change and
   failure, context match, preferred line ending, edit style.
@@ -910,8 +910,8 @@ defined once, in its module docs.
   checkpoint, checkpoint database, tree, covered, skipped and excluded
   files, workspace evidence, session worktree, Git summary.
 - [`verona-config`](crates/verona-config/GLOSSARY.md): layer, provenance,
-  key path, section, profile, workspace trust, storage roots, project
-  identity, project source, project root.
+  key path, section, ignore file list, profile, workspace trust, storage
+  roots, project identity, project source, project root.
 - [`verona-mcp`](crates/verona-mcp/GLOSSARY.md): server name, declaration
   and discovery, tool filter, endpoint, source, health and lifecycle,
   catalogue snapshot, description cap and id, deferred tools, resource

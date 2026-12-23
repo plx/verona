@@ -30,8 +30,8 @@
 //! left. If any fails, [`apply_edits`] returns the failure and the tools
 //! write nothing.
 //!
-//! Like the write tool, both refuse a path when the agent ignore file
-//! excludes any hop of its symbolic-link resolution (#745).
+//! Like the write tool, both refuse a path that the model may not see at any
+//! hop of its symbolic-link resolution (#745).
 
 use std::borrow::Cow;
 use std::fmt;

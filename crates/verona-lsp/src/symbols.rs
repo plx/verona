@@ -12,6 +12,7 @@ mod query;
 use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -95,13 +96,14 @@ impl AuthorizedFile {
 #[derive(Debug)]
 pub struct SymbolTool {
     root: PathBuf,
-    seen: Seen,
+    seen: Arc<Seen>,
     description: String,
     manager: Mutex<Manager>,
 }
 
-/// What the model may see of the workspace.
-#[derive(Debug)]
+/// What the model may see of the workspace. Its answers read the local disk, so
+/// ask for them through [`off_runtime`].
+#[derive(Clone, Debug)]
 struct Seen {
     visibility: PathVisibility,
     roots: Roots,
@@ -179,14 +181,27 @@ impl Arguments {
     }
 }
 
-struct Scope<'a> {
-    root: &'a Path,
-    file: &'a Path,
-    seen: &'a Seen,
-    filter: &'a dyn ReadPathFilter,
+/// Where one query may lead. Clones share the filters.
+#[derive(Clone)]
+struct Scope {
+    root: PathBuf,
+    file: PathBuf,
+    seen: Arc<Seen>,
+    filter: Arc<dyn ReadPathFilter>,
 }
 
-impl Scope<'_> {
+impl Scope {
+    /// Builds a result from what the server returned. Each location in it can
+    /// make [`visible`](Self::visible) follow links and read ignore files, so
+    /// this runs off the async runtime.
+    async fn project<T: Send + 'static>(
+        &self,
+        build: impl FnOnce(&Self) -> Result<T, ToolError> + Send + 'static,
+    ) -> Result<T, ToolError> {
+        let scope = self.clone();
+        off_runtime(move || build(&scope)).await?
+    }
+
     fn visible(&self, uri: &Uri) -> Option<String> {
         let url = url::Url::parse(uri.as_str()).ok()?;
         if url.scheme() != "file"
@@ -197,9 +212,9 @@ impl Scope<'_> {
             return None;
         }
         let path = url.to_file_path().ok()?;
-        path.strip_prefix(self.root).ok()?;
+        path.strip_prefix(&self.root).ok()?;
         let real = path.canonicalize().ok()?;
-        let relative = real.strip_prefix(self.root).ok()?;
+        let relative = real.strip_prefix(&self.root).ok()?;
         if (path != self.file || real != self.file)
             && (!self.filter.allows(&path) || !self.filter.allows(&real))
         {
@@ -241,7 +256,7 @@ impl SymbolTool {
         };
         Ok(Self {
             root,
-            seen,
+            seen: Arc::new(seen),
             description: String::new(),
             manager,
         }
@@ -256,7 +271,7 @@ impl SymbolTool {
             Some(note) => format!("{DESCRIPTION} {note} Results leave them out."),
             None => DESCRIPTION.to_owned(),
         };
-        self.seen.visibility = visibility;
+        Arc::make_mut(&mut self.seen).visibility = visibility;
         self
     }
 
@@ -276,7 +291,8 @@ impl SymbolTool {
         if !approved.starts_with(&self.root) {
             return Err(denied());
         }
-        if let Some(exclusion) = self.seen.exclusion(checked) {
+        let (seen, file) = (Arc::clone(&self.seen), checked.clone());
+        if let Some(exclusion) = off_runtime(move || seen.exclusion(&file)).await? {
             let (shown, access) = (args.path.display().to_string(), AgentAccess::Read);
             return Err(self
                 .seen
@@ -295,10 +311,10 @@ impl SymbolTool {
             return Err(denied());
         }
         let scope = Scope {
-            root: &self.root,
-            file: approved,
-            seen: &self.seen,
-            filter: filter.as_ref(),
+            root: self.root.clone(),
+            file: approved.to_path_buf(),
+            seen: Arc::clone(&self.seen),
+            filter,
         };
         let uri = manager
             .synchronize(approved, text.clone())
@@ -330,6 +346,15 @@ impl Drop for OpenBuffer<'_> {
     fn drop(&mut self) {
         let _ = self.manager.close(self.path);
     }
+}
+
+/// Runs work that reads the local disk off the async runtime.
+async fn off_runtime<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ToolError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|panicked| ToolError::failed_with_cause("The query failed.", panicked))
 }
 
 // The model learns which of the cases it met. The operating system's reason
@@ -419,7 +444,7 @@ impl Tool for SymbolTool {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use std::{fs, os::unix::fs::symlink, sync::Arc};
+    use std::{fs, os::unix::fs::symlink};
 
     use verona_tools::context::{EnvironmentHandle, test_operation_id};
 

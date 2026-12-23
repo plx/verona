@@ -1099,8 +1099,9 @@ impl AgentLoop {
             env,
             mode,
         );
-        let diagnostic_paths =
-            self.diagnostic_targets(call, checked.access.as_ref(), env, paths, matcher, mode);
+        let diagnostic_paths = self
+            .diagnostic_targets(call, checked.access.as_ref(), env, paths, matcher, mode)
+            .await;
         checked.denied = self.tool_denial(
             invocation,
             &call.name,
@@ -1437,7 +1438,7 @@ impl AgentLoop {
         }
     }
 
-    fn diagnostic_targets(
+    async fn diagnostic_targets(
         &self,
         call: &ToolCallBlock,
         access: Option<&verona_tools_patch::tool::PatchAccess>,
@@ -1449,15 +1450,14 @@ impl AgentLoop {
         if self.scheduler.diagnostics.is_none() {
             return Vec::new();
         }
-        let diagnose = |args: &Value| self.diagnostic_path(args, env, paths, matcher, mode);
         if let Some(patch) = access {
-            patch
-                .targets()
-                .filter_map(|(given, authorized)| {
-                    let target = diagnose(&serde_json::json!({"path":given}))?;
-                    (target.path == authorized.as_path()).then_some(target)
-                })
-                .collect()
+            let mut targets = Vec::new();
+            for (given, authorized) in patch.targets() {
+                let args = serde_json::json!({"path":given});
+                let target = self.diagnostic_path(&args, env, paths, matcher, mode).await;
+                targets.extend(target.filter(|target| target.path == authorized.as_path()));
+            }
+            targets
         } else if matches!(
             call.name.as_str(),
             "write" | "edit" | "multi_edit" | crate::diagnostics::TOOL
@@ -1467,13 +1467,16 @@ impl AgentLoop {
             .get(&call.name)
             .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
         {
-            diagnose(&call.arguments).into_iter().collect()
+            self.diagnostic_path(&call.arguments, env, paths, matcher, mode)
+                .await
+                .into_iter()
+                .collect()
         } else {
             Vec::new()
         }
     }
 
-    fn diagnostic_path(
+    async fn diagnostic_path(
         &self,
         args: &Value,
         env: Option<&SharedEnvironment>,
@@ -1494,13 +1497,16 @@ impl AgentLoop {
         if verona_permissions::paths::resolve(&resolved).ok()?.0 != path {
             return None;
         }
-        let readable =
-            check_argument_path(&read, &mut canonical, paths?, Some(env)).is_ok_and(|checked| {
-                let decision = matcher.decide(&read, args, mode);
-                decide_paths(matcher, &read, &canonical, checked.as_ref(), decision, mode).effect
-                    == Effect::Allow
-                    && checked.is_some_and(|checked| feedback.shows(env.roots(), &checked))
-            });
+        let checked = check_argument_path(&read, &mut canonical, paths?, Some(env));
+        let allowed = checked.ok().flatten().filter(|checked| {
+            let decision = matcher.decide(&read, args, mode);
+            decide_paths(matcher, &read, &canonical, Some(checked), decision, mode).effect
+                == Effect::Allow
+        });
+        let readable = match allowed {
+            Some(checked) => feedback.shows(env.roots(), checked).await,
+            None => false,
+        };
         Some(DiagnosticTarget {
             named: resolved,
             path,

@@ -169,7 +169,8 @@ either alternative, and `[abc]` matches one character from a set. So `*.rs` find
 in `path`, and `**/*.rs` finds them at any depth.
 
 Files excluded by .gitignore or .ignore files, and hidden files, are skipped unless \
-`include_ignored` is true. Files excluded by the agent ignore file are always skipped.
+`include_ignored` is true. Files that you may not see are always left out, and a notice \
+says how many entries that was.
 
 Returns matching file paths relative to the workspace root, sorted by path, or most recently \
 modified first with `sort: \"modified\"`. At most `limit` paths are returned; when more match, the \
@@ -603,7 +604,7 @@ pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<Pat
 pub(crate) fn excluded_schema() -> Value {
     json!({
         "type": "integer",
-        "description": "How many entries of the directories visited were left out because an ignore file keeps them from you, whatever the call searched for. A directory counts as one.",
+        "description": "How many entries of the directories visited were left out because you may not see them, whatever the call searched for. A directory counts as one.",
     })
 }
 

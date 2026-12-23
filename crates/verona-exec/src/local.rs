@@ -919,6 +919,10 @@ mod tests {
         // The same with a file that does not exist yet.
         symlink(outside.join("new-back"), work.join("new-chain")).unwrap();
         symlink(work.join("new.txt"), outside.join("new-back")).unwrap();
+        // A link inside the roots to a directory outside, which the rest of
+        // the path climbs out of again.
+        symlink(&outside, work.join("out")).unwrap();
+        symlink("out/../work/file.txt", work.join("climb")).unwrap();
         let env = LocalEnvironment::new(&work).unwrap();
         let left = |result: EnvResult<()>, at: &str| {
             let at = std::fs::canonicalize(&outside).unwrap().join(at);
@@ -933,6 +937,8 @@ mod tests {
         assert!(left(env.remove_file(chain).await, "back"));
         let new = Path::new("new-chain");
         assert!(left(env.write_atomic(new, b"x").await, "new-back"));
+        assert!(std::fs::read(work.join("climb")).is_ok());
+        assert!(left(env.read(Path::new("climb")).await.map(drop), ""));
         assert_eq!(std::fs::read(work.join("file.txt")).unwrap(), b"kept");
         assert!(!work.join("new.txt").exists());
     }

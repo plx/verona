@@ -8,6 +8,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
+    thread::{self, ThreadId},
     time::Duration,
 };
 use verona_lsp::{
@@ -24,10 +25,13 @@ use verona_tools::{
     result::{ToolError, ToolResult},
 };
 
+/// Allows every file but `denied.sym`, and is never asked on the thread that
+/// made it, which runs the async runtime.
 #[derive(Debug)]
-struct Filter;
+struct Filter(ThreadId);
 impl ReadPathFilter for Filter {
     fn allows(&self, path: &Path) -> bool {
+        assert_ne!(thread::current().id(), self.0, "on a runtime worker");
         !path.ends_with("denied.sym")
     }
 }
@@ -75,7 +79,7 @@ impl Fixture {
             .expect("authorized source");
         let ctx = ToolContext::new(test_operation_id(1))
             .with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)))
-            .with_read_filter(Arc::new(Filter));
+            .with_read_filter(Arc::new(Filter(thread::current().id())));
         Self {
             root,
             tools,
@@ -494,7 +498,7 @@ async fn cancelling_a_pending_symbol_request_notifies_the_server_and_releases_th
     f.signal("request-cancelled").await;
     let next = ToolContext::new(test_operation_id(1))
         .with_environment(f.ctx.environment().unwrap().clone())
-        .with_read_filter(Arc::new(Filter));
+        .with_read_filter(Arc::new(Filter(thread::current().id())));
     f.tools
         .try_call(
             NAME,

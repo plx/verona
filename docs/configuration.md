@@ -211,7 +211,7 @@ personal file for that project. `verona config show` and
 not the combined list.
 
 A name is one plain file name of at most 64 ASCII letters, digits, `.`, `_`
-and `-`, without a directory.
+and `-`, without a directory. Each setting lists at most 16 names.
 
 ### Provider endpoints
 

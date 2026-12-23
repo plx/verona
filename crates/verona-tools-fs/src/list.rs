@@ -142,7 +142,8 @@ comes right before its contents. Directories end in `/` and symbolic links in `@
 deepest level are shown but not expanded.
 
 Hidden entries and entries excluded by .gitignore or .ignore files are skipped unless \
-`include_ignored` is true. Entries excluded by the agent ignore file are always skipped.
+`include_ignored` is true. Entries that you may not see are always left out, and a notice \
+says how many.
 
 At most `limit` entries are returned. When there are more, shallower entries are kept first and the \
 result names the directories whose entries were left out; list one of those directories to see them. \

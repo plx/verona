@@ -139,12 +139,19 @@ impl DiagnosticFeedback {
     }
 
     /// Whether the model may see the file at `checked`, under every name it
-    /// has on the way. This reads ignore files.
-    pub(crate) fn shows(&self, roots: &Roots, checked: &CheckedPath) -> bool {
-        let route = checked.route().iter().map(PathBuf::as_path);
-        self.visibility
-            .exclusion_of(roots, route.chain([checked.canonical()]))
-            .is_none()
+    /// has on the way.
+    pub(crate) async fn shows(&self, roots: &Roots, checked: CheckedPath) -> bool {
+        let (visibility, roots) = (self.visibility.clone(), roots.clone());
+        // The filter reads ignore files.
+        tokio::task::spawn_blocking(move || {
+            let route = checked.route().iter().map(PathBuf::as_path);
+            let hidden = visibility.exclusion_of(&roots, route.chain([checked.canonical()]));
+            hidden.is_none()
+        })
+        .await
+        // The check itself failed, which only a panic does, so do not read
+        // the file.
+        .unwrap_or(false)
     }
 
     pub(crate) async fn before(&self, path: PathBuf) -> Option<Baseline> {
