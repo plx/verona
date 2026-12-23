@@ -410,14 +410,15 @@ pub(crate) mod tests {
         }
     }
 
+    /// That holds for a search rule. An ignore file that hides paths must be
+    /// valid as a whole (`visibility::tests`).
     #[tokio::test]
     async fn a_valid_pattern_beside_an_invalid_one_applies() {
         let dir = Workspace::new();
         dir.write(".ignore", "{a,b\nok.txt\n");
-        dir.write(".veronaignore", "{a,b\nkey.txt\n");
         dir.write("ok.txt", "");
-        dir.write("key.txt", "");
-        let expected = [("ok.txt", Status::Ignored), ("key.txt", Status::Hidden)];
+        dir.write("other.txt", "");
+        let expected = [("ok.txt", Status::Ignored), ("other.txt", Status::Included)];
         assert_statuses(&hermetic(), &PathVisibility::default(), &dir, &expected).await;
     }
 }

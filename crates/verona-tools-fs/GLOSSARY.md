@@ -42,6 +42,12 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   tool and `apply_patch` refuse it with `PathVisibility::refuse`
   (`crates/verona-tools-fs/src/visibility.rs`), in an environment with host
   files. `AgentExclusion` says which name of the path is excluded.
+- **Unreadable ignore file**: an agent ignore file that is there and cannot
+  be read as a whole: one without read permission, a directory in its place, a
+  link that leads to no file, or a file with a line that is not UTF-8 or not a
+  valid pattern. It might hide anything in its directory and below, so a path
+  there is refused as `AgentExclusion::UnreadableFile`, and a walk that comes
+  to one leaves out that directory's contents.
 - **Near match**: `NearMatch` (`crates/verona-tools-fs/src/edit.rs`), why an
   `old_string` matched nowhere: it carries the read tool's line-number
   prefixes, or differs only in indentation and trailing whitespace.

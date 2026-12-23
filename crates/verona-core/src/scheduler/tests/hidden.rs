@@ -1,5 +1,6 @@
 //! A call that names a path the model may not see is refused before anyone is
-//! asked to approve it (#873).
+//! asked to approve it (#873). So is one on a path that an unreadable ignore
+//! file might hide (#1295).
 
 use std::collections::BTreeMap;
 
@@ -165,13 +166,11 @@ async fn own_refusal(agent: &AgentLoop, tool: &str, arguments: &Value) -> String
     reason.to_owned()
 }
 
-/// Whatever the permission rules say, each tool's own refusal comes before
-/// the question.
-#[tokio::test]
-async fn no_one_is_asked_about_a_hidden_path() {
-    let dir = workspace();
+/// One call by each tool on `vault/key.txt` or on `vault`, in two responses
+/// that do not mix the ways to edit.
+fn calls_in_the_vault() -> [Vec<(&'static str, Value)>; 2] {
     let key = "vault/key.txt";
-    let calls = [
+    let calls = vec![
         ("read", json!({"path": key})),
         ("view_image", json!({"path": key})),
         ("glob", json!({"path": "vault", "pattern": "**"})),
@@ -195,32 +194,81 @@ async fn no_one_is_asked_about_a_hidden_path() {
         ("lsp", json!({"path": key, "operation": "document_symbols"})),
         ("lsp_diagnostics", json!({"path": key})),
     ];
-    let patches = [(
+    let patches = vec![(
         "apply_patch",
         patch("*** Update File: vault/key.txt\n@@\n-marker\n+new"),
     )];
+    [calls, patches]
+}
+
+/// Whatever the permission rules say, each tool's own refusal comes before
+/// the question. Every refusal holds `expected`.
+async fn assert_no_one_is_asked(root: &Path, expected: &str) {
     for effect in [Effect::Ask, Effect::Allow, Effect::Deny] {
-        for calls in [&calls[..], &patches] {
+        for calls in calls_in_the_vault() {
             let rule = Rule::new(effect, ToolSelector::glob("*"));
             let visibility = PathVisibility::default();
             let (agent, operations, asked) =
-                run(dir.path(), calls, visibility, Some(rule), Person::default()).await;
+                run(root, &calls, visibility, Some(rule), Person::default()).await;
             assert_eq!(asked, [""; 0], "{effect:?}");
-            for (id, (tool, arguments)) in operations.iter().zip(calls) {
+            for (id, (tool, arguments)) in operations.iter().zip(&calls) {
                 let reason = if tool.starts_with("lsp") {
                     // The language tools take only what the scheduler
                     // authorized, and read the file as `read` does.
-                    own_refusal(&agent, "read", &json!({"path": key})).await
+                    own_refusal(&agent, "read", &json!({"path": "vault/key.txt"})).await
                 } else {
                     own_refusal(&agent, tool, arguments).await
                 };
+                assert!(reason.contains(expected), "{tool}: {reason}");
                 let text = format!("Permission denied for {tool}: {reason}");
                 assert_refused(&agent, *id, &text, &reason);
             }
         }
     }
-    let kept = std::fs::read_to_string(dir.path().join(key)).unwrap();
+    let kept = std::fs::read_to_string(root.join("vault/key.txt")).unwrap();
     assert_eq!(kept, "marker\n");
+}
+
+#[tokio::test]
+async fn no_one_is_asked_about_a_hidden_path() {
+    let dir = workspace();
+    let expected = " is excluded by a .veronaignore file, ";
+    Box::pin(assert_no_one_is_asked(dir.path(), expected)).await;
+}
+
+/// An ignore file that nobody can read might hide the path, so the call has no
+/// more chance than one on a hidden path (#1295).
+#[tokio::test]
+async fn no_one_is_asked_about_a_path_that_an_unreadable_ignore_file_might_hide() {
+    let dir = workspace();
+    std::fs::remove_file(dir.path().join(".veronaignore")).unwrap();
+    std::fs::create_dir(dir.path().join("vault/.veronaignore")).unwrap();
+    let expected = " cannot be checked, because the ignore file `vault/.veronaignore` cannot be \
+                    read: it is a directory. ";
+    Box::pin(assert_no_one_is_asked(dir.path(), expected)).await;
+
+    // An edit that ran all the same would get no diagnostics.
+    let calls = [("read", json!({"path": "plain.txt"}))];
+    let visibility = PathVisibility::default();
+    let (agent, operations, _) = run(dir.path(), &calls, visibility, None, Person::default()).await;
+    assert_ne!(recorded(&agent, operations[0])["is_error"], true);
+    for (path, readable) in [("vault/key.txt", false), ("plain.txt", true)] {
+        assert_eq!(gets_diagnostics(&agent, path).await, readable, "{path}");
+    }
+}
+
+/// Whether an edit of `path` would report the diagnostics for it.
+async fn gets_diagnostics(agent: &AgentLoop, path: &str) -> bool {
+    let target = agent
+        .diagnostic_path(
+            &json!({"path": path}),
+            agent.shared_environment(),
+            agent.tool_paths().unwrap().as_ref(),
+            &Matcher::new(&RuleSet::new(), PathBases::default()).unwrap(),
+            PermissionMode::Default,
+        )
+        .await;
+    target.unwrap().readable
 }
 
 /// The answer does not say whether a hidden file or directory exists, though
@@ -371,16 +419,7 @@ async fn another_letter_case_of_a_hidden_path_is_hidden() {
             assert!(denial.starts_with(&expected), "{tool}: {denial}");
         }
         // An edit that ran all the same would get no diagnostics.
-        let target = agent
-            .diagnostic_path(
-                &json!({"path": key}),
-                agent.shared_environment(),
-                agent.tool_paths().unwrap().as_ref(),
-                &Matcher::new(&RuleSet::new(), PathBases::default()).unwrap(),
-                PermissionMode::Default,
-            )
-            .await;
-        assert!(!target.unwrap().readable);
+        assert!(!gets_diagnostics(&agent, key).await);
     }
 }
 

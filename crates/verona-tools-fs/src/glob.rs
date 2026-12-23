@@ -232,10 +232,7 @@ impl Tool for GlobTool {
                     "type": "boolean",
                     "description": "Whether some matching paths were left out.",
                 },
-                "incomplete": {
-                    "type": "boolean",
-                    "description": "Whether the walk stopped early, so `total` and `excluded` are lower bounds.",
-                },
+                "incomplete": incomplete_schema(),
                 "excluded": excluded_schema(),
                 "sort": {"type": "string", "enum": ["path", "modified"]},
             },
@@ -323,6 +320,10 @@ impl Tool for GlobTool {
         if let Some(notice) = visible.notice(found.excluded) {
             let _ = write!(text, "\n\n[{notice}]");
         }
+        let unreadable = visible.unreadable_notice();
+        if let Some(notice) = &unreadable {
+            let _ = write!(text, "\n\n[{notice}]");
+        }
         if let Some(notice) = walk_errors_notice(found.errors, found.first_error.as_deref()) {
             let _ = write!(text, "\n\n{notice}");
         }
@@ -331,7 +332,7 @@ impl Tool for GlobTool {
             "paths": paths,
             "total": found.total,
             "truncated": truncated,
-            "incomplete": found.incomplete,
+            "incomplete": found.incomplete || unreadable.is_some(),
             "excluded": found.excluded,
             "sort": args.sort.as_str(),
         })))
@@ -608,6 +609,13 @@ pub(crate) fn excluded_schema() -> Value {
     })
 }
 
+pub(crate) fn incomplete_schema() -> Value {
+    json!({
+        "type": "boolean",
+        "description": "Whether the walk stopped early, or left out a directory whose ignore file cannot be read, so `total` and `excluded` are lower bounds.",
+    })
+}
+
 /// The search rules for one call: the configured ones, or with
 /// `include_ignored`, only the version-control filter.
 pub(crate) fn walk_options(base: &IgnoreOptions, include_ignored: bool) -> IgnoreOptions {
@@ -671,6 +679,8 @@ pub(crate) mod tests {
     use verona_tools::context::{EnvironmentHandle, test_operation_id};
 
     use super::*;
+    #[cfg(unix)]
+    use crate::visibility::tests::SPOILED;
 
     /// A temporary workspace, removed on drop.
     pub(crate) struct Workspace(tempfile::TempDir);
@@ -697,6 +707,15 @@ pub(crate) mod tests {
 
     /// The end of a listing whose walk met one hidden entry.
     pub(crate) const ONE_LEFT_OUT: &str = "[Left out 1 entry that a .veronaignore file excludes.]";
+
+    /// The end of a listing whose walk came to one unreadable ignore file.
+    #[cfg(unix)]
+    pub(crate) fn one_unread(file: &str, problem: &str) -> String {
+        format!(
+            "[Left out everything in 1 directory, because its ignore file cannot be read. \
+             `{file}`: {problem}. Ask the user to fix or remove it.]"
+        )
+    }
 
     /// Ignore options that do not depend on the machine's Git configuration.
     pub(crate) fn hermetic() -> IgnoreOptions {
@@ -829,6 +848,49 @@ pub(crate) mod tests {
                 result.joined_text().starts_with("Permission denied:"),
                 "{path}: {}",
                 result.joined_text()
+            );
+        }
+    }
+
+    /// One unreadable ignore file does not fail a walk that starts above it.
+    /// The walk leaves out what is in that directory, and says so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_ignore_file_below_the_start_leaves_out_its_directory() {
+        for (problem, spoil) in SPOILED {
+            let repo = sample_repo();
+            spoil(&repo.path().join("src/a/.veronaignore"));
+            let notice = one_unread("src/a/.veronaignore", problem);
+            let result = glob(repo.path(), json!({"pattern": "src/**/*.rs"})).await;
+            assert_eq!(
+                result.joined_text(),
+                format!("src/a-b.rs\nsrc/lib.rs\nsrc/main.rs\n\n{ONE_LEFT_OUT}\n\n{notice}")
+            );
+            let structured = result.structured.expect("structured result");
+            assert_eq!(structured["incomplete"], true);
+            assert_eq!(structured["excluded"], 1);
+
+            // A walk that does not go into the directory does not need it.
+            let result = glob(repo.path(), json!({"pattern": "src/*.rs"})).await;
+            assert_eq!(
+                result.joined_text(),
+                format!("src/a-b.rs\nsrc/lib.rs\nsrc/main.rs\n\n{ONE_LEFT_OUT}")
+            );
+            assert_eq!(
+                result.structured.expect("structured result")["incomplete"],
+                false
+            );
+
+            // A walk that starts there does.
+            let result = glob(repo.path(), json!({"pattern": "*", "path": "src/a"})).await;
+            let text = result.joined_text();
+            assert!(result.is_error, "{text}");
+            assert!(
+                text.starts_with(&format!(
+                    "Permission denied: `src/a` cannot be checked, because the ignore file \
+                     `src/a/.veronaignore` cannot be read: {problem}."
+                )),
+                "{text}"
             );
         }
     }

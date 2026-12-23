@@ -289,6 +289,39 @@ async fn a_file_the_model_may_not_see_is_refused_before_a_server_starts() {
     assert!(f.root.join("server-started").exists());
 }
 
+/// Nobody knows what an ignore file hides that cannot be read, so the tool
+/// takes every file it could hide for a hidden one (#1295).
+#[tokio::test]
+async fn an_unreadable_ignore_file_hides_what_it_might_exclude() {
+    #[cfg(unix)]
+    {
+        let f = Fixture::new("--record");
+        fs::create_dir(f.root.join("sub")).unwrap();
+        fs::rename(f.root.join("other.sym"), f.root.join("sub/real.sym")).unwrap();
+        let references = json!({"operation":"references","symbol":"greet"});
+        std::os::unix::fs::symlink("sub/real.sym", f.root.join("other.sym")).unwrap();
+        let seen = f.query(references.clone()).await;
+        assert!(seen.to_string().contains("real.sym"), "{seen}");
+        fs::create_dir(f.root.join("sub/.veronaignore")).unwrap();
+        let seen = f.query(references).await;
+        assert_eq!(seen["items"].as_array().unwrap().len(), 2);
+        assert!(!seen.to_string().contains("sub"), "{seen}");
+    }
+
+    let f = Fixture::new("--record");
+    fs::create_dir(f.root.join(".veronaignore")).unwrap();
+    let query = json!({"operation":"document_symbols","path":"names #1.sym"});
+    let error = f.tools.try_call(NAME, &f.ctx, query).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Permission denied: `names #1.sym` cannot be checked, because the ignore file \
+         `.veronaignore` cannot be read: it is a directory. That file may ask to keep the agent \
+         away from the path, so the agent may not read it, and no permission rule or approval \
+         overrides that. Ask the user to fix or remove `.veronaignore`."
+    );
+    assert!(!f.root.join("server-started").exists());
+}
+
 #[test]
 fn the_description_names_the_filter_it_was_given() {
     use verona_tools::tool::Tool;
