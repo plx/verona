@@ -138,6 +138,7 @@ const USAGE: &[&str] = &["usage", "--json"];
 const USAGE_OF_ALL: &[&str] = &["usage", "--all", "--json"];
 const LIST: &[&str] = &["sessions", "list", "--json"];
 const INSPECT: &[&str] = &["inspect", "transitions", "--json"];
+const RESUME: &[&str] = &["sessions", "resume", "--latest", "--prompt", "hi", "--json"];
 
 /// The JSON that a command prints, or its error.
 async fn verona(fixture: &Fixture, server: &MockServer, args: &[&str]) -> Result<Value, String> {
@@ -184,20 +185,18 @@ async fn commands_do_without_a_catalog_whose_creation_was_killed() {
     drop(store);
     let catalog = catalog_file(&project);
     let verona = async |args| verona(&fixture, &server, args).await.expect("success");
-    for blocks in [0, 1, 8] {
+    for (blocks, next) in [(0, RUN), (1, RUN), (8, RESUME)] {
         let listed = verona(LIST).await;
         fs::remove_file(&catalog).expect("remove the catalog");
         kill_creation(&project, SystemIdGen.next_id(), blocks);
         let before = files(&catalog);
-        let sizes = before
-            .each_ref()
-            .map(|file| file.as_ref().map_or(0, Vec::len));
+        let sizes = before.each_ref().map(|file| file.as_ref().map(Vec::len));
         match blocks {
-            0 => assert_eq!(sizes, [0, 0, 0]),
+            0 => assert_eq!(sizes[0], Some(0)),
             // The first page is unfinished, and the rollback journal is there.
-            1 => assert!(sizes[1] > 0),
+            1 => assert!(sizes[1] > Some(0)),
             // The catalog has SQLite's header and no tables.
-            _ => assert_eq!(sizes, [4096, 0, 0]),
+            _ => assert_eq!(sizes, [Some(4096), None, Some(0)]),
         }
 
         assert_eq!(verona(LIST).await, listed);
@@ -205,7 +204,7 @@ async fn commands_do_without_a_catalog_whose_creation_was_killed() {
         assert!(files(&catalog) == before, "a command changed the catalog");
 
         // The next process that writes creates the catalog in the same file.
-        let session = verona(RUN).await["session"].clone();
+        let session = verona(next).await["session"].clone();
         assert_eq!(verona(LIST).await[0]["session"], session);
         let store = ProjectStore::open(&project, Arc::new(ModelIndexer)).expect("open");
         let indexed = store.list_sessions().expect("read the catalog");
