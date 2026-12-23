@@ -82,7 +82,14 @@ fn recorded(fixture: &Fixture, session: &str) -> Catalog {
 async fn resume(fixture: &Fixture, url: &str, serve: bool, session: &str, prompt: &str) {
     if serve {
         let content = json!([{"kind":"text","text":prompt}]);
-        resume_and_send(fixture, fixture.subcommand(url, "serve"), session, content).await;
+        resume_and_send(
+            fixture,
+            fixture.subcommand(url, "serve"),
+            session,
+            content,
+            1,
+        )
+        .await;
         return;
     }
     let output = fixture

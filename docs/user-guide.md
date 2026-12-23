@@ -200,6 +200,8 @@ verona run --output-schema count.schema.json "Count the integration tests."
 
 The default output is the validated JSON value. With `-o json`, the result envelope includes that value in `structured_output`. With `-o stream-json`, the event stream includes every model attempt and the process exit code reports whether the run met the contract. Verona uses native structured output for supported model and schema combinations. The engine checks every final answer against the original schema, including constraints enforced locally. A mismatch allows up to two correction requests within the run's iteration limit. Set `--schema-retries 0` to validate once. An exhausted run exits with code 1. The text and JSON result formats only publish a final value after it passes validation.
 
+The schema covers only the answers of the session that the command starts. Verona still checks them after the session delegates work, and after you resume it. A [child session](#delegate-to-a-child-session), at any depth, answers its parent in any form. A child that an earlier version of Verona started with the schema keeps it.
+
 Choose another configured role with `--role`, override its model with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
 
 `--model` takes the model's id alone, such as `gpt-6.2-astra`, not the `openai/gpt-6.2-astra` form that `verona models list` prints. Verona uses the first provider in the role's priority order that has the model in the catalog and can serve the role with it. If each of those providers is refused, the error gives every reason, such as a missing key or a [data policy](roles.md#data-retention) that rules out the model.
@@ -388,7 +390,7 @@ Use the other scope tools when the next step changes the direction of the work.
 | --- | --- |
 | `scope_raise` | Report a finding beyond the current goal. The resolver chooses the nearest ancestor with a matching signal hint, then the parent. You can suggest a receiver by its opening handle. A signal from the root attempt goes to the user. |
 | `scope_succeed` | Revise the current model-created goal while keeping the work already in view. Give the new `goal` with success criteria and any `brief`, `signal_hints` or `outcome_contract` that should apply. |
-| `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. |
+| `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. The new attempt starts with what the scope opened with: its skill, or a command's manuals and result contract. Permissions granted to the earlier attempt end with it. |
 | `scope_rewind` | Call with no cut to request the offered positions. Call again with a returned handle and any lessons to keep. |
 | `scope_fold` | Request the offered positions, then give a cut, the retroactive goal and an optional outcome. To show a trace, select tool call IDs from the covered work and note IDs for stated facts. |
 | `scope_note` | Save a finding with optional metadata. Its ID remains available after a fold or unwind. |
