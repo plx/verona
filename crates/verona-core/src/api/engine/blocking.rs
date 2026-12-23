@@ -5,7 +5,8 @@
 //! work between awaits. [`off_workers`] drives a writer's turn as one Tokio
 //! task that polls the turn on the blocking pool, one poll at a time, so each
 //! commit still finishes before the writer acts on it. [`run`] runs one
-//! blocking operation there, such as an open or a command to an idle writer.
+//! blocking operation there, such as an open, a command to an idle writer or
+//! a batch of a subscription's journal reads.
 //!
 //! A dedicated thread per writer would also keep this work off the workers,
 //! but Tokio could not see that thread working. A paused test clock would
@@ -22,8 +23,23 @@ use std::{
 };
 
 use futures::task::AtomicWaker;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 use verona_protocol::event::{ErrorInfo, ErrorKind};
+use verona_types::error::ErrorChain;
+
+/// Blocking work that the runtime dropped because it is shutting down.
+#[derive(Debug, thiserror::Error)]
+#[error("{what} did not finish")]
+pub(in crate::api) struct Unfinished {
+    what: &'static str,
+    pub(in crate::api) source: JoinError,
+}
+
+impl From<Unfinished> for ErrorInfo {
+    fn from(error: Unfinished) -> Self {
+        Self::new(ErrorKind::Internal, ErrorChain::new(&error).to_string())
+    }
+}
 
 /// Runs `work` on the blocking pool, under the caller's tracing dispatcher
 /// and span. A panic in `work` resumes in the caller.
@@ -32,10 +48,10 @@ use verona_protocol::event::{ErrorInfo, ErrorKind};
 ///
 /// When the runtime is shutting down and cannot run `work`. The error says
 /// that `what` did not finish.
-pub(super) async fn run<T: Send + 'static>(
+pub(in crate::api) async fn run<T: Send + 'static>(
     what: &'static str,
     work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, ErrorInfo> {
+) -> Result<T, Unfinished> {
     // A library host can scope its subscriber to a call (see
     // `docs/user-guide.md`). Work moved to another thread must see it.
     let span = verona_log::Span::current();
@@ -53,7 +69,7 @@ pub(super) async fn run<T: Send + 'static>(
 ///
 /// When the runtime is shutting down and cannot run the next poll. The
 /// future is dropped then.
-pub(super) fn off_workers<F>(future: F) -> impl Future<Output = Result<F::Output, ErrorInfo>>
+pub(super) fn off_workers<F>(future: F) -> impl Future<Output = Result<F::Output, Unfinished>>
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
@@ -80,15 +96,12 @@ where
     }
 }
 
-async fn joined<T>(what: &'static str, task: JoinHandle<T>) -> Result<T, ErrorInfo> {
+async fn joined<T>(what: &'static str, task: JoinHandle<T>) -> Result<T, Unfinished> {
     match task.await {
         Ok(value) => Ok(value),
         Err(error) => match error.try_into_panic() {
             Ok(panic) => std::panic::resume_unwind(panic),
-            Err(error) => Err(ErrorInfo::new(
-                ErrorKind::Internal,
-                format!("{what} did not finish: {error}"),
-            )),
+            Err(source) => Err(Unfinished { what, source }),
         },
     }
 }

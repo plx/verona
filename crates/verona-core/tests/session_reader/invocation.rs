@@ -17,8 +17,8 @@ use verona_store::{
 };
 use verona_types::MediaType;
 
-#[tokio::test]
-async fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {
+#[test]
+fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(ProjectStore::open(dir.path(), Arc::new(ModelIndexer)).unwrap());
     let writer = Session::create(SessionEnv::new(store.clone(), store.objects().clone())).unwrap();
@@ -46,7 +46,7 @@ async fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {
     let reader = agent.session().reader();
     let session_id = reader.id();
     let before = reader.head().unwrap();
-    agent.run().await.unwrap();
+    block_on(agent.run()).unwrap();
     let answered = reader.head().unwrap();
     let record = agent
         .session()

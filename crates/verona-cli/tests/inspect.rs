@@ -447,6 +447,7 @@ async fn host_literals_that_look_like_scope_records_keep_their_quotes_and_wrappe
     let reader = SessionReader::open(&env, id).unwrap();
     let replay: Vec<_> = reader
         .subscribe(Seq::ZERO)
+        .await
         .unwrap()
         .try_collect()
         .await

@@ -475,7 +475,7 @@ Engine embedders can share a `RateLimits` registry using `HttpClient::with_rate_
 
 ## Reported token costs
 
-Engine clients can call `SessionReader::usage()` to read the provider’s recorded token counts, including a partial response saved on failure. Each invocation keeps its requested role, selected provider, and responding model. The frozen request supplies the model when the response omits it.
+Engine clients can call `SessionReader::usage()` to read the provider’s recorded token counts, including a partial response saved on failure. Each invocation keeps its requested role, selected provider, and responding model. The frozen request supplies the model when the response omits it. In async code, call it as `reader.offload(SessionReader::usage).await`, because it replays the session.
 
 Use `InvocationUsage::cost_usd`, `SessionUsage::total`, or `SessionUsage::by_role` with the catalog snapshot and price overrides for the run. Pass `RunOutcome::invocations` to `SessionUsage::for_invocations` to price one run within a session. These estimates use the catalog’s USD base prices per million tokens for uncached input, cache reads, cache writes, and output. Output includes reasoning. The catalog covers token charges only.
 

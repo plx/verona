@@ -29,7 +29,11 @@ impl WireEngine for Example {
     async fn open(&self, _: ClientCommand) -> Result<Self, Rejection> {
         Ok(Self)
     }
-    fn subscribe(&self, request: Subscribe, _: bool) -> Result<Subscription<Self>, ErrorInfo> {
+    async fn subscribe(
+        &self,
+        request: Subscribe,
+        _: bool,
+    ) -> Result<Subscription<Self>, ErrorInfo> {
         let feed = if request.after.get() == 99 {
             stream::iter(["first", "another"])
                 .map(|message| Err(ErrorInfo::new(ErrorKind::Storage, message)))
@@ -85,7 +89,11 @@ impl WireEngine for Interactive {
     async fn open(&self, _: ClientCommand) -> Result<Self::Session, Rejection> {
         Ok(Example)
     }
-    fn subscribe(&self, request: Subscribe, _: bool) -> Result<Subscription<Example>, ErrorInfo> {
+    async fn subscribe(
+        &self,
+        request: Subscribe,
+        _: bool,
+    ) -> Result<Subscription<Example>, ErrorInfo> {
         let session = request.session;
         let durable = DurableEvent::new(
             session,
@@ -524,14 +532,14 @@ impl WireEngine for Queued {
     async fn open(&self, _: ClientCommand) -> Result<Self, Rejection> {
         Ok(self.clone())
     }
-    fn subscribe(
+    async fn subscribe(
         &self,
         request: Subscribe,
         approvals: bool,
     ) -> Result<Subscription<Self>, ErrorInfo> {
         Ok(Subscription {
             active: Some(self.clone()),
-            feed: Example.subscribe(request, approvals)?.feed,
+            feed: Example.subscribe(request, approvals).await?.feed,
         })
     }
 }
@@ -607,12 +615,12 @@ impl WireEngine for Gated {
         self.0.acquire().await.expect("open gate").forget();
         Ok(Example)
     }
-    fn subscribe(
+    async fn subscribe(
         &self,
         request: Subscribe,
         approvals: bool,
     ) -> Result<Subscription<Example>, ErrorInfo> {
-        Example.subscribe(request, approvals)
+        Example.subscribe(request, approvals).await
     }
 }
 
@@ -698,4 +706,164 @@ async fn closing_the_input_still_answers_a_session_that_is_opening() {
     assert_eq!(replies.len(), 2);
     assert_eq!(replies[1]["id"], 2);
     assert_eq!(replies[1]["result"]["session"], json!(Example.id()));
+}
+
+/// Serves one session's feed from the test. Any other subscription, and each
+/// open, is ready only after the test adds a permit.
+struct Following {
+    live: SessionId,
+    feed: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<FeedItem>>>,
+    gate: std::sync::Arc<tokio::sync::Semaphore>,
+}
+
+impl Following {
+    fn new() -> (
+        Self,
+        tokio::sync::mpsc::UnboundedSender<FeedItem>,
+        std::sync::Arc<tokio::sync::Semaphore>,
+    ) {
+        let (send, feed) = tokio::sync::mpsc::unbounded_channel();
+        let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let engine = Self {
+            live: verona_model::id::SystemIdGen.next_id(),
+            feed: std::sync::Mutex::new(Some(feed)),
+            gate: gate.clone(),
+        };
+        (engine, send, gate)
+    }
+
+    async fn wait(&self) {
+        self.gate.acquire().await.expect("the gate").forget();
+    }
+}
+
+#[async_trait]
+impl WireEngine for Following {
+    type Session = Example;
+    fn interactive_approvals(&self) -> bool {
+        false
+    }
+    async fn open(&self, _: ClientCommand) -> Result<Example, Rejection> {
+        self.wait().await;
+        Ok(Example)
+    }
+    async fn subscribe(
+        &self,
+        request: Subscribe,
+        _: bool,
+    ) -> Result<Subscription<Example>, ErrorInfo> {
+        let feed = if request.session == self.live {
+            self.feed.lock().expect("the feed").take()
+        } else {
+            self.wait().await;
+            None
+        };
+        Ok(Subscription {
+            active: Some(Example),
+            feed: stream::unfold(feed, |mut feed| async move {
+                let item = feed.as_mut()?.recv().await?;
+                Some((Ok(item), feed))
+            })
+            .boxed(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_subscribe_holds_back_later_requests_and_not_other_feeds() {
+    use tokio::io::AsyncBufReadExt;
+    let (engine, feed, gate) = Following::new();
+    let (live, session) = (engine.live, Example.id());
+    let (client, server) = tokio::io::duplex(4096);
+    let (incoming, outgoing) = tokio::io::split(server);
+    let host = wire::serve(&engine, incoming, outgoing);
+    let talk = async {
+        let (read, mut write) = tokio::io::split(client);
+        let mut lines = tokio::io::BufReader::new(read).lines();
+        let mut next = async || -> Value {
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap()
+        };
+        let frames = [
+            request("init", "initialize", json!({"version":1})),
+            request("live", "session/subscribe", json!({"session":live})),
+            request("follow", "session/subscribe", json!({"session":session})),
+            request(
+                "after",
+                "session/send_message",
+                json!({"command_id":"after","session":session,"content":[]}),
+            ),
+        ];
+        for frame in frames {
+            write
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        assert_eq!(next().await["id"], "init");
+        assert_eq!(next().await["id"], "live");
+        // The first session's feed goes on while the second subscription waits.
+        let event = DurableEvent::new(
+            live,
+            Seq::new(1),
+            SequentialIdGen::new().next_id(),
+            Timestamp::from_millis(0),
+            Durable::SessionResumed {},
+        );
+        feed.send(FeedItem::Event(Box::new(event.into()))).unwrap();
+        assert_eq!(next().await["method"], "session/event");
+        gate.add_permits(1);
+        assert_eq!(next().await["result"]["session"], json!(session));
+        // The writer, not the connection, rejected the message, so the later
+        // frame found the session that the subscription attached.
+        let (mut reply, mut closed) = (next().await, next().await);
+        if reply["id"] != "after" {
+            std::mem::swap(&mut reply, &mut closed);
+        }
+        assert_eq!(reply["error"]["message"], "fixture rejection");
+        assert_eq!(closed["method"], "session/subscription_closed");
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(host, talk)
+    })
+    .await
+    .expect("the connection keeps serving while a subscription waits");
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn closing_the_input_still_answers_a_batch_that_waits_for_a_subscription() {
+    let (engine, _feed, gate) = Following::new();
+    let session = Example.id();
+    let (client, server) = tokio::io::duplex(4096);
+    let (mut input, mut output) = tokio::io::split(client);
+    let (incoming, outgoing) = tokio::io::split(server);
+    let mut host = std::pin::pin!(wire::serve(&engine, incoming, outgoing));
+    let batch = json!([
+        request("init", "initialize", json!({"version":1})),
+        request(
+            "open",
+            "session/start_session",
+            json!({"command_id":"open"})
+        ),
+        request("follow", "session/subscribe", json!({"session":session})),
+        request("stop", "session/unsubscribe", json!({"session":session})),
+    ]);
+    output
+        .write_all(format!("{batch}\n").as_bytes())
+        .await
+        .unwrap();
+    output.shutdown().await.unwrap();
+    // The input ends while the session opens. Its subscription starts later.
+    for step in ["the open", "the subscription"] {
+        let waiting = tokio::time::timeout(std::time::Duration::from_millis(100), &mut host).await;
+        assert!(waiting.is_err(), "the server waits for {step}");
+        gate.add_permits(1);
+    }
+    host.await.unwrap();
+    let mut received = Vec::new();
+    input.read_to_end(&mut received).await.unwrap();
+    let replies: Vec<Value> = serde_json::from_slice(&received).unwrap();
+    let ids: Vec<_> = replies.iter().map(|reply| &reply["id"]).collect();
+    assert_eq!(ids, ["init", "open", "follow", "stop"]);
+    assert!(replies.iter().all(|reply| reply.get("result").is_some()));
 }
