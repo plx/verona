@@ -114,8 +114,9 @@ fn add_project(
     let mut last_catalog: Option<(ObjectRef, Catalog)> = None;
     for id in sessions {
         let result = read_session(path, id, &objects);
-        // A writer can initialize the database before its session-created
-        // transaction commits. Until then there is no session to aggregate.
+        // A writer creates and initializes the database before its
+        // session-created transaction commits. Until then, or if it was
+        // killed on the way, there is no session to aggregate.
         if matches!(result, Err(ApiError::Missing(_))) && selected.is_none() {
             continue;
         }
@@ -148,7 +149,8 @@ fn read_session(
     objects: &Arc<FsObjectStore>,
 ) -> Result<(SessionUsage, Option<ObjectRef>), ApiError> {
     let db =
-        SqliteJournal::open_read_only(&path.join(session_file(&id)), &StoreOptions::default())?;
+        SqliteJournal::open_if_created(&path.join(session_file(&id)), &StoreOptions::default())?
+            .ok_or(ApiError::Missing(id))?;
     let env = SessionEnv::new(Arc::new(db), objects.clone());
     SessionReader::open(&env, id)?.usage_and_catalog_version()
 }

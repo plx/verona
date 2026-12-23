@@ -18,11 +18,29 @@
 //! Migrations live in `migrations/` at the crate root, one SQL file per
 //! version, and are applied in order. SQLite's `user_version` records how far
 //! a database has been migrated.
+//!
+//! # A creation that stops halfway
+//!
+//! [`open`] creates a session's file, switches it to WAL and then migrates
+//! it, all before the first event. All pending migrations and the new
+//! `user_version` commit in one transaction. So a process that is killed on
+//! the way leaves one of these at version 0, without tables:
+//!
+//! - an empty file
+//! - a file whose first page is not finished, with the rollback journal that
+//!   SQLite uses until the switch to WAL
+//! - a file with only SQLite's header, and an empty write-ahead log or one
+//!   that ends before the migration's commit
+//!
+//! No accepted event can be in such a file. `open_if_created` recognizes it,
+//! and every scan of a project's sessions passes over it (#1326).
 
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, ffi};
 use rusqlite_migration::{M, Migrations};
 use verona_types::error::ForeignError;
 
@@ -113,6 +131,59 @@ pub(crate) fn open_read_only(path: &Path, options: &StoreOptions) -> rusqlite::R
     Ok(conn)
 }
 
+/// Opens the session database at `path` with [`open_read_only`], or returns
+/// `None` if no session was ever created in it. The module documentation
+/// lists what an interrupted creation leaves.
+///
+/// Only a database at version 0 without tables counts. Any other one is
+/// opened, so that reading it shows what is wrong with it.
+///
+/// This leaves the files as they are, because another process may be
+/// creating the session now.
+pub(crate) fn open_if_created(
+    path: &Path,
+    options: &StoreOptions,
+) -> rusqlite::Result<Option<Connection>> {
+    let conn = open_read_only(path, options)?;
+    let never_migrated = conn.query_row(
+        "SELECT user_version = 0 AND NOT EXISTS (SELECT 1 FROM sqlite_schema)
+         FROM pragma_user_version",
+        [],
+        |row| row.get(0),
+    );
+    match never_migrated {
+        Ok(true) => Ok(None),
+        Ok(false) => Ok(Some(conn)),
+        Err(error) if needs_rollback(&error) && rolls_back_to_nothing(path) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether a read failed because SQLite must first undo an interrupted
+/// transaction from a rollback journal, which a read-only connection cannot
+/// do.
+fn needs_rollback(error: &rusqlite::Error) -> bool {
+    error
+        .sqlite_error()
+        .is_some_and(|error| error.extended_code == ffi::SQLITE_READONLY_ROLLBACK)
+}
+
+/// Whether the rollback journal of the database at `path` returns it to an
+/// empty file, so that the interrupted transaction was its first.
+fn rolls_back_to_nothing(path: &Path) -> bool {
+    // The journal's header holds the size to restore, in pages, at offset 16
+    // (https://www.sqlite.org/fileformat2.html#the_rollback_journal).
+    let mut header = [0; 20];
+    let mut journal = path.as_os_str().to_owned();
+    journal.push("-journal");
+    match File::open(journal).and_then(|mut journal| journal.read_exact(&mut header)) {
+        Ok(()) => header[16..] == [0; 4],
+        // Another process has just undone the transaction, to create the
+        // session now.
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
 /// Opens a private in-memory store database, prepared with [`prepare`]. It
 /// disappears when the connection closes, so it suits tests and scratch use.
 ///
@@ -187,6 +258,13 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("user_version");
         assert_eq!(usize::try_from(version).ok(), Some(latest_version()));
+    }
+
+    /// `tests/interrupted_creation.rs` covers the journals that are there.
+    #[test]
+    fn a_rollback_journal_that_has_just_gone_belonged_to_a_creation() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        assert!(rolls_back_to_nothing(&dir.path().join("session.db")));
     }
 
     #[test]

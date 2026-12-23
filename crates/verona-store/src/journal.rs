@@ -447,6 +447,22 @@ impl SqliteJournal {
         Ok(Self::from_prepared(schema::open_read_only(path, options)?))
     }
 
+    /// As [`Self::open_read_only`], for a session database that a scan of the
+    /// project found. Returns `None` if no session was ever created in it,
+    /// for example because the process that was creating one was killed (see
+    /// [`crate::schema`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened for reading or its
+    /// schema version cannot be read.
+    pub fn open_if_created(
+        path: &Path,
+        options: &StoreOptions,
+    ) -> Result<Option<Self>, JournalError> {
+        Ok(schema::open_if_created(path, options)?.map(Self::from_prepared))
+    }
+
     /// Opens a private in-memory journal that disappears when dropped.
     ///
     /// # Errors
