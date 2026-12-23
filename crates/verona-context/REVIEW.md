@@ -34,8 +34,8 @@ to `verona-context`.
   call arguments cannot widen them.
 - `Spiller` and the archive tools reach the object store and SQLite, which
   block. Async code calls them on a blocking thread, as `archive_search` does
-  (`src/archive.rs`). Today `verona-core`'s spill reader resolves a whole
-  spilled object inline (#793).
+  (`src/archive.rs`). A page read resolves the whole spilled object, however
+  short the page is.
 - `ModelLimits` (`src/accounting.rs`) holds `BilledTokens`, the provider's
   units, and counts nothing: `verona-core` measures requests with its own
   `RequestCosts`. ([GLOSSARY.md](../../GLOSSARY.md#tokens))

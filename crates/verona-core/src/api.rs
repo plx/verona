@@ -257,8 +257,8 @@ pub enum ApiError {
     Unfinished(#[source] tokio::task::JoinError),
 }
 
-impl From<engine::blocking::Unfinished> for ApiError {
-    fn from(error: engine::blocking::Unfinished) -> Self {
+impl From<blocking::Unfinished> for ApiError {
+    fn from(error: blocking::Unfinished) -> Self {
         Self::Unfinished(error.source)
     }
 }
@@ -367,7 +367,7 @@ impl SessionReader {
         E: From<ApiError> + Send + 'static,
     {
         let reader = self.clone();
-        engine::blocking::run("the session read", move || read(&reader))
+        blocking::run("the session read", move || read(&reader))
             .await
             .map_err(ApiError::from)?
     }
@@ -655,7 +655,7 @@ impl Cursor {
             }
             if self.replay.position() < self.target {
                 let (mut replay, target) = (self.replay, self.target);
-                (self.replay, self.ready) = engine::blocking::run("the session read", move || {
+                (self.replay, self.ready) = blocking::run("the session read", move || {
                     let ready = replay.batch(target);
                     (replay, ready)
                 })
@@ -755,7 +755,9 @@ pub use engine::{
     ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus, Engine, EngineBuilder,
     NewChild, SessionHandle,
 };
-pub(crate) use engine::{apply_child_profile, child_permission_ceiling, recorded_child_ceiling};
+pub(crate) use engine::{
+    apply_child_profile, blocking, child_permission_ceiling, recorded_child_ceiling,
+};
 
 #[cfg(test)]
 mod blocking_tests {

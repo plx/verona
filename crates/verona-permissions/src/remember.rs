@@ -186,6 +186,10 @@ pub enum RememberError {
     NoDestination(RememberScope),
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "verona-core's persist_approval runs ApprovalFiles::persist in spawn_blocking"
+)]
 fn write_rule(
     path: &Path,
     rule: &Rule,

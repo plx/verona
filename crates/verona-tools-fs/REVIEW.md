@@ -50,5 +50,7 @@ to `verona-tools-fs`.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines),
   [GLOSSARY.md](../../GLOSSARY.md#paths))
 - Walks, searches and image and PDF work run in `spawn_blocking`, and each walk
-  checks cancellation as it goes. Today `unified_diff`, which can take up to
-  its 1 s timeout, runs inline in write and edit (#793).
+  checks cancellation as it goes. `unified_diff` can take up to its 1 s
+  timeout, so write and edit run it there through `diff_of_write`
+  (`src/write.rs`). A cancelled call waits for that diff, because it must still
+  report the change it made.

@@ -37,8 +37,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A walk starts with `PathVisibility::walk`, uses
   `IgnoreOptions::filtered_walk` with `ToolContext::read_filter`, and counts
   the hidden entries. Walks, searches, images and PDFs run in
-  `spawn_blocking` and check cancellation. Today write and edit run
-  `unified_diff` inline (#793).
+  `spawn_blocking` and check cancellation. A finished write's diff runs
+  there and ignores cancellation (`diff_of_write`).
 
 ## Types
 
