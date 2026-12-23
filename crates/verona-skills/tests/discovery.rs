@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 use std::{
+    error::Error,
     fs,
     path::{Path, PathBuf},
 };
@@ -130,6 +131,14 @@ fn explicit_root_reports_invalid_neighbors_and_keeps_valid_skills() {
     assert_eq!(result.problems.len(), 1);
     assert_eq!(result.problems[0].path, bad);
     assert!(matches!(result.problems[0].cause, Cause::Format(_)));
+    // The message is only the path, and the cause is the source.
+    let problem = &result.problems[0];
+    assert_eq!(problem.to_string(), bad.display().to_string());
+    assert!(problem.source().is_some_and(<dyn Error>::is::<Cause>));
+    assert_eq!(
+        ErrorChain::new(problem).to_string(),
+        format!("{}: {}", bad.display(), ErrorChain::new(&problem.cause))
+    );
 }
 
 #[cfg(unix)]
