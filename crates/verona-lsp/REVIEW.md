@@ -39,10 +39,11 @@ to `verona-lsp`.
   `Debug` that leaves the three out. `RegistryError::Invalid` quotes only
   a server's name or a file extension.
 - The model may see a generic "unavailable", but the cause is not lost.
-  Edit diagnostics return a `CollectionError`, and the symbol tool's
-  `ToolError` has the `ManagerError` as its source. `verona-core` logs only a
-  category for each, never server text or a path. A diagnostics failure
-  leaves the edit result intact.
+  Edit diagnostics return a `CollectionError`. The symbol tool's
+  `ToolError` has the `ManagerError` as its source, or the `SourceError`
+  if the source file could not be read. `verona-core` logs only a category
+  for each, never server text, a path or the operating system's error. A
+  diagnostics failure leaves the edit result intact.
 - A change to the client or the server protocol runs the clangd test,
   which is `#[ignore]`d and runs only in CI:
   `cargo test -p verona-lsp --locked --test client -- --ignored`.

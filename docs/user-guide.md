@@ -1105,8 +1105,21 @@ Search indexes text and JSON objects whatever the case of their media type, so a
 ## Understand startup warnings
 
 If Verona skips a child profile, the warning identifies its source
-(`Native` or `Claude`), the field and a failure category. A partial
-Claude import can report a skipped tool or an unrecognized setting.
+(`Native` or `Claude`), the field and a failure category. The failure
+`Misspelled` means that a Claude profile has an unrecognized field that
+could be a misspelled `tools` or `disallowedTools`. The field `Tools` or
+`DisallowedTools` says which is closer. Verona skips the profile, because
+its child could otherwise get more tools than the author intended. The log
+hides the file's path, so look for the field in the project's
+`.claude/agents/` and in the personal
+[Claude directory](configuration.md#other-harness-layouts)'s `agents/`.
+[Fields that could be a tool limit](../crates/verona-commands/README.md#claude-code-compatibility)
+
+A partial Claude import can report a skipped tool or a field that Verona
+does not use. The log names a field that Claude Code documents, such as
+`Color`. It shows any other as `Unrecognized` and hides the name, as it
+hides the spelling of a misspelled field, because it could be any text.
+
 Rejected values and parser messages stay out of the log. A Git warning
 identifies the failed step, such as `head` or `status`. The model sees
 that Git information is unavailable. A directory outside a Git repository
