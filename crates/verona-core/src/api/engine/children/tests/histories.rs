@@ -31,6 +31,8 @@
 //!   record its outcome.
 //! - A forged adoption. A recipient's reducer cannot read the donor's
 //!   journal, so only the audit sees that a transfer never happened.
+//! - How the recipient handles the message. The engine records no
+//!   `message.disposition_recorded` yet.
 //! - Tools and model requests after a restart. `tests/engine_api` covers
 //!   them.
 
@@ -161,6 +163,11 @@ fn histories() -> impl Strategy<Value = History> {
     let leg = (some(2), some(4), some(2))
         .prop_map(|(before, gap, after)| [before, vec![Give], gap, vec![Adopt], after].concat());
     let legs = prop_oneof![1 => vec(leg.clone(), 1..=2), 2 => vec(leg, 3..=4)];
+    // Some histories stop after a transfer, and `DRAIN` has to finish it.
+    let end = prop_oneof![
+        3 => Just(vec![LateReports, Settle]),
+        1 => Just(vec![Give]),
+    ];
     // A restart cancels an operation that has not started. It then moves no
     // further, so few histories begin with one.
     let start = prop_oneof![
@@ -169,10 +176,10 @@ fn histories() -> impl Strategy<Value = History> {
         1 => Just(OperationState::CancellationRequested),
         1 => Just(OperationState::Unknown),
     ];
-    (start, side, legs, some(3)).prop_map(|(start, sender, legs, tail)| History {
+    (start, side, legs, end, some(3)).prop_map(|(start, sender, legs, end, tail)| History {
         start,
         sender,
-        actions: [legs.concat(), vec![LateReports, Settle], tail].concat(),
+        actions: [legs.concat(), end, tail].concat(),
     })
 }
 
@@ -504,6 +511,7 @@ impl World {
 
     fn late_reports(&mut self) -> Added {
         let refusal = ApplyError::OperationTransferred(self.request.id);
+        let gave_last = self.transfers.last().map(|transfer| transfer.from);
         for side in [A, B] {
             if self.expected(side) != Some(OperationState::Transferred) {
                 continue;
@@ -528,7 +536,7 @@ impl World {
             );
             self.count(
                 "the second owner reports late, while the operation is on its way back",
-                side == B && self.holder.is_none(),
+                side == B && self.holder.is_none() && gave_last == Some(B),
             );
             self.count(
                 "the second owner reports late, after the operation came back",
@@ -753,8 +761,16 @@ impl World {
 /// Runs one history to its end and returns the orders that occurred.
 fn run(history: &History) -> BTreeMap<&'static str, usize> {
     let mut world = World::new(history.start, history.sender);
-    for action in history.actions.iter().chain(&DRAIN) {
+    for action in &history.actions {
         world.act(*action);
+    }
+    let waits = world.holder.is_none();
+    world.count(
+        "a transfer waits until both sessions restart at the end",
+        waits,
+    );
+    for action in DRAIN {
+        world.act(action);
     }
     assert!(world.settled() && world.message == Message::Included);
     for side in [A, B] {
@@ -808,7 +824,7 @@ fn generated_histories_reach_the_required_orders() {
         .unwrap();
     let total = total.into_inner();
     assert!(
-        total.len() == 15 && total.values().all(|count| *count > 0),
+        total.len() == 16 && total.values().all(|count| *count > 0),
         "change the weights in `histories` until each order occurs: {total:#?}"
     );
 }
