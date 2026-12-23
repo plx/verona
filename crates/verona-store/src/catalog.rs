@@ -38,6 +38,7 @@ use verona_model::event::RawEvent;
 use verona_model::id::{EventId, SessionId};
 use verona_model::refs::{ActorRef, EventRef, Timestamp};
 use verona_model::state::SessionStatus;
+use verona_types::error::ForeignError;
 
 use crate::journal::{
     Journal, JournalError, NegativeSeq, Seq, SqlText, StoredEvent, UnstorableSeq, seq_from_sql,
@@ -423,11 +424,23 @@ pub enum CatalogError {
 
     /// A catalog migration failed.
     #[error("catalog schema migration failed")]
-    Migration(#[from] rusqlite_migration::Error),
+    Migration(#[source] ForeignError<rusqlite_migration::Error>),
 
     /// SQLite reported an error.
     #[error("SQLite error in the catalog")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[source] ForeignError<rusqlite::Error>),
+}
+
+impl From<rusqlite_migration::Error> for CatalogError {
+    fn from(error: rusqlite_migration::Error) -> Self {
+        Self::Migration(error.into())
+    }
+}
+
+impl From<rusqlite::Error> for CatalogError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error.into())
+    }
 }
 
 /// The catalog database of one project.

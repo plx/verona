@@ -80,6 +80,7 @@ proptest = { workspace = true }
 wiremock = { workspace = true }
 verona-testkit = { workspace = true }
 insta = { workspace = true }
+rusqlite = { workspace = true }
 
 [[test]]
 name = "decision_import"

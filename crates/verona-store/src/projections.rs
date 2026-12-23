@@ -68,6 +68,7 @@ use verona_model::refs::Timestamp;
 use verona_model::revision::ContextRevision;
 use verona_model::scope::{AttemptClosure, Scope, ScopeAttempt};
 use verona_model::state::{SessionState, SessionStatus};
+use verona_types::error::ForeignError;
 
 use crate::journal::{
     Appended, Journal, JournalError, NegativeSeq, NewEvent, Seq, SqlText, StoredEvent,
@@ -280,7 +281,13 @@ pub enum ProjectionError {
 
     /// SQLite reported an error.
     #[error("SQLite error in the projections")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[source] ForeignError<rusqlite::Error>),
+}
+
+impl From<rusqlite::Error> for ProjectionError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error.into())
+    }
 }
 
 impl ProjectionError {

@@ -7435,6 +7435,7 @@ dependencies = [
  "lopdf",
  "proptest",
  "rpassword",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

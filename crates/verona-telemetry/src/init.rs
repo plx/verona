@@ -64,6 +64,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Layer, Layered, SubscriberExt};
 use tracing_subscriber::registry::Registry;
 use tracing_subscriber::util::SubscriberInitExt;
+use verona_types::error::ForeignError;
 use verona_types::secret::{Scrubber, Secret};
 use verona_types::{CONTENT_TARGET, LOG_ENV_VAR};
 
@@ -308,7 +309,7 @@ pub enum InitError {
         /// Where they came from.
         source_kind: FilterSource,
         /// The parse error.
-        source: tracing_subscriber::filter::ParseError,
+        source: ForeignError<tracing_subscriber::filter::ParseError>,
     },
     /// The log file could not be opened.
     #[error("cannot open log file {path}")]
@@ -384,7 +385,7 @@ impl LogConfig {
             .map_err(|source| InitError::InvalidFilter {
                 directives: resolved.directives.clone(),
                 source_kind: resolved.source,
-                source,
+                source: source.into(),
             })
     }
 
@@ -675,6 +676,7 @@ mod registration_tests;
 pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
+    use verona_types::error::ErrorChain;
     use verona_types::secret::REDACTED;
 
     /// A sink that keeps everything written to it.
@@ -896,6 +898,25 @@ pub(crate) mod tests {
             ),
             "{err}"
         );
+    }
+
+    /// The parser writes a cause into its message and also returns it.
+    #[test]
+    fn an_invalid_directive_shows_its_cause_once() {
+        for (filter, cause) in [
+            ("verona=notalevel", "error parsing level filter: "),
+            ("verona[span{field=/(/}]=info", "error building NFA"),
+        ] {
+            let config = LogConfig {
+                filter: Some(filter.into()),
+                ..LogConfig::default()
+            };
+            let err = config
+                .build_with_writer(Capture::default(), None)
+                .expect_err("bad directive");
+            let chain = ErrorChain::new(&err).to_string();
+            assert_eq!(chain.matches(cause).count(), 1, "{chain}");
+        }
     }
 
     // A foreign callsite can use the target the checked facade reserves.
