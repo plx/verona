@@ -138,12 +138,7 @@ fn a_name_in_a_checkout_file_cannot_add_a_line_to_an_error_from_another_crate() 
         run.env("ANTHROPIC_API_KEY", "fixture")
             .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
             .arg("Hello");
-        let mut commands = vec![project.run(&["validate"])];
-        // A run compiles the globs only once the model calls a tool.
-        if !settings.contains("glob") {
-            commands.push(run);
-        }
-        for mut command in commands {
+        for mut command in [project.run(&["validate"]), run] {
             let (_, stderr) = printed(&mut command, 1);
             assert_eq!(stderr.lines().count(), 1, "{stderr}");
             assert!(stderr.contains(&expected), "{expected}\n{stderr}");

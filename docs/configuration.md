@@ -530,9 +530,26 @@ Both `verona config validate` and `verona doctor` compile the active
 permission rules and check their examples. They use the working directory
 selected with `-C` and the same home directory as a session. An untrusted
 checkout cannot add an allowance. For an invalid glob or a failed example,
-`config validate` identifies the rule. `doctor` reports a failed
-`permissions` check without printing rule values and continues its other
-checks. Neither command runs the example calls.
+`config validate` names the rule and where its list is set. `doctor` reports
+a failed `permissions` check without printing rule values and continues its
+other checks. Neither command runs the example calls.
+
+`verona run` and `verona sessions resume` make the same check and stop with
+the same error before they send a model request. `verona serve` checks the
+rules when a client first opens a session. If one can't be used, the server
+keeps running but refuses to start or resume a session until you correct the
+rule. After a session has opened, the server keeps the rules that it loaded,
+so restart it to use a changed file. A rule in your user configuration stops
+the sessions of every project, and one in a checkout stops only the sessions
+there.
+
+```text
+checking permissions.rules[1] from /home/me/.config/verona/config.toml:3:1 (user layer): rule 1 of the user rules has an invalid glob `{a`: error parsing glob '{a': unclosed alternate group; missing '}' (maybe escape '{' with '[{]'?)
+```
+
+The number in brackets is the entry's place in its list, counting from 0. The
+line is the one where the list starts. The number after `rule` counts the
+rules that Verona uses from the whole layer, so the two can differ.
 
 A field that Verona does not know is an error anywhere in a rule, including
 its argument patterns and its examples. If Verona ignored a misspelled
