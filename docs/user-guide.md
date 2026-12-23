@@ -388,7 +388,7 @@ Use the other scope tools when the next step changes the direction of the work.
 
 | Tool | When to call it |
 | --- | --- |
-| `scope_raise` | Report a finding beyond the current goal. The resolver chooses the nearest ancestor with a matching signal hint, then the parent. You can suggest a receiver by its opening handle. A signal from the root attempt goes to the user. |
+| `scope_raise` | Report a finding beyond the current goal. The resolver chooses the nearest ancestor with a matching signal hint, then the parent. You can suggest a receiver by its opening handle. If the handle is unknown, the refusal lists the open ones. A signal from the root attempt goes to the user. |
 | `scope_succeed` | Revise the current model-created goal while keeping the work already in view. Give the new `goal` with success criteria and any `brief`, `signal_hints` or `outcome_contract` that should apply. |
 | `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. The new attempt starts with what the scope opened with: its skill, or a command's manuals and result contract. Permissions granted to the earlier attempt end with it. |
 | `scope_rewind` | Call with no cut to request the offered positions. Call again with a returned handle and any lessons to keep. |
@@ -421,7 +421,7 @@ provider-reported token counts.
 
 During a live session, Verona reuses up to 4,096 token counts for unchanged text. This in-memory cache stores only content digests, tokenizer families and counts. Each request still uses the selected model’s budget and current usage calibration. Reopening a session starts with an empty count cache. The byte-length fallback counts directly.
 
-Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. Attempt-scoped grants expire at their original boundary.
+Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. An open attempt’s handle then names its successor. Attempt-scoped grants expire at their original boundary.
 
 The focus comes from the latest retained message sent by the user. A later reminder or message from another session travels with the rebuilt context without changing that focus. If no user input is present, Verona records a neutral instruction to continue the task and omits the user excerpt.
 

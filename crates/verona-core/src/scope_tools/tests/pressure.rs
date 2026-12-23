@@ -37,7 +37,7 @@ pub(super) fn fixture(script: Script, mode: ApprovalMode) -> (AgentLoop, Arc<Scr
     configured_agent(script, mode, catalog, &settings)
 }
 
-fn configured_agent(
+pub(super) fn configured_agent(
     script: Script,
     mode: ApprovalMode,
     catalog: verona_catalog::model::Catalog,
