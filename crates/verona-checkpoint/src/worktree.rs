@@ -5,20 +5,115 @@
 //! so a cold load selects the same directory without ambient Git discovery.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
 };
 
-use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use verona_model::{
     id::{Seq, SessionId},
     state::SessionState,
 };
-use verona_store::{journal::Journal, layout::ProjectStore, sessions::SessionStart};
+use verona_process::RunError;
+use verona_store::{
+    journal::Journal,
+    layout::ProjectStore,
+    sessions::{SessionError, SessionStart},
+};
+use verona_types::error::ErrorChain;
 
-use crate::git::{command, open_for_status};
+use crate::git::{GitCommandError, InspectError, command, open_for_status};
+
+/// Why a session worktree could not be created or removed.
+#[derive(Debug, thiserror::Error)]
+pub enum WorktreeError {
+    /// A checkout could not be opened, or its HEAD could not be read.
+    #[error(transparent)]
+    Inspect(#[from] InspectError),
+    /// The repository has no working tree.
+    #[error("expected a Git checkout")]
+    NotACheckout,
+    /// The project data directory is inside the source checkout or its Git
+    /// directory.
+    #[error("session worktrees require a separate project data directory")]
+    Overlap,
+    /// The worktree's path cannot be recorded in the session.
+    #[error("expected a UTF-8 worktree path")]
+    NotUtf8,
+    /// The directory that holds the worktrees is reached through a link.
+    #[error("unexpected worktree parent")]
+    UnexpectedParent,
+    /// The session already has events.
+    #[error("session already exists")]
+    SessionExists,
+    /// The worktree's directory could not be created. It may already exist.
+    #[error("reserving the session worktree")]
+    Reserve(#[source] io::Error),
+    /// Any other file operation failed.
+    #[error("accessing session worktree files")]
+    Io(#[from] io::Error),
+    /// The session could not be reserved, read or created.
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    /// Creating the session failed after its journal changed, so its
+    /// worktree stays in place.
+    #[error("session journal changed, worktree retained")]
+    Retained(#[source] SessionError),
+    /// Creating the session failed, and then so did removing its worktree.
+    /// The cleanup failure is the source, so the message has the creation
+    /// failure with its causes.
+    #[error(
+        "session creation failed ({}), cleanup failed",
+        ErrorChain::new(creation)
+    )]
+    Cleanup {
+        /// Why the session could not be created.
+        creation: SessionError,
+        /// Why its worktree could not be removed.
+        source: Box<Self>,
+    },
+    /// Git could not be started, or its output could not be read.
+    #[error("running Git for a session worktree")]
+    RunGit(#[from] RunError),
+    /// Git ran and reported a failure.
+    #[error(transparent)]
+    Git(#[from] GitCommandError),
+    /// The session has an operation that has not settled.
+    #[error("session has outstanding operations")]
+    OutstandingOperations,
+    /// The session's recorded directory is not its managed worktree.
+    #[error("session has no managed worktree at this location")]
+    NotManaged,
+    /// The worktree is now reached through a link.
+    #[error("worktree path has changed")]
+    PathChanged,
+    /// The directory is not a worktree that Git linked to a repository.
+    #[error("expected a linked Git worktree")]
+    NotLinked,
+    /// Verona's record in the worktree's Git directory could not be opened,
+    /// for example because another checkout replaced the worktree.
+    #[error("missing session worktree record")]
+    MissingRecord(#[source] io::Error),
+    /// Verona's record of the worktree could not be written or read as JSON.
+    #[error("encoding or decoding the session worktree record")]
+    Record(#[from] serde_json::Error),
+    /// The commit in Verona's record is not a Git object id.
+    #[error("reading the session worktree's recorded commit")]
+    RecordedCommit(#[source] gix::Error),
+    /// The record names another session or directory.
+    #[error("worktree belongs to another session")]
+    OtherSession,
+    /// The worktree has a branch, or a commit other than its first.
+    #[error("worktree HEAD has changed")]
+    HeadChanged,
+    /// The index hides some files from Git's status.
+    #[error("worktree has unchecked index entries")]
+    UncheckedEntries,
+    /// The worktree has tracked, untracked or ignored changes.
+    #[error("worktree contains changes")]
+    Changed,
+}
 
 /// Create a new session backed by its own detached Git checkout.
 ///
@@ -39,35 +134,31 @@ pub fn create_session(
     checkout: &Path,
     id: SessionId,
     mut start: SessionStart,
-) -> Result<SessionState> {
+) -> Result<SessionState, WorktreeError> {
     let source = open_for_status(checkout)?;
     let source_root = source
         .workdir()
-        .context("expected a Git checkout")?
+        .ok_or(WorktreeError::NotACheckout)?
         .canonicalize()?;
-    let base = source.head_id()?.to_string();
+    let base = source.head_id().map_err(InspectError::Head)?.to_string();
     let root = destination(store, id)?;
-    ensure!(
-        !root.starts_with(&source_root) && !root.starts_with(source.common_dir().canonicalize()?),
-        "session worktrees require a separate project data directory"
-    );
-    start.project.working_directory = Some(
-        root.to_str()
-            .context("expected a UTF-8 worktree path")?
-            .into(),
-    );
+    if root.starts_with(&source_root) || root.starts_with(source.common_dir().canonicalize()?) {
+        return Err(WorktreeError::Overlap);
+    }
+    start.project.working_directory = Some(root.to_str().ok_or(WorktreeError::NotUtf8)?.into());
     let writer = store.reserve_session(id)?;
-    ensure!(store.head(&id)? == Seq::ZERO, "session already exists");
-    let parent = root.parent().context("expected worktree parent")?;
+    if store.head(&id).map_err(SessionError::from)? != Seq::ZERO {
+        return Err(WorktreeError::SessionExists);
+    }
+    let parent = root.parent().ok_or(WorktreeError::UnexpectedParent)?;
     fs::create_dir_all(parent)?;
-    ensure!(
-        parent.canonicalize()? == parent,
-        "unexpected worktree parent"
-    );
+    if parent.canonicalize()? != parent {
+        return Err(WorktreeError::UnexpectedParent);
+    }
 
     // Reserve an empty destination exclusively. Never reuse a directory
     // left by an interrupted creation or populated by another writer.
-    fs::create_dir(&root).context("reserving the session worktree")?;
+    fs::create_dir(&root).map_err(WorktreeError::Reserve)?;
     let mut add = git(&source_root);
     add.args(["worktree", "add", "--quiet", "--detach"])
         .arg(&root)
@@ -85,17 +176,18 @@ pub fn create_session(
     match writer.create(start) {
         Ok(state) => Ok(state),
         Err(error) => {
-            let error = anyhow::Error::from(error);
             // A failed commit can have an uncertain outcome. Never remove
             // a checkout already assigned in a session's journal.
-            if store.head(&id)? != Seq::ZERO {
-                return Err(error).context("session journal changed, worktree retained");
+            if store.head(&id).map_err(SessionError::from)? != Seq::ZERO {
+                return Err(WorktreeError::Retained(error));
             }
-            // The context message is text, so it carries the creation
-            // failure's whole chain; the cleanup failure is its source.
-            remove_owned(&owner.root, id)
-                .with_context(|| format!("session creation failed ({error:#}), cleanup failed"))?;
-            Err(error)
+            match remove_owned(&owner.root, id) {
+                Ok(()) => Err(error.into()),
+                Err(cleanup) => Err(WorktreeError::Cleanup {
+                    creation: error,
+                    source: Box::new(cleanup),
+                }),
+            }
         }
     }
 }
@@ -112,22 +204,20 @@ pub fn create_session(
 /// Refuses an active writer, an outstanding operation, an unrelated or
 /// replaced checkout, a changed HEAD, or tracked, untracked or ignored
 /// changes. Git's own worktree checks apply as well.
-pub fn remove(store: &ProjectStore, id: SessionId) -> Result<()> {
+pub fn remove(store: &ProjectStore, id: SessionId) -> Result<(), WorktreeError> {
     let _lease = store.reserve_session(id)?;
     let state = store.load_session(id)?;
-    ensure!(
-        state.operations.outstanding().next().is_none(),
-        "session has outstanding operations"
-    );
+    if state.operations.outstanding().next().is_some() {
+        return Err(WorktreeError::OutstandingOperations);
+    }
     let root = destination(store, id)?;
-    ensure!(
-        state.session.working_directory().map(Path::new) == Some(root.as_path()),
-        "session has no managed worktree at this location"
-    );
+    if state.session.working_directory().map(Path::new) != Some(root.as_path()) {
+        return Err(WorktreeError::NotManaged);
+    }
     remove_owned(&root, id)
 }
 
-fn destination(store: &ProjectStore, id: SessionId) -> Result<PathBuf> {
+fn destination(store: &ProjectStore, id: SessionId) -> io::Result<PathBuf> {
     Ok(store
         .dir()
         .canonicalize()?
@@ -146,35 +236,40 @@ struct Owner {
     base: String,
 }
 
-fn linked_checkout(root: &Path) -> Result<gix::Repository> {
-    ensure!(root.canonicalize()? == root, "worktree path has changed");
+fn linked_checkout(root: &Path) -> Result<gix::Repository, WorktreeError> {
+    if root.canonicalize()? != root {
+        return Err(WorktreeError::PathChanged);
+    }
     let repo = open_for_status(root)?;
-    ensure!(
-        repo.workdir()
-            .context("expected a checkout")?
-            .canonicalize()?
-            == root
-            && repo.git_dir().canonicalize()?.parent()
-                == Some(&repo.common_dir().canonicalize()?.join("worktrees")),
-        "expected a linked Git worktree"
-    );
-    Ok(repo)
+    let linked = repo
+        .workdir()
+        .ok_or(WorktreeError::NotACheckout)?
+        .canonicalize()?
+        == root
+        && repo.git_dir().canonicalize()?.parent()
+            == Some(&repo.common_dir().canonicalize()?.join("worktrees"));
+    if linked {
+        Ok(repo)
+    } else {
+        Err(WorktreeError::NotLinked)
+    }
 }
 
-fn remove_owned(root: &Path, id: SessionId) -> Result<()> {
+fn remove_owned(root: &Path, id: SessionId) -> Result<(), WorktreeError> {
     let repo = linked_checkout(root)?;
     let owner: Owner = serde_json::from_reader(
-        fs::File::open(repo.git_dir().join(MARKER)).context("missing session worktree record")?,
+        fs::File::open(repo.git_dir().join(MARKER)).map_err(WorktreeError::MissingRecord)?,
     )?;
-    ensure!(
-        owner.id == id && owner.root == root,
-        "worktree belongs to another session"
-    );
-    ensure!(
-        repo.head_name()?.is_none()
-            && repo.head_id()? == gix::ObjectId::from_hex(owner.base.as_bytes())?,
-        "worktree HEAD has changed"
-    );
+    if owner.id != id || owner.root != root {
+        return Err(WorktreeError::OtherSession);
+    }
+    let base =
+        gix::ObjectId::from_hex(owner.base.as_bytes()).map_err(WorktreeError::RecordedCommit)?;
+    if repo.head_name().map_err(InspectError::Head)?.is_some()
+        || repo.head_id().map_err(InspectError::Head)? != base
+    {
+        return Err(WorktreeError::HeadChanged);
+    }
 
     // A clean status alone misses ignored files and index entries marked
     // assume-unchanged or skip-worktree. Only ordinary cached entries (H)
@@ -182,12 +277,12 @@ fn remove_owned(root: &Path, id: SessionId) -> Result<()> {
     let mut list = git(root);
     list.args(["ls-files", "-v", "-z"]);
     let files = run(list)?;
-    ensure!(
-        files
-            .split(|b| *b == 0)
-            .all(|entry| entry.is_empty() || entry.starts_with(b"H ")),
-        "worktree has unchecked index entries"
-    );
+    let checked = files
+        .split(|b| *b == 0)
+        .all(|entry| entry.is_empty() || entry.starts_with(b"H "));
+    if !checked {
+        return Err(WorktreeError::UncheckedEntries);
+    }
     let mut status = git(root);
     status.args([
         "status",
@@ -197,7 +292,9 @@ fn remove_owned(root: &Path, id: SessionId) -> Result<()> {
         "--untracked-files=all",
         "--ignore-submodules=none",
     ]);
-    ensure!(run(status)?.is_empty(), "worktree contains changes");
+    if !run(status)?.is_empty() {
+        return Err(WorktreeError::Changed);
+    }
     // Operate from the common Git directory so Git can safely remove the
     // linked checkout, even if the source was itself a linked worktree.
     let mut remove = git(repo.common_dir());
@@ -217,7 +314,20 @@ fn git(cwd: &Path) -> Command {
     cmd
 }
 
-fn run(cmd: Command) -> Result<Vec<u8>> {
-    let output = crate::git::output(cmd).context("running Git for a session worktree")?;
-    crate::git::checked_output(output, "worktree")
+fn run(cmd: Command) -> Result<Vec<u8>, WorktreeError> {
+    let output = crate::git::output(cmd)?;
+    Ok(crate::git::checked_output(output, "worktree")?)
+}
+
+#[test]
+fn a_failed_cleanup_shows_the_creation_failure_and_then_its_own_cause() {
+    let error = WorktreeError::Cleanup {
+        creation: SessionError::Lease(io::Error::other("disk full")),
+        source: Box::new(WorktreeError::Changed),
+    };
+    assert_eq!(
+        ErrorChain::new(&error).to_string(),
+        "session creation failed (session writer lease: disk full), cleanup failed: \
+         worktree contains changes"
+    );
 }

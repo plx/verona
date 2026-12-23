@@ -3,18 +3,40 @@
 //! The session object store retains a small descriptor and any size omissions.
 //! File contents and the names of excluded files stay in the project database.
 
-use anyhow::{Context, Result, ensure};
 use verona_model::{
     id::{ObjectRef, WorkspaceRefId},
     refs::EventRef,
     workspace::{Workspace, WorkspaceHistory, WorkspaceRef},
 };
-use verona_store::objects::ObjectStore;
+use verona_store::objects::{ObjectError, ObjectStore};
 use verona_types::MediaType;
 
-use crate::snapshot::{CheckpointStore, Snapshot};
+use crate::snapshot::{CheckpointError, CheckpointStore, Snapshot};
 
 const KIND: &str = "git_tree";
+
+/// Why workspace evidence could not be captured, read or restored.
+#[derive(Debug, thiserror::Error)]
+pub enum EvidenceError {
+    /// The workspace backend failed.
+    #[error(transparent)]
+    Files(#[from] CheckpointError),
+    /// A descriptor could not be saved in the session's object store.
+    #[error("storing workspace evidence")]
+    Store(#[source] ObjectError),
+    /// A descriptor could not be read from the session's object store.
+    #[error("reading workspace evidence")]
+    Read(#[source] ObjectError),
+    /// A descriptor could not be written or read as JSON.
+    #[error("encoding or decoding workspace evidence")]
+    Encoding(#[from] serde_json::Error),
+    /// The session records no descriptor for the reference.
+    #[error("workspace observation unavailable")]
+    Unavailable,
+    /// The descriptor describes another capture than the reference.
+    #[error("workspace descriptor does not match observation")]
+    Mismatch,
+}
 
 /// A single observation boundary. Supply a fresh ID and the current journal
 /// projection. A newly captured reference can be compared before its event
@@ -25,7 +47,7 @@ pub struct Evidence<'a> {
     history: &'a WorkspaceHistory,
     id: WorkspaceRefId,
     captured: Option<(WorkspaceRef, ObjectRef)>,
-    capture_error: Option<anyhow::Error>,
+    capture_error: Option<EvidenceError>,
 }
 
 impl std::fmt::Debug for Evidence<'_> {
@@ -58,7 +80,7 @@ impl<'a> Evidence<'a> {
     /// Why the latest capture attempt failed, if it did. [`Workspace::capture`]
     /// then returns `None` and no reference is recorded, so log this cause.
     #[must_use]
-    pub const fn capture_error(&self) -> Option<&anyhow::Error> {
+    pub const fn capture_error(&self) -> Option<&EvidenceError> {
         self.capture_error.as_ref()
     }
 
@@ -72,15 +94,15 @@ impl<'a> Evidence<'a> {
             .or_else(|| self.history.snapshot(reference))
     }
 
-    fn put(&self, bytes: &[u8]) -> Result<ObjectRef> {
+    fn put(&self, bytes: &[u8]) -> Result<ObjectRef, EvidenceError> {
         let stored = self
             .objects
             .put(&MediaType::JSON, bytes)
-            .context("storing workspace evidence")?;
+            .map_err(EvidenceError::Store)?;
         Ok(stored.meta.object_ref())
     }
 
-    fn capture_files(&self, at: EventRef) -> Result<(WorkspaceRef, ObjectRef)> {
+    fn capture_files(&self, at: EventRef) -> Result<(WorkspaceRef, ObjectRef), EvidenceError> {
         let snapshot = self.files.snapshot()?;
         let skipped_ref = skipped_object(&snapshot)?
             .map(|bytes| self.put(&bytes))
@@ -96,23 +118,28 @@ impl<'a> Evidence<'a> {
         Ok((reference, descriptor))
     }
 
-    fn read(&self, object: ObjectRef) -> Result<Vec<u8>> {
-        Ok(self.objects.get(object.as_digest())?.bytes)
+    fn read(&self, object: ObjectRef) -> Result<Vec<u8>, EvidenceError> {
+        let object = self
+            .objects
+            .get(object.as_digest())
+            .map_err(EvidenceError::Read)?;
+        Ok(object.bytes)
     }
 
-    fn snapshot(&self, reference: &WorkspaceRef) -> Result<Snapshot> {
+    fn snapshot(&self, reference: &WorkspaceRef) -> Result<Snapshot, EvidenceError> {
         let descriptor = self
             .descriptor(reference)
-            .context("workspace observation unavailable")?;
+            .ok_or(EvidenceError::Unavailable)?;
         let snapshot: Snapshot = serde_json::from_slice(&self.read(descriptor)?)?;
         let skipped = skipped_object(&snapshot)?;
-        ensure!(
-            reference.kind == KIND
-                && reference.reference == snapshot.tree
-                && reference.skipped_ref == skipped.as_deref().map(ObjectRef::of),
-            "workspace descriptor does not match observation"
-        );
-        Ok(snapshot)
+        let matches = reference.kind == KIND
+            && reference.reference == snapshot.tree
+            && reference.skipped_ref == skipped.as_deref().map(ObjectRef::of);
+        if matches {
+            Ok(snapshot)
+        } else {
+            Err(EvidenceError::Mismatch)
+        }
     }
 }
 
@@ -155,7 +182,7 @@ impl Workspace for Evidence<'_> {
 /// The separate object named by `skipped_ref`, which hosts read as display
 /// strings. It is lossy for names that are not UTF-8. The descriptor keeps
 /// them exactly, so restoration never depends on this list.
-fn skipped_object(snapshot: &Snapshot) -> Result<Option<Vec<u8>>> {
+fn skipped_object(snapshot: &Snapshot) -> Result<Option<Vec<u8>>, serde_json::Error> {
     if snapshot.skipped.is_empty() {
         return Ok(None);
     }
@@ -179,7 +206,7 @@ pub fn restore(
     objects: &dyn ObjectStore,
     history: &WorkspaceHistory,
     reference: &WorkspaceRef,
-) -> Result<()> {
+) -> Result<(), EvidenceError> {
     let evidence = Evidence::new(files, objects, history, reference.id);
-    files.restore(&evidence.snapshot(reference)?)
+    Ok(files.restore(&evidence.snapshot(reference)?)?)
 }

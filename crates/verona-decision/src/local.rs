@@ -1,11 +1,17 @@
 //! Score typed options with one-token log probabilities from a local or private
 //! OpenAI-compatible chat completions server (#163).
 
-use std::{collections::BTreeMap, fmt::Write};
+use std::{
+    collections::BTreeMap,
+    fmt::{self, Write},
+};
 
 use async_trait::async_trait;
 use minijinja::{Environment, UndefinedBehavior};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, Error as _, IgnoredAny, Unexpected},
+};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::time::Instant;
@@ -33,13 +39,13 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct DecisionSection<L, S = serde::de::IgnoredAny, J = serde::de::IgnoredAny> {
+pub(super) struct DecisionSection<L, S = IgnoredAny, J = IgnoredAny> {
     // The engine resolves the registry independently of provider construction.
     #[serde(rename = "points")]
-    _points: Option<serde::de::IgnoredAny>,
+    _points: Option<IgnoredAny>,
     // #269 is resolved by the host at the scheduler boundary.
     #[serde(rename = "shadow")]
-    _shadow: Option<serde::de::IgnoredAny>,
+    _shadow: Option<IgnoredAny>,
     #[serde(default)]
     pub(super) rules: Vec<crate::rules::Rule>,
     local: Option<L>,
@@ -47,33 +53,23 @@ pub(super) struct DecisionSection<L, S = serde::de::IgnoredAny, J = serde::de::I
     pub(super) jev: Option<J>,
 }
 
-/// Read `[decision]` from the host settings for the backend configured in its
-/// `table`. An error about another value in place of that table leaves the
-/// value out, because it can be the backend's API key.
+/// Read `[decision]` from the host settings for a remote backend.
 pub(super) fn host_section<S, J>(
     config: &Config,
-    table: &str,
-) -> Result<Option<DecisionSection<serde::de::IgnoredAny, S, J>>, ConfigError>
+) -> Result<Option<DecisionSection<IgnoredAny, S, J>>, ConfigError>
 where
     S: DeserializeOwned,
     J: DeserializeOwned,
 {
-    config
-        .host_settings()?
-        .section(&DECISION)
-        .map_err(|error| match &error {
-            ConfigError::Invalid { key, .. } if *key == DECISION.key([table]) => {
-                error.redact_value("expected a table")
-            }
-            _ => error,
-        })
+    config.host_settings()?.section(&DECISION)
 }
 
 /// Host settings for one served model or model family.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalConfig {
     /// Full HTTP(S) chat-completions endpoint, including the API mount path.
+    #[serde(deserialize_with = "endpoint")]
     pub endpoint: HttpEndpoint<ApiRoot>,
     /// Model ID as advertised by the server.
     pub model: ModelId,
@@ -93,6 +89,26 @@ pub struct LocalConfig {
 }
 fn unit_temperature() -> f64 {
     1.0
+}
+
+/// Leaves out `chat_template_kwargs`, which can hold a token, and the prompts.
+impl fmt::Debug for LocalConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalConfig")
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .field("calibration_temperature", &self.calibration_temperature)
+            .finish_non_exhaustive()
+    }
+}
+
+fn endpoint<'de, D: Deserializer<'de>>(de: D) -> Result<HttpEndpoint<ApiRoot>, D::Error> {
+    String::deserialize(de)?.parse().map_err(|_| {
+        D::Error::invalid_value(
+            Unexpected::Other("endpoint"),
+            &"an HTTP or HTTPS URL without a user name, password, query or fragment",
+        )
+    })
 }
 
 /// A configuration could not be loaded, validated or compiled.
@@ -161,8 +177,7 @@ impl LocalBackend {
     pub fn from_config(config: &Config) -> Result<Option<Self>, LocalError> {
         let host = config.host_settings()?;
         let local = host
-            .section::<DecisionSection<LocalConfig>>(&DECISION)
-            .map_err(ConfigError::without_override_value)?
+            .section::<DecisionSection<LocalConfig>>(&DECISION)?
             .and_then(|s| s.local);
         local
             .map(|settings| Self::new(settings, HttpClient::new(HttpConfig::default())?))
@@ -388,7 +403,6 @@ mod tests {
 
     #[test]
     fn the_loader_knows_exactly_the_keys_of_the_section_and_its_subq_and_jev_tables() {
-        use serde::de::Error as _;
         fn refusal<T: DeserializeOwned>() -> serde_json::Error {
             let Err(error) = serde_json::from_value::<T>(json!({"mystery": 1})) else {
                 panic!("an unknown key is accepted");
@@ -430,7 +444,7 @@ mod tests {
             for (setting, expected) in [
                 (
                     "=private-sentinel",
-                    format!("`decision.{table}`: expected a table"),
+                    format!("`decision.{table}`: invalid value, expected a table"),
                 ),
                 (
                     ".mystery=private-sentinel",
@@ -442,6 +456,92 @@ mod tests {
                 assert!(!message.contains("private-sentinel"), "{message}");
             }
         }
+    }
+
+    #[test]
+    fn an_error_says_what_was_expected_without_the_value() {
+        use verona_config::load::Loader;
+        type Read = fn(&Config) -> String;
+        // The whole error, with its `Debug` form after it.
+        fn shown<T, E: std::error::Error>(result: Result<T, E>) -> String {
+            let Err(error) = result else {
+                panic!("the settings are accepted");
+            };
+            format!("{error}\n{error:?}")
+        }
+        let local: Read = |c| shown(LocalBackend::from_config(c));
+        let subq: Read = |c| shown(SubqConfig::from_config(c));
+        let jev: Read = |c| shown(JevConfig::from_config(c));
+        let settings = "endpoint='https://h/v1', model='m', chat_template_kwargs={token='private'}";
+        let number = "expected a whole number of milliseconds from 1 to 60000";
+        for (read, table, value, at_fault, expected) in [
+            (
+                local,
+                "local",
+                format!("{{{settings}"),
+                "",
+                "expected a table",
+            ),
+            (
+                local,
+                "local",
+                format!("{{{settings}, calibration_temperature='private'}}"),
+                ".calibration_temperature",
+                "expected f64",
+            ),
+            (
+                local,
+                "local",
+                "{endpoint='https://user:private@h/v1'}".to_owned(),
+                ".endpoint",
+                "expected an HTTP or HTTPS URL without a user name, password, query or fragment",
+            ),
+            (
+                subq,
+                "subq",
+                "{timeout_ms='private'}".to_owned(),
+                ".timeout_ms",
+                number,
+            ),
+            (
+                jev,
+                "jev",
+                "{timeout_ms=0}".to_owned(),
+                ".timeout_ms",
+                number,
+            ),
+        ] {
+            let flag = format!("decision.{table}={value}");
+            let text = read(&Loader::new().flag(flag).load().unwrap());
+            assert_eq!(
+                text.lines().next().unwrap(),
+                format!(
+                    "command-line overrides (flags layer): key `decision.{table}{at_fault}`: \
+                     invalid value, {expected}"
+                )
+            );
+            assert!(!text.contains("private"), "{text}");
+        }
+    }
+
+    #[test]
+    fn debug_output_leaves_out_template_settings_and_prompts() {
+        let config: LocalConfig = serde_json::from_value(json!({
+            "endpoint": "https://h/v1", "model": "classifier",
+            "system_prompt": "private", "user_template": "private",
+            "chat_template_kwargs": {"token": "private"}
+        }))
+        .unwrap();
+        assert_eq!(config.chat_template_kwargs["token"], "private");
+        let text = format!("{config:?}");
+        assert!(text.contains("https://h/v1"), "{text}");
+        assert!(text.contains("classifier"), "{text}");
+        assert!(!text.contains("private"), "{text}");
+        let http = HttpClient::new(HttpConfig::default()).unwrap();
+        let backend = LocalBackend::new(config, http).unwrap();
+        let text = format!("{backend:?}\n{backend:#?}");
+        assert!(text.contains("local/classifier"), "{text}");
+        assert!(!text.contains("private"), "{text}");
     }
 
     #[tokio::test]

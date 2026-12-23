@@ -55,6 +55,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
+use toml::de::ValueDeserializer;
 use toml::{Table, Value};
 use verona_types::escape::Escaped;
 
@@ -62,7 +63,7 @@ use crate::layer::{
     ENV_PREFIX, KeyPath, Layer, LayerData, Origin, Override, Source, env_pair, key_at_offset,
     key_starts_at,
 };
-use crate::schema::{CREDENTIALS, Schema, Section, SectionSpec, TopLevel};
+use crate::schema::{CREDENTIALS, FREE_FORM, Schema, Section, SectionSpec, TopLevel};
 
 /// Selects the named profile when neither the loader nor a flag selected one.
 pub const PROFILE_ENV: &str = "VERONA_PROFILE";
@@ -206,6 +207,50 @@ impl ConfigError {
             *at = at.take().map(Source::without_override_value);
         }
         self
+    }
+
+    /// For [`Self::Invalid`], keep the key, its source and what was expected
+    /// there, and leave out the rejected value and the `-c` argument. When a
+    /// `-c` argument or a variable lacks a closing brace, that value is its
+    /// whole text.
+    fn without_rejected_value(mut self) -> Self {
+        if let Self::Invalid { message, .. } = &mut self
+            // These two messages name fields and quote no value.
+            && !message.starts_with("missing field `")
+            && !message.starts_with("unknown field `")
+        {
+            *message = match expected(message) {
+                Some(expected) => format!("invalid value, expected {expected}"),
+                None => "invalid value".into(),
+            };
+        }
+        self.without_override_value()
+    }
+}
+
+/// What a deserializer's `message` says it expected, without the value it
+/// rejected. `None` when the message has neither known form, because it can
+/// quote the value anywhere, as a regex error does.
+fn expected(message: &str) -> Option<&str> {
+    /// How the messages of `serde::de::Error` about a value start. What was
+    /// expected comes last in them, after the value.
+    const REJECTED: [&str; 4] = [
+        "invalid type: ",
+        "invalid value: ",
+        "invalid length ",
+        "unknown variant `",
+    ];
+    // The `toml` crate's "wanted ..." messages quote no value.
+    let expected = message.strip_prefix("wanted ").or_else(|| {
+        let known = REJECTED.iter().any(|start| message.starts_with(start));
+        let (_, expected) = message.rsplit_once(", expected ")?;
+        known.then_some(expected)
+    })?;
+    // A derived type names itself, which tells a person nothing.
+    if expected == "a map" || expected.starts_with("struct ") {
+        Some("a table")
+    } else {
+        Some(expected)
     }
 }
 
@@ -828,9 +873,14 @@ impl Config {
     /// `T`, naming the innermost key at fault and the file and line that set
     /// it. The source quotes a `-c` argument only when the argument sets
     /// nothing but the value at fault, and never when the key is unknown.
-    /// The deserializer's message can quote configured values. This method
-    /// redacts [`CREDENTIALS`] errors for every reader. Callers of other
-    /// sensitive sections should use [`ConfigError::redact_value`].
+    /// The deserializer's message can quote configured values. For every
+    /// reader, this method redacts [`CREDENTIALS`] errors, and in an error
+    /// about a section that can hold free-form values, such as
+    /// [`crate::schema::ROLES`], it keeps only what was expected. A type read
+    /// from such a section reports a refused value with
+    /// [`serde::de::Error::invalid_value`], or the error says only "invalid
+    /// value". Callers of other sensitive sections should use
+    /// [`ConfigError::redact_value`].
     pub fn section<T: DeserializeOwned>(
         &self,
         spec: &'static SectionSpec,
@@ -841,6 +891,8 @@ impl Config {
         let result = self.deserialize_at(&spec.path(), table).map(Some);
         if spec.name == CREDENTIALS.name {
             result.map_err(|error| error.redact_value("invalid credential source settings"))
+        } else if FREE_FORM.iter().any(|known| known.name == spec.name) {
+            result.map_err(ConfigError::without_rejected_value)
         } else {
             result
         }
@@ -865,8 +917,10 @@ impl Config {
     }
 
     /// Deserializes `table`, found at `prefix`, as `T`. On failure, renders
-    /// the table as TOML and deserializes that instead, to recover the span
-    /// of the fault and so the key and its source.
+    /// the table as an inline table and deserializes that instead, to recover
+    /// the span of the fault and so the key and its source. In a document, a
+    /// header such as `[a.b]` would be the span of `a` too, and an error about
+    /// `a` would name `a.b`.
     fn deserialize_at<T: DeserializeOwned>(
         &self,
         prefix: &KeyPath,
@@ -879,8 +933,9 @@ impl Config {
         let mut key = prefix.clone();
         let mut message = err.message().to_owned();
         let mut unknown_key = false;
-        if let Ok(text) = toml::to_string(table)
-            && let Err(spanned) = toml::from_str::<T>(&text)
+        let text = Value::Table(table.clone()).to_string();
+        if let Ok(value) = ValueDeserializer::parse(&text)
+            && let Err(spanned) = T::deserialize(value)
         {
             spanned.message().clone_into(&mut message);
             if let Some(offset) = spanned.span().map(|span| span.start)

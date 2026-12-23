@@ -71,7 +71,7 @@ impl Kind {
                     .stderr(Stdio::null())
                     .spawn()
                     .map_err(failed)?;
-                Self::Child(transport)
+                Self::Child(Box::new(transport))
             }
             Endpoint::Http(url) => {
                 let transport = StreamableHttpClientTransport::with_client(

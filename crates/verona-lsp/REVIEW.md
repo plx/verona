@@ -34,10 +34,10 @@ to `verona-lsp`.
   `a_timed_out_installer_leaves_no_process_behind`, `tests/manager.rs`).
 - A server's `settings`, `args` and `install` can hold a token. An error
   from reading `[lsp]` keeps the key, its source and what was expected,
-  never the rejected value or a `-c` argument (`Section::read` in
-  `src/registry.rs`). `Definition` and `ClientOptions` have a hand-written
-  `Debug` that leaves the three out. `RegistryError::Invalid` quotes only
-  a server's name or a file extension.
+  never the rejected value or a `-c` argument (`Config::section`).
+  `Definition` and `ClientOptions` have a hand-written `Debug` that leaves
+  the three out. `RegistryError::Invalid` quotes only a server's name or a
+  file extension.
 - The model may see a generic "unavailable", but the cause is not lost.
   Edit diagnostics return a `CollectionError`. The symbol tool's
   `ToolError` has the `ManagerError` as its source, or the `SourceError`

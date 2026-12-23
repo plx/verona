@@ -3,10 +3,9 @@
 use std::{
     env, fmt,
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{Command, ExitStatus, Output, Stdio},
 };
 
-use anyhow::{Context, Result, ensure};
 use gix::{
     diff::index::Change,
     status::{Item, UntrackedFiles, index_worktree::iter::Summary},
@@ -79,31 +78,45 @@ impl fmt::Display for GitSummary {
     }
 }
 
-/// The step reported by an inspection error (#1071). Downcast the error
-/// to this context for diagnostics without parsing a Git error message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InspectionStage {
-    /// Locate and open the repository.
-    Discovery,
+/// Why [`inspect`] could not describe a checkout (#1071).
+///
+/// Each variant is one step of the inspection, so a caller can report which
+/// one failed without the Git error's text, which can hold private paths.
+#[derive(Debug, thiserror::Error)]
+pub enum InspectError {
+    /// The repository could not be located or opened.
+    #[error("discovering Git checkout")]
+    Discovery(#[source] gix::Error),
     /// The repository has no worktree.
+    #[error("Git repository has no working tree")]
     NoWorktree,
-    /// Resolve the current reference.
-    Head,
-    /// Read options for walking the checkout.
-    StatusOptions,
-    /// Compare the index, worktree and HEAD.
-    Status,
+    /// The current reference could not be resolved.
+    #[error("reading Git HEAD")]
+    Head(#[source] gix::Error),
+    /// The options for walking the checkout could not be read.
+    #[error("reading Git status options")]
+    StatusOptions(#[source] gix::Error),
+    /// The index, worktree and HEAD could not be compared.
+    #[error("reading Git status")]
+    Status(#[source] gix::Error),
 }
 
-impl fmt::Display for InspectionStage {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Discovery => "discovering Git checkout",
-            Self::NoWorktree => "Git repository has no working tree",
-            Self::Head => "reading Git HEAD",
-            Self::StatusOptions => "reading Git status options",
-            Self::Status => "reading Git status",
-        })
+/// A Git command that ran and reported a failure. The message gives Git's
+/// exit status, even when Git wrote no diagnostic.
+#[derive(Debug, thiserror::Error)]
+#[error("Git {operation} command failed ({status}){}", self.detail())]
+pub struct GitCommandError {
+    operation: &'static str,
+    status: ExitStatus,
+    stderr: String,
+}
+
+impl GitCommandError {
+    fn detail(&self) -> String {
+        match self.stderr.trim() {
+            "" => String::new(),
+            stderr => format!(": {stderr}"),
+        }
     }
 }
 
@@ -113,12 +126,14 @@ impl fmt::Display for InspectionStage {
 ///
 /// # Errors
 /// Returns an error for every other failure: `directory` cannot be read, the repository cannot be opened (for example because of a bad Git configuration file or `core.excludesFile`), the repository is bare, HEAD cannot be read or the status walk fails.
-pub fn inspect(directory: &Path) -> Result<Option<GitSummary>> {
+pub fn inspect(directory: &Path) -> Result<Option<GitSummary>, InspectError> {
     let Some(repo) = discover_for_status(directory)? else {
         return Ok(None);
     };
-    ensure!(repo.workdir().is_some(), InspectionStage::NoWorktree);
-    let head = repo.head().context(InspectionStage::Head)?;
+    if repo.workdir().is_none() {
+        return Err(InspectError::NoWorktree);
+    }
+    let head = repo.head().map_err(InspectError::Head)?;
     let mut result = GitSummary {
         branch: head.referent_name().map(|name| name.shorten().to_string()),
         commit: head.id().map(|id| id.to_string()),
@@ -129,18 +144,18 @@ pub fn inspect(directory: &Path) -> Result<Option<GitSummary>> {
     };
     let walk = repo
         .dirwalk_options()
-        .context(InspectionStage::StatusOptions)?;
+        .map_err(InspectError::StatusOptions)?;
     let status = repo
         .status(gix::progress::Discard)
-        .context(InspectionStage::Status)?
+        .map_err(InspectError::Status)?
         .index_worktree_options_mut(|options| options.dirwalk_options = Some(walk))
         .untracked_files(UntrackedFiles::Files)
         .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
         .index_worktree_rewrites(None)
         .into_iter([])
-        .context(InspectionStage::Status)?;
+        .map_err(InspectError::Status)?;
     for item in status {
-        match item.context(InspectionStage::Status)? {
+        match item.map_err(InspectError::Status)? {
             Item::TreeIndex(change) => match change {
                 Change::Addition { .. } => result.staged.added += 1,
                 Change::Deletion { .. } => result.staged.deleted += 1,
@@ -167,19 +182,19 @@ pub fn inspect(directory: &Path) -> Result<Option<GitSummary>> {
     Ok(Some(result))
 }
 
-pub(crate) fn open_for_status(directory: &Path) -> Result<gix::Repository> {
+pub(crate) fn open_for_status(directory: &Path) -> Result<gix::Repository, InspectError> {
     let repo = status_open_options()
         .discover(directory)
-        .context(InspectionStage::Discovery)?;
+        .map_err(InspectError::Discovery)?;
     with_excludes_file(repo)
 }
 
 /// Like [`open_for_status`], but `Ok(None)` when discovery finds no repository.
-fn discover_for_status(directory: &Path) -> Result<Option<gix::Repository>> {
+fn discover_for_status(directory: &Path) -> Result<Option<gix::Repository>, InspectError> {
     match status_open_options().discover(directory) {
         Ok(repo) => with_excludes_file(repo).map(Some),
         Err(error) if found_no_repository(&error) => Ok(None),
-        Err(error) => Err(error).context(InspectionStage::Discovery),
+        Err(error) => Err(InspectError::Discovery(error)),
     }
 }
 
@@ -216,15 +231,15 @@ fn status_open_options() -> gix::open::Options {
 
 /// Re-adds the host's `core.excludesFile` as an API setting, the only
 /// source [`status_open_options`] lets the status engine read.
-fn with_excludes_file(mut repo: gix::Repository) -> Result<gix::Repository> {
+fn with_excludes_file(mut repo: gix::Repository) -> Result<gix::Repository, InspectError> {
     if let Some(path) = repo.config_snapshot().string("core.excludesFile") {
         let mut override_value = gix::bstr::BString::from("core.excludesFile=");
         override_value.extend_from_slice(&path);
         let mut config = repo.config_snapshot_mut();
         config
             .append_config([override_value], gix::config::Source::Api)
-            .context(InspectionStage::StatusOptions)?;
-        config.commit().context(InspectionStage::StatusOptions)?;
+            .map_err(InspectError::StatusOptions)?;
+        config.commit().map_err(InspectError::StatusOptions)?;
     }
     Ok(repo)
 }
@@ -287,21 +302,22 @@ pub(crate) fn output(cmd: Command) -> Result<Output, verona_process::RunError> {
     verona_process::run(cmd, None)
 }
 
-pub(crate) fn checked_output(output: Output, operation: &str) -> Result<Vec<u8>> {
+pub(crate) fn checked_output(
+    output: Output,
+    operation: &'static str,
+) -> Result<Vec<u8>, GitCommandError> {
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr.trim();
-        let status = output.status;
-        if detail.is_empty() {
-            anyhow::bail!("Git {operation} command failed ({status})");
-        }
-        anyhow::bail!("Git {operation} command failed ({status}): {detail}");
+        return Err(GitCommandError {
+            operation,
+            status: output.status,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
     }
     Ok(output.stdout)
 }
 
 #[test]
-fn silent_git_failure_includes_the_exit_status() -> Result<()> {
+fn silent_git_failure_includes_the_exit_status() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("first"), "before")?;
     std::fs::write(dir.path().join("second"), "after")?;
@@ -323,7 +339,8 @@ fn silent_git_failure_includes_the_exit_status() -> Result<()> {
 
 #[cfg(all(test, target_os = "macos"))]
 #[test]
-fn mac_git_uses_an_absolute_launcher_and_the_supplied_path() -> Result<()> {
+fn mac_git_uses_an_absolute_launcher_and_the_supplied_path()
+-> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::symlink;
 
     let root = tempfile::tempdir()?;

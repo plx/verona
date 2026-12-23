@@ -332,7 +332,7 @@ fn errors_name_the_setting_and_the_problem_without_the_rejected_value() {
             "lsp.servers.peer",
             unclosed,
             "lsp.servers.peer",
-            "invalid value, expected struct Definition",
+            "invalid value, expected a table",
         ),
         (
             "lsp.servers.peer",
@@ -342,7 +342,7 @@ fn errors_name_the_setting_and_the_problem_without_the_rejected_value() {
         ),
         (
             "lsp.servers.peer",
-            "{command='peer', args=['--token=sentinel']}",
+            "{command='peer', settings={token='sentinel'}}",
             "lsp.servers.peer",
             "missing field `languages`",
         ),

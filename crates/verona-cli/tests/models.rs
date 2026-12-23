@@ -242,7 +242,10 @@ fn project_credential_helpers_do_not_run_and_invalid_role_settings_are_json_erro
     assert!(!marker.exists());
     fs::write(file, "[roles.missing]\nfallback = 'other-role'\n").expect("invalid fallback");
     let failure = json(&mut p.models(&["roles"]), 1);
-    assert!(failure["error"].as_str().unwrap().contains("other-role"));
+    let error = failure["error"].as_str().unwrap();
+    let expected = "config.toml:2:1 (project layer): key `roles.missing.fallback`: \
+                    role `missing` falls back to a role that is not defined";
+    assert!(error.ends_with(expected), "{error}");
 }
 
 #[test]

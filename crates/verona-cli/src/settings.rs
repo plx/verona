@@ -185,14 +185,14 @@ pub(crate) fn mcp_servers(
     let claude = claude_execution(config, host)?;
     let homes = harness_homes();
     let state = homes.claude_state.as_deref().filter(|_| claude);
-    verona_mcp::config::Servers::discover(
+    Ok(verona_mcp::config::Servers::discover(
         config,
         &config_root(cwd),
         layout.config_dir(),
         claude,
         state,
         secrets,
-    )
+    )?)
 }
 
 pub(crate) fn hooks(config: &Config, host: &Config, cwd: &Path) -> Result<verona_hooks::Registry> {

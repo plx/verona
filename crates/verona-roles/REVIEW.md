@@ -26,6 +26,12 @@ definitions, provider preferences and the resolver.
   reference that is only suspicious is a `RolesWarning` (`src/config.rs`).
   `RolesConfigError::location` returns that location, and `Error::source`
   stays the underlying error.
+- A role's or preference's `params` can hold a token. Errors and warnings take
+  their source through `locate` (`src/config.rs`), which drops the text of a
+  `-c` argument. `UnknownFallback` also leaves out the name it rejects,
+  because an argument that is not valid TOML is one string, `params`
+  included. `ParamValue` (`src/prefs.rs`) leaves the value out of `Debug` for
+  every type that holds `Params`. (#1267)
 - Effort is `verona_types::ReasoningEffort`, and a role's kind is
   `verona_catalog::model::ModelKind`: no copy here.
 - "Provider" here always means the registration key, `ProviderId`, never an

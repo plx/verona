@@ -598,6 +598,58 @@ fn a_stored_point_decodes_and_encodes_to_the_same_bytes() {
     }
 }
 
+/// The engine reads `points` and `shadow` next to a backend's free-form
+/// `chat_template_kwargs` (#1267).
+#[test]
+fn a_rejected_setting_is_reported_without_its_value() {
+    use verona_config::load::{Config, Loader};
+    type Read = fn(&Config) -> Result<(), ConsultationError>;
+    let points: Read = validate_config;
+    let observer: Read = |config| shadow::Config::local_rules(config).map(|_| ());
+    let local = "local={chat_template_kwargs={token='sentinel'}}";
+    let modes = "one of `replace`, `cascade`, `assist`, `guard`, `trigger`";
+    for (read, setting, key, expected) in [
+        (
+            points,
+            format!("points={{a={{policy_id='sentinel'}}}}, {local}"),
+            "points.a.policy_id",
+            "a policy id such as `pol_route.suggest@1`",
+        ),
+        (
+            points,
+            format!("points={{a={{policy={{mode='sentinel'}}}}}}, {local}"),
+            "points.a.policy.mode",
+            modes,
+        ),
+        (
+            points,
+            format!("points={{'a sentinel'=1}}, {local}"),
+            "points.\"a sentinel\"",
+            "a nonempty key without whitespace",
+        ),
+        (
+            observer,
+            format!("shadow='sentinel', {local}"),
+            "shadow",
+            "a table",
+        ),
+    ] {
+        let config = Loader::new()
+            .flag(format!("decision={{{setting}}}"))
+            .load()
+            .unwrap();
+        let error = read(&config).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "command-line overrides (flags layer): key `decision.{key}`: \
+                 invalid value, expected {expected}"
+            )
+        );
+        assert!(!format!("{error:?}").contains("token"), "{error:?}");
+    }
+}
+
 #[tokio::test]
 async fn host_registry_uses_real_rules_and_ignores_project_overrides() {
     use verona_config::{

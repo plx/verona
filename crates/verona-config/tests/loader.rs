@@ -16,7 +16,9 @@ use verona_config::layer::{KeyPath, Layer, LayerData, Location, Origin, Override
 use verona_config::load::{
     Config, ConfigError, Loader, PROJECT_DIR, WarningKind, local_file, project_file,
 };
-use verona_config::schema::{CREDENTIALS, MCP, PERMISSIONS, ROLES, SANDBOX, Section, SectionSpec};
+use verona_config::schema::{
+    CREDENTIALS, DECISION, LSP, MCP, PERMISSIONS, PROVIDERS, ROLES, SANDBOX, Section, SectionSpec,
+};
 
 use fixture::{scratch, write};
 
@@ -745,6 +747,164 @@ fn ordinary_section_errors_keep_the_deserializer_detail() {
         .section::<std::collections::BTreeMap<String, bool>>(&SANDBOX)
         .expect_err("enabled must be a boolean");
     assert!(error.to_string().contains(flag), "{error}");
+}
+
+/// `[roles]`, `[providers]`, `[decision]` and `[lsp]` hold free-form tables, so
+/// no reader may show a value from them (#1253, #1267).
+#[test]
+fn errors_in_a_section_with_free_form_values_say_only_what_was_expected() {
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Mode {
+        On,
+        Off,
+    }
+
+    /// Refuses every value with a message of its own, as a regex does.
+    #[derive(Debug)]
+    struct Refused;
+
+    impl<'de> Deserialize<'de> for Refused {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let text = String::deserialize(deserializer)?;
+            let message = format!("cannot use {text}, expected {text}");
+            Err(serde::de::Error::custom(message))
+        }
+    }
+
+    #[expect(dead_code, reason = "the test reads the errors, not the values")]
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Entry {
+        list: Vec<u8>,
+        mode: Option<Mode>,
+        refused: Option<Refused>,
+        #[serde(default)]
+        free: toml::Table,
+    }
+
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let file = tmp.path().join("user.toml");
+    // Without its closing brace, a `-c` argument or a variable is one string.
+    let unclosed = "{list=[], free={token='sentinel'}";
+    for spec in [&ROLES, &PROVIDERS, &DECISION, &LSP] {
+        for (value, at_fault, problem) in [
+            (
+                "{list=1, free={token='sentinel'}}",
+                ".list",
+                "invalid value, expected a sequence",
+            ),
+            (
+                "{list=[], mode='sentinel'}",
+                ".mode",
+                "invalid value, expected `on` or `off`",
+            ),
+            (
+                "{list=[], mode=['sentinel']}",
+                ".mode",
+                "invalid value, expected string or table",
+            ),
+            (
+                "{list=[], free='sentinel, expected sentinel'}",
+                ".free",
+                "invalid value, expected a table",
+            ),
+            (unclosed, "", "invalid value, expected a table"),
+            ("{list=[], refused='sentinel'}", ".refused", "invalid value"),
+            ("{free={token='sentinel'}}", "", "missing field `list`"),
+            (
+                "{list=[], other='sentinel'}",
+                ".other",
+                "unknown field `other`, expected one of `list`, `mode`, `refused`, `free`",
+            ),
+        ] {
+            let error = |loader: Loader| {
+                let config = loader.load().expect("loads");
+                let error = config
+                    .section::<std::collections::BTreeMap<String, Entry>>(spec)
+                    .expect_err("the entry is invalid");
+                let text = error.to_string();
+                let debug = format!("{error:?}");
+                assert!(!format!("{text}{debug}").contains("sentinel"), "{debug}");
+                text
+            };
+            let problem = format!("key `{}.x{at_fault}`: {problem}", spec.name);
+            assert_eq!(
+                error(Loader::new().flag(format!("{}.x={value}", spec.name))),
+                format!("command-line overrides (flags layer): {problem}")
+            );
+            let variable = format!("VERONA_{}__X", spec.name.to_uppercase());
+            assert_eq!(
+                error(Loader::new().env([(variable.as_str(), value)])),
+                format!("environment variable {variable} (env layer): {problem}")
+            );
+            // A file with an unclosed brace does not load at all.
+            if value != unclosed {
+                write(&file, &format!("{}.x = {value}\n", spec.name));
+                let text = error(Loader::new().user_file(&file));
+                let start = format!("{}:1:", file.display());
+                assert!(text.starts_with(&start), "{text}");
+                assert!(
+                    text.ends_with(&format!(" (user layer): {problem}")),
+                    "{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_missing_field_names_the_table_that_lacks_it() {
+    #[expect(dead_code, reason = "the test reads the errors, not the values")]
+    #[derive(Debug, Deserialize)]
+    struct Server {
+        command: String,
+        settings: Option<Value>,
+    }
+    #[expect(dead_code, reason = "the test reads the errors, not the values")]
+    #[derive(Debug, Deserialize)]
+    struct Servers {
+        limit: u8,
+        #[serde(default)]
+        servers: std::collections::BTreeMap<String, Server>,
+    }
+
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let file = tmp.path().join("user.toml");
+    for (text, at_key, field, location) in [
+        (
+            "permissions.limit = 1\n[permissions.servers.x.settings]\ntoken = 1\n",
+            "permissions.servers.x",
+            "command",
+            "2:22",
+        ),
+        (
+            "[permissions]\nlimit = 1\nservers.x = { settings = { token = 1 } }\n",
+            "permissions.servers.x",
+            "command",
+            "3:9",
+        ),
+        (
+            "[permissions]\nservers.x.command = 'x'\n",
+            "permissions",
+            "limit",
+            "1:2",
+        ),
+        ("[permissions]\n", "permissions", "limit", "1:2"),
+    ] {
+        write(&file, text);
+        let config = Loader::new().user_file(&file).load().expect("loads");
+        let error = config
+            .section::<Servers>(&PERMISSIONS)
+            .expect_err("a field is missing");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{}:{location} (user layer): key `{at_key}`: missing field `{field}`",
+                file.display()
+            )
+        );
+    }
 }
 
 #[test]

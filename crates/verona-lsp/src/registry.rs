@@ -51,33 +51,8 @@ struct Section {
 
 impl Section {
     /// Reads `[lsp]`, or its defaults when no layer sets it.
-    ///
-    /// An error keeps the key, its source and what was expected there, but
-    /// not the rejected value, which can hold a token. When a `-c` argument
-    /// or a variable lacks a closing brace, that value is its whole text.
     fn read(config: &Config) -> Result<Self, ConfigError> {
-        let section = config.section(&LSP).map_err(|error| {
-            let mut error = error.without_override_value();
-            if let ConfigError::Invalid { message, .. } = &mut error
-                // These two messages name fields and quote no value.
-                && !message.starts_with("missing field `")
-                && !message.starts_with("unknown field `")
-            {
-                // Serde puts what it expected last, after the value. The
-                // `toml` crate's "wanted ..." messages quote no value. Any
-                // other message might, so none of it is kept.
-                let expected = message.strip_prefix("wanted ").or_else(|| {
-                    let (_, expected) = message.rsplit_once(", expected ")?;
-                    Some(expected)
-                });
-                *message = match expected {
-                    Some(expected) => format!("invalid value, expected {expected}"),
-                    None => "invalid value".into(),
-                };
-            }
-            error
-        })?;
-        Ok(section.unwrap_or_default())
+        Ok(config.section(&LSP)?.unwrap_or_default())
     }
 }
 

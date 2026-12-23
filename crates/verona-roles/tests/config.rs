@@ -262,16 +262,10 @@ fallback = "primary"
 "#,
     );
     let err = load(dir).expect_err("unknown fallback");
-    let RolesConfigError::UnknownFallback {
-        role: from,
-        fallback,
-        at,
-    } = &err
-    else {
+    let RolesConfigError::UnknownFallback { role: from, at } = &err else {
         panic!("expected an unknown fallback, got {err}");
     };
     assert_eq!(from, &role("reviewer"));
-    assert_eq!(fallback, &role("primary"));
     assert_eq!(err.key(), Some(ROLES.key(["reviewer", "fallback"])));
     let at = at.as_ref().expect("source is known");
     assert_eq!(at.layer, Layer::Project);
@@ -286,7 +280,6 @@ fallback = "primary"
     let message = err.to_string();
     assert!(message.contains("config.toml:4:1"), "{message}");
     assert!(message.contains("roles.reviewer.fallback"), "{message}");
-    assert!(message.contains("`primary`"), "{message}");
 }
 
 #[test]
@@ -347,6 +340,148 @@ fn unknown_role_field_is_an_error() {
     let err = load(dir).expect_err("unknown field");
     assert_eq!(err.key(), Some(ROLES.key(["main", "backup"])));
     assert_eq!(err.location().map(|at| at.layer), Some(Layer::Local));
+}
+
+/// A role's `params` can hold a token, and a `-c` argument can hold the role
+/// (#1267).
+#[test]
+fn errors_leave_out_the_override_and_the_rejected_value() {
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let dir = tmp.path();
+    let file = dir.join("user.toml");
+    let levels = "one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`";
+    // Without its closing brace, a `-c` argument or a variable is one string.
+    let unclosed = "{model='m', params={token='sentinel'}";
+    // So is one that sets two keys.
+    let two_keys = "'y', params={token='sentinel'}";
+    for (at, value, at_fault, problem) in [
+        (
+            "providers.x.default",
+            "{model=1, params={token='sentinel'}}",
+            "providers.x.default.model",
+            "invalid value, expected a string".to_owned(),
+        ),
+        (
+            "providers.x.default",
+            "{model='m', effort='sentinel', params={token='sentinel'}}",
+            "providers.x.default.effort",
+            format!("invalid value, expected {levels}"),
+        ),
+        (
+            "providers.x.default",
+            "{params={token='sentinel'}}",
+            "providers.x.default",
+            "missing field `model`".to_owned(),
+        ),
+        (
+            "providers.x.default",
+            unclosed,
+            "providers.x.default",
+            "invalid value, expected a table".to_owned(),
+        ),
+        (
+            "roles.x",
+            "{params='sentinel'}",
+            "roles.x.params",
+            "invalid value, expected a table".to_owned(),
+        ),
+        (
+            "roles.x",
+            unclosed,
+            "roles.x",
+            "invalid value, expected a table".to_owned(),
+        ),
+        (
+            "roles.x",
+            "{fallback='y', params={token='sentinel'}}",
+            "roles.x.fallback",
+            "role `x` falls back to a role that is not defined".to_owned(),
+        ),
+        (
+            "roles.x.fallback",
+            two_keys,
+            "roles.x.fallback",
+            "role `x` falls back to a role that is not defined".to_owned(),
+        ),
+        (
+            "roles.x",
+            "{fallback='x', params={token='sentinel'}}",
+            "roles.x.fallback",
+            "role fallbacks form a cycle: x -> x".to_owned(),
+        ),
+    ] {
+        let problem = format!("key `{at_fault}`: {problem}");
+        let error = |loader: Loader| {
+            let error = load_roles(&loader.load().expect("config loads")).expect_err(at_fault);
+            let debug = format!("{error:?}");
+            assert!(!debug.contains("sentinel"), "{debug}");
+            error.to_string()
+        };
+        assert_eq!(
+            error(Loader::new().flag(format!("{at}={value}"))),
+            format!("command-line overrides (flags layer): {problem}")
+        );
+        let variable = format!("VERONA_{}", at.replace('.', "__").to_uppercase());
+        assert_eq!(
+            error(Loader::new().env([(variable.as_str(), value)])),
+            format!("environment variable {variable} (env layer): {problem}")
+        );
+        // Neither loads from a file at all.
+        if value != unclosed && value != two_keys {
+            write(&file, &format!("{at} = {value}\n"));
+            let text = error(Loader::new().user_file(&file));
+            let start = format!("{}:1:", file.display());
+            assert!(text.starts_with(&start), "{text}");
+            assert!(
+                text.ends_with(&format!(" (user layer): {problem}")),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_warning_leaves_out_the_override() {
+    let config = Loader::new()
+        .flag("providers.x.roles.y={model='m', params={token='sentinel'}}")
+        .load()
+        .expect("config loads");
+    let roles = load_roles(&config).expect("a warning does not stop loading");
+    let [warning] = roles.warnings.as_slice() else {
+        panic!("{:?}", roles.warnings);
+    };
+    assert_eq!(
+        warning.to_string(),
+        "command-line overrides (flags layer): key `providers.x.roles.y`: \
+         provider `x` has a preference for `y`, which is not a defined role"
+    );
+}
+
+#[test]
+fn debug_output_names_parameters_without_their_values() {
+    let config = Loader::new()
+        .flag("roles.x.params={temperature=0.5, extra={token='sentinel'}, list=['sentinel']}")
+        .flag("providers.p.roles.x={model='m', params={token='sentinel'}}")
+        .flag("providers.p.default={model='m', params={token='sentinel'}}")
+        .load()
+        .expect("config loads");
+    let roles = load_roles(&config).expect("roles load");
+    let role = &roles.input.roles[&role("x")];
+    assert_eq!(role.params["temperature"], ParamValue::Float(0.5));
+    let preference = roles.input.providers[&provider("p")].default.as_ref();
+    let preference = preference.expect("a default preference");
+    assert_eq!(
+        preference.params["token"],
+        ParamValue::String("sentinel".into())
+    );
+    let shown = format!("{role:?}");
+    assert!(
+        shown.contains(r#""temperature": ParamValue { .. }"#),
+        "{shown}"
+    );
+    assert!(!shown.contains("0.5"), "{shown}");
+    let shown = format!("{shown}{preference:?}{roles:?}{roles:#?}");
+    assert!(!shown.contains("sentinel"), "{shown}");
 }
 
 #[test]

@@ -69,7 +69,7 @@ fn an_unsettled_restore_is_reconciled_without_repeating_file_writes() {
     };
     let env = SessionEnv::new(Arc::new(writer), db.objects().clone());
     let mut competing = Session::open(env, id).unwrap();
-    let Err(Error::Unsettled {
+    let Err(CheckpointsError::Unsettled {
         operation,
         source: SessionError::HeadMoved { .. },
     }) = host.restore(&mut competing, cut.checkpoint.id)
