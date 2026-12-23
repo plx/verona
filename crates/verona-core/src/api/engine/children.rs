@@ -89,9 +89,9 @@ impl Default for ChildRole {
 pub struct NewChild<'a> {
     /// The model that the child starts on.
     pub model: &'a Resolution,
-    /// Whether the child can load a tool that its preamble defers. It can't if
-    /// the tool list of its agent profile, or of a parent's, leaves out
-    /// `tool_search` or `call_tool`.
+    /// Whether the child can load a tool that its preamble defers, on any model.
+    /// It needs `tool_search`, and on some models `call_tool`. The tool list of
+    /// its agent profile, or of a parent's, can leave them out.
     pub loads_deferred_tools: bool,
 }
 

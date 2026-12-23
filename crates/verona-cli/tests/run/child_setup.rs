@@ -748,12 +748,13 @@ async fn an_agent_gets_only_the_tools_that_its_profile_lists_on_any_model() {
             let [first, last] = child_sent[..] else {
                 panic!("{} requests, {case}", child_sent.len());
             };
-            // Verona defers `grep` only if the child can load it.
-            let deferred = child == LOCAL && agent == "searcher";
-            let expected: &[&str] = if deferred {
-                &["read", "tool_search", "call_tool"]
-            } else {
-                &["grep", "read"]
+            // A child that can't load `grep` keeps it, except where it did
+            // not get it before #1294 either.
+            let deferred = child == LOCAL && (agent == "searcher" || main == LOCAL);
+            let expected: &[&str] = match (deferred, agent) {
+                (false, _) => &["grep", "read"],
+                (true, "searcher") => &["read", "tool_search", "call_tool"],
+                (true, _) => &["read"],
             };
             assert_eq!(first.tools(), expected, "{case}");
             let (result, _) = &last.results()[0];

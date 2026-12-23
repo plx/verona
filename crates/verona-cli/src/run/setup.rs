@@ -337,10 +337,11 @@ fn assemble(
         store.clone(),
         registration,
     )?;
+    let main = PromptModel::new(&selection, &chat);
     let setup = LoopSetup {
         adapter: selected.adapter,
         credentials: selected.credentials,
-        preamble: prompts.preamble(PromptModel::new(&selection, &chat))?,
+        preamble: prompts.preamble(main)?,
         tools: prompts.tools.clone(),
         environment: Some(EnvironmentHandle::new(environment)),
         config: LoopConfig::new(ModelConfig::new(selection.model.clone())),
@@ -372,7 +373,7 @@ fn assemble(
             .with_archive_tools()
             .with_hooks(settings::hooks(&config, &host, &cwd)?)
             .with_child_tools(profiles)
-            .child_preambles(move |child| child_preamble(&prompts, &chat, child))
+            .child_preambles(move |child| child_preamble(&prompts, &chat, main, child))
             .output_contract(output_contract)
             .roles(providers.registry)
             .config(config)
@@ -860,15 +861,18 @@ impl PromptModel {
 }
 
 /// Builds the preamble of a new child for the model that it starts on, which
-/// can differ from the model of the session that starts it (#1294).
+/// can differ from `main`, the model that a new session starts on (#1294).
 fn child_preamble(
     prompts: &Prompts,
     chat: &settings::providers::chat::Clients,
+    main: PromptModel,
     child: NewChild<'_>,
 ) -> Result<RequestPreamble, ErrorInfo> {
     let mut model = PromptModel::new(child.model, chat);
-    // A child that can't load a deferred tool would lose it.
-    model.small_window &= child.loads_deferred_tools;
+    // A child that can't load a deferred tool loses it, so its own window alone
+    // takes no tool from it. If the window of `main` is small too, such a child
+    // never had the tool. All of its tools might not fit in the window.
+    model.small_window &= child.loads_deferred_tools || main.small_window;
     let mut preamble = prompts
         .preamble(model)
         .map_err(|error| ErrorInfo::new(ErrorKind::Internal, format!("{error:#}")))?;
