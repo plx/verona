@@ -53,7 +53,9 @@ to the workspace and call `host.restore(&mut session, id)?`. It returns
 an operation ID. The journal records the request and start before edits,
 then the success or failure. Look up the result in
 `session.state().operations.get(operation_id)`. Restoring files leaves
-the selected context unchanged. A failed restore can leave some files
+the selected context unchanged. A successful one can
+[leave alone](../crates/verona-checkpoint/README.md#restoring-files) a captured
+file that an ignore file excludes now. A failed restore can leave some files
 changed. `CheckpointsError::Restore` has the reason as its `source()`,
 which can name private paths, so the journal records only a code.
 `CheckpointsError::CaptureUnavailable` means that the checkpoint has no

@@ -24,8 +24,8 @@ impl GitCheckpoints {
         // of it, so that the checkpoint still restores the others. A file that
         // is excluded as written means that the rules changed since, and it
         // stops the restore below.
-        let (now, with_case) = (self.exclusions()?, self.exclusions_with_case()?);
-        files.retain(|path, _| !now.exclude(path) || with_case.exclude(path));
+        let with_case = self.exclusions_with_case()?;
+        files.retain(|path, _| !current.exclusions.exclude(path) || with_case.exclude(path));
         let repo = tree::open(&self.database)?;
         let remove: BTreeSet<_> = current
             .files

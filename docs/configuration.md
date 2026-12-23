@@ -204,12 +204,12 @@ what another file excludes.
 
 On macOS and Windows, the patterns in the files that either list names ignore
 letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
-`secrets/` then hides `SECRETS/key.txt`, and `!Public.pem` shows `public.pem`. A letter such as
-`é` is the same whether it is one character or an `e` with an accent after it.
-Elsewhere case counts, unless the ignore file is in a directory that ignores
-case, such as one on a mounted Windows drive. For the paths that the model
-names, the name on the disk counts too, in case the disk takes yet another
-spelling for it. A file checkpoint from an earlier version, for which case
+`secrets/` then excludes `SECRETS/key.txt`, and `!Public.pem` brings back
+`public.pem`. A letter such as `é` is the same whether it is one character or
+an `e` with an accent after it. Elsewhere case counts, unless the ignore file
+is in a directory that ignores case, such as one on a mounted Windows drive.
+For the paths that the model names, the name on the disk counts too, in case
+the disk takes yet another spelling for it. A file checkpoint from an earlier version, for which case
 always counted, can hold files that are excluded now. A restore
 [leaves those alone](../crates/verona-checkpoint/README.md#restoring-files).
 

@@ -102,11 +102,11 @@ to obtain a consistent view across files.
 
 Earlier versions matched ignore files with regard to case on every system. So
 on macOS and Windows, their checkpoints can hold `secrets/key` although
-`Secrets/` is in `.veronaignore`. Such a checkpoint still restores. A file in it that is excluded
-now only because case is ignored stays as it is: `restore` neither replaces
-nor recreates it, and restores all the others. It does the same if you add the
-pattern after the capture. A list of changes since such a checkpoint names
-the file, because only one of the two trees has it.
+`Secrets/` is in `.veronaignore`. Such a checkpoint still restores. A file in
+it that is excluded now only because case is ignored stays as it is: `restore`
+neither replaces nor recreates it, and restores all the others. It does the
+same if you add the pattern after the capture. A list of changes since such a
+checkpoint names the file, because only one of the two trees has it.
 
 See [workspace references in the data model](../../docs/spec/data-model.md#87-what-these-operations-do-not-roll-back).
 

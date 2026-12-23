@@ -215,10 +215,10 @@ impl GitCheckpoints {
     ///
     /// The names can change between a capture and its restore. A restore
     /// leaves alone what these exclude and what the ones named at capture
-    /// excluded. It stops before any change when a captured file is excluded
-    /// now, unless [only its case](Self::case_insensitive) hid that from the
-    /// capture. [`verona_config::ignore_files::checkpoints`] reads the names
-    /// from the settings.
+    /// excluded. It stops before any change when a captured file is on the disk
+    /// and excluded now, unless [only its case](Self::case_insensitive) hid
+    /// that from the capture. [`verona_config::ignore_files::checkpoints`]
+    /// reads the names from the settings.
     #[must_use]
     pub fn with_ignore_files(mut self, names: Vec<IgnoreFileName>) -> Self {
         self.ignore_files = names;

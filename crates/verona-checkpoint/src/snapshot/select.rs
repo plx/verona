@@ -40,11 +40,15 @@ pub(super) struct Selection {
     pub(super) files: BTreeMap<CheckpointPath, u32>,
     pub(super) skipped: Vec<CheckpointPath>,
     pub(super) excluded: BTreeSet<CheckpointPath>,
+    /// What the ignore files excluded from `files`. A restore asks this and
+    /// does not read them again. If they changed in between, a file in `files`
+    /// could count as hidden, and the restore would remove it as an addition.
+    pub(super) exclusions: Exclusions,
 }
 
 impl GitCheckpoints {
     pub(super) fn select(&self, record_exclusions: bool) -> Result<Selection, CheckpointError> {
-        let exclude = self.exclusions()?;
+        let exclusions = self.exclusions()?;
         let include = patterns(&self.root, ".worktreeinclude", false)?;
         let git = metadata(&self.root.join(GIT_MARKER))?.is_some();
         let tracked = if git {
@@ -68,9 +72,10 @@ impl GitCheckpoints {
             files: BTreeMap::new(),
             skipped: Vec::new(),
             excluded,
+            exclusions,
         };
         for path in paths {
-            if exclude.exclude(&path) {
+            if selected.exclusions.exclude(&path) {
                 if record_exclusions {
                     selected.excluded.insert(path);
                 }
@@ -101,7 +106,7 @@ impl GitCheckpoints {
     }
 
     /// What the ignore files exclude now.
-    pub(super) fn exclusions(&self) -> Result<Exclusions, CheckpointError> {
+    fn exclusions(&self) -> Result<Exclusions, CheckpointError> {
         self.exclusions_where(|file| {
             self.ignores_case || ignores_case_in(&self.root, file.as_str())
         })
