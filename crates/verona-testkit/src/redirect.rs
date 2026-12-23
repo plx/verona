@@ -26,8 +26,9 @@ pub const REDIRECTS: [StatusCode; 3] = [
     StatusCode::PERMANENT_REDIRECT,
 ];
 
-/// The secret in the query of each redirect's target.
-const TARGET_SECRET: &str = "redirect-target-secret";
+/// The secret in the query of each redirect's target. [`refused`] looks for it
+/// in the error, and a caller can look for it in a log.
+pub const TARGET_SECRET: &str = "redirect-target-secret";
 
 /// Runs `call` once for each of [`REDIRECTS`], with the address of a server
 /// that redirects every request to a second server, and returns each status

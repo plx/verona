@@ -3,8 +3,10 @@
 //!
 //! Verona chooses a backend on the first add in each storage layout. macOS
 //! uses Keychain Services and Linux uses Secret Service. A headless Linux
-//! host without an available Secret Service uses an owner-only file store. Subsequent
-//! processes reopen the same backend, including when a keychain is locked.
+//! host without a session bus or a Secret Service uses an owner-only file
+//! store. Any other failure to open the Secret Service is an error and chooses
+//! nothing (#791), because the choice is for good. Subsequent processes reopen
+//! the same backend, including when a keychain is locked.
 //! Empty layouts never initialize the operating system's credential store.
 
 mod files;
@@ -81,6 +83,63 @@ impl CredentialName {
     }
 }
 
+/// Why the OS keychain did not complete an operation (#791).
+///
+/// It mirrors the variants of `keyring_core::Error` without their payloads,
+/// which can hold the stored value or other user data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeychainFailure {
+    /// The platform's own service failed.
+    Platform,
+    /// The keychain is locked or refused access.
+    NoAccess,
+    /// The entry does not exist, for an operation that needs one.
+    NoEntry,
+    /// The stored value is not UTF-8 text.
+    BadEncoding,
+    /// The stored value is not in the form that the keychain writes.
+    BadDataFormat,
+    /// The keychain itself is malformed.
+    BadStoreFormat,
+    /// The service, name or value is over the platform's length limit.
+    TooLong,
+    /// The keychain refused a parameter.
+    Invalid,
+    /// More than one entry matches.
+    Ambiguous,
+    /// There is no keychain here, as on a Linux host without a session bus or
+    /// a Secret Service.
+    NoStore,
+    /// The keychain cannot do this.
+    NotSupported,
+    /// A search for this store's entries returned one without a service and
+    /// name, or one of another service.
+    ServiceMismatch,
+    /// A failure that this version of Verona does not know.
+    Other,
+}
+
+/// Completes the sentence "the OS keychain ...".
+impl std::fmt::Display for KeychainFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Platform => "reported a platform failure",
+            Self::NoAccess => "is locked or denied access",
+            Self::NoEntry => "has no matching entry",
+            Self::BadEncoding => "holds a value that is not UTF-8 text",
+            Self::BadDataFormat => "holds a malformed value",
+            Self::BadStoreFormat => "is malformed",
+            Self::TooLong => "does not take a name or value this long",
+            Self::Invalid => "refused a parameter as invalid",
+            Self::Ambiguous => "has more than one matching entry",
+            Self::NoStore => "is not available",
+            Self::NotSupported => "does not support this operation",
+            Self::ServiceMismatch => "listed an entry that is not one of Verona's",
+            Self::Other => "failed in an unknown way",
+        })
+    }
+}
+
 /// Errors never contain a credential value or an underlying keychain message.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -94,9 +153,10 @@ pub enum StoreError {
     /// Host storage is unavailable or fails its ownership or mode checks.
     #[error("cannot access private credential storage")]
     Files(#[from] io::Error),
-    /// The OS keychain rejected the operation. Its error may include user data.
-    #[error("the OS keychain is unavailable, locked, or denied the operation")]
-    Keychain,
+    /// The OS keychain did not complete the operation. Its own error may
+    /// include user data, so only the kind is kept.
+    #[error("the OS keychain {0}")]
+    Keychain(KeychainFailure),
 }
 
 /// A private store scoped to one Verona home.
@@ -185,7 +245,9 @@ impl CredentialStore {
     /// # Errors
     ///
     /// Returns an error for an invalid value, insecure storage, or an
-    /// unavailable backend.
+    /// unavailable backend. If the first add on a headless Linux host cannot
+    /// tell whether there is a Secret Service, it returns that error and
+    /// chooses no backend.
     pub fn add(&self, name: &CredentialName, key: &Secret) -> Result<Backend, StoreError> {
         let value = key.expose_secret().trim();
         if value.is_empty() || value.len() > MAX_CREDENTIAL_BYTES {
@@ -195,7 +257,7 @@ impl CredentialStore {
         let backend = match self.backend(&dir)? {
             Some(backend) => backend,
             None if matches!(self.platform, Platform::LinuxHeadless)
-                && !self.native.service_available() =>
+                && !self.native.service_available()? =>
             {
                 dir.write("backend", b"linux-files-v1")?;
                 Backend::PrivateFile

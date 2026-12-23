@@ -2,7 +2,7 @@
 
 mod layouts;
 
-use crate::settings::providers::{BuiltinProvider, chat::Clients};
+use crate::settings::providers::{BuiltinProvider, chat::Clients, transport_failure};
 use crate::{Exit, args::DoctorArgs, settings};
 use serde::Serialize;
 use std::{
@@ -14,6 +14,7 @@ use std::{
 };
 use verona_catalog::refresh::{CatalogCache, Loaded};
 use verona_config::{
+    layer::{KeyPath, Source},
     load::{Config, ConfigError, WarningKind},
     paths::StorageLayout,
     personal::ProjectIdentity,
@@ -217,7 +218,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
                 Some(ConfigError::Parse { path, location, .. }) => {
                     format!("Invalid TOML at {}:{location}.", path.display())
                 }
-                Some(ConfigError::Invalid { key, .. }) => format!("Invalid value for {key}."),
+                Some(ConfigError::Invalid { key, at, .. }) => invalid_setting(key, at.clone()),
                 Some(ConfigError::Io { path, source }) => {
                     format!("Cannot read {}: {source}", path.display())
                 }
@@ -319,11 +320,29 @@ fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) 
                 report.add("hooks", Status::Warning, warning, None);
             }
         }
-        Err(_) => report.failed(
-            "hooks",
-            "Invalid enabled hook settings.",
-            "Run verona config validate to check hook configuration.",
-        ),
+        Err(err) => {
+            // The hook loader keeps settings values out of its errors. The
+            // switch for Claude imports comes from an ordinary section, whose
+            // error can quote one.
+            let message = match err.downcast_ref::<ConfigError>() {
+                Some(ConfigError::Invalid { key, at, .. }) => invalid_setting(key, at.clone()),
+                _ => format!("{err:#}"),
+            };
+            report.failed(
+                "hooks",
+                message,
+                "Run verona config validate to check hook configuration.",
+            );
+        }
+    }
+}
+
+/// Names a setting and where it is set, without the parser's message or a `-c`
+/// argument, which can quote the value.
+fn invalid_setting(key: &KeyPath, at: Option<Source>) -> String {
+    match at.map(Source::without_override_value) {
+        Some(at) => format!("Invalid value for {key} at {at}."),
+        None => format!("Invalid value for {key}."),
     }
 }
 
@@ -388,28 +407,29 @@ fn check_config(
             None
         }
     };
-    let Ok(credentials) = host.get_section::<CredentialsConfig>() else {
-        report.failed(
-            "credentials",
-            "Invalid credential source configuration.",
-            "Check the credentials.<provider> table in host settings.",
-        );
-        return;
+    let credentials = match host.get_section::<CredentialsConfig>() {
+        Ok(credentials) => credentials.unwrap_or_default(),
+        Err(err) => {
+            report.failed(
+                "credentials",
+                ErrorChain::new(&err),
+                "Check the credentials.<provider> table in host settings.",
+            );
+            return;
+        }
     };
-    let Ok(chat) = Clients::load(host) else {
-        report.failed(
-            "transport.chat_completions",
-            "Invalid Chat Completions deployment.",
-            "Check chat_completions in the host settings.",
-        );
-        return;
+    let chat = match Clients::load(host) {
+        Ok(chat) => chat,
+        Err(err) => {
+            report.failed(
+                "transport.chat_completions",
+                format!("{err:#}"),
+                "Check chat_completions in the host settings.",
+            );
+            return;
+        }
     };
-    let available = check_credentials(
-        report,
-        credentials.unwrap_or_default(),
-        roles.as_ref(),
-        &chat,
-    );
+    let available = check_credentials(report, credentials, roles.as_ref(), &chat);
     if let Some(roles) = roles {
         check_roles(report, roles, &available, layout, &chat);
     }
@@ -504,17 +524,18 @@ fn check_credentials(
     let mut transports: BTreeSet<_> = chat.names().collect();
     for builtin in BuiltinProvider::ALL {
         let provider = builtin.id();
-        if builtin.adapter(None).is_ok() {
-            transports.insert(provider);
-        } else {
-            report.failed(
+        match builtin.adapter(None) {
+            Ok(_) => {
+                transports.insert(provider);
+            }
+            Err(err) => report.failed(
                 format!("transport.{provider}"),
-                format!("Cannot initialize the {provider} transport."),
+                transport_failure(&provider.into(), err),
                 &format!(
                     "Check {} and the host TLS configuration.",
                     builtin.base_url_var()
                 ),
-            );
+            ),
         }
     }
     let mut available = BTreeSet::new();

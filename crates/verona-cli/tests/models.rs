@@ -319,9 +319,10 @@ fn both_available_transports_follow_priority_and_skip_an_invalid_endpoint() {
     assert_eq!(fallback["provider"], "anthropic");
     assert!(fallback["trace"].as_array().unwrap().iter().any(|step| {
         step["provider"] == "openai"
-            && step["reason"]["detail"]
-                .as_str()
-                .is_some_and(|reason| reason.contains("OPENAI_BASE_URL"))
+            && step["reason"]["detail"].as_str().is_some_and(|reason| {
+                reason.contains("OPENAI_BASE_URL")
+                    && reason.contains("must not include a user name or password")
+            })
     }));
     assert!(!fallback.to_string().contains("private"));
 }
@@ -342,7 +343,13 @@ fn malformed_host_credentials_keep_their_values_out_of_diagnostics() {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        assert!(diagnostic.contains("invalid host credential configuration"));
+        assert!(
+            diagnostic.contains(
+                "config.toml:2:1 (user layer): key `credentials.anthropic.env`: \
+                 invalid credential source settings"
+            ),
+            "{diagnostic}"
+        );
         assert!(!diagnostic.contains(sensitive));
     }
 }

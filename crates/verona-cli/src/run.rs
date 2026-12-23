@@ -25,9 +25,9 @@ use crate::{
 };
 mod profiles;
 mod setup;
-pub(crate) use setup::server_engine;
 #[cfg(unix)]
 pub(crate) use setup::socket_logging;
+pub(crate) use setup::{ServerEngine, ServerError};
 
 /// Automatic discovery diagnostics share only these causes (#1071, #1234).
 /// A parser error can contain the entire rejected document.

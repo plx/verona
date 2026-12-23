@@ -41,10 +41,7 @@ impl Host {
                 .any(|name| configured.is_some_and(|entries| entries.get(name).is_some())),
             "client MCP server conflicts with Verona configuration"
         );
-        let credentials = host
-            .get_section::<CredentialsConfig>()
-            .map_err(|_| anyhow::anyhow!("invalid host credential settings"))?
-            .unwrap_or_default();
+        let credentials = host.get_section::<CredentialsConfig>()?.unwrap_or_default();
         Ok(SecretEnvironment::from_config(&credentials))
     }
 }
@@ -61,7 +58,7 @@ impl SessionHost for Host {
         let secrets = self
             .client_mcp_environment(cwd, servers)
             .map_err(|e| ErrorInfo::new(ErrorKind::InvalidCommand, format!("{e:#}")))?;
-        let engine = self.engine().await?;
+        let engine = self.engine(&command).await?;
         if servers.names().any(|name| engine.has_mcp_server(name)) {
             return Err(ErrorInfo::new(
                 ErrorKind::InvalidCommand,

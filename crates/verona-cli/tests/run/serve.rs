@@ -32,6 +32,9 @@ pub(super) mod scope_inspection;
 mod search_epoch;
 #[path = "search_withdrawal.rs"]
 mod search_withdrawal;
+#[cfg(unix)]
+#[path = "serve_resume.rs"]
+mod serve_resume;
 #[path = "telemetry/content.rs"]
 mod telemetry_content;
 #[cfg(unix)]

@@ -368,10 +368,79 @@ fn a_zero_timeout_is_refused_when_the_settings_are_read() {
             handler.replace("timeout_secs = 1", "timeout_secs = 0"),
         );
         let error = discover(root, false).unwrap_err().to_string();
-        assert_eq!(
-            error,
-            "invalid hook settings: check [hooks] and [[hooks.handlers]] fields"
+        assert!(
+            error.ends_with(
+                " (user layer): key `hooks.handlers`: \
+                 invalid value, expected a whole number of seconds, at least 1"
+            ),
+            "{error}"
         );
+    }
+}
+
+/// Each error names the key and where it is set, says what was expected and
+/// leaves out the settings' own values (#791).
+#[test]
+fn an_invalid_hook_setting_is_reported_with_its_key_location_and_expected_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("user.toml");
+    let handler = native("tool");
+    for (settings, key, problem) in [
+        (
+            "\nhooks.max_continuations = 'private-command'\n".to_owned(),
+            "hooks.max_continuations",
+            "invalid value, expected u32",
+        ),
+        (
+            "\nhooks.handlers = 'private-command'\n".to_owned(),
+            "hooks.handlers",
+            "invalid value, expected a sequence",
+        ),
+        (
+            handler.replace("= 3", "= 'private-command'"),
+            "hooks.handlers",
+            "invalid value, expected a whole number of seconds, at least 1",
+        ),
+        (
+            handler.replace("before_tool", "private-command"),
+            "hooks.handlers",
+            "invalid value, expected one of `session_start`, ",
+        ),
+        (
+            handler.replace("\"command\"", "\"private-command\""),
+            "hooks.handlers",
+            "invalid value, expected one of `command`, `http`, `verify_until_green`",
+        ),
+        (
+            handler.replace("\"tool\"", "\" \""),
+            "hooks.handlers",
+            "invalid value, expected `hooks.handlers.name` to be nonblank text",
+        ),
+        (
+            handler.replace("timeout_secs = 3", ""),
+            "hooks.handlers",
+            "missing field `timeout_secs`",
+        ),
+        (
+            handler.replace("= 3", "= 3\nunrecognized = 'private-command'"),
+            "hooks.handlers",
+            "unknown field `unrecognized`, expected one of `name`, ",
+        ),
+    ] {
+        put(root, "user.toml", &settings);
+        let error = discover(root, false).unwrap_err();
+        let text = error.to_string();
+        // Every setting above starts on the file's second line.
+        assert!(
+            text.starts_with(&format!("{}:2:", file.display())),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(" (user layer): key `{key}`: {problem}")),
+            "{text}"
+        );
+        assert!(!format!("{text} {error:?}").contains("private"), "{text}");
     }
 }
 
