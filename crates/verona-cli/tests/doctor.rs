@@ -13,6 +13,8 @@ use std::{
     process::{Command, Output},
 };
 
+#[path = "fixtures/hostile.rs"]
+mod hostile;
 #[path = "fixtures/permission_rules.rs"]
 mod permission_rules;
 #[path = "fixtures/saved_catalog.rs"]
@@ -1040,6 +1042,269 @@ fn every_instruction_file_a_session_would_skip_or_cut_is_listed_once() {
             .unwrap()
             .contains("private prompt text")
     );
+}
+
+/// The status and message of each check of agent files in the report.
+fn agent_checks(checks: &[Value]) -> Vec<[&str; 2]> {
+    checks
+        .iter()
+        .filter(|c| c["name"] == "layouts.agent")
+        .map(|c| [&c["status"], &c["message"]].map(|v| v.as_str().unwrap()))
+        .collect()
+}
+
+/// Writes an agent file with this front matter and a body.
+fn write_agent(path: PathBuf, header: &str) -> PathBuf {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, format!("---\n{header}\n---\nprivate-prompt")).unwrap();
+    path
+}
+
+const UNTRUSTED: &str = "Project-defined programs and permission grants are restricted. Use verona trust to review this checkout.";
+
+/// Agent files in the order of the report: the directory that holds `agents/`,
+/// the name, the front matter, and what the report says, which is nothing for a
+/// file that loads in full.
+const AGENT_FILES: &[[&str; 4]] = &[
+    [
+        "project/.verona",
+        "a-good",
+        "description: Test\ntools: [read]",
+        "",
+    ],
+    [
+        "project/.verona",
+        "b-misspelled",
+        "description: Test\ntool: private-value",
+        "skipped: unrecognized field tool at line 3",
+    ],
+    [
+        "project/.verona",
+        "c-type",
+        "description: Test\ntools: private-value",
+        "skipped: invalid front matter at line 3",
+    ],
+    [
+        "project/.verona",
+        "d-repeated",
+        "description: Test\nrole: private-value\nrole: private-value",
+        "skipped: repeated field at line 4",
+    ],
+    [
+        "project/.verona",
+        "e-blank",
+        "description: Test\nrole: ' '",
+        "skipped: role must contain non-whitespace text",
+    ],
+    [
+        "store/config",
+        "missing",
+        "role: child",
+        "skipped: missing field description",
+    ],
+    // The test saves a catalog with this alias.
+    [
+        "project/.claude",
+        "a-good",
+        "name: fixture\ndescription: Test\nmodel: sonnet\ntools: Read, Grep",
+        "",
+    ],
+    [
+        "project/.claude",
+        "b-misspelled",
+        "name: fixture\ndescription: Test\nmaxTurn: private-value",
+        "skipped: unrecognized field maxTurn could be a misspelled maxTurns",
+    ],
+    [
+        "project/.claude",
+        "c-limits",
+        "name: fixture\ndescription: Test\npermissionMode: private-value\nhooks: private-value",
+        "skipped: Verona does not support permissionMode, hooks",
+    ],
+    [
+        "project/.claude",
+        "d-model",
+        "name: fixture\ndescription: Test\nmodel: private-value",
+        "skipped: the field model names a model that Verona does not know",
+    ],
+    [
+        "project/.claude",
+        "e-denied",
+        "name: fixture\ndescription: Test\ndisallowedTools: private-value",
+        "skipped: the field disallowedTools names a tool that Verona does not know",
+    ],
+    [
+        "project/.claude",
+        "f-type",
+        "name: fixture\ndescription: Test\ntools: {private-value: private-value}",
+        "skipped: missing or invalid field tools",
+    ],
+    [
+        "project/.claude",
+        "g-yaml",
+        "name: fixture\ndescription: Test\ncolor: [private-value",
+        "skipped: invalid front matter at line 4",
+    ],
+    [
+        "home/.claude",
+        "missing",
+        "name: fixture",
+        "skipped: missing or invalid field description",
+    ],
+    // The report has the files that load after the ones that do not.
+    [
+        "project/.claude",
+        "h-ignored",
+        "name: fixture\ndescription: Test\ncolor: private-value\nfixture-key: private-value",
+        "imported in part: Verona does not use the field color",
+    ],
+    [
+        "project/.claude",
+        "h-ignored",
+        "name: fixture\ndescription: Test\ncolor: private-value\nfixture-key: private-value",
+        "imported in part: Verona does not use the field fixture-key",
+    ],
+    [
+        "project/.claude",
+        "i-tools",
+        "name: fixture\ndescription: Test\ntools: [Read, private-value, other-private-value, Bash(private-value)]",
+        "imported in part: Verona skips an entry of the field tools that it cannot map to one of its tools",
+    ],
+];
+
+#[test]
+fn every_agent_file_that_is_skipped_or_imported_in_part_is_listed_without_its_values() {
+    let setup = Setup::new();
+    let mut feed: Value = serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
+    feed["anthropic"]["models"]["claude-sonnet-5-6"]["aliases"] = serde_json::json!(["sonnet"]);
+    saved_catalog::save(
+        &setup.root.join("store"),
+        &feed.to_string(),
+        verona_catalog::snapshot::SNAPSHOT_CHANGED,
+    );
+    let mut expected = Vec::new();
+    for [dir, name, header, reason] in AGENT_FILES {
+        let path = format!("{dir}/agents/{name}.md");
+        write_agent(setup.root.join(&path), header);
+        if !reason.is_empty() {
+            expected.push(format!("/{path} ({reason})"));
+        }
+    }
+    let mut doctor = setup.doctor();
+    let output = doctor.env("ANTHROPIC_API_KEY", "fixture").output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let checks = report(&mut doctor, 0);
+    // Nobody has trusted this checkout. A session reads these files anyway.
+    assert_eq!(check(&checks, "workspace.trust")["message"], UNTRUSTED);
+    let found = agent_checks(&checks);
+    assert_eq!(found.len(), expected.len(), "{found:#?}");
+    for ([status, message], end) in found.iter().zip(&expected) {
+        assert_eq!(*status, "warning");
+        assert!(message.ends_with(end), "{message}\n{end}");
+    }
+    let printed: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("[warning] layouts.agent: "))
+        .collect();
+    let messages: Vec<_> = found.iter().map(|[_, message]| *message).collect();
+    assert_eq!(printed, messages);
+    let json = serde_json::to_string(&checks).unwrap();
+    for output in [text, json] {
+        assert!(!output.contains("private-"), "{output}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_file_outside_the_project_is_listed_and_not_read() {
+    let setup = Setup::new();
+    let project = setup.root.join("project").canonicalize().unwrap();
+    let outside = write_agent(setup.root.join("outside.md"), "misspelled: private-value");
+    let mut expected = Vec::new();
+    for dir in [".verona", ".claude"] {
+        let agents = project.join(dir).join("agents");
+        fs::create_dir_all(agents.join("directory.md")).unwrap();
+        std::os::unix::fs::symlink(&outside, agents.join("link.md")).unwrap();
+        for (file, reason) in [
+            ("directory.md", "not a regular file"),
+            (
+                "link.md",
+                "resolves outside the project or user directory that holds it",
+            ),
+        ] {
+            let path = agents.join(file);
+            expected.push(format!("{} (skipped: {reason})", path.display()));
+        }
+    }
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let expected: Vec<_> = expected.iter().map(|m| ["warning", m.as_str()]).collect();
+    assert_eq!(agent_checks(&checks), expected);
+}
+
+#[test]
+fn claude_agent_files_are_not_checked_when_a_session_would_not_load_them() {
+    let setup = Setup::new();
+    let project = setup.root.join("project").canonicalize().unwrap();
+    write_agent(project.join(".claude/agents/a.md"), "color: red");
+    let native = write_agent(project.join(".verona/agents/a.md"), "color: red");
+    fs::write(
+        project.join(".verona/config.toml"),
+        "[instructions.sources]\nclaude = false\n",
+    )
+    .unwrap();
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let skipped = format!(
+        "{} (skipped: unrecognized field color at line 2)",
+        native.display()
+    );
+    assert_eq!(
+        agent_checks(&checks),
+        [
+            [
+                "ok",
+                "Agent files for Claude Code are not checked or loaded: disabled by configuration."
+            ],
+            ["warning", skipped.as_str()],
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_field_and_a_path_in_an_agent_check_cannot_control_the_terminal() {
+    let setup = Setup::new();
+    let project = setup.root.join("project").canonicalize().unwrap();
+    // YAML reads these escapes as the characters.
+    let key = format!("\"{}\"", hostile::SHOWN);
+    for (dir, required) in [(".verona", ""), (".claude", "name: fixture\n")] {
+        let path = project.join(format!("{dir}/agents/{}.md", hostile::NAME));
+        write_agent(path, "description: Test");
+        let path = project.join(format!("{dir}/agents/key.md"));
+        write_agent(path, &format!("{required}description: Test\n{key}: x"));
+    }
+    let mut doctor = setup.doctor();
+    let output = doctor.env("ANTHROPIC_API_KEY", "fixture").output().unwrap();
+    let text = hostile::printed(output.stdout);
+    let shown = hostile::SHOWN;
+    let lines: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("[warning] layouts.agent: "))
+        .collect();
+    let native = project.join(".verona/agents").display().to_string();
+    let claude = project.join(".claude/agents").display().to_string();
+    let expected = [
+        format!("{native}/key.md (skipped: unrecognized field {shown} at line 3)"),
+        format!("{native}/{shown}.md (skipped: the file name is not a valid name)"),
+        format!("{claude}/{shown}.md (skipped: the file name is not a valid name)"),
+        format!("{claude}/key.md (imported in part: Verona does not use the field {shown})"),
+    ];
+    assert_eq!(lines, expected);
+
+    let checks = report(&mut doctor, 0);
+    let messages = agent_checks(&checks);
+    let expected = expected.map(|line| line.replace(shown, hostile::NAME));
+    let expected: Vec<_> = expected.iter().map(|m| ["warning", m.as_str()]).collect();
+    assert_eq!(messages, expected);
 }
 
 #[cfg(target_os = "linux")]

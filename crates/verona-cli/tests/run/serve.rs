@@ -304,7 +304,7 @@ async fn automatic_discovery_respects_the_service_sink_and_explicit_inspection_k
         assert_eq!(events[0]["fields"]["path"], verona_types::secret::REDACTED);
         assert_eq!(
             events[1]["fields"]["message"],
-            "command discovery reported problems"
+            "command discovery reported problems; run `verona commands list` for details"
         );
         assert_eq!(events[1]["fields"]["count"], 1);
         for hidden in ["private-command", "private-skill", "rejected-source-text"] {

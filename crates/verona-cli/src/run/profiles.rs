@@ -1,4 +1,4 @@
-//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1275).
+//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1275, #1276).
 
 use super::DiscoveryFailure;
 use crate::settings::providers::BuiltinProvider;
@@ -8,7 +8,7 @@ use verona_commands::{
     agent::{Agent, AgentError, ModelPin},
     claude::{self, ClaudeImportError, Sources},
     command::CommandError,
-    discover::{self, Cause, Origin},
+    discover::{self, AgentDiscovery, Cause, LocatedAgent, Origin},
 };
 use verona_config::paths::StorageLayout;
 use verona_tools::registry::ToolRegistry;
@@ -50,7 +50,6 @@ enum Field {
 }
 
 impl Field {
-    // The importer can include a model, tool or arbitrary YAML key here.
     // Select a fixed label at the boundary. Never keep the input as a fallback.
     fn classify(value: &str) -> Self {
         match value {
@@ -61,8 +60,6 @@ impl Field {
             "model" | "model pin" => Self::Model,
             "tools" | "tool name" => Self::Tools,
             "disallowedTools" => Self::DisallowedTools,
-            _ if value.starts_with("model ") => Self::Model,
-            _ if value.starts_with("disallowedTools: ") => Self::DisallowedTools,
             _ => Self::Other,
         }
     }
@@ -128,12 +125,14 @@ fn rejection(cause: &Cause) -> (Field, DiscoveryFailure) {
         Cause::Agent(AgentError::Empty(field)) | Cause::Claude(ClaudeImportError::Field(field)) => {
             Field::classify(field)
         }
-        Cause::Claude(ClaudeImportError::Unsupported(detail)) => {
-            let field = match Field::classify(detail) {
-                Field::Other => Field::Restrictions,
-                known => known,
-            };
-            return (field, DiscoveryFailure::Unsupported);
+        Cause::Claude(ClaudeImportError::Unsupported(_)) => {
+            return (Field::Restrictions, DiscoveryFailure::Unsupported);
+        }
+        Cause::Claude(ClaudeImportError::Model(_)) => {
+            return (Field::Model, DiscoveryFailure::Unsupported);
+        }
+        Cause::Claude(ClaudeImportError::DeniedTool(_)) => {
+            return (Field::DisallowedTools, DiscoveryFailure::Unsupported);
         }
         Cause::Claude(ClaudeImportError::Misspelled { field, limit }) => {
             return (
@@ -145,8 +144,19 @@ fn rejection(cause: &Cause) -> (Field, DiscoveryFailure) {
     (field, DiscoveryFailure::Invalid)
 }
 
+/// What a partial import leaves out, for `verona doctor`. It names the field
+/// and never its value.
+pub(crate) fn left_out(message: &str) -> String {
+    match Field::partial(message.to_owned()) {
+        Field::Tools => {
+            "Verona skips an entry of the field tools that it cannot map to one of its tools".into()
+        }
+        _ => format!("Verona does not use the field {message}"),
+    }
+}
+
 // Claude subagent profiles name Anthropic models by alias.
-pub(super) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
+pub(crate) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
     let anthropic = BuiltinProvider::Anthropic.id();
     catalog
         .models()
@@ -165,6 +175,25 @@ pub(super) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
         .collect()
 }
 
+/// The agent files in a session's working directory and the user's
+/// directories. Startup and `verona doctor` share it, so that doctor names each
+/// file that startup warns about.
+pub(crate) struct Found {
+    pub(crate) native: AgentDiscovery,
+    pub(crate) claude: Option<claude::Report<LocatedAgent>>,
+}
+
+/// Finds the agent files. Without `sources` it leaves out the ones for Claude
+/// Code.
+pub(crate) fn discover(layout: &StorageLayout, project: &Path, sources: Option<&Sources>) -> Found {
+    let native = discover::discover_agents(layout, project);
+    let claude = sources.map(|sources| {
+        let homes = crate::settings::harness_homes();
+        claude::discover_agents(project, homes.claude.as_deref(), sources)
+    });
+    Found { native, claude }
+}
+
 pub(super) fn load(
     layout: &StorageLayout,
     project: &Path,
@@ -172,38 +201,36 @@ pub(super) fn load(
     tools: &ToolRegistry,
     models: BTreeMap<String, ModelPin>,
 ) -> Vec<Agent> {
-    let native = discover::discover_agents(layout, project);
+    let sources = claude.then(|| Sources {
+        tools: tools
+            .names()
+            .chain([
+                "child_spawn",
+                "child_send",
+                "child_wait",
+                "read_spill",
+                "archive_search",
+                "archive_load",
+            ])
+            .map(str::to_owned)
+            .collect(),
+        models,
+    });
+    let Found { native, claude } = discover(layout, project, sources.as_ref());
     let mut profiles = native.agents;
     for problem in native.problems {
         let (field, failure) = rejection(&problem.cause);
-        verona_log::warn!("skipping invalid child agent profile";
+        verona_log::warn!("skipping invalid child agent profile; run `verona doctor` for details";
             source = ProfileSource::Native, path = problem.path, field, failure);
     }
-    if claude {
-        let homes = crate::settings::harness_homes();
-        let sources = Sources {
-            tools: tools
-                .names()
-                .chain([
-                    "child_spawn",
-                    "child_send",
-                    "child_wait",
-                    "read_spill",
-                    "archive_search",
-                    "archive_load",
-                ])
-                .map(str::to_owned)
-                .collect(),
-            models,
-        };
-        let imported = claude::discover_agents(project, homes.claude.as_deref(), &sources);
+    if let Some(imported) = claude {
         for problem in imported.problems {
             let (field, failure) = rejection(&problem.cause);
-            verona_log::warn!("skipping invalid Claude subagent";
+            verona_log::warn!("skipping invalid Claude subagent; run `verona doctor` for details";
                 source = ProfileSource::Claude, path = problem.path, field, failure);
         }
         for warning in imported.warnings {
-            verona_log::warn!("partially imported Claude subagent";
+            verona_log::warn!("partially imported Claude subagent; run `verona doctor` for details";
                 source = ProfileSource::Claude, path = warning.path,
                 field = Field::partial(warning.message));
         }

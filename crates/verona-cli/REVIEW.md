@@ -72,6 +72,10 @@ settings, and what it runs and serves.
   `layouts::check` (`src/doctor/layouts.rs`) calls `Servers::inspect` once.
   The report has one `server.<name>` check per merged declaration, preserves
   checkout approval warnings and never starts a server or prints its values.
+  `agents::check` (`src/doctor/agents.rs`) finds agent files with the
+  function that startup uses, `profiles::discover`
+  (`src/run/profiles.rs`), so each file in a startup warning has a check. It
+  prints a field's name and never its value.
 - A process builds at most one Tokio runtime through the
   [CLI runtime](src/runtime.rs). Every entry point uses `build` and
   `claim`. Nothing inside the runtime blocks on async work with
