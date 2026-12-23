@@ -58,7 +58,7 @@ A session takes the commands from all its clients in the order that the host rec
 | `session/answer_approval`, `session/answer_question` | At once. |
 | `session/interrupt` | At once while a turn runs. While no turn runs, after every earlier command, so it stops the turn that an earlier message starts. If none of them starts a turn, the interrupt is rejected. |
 
-Answers and interrupts go first because an earlier command can wait for the running turn. A local command with a result contract waits until that turn ends, and later messages and controls wait behind it. An interrupt can also pass a message that is still downloading an attachment, and that message can then start the next turn.
+Answers and interrupts go first because an earlier command can wait for the running turn. A local command with a result contract waits until that turn ends, and later messages and controls wait behind it. An interrupt stops only the running turn. It can pass any earlier command that is not applied yet, even a short text message, and a message or a local command that it passes can then start the next turn. To prevent that, wait for the reply to the earlier command before you interrupt.
 
 A rejected command does not stop the ones after it. If a later command is only correct after an earlier one succeeds, wait for the earlier reply before you send it. A repeated `command_id` gives the first result, and it does not wait if that command is already applied. Commands for different sessions do not wait for each other.
 

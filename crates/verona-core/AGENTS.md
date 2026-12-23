@@ -26,7 +26,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   session through `SessionReader::offload`.
 - Take the times and ids the journal records from `SessionEnv`. Today
   `SessionHandle::notify` and `send_interruptible_prompt` mint client
-  command ids from `SystemIdGen`, with no issue.
+  command ids from `SystemIdGen` (no issue yet).
 - Choose adapter behavior from what the adapter declares, such as
   `ProviderAdapter::dialect`, never from its id. Take a recorded
   invocation's dialect from `recorded_dialect`.

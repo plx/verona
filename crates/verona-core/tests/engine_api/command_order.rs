@@ -145,6 +145,15 @@ impl Held {
     }
 }
 
+/// The handle of the session that this command started.
+async fn started(engine: &Engine, id: &str) -> SessionHandle {
+    let start = Command::StartSession {
+        cwd: None,
+        controls: vec![],
+    };
+    engine.open(ClientCommand::new(id, start)).await.unwrap()
+}
+
 async fn journal(reader: &SessionReader) -> Vec<RawEvent> {
     reader
         .offload(|reader| reader.events(Seq::ZERO, reader.head()?))
@@ -377,62 +386,91 @@ async fn a_message_sent_after_an_interrupt_is_received_after_it() {
         let batch = json!([interrupt("stop", session), say("next", session)]);
         client.send(&[batch]).await;
         client.accepted(&["stop", "next"]).await;
-        let resume = Command::StartSession {
-            cwd: None,
-            controls: vec![],
-        };
-        let start = ClientCommand::new(format!("start/{round}"), resume);
-        let reader = engine.open(start).await.unwrap().reader();
-        let order = recorded(&reader).await;
+        let handle = started(&engine, &format!("start/{round}")).await;
+        let order = recorded(&handle.reader()).await;
         assert_eq!(order[1..], ["first", "stop", "next"], "round {round}");
     }
     engine.suspend().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_that_an_interrupt_passes_starts_the_next_turn() {
+    let f = Fixture::new();
+    let script = Script::new()
+        .turn(Turn::new().delay(DEADLINE * 2).text("too late"))
+        .turn(Turn::new().text("done"));
+    let engine = f.builder(script).build();
+    let handle = engine.open(start()).await.unwrap();
+    let mut client = Client::connect(&engine).await;
+    let session = client.start("start/1").await;
+    client.send(&[say("first", session)]).await;
+    client.accepted(&["first"]).await;
+    let slow = Held::message("slow", session);
+    client
+        .send(&[slow.message, interrupt("stop", session)])
+        .await;
+    slow.requested.await.unwrap();
+    client.accepted(&["stop"]).await;
+    let outcome = handle.wait_idle().await.unwrap().unwrap();
+    assert_eq!(outcome.stop, LoopStop::Interrupted);
+    slow.release.send(()).unwrap();
+    client.accepted(&["slow"]).await;
+    let outcome = handle.wait_idle().await.unwrap().unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    let order = recorded(&handle.reader()).await;
+    assert_eq!(order, ["start/1", "first", "stop", "slow"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rejected_and_repeated_commands_leave_the_rest_of_the_batch_in_order() {
+    const ROUNDS: usize = 20;
     let f = Fixture::new();
     // This one is rejected only when its turn comes.
     let broken = (
         "broken",
         "---\ndescription: Broken\ncapabilities: [absent]\nresult_contract: {type: string}\n---\nReport.",
     );
+    let turns = (0..ROUNDS).map(|_| Turn::new().text("done"));
     let engine = f
-        .builder(Script::new().turn(Turn::new().text("done")))
+        .builder(Script::new().turns(turns))
         .with_commands(commands::registry(&[broken]))
         .build();
-    let handle = engine.open(start()).await.unwrap();
     let mut client = Client::connect(&engine).await;
-    let session = client.start("start/1").await;
     let again = |mut request: Value, id: &str| {
         request["id"] = json!(id);
         request
     };
-    let (plan, message) = (set_mode("plan", session, "plan"), say("message", session));
-    let batch = json!([
-        invoke("unknown", session, "unknown"),
-        plan,
-        again(plan.clone(), "plan/2"),
-        invoke("broken", session, "broken"),
-        message,
-        again(message.clone(), "message/2"),
-    ]);
-    client.send(&[batch]).await;
-    let applied = ["plan", "plan/2", "message", "message/2"];
-    let rejected = ["unknown", "broken"];
-    let replies = client
-        .replies(&[applied.as_slice(), &rejected].concat())
-        .await;
-    for (at, reply) in replies.iter().enumerate() {
-        let error = &reply["error"]["code"];
-        let expected = (at >= applied.len()).then_some(-32003);
-        assert_eq!(error, &json!(expected), "{reply}");
+    for round in 0..ROUNDS {
+        let start = format!("start/{round}");
+        let session = client.start(&start).await;
+        let handle = started(&engine, &start).await;
+        let (plan, message) = (set_mode("plan", session, "plan"), say("message", session));
+        let batch = json!([
+            invoke("unknown", session, "unknown"),
+            plan,
+            again(plan.clone(), "plan/2"),
+            invoke("broken", session, "broken"),
+            message,
+            again(message.clone(), "message/2"),
+        ]);
+        client.send(&[batch]).await;
+        let applied = ["plan", "plan/2", "message", "message/2"];
+        let rejected = ["unknown", "broken"];
+        let replies = client
+            .replies(&[applied.as_slice(), &rejected].concat())
+            .await;
+        for (at, reply) in replies.iter().enumerate() {
+            let error = &reply["error"]["code"];
+            let expected = (at >= applied.len()).then_some(-32003);
+            assert_eq!(error, &json!(expected), "{reply}");
+        }
+        let reader = handle.reader();
+        let order = recorded(&reader).await;
+        assert_eq!(order[1..], ["plan", "message"], "round {round}");
+        handle.wait_idle().await.unwrap();
+        let head = reader.head().unwrap();
+        client.send(&[json!([plan, message])]).await;
+        client.accepted(&["plan", "message"]).await;
+        assert_eq!(reader.head().unwrap(), head);
     }
-    let reader = handle.reader();
-    assert_eq!(recorded(&reader).await, ["start/1", "plan", "message"]);
-    handle.wait_idle().await.unwrap();
-    let head = reader.head().unwrap();
-    client.send(&[json!([plan, message])]).await;
-    client.accepted(&["plan", "message"]).await;
-    assert_eq!(reader.head().unwrap(), head);
 }
