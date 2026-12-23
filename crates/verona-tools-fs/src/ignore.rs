@@ -15,12 +15,23 @@
 //! off limits altogether is for [`crate::visibility`] to say. A walk applies
 //! both: `IgnoreOptions::filtered_walk` takes the filter that a
 //! `PathVisibility` made for the directory.
+//!
+//! The `ignore` crate opens these files itself and does not look first at what
+//! they are, so a named pipe in the place of one would block a walk (#1322).
+//! `IgnoreOptions::filtered_walk` therefore checks each directory before the
+//! crate goes into it. [`crate::visibility`] has the rule for one that is not
+//! a regular file.
 
+use std::collections::VecDeque;
 use std::ffi::OsStr;
-use std::sync::Arc;
+use std::fs::{self, File};
+use std::io::{BufRead as _, BufReader};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use ::ignore::WalkBuilder;
+use ::ignore::{DirEntry, Error, Walk, WalkBuilder};
 use verona_tools::context::ReadPathFilter;
+use verona_tools::result::ToolError;
 use verona_types::layout::GIT_MARKER;
 
 use crate::visibility::VisibleWalk;
@@ -28,6 +39,9 @@ use crate::visibility::VisibleWalk;
 /// Version-control metadata directories, which the tools never look inside
 /// when [`IgnoreOptions::skip_vcs_dirs`] is set.
 pub const VCS_DIRS: &[&str] = &[GIT_MARKER, ".hg", ".jj", ".svn"];
+
+/// Git's own ignore file, in a repository's `.git` directory.
+pub(crate) const GIT_EXCLUDE: &str = "info/exclude";
 
 /// Which search rules the file tools honor.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -73,20 +87,40 @@ impl Default for IgnoreOptions {
 }
 
 impl IgnoreOptions {
-    /// A walker over the directory `visible` was made for. It skips what
+    /// A walk over the directory `visible` was made for. It skips what
     /// these options ignore, what `visible` hides and what `read_filter`, the
-    /// session's permission rules, does not allow.
+    /// session's permission rules, does not allow. It shows a directory with
+    /// an ignore file that is not a regular file, and nothing in it.
     ///
-    /// The walker is otherwise left at its defaults, so callers can add
-    /// sorting, depth limits, overrides or file types. It asks both filters
-    /// with a [`filter_entry`](WalkBuilder::filter_entry) predicate, so a
-    /// caller must not set another. An override can bring back an entry that
+    /// The walker is otherwise left at its defaults, so `set_up` can add
+    /// sorting, depth limits, overrides or file types. It asks the filters
+    /// with a [`filter_entry`](WalkBuilder::filter_entry) predicate, so
+    /// `set_up` must not set another. An override can bring back an entry that
     /// these options ignore, but not one that a filter leaves out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::Failed`], worded for the model, when an ignore
+    /// file in the directory or above it is not a regular file.
     pub(crate) fn filtered_walk(
         &self,
         visible: &VisibleWalk,
         read_filter: Option<Arc<dyn ReadPathFilter>>,
-    ) -> WalkBuilder {
+        set_up: impl FnOnce(&mut WalkBuilder),
+    ) -> Result<FilteredWalk, ToolError> {
+        let start = visible.dir();
+        // The walker reads the files above the start by its real name, even
+        // without `parents` when Git's rules apply.
+        let real = (self.parents || self.git_ignore)
+            .then(|| start.canonicalize().ok())
+            .flatten();
+        let above = real.iter().flat_map(|real| real.ancestors().skip(1));
+        for dir in above.chain([start]) {
+            if let Some(file) = visible.irregular_in(dir, self.files_in(dir)) {
+                return Err(visible.cannot_start(&file));
+            }
+        }
+
         let mut builder = WalkBuilder::new(visible.dir());
         builder
             .standard_filters(false)
@@ -98,17 +132,105 @@ impl IgnoreOptions {
             .git_global(self.git_ignore && self.git_global)
             .require_git(self.require_git);
         visible.add_search_rules(&mut builder);
-        let skip_vcs = self.skip_vcs_dirs;
-        let visible = visible.clone();
+        set_up(&mut builder);
+        let (options, visible) = (self.clone(), visible.clone());
+        let closed = Arc::new(Mutex::new(VecDeque::new()));
+        let found_closed = Arc::clone(&closed);
         builder.filter_entry(move |entry| {
             let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-            (!skip_vcs || !is_vcs_dir_name(entry.file_name()))
+            let may_show = (!options.skip_vcs_dirs || !is_vcs_dir_name(entry.file_name()))
                 && !visible.hides(entry.path(), is_dir)
                 && read_filter
                     .as_ref()
-                    .is_none_or(|policy| policy.allows(entry.path()))
+                    .is_none_or(|policy| policy.allows(entry.path()));
+            if !may_show || !is_dir {
+                return may_show;
+            }
+            // This is the last question before the walker opens the ignore
+            // files in the directory. Only leaving the directory out keeps it
+            // from that, so `FilteredWalk` puts the entry back.
+            let files = options.files_in(entry.path());
+            let Some(file) = visible.irregular_in(entry.path(), files) else {
+                return true;
+            };
+            visible.close(entry.path(), file);
+            found_closed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push_back(entry.clone());
+            false
         });
-        builder
+        Ok(FilteredWalk {
+            walk: builder.build(),
+            closed,
+            ready: VecDeque::new(),
+        })
+    }
+
+    /// The files with search rules that the walker opens for the directory
+    /// `dir`, if they are there.
+    fn files_in(&self, dir: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        if self.dot_ignore {
+            files.push(dir.join(".ignore"));
+        }
+        if self.git_ignore {
+            files.push(dir.join(".gitignore"));
+            files.extend(exclude_file(dir));
+        }
+        files
+    }
+}
+
+/// The `info/exclude` file of the repository whose top is `dir`, found as the
+/// `ignore` crate finds it. In a linked worktree, `.git` is a file that leads
+/// to it through another one, `commondir`. If that is not a regular file, it
+/// is the answer, since the crate opens it.
+fn exclude_file(dir: &Path) -> Option<PathBuf> {
+    let git = dir.join(GIT_MARKER);
+    if !fs::metadata(&git).ok()?.is_file() {
+        return Some(git.join(GIT_EXCLUDE));
+    }
+    let admin = PathBuf::from(first_line(&git)?.strip_prefix("gitdir: ")?);
+    let common = admin.join("commondir");
+    if !fs::metadata(&common).ok()?.is_file() {
+        return Some(common);
+    }
+    let line = first_line(&common)?;
+    let common = if line.starts_with('.') {
+        admin.join(line)
+    } else {
+        PathBuf::from(line)
+    };
+    Some(common.join(GIT_EXCLUDE))
+}
+
+fn first_line(file: &Path) -> Option<String> {
+    BufReader::new(File::open(file).ok()?).lines().next()?.ok()
+}
+
+/// The entries of a walk, in its order, from [`IgnoreOptions::filtered_walk`].
+pub(crate) struct FilteredWalk {
+    walk: Walk,
+    /// The directories that the walker has just left out because of an ignore
+    /// file that is not a regular file.
+    closed: Arc<Mutex<VecDeque<DirEntry>>>,
+    /// The entries to give out before the walker goes on.
+    ready: VecDeque<Result<DirEntry, Error>>,
+}
+
+impl Iterator for FilteredWalk {
+    type Item = Result<DirEntry, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.ready.is_empty() {
+            let found = self.walk.next();
+            // The walker came past these on the way to what it found.
+            let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+            self.ready.extend(closed.drain(..).map(Ok));
+            self.ready.extend(found);
+        }
+        self.ready.pop_front()
     }
 }
 
@@ -122,8 +244,6 @@ pub fn is_vcs_dir_name(name: &OsStr) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
-    use std::fs;
-    use std::path::{Path, PathBuf};
 
     use verona_exec::env::Environment as _;
     use verona_exec::local::LocalEnvironment;
@@ -204,8 +324,8 @@ pub(crate) mod tests {
         let root = env.roots().primary();
         let visible = visibility.walk(&env, root, ".").await.expect("may walk");
         let walked: BTreeSet<PathBuf> = options
-            .filtered_walk(&visible, None)
-            .build()
+            .filtered_walk(&visible, None, |_| ())
+            .expect("may start")
             .map(|entry| {
                 let entry = entry.expect("walk entry");
                 let relative = entry.path().strip_prefix(root).expect("under root");
@@ -462,5 +582,305 @@ pub(crate) mod tests {
         dir.write("other.txt", "");
         let expected = [("ok.txt", Status::Ignored), ("other.txt", Status::Included)];
         assert_statuses(&hermetic(), &PathVisibility::default(), &dir, &expected).await;
+    }
+}
+
+/// Ignore files that are not regular files (#1322).
+#[cfg(test)]
+#[cfg(unix)]
+mod irregular_files {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
+    use tokio_util::sync::CancellationToken;
+    use verona_tools::context::ToolContext;
+    use verona_tools::result::ToolResult;
+    use verona_tools::tool::Tool;
+
+    use super::*;
+    use crate::glob::tests::{ONE_LEFT_OUT, Workspace, context, hermetic, one_unread};
+    use crate::glob::{GlobConfig, GlobTool};
+    use crate::grep::{GrepConfig, GrepTool};
+    use crate::list::{ListConfig, ListTool};
+
+    /// Every ignore file that a walk reads, by its place in a directory.
+    const READ_BY_A_WALK: [&str; 4] = [
+        ".veronaignore",
+        ".ignore",
+        ".gitignore",
+        ".git/info/exclude",
+    ];
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test helper that ends at once, and no crate here makes a pipe on macOS"
+    )]
+    fn mkfifo(path: &Path) {
+        fs::create_dir_all(path.parent().expect("parent")).expect("create parent");
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(made.expect("run mkfifo").success());
+    }
+
+    /// `glob`, `list` and `grep`, each with a call that comes to every file in
+    /// `path`.
+    fn walks(path: &str) -> [(Box<dyn Tool>, Value); 3] {
+        let glob = GlobTool::with_config(GlobConfig {
+            ignore: hermetic(),
+            ..GlobConfig::default()
+        });
+        let list = ListTool::with_config(ListConfig {
+            ignore: hermetic(),
+            ..ListConfig::default()
+        });
+        let grep = GrepTool::with_config(GrepConfig {
+            ignore: hermetic(),
+            ..GrepConfig::default()
+        });
+        [
+            (Box::new(glob), json!({"path": path, "pattern": "**/*"})),
+            (Box::new(list), json!({"path": path, "depth": 9})),
+            (Box::new(grep), json!({"path": path, "pattern": "x"})),
+        ]
+    }
+
+    /// Runs a call and fails if it does not end soon. It runs on a thread that
+    /// nothing waits for, because a walk that is blocked on a pipe also blocks
+    /// the end of its runtime.
+    fn call_in_time(
+        tool: Box<dyn Tool>,
+        ctx: ToolContext,
+        args: Value,
+    ) -> Result<ToolResult, ToolError> {
+        let name = tool.name().to_owned();
+        let (send, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            send.send(runtime.block_on(tool.call(&ctx, args)))
+        });
+        ended
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("{name} did not end"))
+    }
+
+    /// What the model gets from a call in `root`.
+    fn answer(tool: Box<dyn Tool>, root: &Path, args: Value) -> ToolResult {
+        call_in_time(tool, context(root), args).unwrap_or_else(ToolError::into_result)
+    }
+
+    /// What `glob`, `list` and `grep` say about `path`.
+    fn walked(root: &Path, path: &str) -> [ToolResult; 3] {
+        walks(path).map(|(tool, args)| answer(tool, root, args))
+    }
+
+    /// A walk does not open a pipe to read patterns from it, which would wait
+    /// for a writer. It leaves out what is in the directory and says so.
+    #[test]
+    fn a_walk_opens_no_pipe_in_the_place_of_an_ignore_file() {
+        for file in READ_BY_A_WALK {
+            let repo = Workspace::new();
+            repo.mkdir(".git");
+            for path in ["a.txt", "sub/deep/b.txt", "sub/c.txt", "z.txt"] {
+                repo.write(path, "x\n");
+            }
+            let file = format!("sub/{file}");
+            mkfifo(&repo.path().join(&file));
+            let notice = one_unread(&file, "it is not a regular file");
+            let [glob, list, grep] = walked(repo.path(), ".");
+            assert_eq!(glob.joined_text(), format!("a.txt\nz.txt\n\n{notice}"));
+            // The directory itself keeps its place.
+            assert_eq!(
+                list.joined_text(),
+                format!("a.txt\nsub/\nz.txt\n\n{notice}")
+            );
+            assert_eq!(grep.joined_text(), format!("a.txt\nz.txt\n{notice}"));
+            for result in [glob, list] {
+                assert_eq!(result.structured.expect("structured")["incomplete"], true);
+            }
+
+            // A listing that does not go into the directory needs no such file.
+            let [_, (tool, _), _] = walks(".");
+            let list = answer(tool, repo.path(), json!({"depth": 1}));
+            assert_eq!(list.joined_text(), "a.txt\nsub/\nz.txt");
+        }
+    }
+
+    /// The files that a walk needs for its start are those in it and above it.
+    #[test]
+    fn a_walk_does_not_start_below_a_pipe_in_the_place_of_an_ignore_file() {
+        for name in READ_BY_A_WALK {
+            for at in ["", "src"] {
+                let repo = Workspace::new();
+                repo.write("src/in/a.txt", "x\n");
+                let file = Path::new(at).join(name);
+                mkfifo(&repo.path().join(&file));
+                let expected = format!(
+                    "the ignore file `{}` cannot be read: it is not a regular file.",
+                    file.display()
+                );
+                for result in walked(repo.path(), "src") {
+                    let text = result.joined_text();
+                    assert!(result.is_error && text.contains(&expected), "{text}");
+                }
+                // A call that does not apply the search rules needs only the
+                // file that hides paths.
+                let [(glob, _), (list, _), _] = walks("src");
+                let args = [json!({"pattern": "in/*"}), json!({"depth": 2})];
+                for (tool, mut args) in [glob, list].into_iter().zip(args) {
+                    args["path"] = "src".into();
+                    args["include_ignored"] = true.into();
+                    let result = answer(tool, repo.path(), args);
+                    let text = result.joined_text();
+                    assert_eq!(result.is_error, name == ".veronaignore", "{text}");
+                    assert_eq!(text.contains("src/in/a.txt"), !result.is_error, "{text}");
+                }
+            }
+        }
+    }
+
+    /// Neither can block, and a file with search rules hides nothing. People
+    /// link one to `/dev/null` to turn it off.
+    #[test]
+    fn a_directory_or_the_null_device_holds_no_search_rules() {
+        use std::os::unix::fs::symlink;
+
+        for at in ["", "sub"] {
+            for name in [".ignore", ".gitignore", ".git/info/exclude"] {
+                for is_dir in [true, false] {
+                    let repo = Workspace::new();
+                    repo.mkdir(".git");
+                    repo.write("a.txt", "x\n");
+                    repo.write("sub/b.txt", "x\n");
+                    let file = Path::new(at).join(name);
+                    if is_dir {
+                        repo.mkdir(&file.display().to_string());
+                    } else {
+                        let file = repo.path().join(&file);
+                        fs::create_dir_all(file.parent().expect("parent")).expect("create parent");
+                        symlink("/dev/null", file).expect("link");
+                    }
+                    let [glob, list, grep] = walked(repo.path(), ".");
+                    let file = file.display();
+                    assert_eq!(glob.joined_text(), "a.txt\nsub/b.txt", "{file}");
+                    assert_eq!(list.joined_text(), "a.txt\nsub/\nsub/b.txt", "{file}");
+                    assert_eq!(grep.joined_text(), "a.txt\nsub/b.txt", "{file}");
+                }
+            }
+        }
+    }
+
+    /// In a linked worktree, `.git` is a file that says where to look for
+    /// `info/exclude`.
+    #[test]
+    fn a_walk_opens_no_pipe_on_the_way_to_the_exclude_file_of_a_worktree() {
+        for pipe in ["admin/commondir", "admin/common/info/exclude"] {
+            let git = Workspace::new();
+            let git = git.path().canonicalize().expect("real path");
+            mkfifo(&git.join(pipe));
+            if pipe != "admin/commondir" {
+                fs::write(git.join("admin/commondir"), "./common\n").expect("write");
+            }
+            let repo = Workspace::new();
+            repo.write("a.txt", "x\n");
+            repo.write("sub/b.txt", "x\n");
+            let admin = git.join("admin");
+            repo.write("sub/.git", &format!("gitdir: {}\n", admin.display()));
+            let [_, list, _] = walked(repo.path(), ".");
+            let text = list.joined_text();
+            assert!(text.starts_with("a.txt\nsub/\n\n[Left out"), "{text}");
+            assert!(text.contains("it is not a regular file"), "{text}");
+        }
+    }
+
+    /// The notice names no file in a hidden directory, where the `.git` file
+    /// of a linked worktree can lead.
+    #[test]
+    fn a_notice_names_no_pipe_in_a_hidden_directory() {
+        let place = |admin: &str| {
+            let repo = Workspace::new();
+            repo.write(".veronaignore", "vault/\n");
+            repo.write("sub/b.txt", "x\n");
+            let real = repo.path().canonicalize().expect("real path");
+            let to_admin = real.join(admin);
+            repo.write("sub/.git", &format!("gitdir: {}\n", to_admin.display()));
+            // As Git writes it.
+            repo.write(&format!("{admin}/commondir"), "../..\n");
+            repo
+        };
+        for (admin, pipe, named) in [
+            (
+                "vault/key/worktrees/one",
+                "vault/key/info/exclude",
+                "sub/.git/info/exclude",
+            ),
+            (
+                "open/key/worktrees/one",
+                "open/key/info/exclude",
+                "open/key/info/exclude",
+            ),
+        ] {
+            let repo = place(admin);
+            mkfifo(&repo.path().join(pipe));
+            let notice = one_unread(named, "it is not a regular file");
+            for result in walked(repo.path(), ".") {
+                let text = result.joined_text();
+                assert!(text.contains(&notice), "{text}");
+                assert!(!text.contains("vault"), "{text}");
+            }
+        }
+    }
+
+    /// Only what the walk would open counts, and only a file that is there and
+    /// is not a regular one.
+    #[test]
+    fn a_walk_goes_past_a_pipe_that_it_would_not_open() {
+        use std::os::unix::fs::symlink;
+
+        let repo = Workspace::new();
+        repo.mkdir(".git");
+        repo.write(".gitignore", "target/\n");
+        repo.write(".veronaignore", "secrets/\n");
+        mkfifo(&repo.path().join("secrets/.gitignore"));
+        mkfifo(&repo.path().join("target/.gitignore"));
+        repo.write("rules", "b.txt\n");
+        repo.write("sub/b.txt", "x\n");
+        repo.write("sub/c.txt", "x\n");
+        symlink("../rules", repo.path().join("sub/.gitignore")).expect("link");
+        symlink("missing", repo.path().join("sub/.ignore")).expect("link");
+        let [_, list, _] = walked(repo.path(), ".");
+        assert_eq!(
+            list.joined_text(),
+            format!("rules\nsub/\nsub/c.txt\n\n{ONE_LEFT_OUT}")
+        );
+    }
+
+    /// A read rule that waits, as a file system that does not answer would.
+    #[derive(Debug)]
+    struct Stuck(CancellationToken);
+
+    impl ReadPathFilter for Stuck {
+        fn allows(&self, _: &Path) -> bool {
+            self.0.cancel();
+            thread::sleep(Duration::from_secs(3600));
+            true
+        }
+    }
+
+    /// The walk cannot look at the token while it waits, so the call goes on
+    /// without it.
+    #[test]
+    fn an_interrupt_ends_a_call_whose_walk_is_blocked() {
+        for (tool, args) in walks(".") {
+            let repo = Workspace::new();
+            repo.write("a.txt", "x\n");
+            let ctx = context(repo.path());
+            let stuck = Stuck(ctx.cancellation().clone());
+            let ctx = ctx.with_read_filter(Arc::new(stuck));
+            assert_eq!(call_in_time(tool, ctx, args), Err(ToolError::Cancelled));
+        }
     }
 }
