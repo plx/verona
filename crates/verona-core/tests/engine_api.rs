@@ -1015,8 +1015,7 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
     child.kill().await.unwrap();
     // Check a copy of what the writer left, so that the engine below still
     // finds the original (#536).
-    let left = store_crash::copy_of(&fixture.root.join("data"));
-    store_crash::check(left.path(), id);
+    store_crash::check_copy_of(fixture.root.join("data"), id).await;
     let handle = engine.open(resume.clone()).await.unwrap();
     let state = replayed(&handle).await;
     let ops: Vec<_> = state.operations.records().map(|op| op.state).collect();

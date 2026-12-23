@@ -119,7 +119,7 @@ impl Images {
 /// Copies a project directory whose writer is waiting or gone. Closing a
 /// database file here drops this process's locks on it, so no other process
 /// may have the store open.
-pub(super) fn copy_of(project: &Path) -> TempDir {
+fn copy_of(project: &Path) -> TempDir {
     let copy = tempfile::tempdir().unwrap();
     for file in files(project) {
         // SQLite rebuilds the `-shm` index from the write-ahead log.
@@ -450,8 +450,18 @@ impl Rig {
     }
 }
 
+/// Checks a copy of the store in `project`, on a blocking thread: the copy, the
+/// database reads and the replays may not run on an async worker.
+pub(super) async fn check_copy_of(project: PathBuf, id: SessionId) {
+    tokio::task::spawn_blocking(move || {
+        check(copy_of(&project).path(), id);
+    })
+    .await
+    .expect("the copy recovers");
+}
+
 /// Checks the store in `project`, recovers it twice and returns its state.
-pub(super) fn check(project: &Path, id: SessionId) -> SessionState {
+fn check(project: &Path, id: SessionId) -> SessionState {
     let database = project.join(session_file(&id));
     let rows = read(&database, id);
     let objects = FsObjectStore::existing(objects_dir(project));
