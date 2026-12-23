@@ -114,6 +114,27 @@ fn starts(cwd: &Path) -> usize {
 }
 
 #[tokio::test]
+async fn a_malformed_credential_source_is_named_with_its_location() {
+    let fixture = Fixture::new();
+    settings(&fixture);
+    trust(&fixture, "--yes").await;
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, "http://127.0.0.1:1");
+    editor.init().await;
+    // The agent reads the settings again for each client server.
+    let file = fixture.root.join("home/config/config.toml");
+    std::fs::write(&file, "[credentials.openai]\nenv='private-sentinel'\n").unwrap();
+    let open = json!({"cwd":cwd,"mcpServers":[server()]});
+    let message = editor.rejected(2, "session/new", open).await;
+    assert!(
+        message.contains("config.toml:2:1 (user layer): key `credentials.openai.env`: "),
+        "{message}"
+    );
+    assert!(!message.contains("private-sentinel"), "{message}");
+    editor.close().await;
+}
+
+#[tokio::test]
 async fn new_load_and_call_bind_the_editor_server_only_to_its_session() {
     let provider = echo_provider().await;
     let fixture = Fixture::new();
@@ -208,6 +229,36 @@ async fn new_load_and_call_bind_the_editor_server_only_to_its_session() {
         &cwd.join("home/data"),
         b"editor-only-value",
     );
+}
+
+#[tokio::test]
+async fn an_editor_loads_a_session_with_its_server_while_nothing_can_serve_a_new_one() {
+    let url = "http://127.0.0.1:1";
+    let fixture = Fixture::new();
+    settings(&fixture);
+    trust(&fixture, "--yes").await;
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, url);
+    editor.init().await;
+    let open = json!({"cwd":cwd,"mcpServers":[server()]});
+    let session = editor.request(2, "session/new", open.clone()).await["sessionId"].clone();
+    editor.close().await;
+
+    let main = "providers.anthropic.roles.main.model='no-such-model'";
+    let mut restored = Editor::start_with(&fixture, url, &["-c", main]);
+    restored.init().await;
+    let load = json!({"cwd":cwd,"sessionId":session,"mcpServers":[server()]});
+    restored.request(3, "session/load", load).await;
+    restored
+        .send(json!({"jsonrpc":"2.0","id":4,"method":"session/new","params":open}))
+        .await;
+    let refused = restored.until_or_error(|f| f["id"] == 4).await;
+    let message = refused["error"].to_string();
+    assert!(
+        message.contains("anthropic: no-such-model is not in the catalog"),
+        "{refused}"
+    );
+    restored.close().await;
 }
 
 #[tokio::test]

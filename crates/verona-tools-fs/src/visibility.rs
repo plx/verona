@@ -542,7 +542,7 @@ impl Rules {
             .flat_map(|matcher| matcher.dirs.values());
         read.flatten()
             .flatten()
-            .any(|patterns| patterns.layers().any(|layer| layer.ignores_case))
+            .any(|patterns| patterns.layers().any(|layer| layer.patterns.ignore_case()))
     }
 
     /// Asks each matcher. One that excludes the path decides. Otherwise the
@@ -615,15 +615,61 @@ impl Patterns {
 /// The patterns of one ignore file.
 #[derive(Debug)]
 struct Layer {
-    patterns: Gitignore,
+    patterns: FilePatterns,
     /// Whether the file is above the root, and so matches paths by the name
     /// that the real root gives them.
     is_above_root: bool,
-    /// Whether the patterns ignore case. They are [folded](spelling::fold)
-    /// then, and so must be a path to match.
-    ignores_case: bool,
     /// Those of the files further up.
     above: Patterns,
+}
+
+/// The lines of one ignore file.
+///
+/// Where they ignore case, a line matches a path if both match as they are
+/// written or if both match [folded](spelling::fold_path). Folded alone is not
+/// enough: it takes letters out of a range or a class, such as `ß`, which
+/// becomes `ss`, and the file would no longer hide them.
+#[derive(Debug)]
+struct FilePatterns {
+    written: Gitignore,
+    /// The folded lines, where they ignore case.
+    folded: Option<Gitignore>,
+}
+
+impl FilePatterns {
+    fn is_empty(&self) -> bool {
+        self.written.is_empty() && self.folded.as_ref().is_none_or(Gitignore::is_empty)
+    }
+
+    const fn ignore_case(&self) -> bool {
+        self.folded.is_some()
+    }
+
+    /// Whether the file hides `path`, or `None` if no line matches it. The
+    /// last line that does decides.
+    fn hide(&self, path: &Path, is_dir: bool) -> Option<bool> {
+        let written = last_match(&self.written, path, is_dir);
+        let folded = self
+            .folded
+            .as_ref()
+            .and_then(|lines| last_match(lines, &spelling::fold_path(path), is_dir));
+        // One line gives both the same answer, so the number alone decides.
+        written.max(folded).map(|(_, hides)| hides)
+    }
+}
+
+/// The number of the last line that matches `path`, and whether it hides it.
+fn last_match(lines: &Gitignore, path: &Path, is_dir: bool) -> Option<(usize, bool)> {
+    let (line, hides) = match lines.matched(path, is_dir) {
+        Match::Ignore(line) => (line, true),
+        Match::Whitelist(line) => (line, false),
+        Match::None => return None,
+    };
+    // `parse_patterns` gives the number in place of a file name. Without one,
+    // the match would still count.
+    let number = line.from().and_then(Path::to_str);
+    let number = number.and_then(|number| number.parse().ok());
+    Some((number.unwrap_or_default(), hides))
 }
 
 impl Matcher {
@@ -704,7 +750,6 @@ impl Matcher {
             Ok(patterns) => Ok(Patterns(Some(Arc::new(Layer {
                 patterns,
                 is_above_root,
-                ignores_case,
                 above,
             })))),
             Err(problem) => Err(UnreadableFile { path, problem }),
@@ -718,14 +763,8 @@ impl Matcher {
             } else {
                 &self.root
             };
-            let mut path = root.join(path);
-            if layer.ignores_case {
-                path = spelling::fold_path(&path);
-            }
-            match layer.patterns.matched(path, is_dir) {
-                Match::Ignore(_) => return true,
-                Match::Whitelist(_) => return false,
-                Match::None => {}
+            if let Some(hides) = layer.patterns.hide(&root.join(path), is_dir) {
+                return hides;
             }
         }
         false
@@ -767,14 +806,13 @@ fn irregularity(found: &fs::Metadata) -> Option<&'static str> {
 }
 
 /// The patterns in the ignore file at `path`, for the paths in `dir`. There
-/// are none when there is no such file. Patterns that ignore case match only a
-/// [folded](spelling::fold_path) path.
+/// are none when there is no such file.
 ///
 /// # Errors
 ///
 /// Says what is wrong with a file that is there, when any of it cannot be
 /// read, or that nobody can tell whether there is one.
-fn read_patterns(dir: &Path, path: &Path, ignores_case: bool) -> Result<Gitignore, String> {
+fn read_patterns(dir: &Path, path: &Path, ignores_case: bool) -> Result<FilePatterns, String> {
     let is_missing = match fs::metadata(path) {
         Ok(found) => match irregularity(&found) {
             None => false,
@@ -815,18 +853,21 @@ fn read_patterns(dir: &Path, path: &Path, ignores_case: bool) -> Result<Gitignor
 ///
 /// Says which line is wrong. A pattern's own error quotes the pattern, which
 /// can name a hidden path, so this gives the line and not the error.
-fn parse_patterns(dir: &Path, text: &[u8], ignores_case: bool) -> Result<Gitignore, String> {
+fn parse_patterns(dir: &Path, text: &[u8], ignores_case: bool) -> Result<FilePatterns, String> {
     let cannot_combine = |_| "its patterns cannot be used together".to_owned();
-    let dir = if ignores_case {
-        spelling::fold_path(dir)
-    } else {
-        dir.to_path_buf()
+    let builder = |dir: &Path| {
+        let mut builder = GitignoreBuilder::new(dir);
+        // This covers the ASCII letters, which folding leaves alone.
+        builder
+            .case_insensitive(ignores_case)
+            .map_err(cannot_combine)?;
+        Ok::<_, String>(builder)
     };
-    let mut builder = GitignoreBuilder::new(dir);
-    builder
-        .case_insensitive(ignores_case)
-        .map_err(cannot_combine)?;
-    for (number, line) in (1..).zip(text.split(|byte| *byte == b'\n')) {
+    let mut written = builder(dir)?;
+    let mut folded = ignores_case
+        .then(|| builder(&spelling::fold_path(dir)))
+        .transpose()?;
+    for (number, line) in (1_usize..).zip(text.split(|byte| *byte == b'\n')) {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         let line = str::from_utf8(line).map_err(|_| format!("line {number} is not UTF-8"))?;
         let line = if number == 1 {
@@ -834,18 +875,29 @@ fn parse_patterns(dir: &Path, text: &[u8], ignores_case: bool) -> Result<Gitigno
         } else {
             line
         };
-        let folded = if ignores_case {
-            spelling::fold(line)
-        } else {
-            line.into()
+        // The crate keeps a file name with each pattern. The number of the
+        // line goes there, for `last_match`.
+        let add = |lines: &mut GitignoreBuilder, line: &str| {
+            lines
+                .add_line(Some(number.to_string().into()), line)
+                .is_ok()
         };
         // Folding can turn a range in a class around: `[À-ſ]` ends in `s`
-        // then. Such a line is a valid pattern and counts as written.
-        if builder.add_line(None, &folded).is_err() && builder.add_line(None, line).is_err() {
+        // then. Such a line counts as written. One that is wrong as written
+        // stays wrong.
+        let is_valid = add(&mut written, line)
+            && folded
+                .as_mut()
+                .is_none_or(|folded| add(folded, &spelling::fold(line)) || add(folded, line));
+        if !is_valid {
             return Err(format!("line {number} is not a valid pattern"));
         }
     }
-    builder.build().map_err(cannot_combine)
+    let build = |lines: GitignoreBuilder| lines.build().map_err(cannot_combine);
+    Ok(FilePatterns {
+        written: build(written)?,
+        folded: folded.map(build).transpose()?,
+    })
 }
 
 /// Whether the error means that there is no such file, and could not be one
@@ -1725,10 +1777,53 @@ pub(crate) mod tests {
         for (path, expected) in [
             ("SECRETS/key", Some(AgentExclusion::Path)),
             ("\u{c9}tude.TXT", Some(AgentExclusion::Path)),
+            // Only folding joins the letter and its accent.
+            ("E\u{301}tude.txt", Some(AgentExclusion::Path)),
             ("notes.txt", None),
         ] {
             let found = exclusion(&filter, &env, path, false).await;
             assert_eq!(found, expected, "{path}");
+        }
+    }
+
+    /// A range that is the wrong way round, and that folding would turn right.
+    #[tokio::test]
+    async fn folding_makes_no_invalid_pattern_valid() {
+        let repo = Workspace::new();
+        repo.write(".veronaignore", "[\u{17f}-\u{c0}]*.txt\n");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        for ignores_case in [false, true] {
+            let filter = PathVisibility::default().case_insensitive(ignores_case);
+            let found = exclusion(&filter, &env, "notes.md", false).await;
+            let Some(AgentExclusion::UnreadableFile { problem, .. }) = found else {
+                panic!("ignores case: {ignores_case}, {found:?}");
+            };
+            assert_eq!(problem, "line 1 is not a valid pattern");
+        }
+    }
+
+    /// Folding takes some letters out of a range or a class, such as `ß`, which
+    /// becomes `ss`. The spelling on the disk still counts.
+    #[tokio::test]
+    async fn folding_shows_nothing_that_the_pattern_hides_as_written() {
+        for (pattern, path) in [
+            ("[\u{c0}-\u{df}]*.txt", "\u{df}.txt"),
+            ("[\u{c0}-\u{17f}]*.txt", "\u{17f}.txt"),
+            ("[\u{100}-\u{148}]*.txt", "\u{130}.txt"),
+            ("[!a-z]*.txt", "\u{df}.txt"),
+            ("!\u{c9}.txt\n[\u{c0}-\u{df}]*.txt", "\u{df}.txt"),
+        ] {
+            let repo = Workspace::new();
+            repo.write(".veronaignore", &format!("{pattern}\n"));
+            let env = LocalEnvironment::new(repo.path()).expect("environment");
+            for ignores_case in [false, true] {
+                let filter = PathVisibility::default().case_insensitive(ignores_case);
+                assert_eq!(
+                    exclusion(&filter, &env, path, false).await,
+                    Some(AgentExclusion::Path),
+                    "{pattern} and {path}, ignores case: {ignores_case}"
+                );
+            }
         }
     }
 

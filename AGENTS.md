@@ -35,6 +35,9 @@ tracks the build, and each task issue names the crate and files it owns.
   A wrapper that adds nothing uses `#[error(transparent)]`. Show an error
   with its causes through anyhow's `{:#}` or
   `verona_types::error::ErrorChain`.
+- Return a failure or keep it as a source. Only "not found" becomes absence.
+  Code that turns an error into `None`, a default or a fixed message says why
+  at the site, in a comment or a lint's `#[expect]` reason.
 - A library crate's public functions and public trait methods return a
   `thiserror` type, never `Result<_, String>` or `Result<_, &'static str>`.
   Only `verona-cli` uses `anyhow`, and `deny.toml` rejects it elsewhere.

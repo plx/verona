@@ -5,8 +5,8 @@ to `verona-credentials`.
 
 - Errors and `KeySource` name where a key came from, never the key. A keyring
   error drops its payload, which can hold the secret (`BadEncoding`), and keeps
-  its kind. Today every keyring error except "no entry" becomes
-  `StoreError::Keychain` (`src/keychain/native.rs`) (#791).
+  its kind in `KeychainFailure`. `failure` (`src/keychain/native.rs`) maps each
+  variant, and an update of `keyring-core` can add one.
   ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - The resolution order in the module docs of `src/resolve.rs` holds. A
   blank value counts as absent, and a configured source that fails stops
@@ -23,8 +23,12 @@ to `verona-credentials`.
   `linux-files-v1`, the file name `key.<hex>`, the native vault names
   `oauth`, `mcp-grants` and `mcp-clients`, and the OAuth `Record` JSON.
 - The backend recorded at the first `add` never changes, and a locked keychain
-  is an error, not a reason to use files. Today `add` writes `linux-files-v1`
-  when the Secret Service probe fails for any reason (#791).
+  is an error, not a reason to use files. `add` writes `linux-files-v1` only on
+  a headless Linux host where nothing listens on the session bus or no program
+  provides the Secret Service. Any other failure of the probe is an error.
+  `lacks_secret_service` (`src/keychain/native/linux.rs`) downcasts the errors
+  of `secret-service` and `zbus`, so both stay at the versions that `keyring`
+  uses.
 - The file backend opens with `NOFOLLOW` and refuses a directory or file
   that another user owns or that has group or other mode bits, and a file
   with more than one link (`Directory::open`, `validate_file` in

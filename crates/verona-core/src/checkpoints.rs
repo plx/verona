@@ -20,7 +20,7 @@ use verona_model::{
     transition::TransitionError,
     workspace::{Tracker, WorkspaceCheckpoint, WorkspaceRef, WorkspaceRefRecorded},
 };
-use verona_types::MediaType;
+use verona_types::{MediaType, error::ErrorChain};
 
 use crate::{
     scope_tools::materialize::StoreMaterializer,
@@ -60,11 +60,18 @@ pub enum CheckpointsError {
         operation: OperationId,
     },
     /// Files may have changed but settlement could not be committed. Reconcile
-    /// the outstanding operation before deciding whether to try again.
-    #[error("could not record the outcome of file restore {operation}")]
+    /// the outstanding operation before deciding whether to try again. The
+    /// journal failure is the source, so the message has the restore's own
+    /// failure with its causes (#791).
+    #[error(
+        "could not record the outcome of file restore {operation}{}",
+        .restore.as_ref().map_or_default(|e| format!(" ({})", ErrorChain::new(&**e)))
+    )]
     Unsettled {
         /// Operation committed before attempting file changes.
         operation: OperationId,
+        /// Why the files could not be restored, if that failed too.
+        restore: Option<Box<Self>>,
         /// Journal or object storage error.
         source: SessionError,
     },
@@ -369,10 +376,14 @@ impl<S: CheckpointStore> Checkpoints<S> {
                 "capture_unavailable"
             }
         });
-        settle(session, operation, id, started, failure)
-            .map_err(|source| CheckpointsError::Unsettled { operation, source })?;
-        outcome?;
-        Ok(operation)
+        match settle(session, operation, id, started, failure) {
+            Ok(()) => outcome.map(|()| operation),
+            Err(source) => Err(CheckpointsError::Unsettled {
+                operation,
+                restore: outcome.err().map(Box::new),
+                source,
+            }),
+        }
     }
 }
 

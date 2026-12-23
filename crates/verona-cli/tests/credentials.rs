@@ -128,6 +128,39 @@ fn headless_cli_stores_resolves_lists_and_removes_a_synthetic_key() {
     assert_eq!(text(&list), "");
 }
 
+/// The first `add` chooses the store for good, so a session bus that is there
+/// and fails chooses nothing (#791).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_bus_that_fails_does_not_choose_the_file_store() {
+    use std::{io::Write, os::unix::net::UnixListener, process::Stdio};
+    let home = TempDir::new().unwrap();
+    let bus = home.path().join("failing-bus");
+    let listener = UnixListener::bind(&bus).unwrap();
+    // Hang up on each client before it can sign in.
+    std::thread::spawn(move || listener.incoming().for_each(drop));
+    let mut add = command(&home)
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", bus.display()),
+        )
+        .args(["credentials", "add", "openai"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(add.stdin.take().unwrap(), "synthetic").unwrap();
+    let output = add.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert_eq!(
+        text(&output),
+        "verona credentials: the OS keychain reported a platform failure\n"
+    );
+    let store = home.path().join("data/credentials");
+    assert_eq!(std::fs::read_dir(store).unwrap().count(), 0);
+}
+
 #[test]
 fn an_invalid_credential_name_is_a_usage_error_before_any_storage_is_touched() {
     let home = TempDir::new().unwrap();
