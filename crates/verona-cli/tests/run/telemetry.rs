@@ -6,26 +6,35 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod retry;
 
 // Give only stderr a real terminal (#1064), preserving the caller's pipes
-// for command results or JSON-RPC. Linux reports a closed PTY as EIO.
+// for command results or JSON-RPC.
 #[cfg(unix)]
 pub(super) fn terminal(fixture: &Fixture, url: &str) -> Command {
+    let mut command = on_terminal(fixture, url, "stderr");
+    command.env(verona_types::LOG_PRIVATE_ENV_VAR, "1");
+    command
+}
+
+/// The binary with a real terminal as `stream`, `stdout` or `stderr`, and what
+/// it writes there passed on. The terminal ends each line with `\r\n`. Linux
+/// reports a closed PTY as EIO.
+#[cfg(unix)]
+pub(super) fn on_terminal(fixture: &Fixture, url: &str, stream: &str) -> Command {
     const WRAPPER: &str = r"
 import errno, os, subprocess, sys
+stream = sys.argv[1]
 reader, writer = os.openpty()
-child = subprocess.Popen(sys.argv[1:], stderr=writer)
+child = subprocess.Popen(sys.argv[2:], **{stream: writer})
 os.close(writer)
 try:
     while chunk := os.read(reader, 4096):
-        sys.stderr.buffer.write(chunk)
+        getattr(sys, stream).buffer.write(chunk)
 except OSError as error:
     if error.errno != errno.EIO:
         raise
 sys.exit(child.wait())
 ";
     let mut command = fixture.process(url, std::ffi::OsStr::new("python3"));
-    command
-        .args(["-c", WRAPPER, env!("CARGO_BIN_EXE_verona")])
-        .env(verona_types::LOG_PRIVATE_ENV_VAR, "1");
+    command.args(["-c", WRAPPER, stream, env!("CARGO_BIN_EXE_verona")]);
     command
 }
 

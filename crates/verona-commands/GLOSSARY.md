@@ -14,10 +14,10 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   wins; the others stay in `shadowed`. Invoking one returns an
   `Invocation`.
 - **Command name**: `CommandName` (`crates/verona-commands/src/command.rs`):
-  not empty, with no `/`, `\` or whitespace. A native file's stem is one, an
-  imported Claude command joins its subdirectories with `:`, and an MCP
-  prompt is `mcp__{server}__{prompt}`. A user may type one leading `/`,
-  which `without_slash` strips. Agent names follow the same rule
+  not empty, with no `/`, `\`, whitespace or control characters. A native
+  file's stem is one, an imported Claude command joins its subdirectories
+  with `:`, and an MCP prompt is `mcp__{server}__{prompt}`. A user may type
+  one leading `/`, which `without_slash` strips. Agent names follow the same rule
   (`AgentName`, `crates/verona-commands/src/agent.rs`).
 - **Native command**: `Command`, a Markdown file in `.verona/commands/` or
   `<config>/commands/` (`Origin`: `project` or `user`,

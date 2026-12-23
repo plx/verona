@@ -30,7 +30,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior};
-use rusqlite_migration::{M, Migrations};
 use verona_model::apply::Payload;
 use verona_model::event::JournalEvent;
 #[cfg(test)]
@@ -46,17 +45,10 @@ use crate::journal::{
 };
 use crate::schema::{self, SchemaError, StoreOptions};
 
-/// The catalog's schema migrations, in the order they apply. Append new
-/// migrations to the end. Never edit or reorder one that has shipped.
-const MIGRATIONS: &[M<'static>] = &[M::up(include_str!(
-    "../migrations/catalog/0001_catalog.sql"
-))];
-
-/// The catalog's schema migrations, in order.
-#[must_use]
-pub fn migrations() -> Migrations<'static> {
-    Migrations::from_slice(MIGRATIONS)
-}
+/// The SQL of the catalog's schema migrations, in the order they apply.
+/// Append new migrations to the end. Never edit or reorder one that has
+/// shipped.
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/catalog/0001_catalog.sql")];
 
 /// How one session relates to another, as an event in the first session's
 /// journal records it (spec 3.7, 14.2, 16.3).
@@ -487,7 +479,7 @@ impl Catalog {
 
     fn prepare(mut conn: Connection, options: &StoreOptions) -> Result<Self, CatalogError> {
         schema::configure(&conn, options)?;
-        migrations().to_latest(&mut conn)?;
+        schema::migrate(&mut conn, MIGRATIONS)?;
         Ok(Self {
             conn: Mutex::new(conn),
             busy_timeout: options.busy_timeout,

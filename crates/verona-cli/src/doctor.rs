@@ -107,7 +107,7 @@ pub(crate) fn run(args: &DoctorArgs, mut out: impl Write + Send + 'static) -> an
 
 fn write_report(report: &Report, json: bool, out: &mut impl Write) -> anyhow::Result<Exit> {
     if json {
-        crate::config::write_json(out, report)?;
+        crate::output::write_json_pretty(out, report)?;
     } else {
         // A name or message can quote a file from an untrusted checkout.
         for check in &report.checks {

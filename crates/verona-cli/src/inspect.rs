@@ -37,7 +37,9 @@ use verona_store::{
     schema::StoreOptions,
 };
 use verona_tokens::estimator::{EstimatorRegistry, TokenEstimator};
-use verona_types::{BaselineTokens, MediaType, error::ErrorChain};
+use verona_types::{BaselineTokens, MediaType, error::ErrorChain, escape::Escaped};
+
+use crate::output::{Output, write_json};
 
 /// Arguments shared by the inspector's views.
 #[derive(Debug, Args)]
@@ -95,7 +97,7 @@ enum View {
     Diff(diff::Target),
 }
 
-pub(crate) fn run(args: &InspectArgs, out: &mut impl Write) -> Result<()> {
+pub(crate) fn run(args: &InspectArgs, out: &mut Output<impl Write>) -> Result<()> {
     if matches!(args.view, View::ApprovalShadow) {
         ensure!(
             args.session.is_some() && args.json,
@@ -120,7 +122,7 @@ pub(crate) fn run(args: &InspectArgs, out: &mut impl Write) -> Result<()> {
         writeln!(
             out,
             "Branch  {}",
-            git.branch.as_deref().unwrap_or("(detached HEAD)")
+            Escaped::line(git.branch.as_deref().unwrap_or("(detached HEAD)"))
         )?;
         writeln!(
             out,
@@ -134,7 +136,7 @@ pub(crate) fn run(args: &InspectArgs, out: &mut impl Write) -> Result<()> {
     inspect(project.dir(), args, out)
 }
 
-fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<()> {
+fn inspect(project: &Path, args: &InspectArgs, out: &mut Output<impl Write>) -> Result<()> {
     let sessions = if let Some(id) = args.session {
         vec![id]
     } else {
@@ -337,15 +339,7 @@ impl ScopeText {
             self.raw
         };
         // Keep each scope tree row on one line, including untrusted text.
-        let mut line = String::with_capacity(text.len());
-        for ch in text.chars() {
-            if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
-                line.extend(ch.escape_debug());
-            } else {
-                line.push(ch);
-            }
-        }
-        line
+        Escaped::line(text).to_string()
     }
 }
 
@@ -370,12 +364,6 @@ fn decoded_scope_text(raw: &str) -> Option<String> {
     Some(parts.join("\n"))
 }
 
-fn write_json(out: &mut impl Write, value: &impl Serialize) -> Result<()> {
-    serde_json::to_writer(&mut *out, value)?;
-    writeln!(out)?;
-    Ok(())
-}
-
 fn encoded_body(bytes: &[u8]) -> Value {
     match std::str::from_utf8(bytes) {
         Ok(text) => json!({"encoding":"utf-8", "body":text}),
@@ -384,7 +372,7 @@ fn encoded_body(bytes: &[u8]) -> Value {
 }
 
 fn show_invocation(
-    out: &mut impl Write,
+    out: &mut Output<impl Write>,
     json_output: bool,
     session: SessionId,
     record: &InvocationRecord,
@@ -456,12 +444,12 @@ fn show_invocation(
             }
         )?;
     }
-    out.write_all(&request.bytes)?;
-    writeln!(out)?;
+    out.write_original(&request.bytes)?;
     if mappings.is_some() {
         writeln!(out, "Source map ({} sources)", sources.len())?;
         for (source, locations) in sources {
-            writeln!(out, "  {source}  {}", locations.join(", "))?;
+            let row = format!("{source}  {}", locations.join(", "));
+            writeln!(out, "  {}", Escaped::line(row))?;
         }
     } else {
         writeln!(out, "No source map recorded")?;
@@ -643,7 +631,8 @@ fn show_context(
     if let Some(error) = preparation_error {
         writeln!(
             out,
-            "Estimates count the stored content. No request can carry it: {error}"
+            "Estimates count the stored content. No request can carry it: {}",
+            Escaped::line(error)
         )?;
     }
     for row in entries {
@@ -655,10 +644,11 @@ fn show_context(
             row.estimated_tokens
         )?;
         if let Some(content) = row.content {
-            match content {
-                Value::String(text) => writeln!(out, "  {text}")?,
-                other => writeln!(out, "  {other}")?,
-            }
+            let text = match content {
+                Value::String(text) => text,
+                other => other.to_string(),
+            };
+            writeln!(out, "  {}", Escaped::line(text))?;
         }
         if let EntryBody::ScopeResult {
             represented_attempt_id,
@@ -775,7 +765,7 @@ fn show_scopes(
                     writeln!(
                         out,
                         "{indent}    {}  {}  {rendering}",
-                        p.rung.as_str(),
+                        Escaped::line(p.rung.as_str()),
                         p.id
                     )?;
                 }

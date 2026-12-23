@@ -332,8 +332,8 @@ impl ProjectStore {
 
     /// The journal of one session if it was ever created. Unlike
     /// [`ProjectStore::session`], this never creates a file. Nor does it
-    /// migrate one that another process may have just created, which could
-    /// make that process's own migration fail.
+    /// migrate one in which no session was created yet, because that is left
+    /// to the process that creates it.
     fn existing_session(
         &self,
         session: &SessionId,

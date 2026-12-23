@@ -15,11 +15,12 @@ use verona_store::{
     catalog::{Catalog, CatalogFact, CatalogIndexer, ModelIndexer, SessionRecord},
     journal::{Journal, SqliteJournal},
     layout::{CATALOG_FILE, ProjectStore, SESSIONS_DIR, session_file},
-    projections::open_read_only,
+    projections::open_if_created,
     schema::StoreOptions,
 };
+use verona_types::escape::Escaped;
 
-use crate::{Exit, args::LoggingArgs};
+use crate::{Exit, args::LoggingArgs, output::write_json};
 
 #[derive(Debug, Args)]
 pub(crate) struct SessionsArgs {
@@ -134,11 +135,7 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
     }
     let mut out = std::io::stdout().lock();
     if args.json {
-        writeln!(
-            out,
-            "{}",
-            json!(rows.iter().map(record).collect::<Vec<_>>())
-        )?;
+        write_json(&mut out, &rows.iter().map(record).collect::<Vec<_>>())?;
     } else {
         for r in rows {
             writeln!(
@@ -146,7 +143,7 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
                 "{}  {}  {}",
                 r.session_id,
                 r.status.map_or("unknown", SessionStatus::as_str),
-                r.title.as_deref().unwrap_or_default()
+                Escaped::line(r.title.as_deref().unwrap_or_default())
             )?;
         }
     }
@@ -198,11 +195,14 @@ pub(crate) fn find_current(project: &Path) -> Result<CurrentSessions> {
     let catalog = project.join(CATALOG_FILE);
     let mut cached = BTreeMap::new();
     if catalog.try_exists()? {
-        let records = open_read_only(&catalog, &options)
+        let records = open_if_created(&catalog, &options)
             .map_err(anyhow::Error::from)
-            .and_then(|conn| Ok(Catalog::read_sessions(&conn)?))
+            // The catalog has no tables yet if another process is creating it
+            // or was killed while it did. It lists nothing then, and the scan
+            // below still finds every session.
+            .and_then(|conn| Ok(conn.as_ref().map(Catalog::read_sessions).transpose()?))
             .with_context(|| format!("reading the catalog in {}", project.display()))?;
-        cached.extend(records.into_iter().map(|r| (r.session_id, r)));
+        cached.extend(records.into_iter().flatten().map(|r| (r.session_id, r)));
     }
     for id in ProjectStore::session_ids_in(project)? {
         match read_current(project, id, cached.remove(&id), &options) {
@@ -285,12 +285,12 @@ fn show(project: &Path, id: SessionId, json_output: bool, out: &mut impl Write) 
             "last_used_at_ms":state.last_recorded_at, "project":project, "sealed":state.session.sealed.map(|s|s.sealed),
             "revision":state.head_revision_id, "epoch":state.epoch_id, "invocations":invocations,"operations":operations
         });
-        writeln!(out, "{summary}")?;
+        write_json(out, &summary)?;
     } else {
         writeln!(
             out,
             "{id}  {status}  {}",
-            state.session.title.as_deref().unwrap_or_default()
+            Escaped::line(state.session.title.as_deref().unwrap_or_default())
         )?;
         writeln!(
             out,
@@ -298,7 +298,7 @@ fn show(project: &Path, id: SessionId, json_output: bool, out: &mut impl Write) 
             state.applied_through_seq.unwrap_or_default()
         )?;
         if let Some(dir) = project.and_then(|p| p.working_directory) {
-            writeln!(out, "Directory {dir}")?;
+            writeln!(out, "Directory {}", Escaped::line(dir))?;
         }
     }
     Ok(())

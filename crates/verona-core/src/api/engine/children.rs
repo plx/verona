@@ -6,8 +6,6 @@
 use super::{Engine, RunState, SessionHandle, invalid, lock, storage};
 use crate::{
     api::{SessionReader, transcript::read_object},
-    r#loop::Starting,
-    prepare::RequestPreamble,
     session::{EventDraft, Session, SessionEnv},
 };
 mod outcome;
@@ -39,7 +37,6 @@ use verona_protocol::{
     event::ErrorInfo,
 };
 use verona_provider::request::ToolLoad;
-use verona_roles::resolve::Resolution;
 use verona_store::objects::ObjectStore;
 use verona_types::RoleId;
 
@@ -83,60 +80,6 @@ impl Default for ChildRole {
     }
 }
 
-/// What the preamble of a new child depends on, for
-/// [`EngineBuilder::child_preambles`](super::EngineBuilder::child_preambles).
-#[derive(Debug, Clone, Copy)]
-pub struct NewChild<'a> {
-    /// The model that the child starts on.
-    pub model: &'a Resolution,
-    /// Whether the child can load a tool that its preamble defers, on any model.
-    /// It needs `tool_search`, and on some models `call_tool`. The tool list of
-    /// its agent profile, or of a parent's, can leave them out.
-    pub loads_deferred_tools: bool,
-}
-
-type BuildPreamble = dyn Fn(NewChild<'_>) -> Result<RequestPreamble, ErrorInfo> + Send + Sync;
-
-#[derive(Clone)]
-pub(super) struct Preambles(pub(super) Arc<BuildPreamble>);
-
-impl std::fmt::Debug for Preambles {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Preambles")
-    }
-}
-
-impl Preambles {
-    /// The preamble for the model of the child that `task` starts. `None` if no
-    /// provider can serve the child.
-    pub(super) fn for_child(
-        &self,
-        child: &Starting,
-        task: &InitialTask,
-    ) -> Result<Option<RequestPreamble>, ErrorInfo> {
-        let mut settings = child.session.settings().map_err(storage)?;
-        if let Some(role) = &task.selection {
-            settings = settings
-                .with_child_role(role, &task.overrides)
-                .map_err(storage)?;
-        }
-        let now = child.session.env().clock.now();
-        let candidates = child
-            .providers
-            .candidates_at(&settings, &settings.role, now);
-        // The child's first turn resolves its role again, and reports the error
-        // to the parent.
-        let Ok(candidates) = candidates else {
-            return Ok(None);
-        };
-        (self.0)(NewChild {
-            model: &candidates.primary,
-            loads_deferred_tools: task.loads_deferred_tools(),
-        })
-        .map(Some)
-    }
-}
-
 pub(super) struct Reservation {
     pub(super) task: SentMessage,
     pub(super) parent: SessionChildOf,
@@ -167,7 +110,8 @@ impl Profile {
 ///
 /// Every new profile is built from an [`AgentName`]. Before #775,
 /// `EngineBuilder::with_child_tools` accepted an agent with any name,
-/// including `""`, so a journal can hold a name that is not an `AgentName`.
+/// including `""`, and before #1262 an agent's file name could hold a control
+/// character, so a journal can hold a name that is not an `AgentName`.
 /// [`Self::recorded`] reads such a name as it was written, so the session
 /// replays and the name re-encodes unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,7 +186,7 @@ pub(super) struct InitialTask {
 }
 
 impl InitialTask {
-    fn loads_deferred_tools(&self) -> bool {
+    pub(super) fn loads_deferred_tools(&self) -> bool {
         let tools = self.verona_child_tools.tools.as_ref();
         tools.is_none_or(|tools| {
             [ToolLoad::SEARCH, tool_search::DISPATCH]

@@ -28,6 +28,14 @@ To find out whether an engine accepts `attachment_path`, offer `attachment_paths
 
 Each command uses the Rust command fields below as named parameters, with `command_id` in the parameters and the command type in the method name. Supported methods include `session/start_session`, `session/resume_session`, `session/send_message`, `session/invoke_command`, `session/set_control`, `session/interrupt` and the two negotiated methods `session/answer_approval` and `session/answer_question`. An RPC `id` correlates a single reply. Reuse the original `command_id` when retrying a command whose reply was lost. If the host fails unexpectedly while applying a command, the request and every retry waiting on the same `command_id` are rejected with an `internal` error. A command rejection carries the correlated engine rejection in `error.data`. Match replies by RPC ID when multiple requests are outstanding. The host keeps processing events and approvals while another command waits for an idle boundary. [Order of commands](#order-of-commands) says which commands wait for each other.
 
+`session/start_session` takes an optional `controls` array. Each entry has the form that `session/set_control` takes as `control`. To start a session on another model than the server's, send a `role`, or a `model_override` for the role that the session starts in, which is `main` by default:
+
+```jsonl
+{"jsonrpc":"2.0","id":5,"method":"session/start_session","params":{"command_id":"start/2","controls":[{"kind":"model_override","role":"main","provider":"desk","model":"local-demo"}]}}
+```
+
+The session then gets the system prompt for that model. If the model has a [small context window](roles.md#local-server-profiles), the session loads some tools through tool search. Neither changes later in the session. If you send `session/set_control` after the session has started, even before its first message, its next turn runs on the new model, with the prompt that the session started with. To get the prompt for another model, start a new session.
+
 | Server notification | Parameters |
 | --- | --- |
 | `session/event` | One canonical client event from this session |
@@ -83,7 +91,7 @@ An `image` part of `send_message` carries base64 `data` and a `media_type` such 
 
 ## Events and reconnects
 
-Send `invoke_command` to run a local Markdown definition registered by the engine host. Supply the target `session`, command `name` and its positional `arguments`. The `name` may start with one `/`. A name that is then empty or has a `/`, `\` or whitespace is rejected as an invalid command. An optional `input` preserves original spelling and spacing for templates that use the whole input. The optional `grants` array explicitly approves a subset of the definition's requested tools for one contracted attempt.
+Send `invoke_command` to run a local Markdown definition registered by the engine host. Supply the target `session`, command `name` and its positional `arguments`. The `name` may start with one `/`. A name that is then empty or has a `/`, `\`, whitespace or a control character is rejected as an invalid command. An optional `input` preserves original spelling and spacing for templates that use the whole input. The optional `grants` array explicitly approves a subset of the definition's requested tools for one contracted attempt.
 
 A command with a result contract enters the scope at an idle boundary. The entry records the template's exact source, rendered goal and contract. `scope_finish` validates the structured value and the durable outcome records its contract check. An explicit `scope_finish` grant for this attempt also satisfies its manual lifecycle approval. A definition without a contract follows the ordinary message path. Reusing a committed command ID returns the existing receipt after reconnection.
 

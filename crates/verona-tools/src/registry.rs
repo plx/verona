@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use verona_types::escape::Escaped;
 
 use crate::context::ToolContext;
 use crate::meta::ToolMeta;
@@ -133,7 +134,7 @@ pub enum RegistryError {
         new: ToolOrigin,
     },
     /// The tool name or the origin's namespace is not usable.
-    #[error("invalid tool name `{name}`: {reason}")]
+    #[error("invalid tool name `{}`: {reason}", Escaped::line(name))]
     InvalidName {
         /// The name or namespace that was refused.
         name: String,
@@ -676,6 +677,15 @@ mod tests {
             );
         }
         assert!(registry.is_empty());
+        let error = registry
+            .register(ToolOrigin::Builtin, Fixed::ok("a\nb\u{1b}"))
+            .expect_err("invalid");
+        assert!(
+            error
+                .to_string()
+                .starts_with(r"invalid tool name `a\nb\u001B`: "),
+            "{error}"
+        );
         registry
             .register(ToolOrigin::Builtin, Fixed::ok(&long))
             .expect("a bare name may use the full length");

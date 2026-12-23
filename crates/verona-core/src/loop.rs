@@ -667,8 +667,8 @@ impl AgentLoop {
 }
 
 /// A session with recorded settings, whose loop can start. Those settings
-/// choose the model of a new child, so the engine picks the child's preamble
-/// here, before the epoch freezes it (#1294).
+/// choose the model of a new session, so the engine picks its preamble here,
+/// before the epoch freezes it (#1294, #1329).
 pub(crate) struct Starting {
     pub(crate) session: Session,
     pub(crate) providers: RoleProviders,
