@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "mcp_catalog.rs"]
 mod catalog;
+#[path = "mcp_private_url.rs"]
+mod private_url;
 
 #[tokio::test]
 async fn project_server_starts_only_in_the_approved_checkout() {

@@ -94,7 +94,8 @@ impl std::fmt::Debug for Servers {
 /// message names a file, a setting or a server, never a declaration's values.
 ///
 /// The source of [`Self::Start`] and [`Self::Catalogue`] has the text of the
-/// server or its transport, which can hold the declared URL.
+/// server or its transport. A transport error names the scheme, host and port
+/// of a declared URL and leaves out the rest.
 #[derive(Debug, thiserror::Error)]
 pub enum ServersError {
     /// The project manifest or the Claude state file could not be used.

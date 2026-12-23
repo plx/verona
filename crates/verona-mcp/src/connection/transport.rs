@@ -5,6 +5,8 @@
 //! loop and both handshakes are compiled once. Catalogue changes are also
 //! recorded here, in the order the server sent them (#897).
 
+use std::{any::TypeId, error::Error};
+
 use futures::{
     TryFutureExt,
     future::Either::{Left, Right},
@@ -15,15 +17,36 @@ use rmcp::{
     service::{ClientInitializeError, RxJsonRpcMessage, TxJsonRpcMessage},
     transport::{
         DynamicTransportError, StreamableHttpClientTransport, TokioChildProcess, Transport,
+        streamable_http_client::StreamableHttpError,
     },
 };
 use tokio::sync::watch;
 use verona_tools::result::ToolError;
+use verona_types::error::ErrorChain;
 
+use super::client::{Client, Failure};
 use crate::failed;
 
-type Http = StreamableHttpClientTransport<reqwest::Client>;
-type Authorized = StreamableHttpClientTransport<crate::authorization::Client>;
+type Http = StreamableHttpClientTransport<Client<reqwest::Client>>;
+type Authorized = StreamableHttpClientTransport<Client<crate::authorization::Client>>;
+
+/// One of the transports in [`Kind`], with the transport whose name its
+/// errors show. That name leaves out the wrapper [`Client`].
+trait Concrete: Transport<RoleClient> + 'static {
+    type Named: Transport<RoleClient>;
+}
+
+impl Concrete for TokioChildProcess {
+    type Named = Self;
+}
+
+impl Concrete for Http {
+    type Named = StreamableHttpClientTransport<reqwest::Client>;
+}
+
+impl Concrete for Authorized {
+    type Named = StreamableHttpClientTransport<crate::authorization::Client>;
+}
 
 pub(super) enum Kind {
     /// Boxed because it is several times the size of the others.
@@ -89,22 +112,19 @@ impl Transport<RoleClient> for ClientTransport {
     }
 }
 
-fn send<T: Transport<RoleClient> + 'static>(
+fn dynamic<T: Concrete>(error: T::Error) -> DynamicTransportError {
+    DynamicTransportError::from_parts(T::Named::name(), TypeId::of::<T>(), Box::new(error))
+}
+
+fn send<T: Concrete>(
     transport: &mut T,
     item: TxJsonRpcMessage<RoleClient>,
 ) -> impl Future<Output = Result<(), DynamicTransportError>> + Send + 'static {
-    transport
-        .send(item)
-        .map_err(DynamicTransportError::new::<T, RoleClient>)
+    transport.send(item).map_err(dynamic::<T>)
 }
 
-async fn close<T: Transport<RoleClient> + 'static>(
-    transport: &mut T,
-) -> Result<(), DynamicTransportError> {
-    transport
-        .close()
-        .await
-        .map_err(DynamicTransportError::new::<T, RoleClient>)
+async fn close<T: Concrete>(transport: &mut T) -> Result<(), DynamicTransportError> {
+    transport.close().await.map_err(dynamic::<T>)
 }
 
 // rmcp wraps a send failure in its own DynamicTransportError. Preserve
@@ -116,30 +136,52 @@ fn concrete(error: DynamicTransportError) -> DynamicTransportError {
     }
 }
 
+/// Render `error` and then `cause`, what went wrong below the HTTP client.
+fn transport_failed(cause: Option<String>, error: impl std::fmt::Display) -> ToolError {
+    match cause {
+        Some(cause) => failed(format_args!("{error}: {cause}")),
+        None => failed(error),
+    }
+}
+
+/// Why the HTTP client could not complete a request, such as a refused
+/// connection. The SDK's own text stops above this.
+fn request_cause(error: &DynamicTransportError) -> Option<String> {
+    let Some(StreamableHttpError::Client(error)) = error.error.downcast_ref::<Failure>() else {
+        return None;
+    };
+    error
+        .source()
+        .map(|cause| ErrorChain::new(cause).to_string())
+}
+
 pub(super) fn startup_failed(error: ClientInitializeError) -> ToolError {
-    failed(match error {
+    match error {
         ClientInitializeError::TransportError { error, context } => {
-            ClientInitializeError::TransportError {
-                error: concrete(error),
-                context,
-            }
+            let error = concrete(error);
+            transport_failed(
+                request_cause(&error),
+                ClientInitializeError::TransportError { error, context },
+            )
         }
-        other => other,
-    })
+        other => failed(other),
+    }
 }
 
 pub(crate) fn request_failed(error: ServiceError) -> ToolError {
-    failed(match error {
-        ServiceError::TransportSend(error) => ServiceError::TransportSend(concrete(error)),
-        other => other,
-    })
+    match error {
+        ServiceError::TransportSend(error) => {
+            let error = concrete(error);
+            transport_failed(request_cause(&error), ServiceError::TransportSend(error))
+        }
+        other => failed(other),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use rmcp::transport::streamable_http_client::StreamableHttpError;
 
     fn check<T: Transport<RoleClient> + 'static>(make: impl Fn() -> T::Error) {
         let original = || DynamicTransportError::new::<T, RoleClient>(make());
@@ -166,6 +208,79 @@ mod tests {
             let http = || StreamableHttpError::UnexpectedServerResponse(message.clone().into());
             check::<Http>(http);
             check::<Authorized>(http);
+        }
+    }
+
+    struct NoSuchHost;
+
+    impl reqwest::dns::Resolve for NoSuchHost {
+        fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            Box::pin(async { Err("no such host".into()) })
+        }
+    }
+
+    // Each request the SDK sends, to a server that no request reaches.
+    async fn failures(http: reqwest::Client, authority: &str) -> [Failure; 3] {
+        use rmcp::{
+            model::ClientJsonRpcMessage, transport::streamable_http_client::StreamableHttpClient,
+        };
+        let client = Client::new(http);
+        let uri: std::sync::Arc<str> =
+            format!("http://{authority}/PATH-SENTINEL?token=QUERY-SENTINEL#FRAGMENT-SENTINEL")
+                .into();
+        let ping: ClientJsonRpcMessage =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).unwrap();
+        let none = std::collections::HashMap::new;
+        [
+            client
+                .post_message(uri.clone(), ping, None, None, none())
+                .await
+                .expect_err("an unreachable server"),
+            client
+                .get_stream(uri.clone(), None, None, None, none())
+                .await
+                .err()
+                .expect("an unreachable server"),
+            client
+                .delete_session(uri, "session".into(), None, none())
+                .await
+                .expect_err("an unreachable server"),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_names_the_cause_and_only_the_origin() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "each client fails in one way without reaching a network"
+        )]
+        let builder = || reqwest::Client::builder().no_proxy();
+        // This listener takes a connection and never answers.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent = silent.local_addr().unwrap().to_string();
+        let dns = builder().dns_resolver(NoSuchHost).build().unwrap();
+        let slow = builder()
+            .timeout(std::time::Duration::from_millis(50))
+            .build()
+            .unwrap();
+        for (client, authority, cause) in [
+            (
+                dns,
+                "docs.example:8080",
+                "dns error: error resolving DNS: no such host",
+            ),
+            (slow, silent.as_str(), "operation timed out"),
+        ] {
+            for error in failures(client, authority).await {
+                // The SDK logs this text and sometimes the `Debug` form.
+                let logged = format!("{error} {error:?}");
+                assert!(!logged.contains("SENTINEL"), "{logged}");
+                let error = dynamic::<Http>(error);
+                let text = request_failed(ServiceError::TransportSend(error)).to_string();
+                assert!(text.contains(&format!("(http://{authority}/)")), "{text}");
+                assert!(text.ends_with(cause), "{text}");
+                assert!(!text.contains("SENTINEL"), "{text}");
+            }
         }
     }
 }

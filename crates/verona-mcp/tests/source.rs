@@ -4,6 +4,8 @@
 
 #[path = "source/elicitation.rs"]
 mod elicitation;
+#[path = "source/private_url.rs"]
+mod private_url;
 #[path = "source/resources.rs"]
 mod resources;
 

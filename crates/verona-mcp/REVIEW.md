@@ -14,6 +14,13 @@ to `verona-mcp`.
 - An error about a declaration names the file and the server, never a
   value: `manifest` and `server` replace serde's message, because `env`
   values can be secrets.
+- A transport error shows only the scheme, host and port of a server's URL,
+  because the path and the query can hold a token. `Client`
+  (`src/connection/client.rs`) wraps both HTTP clients and rewrites an error
+  before `rmcp` logs or returns it. It also drops the body of an HTTP failure
+  and the `WWW-Authenticate` header, which often repeat the path. After an
+  update of `rmcp` or `reqwest`, check their new error variants there. The
+  message of a JSON-RPC error is the server's own text and stays.
 - Check that [declaration parsing](src/config.rs) validates each `env`
   key as an environment variable name before launching a process.
 - A stdio server runs without a shell, and `SecretEnvironment::scrub` runs
