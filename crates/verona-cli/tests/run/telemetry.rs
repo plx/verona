@@ -1,4 +1,4 @@
-//! Local committed spans, OTLP/HTTP flush, MCP propagation and CLI warnings (#631, #263, #1066, #1071, #1234).
+//! Local committed spans, OTLP/HTTP flush, MCP propagation and CLI warnings (#631, #263, #1066, #1071, #1234, #1333).
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -830,4 +830,67 @@ async fn invalid_endpoint_never_echoes_credentials_or_sends_a_request() {
         assert!(!stderr.contains("private-url"));
     }
     assert!(model.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_trace_export_warns_on_stderr_and_leaves_the_run_and_its_json_alone() {
+    let f = Fixture::new();
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .mount(&model)
+        .await;
+    let down = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        listener.local_addr().expect("its address").to_string()
+    };
+    let refusing = MockServer::start().await;
+    Mock::given(header("x-api-key", "synthetic-collector-key"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("synthetic-collector-key"))
+        .mount(&refusing)
+        .await;
+    for (collector, failure) in [
+        (down, "connection refused"),
+        (refusing.address().to_string(), "HTTP status 401"),
+    ] {
+        // The default log level, because the warning is for a user who set none.
+        let out = f
+            .command(&model.uri())
+            .env(
+                "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+                "x-api-key=synthetic-collector-key",
+            )
+            .args([
+                "--otel-traces-endpoint",
+                &format!("http://{collector}/v1/traces"),
+                "--log-format",
+                "json",
+                "--output-format",
+                "json",
+                "Hello",
+            ])
+            .output()
+            .await
+            .expect("run the CLI");
+        let stderr = String::from_utf8(out.stderr).expect("UTF-8 log");
+        assert!(out.status.success(), "{stderr}");
+        let result: Value = serde_json::from_slice(&out.stdout).expect("one JSON result");
+        assert!(result["session"].is_string(), "{result}");
+        let [line] = stderr.lines().collect::<Vec<_>>()[..] else {
+            panic!("not one line: {stderr}");
+        };
+        let event: Value = serde_json::from_str(line).expect("a JSON log event");
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(
+            event["fields"],
+            json!({
+                "message": "traces are not reaching the OpenTelemetry collector",
+                "failure": failure,
+                "failed_exports": 1,
+            })
+        );
+        for private in ["synthetic-collector-key", collector.as_str(), "/v1/traces"] {
+            assert!(!stderr.contains(private), "{stderr}");
+        }
+    }
 }

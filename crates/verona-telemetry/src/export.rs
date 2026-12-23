@@ -12,6 +12,7 @@ mod fields;
 mod local_tests;
 #[cfg(test)]
 mod otlp_tests;
+mod report;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -40,6 +41,7 @@ use verona_types::{HttpEndpoint, endpoint::Otlp};
 use crate::span::{self, InvocationFields, OperationKind, OperationName, Outcome};
 pub use events::Batch;
 use events::Change;
+use report::{ReportingExporter, WatchedClient};
 
 /// A configured provider, shared by a host's session writers.
 #[derive(Debug, Clone)]
@@ -90,6 +92,8 @@ fn http_client() -> Result<reqwest::blocking::Client, ExporterError> {
 
 impl Exporter {
     /// Use an existing SDK provider, for example with an in-memory collector.
+    /// Its owner reports its failed exports. Verona logs only those of
+    /// [`Self::otlp`].
     #[must_use]
     pub fn new(provider: SdkTracerProvider) -> Self {
         Self(provider)
@@ -98,19 +102,23 @@ impl Exporter {
     /// Send batched OTLP/HTTP protobuf requests to the supplied full endpoint.
     /// The SDK's dedicated worker owns network I/O and drains on shutdown.
     /// The exporter follows no redirect: a 3xx answer is a failed export,
-    /// which is not retried.
+    /// which is not retried. A failed export is logged as a warning, at most
+    /// once in ten minutes, and never reaches the caller.
     ///
     /// # Errors
     /// Returns [`ExporterError::Exporter`] when the SDK cannot initialize its
     /// exporter. The endpoint was already checked when it was parsed.
     pub fn otlp(endpoint: &OtlpEndpoint) -> Result<Self, ExporterError> {
-        let exporter = opentelemetry_otlp::SpanExporter::builder()
-            .with_http()
-            .with_endpoint(endpoint.as_str())
-            .with_timeout(TIMEOUT)
-            .with_http_client(http_client()?)
-            .build()
-            .map_err(|_| ExporterError::Exporter)?;
+        let client = WatchedClient::new(http_client()?);
+        let exporter = ReportingExporter::build(client, |client| {
+            opentelemetry_otlp::SpanExporter::builder()
+                .with_http()
+                .with_endpoint(endpoint.as_str())
+                .with_timeout(TIMEOUT)
+                .with_http_client(client)
+                .build()
+        })
+        .map_err(|_| ExporterError::Exporter)?;
         let provider = SdkTracerProvider::builder()
             .with_resource(
                 Resource::builder_empty()
