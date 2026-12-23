@@ -1,4 +1,4 @@
-//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1294).
+//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294).
 
 use crate::{
     args::{self, LoggingArgs, RunArgs},
@@ -46,6 +46,7 @@ use verona_protocol::{
     event::{ErrorInfo, ErrorKind},
 };
 use verona_provider::request::{PreambleSource, SystemBlock};
+use verona_roles::resolve::Resolution;
 use verona_skills::discover::Discovery;
 use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::ObjectStore};
 use verona_telemetry::init::{self, FileSink, LogConfig, LogFormat, SecretList};
@@ -74,16 +75,120 @@ enum Launch {
     Server,
 }
 
-/// Builds the engine that `verona serve` opens writers with. The server awaits
-/// it rather than blocking a thread, so it keeps handling its stop signal and
-/// other requests while a credential helper runs or configured MCP servers
-/// complete their handshakes.
-pub(crate) async fn server_engine(args: &RunArgs, logging: &LoggingArgs) -> Result<Engine> {
-    let (args, logging) = (args.clone(), logging.clone());
-    let configured =
-        blocking(move || Checkout::load(args, logging, None, Launch::Server)?.configure()).await?;
-    let (builder, _, _) = builder(configured).await?;
-    Ok(builder.interactive_approvals().build())
+/// The engine that `verona serve` opens writers with, and which sessions it
+/// can open.
+#[derive(Clone)]
+pub(crate) struct ServerEngine {
+    pub(crate) engine: Engine,
+    /// Set if no provider can serve the role of a new session. The engine then
+    /// only resumes sessions (#1283).
+    resumes: Option<Arc<Resumes>>,
+}
+
+/// What decides whether an engine that cannot start a new session can resume
+/// a recorded one.
+struct Resumes {
+    providers: settings::providers::HeadlessProviders,
+    paths: ProjectDataPaths,
+}
+
+/// Why `verona serve` has no engine to open a session with.
+#[derive(Clone)]
+pub(crate) struct ServerError {
+    pub(crate) info: ErrorInfo,
+    /// Whether the cause is the session, such as its model, and not what every
+    /// session needs. Another session can then still open.
+    pub(crate) session_only: bool,
+}
+
+impl ServerError {
+    fn setup(error: &anyhow::Error) -> Self {
+        // Most failures come from the host's setup rather than from the
+        // command, so `InvalidCommand` would blame the client, and the
+        // protocol has no kind for configuration.
+        Self {
+            info: ErrorInfo::new(ErrorKind::Internal, format!("{error:#}")),
+            session_only: false,
+        }
+    }
+
+    fn session(error: &anyhow::Error) -> Self {
+        let kind = match error.downcast_ref::<Unusable>() {
+            Some(Unusable::NotFound(_)) => ErrorKind::UnknownSession,
+            Some(Unusable::Sealed(_) | Unusable::OtherProject(_)) => ErrorKind::InvalidCommand,
+            None => ErrorKind::Internal,
+        };
+        Self {
+            info: ErrorInfo::new(kind, format!("{error:#}")),
+            session_only: true,
+        }
+    }
+}
+
+impl ServerEngine {
+    /// Builds the engine to open `session` with, or a new session. The server
+    /// awaits it rather than blocking a thread, so it keeps handling its stop
+    /// signal and other requests while a credential helper runs or configured
+    /// MCP servers complete their handshakes.
+    ///
+    /// The sessions that are active in `previous` stay active in the new
+    /// engine.
+    pub(crate) async fn build(
+        args: &RunArgs,
+        logging: &LoggingArgs,
+        session: Option<SessionId>,
+        previous: Option<Self>,
+    ) -> Result<Self, ServerError> {
+        let (args, logging) = (args.clone(), logging.clone());
+        let (configured, resumes) = blocking(move || {
+            let mut loaded = Checkout::load(args, logging, None, Launch::Server)?.providers()?;
+            let (selection, resumes) = match loaded.server_model(session) {
+                Ok(selected) => selected,
+                Err(error) => return Ok(Err(error)),
+            };
+            Ok(Ok((loaded.configured(selection)?, resumes)))
+        })
+        .await
+        .map_err(|error| ServerError::setup(&error))?
+        .map_err(|error| ServerError::session(&error))?;
+        let (builder, _, _) = builder(configured)
+            .await
+            .map_err(|error| ServerError::setup(&error))?;
+        let builder = builder.interactive_approvals();
+        let engine = match previous {
+            Some(previous) => blocking(move || Ok(builder.build_replacing(&previous.engine)))
+                .await
+                .map_err(|error| ServerError::setup(&error))?,
+            None => builder.build(),
+        };
+        Ok(Self {
+            engine,
+            resumes: resumes.map(Arc::new),
+        })
+    }
+
+    /// Whether this engine can open `session`, or a new session.
+    pub(crate) async fn opens(self, session: Option<SessionId>) -> bool {
+        let Some(resumes) = self.resumes else {
+            return true;
+        };
+        let Some(id) = session else {
+            return false;
+        };
+        if self.engine.active(id).is_some() {
+            return true;
+        }
+        // An error here only means that the caller builds an engine for the
+        // session, which finds the error again and reports it.
+        blocking(move || {
+            let recorded = Recorded::open(id, &resumes.paths)?;
+            Ok(recorded
+                .model(&resumes.providers)
+                .is_some_and(|m| m.is_ok()))
+        })
+        .await
+        .unwrap_or(false)
+    }
 }
 
 /// Finish the engine after credential resolution and subscriber installation.
@@ -174,6 +279,12 @@ impl Checkout {
     /// installs logging before it returns (#1064). Start no other work on the
     /// runtime until then.
     pub(super) fn configure(self) -> Result<Configured> {
+        let loaded = self.providers()?;
+        let selection = loaded.startup_model()?;
+        loaded.configured(selection)
+    }
+
+    fn providers(self) -> Result<Loaded> {
         let paths = self.layout.project_data(&self.project)?;
         let recorded = self
             .existing
@@ -190,16 +301,95 @@ impl Checkout {
         let aliases = super::profiles::aliases(&catalog);
         let providers =
             settings::providers::HeadlessProviders::load(&self.host, catalog, refreshable, &chat)?;
-        let selection = startup_model(&providers, &self.config, &self.args, recorded.as_ref())?;
+        Ok(Loaded {
+            checkout: self,
+            paths,
+            recorded,
+            chat,
+            aliases,
+            providers,
+        })
+    }
+}
+
+/// The checkout with its providers, before a model is selected.
+struct Loaded {
+    checkout: Checkout,
+    paths: ProjectDataPaths,
+    recorded: Option<Recorded>,
+    chat: settings::providers::chat::Clients,
+    aliases: BTreeMap<String, ModelPin>,
+    providers: settings::providers::HeadlessProviders,
+}
+
+impl Loaded {
+    /// Selects the model that a new session starts on.
+    fn new_model(&self) -> Result<Resolution> {
+        let main = RoleId::new("main");
+        let args = &self.checkout.args;
+        let role = args.role.as_ref().unwrap_or(&main);
+        self.providers
+            .select(&self.checkout.config, role, args.model.as_ref())
+    }
+
+    /// Selects the model that the engine is set up for, which is the one that a
+    /// new session starts on. A resumed session keeps the model that it
+    /// recorded, and this only checks that a provider can serve that one. The
+    /// children that it starts are new sessions (#1282).
+    fn startup_model(&self) -> Result<Resolution> {
+        let new = self.new_model();
+        let recorded = self.recorded.as_ref();
+        let Some(resumed) = recorded.and_then(|r| r.model(&self.providers)) else {
+            return new;
+        };
+        let resumed = resumed?;
+        // The session can still run when the current settings have no usable
+        // model. A child reports the problem to its parent if it cannot start
+        // or run.
+        Ok(new.unwrap_or(resumed))
+    }
+
+    /// Selects a model for `verona serve`, which opens many sessions with one
+    /// engine. If no provider can serve a new session, the engine is set up for
+    /// `session`, the one to resume, and can only resume sessions (#1283).
+    fn server_model(
+        &mut self,
+        session: Option<SessionId>,
+    ) -> Result<(Resolution, Option<Resumes>)> {
+        let error = match self.new_model() {
+            Ok(selection) => return Ok((selection, None)),
+            Err(error) => error,
+        };
+        let Some(id) = session else {
+            return Err(error);
+        };
+        self.recorded = Some(Recorded::open(id, &self.paths)?);
+        let selection = self.startup_model()?;
+        let resumes = Resumes {
+            providers: self.providers.clone(),
+            paths: self.paths.clone(),
+        };
+        Ok((selection, Some(resumes)))
+    }
+
+    fn configured(self, selection: Resolution) -> Result<Configured> {
+        let Self {
+            checkout,
+            paths,
+            recorded,
+            chat,
+            aliases,
+            providers,
+        } = self;
         let selected = providers
             .registry
             .get(&selection.provider)
             .context("resolved transport is unavailable")?
             .clone();
-        let secrets = provider_logging(&providers, &self.logging, self.launch)?;
-        report_config_warnings(&self.config);
+        let secrets = provider_logging(&providers, &checkout.logging, checkout.launch)?;
+        report_config_warnings(&checkout.config);
         Ok(Configured {
-            checkout: self,
+            checkout,
             paths,
             recorded,
             chat,
@@ -222,7 +412,7 @@ pub(super) struct Configured {
     chat: settings::providers::chat::Clients,
     aliases: BTreeMap<String, ModelPin>,
     providers: settings::providers::HeadlessProviders,
-    selection: verona_roles::resolve::Resolution,
+    selection: Resolution,
     selected: RoleProvider,
     secrets: Arc<SecretList>,
 }
@@ -438,33 +628,6 @@ fn permission_settings(
     })
 }
 
-/// Selects the model that a new session starts on, which is what the engine is
-/// set up for. A resumed session keeps the model that it recorded, and this
-/// only checks that a provider can serve that one. The children that it starts
-/// are new sessions (#1282).
-fn startup_model(
-    providers: &settings::providers::HeadlessProviders,
-    config: &verona_config::load::Config,
-    args: &RunArgs,
-    recorded: Option<&Recorded>,
-) -> Result<verona_roles::resolve::Resolution> {
-    let main = RoleId::new("main");
-    let role = args.role.as_ref().unwrap_or(&main);
-    let new = providers.select(config, role, args.model.as_ref());
-    let Some(recorded) = recorded.filter(|r| r.settings.loop_config().is_ok()) else {
-        return new;
-    };
-    let resumed = match &recorded.catalog {
-        Some(catalog) => providers
-            .with_recorded(catalog.clone())
-            .resume(&recorded.settings),
-        None => providers.resume(&recorded.settings),
-    }?;
-    // The session can still run when the current settings have no usable model.
-    // A child reports the problem to its parent if it cannot start or run.
-    Ok(new.unwrap_or(resumed))
-}
-
 fn register_search(
     tools: &mut ToolRegistry,
     host: &verona_config::load::Config,
@@ -544,8 +707,8 @@ fn trace_sessions(builder: EngineBuilder, logging: &LoggingArgs) -> Result<Engin
 }
 
 /// The redactor of the log subscriber this process installed. A process can
-/// install only one, and `verona serve` builds its engine again after a
-/// failed build, so a later build adds its credentials to this list instead.
+/// install only one, and `verona serve` can build its engine more than once,
+/// so a later build adds its credentials to this list instead.
 static LOG_REDACTOR: Mutex<Option<Arc<SecretList>>> = Mutex::new(None);
 
 fn provider_logging(
@@ -593,8 +756,8 @@ fn process_logging(
 }
 
 /// Adds `problem` to the ones this process has logged and says whether it is
-/// new. `verona serve` builds its engine again after a failed build, so a
-/// startup warning checks here before it repeats itself.
+/// new. `verona serve` can build its engine more than once, so a startup
+/// warning checks here before it repeats itself.
 fn first_report<T: PartialEq>(reported: &Mutex<Vec<T>>, problem: T) -> bool {
     let mut reported = reported.lock().unwrap_or_else(PoisonError::into_inner);
     let first = !reported.contains(&problem);
@@ -673,6 +836,17 @@ fn load_instructions(loader: &InstructionLoader) -> Result<InstructionSnapshot> 
     Ok(snapshot)
 }
 
+/// Why a recorded session cannot be resumed here, whatever its model.
+#[derive(Debug, thiserror::Error)]
+enum Unusable {
+    #[error("session {0} was not found in this project")]
+    NotFound(SessionId),
+    #[error("session {0} is sealed")]
+    Sealed(SessionId),
+    #[error("session {0} belongs to a different project")]
+    OtherProject(SessionId),
+}
+
 struct Recorded {
     id: SessionId,
     store: Arc<ProjectStore>,
@@ -689,19 +863,16 @@ impl Recorded {
                 .dir()
                 .join(verona_store::layout::session_file(&id))
                 .try_exists()?,
-            "session {id} was not found in this project"
+            Unusable::NotFound(id)
         );
         let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
         let env = verona_core::session::SessionEnv::new(store.clone(), store.objects().clone());
         let session = verona_core::session::Session::open(env, id)?;
-        anyhow::ensure!(
-            !session.state().session.is_sealed(),
-            "session {id} is sealed"
-        );
+        anyhow::ensure!(!session.state().session.is_sealed(), Unusable::Sealed(id));
         if let Some(assignment) = &session.state().session.project {
             anyhow::ensure!(
                 assignment.assigned.project_id == paths.source().project_id(),
-                "session {id} belongs to a different project"
+                Unusable::OtherProject(id)
             );
         }
         let settings = session.settings()?;
@@ -717,6 +888,22 @@ impl Recorded {
             store,
             settings,
             catalog,
+        })
+    }
+
+    /// Selects the model that the session continues on, from the settings and
+    /// the catalog that it recorded. `None` if it has recorded no model, and so
+    /// continues on the one that a new session starts on.
+    fn model(
+        &self,
+        providers: &settings::providers::HeadlessProviders,
+    ) -> Option<Result<Resolution>> {
+        self.settings.loop_config().ok()?;
+        Some(match &self.catalog {
+            Some(catalog) => providers
+                .with_recorded(catalog.clone())
+                .resume(&self.settings),
+            None => providers.resume(&self.settings),
         })
     }
 }
@@ -845,10 +1032,7 @@ struct PromptModel {
 }
 
 impl PromptModel {
-    fn new(
-        selection: &verona_roles::resolve::Resolution,
-        chat: &settings::providers::chat::Clients,
-    ) -> Self {
+    fn new(selection: &Resolution, chat: &settings::providers::chat::Clients) -> Self {
         use settings::providers::BuiltinProvider;
         // A provider without a built-in transport uses the generic prompt.
         let family = BuiltinProvider::from_id(selection.provider.as_str())
