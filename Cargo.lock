@@ -7434,6 +7434,7 @@ dependencies = [
  "jiff 1.1.1",
  "lopdf",
  "proptest",
+ "reqwest",
  "rpassword",
  "rusqlite",
  "serde",
@@ -7918,6 +7919,7 @@ dependencies = [
  "tokio-util",
  "verona-content",
  "verona-log",
+ "verona-testkit",
  "verona-tokens",
  "verona-types",
  "wiremock",
@@ -7984,6 +7986,7 @@ dependencies = [
  "verona-provider-anthropic",
  "verona-provider-compat",
  "verona-provider-openai",
+ "verona-testkit",
  "verona-types",
  "wiremock",
 ]
@@ -8006,6 +8009,7 @@ dependencies = [
  "verona-content",
  "verona-provider",
  "verona-provider-openai",
+ "verona-testkit",
  "verona-types",
  "wiremock",
 ]
@@ -8028,6 +8032,7 @@ dependencies = [
  "verona-content",
  "verona-model",
  "verona-provider",
+ "verona-testkit",
  "verona-types",
  "wiremock",
 ]
@@ -8324,6 +8329,7 @@ name = "verona-types"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "proptest",
  "secrecy",
  "serde",
  "serde_json",

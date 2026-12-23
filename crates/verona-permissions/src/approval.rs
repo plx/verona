@@ -742,10 +742,10 @@ fn call_paths(matcher: &Matcher, tool: &ToolInfo, args: &Value) -> Option<Vec<Pa
     let mut paths = Vec::new();
     for value in tool.path_args.iter().filter_map(|field| args.get(field)) {
         match value {
-            Value::String(path) => paths.push(matcher.resolve(path)),
+            Value::String(path) => paths.push(matcher.resolve(path).into_path_buf()),
             Value::Array(items) => {
                 for item in items {
-                    paths.push(matcher.resolve(item.as_str()?));
+                    paths.push(matcher.resolve(item.as_str()?).into_path_buf());
                 }
             }
             _ => return None,

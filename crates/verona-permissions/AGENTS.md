@@ -7,11 +7,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns rules and the matcher, modes, approvals, remembered rules, path
   policy, workspace trust and Claude rule import. Other crates ask
   `Matcher::decide` and `PathPolicy::check`; none decides access itself.
-- Lexical path normalization has one definition, in the home #757 picks,
-  which may be below `verona-exec`: this crate does not depend on it. Keep
-  no private copy. Today `normalize`
-  (`crates/verona-permissions/src/matcher.rs`) copies
-  `verona_exec::env::normalize_lexically` (#757).
+- Lexical path normalization is `verona_types::NormalizedPath`'s, shared
+  with `verona-exec`, on which this crate does not depend. Keep no private
+  copy.
 - The user configuration file path is `verona-config`'s
   (`StorageLayout::user_file`); never build it here.
 

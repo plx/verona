@@ -65,11 +65,12 @@ tracks the build, and each task issue names the crate and files it owns.
 ## Dependency direction
 
 - `verona-types` depends on nothing in the workspace and uses only the
-  dependencies on its allow-list: `blake3`, `secrecy`, `serde`, `serde_json`,
-  `thiserror`, `toml` and `url`. Every crate may depend on it. `serde_json` and
-  `toml` are dev-dependencies, for the JSON and TOML round-trip tests. Its
-  one I/O is `SystemClock`, the only sanctioned reader of the wall clock for
-  a timestamp.
+  dependencies on its allow-list: `blake3`, `proptest`, `secrecy`, `serde`,
+  `serde_json`, `thiserror`, `toml` and `url`. Every crate may depend on it.
+  `proptest`, `serde_json` and `toml` are dev-dependencies, for the property
+  tests and the JSON and TOML round-trip tests. Its one I/O is
+  `SystemClock`, the only sanctioned reader of the wall clock for a
+  timestamp.
 - `verona-model` and `verona-content` do no I/O. They depend on nothing in
   the workspace except each other and `verona-types`, and never name
   `SystemClock`; they take a `Clock` from their caller.
@@ -107,6 +108,11 @@ dependencies for `verona-types` and for the two pure crates.
   table updates its row in the same PR. A PR that moves or deletes a file
   updates each glossary that names it.
 - Never copy a definition from another crate. Move it down instead.
+- Add a pure helper that several crates share to `verona-types` only as a
+  constructor or method of a type, such as `NormalizedPath::new`,
+  `FrontMatter::split` or `ByteSize::from_len`, never as a free function. A
+  helper that does I/O goes to the lowest crate that its users already
+  depend on (#757).
 - Use `verona_types::layout` for shared path components. Keep the Git
   remote suffix separate from the checkout marker. Codex and each
   Verona settings layer own their configuration filenames independently.

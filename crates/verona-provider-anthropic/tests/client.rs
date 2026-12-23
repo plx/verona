@@ -50,13 +50,17 @@ fn client_for(server: &MockServer) -> AnthropicClient {
 }
 
 fn client_with_limits(server: &MockServer, limits: RateLimits) -> AnthropicClient {
+    client_at(&server.uri(), limits)
+}
+
+fn client_at(base: &str, limits: RateLimits) -> AnthropicClient {
     let http = HttpClient::new(HttpConfig {
         proxy: ProxyConfig::Disabled,
         ..HttpConfig::default()
     })
     .expect("HTTP client builds");
     AnthropicClient::with_http(http.with_rate_limits(limits))
-        .with_base_url(&server.uri())
+        .with_base_url(base)
         .expect("mock server URI is a valid base URL")
 }
 
@@ -858,4 +862,40 @@ async fn text_request_counts_share_the_endpoint_and_keep_a_reported_zero() {
     assert!(!received[0].headers.contains_key("anthropic-beta"));
     request.tools[0] = "invalid JSON".into();
     assert!(estimator.count_request(&request).await.is_err());
+}
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_key_or_the_conversation() {
+    let mut request = CanonicalRequest::new("claude-opus-5-5");
+    request.items.push(RequestItem::new(
+        "entry-1",
+        Item::text(Role::User, "Hello."),
+    ));
+    let build = |base: &str| client_at(base, RateLimits::shared());
+    verona_testkit::redirect::refused_by_adapter(build, &request, &api_key()).await;
+}
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_key_or_the_text_of_a_token_count() {
+    use verona_tokens::estimator::{CountMessage, CountRequest, TokenEstimator};
+
+    let request = CountRequest {
+        model: "claude-opus-5-5".into(),
+        system: None,
+        messages: vec![CountMessage {
+            role: "user".into(),
+            text: "Hello.".into(),
+        }],
+        tools: Vec::new(),
+    };
+    let key = api_key();
+    let errors = verona_testkit::redirect::refused(async |base: String| {
+        let client = client_at(&base, RateLimits::shared());
+        let estimator = client.token_estimator(&request.model, &key);
+        estimator.count_request(&request).await
+    })
+    .await;
+    for (status, error) in errors {
+        assert!(error.to_string().contains(status.as_str()), "{error}");
+    }
 }

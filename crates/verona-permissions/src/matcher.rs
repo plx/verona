@@ -67,13 +67,13 @@
 //! ```
 
 use std::fmt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_syntax::shell::{self, CommandLine, SimpleCommand};
-use verona_types::McpDescriptionId;
+use verona_types::{McpDescriptionId, NormalizedPath};
 
 use crate::provenance::Observations;
 use crate::rule::{
@@ -425,7 +425,7 @@ enum CompiledArg {
 /// The parts of one call that argument patterns look at.
 struct Call<'a> {
     args: &'a Value,
-    paths: Vec<PathBuf>,
+    paths: Vec<NormalizedPath>,
     /// A declared path argument held something other than a string or an
     /// array of strings, so no allow rule can vouch for every path.
     paths_opaque: bool,
@@ -740,11 +740,11 @@ impl Matcher {
         }
     }
 
-    pub(crate) fn resolve(&self, path: &str) -> PathBuf {
+    pub(crate) fn resolve(&self, path: &str) -> NormalizedPath {
         let path = Path::new(path);
         match &self.bases.workspace {
-            Some(workspace) if path.is_relative() => normalize(&workspace.join(path)),
-            _ => normalize(path),
+            Some(workspace) if path.is_relative() => NormalizedPath::new(workspace.join(path)),
+            _ => NormalizedPath::new(path),
         }
     }
 
@@ -752,7 +752,11 @@ impl Matcher {
         let Some(workspace) = &self.bases.workspace else {
             return false;
         };
-        !call.paths_opaque && call.paths.iter().all(|path| path.starts_with(workspace))
+        !call.paths_opaque
+            && call
+                .paths
+                .iter()
+                .all(|path| path.as_path().starts_with(workspace))
     }
 }
 
@@ -933,29 +937,9 @@ fn normalize_base(
 ) -> Result<Option<PathBuf>, MatcherError> {
     match base {
         Some(path) if path.is_relative() => Err(MatcherError::RelativeBase { anchor, path }),
-        Some(path) => Ok(Some(normalize(&path))),
+        Some(path) => Ok(Some(NormalizedPath::new(path).into_path_buf())),
         None => Ok(None),
     }
-}
-
-/// Remove `.` components and fold `..` into its parent without touching the
-/// file system. `..` at the root stays at the root.
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match out.components().next_back() {
-                Some(Component::Normal(_)) => {
-                    out.pop();
-                }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                _ => out.push(".."),
-            },
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
 }
 
 /// Words that can start a piece of a compound command without being the
@@ -2249,25 +2233,6 @@ mod tests {
             .effect,
             Effect::Allow
         );
-    }
-
-    #[test]
-    fn lexical_normalization() {
-        let table = [
-            ("/a/b/../c", "/a/c"),
-            ("/a/./b/", "/a/b"),
-            ("/../a", "/a"),
-            ("a/../../b", "../b"),
-            ("./a", "a"),
-            ("", ""),
-        ];
-        for (input, expected) in table {
-            assert_eq!(
-                normalize(Path::new(input)),
-                PathBuf::from(expected),
-                "{input}"
-            );
-        }
     }
 
     #[test]
