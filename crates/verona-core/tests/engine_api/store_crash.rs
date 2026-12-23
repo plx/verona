@@ -439,11 +439,13 @@ impl Rig {
     /// What a failed append must leave as it was.
     fn live(&self) -> impl PartialEq + std::fmt::Debug + use<> {
         let id = self.session.id();
+        let project = self.writer.tap.images.project.path();
         (
             self.session.state().clone(),
             self.session.epoch().cloned(),
             self.writer.projector.cached_state(&id),
-            self.writer.read(&id, Seq::ZERO).unwrap(),
+            tables(&project.join(session_file(&id))),
+            tables(&catalog_file(project)),
         )
     }
 }
@@ -480,7 +482,9 @@ pub(super) fn check(project: &Path, id: SessionId) -> SessionState {
     };
     let contents = || {
         let catalog = tables(&catalog_file(project));
-        (tables(&database), catalog, files(objects.root()))
+        let files = files(objects.root()).into_iter();
+        let files: Vec<_> = files.map(|file| (fs::read(&file).unwrap(), file)).collect();
+        (tables(&database), catalog, files)
     };
     let (store, state) = recover();
     drop(store);
@@ -491,7 +495,8 @@ pub(super) fn check(project: &Path, id: SessionId) -> SessionState {
 
     let projections = || {
         let mut tables = tables(&database);
-        tables.retain(|name, _| name.starts_with("projection_"));
+        // How SQLite stores `archive_text` depends on the order of writes.
+        tables.retain(|name, _| !name.starts_with("archive_text_"));
         tables
     };
     let kept = projections();
@@ -610,7 +615,8 @@ proptest! {
             0..4,
         ),
     ) {
-        let mut rig = Rig::new();
+        // Every history writes through a reopened store at least once.
+        let mut rig = Rig::new().reopen();
         // Catch the projections up, then move them by one append, then let
         // them lag.
         rig.step(true, start_epoch);
