@@ -1,7 +1,8 @@
 //! Commands pass over the database that a killed process left behind when it
-//! had not finished creating its session (#1326).
+//! had not finished creating its session (#1326). They do without a catalog
+//! that was left in the same way (#1346).
 //!
-//! A child process creates each session and dies in one of its own writes.
+//! A child process creates each database and dies in one of its own writes.
 //! The shell gives it a file size limit, and the system kills a process that
 //! writes past the limit.
 
@@ -10,7 +11,7 @@ use std::{fs, os::unix::process::ExitStatusExt, path::Path, sync::Arc};
 use verona_model::session::{ProjectBasis, SessionProjectAssigned};
 use verona_store::{
     catalog::ModelIndexer,
-    layout::ProjectStore,
+    layout::{ProjectStore, catalog_file},
     projections::open_read_only,
     schema::{StoreOptions, latest_version},
     sessions::SessionStart,
@@ -45,8 +46,10 @@ fn create_a_session_until_killed() {
 
 /// Creates `session` in a process that dies when it writes past `blocks`
 /// blocks of a file. A block has 512 bytes in some shells and 1024 in others.
-/// The caller has the project open, so opening it there writes nothing.
-fn kill_creation(store: &ProjectStore, session: SessionId, blocks: u8) {
+/// If the project has no catalog, the process dies while it creates that.
+/// Otherwise the caller has the project open, so opening it there writes
+/// nothing.
+fn kill_creation(project: &Path, session: SessionId, blocks: u8) {
     let name = "interrupted_creation::create_a_session_until_killed";
     let killed = std::process::Command::new("sh")
         .arg("-c")
@@ -54,7 +57,7 @@ fn kill_creation(store: &ProjectStore, session: SessionId, blocks: u8) {
             "ulimit -c 0; ulimit -f {blocks}; exec \"$0\" --exact {name}"
         ))
         .arg(std::env::current_exe().expect("the test's own path"))
-        .env(PROJECT, store.dir())
+        .env(PROJECT, project)
         .env(SESSION, session.to_string())
         .output()
         .expect("start the creating process");
@@ -76,7 +79,7 @@ fn files(database: &Path) -> [Option<Vec<u8>>; 3] {
 fn interrupt_creations(store: &ProjectStore) -> [PathBuf; 4] {
     let killed_after = |blocks| {
         let session = SystemIdGen.next_id();
-        kill_creation(store, session, blocks);
+        kill_creation(store.dir(), session, blocks);
         (session, store.session_path(&session))
     };
     let (_, empty) = killed_after(0);
@@ -103,7 +106,7 @@ fn interrupt_creations(store: &ProjectStore) -> [PathBuf; 4] {
             .expect("read the schema version")
     };
     assert_eq!(version(), 0);
-    kill_creation(store, session, 12);
+    kill_creation(store.dir(), session, 12);
     assert_eq!(version(), 0);
     drop(reader);
     let [_, _, wal] = files(&half_migrated);
@@ -172,6 +175,43 @@ async fn commands_pass_over_a_session_whose_creation_was_killed() {
         after == before,
         "a command changed a file that it passed over"
     );
+}
+
+#[tokio::test]
+async fn commands_do_without_a_catalog_whose_creation_was_killed() {
+    let (fixture, server, store) = project_with_a_session().await;
+    let project = store.dir().to_owned();
+    drop(store);
+    let catalog = catalog_file(&project);
+    let verona = async |args| verona(&fixture, &server, args).await.expect("success");
+    for blocks in [0, 1, 8] {
+        let listed = verona(LIST).await;
+        fs::remove_file(&catalog).expect("remove the catalog");
+        kill_creation(&project, SystemIdGen.next_id(), blocks);
+        let before = files(&catalog);
+        let sizes = before
+            .each_ref()
+            .map(|file| file.as_ref().map_or(0, Vec::len));
+        match blocks {
+            0 => assert_eq!(sizes, [0, 0, 0]),
+            // The first page is unfinished, and the rollback journal is there.
+            1 => assert!(sizes[1] > 0),
+            // The catalog has SQLite's header and no tables.
+            _ => assert_eq!(sizes, [4096, 0, 0]),
+        }
+
+        assert_eq!(verona(LIST).await, listed);
+        assert_eq!(verona(INSPECT).await["session_id"], listed[0]["session"]);
+        assert!(files(&catalog) == before, "a command changed the catalog");
+
+        // The next process that writes creates the catalog in the same file.
+        let session = verona(RUN).await["session"].clone();
+        assert_eq!(verona(LIST).await[0]["session"], session);
+        let store = ProjectStore::open(&project, Arc::new(ModelIndexer)).expect("open");
+        let indexed = store.list_sessions().expect("read the catalog");
+        assert_eq!(indexed.len(), 1);
+        assert_eq!(session, indexed[0].session_id.to_string());
+    }
 }
 
 #[tokio::test]

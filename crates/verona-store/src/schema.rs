@@ -33,14 +33,28 @@
 //!   that ends before the migration's commit
 //!
 //! No accepted event can be in such a file. `open_if_created` recognizes it,
-//! and every scan of a project's sessions passes over it (#1326).
+//! and every scan of a project's sessions passes over it (#1326). A project's
+//! catalog is created in the same way, and one without tables lists nothing.
+//!
+//! # Several processes that open one database
+//!
+//! Two processes can open the same new database at once, or one that needs a
+//! migration. SQLite's write lock puts them in order (#1346):
+//!
+//! - [`configure`] switches a new database to WAL. If another process is
+//!   doing that, it waits and then finds it done.
+//! - `migrate` reads the version and runs the migrations in one write
+//!   transaction, so each migration runs once.
+//!
+//! The lock ends with the process that holds it, and SQLite undoes what that
+//! process did not commit. So a killed process never blocks the next one.
 
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, OpenFlags, ffi};
+use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, ffi};
 use rusqlite_migration::{M, Migrations};
 use verona_types::error::ForeignError;
 
@@ -49,9 +63,9 @@ use verona_types::error::ForeignError;
 /// otherwise.
 pub const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The schema migrations, in the order they apply. Append new migrations to
-/// the end. Never edit or reorder one that has shipped.
-const MIGRATIONS: &[M<'static>] = &[M::up(include_str!("../migrations/0001_events.sql"))];
+/// The SQL of the schema migrations, in the order they apply. Append new
+/// migrations to the end. Never edit or reorder one that has shipped.
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_events.sql")];
 
 /// Settings for opening a store database.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,12 +110,6 @@ impl From<rusqlite_migration::Error> for SchemaError {
     }
 }
 
-/// The store's schema migrations, in order.
-#[must_use]
-pub fn migrations() -> Migrations<'static> {
-    Migrations::from_slice(MIGRATIONS)
-}
-
 /// The schema version a fully migrated database has.
 #[must_use]
 pub fn latest_version() -> usize {
@@ -138,13 +146,14 @@ const LOOKS: usize = 3;
 
 /// Opens the session database at `path` with [`open_read_only`], or returns
 /// `None` if no session was ever created in it. The module documentation
-/// lists what an interrupted creation leaves.
+/// lists what an interrupted creation leaves. For a project's catalog, `None`
+/// means that nothing was ever indexed in it.
 ///
 /// Only a database at version 0 without tables counts. Any other one is
 /// opened, so that reading it shows what is wrong with it.
 ///
 /// This leaves the files as they are, because another process may be
-/// creating the session now.
+/// creating the database now.
 pub(crate) fn open_if_created(
     path: &Path,
     options: &StoreOptions,
@@ -225,7 +234,8 @@ pub fn open_in_memory(options: &StoreOptions) -> Result<Connection, SchemaError>
 /// Configures `conn` for the store and migrates it to the latest schema.
 ///
 /// Call this once on every new connection before using it. It is safe to call
-/// on a database that is already up to date.
+/// on a database that is already up to date, or that another process is
+/// preparing at the same time.
 ///
 /// # Errors
 ///
@@ -233,8 +243,39 @@ pub fn open_in_memory(options: &StoreOptions) -> Result<Connection, SchemaError>
 /// a file-backed database, or a migration fails.
 pub fn prepare(conn: &mut Connection, options: &StoreOptions) -> Result<(), SchemaError> {
     configure(conn, options)?;
-    migrations().to_latest(conn)?;
+    migrate(conn, MIGRATIONS)?;
     Ok(())
+}
+
+/// Runs the migrations that the database of `conn` still needs.
+/// `migrations` holds the SQL that leads to each version, in order.
+///
+/// [`Migrations::to_latest`] reads the version before its transaction starts,
+/// so it can run a migration that another process has just run. This reads
+/// the version again under the write lock, which it waits for as long as the
+/// connection's busy timeout allows.
+///
+/// # Errors
+///
+/// Returns an error if a migration fails, if the wait takes too long, or if
+/// the database has a later version than the last of `migrations`.
+pub(crate) fn migrate(
+    conn: &mut Connection,
+    migrations: &[&str],
+) -> Result<(), rusqlite_migration::Error> {
+    let known: Migrations<'_> = migrations.iter().map(|sql| M::up(sql)).collect();
+    if known.pending_migrations(conn)? > 0 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let done = usize::from(known.current_version(&tx)?);
+        for (version, sql) in (1_i64..).zip(migrations).skip(done) {
+            tx.execute_batch(sql)
+                .map_err(|error| rusqlite_migration::Error::with_sql(error, sql))?;
+            tx.pragma_update(None, "user_version", version)?;
+        }
+        tx.commit()?;
+    }
+    // Nothing is left to run, so this only refuses a later version.
+    known.to_latest(conn)
 }
 
 /// Sets the pragmas the module documentation lists, without migrating.
@@ -250,14 +291,41 @@ pub fn configure(conn: &Connection, options: &StoreOptions) -> Result<(), Schema
     conn.busy_timeout(options.busy_timeout)?;
     conn.pragma_update(None, "foreign_keys", true)?;
     conn.pragma_update(None, "recursive_triggers", true)?;
-    let mode: String =
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
-    let mode = mode.to_ascii_lowercase();
+    let mode = switch_to_wal(conn, options.busy_timeout)?.to_ascii_lowercase();
     if mode != "wal" && mode != "memory" {
         return Err(SchemaError::JournalMode(mode));
     }
     conn.pragma_update(None, "synchronous", "FULL")?;
     Ok(())
+}
+
+/// Switches the database of `conn` to WAL, unless it is in that mode already,
+/// and returns the mode that it then has.
+///
+/// The busy timeout does not cover this. The switch reads the database before
+/// it takes the write lock, and SQLite does not let a reader wait for that
+/// lock, because two of them could wait for each other
+/// (<https://www.sqlite.org/c3ref/busy_handler.html>). So the switch fails at
+/// once while another process is making its own. This then waits for that
+/// process in a transaction that takes the lock first, and tries again.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the deadline bounds a real wait, on a blocking thread, for another connection's SQLite lock, as the busy timeout does"
+)]
+fn switch_to_wal(conn: &Connection, busy_timeout: Duration) -> rusqlite::Result<String> {
+    let deadline = Instant::now() + busy_timeout;
+    loop {
+        let mode = conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0));
+        match mode {
+            Err(error)
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK")?;
+            }
+            mode => return mode,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -266,7 +334,8 @@ mod tests {
 
     #[test]
     fn migrations_are_valid() {
-        migrations().validate().expect("migrations validate");
+        let mut conn = Connection::open_in_memory().expect("open");
+        migrate(&mut conn, MIGRATIONS).expect("migrations run");
     }
 
     #[test]
@@ -349,5 +418,116 @@ mod tests {
     fn prepare_is_idempotent() {
         let mut conn = open_in_memory(&StoreOptions::default()).expect("open");
         prepare(&mut conn, &StoreOptions::default()).expect("prepare again");
+    }
+
+    /// Three versions of a database. The second migration would succeed if it
+    /// ran again, and leave a wrong count.
+    const VERSIONS: [&str; 3] = [
+        "CREATE TABLE runs (count INTEGER); INSERT INTO runs VALUES (0)",
+        "UPDATE runs SET count = count + 1",
+        "CREATE TABLE newest (id INTEGER)",
+    ];
+
+    /// Has `other` commit its open transaction as soon as `conn` waits for it,
+    /// as another process does that is a little ahead. SQLite's locks treat two
+    /// connections in one process as they treat two processes.
+    fn commit_when_awaited(conn: &mut Connection, other: Connection) {
+        let mut other = Some(other);
+        conn.busy_handler(Some(move |_| {
+            other
+                .take()
+                .is_some_and(|other| other.execute_batch("COMMIT").is_ok())
+        }))
+        .expect("set the busy handler");
+    }
+
+    /// Migrates a database from version `from` to version 2 while another
+    /// process is taking it to version `to`. Returns the result, the version
+    /// and how often the second migration has run.
+    fn migrate_behind_another_process(
+        from: usize,
+        to: usize,
+    ) -> (Result<(), rusqlite_migration::Error>, i64, i64) {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("shared.db");
+        let open = || {
+            let conn = Connection::open(&path).expect("open");
+            configure(&conn, &StoreOptions::default()).expect("configure");
+            conn
+        };
+        let mut conn = open();
+        if from > 0 {
+            migrate(&mut conn, &VERSIONS[..from]).expect("create an older database");
+        }
+        let other = open();
+        other.execute_batch("BEGIN IMMEDIATE").expect("begin");
+        for sql in &VERSIONS[from..to] {
+            other.execute_batch(sql).expect("migrate");
+        }
+        other
+            .execute_batch(&format!("PRAGMA user_version = {to}"))
+            .expect("set the version");
+        commit_when_awaited(&mut conn, other);
+
+        let migrated = migrate(&mut conn, &VERSIONS[..2]);
+        let version = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("read the version");
+        let count = conn
+            .query_row("SELECT count FROM runs", [], |row| row.get(0))
+            .expect("read the count");
+        (migrated, version, count)
+    }
+
+    #[test]
+    fn a_migration_that_another_process_has_just_run_does_not_run_again() {
+        for from in [0, 1] {
+            assert_eq!(migrate_behind_another_process(from, 2), (Ok(()), 2, 1));
+        }
+        // The other process knows fewer versions than this one.
+        assert_eq!(migrate_behind_another_process(0, 1), (Ok(()), 2, 1));
+    }
+
+    #[test]
+    fn a_later_version_that_another_process_has_just_reached_is_refused() {
+        let refused = rusqlite_migration::Error::MigrationDefinition(
+            rusqlite_migration::MigrationDefinitionError::DatabaseTooFarAhead,
+        );
+        assert_eq!(migrate_behind_another_process(1, 3), (Err(refused), 3, 1));
+    }
+
+    #[test]
+    fn a_switch_to_wal_waits_for_another_process() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("new.db");
+        let other = Connection::open(&path).expect("open");
+        other.execute_batch("BEGIN IMMEDIATE").expect("begin");
+        let mut conn = Connection::open(&path).expect("open");
+        commit_when_awaited(&mut conn, other);
+        let mode = switch_to_wal(&conn, DEFAULT_BUSY_TIMEOUT);
+        assert_eq!(mode.as_deref(), Ok("wal"));
+    }
+
+    #[test]
+    fn a_wait_for_another_process_ends_at_the_busy_timeout() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("held.db");
+        let options = StoreOptions {
+            busy_timeout: Duration::from_millis(10),
+        };
+        let other = Connection::open(&path).expect("open");
+        let refused = || {
+            other.execute_batch("BEGIN IMMEDIATE").expect("begin");
+            let error = open(&path, &options).expect_err("refused");
+            other.execute_batch("ROLLBACK").expect("roll back");
+            verona_types::error::ErrorChain::new(&error).to_string()
+        };
+        let switching = refused();
+        assert!(switching.contains("database is locked"), "{switching}");
+        configure(&other, &options).expect("configure");
+        let migrating = refused();
+        assert!(migrating.contains("database is locked"), "{migrating}");
+        assert!(migrating.contains("schema migration"), "{migrating}");
+        drop(open(&path, &options).expect("open after the other process"));
     }
 }
