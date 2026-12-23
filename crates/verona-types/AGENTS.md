@@ -21,8 +21,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Rules
 
 - Keep `log_escape` in `crates/verona-types/src/logging.rs` shared by the
-  checked renderer and `Scrubber::redact_log`. Keep `Scrubber::redact`
-  independent of logging syntax.
+  checked renderer, `Scrubber::redact_log` and `Escaped`. Keep
+  `Scrubber::redact` independent of logging syntax.
 - A new dependency joins `TYPES_ALLOWED` in
   `crates/verona-core/tests/workspace_layout.rs`. That test checks the
   list, not whether the dependency does I/O.
