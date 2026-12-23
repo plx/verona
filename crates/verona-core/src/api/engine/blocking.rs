@@ -5,8 +5,8 @@
 //! work between awaits. [`off_workers`] drives a writer's turn as one Tokio
 //! task that polls the turn on the blocking pool, one poll at a time, so each
 //! commit still finishes before the writer acts on it. [`run`] runs one
-//! blocking operation there, such as an open, a command to an idle writer or
-//! a batch of a subscription's journal reads.
+//! blocking operation there, such as an open, a command to an idle writer, a
+//! batch of a subscription's journal reads or a tool's read of spilled output.
 //!
 //! A dedicated thread per writer would also keep this work off the workers,
 //! but Tokio could not see that thread working. A paused test clock would
@@ -30,7 +30,7 @@ use verona_types::error::ErrorChain;
 /// Blocking work that the runtime dropped because it is shutting down.
 #[derive(Debug, thiserror::Error)]
 #[error("{what} did not finish")]
-pub(in crate::api) struct Unfinished {
+pub(crate) struct Unfinished {
     what: &'static str,
     pub(in crate::api) source: JoinError,
 }
@@ -48,7 +48,7 @@ impl From<Unfinished> for ErrorInfo {
 ///
 /// When the runtime is shutting down and cannot run `work`. The error says
 /// that `what` did not finish.
-pub(in crate::api) async fn run<T: Send + 'static>(
+pub(crate) async fn run<T: Send + 'static>(
     what: &'static str,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Unfinished> {
