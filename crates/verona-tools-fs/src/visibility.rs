@@ -53,9 +53,10 @@
 //! - A walk never opens an ignore file that is not a regular file, since a
 //!   named pipe would keep it waiting for a writer (#1322). That goes for the
 //!   files that only hold search rules, such as `.gitignore`, too: the walk
-//!   treats one as it treats any ignore file that cannot be read. The check
-//!   comes right before the file is opened, so it does not see a file that
-//!   something else takes the place of in between.
+//!   treats one as it treats any ignore file that cannot be read. One of these
+//!   that is a directory or `/dev/null` cannot block and hides nothing, so it
+//!   counts as empty. The check comes right before the file is opened, so it
+//!   does not see a file that something else takes the place of in between.
 //! - A refusal or a notice names the unreadable file, never what is in it,
 //!   since a pattern can spell out a hidden name. It names one only in a
 //!   directory that the model may see.
@@ -805,6 +806,26 @@ fn irregularity(found: &fs::Metadata) -> Option<&'static str> {
     }
 }
 
+/// Whether a walk that opens the file for its patterns could wait for ever.
+/// A directory gives an error at once and `/dev/null` is empty, so neither
+/// says anything about what to leave out of a search.
+fn could_block(found: &fs::Metadata) -> bool {
+    !found.is_file() && !found.is_dir() && !is_null_device(found)
+}
+
+#[cfg(unix)]
+fn is_null_device(found: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    fs::metadata("/dev/null")
+        .is_ok_and(|null| (null.dev(), null.ino()) == (found.dev(), found.ino()))
+}
+
+#[cfg(not(unix))]
+const fn is_null_device(_found: &fs::Metadata) -> bool {
+    false
+}
+
 /// The patterns in the ignore file at `path`, for the paths in `dir`. There
 /// are none when there is no such file.
 ///
@@ -964,21 +985,26 @@ impl VisibleWalk {
 
     /// The first ignore file that the walk would open in the directory `dir`
     /// and that is not a regular file. `search_files` are those that only hold
-    /// search rules. This looks at the disk each time, so ask right before the
-    /// walk goes on.
+    /// search rules, and one of them counts only if [it could block the
+    /// walk](could_block). This looks at the disk each time, so ask right
+    /// before the walk goes on.
     pub(crate) fn irregular_in(
         &self,
         dir: &Path,
         search_files: Vec<PathBuf>,
     ) -> Option<UnreadableFile> {
         let own = self.filter.ignore_files.iter();
-        own.map(|file| dir.join(file.as_str()))
-            .chain(search_files)
-            .find_map(|path| {
-                let problem = irregularity(&fs::metadata(&path).ok()?)?.to_owned();
-                let path = self.name_to_show(dir, path);
-                Some(UnreadableFile { path, problem })
-            })
+        let own = own.map(|file| (dir.join(file.as_str()), true));
+        let search = search_files.into_iter().map(|path| (path, false));
+        own.chain(search).find_map(|(path, hides_paths)| {
+            let found = fs::metadata(&path).ok()?;
+            if !hides_paths && !could_block(&found) {
+                return None;
+            }
+            let problem = irregularity(&found)?.to_owned();
+            let path = self.name_to_show(dir, path);
+            Some(UnreadableFile { path, problem })
+        })
     }
 
     /// The name to give for `path`, a file that the walk would open for the

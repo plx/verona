@@ -842,11 +842,13 @@ file is an ordinary write under the usual permission rules. List
 
 These tools never open an ignore file that is not a regular file or a link to
 one, because a named pipe in its place would keep them waiting. This also holds
-for `.gitignore`, `.ignore` and Git's `info/exclude`. When a tool comes to such
-a file, it leaves out everything in the directory and ends with the notice shown
-above. When the file is in the directory it starts in or above that, the call
-fails and names the file. With `include_ignored`, `glob` and `list` do not need
-the files that hold only search rules.
+for `.gitignore`, `.ignore` and Git's `info/exclude`, except that one of these
+counts as empty when it is a directory or a link to `/dev/null`. When a tool
+comes to a file that it does not open, it leaves out everything in the directory
+and ends with the notice shown above. When the file is in the directory it
+starts in or above that, the call fails and names the file. With
+`include_ignored`, `glob` and `list` do not need the files that hold only search
+rules.
 
 This is a guardrail against careless reads and edits by Verona's own tools,
 not a sandbox. The shell tool and the commands it runs can still reach

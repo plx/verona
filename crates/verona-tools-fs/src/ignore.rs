@@ -740,14 +740,37 @@ mod irregular_files {
                 }
             }
         }
-        let repo = Workspace::new();
-        repo.mkdir(".gitignore");
-        let [_, list, _] = walked(repo.path(), ".");
-        assert_eq!(
-            list.joined_text(),
-            "`.` cannot be searched, because the ignore file `.gitignore` cannot be read: it is \
-             a directory. Ask the user to fix or remove `.gitignore`."
-        );
+    }
+
+    /// Neither can block, and a file with search rules hides nothing. People
+    /// link one to `/dev/null` to turn it off.
+    #[test]
+    fn a_directory_or_the_null_device_holds_no_search_rules() {
+        use std::os::unix::fs::symlink;
+
+        for at in ["", "sub"] {
+            for name in [".ignore", ".gitignore", ".git/info/exclude"] {
+                for is_dir in [true, false] {
+                    let repo = Workspace::new();
+                    repo.mkdir(".git");
+                    repo.write("a.txt", "x\n");
+                    repo.write("sub/b.txt", "x\n");
+                    let file = Path::new(at).join(name);
+                    if is_dir {
+                        repo.mkdir(&file.display().to_string());
+                    } else {
+                        let file = repo.path().join(&file);
+                        fs::create_dir_all(file.parent().expect("parent")).expect("create parent");
+                        symlink("/dev/null", file).expect("link");
+                    }
+                    let [glob, list, grep] = walked(repo.path(), ".");
+                    let file = file.display();
+                    assert_eq!(glob.joined_text(), "a.txt\nsub/b.txt", "{file}");
+                    assert_eq!(list.joined_text(), "a.txt\nsub/\nsub/b.txt", "{file}");
+                    assert_eq!(grep.joined_text(), "a.txt\nsub/b.txt", "{file}");
+                }
+            }
+        }
     }
 
     /// In a linked worktree, `.git` is a file that says where to look for
