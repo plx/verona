@@ -875,7 +875,7 @@ Verona uses the stored media type. Mixed content and unrecognized fields
 stay visible in their stored form. Add `--json` to retain the original scope
 strings, including serialized content items.
 
-These views default to the most recently used session in the project. Supply `--session` to choose another session or `-C` to locate the project from another directory. The example commands assume `verona` is on your `PATH`. For a local build, use `./target/debug/verona`.
+These views default to the most recently used session in the project, the one that `verona sessions list` shows first. If Verona cannot read one of the project's sessions, it cannot tell which is the newest. The command then names that session and stops. Supply `--session` to choose another session or `-C` to locate the project from another directory. The example commands assume `verona` is on your `PATH`. For a local build, use `./target/debug/verona`.
 
 Inspect a specific model request by the invocation ID from the session. This reads the frozen input and its source map from the store. A later change to a file, prompt or model setting cannot change those bytes.
 

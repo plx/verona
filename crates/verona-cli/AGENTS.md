@@ -18,6 +18,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Read the environment only via `verona-config`, `verona-credentials` and
   `verona-telemetry`. Use `settings::env_snapshot` for home, harness paths,
   shell, `PATH` and base URLs and `env_directives` for the log filter.
+- Never choose a session from the catalog alone, which can be behind. Use
+  `sessions::find_current`.
 
 ## Rules
 
