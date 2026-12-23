@@ -14,6 +14,7 @@ use verona_lsp::{
     client::{ClientError, CloseReason},
     manager::ManagerError,
     registry::Registry,
+    source::SourceError,
     symbols::{AuthorizedFile, NAME, SymbolTool},
 };
 use verona_permissions::paths::{Access, PathPolicy};
@@ -108,14 +109,14 @@ impl Fixture {
         value
     }
 
-    /// Run a query that the server fails. The model must see only `text`.
+    /// Run a query that fails. The model must see only `text`.
     async fn failed_query(&self, mut args: Value, text: &str) -> ToolError {
         args["path"] = json!("names #1.sym");
         let error = self
             .tools
             .try_call(NAME, &self.ctx, args)
             .await
-            .expect_err("the server fails the query");
+            .expect_err("the query fails");
         assert_eq!(error.clone().into_result(), ToolResult::error(text));
         error
     }
@@ -307,34 +308,59 @@ async fn invalid_inputs_and_changed_targets_are_rejected_before_startup() {
 }
 
 #[tokio::test]
-async fn the_symbol_tool_refuses_unsupported_sources_and_accepts_an_exact_fit() {
+async fn the_symbol_tool_refuses_missing_and_unsupported_sources_and_accepts_an_exact_fit() {
+    const UNSUPPORTED: &str = "Expected a UTF-8 source file of at most 2 MiB.";
     let f = Fixture::new("--record");
     let file = f.root.join("names #1.sym");
     let limit = 2 * 1024 * 1024;
-    for contents in [Some(vec![0; limit + 1]), Some(vec![0xff]), None] {
-        if let Some(bytes) = contents {
-            fs::write(&file, bytes).unwrap();
-        } else {
-            fs::remove_file(&file).unwrap();
-        }
+    let refused = async |text| {
         let error = f
-            .tools
-            .try_call(
-                NAME,
-                &f.ctx,
-                json!({"operation":"document_symbols","path":"names #1.sym"}),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Expected a UTF-8 source file of at most 2 MiB."
-        );
+            .failed_query(json!({"operation":"document_symbols"}), text)
+            .await;
+        assert!(error.source().is_none(), "{error:?}");
+    };
+    for contents in [vec![0; limit + 1], vec![0xff]] {
+        fs::write(&file, contents).unwrap();
+        refused(UNSUPPORTED).await;
     }
+    fs::remove_file(&file).unwrap();
+    refused("The source file does not exist. Check the path.").await;
+    fs::create_dir(&file).unwrap();
+    refused(UNSUPPORTED).await;
+    fs::remove_dir(&file).unwrap();
     assert!(!f.root.join("server-started").exists());
     fs::write(file, SOURCE.to_owned() + &" ".repeat(limit - SOURCE.len())).unwrap();
     let outline = f.query(json!({"operation":"document_symbols"})).await;
     assert_eq!(outline["items"][1]["name"], "greet");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_source_file_that_cannot_be_opened_keeps_the_cause_and_starts_no_server() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("--record");
+    let file = f.root.join("names #1.sym");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&file).is_ok() {
+        // Root can open any file. A unit test in `src/symbols.rs` checks the
+        // result of a failed open for every user.
+        return;
+    }
+    let error = f
+        .failed_query(
+            json!({"operation":"document_symbols"}),
+            "The source file could not be read.",
+        )
+        .await;
+    let source = error.source().and_then(|source| source.downcast_ref());
+    assert!(
+        matches!(
+            source,
+            Some(SourceError::Open(cause)) if cause.kind() == std::io::ErrorKind::PermissionDenied
+        ),
+        "{error:?}"
+    );
+    assert!(!f.root.join("server-started").exists());
 }
 
 #[tokio::test]
