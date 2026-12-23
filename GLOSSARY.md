@@ -844,8 +844,9 @@ shared vocabulary, defined in this file, and the second's few terms are
 defined once, in its module docs.
 
 - [`verona-model`](crates/verona-model/GLOSSARY.md): event forms, reducer,
-  path, copy, retention and carry, scope markers, legal cut, transition
-  operations, approval mode, dispositions, measurements.
+  path, copy, retention and carry, scope markers, scope status message,
+  legal cut, transition operations, approval mode, dispositions,
+  measurements.
 - [`verona-content`](crates/verona-content/GLOSSARY.md): content block,
   item, provider-bound block, format provider, native payload, opaque
   block, toolset, media source.
