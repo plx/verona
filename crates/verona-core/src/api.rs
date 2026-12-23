@@ -753,7 +753,7 @@ mod approvals;
 mod engine;
 pub use engine::{
     ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus, Engine, EngineBuilder,
-    SessionHandle,
+    NewChild, SessionHandle,
 };
 pub(crate) use engine::{apply_child_profile, child_permission_ceiling, recorded_child_ceiling};
 

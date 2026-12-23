@@ -6,6 +6,8 @@
 use super::{Engine, RunState, SessionHandle, invalid, lock, storage};
 use crate::{
     api::{SessionReader, transcript::read_object},
+    r#loop::Starting,
+    prepare::RequestPreamble,
     session::{EventDraft, Session, SessionEnv},
 };
 mod outcome;
@@ -23,6 +25,7 @@ use std::{
 use verona_commands::agent::{Agent, AgentName};
 use verona_config::schema::BUDGETS;
 use verona_content::item::{Item, Role};
+use verona_context::tool_search;
 use verona_model::{
     apply::Payload,
     id::{MessageId, Seq, SessionId},
@@ -35,6 +38,8 @@ use verona_protocol::{
     command::{ClientCommand, Command, PermissionMode},
     event::ErrorInfo,
 };
+use verona_provider::request::ToolLoad;
+use verona_roles::resolve::Resolution;
 use verona_store::objects::ObjectStore;
 use verona_types::RoleId;
 
@@ -75,6 +80,60 @@ impl Default for ChildRole {
             model: None,
             inherit_overrides: true,
         }
+    }
+}
+
+/// What the preamble of a new child depends on, for
+/// [`EngineBuilder::child_preambles`](super::EngineBuilder::child_preambles).
+#[derive(Debug, Clone, Copy)]
+pub struct NewChild<'a> {
+    /// The model that the child starts on.
+    pub model: &'a Resolution,
+    /// Whether the child can load a tool that its preamble defers. It can't if
+    /// the tool list of its agent profile, or of a parent's, leaves out
+    /// `tool_search` or `call_tool`.
+    pub loads_deferred_tools: bool,
+}
+
+type BuildPreamble = dyn Fn(NewChild<'_>) -> Result<RequestPreamble, ErrorInfo> + Send + Sync;
+
+#[derive(Clone)]
+pub(super) struct Preambles(pub(super) Arc<BuildPreamble>);
+
+impl std::fmt::Debug for Preambles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Preambles")
+    }
+}
+
+impl Preambles {
+    /// The preamble for the model of the child that `task` starts. `None` if no
+    /// provider can serve the child.
+    pub(super) fn for_child(
+        &self,
+        child: &Starting,
+        task: &InitialTask,
+    ) -> Result<Option<RequestPreamble>, ErrorInfo> {
+        let mut settings = child.session.settings().map_err(storage)?;
+        if let Some(role) = &task.selection {
+            settings = settings
+                .with_child_role(role, &task.overrides)
+                .map_err(storage)?;
+        }
+        let now = child.session.env().clock.now();
+        let candidates = child
+            .providers
+            .candidates_at(&settings, &settings.role, now);
+        // The child's first turn resolves its role again, and reports the error
+        // to the parent.
+        let Ok(candidates) = candidates else {
+            return Ok(None);
+        };
+        (self.0)(NewChild {
+            model: &candidates.primary,
+            loads_deferred_tools: task.loads_deferred_tools(),
+        })
+        .map(Some)
     }
 }
 
@@ -180,6 +239,17 @@ pub(super) struct InitialTask {
     #[serde(default)]
     verona_child_tools: Policy,
     parent_attempt: Option<verona_model::id::AttemptId>,
+}
+
+impl InitialTask {
+    fn loads_deferred_tools(&self) -> bool {
+        let tools = self.verona_child_tools.tools.as_ref();
+        tools.is_none_or(|tools| {
+            [ToolLoad::SEARCH, tool_search::DISPATCH]
+                .iter()
+                .all(|name| tools.contains(*name))
+        })
+    }
 }
 
 impl SessionHandle {

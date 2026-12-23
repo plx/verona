@@ -49,7 +49,7 @@ async fn success(cmd: &mut Command) -> Value {
     serde_json::from_slice(&out.stdout).expect("command JSON")
 }
 
-fn frame(delta: &Value, reason: Option<&str>) -> String {
+pub(super) fn frame(delta: &Value, reason: Option<&str>) -> String {
     let packet = json!({"id":"reply","choices":[{"index":0,"delta":delta,"finish_reason":reason}]});
     format!("data: {packet}\n\n")
 }

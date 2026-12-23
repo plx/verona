@@ -459,6 +459,12 @@ tool selection. Even this smaller preamble needs room for project instructions
 and the active conversation. If the first request cannot fit, shorten the
 instructions or allocate a larger serving window.
 
+For a new [child session](user-guide.md#delegate-to-a-child-session), the
+window of its own model counts, not that of its parent's. If the tool list of
+its agent profile leaves out `tool_search` or `call_tool`, the child cannot
+load a tool. Verona then declares the tools on the list as it does on a model
+with a larger window.
+
 A profile can derive a missing call ID from a stable response ID and a call
 index. Ollama also accepts a single complete call without an index. LM Studio
 and vLLM can finish a tool turn with `stop` when all structured calls contain

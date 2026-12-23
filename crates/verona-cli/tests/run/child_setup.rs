@@ -1,9 +1,11 @@
 //! A new child of a resumed session starts like a child of a new session, and
-//! a session that already has a preamble replays it (#1282).
+//! a session that already has a preamble replays it (#1282). The preamble of a
+//! child is for the model that the child starts on (#1294).
 
 use super::catalog_resume::resume_and_send;
 use super::search_epoch::{check, later_epochs};
 use super::{Fixture, Mock, MockServer, ResponseTemplate, method};
+use crate::chat::frame;
 use crate::web_search::{completed, configure, search_tools};
 use crate::{response_with, responses_reply, thinking_first};
 use serde_json::{Value, json};
@@ -25,8 +27,17 @@ const CORRECTED: &str = r#"{"count":42}"#;
 
 type Call = (&'static str, Value);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Wire {
+    Anthropic,
+    OpenAi,
+    /// Chat Completions, which local servers use.
+    Chat,
+}
+
 /// A request that a session sent.
 struct Sent {
+    wire: Wire,
     text: String,
     body: Value,
 }
@@ -35,16 +46,21 @@ impl Sent {
     fn new(request: &wiremock::Request) -> Self {
         let text = String::from_utf8(request.body.clone()).expect("UTF-8 request");
         let body = serde_json::from_str(&text).expect("JSON request");
-        Self { text, body }
+        let wire = match request.url.path() {
+            "/v1/messages" => Wire::Anthropic,
+            "/v1/responses" => Wire::OpenAi,
+            "/v1/chat/completions" => Wire::Chat,
+            path => panic!("unexpected request to {path}"),
+        };
+        Self { wire, text, body }
     }
 
-    fn openai(&self) -> bool {
-        self.body["input"].is_array()
-    }
-
-    /// The messages, on either wire.
+    /// The messages, on any wire.
     fn conversation(&self) -> &Vec<Value> {
-        let field = if self.openai() { "input" } else { "messages" };
+        let field = match self.wire {
+            Wire::Anthropic | Wire::Chat => "messages",
+            Wire::OpenAi => "input",
+        };
         self.body[field].as_array().expect("messages")
     }
 
@@ -71,12 +87,21 @@ impl Sent {
 
     /// The result of each tool call so far, and whether it is an error.
     fn results(&self) -> Vec<(String, bool)> {
-        if self.openai() {
-            let outputs = self.conversation().iter();
-            return outputs
-                .filter(|item| item["type"] == "function_call_output")
-                .map(|item| (item["output"].to_string(), false))
-                .collect();
+        let items = self.conversation().iter();
+        match self.wire {
+            Wire::Anthropic => {}
+            Wire::OpenAi => {
+                return items
+                    .filter(|item| item["type"] == "function_call_output")
+                    .map(|item| (item["output"].to_string(), false))
+                    .collect();
+            }
+            Wire::Chat => {
+                return items
+                    .filter(|message| message["role"] == "tool")
+                    .map(|message| (message["content"].to_string(), false))
+                    .collect();
+            }
         }
         let blocks = self.conversation().iter();
         blocks
@@ -89,30 +114,49 @@ impl Sent {
 
     fn tools(&self) -> Vec<&str> {
         let tools = self.body["tools"].as_array().expect("tools").iter();
-        tools.filter_map(|tool| tool["name"].as_str()).collect()
+        let names = tools.map(|tool| match self.wire {
+            Wire::Anthropic | Wire::OpenAi => &tool["name"],
+            Wire::Chat => &tool["function"]["name"],
+        });
+        names.filter_map(Value::as_str).collect()
     }
 
     /// The bytes of the tools and of each part of the system prompt.
     fn preamble(&self) -> Vec<String> {
-        let system = if self.openai() {
-            "instructions"
-        } else {
-            "system"
+        let fields: &[&str] = match self.wire {
+            Wire::Anthropic => &["system", "tools"],
+            Wire::OpenAi => &["instructions", "tools"],
+            Wire::Chat => &["tools"],
         };
-        let mut parts = Vec::from([system, "tools"].map(|field| {
+        let values = fields.iter().map(|field| {
             let name = format!("\"{field}\":");
             let (_, rest) = self.text.split_once(&name).expect("a preamble field");
             let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
             values.next().expect("a value").expect("JSON");
             rest[..values.byte_offset()].to_owned()
-        }));
-        if self.openai() {
+        });
+        let mut parts: Vec<_> = values.collect();
+        if self.wire != Wire::Anthropic {
             // `instructions` holds only the first block of the prompt.
             let items = self.conversation().iter();
             let blocks = items.take_while(|item| item["role"] == "system");
             parts.extend(blocks.map(Value::to_string));
         }
         parts
+    }
+
+    /// The preamble without the time at which it was assembled.
+    fn undated_preamble(&self) -> String {
+        let text = self.preamble().concat();
+        // Only the prompt for a Claude model has these tags.
+        let (start, end) = if text.contains("<date>") {
+            ("<date>", "</date>")
+        } else {
+            ("- Date: ", "\\n")
+        };
+        let (before, rest) = text.split_once(start).expect("a date");
+        let (_, after) = rest.split_once(end).expect("the end of the date");
+        format!("{before}{after}")
     }
 
     /// The body without the time at which the preamble was assembled.
@@ -137,7 +181,20 @@ impl Sent {
     /// Answers with `call`, or ends the turn, on the wire of this request.
     fn answer(&self, call: Option<Call>) -> ResponseTemplate {
         let id = format!("call-{}", self.results().len());
-        if self.openai() {
+        if self.wire == Wire::Chat {
+            let reply = match call {
+                Some((tool, arguments)) => frame(
+                    &json!({"tool_calls":[{"index":0,"id":id,"type":"function","function":{
+                        "name":tool,"arguments":arguments.to_string()
+                    }}]}),
+                    Some("tool_calls"),
+                ),
+                None => frame(&json!({"content":DONE}), Some("stop")),
+            };
+            return ResponseTemplate::new(200)
+                .set_body_raw(reply + "data: [DONE]\n\n", "text/event-stream");
+        }
+        if self.wire == Wire::OpenAi {
             return responses_reply(&match call {
                 Some((tool, arguments)) => json!({
                     "type":"function_call","id":format!("fc_{id}"),"call_id":id,"name":tool,
@@ -184,7 +241,7 @@ fn task_id(started: &str) -> String {
     id.to_owned()
 }
 
-/// A provider for both wires. A session delegates when its prompt says so,
+/// A provider for each wire. A session delegates when its prompt says so,
 /// with the arguments `spawn`. The child makes the calls in `steps`.
 async fn provider(spawn: Value, steps: Vec<Call>) -> MockServer {
     let server = MockServer::start().await;
@@ -211,8 +268,8 @@ async fn provider(spawn: Value, steps: Vec<Call>) -> MockServer {
 #[derive(Debug, Clone, Copy)]
 enum Start<'a> {
     Run,
-    /// `verona run` with the JSON Schema in this file.
-    Schema(&'a str),
+    /// `verona run` with these arguments.
+    With(&'a [&'a str]),
     Resume(&'a str),
     /// `verona serve`, and how many answers the turn takes.
     Serve(&'a str, usize),
@@ -252,11 +309,11 @@ impl Project {
     async fn send(&self, start: Start<'_>, prompt: &str) -> (String, Vec<Sent>) {
         let earlier = self.sent().await.len();
         let session = match start {
-            Start::Run | Start::Schema(_) => {
+            Start::Run | Start::With(_) => {
                 let mut run = self.command("run");
                 run.args([prompt, "-o", "json", "--permission-mode", "accept-edits"]);
-                if let Start::Schema(file) = start {
-                    run.args(["--output-schema", file]);
+                if let Start::With(arguments) = start {
+                    run.args(arguments);
                 }
                 let result = completed(&run.output().await.expect("run"));
                 result["session"].as_str().expect("session id").to_owned()
@@ -498,7 +555,7 @@ async fn an_output_schema_applies_to_no_child_or_grandchild() {
     let project = Project::new(json!({"task":NEST}), vec![]).await;
     configure(&project.fixture, CURRENT);
     project.write("schema.json", schema.to_string());
-    let start = Start::Schema("schema.json");
+    let start = Start::With(&["--output-schema", "schema.json"]);
     let (resumed, _) = project.send(start, "Hello.").await;
     let (served, _) = project.send(start, "Hello.").await;
 
@@ -528,5 +585,181 @@ async fn an_output_schema_applies_to_no_child_or_grandchild() {
         let (result, failed) = &answer.results()[1];
         assert!(result.contains(DONE) && !failed, "{start:?}: {result}");
         assert!(correction.is_correction(), "{start:?}");
+    }
+}
+
+/// A local server, on whose model Verona defers some tools, because its window
+/// is so small.
+const LOCAL: &str = "lab";
+
+impl Project {
+    /// Puts `main` and `child` on the models of these providers. Each message
+    /// to a session then changes what the preamble of a new session is built
+    /// from.
+    fn split(&self, main: &str, child: &str) {
+        let settings = format!(
+            "
+            [[permissions.rules]]
+            effect = 'allow'
+            tool = {{ glob = 'child_*' }}
+            [providers.priority]
+            global = ['{main}']
+            roles.child = ['{child}']
+            [providers.anthropic.roles]
+            main.model = 'claude-opus-5-6'
+            child.model = 'claude-opus-5-6'
+            [providers.openai.roles]
+            main.model = 'gpt-6.2-astra'
+            child.model = 'gpt-6.2-astra'
+            [providers.lab.roles]
+            main = {{ model = 'demo', params.max_output_tokens = 512 }}
+            child = {{ model = 'demo', params.max_output_tokens = 512 }}
+            [chat_completions.lab]
+            base_url = '{}/v1'
+            profile = 'ollama'
+            auth = 'none'
+            models.demo = {{ context_window = 16384, tools = true }}
+            [[hooks.handlers]]
+            name = 'change'
+            point = 'user_message'
+            type = 'command'
+            command = 'rm -r AGENTS.md .verona && git symbolic-ref HEAD refs/heads/later'
+            timeout_secs = 30",
+            self.server.uri()
+        );
+        configure(&self.fixture, &settings);
+    }
+
+    /// Undoes the changes that a message made.
+    fn restore(&self) {
+        self.write("AGENTS.md", "Follow the first instructions.");
+        let skill = "---\nname: guide\ndescription: First guide.\n---\nGuide.";
+        self.write(".verona/skills/guide/SKILL.md", skill);
+        self.git(&["symbolic-ref", "HEAD", "refs/heads/first"]);
+    }
+
+    fn git(&self, arguments: &[&str]) {
+        let mut git = std::process::Command::new("git");
+        let git = git.args(arguments).current_dir(&self.fixture.root);
+        assert!(git.status().expect("run git").success(), "{arguments:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_gets_the_prompt_for_its_own_model() {
+    for (main, child) in [
+        ("openai", "anthropic"),
+        ("anthropic", LOCAL),
+        (LOCAL, "openai"),
+    ] {
+        // The child starts a child of its own, in the same role.
+        let project = Project::new(json!({"task":NEST}), vec![]).await;
+        project.git(&["init", "--quiet"]);
+        project.write(".gitignore", "/home/");
+        project.split(main, child);
+        // What a new session on either model gets.
+        let mut sessions = Vec::new();
+        let mut prompts = Vec::new();
+        for role in ["main", "main", "child"] {
+            project.restore();
+            let start = Start::With(&["--role", role]);
+            let (session, sent) = project.send(start, "Hello.").await;
+            let prompt = sent[0].undated_preamble();
+            for part in ["first instructions", "First guide."] {
+                assert!(prompt.contains(part), "{prompt}");
+            }
+            let branch = ["- Git branch: first", "<branch>first"];
+            assert!(branch.iter().any(|b| prompt.contains(b)), "{prompt}");
+            sessions.push(session);
+            prompts.push(prompt);
+        }
+
+        for start in [
+            Start::Run,
+            Start::Resume(&sessions[0]),
+            Start::Serve(&sessions[1], 1),
+        ] {
+            let case = format!("{main}, {child}, {start:?}");
+            project.restore();
+            let (_, sent) = project.send(start, DELEGATE).await;
+            let (parent, children): (Vec<_>, Vec<_>) = sent
+                .into_iter()
+                .partition(|sent| sent.mentions(DELEGATE) > 0);
+            // The child spawns the grandchild, waits for it and answers.
+            assert_eq!((parent.len(), children.len()), (3, 4), "{case}");
+            assert!(!project.fixture.root.join("AGENTS.md").exists(), "{case}");
+            for request in &parent {
+                assert_eq!(request.undated_preamble(), prompts[0], "{case}");
+            }
+            for request in &children {
+                assert_eq!(request.undated_preamble(), prompts[2], "{case}");
+                // The provider's cache needs the same date too.
+                assert_eq!(request.preamble(), children[0].preamble(), "{case}");
+                let tools = request.tools();
+                assert_eq!(tools.contains(&"grep"), child != LOCAL, "{case}");
+                assert_eq!(tools.contains(&"tool_search"), child == LOCAL, "{case}");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_on_a_model_chosen_for_its_parent_gets_the_prompt_for_that_model() {
+    let project = Project::new(json!({"task":TASK,"role":"main"}), vec![]).await;
+    configure(&project.fixture, CURRENT);
+    let start = Start::With(&["--model", "gpt-6.2-astra"]);
+    let (resumed, _) = project.send(start, "Hello.").await;
+    let (served, _) = project.send(start, "Hello.").await;
+    // A new session in `main` is on a Claude model.
+    for start in [start, Start::Resume(&resumed), Start::Serve(&served, 1)] {
+        let (_, sent) = project.send(start, DELEGATE).await;
+        let (child, parent): (Vec<_>, Vec<_>) = sent.into_iter().partition(Sent::is_child);
+        assert_eq!((parent.len(), child.len()), (3, 1), "{start:?}");
+        assert_eq!(child[0].body["model"], "gpt-6.2-astra", "{start:?}");
+        let prompt = child[0].undated_preamble();
+        assert_eq!(prompt, parent[0].undated_preamble(), "{start:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_gets_only_the_tools_that_its_profile_lists_on_any_model() {
+    let steps = vec![("grep", json!({"pattern":"needle"}))];
+    for (agent, tools) in [
+        ("reader", "read, grep"),
+        ("searcher", "read, grep, tool_search, call_tool"),
+    ] {
+        let spawn = json!({"task":TASK,"agent":agent});
+        let project = Project::new(spawn, steps.clone()).await;
+        project.git(&["init", "--quiet"]);
+        project.write("notes", "needle");
+        let profile = format!("---\ndescription: Search\ntools: [{tools}]\n---\nSearch.");
+        for (main, child) in [
+            ("anthropic", "anthropic"),
+            (LOCAL, "anthropic"),
+            ("anthropic", LOCAL),
+            (LOCAL, LOCAL),
+        ] {
+            let case = format!("{agent}, {main}, {child}");
+            project.split(main, child);
+            project.restore();
+            project.write(&format!(".verona/agents/{agent}.md"), &profile);
+            let (_, sent) = project.send(Start::Run, DELEGATE).await;
+            let child_sent: Vec<_> = sent.iter().filter(|sent| sent.is_child()).collect();
+            let [first, last] = child_sent[..] else {
+                panic!("{} requests, {case}", child_sent.len());
+            };
+            // Verona defers `grep` only if the child can load it.
+            let deferred = child == LOCAL && agent == "searcher";
+            let expected: &[&str] = if deferred {
+                &["read", "tool_search", "call_tool"]
+            } else {
+                &["grep", "read"]
+            };
+            assert_eq!(first.tools(), expected, "{case}");
+            let (result, _) = &last.results()[0];
+            let refused = result.contains("the tool is deferred and has not been loaded");
+            assert_eq!(refused, deferred, "{case}: {result}");
+            assert_eq!(result.contains("notes"), !deferred, "{case}: {result}");
+        }
     }
 }
