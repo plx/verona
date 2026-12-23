@@ -85,7 +85,7 @@ async fn a_finish_keeps_the_result_and_replays_the_exact_line_only_when_supplied
                 .unwrap();
         }
         let reader = agent.session().reader();
-        let subscription = reader.subscribe(Seq::ZERO).unwrap();
+        let subscription = reader.subscribe(Seq::ZERO).await.unwrap();
         let run = agent.run().await.unwrap();
         model.assert_finished();
         assert_eq!(recorded(&agent, run.operations[1])["is_error"], true);
@@ -111,6 +111,7 @@ async fn a_finish_keeps_the_result_and_replays_the_exact_line_only_when_supplied
         let cold = SessionReader::open(&env, reader.id()).unwrap();
         let history: Vec<_> = cold
             .subscribe(Seq::ZERO)
+            .await
             .unwrap()
             .try_collect()
             .await
@@ -141,7 +142,11 @@ async fn a_finish_keeps_the_result_and_replays_the_exact_line_only_when_supplied
             .collect();
         assert_eq!(closed, [(saved.attempt_id, Some(saved.id), headline)]);
         assert_eq!(
-            cold.state().unwrap().context.outcome(saved.id),
+            cold.offload(SessionReader::state)
+                .await
+                .unwrap()
+                .context
+                .outcome(saved.id),
             Some(&saved)
         );
         assert_eq!(cold.head().unwrap(), head);

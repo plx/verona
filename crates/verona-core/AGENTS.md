@@ -20,9 +20,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   before sending it.
 - Choose a request's edit tools and search only in `select_tools`.
 - Keep store calls, file locks, replays and process work off runtime
-  workers and outside `std::sync::Mutex` guards. Today
-  `SessionHandle::resume` holds the writer lock across a commit
-  (`crates/verona-core/src/api/engine.rs`, #793).
+  workers and outside `std::sync::Mutex` guards. From async code, read a
+  session through `SessionReader::offload`.
 - Take the times and ids the journal records from `SessionEnv`. Today
   `SessionHandle::notify` and `send_interruptible_prompt` mint client
   command ids from `SystemIdGen`, and no issue changes that.

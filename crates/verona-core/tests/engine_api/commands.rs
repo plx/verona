@@ -97,13 +97,13 @@ async fn plain_expansion_replays_once_and_invalid_invocations_leave_the_session_
     handle.submit(cmd.clone()).await.unwrap();
     handle.wait_idle().await.unwrap();
     provider.assert_finished();
-    let state = handle.reader().state().unwrap();
+    let state = replayed(&handle).await;
     assert_eq!(state.scopes.scopes().count(), 0);
     drop((handle, engine));
     let engine = fixture.builder(Script::new()).build();
     let handle = engine.open(start()).await.unwrap();
     handle.submit(cmd).await.unwrap();
-    assert_eq!(handle.reader().state().unwrap(), state);
+    assert_eq!(replayed(&handle).await, state);
 }
 
 #[tokio::test]
@@ -151,7 +151,7 @@ async fn contracted_command_loads_its_manual_uses_an_expiring_grant_and_validate
         std::fs::read_to_string(fixture.root.join("effects")).unwrap(),
         "approved command change\n"
     );
-    let state = handle.reader().state().unwrap();
+    let state = replayed(&handle).await;
     assert!(state.grants.active().next().is_none());
     let attempt = state.attempts.attempts().next().unwrap();
     let scope = state.scopes.get(attempt.scope_id).unwrap();
@@ -206,7 +206,7 @@ async fn contracted_command_loads_its_manual_uses_an_expiring_grant_and_validate
     let engine = fixture.builder(Script::new()).build();
     let handle = engine.open(start()).await.unwrap();
     handle.submit(cmd).await.unwrap();
-    assert_eq!(handle.reader().state().unwrap(), state);
+    assert_eq!(replayed(&handle).await, state);
 }
 
 fn scoped_engine(
@@ -325,7 +325,7 @@ async fn a_standing_finish_grant_cannot_close_a_nested_model_scope() {
     approve_lifecycle(&handle, &["scope_enter", "scope_finish"]).await;
     handle.wait_idle().await.unwrap();
     provider.assert_finished();
-    let state = handle.reader().state().unwrap();
+    let state = replayed(&handle).await;
     assert_eq!(state.attempts.attempts().count(), 2);
     assert!(
         state

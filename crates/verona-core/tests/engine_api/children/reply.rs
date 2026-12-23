@@ -98,10 +98,10 @@ fn read_notes(reason: StopReason) -> Turn {
         .stop(reason)
 }
 
-fn frozen_reply(child: &ChildSession, run: &RunOutcome, internal: &str) -> SentMessage {
+async fn frozen_reply(child: &ChildSession, run: &RunOutcome, internal: &str) -> SentMessage {
     let id = *run.invocations.last().expect("last invocation");
     let reader = child.handle().reader();
-    let state = reader.state().expect("reconstruct child");
+    let state = replayed(child.handle()).await;
     let record = state.invocations.get(id).expect("invocation record");
     let object = reader
         .object(record.output_ref.expect("output reference"))
@@ -110,7 +110,8 @@ fn frozen_reply(child: &ChildSession, run: &RunOutcome, internal: &str) -> SentM
         serde_json::from_slice(&object.bytes).expect("decode child response");
     assert!(output.blocks.contains(&ContentBlock::text(internal)));
     let events = reader
-        .events(Seq::ZERO, reader.head().expect("child head"))
+        .offload(|reader| reader.events(Seq::ZERO, reader.head()?))
+        .await
         .expect("child events");
     let completion = events
         .iter()
@@ -170,13 +171,13 @@ async fn exhausted(script: Script, count: usize, internal: &str) {
         .expect("child ran");
     assert_eq!(run.stop, LoopStop::IterationLimit);
     assert_eq!(run.invocations.len(), count);
-    let sent = frozen_reply(&child, &run, internal);
+    let sent = frozen_reply(&child, &run, internal).await;
     let result = child.join().await.expect("join child");
     assert_eq!(result.message, sent.sent.message_id);
     assert_eq!(result.status, ChildStatus::Stopped);
     assert_eq!(result.reason.as_deref(), Some("Iteration limit reached."));
     assert_eq!(result.text, "");
-    let inbox = parent.reader().state().expect("reconstruct parent").inbox;
+    let inbox = replayed(&parent).await.inbox;
     let receipt = &inbox.get(result.message).expect("received reply").received;
     assert_eq!(receipt.origin, Some(sent.sent_by));
     assert_eq!(receipt.in_reply_to, Some(task));
@@ -250,7 +251,7 @@ async fn a_rejected_handoff_cannot_promote_the_last_tool_turn_to_an_answer() {
     assert_eq!(result.text, "");
     // The failed run has no RunOutcome. The fallback sees the earlier
     // presentation of the task, even though both outputs were recorded.
-    let state = child.handle().reader().state().unwrap();
+    let state = replayed(child.handle()).await;
     assert_eq!(state.inbox.get(task).unwrap().presented_in.len(), 1);
     assert_eq!(
         state

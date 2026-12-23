@@ -223,14 +223,14 @@ impl WireEngine for Host {
         engine.open(command).await
     }
 
-    fn subscribe(
+    async fn subscribe(
         &self,
         request: Subscribe,
         approvals: bool,
     ) -> Result<Subscription<Self::Session>, ErrorInfo> {
         match self.engine.get() {
-            Some(engine) => engine.subscribe(request, approvals),
-            None => Engine::replay(&self.project, request),
+            Some(engine) => engine.subscribe(request, approvals).await,
+            None => Engine::replay(&self.project, request).await,
         }
     }
 }
