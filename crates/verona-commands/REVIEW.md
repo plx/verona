@@ -35,6 +35,5 @@ to `verona-commands`.
   wins; the others stay in `shadowed`. Within a scope a native agent
   profile beats a Claude one, and project beats personal. A rejected file
   stays in the report's problems with its path, never dropped.
-- Discovery's boundary check and the front matter split are copies of
-  `verona-skills`' (`src/discover.rs`, `src/command.rs`), so a fix to one is
-  made in both. #757 keeps one front matter split.
+- Discovery's boundary check (`src/discover.rs`) is a copy of
+  `verona-skills`', so a fix to one is made in both.

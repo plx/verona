@@ -6,15 +6,14 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 
 ## Terms
 
-- **Skill**: a directory holding a `SKILL.md`, YAML front matter
-  (`Metadata`) and a Markdown body, parsed by `Skill::parse`
-  (`crates/verona-skills/src/skill.rs`).
+- **Skill**: a directory holding a `SKILL.md`,
+  [front matter](../../GLOSSARY.md#front-matter) (`Metadata`) and a Markdown
+  body, parsed by `Skill::parse` (`crates/verona-skills/src/skill.rs`).
 - **Skill name**: `SkillName` (`crates/verona-skills/src/skill.rs`), text
   normalized to NFKC and then checked: 1 to 64 characters, lowercase
   letters, digits and single inner hyphens. `Metadata.name` also equals its
   directory's name. Lookups such as `Snapshot::package` take a `SkillName`,
-  so the model's text is normalized first. `verona-commands` copies the
-  front matter split; #757 keeps one.
+  so the model's text is normalized first.
 - **Root and boundary**: a `Root` (`crates/verona-skills/src/discover.rs`)
   is a directory whose children may be skills, plus the boundary that every
   resolved file must stay inside. The first valid manifest for each name

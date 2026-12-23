@@ -119,11 +119,11 @@ impl InstructionSnapshot {
 
         for (candidate, bytes) in contents {
             let decoded = String::from_utf8_lossy(&bytes);
-            let full_len = len_u64(decoded.len());
+            let full_len = ByteSize::from_len(decoded.len()).get();
             requested = requested.saturating_add(full_len);
             let take = decoded.floor_char_boundary(remaining.to_usize().unwrap_or(usize::MAX));
             let included = &decoded[..take];
-            let included_bytes = len_u64(included.len());
+            let included_bytes = ByteSize::from_len(included.len()).get();
             remaining = ByteSize::new(remaining.get() - included_bytes);
             included_total += included_bytes;
             let truncated = included_bytes < full_len;
@@ -150,7 +150,7 @@ impl InstructionSnapshot {
                 path: candidate.path,
                 scope: candidate.scope,
                 digest: digest_bytes(&bytes),
-                size: len_u64(bytes.len()),
+                size: ByteSize::from_len(bytes.len()).get(),
                 included_bytes,
                 truncated,
             });
@@ -415,7 +415,7 @@ fn snapshot_digest(
     let mut hasher = blake3::Hasher::new();
     hasher.update(SNAPSHOT_DIGEST_DOMAIN);
     put_u64(&mut hasher, cap_bytes.get());
-    put_u64(&mut hasher, len_u64(files.len()));
+    put_count(&mut hasher, files.len());
     for file in files {
         put_path(&mut hasher, &file.path);
         put_scope(&mut hasher, file.scope);
@@ -424,7 +424,7 @@ fn snapshot_digest(
         put_u64(&mut hasher, file.included_bytes);
         hasher.update(&[u8::from(file.truncated)]);
     }
-    put_u64(&mut hasher, len_u64(skipped.len()));
+    put_count(&mut hasher, skipped.len());
     for skipped in skipped {
         put_path(&mut hasher, &skipped.path);
         put_scope(&mut hasher, skipped.scope);
@@ -434,16 +434,18 @@ fn snapshot_digest(
     hasher.finalize().into()
 }
 
-fn len_u64(len: usize) -> u64 {
-    u64::try_from(len).unwrap_or(u64::MAX)
-}
-
 fn put_u64(hasher: &mut blake3::Hasher, value: u64) {
     hasher.update(&value.to_le_bytes());
 }
 
+/// Puts a number of records, which is not a [`ByteSize`].
+fn put_count(hasher: &mut blake3::Hasher, count: usize) {
+    // `usize` is at most 64 bits wide on every target Rust supports.
+    put_u64(hasher, u64::try_from(count).unwrap_or(u64::MAX));
+}
+
 fn put_str(hasher: &mut blake3::Hasher, value: &str) {
-    put_u64(hasher, len_u64(value.len()));
+    put_u64(hasher, ByteSize::from_len(value.len()).get());
     hasher.update(value.as_bytes());
 }
 

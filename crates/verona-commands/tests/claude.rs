@@ -6,6 +6,7 @@ use tempfile::tempdir;
 use verona_commands::{
     agent::ModelPin,
     claude::{ClaudeImportError, Sources, agent, command, discover_agents, discover_commands},
+    command::CommandError,
     discover::Origin,
 };
 
@@ -65,6 +66,37 @@ fn fixture_runs_as_a_versioned_verona_command() {
     assert_eq!(
         plain.command.render(&["sample".into()]).unwrap().goal,
         "\nPlain prompt\n\nARGUMENTS: sample"
+    );
+}
+
+#[test]
+fn a_byte_order_mark_is_not_part_of_an_imported_body() {
+    // Neither file has arguments, so its goal is its body.
+    for source in [
+        "\u{feff}Do it.",
+        "\u{feff}---\ndescription: Act.\n---\nDo it.",
+    ] {
+        let imported = command(Path::new("do.md"), source, &Sources::default());
+        assert_eq!(imported.unwrap().value.render(&[]).unwrap().goal, "Do it.");
+    }
+    let err = command(Path::new("do.md"), "\u{feff}\n", &Sources::default()).unwrap_err();
+    assert!(
+        matches!(err, ClaudeImportError::Format(CommandError::Empty("body"))),
+        "{err}"
+    );
+}
+
+#[test]
+fn front_matter_that_never_closes_is_refused_not_read_as_the_body() {
+    // As a body it would import the command and drop its restriction.
+    let source = "---\ndisallowed-tools: Bash\nReview the diff.";
+    let err = command(Path::new("review.md"), source, &Sources::default()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ClaudeImportError::Format(CommandError::Delimiter("closing"))
+        ),
+        "{err}"
     );
 }
 
