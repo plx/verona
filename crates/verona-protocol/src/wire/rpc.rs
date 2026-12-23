@@ -375,14 +375,19 @@ impl<'a, E: WireEngine> Connection<'a, E> {
                     .try_acquire_owned()
                     .map_err(|_| standard(ErrorCode::ServerIsBusy))?;
                 let handle = handle.clone();
-                Ok(Dispatched::Reply(
-                    async move {
-                        let _permit = permit;
-                        handle.submit(command).await.map_err(|e| rejected(&e))?;
-                        Ok(json!(SessionRef { session: id }))
-                    }
-                    .boxed(),
-                ))
+                let mut reply = async move {
+                    let _permit = permit;
+                    handle.submit(command).await.map_err(|e| rejected(&e))?;
+                    Ok(json!(SessionRef { session: id }))
+                }
+                .boxed();
+                // Submit the command now, so that it keeps its place among the
+                // session's commands. A batch can wait for a later request to
+                // open a session, and other frames are read meanwhile.
+                Ok(Dispatched::Reply(match reply.as_mut().now_or_never() {
+                    Some(reply) => future::ready(reply).boxed(),
+                    None => reply,
+                }))
             }
         }
     }

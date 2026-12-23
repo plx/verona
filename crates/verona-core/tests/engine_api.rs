@@ -1328,6 +1328,8 @@ mod archive;
 
 #[path = "engine_api/bundle.rs"]
 mod bundle;
+#[path = "engine_api/command_order.rs"]
+mod command_order;
 #[path = "engine_api/commands.rs"]
 mod commands;
 #[path = "engine_api/proposals.rs"]

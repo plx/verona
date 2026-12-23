@@ -402,6 +402,56 @@ async fn stdio_runs_a_prompt_and_replays_the_recorded_result_without_credentials
     );
 }
 
+#[tokio::test]
+async fn a_batch_that_sets_plan_mode_applies_it_before_its_message() {
+    const ROUNDS: usize = 40;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .mount(&server)
+        .await;
+    let fixture = Fixture::new();
+    let (mut child, mut client) = stdio(&fixture, &server.uri(), true);
+    let session = client.prompt().await;
+    let finished = |n: &Value| n["params"]["event"]["type"] == "invocation_finished";
+    client.until(finished).await;
+    let mut late = Vec::new();
+    for round in 0..ROUNDS {
+        let mode = |name: &str, mode: &str| {
+            json!({"command_id":format!("{name}/{round}"),"session":session,
+                "control":{"kind":"permission_mode","mode":mode}})
+        };
+        let reset = mode("reset", "default");
+        client.send(5, "session/set_control", reset).await;
+        client.until(|n| n["id"] == 5).await;
+        // Without request IDs, the batch gets no reply. Its events show it.
+        let batch = json!([
+            {"jsonrpc":"2.0","method":"session/set_control","params":mode("plan", "plan")},
+            {"jsonrpc":"2.0","method":"session/send_message","params":{
+                "command_id":format!("message/{round}"),"session":session,
+                "content":[{"kind":"text","text":"Plan it."}]}},
+        ]);
+        let frame = format!("{batch}\n");
+        client.input.write_all(frame.as_bytes()).await.unwrap();
+        let mut order = Vec::new();
+        client
+            .until(|n| {
+                order.extend(n["params"]["command"].as_str().map(str::to_owned));
+                finished(n)
+            })
+            .await;
+        // The event of the reset can follow its reply.
+        order.retain(|command| *command != format!("reset/{round}"));
+        if order != [format!("plan/{round}"), format!("message/{round}")] {
+            late.push(order);
+        }
+    }
+    assert!(late.is_empty(), "applied in another order: {late:?}");
+    drop(client);
+    let status = timeout(DEADLINE, child.wait()).await.unwrap().unwrap();
+    assert!(status.success());
+}
+
 #[cfg(unix)]
 async fn delayed_provider() -> MockServer {
     let server = MockServer::start().await;
