@@ -20,7 +20,6 @@ pub mod message;
 pub mod operation;
 pub mod outcome;
 pub mod policy;
-pub mod policy_api;
 pub mod pressure;
 pub mod proposal;
 pub mod rebuild;
