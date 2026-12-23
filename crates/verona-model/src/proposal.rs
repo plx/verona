@@ -5,6 +5,9 @@
 //! another, even when the second party is a trivial host rule. A
 //! [`Proposal`] records the request and a [`Verdict`] the decision. A raise
 //! is a proposal whose [`SignalResolution`] plays the part of the verdict.
+//!
+//! [`ScopeStatus`] is the message that shows the model the facts of a
+//! finishing decision.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -80,7 +83,8 @@ pub struct ScopeStatus {
     pub attempt_id: AttemptId,
     /// The message.
     pub content_ref: ObjectRef,
-    /// The [`InformedBy`] that the message states.
+    /// The [`InformedBy`] with the operations that the message states. The
+    /// invocation that shows the message names the pressure measurement.
     pub informed_by_ref: ObjectRef,
 }
 

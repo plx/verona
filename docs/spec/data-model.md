@@ -746,7 +746,7 @@ The mode can be set separately for each kind of decision: tool permissions, life
 
 **The finishing decision.** Whether to keep going, prune and keep going, continue as a fresh attempt, or finish is one decision. It is better made with the facts in view: the current pressure tier (10.1) and the operations still outstanding under the attempt (12.2). The harness supplies both when it invites or receives such a proposal, and `informed_by` records what was shown. When to prefer each option is a question for experiments (18.3).
 
-The harness shows these facts in a **scope status message**, and adds a newer one when they change. The message is a `content` entry with the attempt as its `origin_attempt_id`. Its first source is the fixed object that marks it as a status message, and its second is the object that holds the facts. A reader recognizes it by these sources, which a model cannot set, and not by its text.
+The harness shows these facts in a **scope status message**, and adds a newer one when they change. The message is a `content` entry with the attempt as its `origin_attempt_id`. Its first source is the fixed object that marks it as a status message. Its second is an object with an `informed_by` record, and the outstanding operations follow. That record leaves out `pressure`: the message states only the tier, and the invocation that shows it names the measurement in `included_source_refs` (13.1). A reader recognizes the message by its sources, which a model cannot set, and not by its text.
 
 **Justification.** For enter and succeed, the verdict answers one question: is this goal justified by the goal beneath it? For a tool action under review, the question is the same with the action in place of the goal. Two details matter for a reviewing policy.
 
@@ -928,7 +928,7 @@ Carry can intentionally remain parent-visible, but that should be an explicit ch
 
 `retry_of` is a provenance relationship, not a placement instruction. If the parent has already progressed beyond A1's returned result, retrying at A1's old position is a rewind of that intervening parent work. Require an explicit checkpoint and show that rewind in history. A new attempt later in the context can share the same purpose without deleting anything.
 
-Some entries after the result are not such work: what the retry carries (4.6), the model output that asks for the retry, and a scope status message (7), which the harness adds before the parent acts. A retry in place of the result removes the status message, because it describes the parent, and the harness adds one for the new attempt. Any other entry there still needs the rewind, also when it stands next to a status message.
+Some entries after the result are not such work: what the retry carries (4.6), the model output that asks for the retry, and a scope status message (7), which the harness writes and not the parent. A retry in place of the result removes the status message, because it describes the parent, and the harness adds one for the new attempt. Any other entry there still needs the rewind, even next to a status message.
 
 ### 8.6 Rewind and retroactive fold
 
