@@ -180,12 +180,13 @@ impl RoleProviders {
         }
     }
 
-    /// Rebuilds the adapter registered under `id` whenever the engine
-    /// replaces this registry's catalog, as it does when a resumed session
-    /// restores the catalog it recorded. Use this for an adapter that reads
-    /// model capabilities from a catalog while lowering, so that lowering
-    /// agrees with role resolution. `bind` returns the adapter to use with
-    /// the given catalog. The registration keeps its credentials and health.
+    /// Rebuilds the adapter registered under `id` whenever
+    /// [`set_catalog`](Self::set_catalog) replaces this registry's catalog,
+    /// as the engine does when a resumed session restores the catalog it
+    /// recorded. Use this for an adapter that reads model capabilities from a
+    /// catalog while lowering, so that lowering agrees with role resolution.
+    /// `bind` returns the adapter to use with the given catalog. The
+    /// registration keeps its credentials and health.
     ///
     /// Bind after registering `id`, with an adapter that already reads this
     /// registry's catalog. Registering or removing `id` drops the binding.
@@ -198,8 +199,10 @@ impl RoleProviders {
             .insert(id.into(), CatalogBinding(Arc::new(bind)));
     }
 
-    /// Replaces the catalog and rebuilds each bound adapter for it.
-    pub(crate) fn set_catalog(&mut self, catalog: Arc<Catalog>) {
+    /// Replaces the catalog and rebuilds each bound adapter for it. The engine
+    /// does this for a session that recorded its catalog. A host can do it on
+    /// a clone, to resolve that session's roles before it opens the session.
+    pub fn set_catalog(&mut self, catalog: Arc<Catalog>) {
         for (id, binding) in &self.bindings {
             if let Some((transport, _)) = self.providers.get_mut(id) {
                 transport.adapter = (binding.0)(Arc::clone(&catalog));
