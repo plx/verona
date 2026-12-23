@@ -21,12 +21,11 @@
 //! Raster images return a bounded native image preview (#201). PDFs can be
 //! read by page and Jupyter notebooks by cell (#227).
 //!
-//! A path that the agent ignore file excludes is refused as soon as it is
-//! resolved, through [`IgnoreOptions::refuse_agent_ignored`], so the refusal
-//! does not reveal whether the file exists. The same check covers every hop
-//! of symbolic-link resolution, so a link that leads to an excluded file, or
-//! through one, is refused too. A missing file's suggestions leave excluded
-//! files out (#745).
+//! A path that the model may not see is refused as soon as it is resolved,
+//! through [`PathVisibility::refuse`], so the refusal does not reveal whether
+//! the file exists. The same check covers every hop of symbolic-link
+//! resolution, so a link that leads to a hidden file, or through one, is
+//! refused too. A missing file's suggestions leave hidden files out (#745).
 //!
 //! The tool expects the call's environment to be an
 //! `Arc<dyn verona_exec::env::Environment>`, wrapped in an
@@ -48,9 +47,9 @@ use verona_tools::tool::Tool;
 use verona_types::{ByteSize, LineNumber, ZeroLineNumber, error::ErrorChain};
 
 use crate::detect::{BinaryCategory, FileLimits};
-use crate::ignore::{AgentAccess, IgnoreOptions};
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 use crate::text::{self, DecodeError, Decoded};
+use crate::visibility::{AgentAccess, PathVisibility};
 use crate::{documents, image};
 
 /// The name the read tool registers under.
@@ -119,7 +118,7 @@ impl Default for ReadLimits {
 pub struct ReadTool {
     tracker: Arc<FileStateTracker>,
     limits: ReadLimits,
-    ignore: IgnoreOptions,
+    visibility: PathVisibility,
     description: String,
 }
 
@@ -128,12 +127,12 @@ impl ReadTool {
     #[must_use]
     pub fn new(tracker: Arc<FileStateTracker>) -> Self {
         let limits = ReadLimits::default();
-        let ignore = IgnoreOptions::default();
+        let visibility = PathVisibility::default();
         Self {
             tracker,
             limits,
-            description: describe(&limits, &ignore),
-            ignore,
+            description: describe(&limits, &visibility),
+            visibility,
         }
     }
 
@@ -146,17 +145,16 @@ impl ReadTool {
             max_line_chars: limits.max_line_chars.max(1),
             file: limits.file,
         };
-        self.description = describe(&self.limits, &self.ignore);
+        self.description = describe(&self.limits, &self.visibility);
         self
     }
 
-    /// Takes the agent ignore file from these options, the ones the search
-    /// tools walk with. The other rules in them do not apply to a file read
-    /// by name.
+    /// Asks this filter which paths are off limits, the one that every tool
+    /// of the session shares.
     #[must_use]
-    pub fn with_ignore(mut self, ignore: IgnoreOptions) -> Self {
-        self.description = describe(&self.limits, &ignore);
-        self.ignore = ignore;
+    pub fn with_visibility(mut self, visibility: PathVisibility) -> Self {
+        self.description = describe(&self.limits, &visibility);
+        self.visibility = visibility;
         self
     }
 
@@ -174,7 +172,7 @@ impl ReadTool {
 }
 
 /// Writes the tool description for the model, with the limits filled in.
-fn describe(limits: &ReadLimits, ignore: &IgnoreOptions) -> String {
+fn describe(limits: &ReadLimits, visibility: &PathVisibility) -> String {
     let mut description = format!(
         "Reads a text file and returns its lines. Each line starts with its line number and a \
          tab. That prefix is not part of the file: leave it out when you quote the file, for \
@@ -198,7 +196,7 @@ fn describe(limits: &ReadLimits, ignore: &IgnoreOptions) -> String {
         max_bytes = limits.max_bytes,
         max_line_chars = limits.max_line_chars,
     );
-    if let Some(note) = ignore.agent_ignore_note("read") {
+    if let Some(note) = visibility.note("read") {
         let _ = write!(description, "\n- {note}");
     }
     description
@@ -514,13 +512,13 @@ impl ReadTool {
             Ok(path) => path,
             Err(error) => return refuse(env_error_result(env, shown, &error)),
         };
-        self.ignore
-            .refuse_agent_ignored(env, &path, false, shown, AgentAccess::Read)
+        self.visibility
+            .refuse(env, &path, false, shown, AgentAccess::Read)
             .await?;
         let metadata = match env.metadata(&path).await {
             Ok(metadata) => metadata,
             Err(EnvError::NotFound { .. }) => {
-                return refuse(not_found(env, &self.ignore, shown, &path).await);
+                return refuse(not_found(env, &self.visibility, shown, &path).await);
             }
             Err(error) => return refuse(env_error_result(env, shown, &error)),
         };
@@ -528,8 +526,8 @@ impl ReadTool {
             FileKind::File | FileKind::Symlink => {}
             FileKind::Dir => {
                 // A rule that ends in `/` matches directories only.
-                self.ignore
-                    .refuse_agent_ignored(env, &path, true, shown, AgentAccess::Read)
+                self.visibility
+                    .refuse(env, &path, true, shown, AgentAccess::Read)
                     .await?;
                 return refuse(is_a_directory(shown));
             }
@@ -574,7 +572,7 @@ impl ReadTool {
         let bytes = match env.read(&path).await {
             Ok(bytes) => bytes,
             Err(EnvError::NotFound { .. }) => {
-                return refuse(not_found(env, &self.ignore, shown, &path).await);
+                return refuse(not_found(env, &self.visibility, shown, &path).await);
             }
             Err(error) => return refuse(env_error_result(env, shown, &error)),
         };
@@ -807,10 +805,10 @@ fn is_a_directory(shown: &str) -> ToolResult {
 }
 
 /// The result for a missing file, with a suggestion when a sibling has a
-/// similar name. Siblings the agent ignore file excludes are not suggested.
+/// similar name. Siblings the model may not see are not suggested.
 async fn not_found(
     env: &dyn Environment,
-    ignore: &IgnoreOptions,
+    visibility: &PathVisibility,
     shown: &str,
     path: &Path,
 ) -> ToolResult {
@@ -820,7 +818,7 @@ async fn not_found(
         if suggestions.len() == MAX_SUGGESTIONS {
             break;
         }
-        if ignore.agent_exclusion(env, &sibling, false).await.is_none() {
+        if visibility.exclusion(env, &sibling, false).await.is_none() {
             suggestions.push(sibling);
         }
     }
@@ -1627,10 +1625,9 @@ mod tests {
     async fn agent_ignore_file_can_be_configured_or_turned_off() {
         let fx = with_ignore_files();
         fx.write(".agentignore", "src/\n");
-        let tool = ReadTool::new(Arc::new(FileStateTracker::new())).with_ignore(IgnoreOptions {
-            agent_ignore_file: Some(".agentignore".to_owned()),
-            ..IgnoreOptions::default()
-        });
+        let tool = ReadTool::new(Arc::new(FileStateTracker::new())).with_visibility(
+            PathVisibility::from_ignore_files(vec![".agentignore".parse().expect("file name")]),
+        );
         assert!(tool.description().contains("a .agentignore file excludes"));
         let src = tool.call(&fx.ctx, json!({"path": "src/lib.rs"})).await;
         assert!(
@@ -1640,10 +1637,8 @@ mod tests {
         let key = tool.call(&fx.ctx, json!({"path": "secrets/key.txt"})).await;
         assert!(key.is_ok_and(|result| !result.is_error));
 
-        let tool = ReadTool::new(Arc::new(FileStateTracker::new())).with_ignore(IgnoreOptions {
-            agent_ignore_file: None,
-            ..IgnoreOptions::default()
-        });
+        let tool = ReadTool::new(Arc::new(FileStateTracker::new()))
+            .with_visibility(PathVisibility::everything());
         assert!(!tool.description().contains("ignore"));
         let key = tool.call(&fx.ctx, json!({"path": "secrets/key.txt"})).await;
         assert!(key.is_ok_and(|result| !result.is_error));

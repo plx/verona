@@ -463,13 +463,10 @@ async fn agent_ignored_paths_are_refused_before_any_change() {
         b"patched\n"
     );
 
-    // Other options name another file or none.
-    let off = verona_tools_fs::ignore::IgnoreOptions {
-        agent_ignore_file: None,
-        ..verona_tools_fs::ignore::IgnoreOptions::default()
-    };
+    // Another filter can hide other files or none.
+    let off = verona_tools_fs::visibility::PathVisibility::everything();
     patch("*** Update File: secrets/key.txt\n@@\n-hunter2\n+rotated")
-        .apply_with_ignore(&env, &tracker, &off, |_, _| true)
+        .apply_with_visibility(&env, &tracker, &off, |_, _| true)
         .await
         .unwrap();
     assert_eq!(

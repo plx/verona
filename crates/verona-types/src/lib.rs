@@ -110,6 +110,9 @@ pub use fingerprint::McpDescriptionId;
 mod front_matter;
 pub use front_matter::{FrontMatter, UnclosedFrontMatter};
 
+mod ignore_file;
+pub use ignore_file::{IgnoreFileName, InvalidIgnoreFileName};
+
 mod index;
 pub use index::{BlockIndex, SummaryPartIndex};
 

@@ -5,8 +5,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Ownership
 
 - Owns the file tools, `FileStateTracker`, text decoding and encoding
-  (`crates/verona-tools-fs/src/text.rs`), ignore rules and `FileWatch`.
-  `verona-tools-patch` reuses them rather than copying them.
+  (`crates/verona-tools-fs/src/text.rs`), search rules, `PathVisibility`
+  and `FileWatch`. `verona-tools-patch` reuses them, never copies them.
 - File I/O goes through the call's `Environment` (`verona-exec`), never
   `std::fs` on a path the model gave. Only `glob`, `list` and `grep` walk
   host files, after `Environment::has_host_files`.
@@ -23,9 +23,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Refuse to edit a `lossy` decode. Match on a normalized view, splice into
   `Decoded.text` and write with `TextFormat::encode_verbatim` to preserve
   mixed line endings.
-- Never read or change a path the agent ignore file excludes. A tool that
-  takes a path calls `IgnoreOptions::refuse_agent_ignored` once it has
-  resolved it.
+- Only `crates/verona-tools-fs/src/visibility.rs` knows that ignore files
+  hide paths. A tool calls `PathVisibility::refuse` on each resolved path.
 - Use `WalkLimit` (`crates/verona-tools-fs/src/glob.rs`) for glob and list
   result counts and list depth. Accept positive counts that fit `usize` in
   new schemas and enforce the host ceiling when walking.
@@ -35,8 +34,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `strip_line_numbers` change together, every workspace path is shown with
   `Roots::display`, and a tool description states a limit with
   `ByteSize`'s exact `Display`.
-- A walk builds its walker with `IgnoreOptions::filtered_walk` and
-  `ToolContext::read_filter`. Walks, searches, images and PDFs run in
+- A walk starts with `PathVisibility::walk`, uses
+  `IgnoreOptions::filtered_walk` with `ToolContext::read_filter`, and counts
+  the hidden entries. Walks, searches, images and PDFs run in
   `spawn_blocking` and check cancellation. Today write and edit run
   `unified_diff` inline (#793).
 

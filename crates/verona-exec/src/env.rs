@@ -33,10 +33,13 @@
 //!   with [`EnvError::OutsideRoots`], before any I/O happens.
 //! - An empty path fails with [`EnvError::InvalidPath`]. Use `.` for the
 //!   primary root.
-//! - A backend whose file system has symbolic links also checks where a path
-//!   really leads. If following links takes an operation outside every root,
-//!   it fails with [`EnvError::EscapesRoots`]. This check guards against
-//!   mistakes. It is not a security boundary, which belongs to the sandbox.
+//! - A backend whose file system has symbolic links also checks every link on
+//!   the way ([`verona_types::links`]). If a link lies or leads outside every
+//!   root, the operation fails with [`EnvError::EscapesRoots`], even when the
+//!   path comes back in the end. Only a link to a root itself, or to a
+//!   directory above one, may lie outside: it is part of another name for
+//!   that root. This check guards against mistakes. It is not a security
+//!   boundary, which belongs to the sandbox.
 //! - [`Environment::read_link`] is the one exception to confinement: it
 //!   takes any absolute path, because following links can leave the roots
 //!   and come back, and a path policy that checks every link must read each
@@ -226,6 +229,15 @@ impl Roots {
         self.iter().any(|root| path.starts_with(root))
     }
 
+    /// The deepest root that holds an absolute, normalized path, or `None`
+    /// when no root does.
+    #[must_use]
+    pub fn deepest(&self, path: &Path) -> Option<&Path> {
+        self.iter()
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.components().count())
+    }
+
     /// A path as the model and the client see it.
     ///
     /// A path under the primary root is shown relative to it, with `/`
@@ -371,12 +383,13 @@ pub enum EnvError {
         /// The resolved path.
         path: PathBuf,
     },
-    /// Following symbolic links leads outside every root.
+    /// Following symbolic links leads outside every root, in the end or on
+    /// the way.
     #[error("`{}` leads to `{}`, outside the environment's roots", path.display(), target.display())]
     EscapesRoots {
         /// The resolved path.
         path: PathBuf,
-        /// Where following links leads.
+        /// The place outside the roots that following links leads to.
         target: PathBuf,
     },
     /// Nothing exists at the path.
@@ -686,6 +699,26 @@ mod tests {
         assert!(matches!(err, EnvError::InvalidPath { .. }));
         let err = Roots::new("relative").unwrap_err();
         assert!(matches!(err, EnvError::InvalidPath { .. }));
+    }
+
+    #[test]
+    fn the_deepest_root_holds_a_path() {
+        let roots = roots()
+            .with_additional(abs("/work/project/vendor"))
+            .unwrap();
+        for (path, root) in [
+            ("/work/project", Some("/work/project")),
+            ("/work/project/vendored", Some("/work/project")),
+            ("/work/project/vendor/x", Some("/work/project/vendor")),
+            ("/work/shared/x", Some("/work/shared")),
+            ("/work", None),
+        ] {
+            assert_eq!(
+                roots.deepest(&abs(path)),
+                root.map(abs).as_deref(),
+                "{path}"
+            );
+        }
     }
 
     #[test]

@@ -6,8 +6,11 @@ to `verona-exec`.
 - Every `Environment` (`LocalEnvironment`, `MountedEnvironment`) meets the
   backend contract in the module doc of `src/env.rs`, and a change to a rule
   changes that doc and its tests. A path is resolved lexically and checked
-  against the roots before any I/O. `EscapesRoots` guards against mistakes; the
-  security boundary is the sandbox. ([GLOSSARY.md](../../GLOSSARY.md#paths))
+  against the roots before any I/O. `confined` (`src/local.rs`) then follows it
+  with the shared walk and refuses a link on the way that lies or leads outside
+  the roots, not only a path that ends there. `EscapesRoots` guards against
+  mistakes; the security boundary is the sandbox.
+  ([GLOSSARY.md](../../GLOSSARY.md#paths))
 - `LocalEnvironment::locate` returns a `Located { resolved, real }`, and each
   caller names the field it uses: `metadata` reads `real`, and `remove_file`
   unlinks through `resolved`'s parent so that it removes a link, not its target.

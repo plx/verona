@@ -3,15 +3,16 @@
 //! Owned by #82: Glob and list tools.
 //!
 //! [`ListTool`] walks a directory to a capped depth with the shared ignore
-//! rules ([`IgnoreOptions`]) and reports each entry's path relative to the
-//! workspace root, in path order: a directory comes right before its
-//! contents, and siblings sort by name. Directories end in `/` and symbolic
-//! links in `@`; links are listed but not followed.
+//! rules ([`IgnoreOptions`] and [`PathVisibility`]) and reports each entry's
+//! path relative to the workspace root, in path order: a directory comes right
+//! before its contents, and siblings sort by name. Directories end in `/` and
+//! symbolic links in `@`; links are listed but not followed.
 //!
 //! When there are more entries than the entry cap allows, shallower entries
 //! are kept first, so a cut listing still shows the top of the tree. The
 //! result then ends with a notice naming the directories whose entries were
-//! left out, and how many each lost.
+//! left out, and how many each lost. Another notice says how many entries the
+//! model may not see, without names.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -28,10 +29,11 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::glob::{
-    WalkLimit, environment, parse_args, refuse_agent_ignored, resolve_dir, run_blocking,
+    WalkLimit, environment, excluded_schema, parse_args, resolve_dir, run_blocking,
     walk_errors_notice, walk_options,
 };
 use crate::ignore::IgnoreOptions;
+use crate::visibility::{PathVisibility, VisibleWalk};
 
 /// The most directories a truncation notice names.
 const MAX_NAMED_DIRS: usize = 8;
@@ -41,6 +43,8 @@ const MAX_NAMED_DIRS: usize = 8;
 pub struct ListConfig {
     /// The ignore rules applied unless a call sets `include_ignored`.
     pub ignore: IgnoreOptions,
+    /// Which paths the model may see, whatever a call sets.
+    pub visibility: PathVisibility,
     /// How many levels a call lists when it does not set `depth`.
     pub default_depth: usize,
     /// The most levels a call visits. Deeper requests are lowered to it.
@@ -59,6 +63,7 @@ impl Default for ListConfig {
     fn default() -> Self {
         Self {
             ignore: IgnoreOptions::default(),
+            visibility: PathVisibility::default(),
             default_depth: 2,
             max_depth: 10,
             default_limit: 200,
@@ -137,7 +142,8 @@ comes right before its contents. Directories end in `/` and symbolic links in `@
 deepest level are shown but not expanded.
 
 Hidden entries and entries excluded by .gitignore or .ignore files are skipped unless \
-`include_ignored` is true. Entries excluded by the agent ignore file are always skipped.
+`include_ignored` is true. Entries that you may not see are always left out, and a notice \
+says how many.
 
 At most `limit` entries are returned. When there are more, shallower entries are kept first and the \
 result names the directories whose entries were left out; list one of those directories to see them. \
@@ -199,11 +205,12 @@ impl Tool for ListTool {
                 },
                 "incomplete": {
                     "type": "boolean",
-                    "description": "Whether the walk stopped early, so `total` is a lower bound.",
+                    "description": "Whether the walk stopped early, so `total` and `excluded` are lower bounds.",
                 },
+                "excluded": excluded_schema(),
                 "depth": {"type": "integer", "description": "The depth listed."},
             },
-            "required": ["entries", "total", "truncated", "incomplete", "depth"],
+            "required": ["entries", "total", "truncated", "incomplete", "excluded", "depth"],
         }))
     }
 
@@ -220,12 +227,16 @@ impl Tool for ListTool {
         let path_arg = args.path.as_deref().unwrap_or(".");
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
         let ignore = walk_options(&self.config.ignore, args.include_ignored);
-        refuse_agent_ignored(env.as_ref(), &dir, path_arg, &ignore).await?;
+        let visible = self
+            .config
+            .visibility
+            .walk(env.as_ref(), &dir, path_arg)
+            .await?;
         ctx.check_cancelled()?;
 
         let scan = ListScan {
             read_filter: ctx.read_filter(),
-            dir: dir.clone(),
+            visible: visible.clone(),
             ignore,
             depth,
             max_scanned: self.config.max_scanned,
@@ -236,7 +247,12 @@ impl Tool for ListTool {
 
         let mut text = String::new();
         if listing.shown.is_empty() {
-            let _ = write!(text, "`{}` is empty.", env.roots().display(&dir));
+            let shown_dir = env.roots().display(&dir);
+            let _ = if walked.excluded == 0 {
+                write!(text, "`{shown_dir}` is empty.")
+            } else {
+                write!(text, "`{shown_dir}` has no entries to show.")
+            };
             if !args.include_ignored {
                 text.push_str(
                     " Hidden and ignored entries were skipped; set `include_ignored` to list them too.",
@@ -288,6 +304,9 @@ impl Tool for ListTool {
                 self.config.max_scanned,
             );
         }
+        if let Some(notice) = visible.notice(walked.excluded) {
+            let _ = write!(text, "\n\n[{notice}]");
+        }
         if let Some(notice) = walk_errors_notice(walked.errors, walked.first_error.as_deref()) {
             let _ = write!(text, "\n\n{notice}");
         }
@@ -297,6 +316,7 @@ impl Tool for ListTool {
             "total": listing.total,
             "truncated": truncated,
             "incomplete": walked.incomplete,
+            "excluded": walked.excluded,
             "depth": depth,
         })))
     }
@@ -338,7 +358,7 @@ struct Entry {
 /// One list walk, ready to run on a blocking thread.
 struct ListScan {
     read_filter: Option<std::sync::Arc<dyn verona_tools::context::ReadPathFilter>>,
-    dir: PathBuf,
+    visible: VisibleWalk,
     ignore: IgnoreOptions,
     depth: usize,
     max_scanned: usize,
@@ -351,6 +371,8 @@ struct Walked {
     entries: Vec<Entry>,
     /// Whether the walk stopped at the scan limit.
     incomplete: bool,
+    /// How many entries the walk left out because the model may not see them.
+    excluded: usize,
     /// How many errors the walk met.
     errors: usize,
     /// The first error's message.
@@ -359,7 +381,7 @@ struct Walked {
 
 impl ListScan {
     fn run(self, cancel: &CancellationToken) -> Result<Walked, ToolError> {
-        let mut builder = self.ignore.filtered_walk(&self.dir, self.read_filter);
+        let mut builder = self.ignore.filtered_walk(&self.visible, self.read_filter);
         builder
             .follow_links(false)
             .max_depth(Some(self.depth))
@@ -379,12 +401,14 @@ impl ListScan {
                 }
             };
             if entry.depth() == 0 {
+                walked.excluded += self.visible.hidden_in(&entry, Some(self.depth));
                 continue;
             }
             if walked.entries.len() >= self.max_scanned {
                 walked.incomplete = true;
                 break;
             }
+            walked.excluded += self.visible.hidden_in(&entry, Some(self.depth));
             let Some(file_type) = entry.file_type() else {
                 continue;
             };
@@ -461,7 +485,7 @@ fn select(dir: &Path, entries: Vec<Entry>, limit: usize) -> Listing {
 
 #[cfg(test)]
 mod tests {
-    use crate::glob::tests::{Workspace, context, hermetic};
+    use crate::glob::tests::{ONE_LEFT_OUT, Workspace, context, hermetic};
 
     use super::*;
 
@@ -516,6 +540,8 @@ mod tests {
                 "tests/one.rs",
                 "tests/three.rs",
                 "tests/two.rs",
+                "",
+                ONE_LEFT_OUT,
             ]
             .join("\n")
         );
@@ -523,6 +549,7 @@ mod tests {
         assert_eq!(structured["total"], 9);
         assert_eq!(structured["truncated"], false);
         assert_eq!(structured["depth"], 2);
+        assert_eq!(structured["excluded"], 1);
         assert_eq!(
             structured["entries"][1],
             json!({"path": "src", "kind": "dir", "depth": 1})
@@ -533,7 +560,10 @@ mod tests {
     async fn depth_limits_the_walk() {
         let repo = sample_repo();
         let result = list(repo.path(), json!({"depth": 1})).await;
-        assert_eq!(result.joined_text(), "Cargo.toml\nsrc/\ntests/");
+        assert_eq!(
+            result.joined_text(),
+            format!("Cargo.toml\nsrc/\ntests/\n\n{ONE_LEFT_OUT}")
+        );
         let result = list(repo.path(), json!({"path": "src", "depth": 5})).await;
         assert_eq!(
             result.joined_text(),
@@ -547,7 +577,9 @@ mod tests {
         let result = list(repo.path(), json!({"depth": 1, "include_ignored": true})).await;
         assert_eq!(
             result.joined_text(),
-            ".gitignore\n.veronaignore\nCargo.toml\ndebug.log\nsrc/\ntarget/\ntests/"
+            format!(
+                ".gitignore\n.veronaignore\nCargo.toml\ndebug.log\nsrc/\ntarget/\ntests/\n\n{ONE_LEFT_OUT}"
+            )
         );
     }
 
@@ -565,10 +597,12 @@ mod tests {
         assert!(!result.is_error);
         assert_eq!(
             result.joined_text(),
-            "Cargo.toml\nsrc/\nsrc/a-b.rs\nsrc/lib.rs\ntests/\n\n\
-             [Showing 5 of 11 entries; deeper entries were cut first. \
-             Not shown: 3 in src/, 3 in tests/. \
-             List a subdirectory or raise `limit` to see more.]"
+            format!(
+                "Cargo.toml\nsrc/\nsrc/a-b.rs\nsrc/lib.rs\ntests/\n\n\
+                 [Showing 5 of 11 entries; deeper entries were cut first. \
+                 Not shown: 3 in src/, 3 in tests/. \
+                 List a subdirectory or raise `limit` to see more.]\n\n{ONE_LEFT_OUT}"
+            )
         );
         let structured = result.structured.expect("structured");
         assert_eq!(structured["total"], 11);
@@ -602,8 +636,10 @@ mod tests {
             .expect("runs");
         assert_eq!(
             result.joined_text(),
-            "Cargo.toml\nsrc/\n\n[Stopped after visiting 2 entries, so the listing is incomplete. \
-             List a subdirectory or lower `depth`.]"
+            format!(
+                "Cargo.toml\nsrc/\n\n[Stopped after visiting 2 entries, so the listing is incomplete. \
+                 List a subdirectory or lower `depth`.]\n\n{ONE_LEFT_OUT}"
+            )
         );
         assert_eq!(result.structured.expect("structured")["incomplete"], true);
     }
@@ -618,6 +654,70 @@ mod tests {
         let text = result.joined_text();
         assert!(text.contains("\nlink@\n"), "{text}");
         assert!(!text.contains("link/"), "{text}");
+    }
+
+    /// The count covers each directory the listing goes into, and only those.
+    #[tokio::test]
+    async fn a_listing_counts_the_hidden_entries_and_names_none() {
+        let repo = sample_repo();
+        repo.write("src/.veronaignore", "*.key\n");
+        repo.write("src/one.key", "x");
+        repo.write("src/two.key", "x");
+        repo.write("src/tools/three.key", "x");
+        for (depth, excluded) in [(1, 1), (2, 3), (3, 4)] {
+            let result = list(repo.path(), json!({"depth": depth})).await;
+            let text = result.joined_text();
+            for hidden in ["secrets", ".key"] {
+                assert!(!text.contains(hidden), "{text}");
+            }
+            let structured = result.structured.expect("structured");
+            assert_eq!(structured["excluded"], excluded, "depth {depth}");
+        }
+
+        repo.write("vault/.veronaignore", "*\n");
+        repo.write("vault/key", "x");
+        let args = json!({"path": "vault", "include_ignored": true});
+        assert_eq!(
+            list(repo.path(), args).await.joined_text(),
+            "`vault` has no entries to show.\n\n\
+             [Left out 2 entries that a .veronaignore file excludes.]"
+        );
+    }
+
+    /// A listing through a link shows nothing that the link's other names
+    /// hide.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_listing_through_a_chain_of_links_hides_what_each_name_hides() {
+        use std::os::unix::fs::symlink;
+
+        let repo = Workspace::new();
+        repo.write(".veronaignore", "vault/private/\n");
+        repo.write("pub/private/x", "x\n");
+        repo.write("pub/open", "x\n");
+        symlink("pub", repo.path().join("vault")).expect("link");
+        symlink("vault", repo.path().join("a")).expect("link");
+        for path in ["vault", "a"] {
+            let result = list(repo.path(), json!({"path": path})).await;
+            assert_eq!(
+                result.joined_text(),
+                format!("{path}/open\n\n{ONE_LEFT_OUT}")
+            );
+        }
+        let result = list(repo.path(), json!({"path": "a/private"})).await;
+        assert!(
+            result.joined_text().starts_with(
+                "Permission denied: `a/private` follows symbolic links through a path"
+            ),
+            "{}",
+            result.joined_text()
+        );
+
+        // A link that leads to a hidden file is listed by its own name, and
+        // not followed.
+        symlink("vault/private/x", repo.path().join("alias")).expect("link");
+        let result = list(repo.path(), json!({"depth": 1})).await;
+        assert_eq!(result.joined_text(), "a@\nalias@\npub/\nvault@");
     }
 
     #[tokio::test]

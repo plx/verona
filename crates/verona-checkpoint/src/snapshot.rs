@@ -17,7 +17,7 @@ use std::{
 };
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use verona_types::layout::GIT_MARKER;
+use verona_types::{IgnoreFileName, layout::GIT_MARKER};
 
 pub use error::{CheckpointError, CheckpointPathError, TreeError};
 
@@ -164,6 +164,7 @@ pub struct GitCheckpoints {
     root: PathBuf,
     database: PathBuf,
     limit: u64,
+    ignore_files: Vec<IgnoreFileName>,
 }
 
 impl GitCheckpoints {
@@ -193,6 +194,7 @@ impl GitCheckpoints {
             root,
             database,
             limit: DEFAULT_UNTRACKED_LIMIT,
+            ignore_files: vec![IgnoreFileName::default()],
         })
     }
 
@@ -200,6 +202,21 @@ impl GitCheckpoints {
     #[must_use]
     pub const fn with_untracked_limit(mut self, bytes: u64) -> Self {
         self.limit = bytes;
+        self
+    }
+
+    /// Leave out what the ignore files with these names at the workspace root
+    /// exclude, instead of what `.veronaignore` does. A path is left out when
+    /// any one of them excludes it, even when it is tracked.
+    ///
+    /// The names can change between a capture and its restore. A restore
+    /// leaves alone what these exclude and what the ones named at capture
+    /// excluded. It stops before any change when a captured file is excluded
+    /// now. `verona_config::ignore_files::checkpoints` reads the names from
+    /// the settings.
+    #[must_use]
+    pub fn with_ignore_files(mut self, names: Vec<IgnoreFileName>) -> Self {
+        self.ignore_files = names;
         self
     }
 }
