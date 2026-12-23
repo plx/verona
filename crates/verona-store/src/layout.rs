@@ -49,7 +49,7 @@ use crate::journal::{
     Appended, Journal, JournalError, NewEvent, Seq, SqliteJournal, StoredEvent, WithinAppend,
 };
 use crate::objects::FsObjectStore;
-use crate::schema::StoreOptions;
+use crate::schema::{self, StoreOptions};
 
 /// The directory, inside a project directory, that holds session databases.
 pub const SESSIONS_DIR: &str = "sessions";
@@ -330,8 +330,10 @@ impl ProjectStore {
         journal
     }
 
-    /// The journal of one session if its database exists. Unlike
-    /// [`ProjectStore::session`], this never creates a file.
+    /// The journal of one session if it was ever created. Unlike
+    /// [`ProjectStore::session`], this never creates a file. Nor does it
+    /// migrate one that another process may have just created, which could
+    /// make that process's own migration fail.
     fn existing_session(
         &self,
         session: &SessionId,
@@ -339,16 +341,22 @@ impl ProjectStore {
         if let Some(journal) = self.open_sessions().get(session) {
             return Ok(Some(Arc::clone(journal)));
         }
-        if self.session_path(session).is_file() {
-            self.session(session).map(Some)
-        } else {
-            Ok(None)
+        let path = self.session_path(session);
+        if !path.is_file() || schema::open_if_created(&path, &self.options)?.is_none() {
+            return Ok(None);
         }
+        self.session(session).map(Some)
     }
 
     /// Every session with a database in the project, ordered by ID. Reads
     /// the directory, not the databases. Files whose names are not session
     /// databases are skipped.
+    ///
+    /// A database can be one that an interrupted creation left, or that
+    /// another process is still creating. Open each one with
+    /// [`SqliteJournal::open_if_created`] or
+    /// [`projections::open_if_created`](crate::projections::open_if_created),
+    /// and pass over it if they return `None`.
     ///
     /// # Errors
     ///
@@ -357,8 +365,8 @@ impl ProjectStore {
         Self::session_ids_in(&self.dir)
     }
 
-    /// Lists session database IDs in an existing project without opening a
-    /// writer or initializing the project's catalog or object store.
+    /// As [`ProjectStore::session_ids`], in an existing project, without
+    /// opening a writer or initializing the project's catalog or object store.
     ///
     /// # Errors
     ///
@@ -445,11 +453,12 @@ impl ProjectStore {
     /// Returns [`LayoutError`] if the sessions directory or a journal cannot
     /// be read, or the catalog cannot be written.
     pub fn rebuild_catalog(&self) -> Result<(), LayoutError> {
-        let sessions = self
-            .session_ids()?
-            .into_iter()
-            .map(|id| Ok((id, session_file(&id), self.session(&id)?)))
-            .collect::<Result<Vec<_>, JournalError>>()?;
+        let mut sessions = Vec::new();
+        for id in self.session_ids()? {
+            if let Some(journal) = self.existing_session(&id)? {
+                sessions.push((id, session_file(&id), journal));
+            }
+        }
         let sources = sessions.iter().map(|(id, file, journal)| CatalogSource {
             session_id: *id,
             file,

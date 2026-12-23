@@ -48,7 +48,7 @@ use verona_protocol::{
 use verona_store::{
     journal::{Journal, SqliteJournal},
     layout::ProjectStore,
-    projections::{open_read_only, session_creation},
+    projections::{ProjectionError, open_if_created, session_creation},
     schema::StoreOptions,
     sessions::SessionLease,
 };
@@ -427,10 +427,20 @@ impl Engine {
                 let _start = FileLock::new(file);
                 let mut existing = None;
                 for session in store.session_ids().map_err(storage)? {
-                    let db =
-                        open_read_only(&store.session_path(&session), &StoreOptions::default())
-                            .map_err(storage)?;
-                    let row = session_creation(&db, &session).map_err(storage)?;
+                    let unreadable = |error: ProjectionError| {
+                        let error = ErrorChain::new(&error);
+                        ErrorInfo::new(
+                            ErrorKind::Storage,
+                            format!("reading session {session}: {error}"),
+                        )
+                    };
+                    let path = store.session_path(&session);
+                    let Some(db) =
+                        open_if_created(&path, &StoreOptions::default()).map_err(unreadable)?
+                    else {
+                        continue;
+                    };
+                    let row = session_creation(&db, &session).map_err(unreadable)?;
                     if row
                         .map(|r| r.to_raw())
                         .transpose()

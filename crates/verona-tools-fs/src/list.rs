@@ -30,7 +30,7 @@ use verona_tools::tool::Tool;
 
 use crate::glob::{
     WalkLimit, environment, excluded_schema, incomplete_schema, parse_args, resolve_dir,
-    run_blocking, walk_errors_notice, walk_options,
+    run_blocking, unless_cancelled, walk_errors_notice, walk_options,
 };
 use crate::ignore::IgnoreOptions;
 use crate::visibility::{PathVisibility, VisibleWalk};
@@ -224,11 +224,8 @@ impl Tool for ListTool {
         let path_arg = args.path.as_deref().unwrap_or(".");
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
         let ignore = walk_options(&self.config.ignore, args.include_ignored);
-        let visible = self
-            .config
-            .visibility
-            .walk(env.as_ref(), &dir, path_arg)
-            .await?;
+        let filter = &self.config.visibility;
+        let visible = unless_cancelled(ctx, filter.walk(env.as_ref(), &dir, path_arg)).await?;
         ctx.check_cancelled()?;
 
         let scan = ListScan {
@@ -239,7 +236,7 @@ impl Tool for ListTool {
             max_scanned: self.config.max_scanned,
         };
         let cancel = ctx.cancellation().clone();
-        let walked = run_blocking(move || scan.run(&cancel)).await?;
+        let walked = unless_cancelled(ctx, run_blocking(move || scan.run(&cancel))).await?;
         let listing = select(&dir, walked.entries, limit);
 
         let mut text = String::new();
@@ -382,14 +379,17 @@ struct Walked {
 
 impl ListScan {
     fn run(self, cancel: &CancellationToken) -> Result<Walked, ToolError> {
-        let mut builder = self.ignore.filtered_walk(&self.visible, self.read_filter);
-        builder
-            .follow_links(false)
-            .max_depth(Some(self.depth))
-            .sort_by_file_name(Ord::cmp);
+        let walk = self
+            .ignore
+            .filtered_walk(&self.visible, self.read_filter, |builder| {
+                builder
+                    .follow_links(false)
+                    .max_depth(Some(self.depth))
+                    .sort_by_file_name(Ord::cmp);
+            })?;
 
         let mut walked = Walked::default();
-        for entry in builder.build() {
+        for entry in walk {
             if cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }

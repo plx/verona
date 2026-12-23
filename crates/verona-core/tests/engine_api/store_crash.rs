@@ -26,8 +26,9 @@
 //!   errors.
 //! - A stop during `COMMIT`, or inside `FsObjectStore::put`. The store's
 //!   `interrupted_large_write_can_be_reopened_and_retried` covers the second.
-//! - A stop while a session file is created, a schema is migrated or a bundle
-//!   is imported.
+//! - A stop while a bundle is imported. The CLI's
+//!   `commands_pass_over_a_session_whose_creation_was_killed` covers a stop
+//!   while a session's file is created and migrated.
 //! - Two writers at once, and the writer lease.
 //! - The order in which the engine's other publishers store an object and
 //!   commit its reference. The killed process shows only that the objects of

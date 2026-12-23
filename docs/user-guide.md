@@ -511,6 +511,8 @@ Engine clients reopen a session with `resume_session`. The engine acquires its w
 
 The next model request includes an answer for each call in an interrupted round, including siblings that never started. Recovery itself makes no tool calls or provider requests. A new user message continues the session.
 
+A process that is killed while it creates a session can leave a file in the project's `sessions` directory that holds no session yet. `verona run`, `verona usage`, `verona sessions list` and `verona inspect` pass over it, unless you select it with `--session`. The session had accepted nothing, so nothing is lost. Verona leaves the file in place, because another process may be creating a session there at that moment. If one of these commands looks through the sessions and cannot read a file for another reason, such as damage, it stops and names the session.
+
 ## Find and resume a session
 
 `verona sessions` lists sessions in the current project, most recently used first. Use `-C DIR` to choose a project. Listing and showing a session work offline with read-only storage access.
@@ -839,6 +841,16 @@ file is an ordinary write under the usual permission rules. List
 
 `.gitignore` and `.ignore` rules only keep files out of `glob`, `list` and
 `grep` results. The agent can still read or edit such a file by name.
+
+These tools never open an ignore file that is not a regular file or a link to
+one, because a named pipe in its place would keep them waiting. This also holds
+for `.gitignore`, `.ignore` and Git's `info/exclude`, except that one of these
+counts as empty when it is a directory or a link to `/dev/null`. When a tool
+comes to a file that it does not open, it leaves out everything in the directory
+and ends with the notice shown above. When the file is in the directory it
+starts in or above that, the call fails and names the file. With
+`include_ignored`, `glob` and `list` do not need the files that hold only search
+rules.
 
 This is a guardrail against careless reads and edits by Verona's own tools,
 not a sandbox. The shell tool and the commands it runs can still reach
