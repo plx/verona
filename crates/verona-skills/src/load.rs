@@ -152,33 +152,48 @@ impl Tool for LoadSkill {
     }
 }
 
+/// Why a skill's bundled file could not be resolved. The model reads the
+/// message, so its text is part of the tool's behavior.
+#[derive(Debug, thiserror::Error)]
+pub enum ResourceError {
+    /// The path is empty or absolute, starts with `.` or has a `..` component.
+    #[error("skill resources require a relative filename without parent components")]
+    Relative,
+    /// The package, its boundary or the file is missing or cannot be read.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// The package's directory is no longer the one in the frozen catalog.
+    #[error("the skill package moved outside its frozen location")]
+    Moved,
+    /// The path leads to a directory or out of the package.
+    #[error("the skill resource must be a regular file inside its package")]
+    NotInside,
+}
+
 /// Resolve a skill-relative filename to a canonical regular file inside its frozen
 /// physical package and discovery boundary. The normal read tool still applies its
 /// own path, permission, resource and format limits to the resolved file.
 ///
 /// # Errors
 /// Rejects invalid paths, missing files and links that leave the package.
-pub fn resolve_resource(skill: &Available, relative: &Path) -> Result<PathBuf, String> {
+pub fn resolve_resource(skill: &Available, relative: &Path) -> Result<PathBuf, ResourceError> {
     if relative.as_os_str().is_empty()
         || relative
             .components()
             .any(|c| !matches!(c, Component::Normal(_)))
     {
-        return Err("skill resources require a relative filename without parent components".into());
+        return Err(ResourceError::Relative);
     }
-    let text = |err: io::Error| err.to_string();
-    let package = PathBoundary::resolve(&skill.package_root).map_err(text)?;
-    let boundary = PathBoundary::resolve(&skill.boundary).map_err(text)?;
-    let location = boundary.locate(package.path()).map_err(text)?;
+    let package = PathBoundary::resolve(&skill.package_root)?;
+    let boundary = PathBoundary::resolve(&skill.boundary)?;
+    let location = boundary.locate(package.path())?;
     if package.path() != skill.package_root || !matches!(location, Located::Inside(_)) {
-        return Err("the skill package moved outside its frozen location".into());
+        return Err(ResourceError::Moved);
     }
     let file = package.path().join(relative);
-    match package.locate(&file).map_err(text)? {
+    match package.locate(&file)? {
         Located::Inside(file) if file.is_file() => Ok(file),
-        Located::Inside(_) | Located::Outside(_) => {
-            Err("the skill resource must be a regular file inside its package".into())
-        }
-        Located::Missing(err) => Err(err.to_string()),
+        Located::Inside(_) | Located::Outside(_) => Err(ResourceError::NotInside),
+        Located::Missing(err) => Err(err.into()),
     }
 }

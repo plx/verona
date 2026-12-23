@@ -51,6 +51,10 @@ Shared terms, including [scope](../../GLOSSARY.md#session-data-model) and
   `*` matches everything; one made of letters, digits, `_`, `-`, spaces,
   `,` and `|` lists exact tool names; anything else is a regex
   (`Selector`, `crates/verona-hooks/src/config/claude.rs`).
-- **Errors**: `Handler::run` returns `Result<Outcome, String>` and
-  `Registry::register` returns `Result<(), &'static str>`; #790 gives this
-  crate typed errors.
+- **Errors** (`crates/verona-hooks/src/error.rs` and
+  `crates/verona-hooks/src/config/error.rs`): a failed run is a
+  `HandlerError`, a decision that does not apply at its point an
+  `OutcomeError`, a handler that cannot be built a `SetupError`, and one that
+  the registry refuses a `RegisterError`. `config::load` returns a
+  `HookSettingsError`, which holds a `HookEntryError` for one native handler
+  or a `ClaudeSettingsError` for a Claude settings file.

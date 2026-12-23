@@ -287,7 +287,7 @@ struct Pause {
 
 #[async_trait]
 impl Handler for Pause {
-    async fn run(&self, _: &Request) -> Result<Outcome, String> {
+    async fn run(&self, _: &Request) -> Result<Outcome, HandlerError> {
         if !self.first.swap(true, std::sync::atomic::Ordering::SeqCst) {
             self.started.notify_one();
             self.done.notified().await;

@@ -7,12 +7,14 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use serde_json::json;
 use verona_model::{
+    entry::{CapabilityAction, ContextEntry, EntryBase, EntryBody, Retention},
     id::{IdGen, ObjectRef, SystemIdGen},
+    refs::EventRef,
     tree::EntryTree,
 };
 use verona_skills::{
     load::{Activation, LoadSkill, ResourceUriError, parse_resource_uri, resource_uri},
-    scope::ScopedSkill,
+    scope::{ScopedSkill, ScopedSkillError},
     skill::{SkillName, SkillNameError},
     snapshot::{Available, Inclusion, Snapshot},
 };
@@ -123,6 +125,47 @@ fn lookups_find_a_skill_by_any_equivalent_spelling() {
                 .expect("a new activation");
         assert_eq!(scoped.skill.name.as_str(), stored);
     }
+}
+
+/// The model reads these texts as the enter tool's refusal (#790).
+#[test]
+fn a_scoped_skill_is_refused_with_its_name_if_it_is_unknown_or_active() {
+    let catalog = catalog();
+    let mut tree = EntryTree::new(SystemIdGen.next_id());
+    let root = tree.root();
+    let loaded = ContextEntry {
+        base: EntryBase {
+            id: SystemIdGen.next_id(),
+            epoch_id: tree.epoch_id(),
+            parent: None,
+            retention: Retention::Region,
+            derived_from: vec![],
+            defined_by: EventRef {
+                session_id: SystemIdGen.next_id(),
+                event_id: SystemIdGen.next_id(),
+            },
+        },
+        body: EntryBody::Capability {
+            capability_ref: ObjectRef::of("café".as_bytes()),
+            action: CapabilityAction::Add,
+        },
+    };
+    let path = tree.extend(&root, vec![loaded]).expect("extend path");
+    let refusal =
+        |sent| ScopedSkill::resolve(&catalog, &path, &name(sent), SystemIdGen.next_id()).err();
+    let active = refusal("cafe\u{301}").expect("the skill is active");
+    assert_eq!(active, ScopedSkillError::Active(name("café")));
+    assert_eq!(
+        active.to_string(),
+        r#"Skill "café" is already active outside the proposed scope."#
+    );
+    let unknown = refusal("other").expect("no such skill");
+    assert_eq!(unknown, ScopedSkillError::Unknown(name("other")));
+    assert_eq!(
+        unknown.to_string(),
+        r#"unknown skill "other" in the frozen catalog"#
+    );
+    assert_eq!(refusal("guide"), None);
 }
 
 #[test]

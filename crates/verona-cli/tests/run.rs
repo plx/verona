@@ -26,6 +26,9 @@ mod git;
 #[path = "run/hooks.rs"]
 mod hooks;
 #[cfg(unix)]
+#[path = "run/interrupted_creation.rs"]
+mod interrupted_creation;
+#[cfg(unix)]
 #[path = "run/login_environment.rs"]
 mod login_environment;
 #[path = "run/lsp_symbols.rs"]

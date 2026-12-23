@@ -356,7 +356,13 @@ async fn validation_ignores_untrusted_settings_and_reports_invalid_granted_comma
         .unwrap();
     assert!(!error.status.success());
     let report = String::from_utf8_lossy(&error.stderr);
-    assert!(report.contains("local Claude hooks"), "{report}");
+    assert!(
+        report.contains(
+            "cannot import local Claude hooks: invalid hook at \
+             `hooks.PreToolUse[0].hooks[0]`: invalid command or unsupported condition or option"
+        ),
+        "{report}"
+    );
     assert!(!report.contains("private-label"));
     let doctor = f
         .subcommand("http://127.0.0.1:1", "doctor")
