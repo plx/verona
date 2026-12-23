@@ -87,6 +87,20 @@ fn a_byte_order_mark_is_not_part_of_an_imported_body() {
 }
 
 #[test]
+fn front_matter_that_never_closes_is_refused_not_read_as_the_body() {
+    // As a body it would import the command and drop its restriction.
+    let source = "---\ndisallowed-tools: Bash\nReview the diff.";
+    let err = command(Path::new("review.md"), source, &Sources::default()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ClaudeImportError::Format(CommandError::Delimiter("closing"))
+        ),
+        "{err}"
+    );
+}
+
+#[test]
 fn indexed_missing_named_and_escaped_placeholders() {
     let cmd = command(Path::new("show.md"), "---\narguments: first second\n---\n$0/$ARGUMENTS[0]/$first/$second/$2/\\$0/\\\\$0/\\$unknown", &Sources::default()).unwrap().value;
     assert_eq!(

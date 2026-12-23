@@ -21,6 +21,9 @@ use std::path::{Component, Path, PathBuf};
 /// A path without `.` components, and without a `..` that a component before
 /// it could absorb.
 ///
+/// Its text has no extra separators either, so a pattern can match it as it is
+/// written.
+///
 /// It may be relative. A relative path keeps the `..` components it starts
 /// with, and one that folds away completely, such as `a/..`, is empty.
 ///
@@ -108,12 +111,18 @@ mod tests {
             ("", ""),
         ];
         for (input, expected) in table {
-            assert_eq!(
-                NormalizedPath::new(input).into_path_buf(),
-                PathBuf::from(expected),
-                "{input}"
-            );
+            let normalized = NormalizedPath::new(input);
+            assert_eq!(normalized.as_path(), Path::new(expected), "{input}");
+            assert_spelled_in_full(&normalized);
         }
+    }
+
+    /// Checks the text of the path, which the matcher holds against its
+    /// patterns. `Path`'s own equality and `components` skip a `.` and a
+    /// repeated separator inside a path, and a separator at its end.
+    fn assert_spelled_in_full(path: &NormalizedPath) {
+        let respelled: PathBuf = path.as_path().components().collect();
+        assert_eq!(path.as_path().as_os_str(), respelled.as_os_str());
     }
 
     /// Relative and absolute paths that are mostly `.`, `..` and repeated
@@ -152,6 +161,7 @@ mod tests {
                     }
                 }
             }
+            assert_spelled_in_full(&normalized);
             prop_assert_eq!(normalized.as_path().has_root(), path.has_root());
             prop_assert_eq!(NormalizedPath::new(&normalized), normalized);
         }
