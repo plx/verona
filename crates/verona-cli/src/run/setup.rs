@@ -1,4 +1,4 @@
-//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294, #1329).
+//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294, #1329, #1353).
 
 use crate::{
     args::{self, LoggingArgs, RunArgs},
@@ -35,6 +35,7 @@ use verona_model::{
     id::SessionId,
     session::{ProjectBasis, SessionProjectAssigned},
 };
+use verona_permissions::rule::RuleSet;
 use verona_prompt::{
     registry::TemplateRegistry,
     system::{
@@ -234,6 +235,8 @@ pub(super) struct Checkout {
     project: ProjectIdentity,
     config: verona_config::load::Config,
     host: verona_config::load::Config,
+    /// The permission rules, which compile with the session's directories.
+    rules: RuleSet,
 }
 
 impl Checkout {
@@ -260,6 +263,10 @@ impl Checkout {
         let project = ProjectIdentity::resolve(&cwd)?;
         let (mut config, host) = settings::load(&cwd, &layout, &args.config)?;
         crate::trust::before_run(&cwd, &layout, &mut config, &host, &args)?;
+        // Trust decides which of the checkout's rules count, so this follows
+        // the answer.
+        let rules =
+            settings::validate_permissions(&config, &host, &cwd, settings::permission_home())?;
         Ok(Self {
             launch,
             args,
@@ -271,6 +278,7 @@ impl Checkout {
             project,
             config,
             host,
+            rules,
         })
     }
 
@@ -492,6 +500,7 @@ fn assemble(
                 project,
                 config,
                 host,
+                rules,
                 ..
             },
         paths,
@@ -546,6 +555,7 @@ fn assemble(
         diagnostics,
         visibility,
         secrets,
+        rules,
         ..permission_settings(&config, &host, &cwd, &layout)?
     };
     let mut builder = EngineBuilder::new(store, assignment, setup);
@@ -613,7 +623,6 @@ fn permission_settings(
 ) -> Result<SchedulerConfig> {
     Ok(SchedulerConfig {
         approval_shadow: verona_core::decisions::shadow::Config::local_rules(host)?,
-        rules: settings::rules(config)?,
         skill_grants: verona_skills::grants::Policy::from_config(
             config,
             &settings::config_root(cwd),

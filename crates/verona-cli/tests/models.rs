@@ -292,6 +292,72 @@ fn invalid_chat_roots_name_the_host_key_and_keep_values_private() {
     }
 }
 
+/// A value with the right type that breaks another rule is named like one with
+/// the wrong type: by its key and its place (#791).
+#[test]
+fn an_unusable_chat_entry_is_named_with_its_location() {
+    let p = Project::new();
+    let file = p.root.join("home/config/config.toml");
+    let good = "[chat_completions.good]\nbase_url='http://localhost/v1'\n";
+    for (entry, line, key, reason) in [
+        (
+            "[chat_completions.openai]\nbase_url='http://localhost/v1'\n",
+            3,
+            "chat_completions.openai",
+            "reserved provider name",
+        ),
+        (
+            "[chat_completions.'my lab']\nbase_url='http://localhost/v1'\n",
+            3,
+            "chat_completions.\"my lab\"",
+            "invalid Chat Completions provider name",
+        ),
+        (
+            "[chat_completions.lab]\nbase_url='http://localhost/v1'\n\
+             headers={cookie='private'}\n",
+            5,
+            "chat_completions.lab.headers",
+            "invalid or reserved Chat Completions header",
+        ),
+        (
+            "[chat_completions.lab]\nbase_url='http://localhost/v1'\n\
+             [chat_completions.lab.models.'a:b']\ncontext_window=4096\n",
+            5,
+            "chat_completions.lab.models.\"a:b\"",
+            "missing output_limit",
+        ),
+        (
+            "[chat_completions.lab]\nbase_url='http://localhost/v1'\n\
+             [chat_completions.lab.models.small]\ncontext_window=8\noutput_limit=9\n",
+            5,
+            "chat_completions.lab.models.small",
+            "invalid model id or token limits",
+        ),
+    ] {
+        fs::write(&file, format!("{good}{entry}")).unwrap();
+        let failure = json(&mut p.models(&["resolve", "main"]), 1);
+        let error = failure["error"].as_str().unwrap();
+        assert!(
+            error.starts_with(&format!("{}:{line}:", file.display())),
+            "{error}"
+        );
+        assert!(
+            error.ends_with(&format!(" (user layer): key `{key}`: {reason}")),
+            "{error}"
+        );
+        assert!(!error.contains("private"), "{error}");
+    }
+    // A `-c` argument holds the whole entry, so its text stays out.
+    fs::remove_file(&file).unwrap();
+    let entry = "chat_completions.lab={base_url='http://localhost/v1',headers={cookie='private'}}";
+    let failure = json(&mut p.models(&["resolve", "main", "-c", entry]), 1);
+    assert_eq!(
+        failure["error"],
+        "command-line overrides (flags layer): key `chat_completions.lab.headers`: \
+         invalid or reserved Chat Completions header"
+    );
+}
+
 #[test]
 fn both_available_transports_follow_priority_and_skip_an_invalid_endpoint() {
     let project = Project::new();

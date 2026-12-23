@@ -324,6 +324,10 @@ impl RateLimits {
         } else {
             queued = true;
             match deadline {
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a timeout's error says only that it passed, which WaitExpired says with its length"
+                )]
                 Some(at) => tokio::time::timeout_at(at, entry.queue.lock())
                     .await
                     .map_err(|_| expired())?,

@@ -23,7 +23,9 @@ to `verona-checkpoint`.
 - On failure `Workspace::capture` returns `None`, so drift is unknown
   (spec 8.7). `Evidence::capture_error` exposes the cause and
   `Checkpoints::observe` (`crates/verona-core/src/checkpoints.rs`) logs a
-  warning. `Snapshot.skipped` stores non-UTF-8 names as `{"bytes":"<hex>"}`.
+  warning. If `changed_paths` or `skipped_paths` returns `None`,
+  `Evidence::paths_error` has the cause and `Checkpoints::rewind` logs one.
+  `Snapshot.skipped` stores non-UTF-8 names as `{"bytes":"<hex>"}`.
   Skipped names stay exact, because `restore_files` protects them.
   ([spec](../../docs/spec/data-model.md))
 - `git::inspect` (`src/git.rs`) returns `Ok(None)` only if discovery finds

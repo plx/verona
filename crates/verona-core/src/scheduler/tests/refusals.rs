@@ -136,6 +136,33 @@ async fn a_permission_rule_still_denies_permission() {
     assert!(trace.seen.lock().unwrap().is_empty());
 }
 
+/// The CLI checks its configured rules before a session starts (#1353). The
+/// scheduler still compiles them for each turn's calls, along with rules that
+/// came later, such as a remembered approval.
+#[tokio::test]
+async fn a_rule_that_cannot_be_used_ends_the_run_before_any_call_starts() {
+    let trace = Arc::new(Timeline::default());
+    let script = Script::new().turn(Turn::new().tool_call("a", "probe", json!({})).tool_call(
+        "b",
+        "change",
+        json!({}),
+    ));
+    let mut agent = agent(script, probes(&trace), None);
+    agent
+        .scheduler
+        .rules
+        .push(Layer::User, Rule::deny(ToolSelector::glob("{a")));
+    let error = agent.run().await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            LoopError::Schedule(ScheduleError::Rules(MatcherError::InvalidGlob { .. }))
+        ),
+        "{error:?}"
+    );
+    assert!(trace.seen.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn call_tool_arguments_sent_as_a_string_run_the_target_with_the_object() {
     let trace = Arc::new(Timeline::default());

@@ -14,7 +14,7 @@ Tables merge recursively by key. For other values, including arrays, the value f
 
 ## Stored provider credentials
 
-If a `credentials` setting has the wrong type, `verona config validate` reports the key and source without printing the rejected value. `verona doctor` does the same for `credentials`, `chat_completions` and `hooks`.
+If a `credentials` setting has the wrong type, `verona config validate` reports the key and source without printing the rejected value. `verona doctor` does the same for `credentials`, `chat_completions`, `hooks` and `instructions`.
 
 Run `verona credentials add openai` to enter a key at a hidden terminal prompt. The command also accepts a key from piped standard input. Use `verona credentials list` to see provider names and `verona credentials remove openai` to delete an entry. A credential name has 1 to 120 ASCII letters, digits, dots, underscores or hyphens and starts with a letter or digit; `add`, `remove` and `login` reject any other name as a usage error, and a provider whose name breaks the rule, such as `openai/compat`, never reads a stored credential or OAuth grant. An explicit override, an environment variable, a configured file and a configured helper take precedence over the stored credential, in that order.
 
@@ -255,9 +255,11 @@ collector's final address too.
 An invalid `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` or `GEMINI_BASE_URL`
 makes that provider unavailable. Verona can still choose the next provider
 in the role's priority order. Run `verona models resolve main --explain`
-to see which variable failed. An invalid `chat_completions.<name>.base_url`
-is a host configuration error. `verona config validate` identifies the key.
-These diagnostics omit the supplied URL.
+to see which variable failed. A `chat_completions` entry that Verona cannot
+use, for example because of its `base_url`, a reserved header or a model's
+limits, is a host configuration error. `verona config validate` and `verona
+doctor` name the key and where it is set. These diagnostics omit the supplied
+URL and header values.
 
 ### Host-only sections
 
@@ -529,9 +531,26 @@ Both `verona config validate` and `verona doctor` compile the active
 permission rules and check their examples. They use the working directory
 selected with `-C` and the same home directory as a session. An untrusted
 checkout cannot add an allowance. For an invalid glob or a failed example,
-`config validate` identifies the rule. `doctor` reports a failed
-`permissions` check without printing rule values and continues its other
-checks. Neither command runs the example calls.
+`config validate` names the rule and where its list is set. `doctor` reports
+a failed `permissions` check without printing rule values and continues its
+other checks. Neither command runs the example calls.
+
+`verona run` and `verona sessions resume` make the same check and stop with
+the same error before they send a model request. `verona serve` checks the
+rules when a client first opens a session. If one can't be used, the server
+keeps running but refuses to start or resume a session until you correct the
+rule. After a session has opened, the server keeps the rules that it loaded,
+so restart it to use a changed file. A rule in your user configuration stops
+the sessions of every project, and one in a checkout stops only the sessions
+there.
+
+```text
+checking permissions.rules[1] from /home/me/.config/verona/config.toml:3:1 (user layer): rule 1 of the user rules has an invalid glob `{a`: error parsing glob '{a': unclosed alternate group; missing '}' (maybe escape '{' with '[{]'?)
+```
+
+The number in brackets is the entry's place in its list, counting from 0. The
+line is the one where the list starts. The number after `rule` counts the
+rules that Verona uses from the whole layer, so the two can differ.
 
 A field that Verona does not know is an error anywhere in a rule, including
 its argument patterns and its examples. If Verona ignored a misspelled

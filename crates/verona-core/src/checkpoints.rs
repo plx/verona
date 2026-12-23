@@ -111,14 +111,14 @@ impl Observation<'_> {
 // A backend may attach arbitrary paths or command output to its error.
 // Preserve typed distinctions without interpreting or printing that text.
 #[derive(verona_log::Loggable)]
-enum CaptureFailure {
+enum EvidenceFailure {
     Io(std::io::ErrorKind),
     ObjectStore,
     Encoding,
     Snapshot,
 }
 
-impl From<&EvidenceError> for CaptureFailure {
+impl From<&EvidenceError> for EvidenceFailure {
     fn from(error: &EvidenceError) -> Self {
         match error {
             EvidenceError::Files(files) => files.into(),
@@ -129,7 +129,7 @@ impl From<&EvidenceError> for CaptureFailure {
     }
 }
 
-impl From<&CheckpointError> for CaptureFailure {
+impl From<&CheckpointError> for EvidenceFailure {
     fn from(error: &CheckpointError) -> Self {
         match error {
             CheckpointError::Workspace(io)
@@ -210,7 +210,7 @@ impl<S: CheckpointStore> Checkpoints<S> {
             // The journal records only that the reference is missing.
             verona_log::warn!("workspace capture failed; recording no workspace reference";
                 operation = public!("capture", "Fixed workspace operation"),
-                failure = CaptureFailure::from(error));
+                failure = EvidenceFailure::from(error));
         }
         Observation {
             cache,
@@ -286,6 +286,12 @@ impl<S: CheckpointStore> Checkpoints<S> {
             &observation.evidence,
             &session.env().ids.as_ref(),
         )?;
+        if let Some(error) = observation.evidence.paths_error() {
+            // The notice in the journal says less, and never why.
+            verona_log::warn!("workspace paths unavailable; leaving them out of the rewind notice";
+                operation = public!("compare", "Fixed workspace operation"),
+                failure = EvidenceFailure::from(error));
+        }
         if let Some(bytes) = notice {
             session.put(&MediaType::JSON, &bytes)?;
         }

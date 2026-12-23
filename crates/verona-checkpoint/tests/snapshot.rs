@@ -17,19 +17,19 @@ use std::{
 use proptest::prelude::*;
 use tempfile::{TempDir, tempdir};
 use verona_checkpoint::{
-    journal::Evidence,
+    journal::{Evidence, EvidenceError},
     snapshot::{
         CheckpointError, CheckpointPath, CheckpointStore, DEFAULT_UNTRACKED_LIMIT, GitCheckpoints,
         Snapshot,
     },
 };
 use verona_model::{
-    id::{IdGen, SequentialIdGen},
+    id::{IdGen, ObjectRef, SequentialIdGen},
     refs::EventRef,
-    workspace::{Workspace, WorkspaceHistory},
+    workspace::{Workspace, WorkspaceHistory, WorkspaceRef},
 };
-use verona_store::objects::MemoryObjectStore;
-use verona_types::{IgnoreFileName, NormalizedPath, error::ErrorChain};
+use verona_store::objects::{MemoryObjectStore, ObjectError, ObjectStore};
+use verona_types::{IgnoreFileName, MediaType, NormalizedPath, error::ErrorChain};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let result = Command::new("git")
@@ -600,6 +600,49 @@ fn a_failed_capture_keeps_its_cause_and_records_nothing() {
     assert!(objects.is_empty());
 }
 
+/// `Workspace` can say only that the paths are missing, so the host asks for
+/// the cause (#791).
+#[test]
+fn a_missing_path_list_keeps_the_first_cause() {
+    let ids = SequentialIdGen::new();
+    let objects = MemoryObjectStore::new();
+    let history = WorkspaceHistory::default();
+    let evidence = || Evidence::new(&Unavailable, &objects, &history, ids.next_id());
+    let names = objects
+        .put(&MediaType::JSON, br#"["large.bin"]"#)
+        .unwrap()
+        .meta
+        .object_ref();
+    let absent = ObjectRef::of(b"absent");
+
+    let read = evidence();
+    assert_eq!(read.skipped_paths(names), Some(vec!["large.bin".into()]));
+    assert!(read.paths_error().is_none());
+
+    assert_eq!(read.skipped_paths(absent), None);
+    let error = read.paths_error().expect("missing object");
+    assert!(
+        matches!(error, EvidenceError::Read(ObjectError::NotFound(_))),
+        "{error:?}"
+    );
+
+    let compared = evidence();
+    let unrecorded = WorkspaceRef {
+        id: ids.next_id(),
+        kind: "git_tree".into(),
+        reference: "tree".into(),
+        skipped_ref: None,
+        taken_at: EventRef {
+            session_id: ids.next_id(),
+            event_id: ids.next_id(),
+        },
+    };
+    assert_eq!(compared.changed_paths(&unrecorded, &unrecorded), None);
+    assert_eq!(compared.skipped_paths(absent), None);
+    let error = compared.paths_error().expect("missing descriptor");
+    assert!(matches!(error, EvidenceError::Unavailable), "{error:?}");
+}
+
 // macOS file systems reject names that are not UTF-8.
 #[cfg(target_os = "linux")]
 mod non_utf8 {
@@ -610,13 +653,12 @@ mod non_utf8 {
     use verona_model::{
         apply::{Event, Payload, apply_event},
         epoch::{Epoch, EpochReason},
-        id::{EventId, ObjectRef, Seq, SessionId},
+        id::{EventId, Seq, SessionId},
         refs::{ActorRef, Timestamp},
         session::SessionCreated,
         state::SessionState,
-        workspace::{WorkspaceRef, WorkspaceRefRecorded},
+        workspace::WorkspaceRefRecorded,
     };
-    use verona_store::objects::ObjectStore;
 
     use super::*;
 
