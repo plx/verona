@@ -14,7 +14,7 @@ mod telemetry;
 
 const REVIEW: &str = "---\ndescription: Review one branch\nrole: reviewer\ncapabilities: [guide]\ntool_grants: [change]\nresult_contract: {type: object, required: [passed], properties: {passed: {type: boolean}}}\n---\nReview {{ args[0] }}.";
 
-fn registry(definitions: &[(&str, &str)]) -> Registry {
+pub(super) fn registry(definitions: &[(&str, &str)]) -> Registry {
     let mut registry = Registry::new();
     for (name, source) in definitions {
         let path = PathBuf::from(format!("{name}.md"));

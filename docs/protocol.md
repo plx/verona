@@ -26,7 +26,7 @@ Message `content` is an ordered array of `text`, `image`, `attachment` and `atta
 
 To find out whether an engine accepts `attachment_path`, offer `attachment_paths` in `initialize`. An engine that accepts the part, including its `lines`, lists the capability in its reply. An earlier engine ignores the capability and rejects the part, so send an `attachment` reference instead. The capability changes nothing else on the connection. A `message_received` event can contain `attachment_path` parts submitted by another client, such as an ACP editor, whether or not your connection offered the capability.
 
-Each command uses the Rust command fields below as named parameters, with `command_id` in the parameters and the command type in the method name. Supported methods include `session/start_session`, `session/resume_session`, `session/send_message`, `session/invoke_command`, `session/set_control`, `session/interrupt` and the two negotiated methods `session/answer_approval` and `session/answer_question`. An RPC `id` correlates a single reply. Reuse the original `command_id` when retrying a command whose reply was lost. If the host fails unexpectedly while applying a command, the request and every retry waiting on the same `command_id` are rejected with an `internal` error. A command rejection carries the correlated engine rejection in `error.data`. Match replies by RPC ID when multiple requests are outstanding. The host keeps processing events and approvals while another command waits for an idle boundary.
+Each command uses the Rust command fields below as named parameters, with `command_id` in the parameters and the command type in the method name. Supported methods include `session/start_session`, `session/resume_session`, `session/send_message`, `session/invoke_command`, `session/set_control`, `session/interrupt` and the two negotiated methods `session/answer_approval` and `session/answer_question`. An RPC `id` correlates a single reply. Reuse the original `command_id` when retrying a command whose reply was lost. If the host fails unexpectedly while applying a command, the request and every retry waiting on the same `command_id` are rejected with an `internal` error. A command rejection carries the correlated engine rejection in `error.data`. Match replies by RPC ID when multiple requests are outstanding. The host keeps processing events and approvals while another command waits for an idle boundary. [Order of commands](#order-of-commands) says which commands wait for each other.
 
 | Server notification | Parameters |
 | --- | --- |
@@ -47,6 +47,22 @@ To answer a pending permission request, send `session/answer_approval` with `com
 Approvals reach a client only from the active writer. With `pending_approvals` negotiated, each `session/approvals` notification replaces the session's list of pending requests, and an empty list withdraws them. A Rust host watches the same list with `SessionHandle::approvals`. The durable event stream has no approval events, so a replay or a closed writer shows no requests or answers. It shows only their effect on each call: `tool_call_started` follows the settled approval, and a denied call ends with `tool_call_finished` whose `status` is `{"kind":"denied"}`.
 
 The inbound frame limit is 16 MiB. Invalid JSON receives a parse error. Invalid UTF-8 or an oversized frame receives an error and closes the connection. JSON-RPC notifications omit the request ID and receive no reply. A batch returns one array of replies, while server events are separate frames. Requests in a batch apply in order, so a request can name the session that an earlier `session/start_session` or `session/resume_session` in the same batch opened. The host keeps serving other frames and events while a session opens, for example while the first open starts configured MCP servers. Name that session in a separate frame only after its open reply arrives. A `session/subscribe` takes effect before the host reads the next frame, so you can send a command for that session without waiting for the subscribe reply. The exception is a subscribe that follows an open in its batch, because it waits for that open. Other subscriptions keep delivering while the host reads the journal. [JSON-RPC 2.0 specification](https://www.jsonrpc.org/specification)
+
+### Order of commands
+
+A session takes the commands from all its clients in the order that the host receives them. Requests in one batch and in separate frames follow the same rules, so you can send several commands without waiting for the replies. For example, if you set plan mode and then send a message, the turn always starts in plan mode.
+
+| Command | When it applies |
+| --- | --- |
+| `session/send_message`, `session/invoke_command`, `session/set_control` | After every earlier command for the session is applied or rejected. |
+| `session/answer_approval`, `session/answer_question` | At once. |
+| `session/interrupt` | At once while a turn runs. While no turn runs, after every earlier command, so it stops the turn that an earlier message starts. If none of them starts a turn, the interrupt is rejected. |
+
+Answers and interrupts go first because an earlier command can wait for the running turn. A local command with a result contract waits until that turn ends, and later messages and controls wait behind it. An interrupt stops only the running turn. It can pass any earlier command that is not applied yet, even a short text message, and a message or a local command that it passes can then start the next turn. To prevent that, wait for the reply to the earlier command before you interrupt.
+
+A rejected command does not stop the ones after it. If a later command is only correct after an earlier one succeeds, wait for the earlier reply before you send it. A repeated `command_id` gives the first result, and it does not wait if that command is already applied. Commands for different sessions do not wait for each other.
+
+Opening a session is not part of this order. A `session/resume_session` for a session that is already open does not wait for its commands. A batch that opens a session holds back its later requests until the open finishes, but not the frames after the batch. Wait for the batch's reply before you send more commands to a session that those later requests name.
 
 ## Rust client commands
 

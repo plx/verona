@@ -23,6 +23,14 @@ conversions to the client protocol.
   every waiter.
   ([spec 3.2](../../docs/spec/data-model.md#32-event-envelope),
   [spec 8.1](../../docs/spec/data-model.md#81-a-small-internal-primitive))
+- Input and controls apply in the order that clients submitted them.
+  `SessionHandle::submit_once` and `send_interruptible_prompt` take a
+  [`Place`](src/api/engine/order.rs) before their first await, and hold it
+  until the command is applied or rejected. A new command waits for its place
+  unless a running turn can wait for it, as for an answer or an interrupt. One
+  that waits there can deadlock behind a command that waits for the turn
+  (`an_answer_and_an_interrupt_pass_commands_that_wait_for_the_turn`).
+  ([protocol reference](../../docs/protocol.md#order-of-commands))
 - Nothing is sent before it is frozen and journaled. `prepare` stores the
   request bytes, source map, model config and transformations as objects and
   commits `invocation.prepared`, dispatch intent is committed before the
