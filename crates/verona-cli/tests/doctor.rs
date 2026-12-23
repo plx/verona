@@ -332,6 +332,104 @@ fn config_errors_report_location_and_independent_storage_failures_with_json_exit
     assert_eq!(check(&checks, "storage.state")["status"], "ok");
 }
 
+/// Each check that a malformed setting fails says which setting it is and where
+/// it is set, and never shows its value (#791).
+#[test]
+fn a_malformed_setting_is_named_with_its_location_and_without_its_value() {
+    let hook = "{name='a',type='command',point='before_tool',command='private-sentinel'";
+    for (name, setting, message) in [
+        (
+            "credentials",
+            "credentials.anthropic.env='private-sentinel'".to_owned(),
+            "key `credentials.anthropic.env`: invalid credential source settings",
+        ),
+        (
+            "transport.chat_completions",
+            "chat_completions.lab.base_url='https://user:private-sentinel@example.invalid'"
+                .to_owned(),
+            "key `chat_completions.lab.base_url`: invalid chat_completions host settings",
+        ),
+        (
+            "hooks",
+            format!("hooks.handlers=[{hook},timeout_secs=0}}]"),
+            "key `hooks.handlers`: invalid value, expected a whole number of seconds",
+        ),
+        (
+            "hooks",
+            format!("hooks.handlers=[{hook}}}]"),
+            "key `hooks.handlers`: missing field `timeout_secs`",
+        ),
+    ] {
+        let setup = Setup::new();
+        let fails = |command: &mut Command, source: &str, layer: &str| {
+            let checks = report(command.env("ANTHROPIC_API_KEY", "fixture"), 1);
+            let row = check(&checks, name);
+            assert_eq!(row["status"], "failed", "{row}");
+            assert!(row["fix"].is_string(), "{row}");
+            let shown = row["message"].as_str().unwrap();
+            assert!(shown.contains(source), "{shown}");
+            assert!(
+                shown.contains(&format!(" ({layer} layer): {message}")),
+                "{shown}"
+            );
+            let all = format!("{checks:?}");
+            assert!(!all.contains("private-sentinel"), "{all}");
+        };
+        fails(
+            setup.doctor().args(["-c", &setting]),
+            "command-line overrides",
+            "flags",
+        );
+        setup.user_file(&format!("# The user's settings\n{setting}\n"));
+        fails(&mut setup.doctor(), "config.toml:2:", "user");
+    }
+}
+
+/// A section that is no table stops the configuration from loading, and the
+/// switch for Claude imports is read before the hooks (#791).
+#[test]
+fn a_setting_that_stops_loading_is_named_with_its_location() {
+    for (name, setting, at_fault) in [
+        ("config", "hooks='private-sentinel'", ("hooks", 1)),
+        (
+            "hooks",
+            "instructions.sources.claude='private-sentinel'",
+            ("instructions.sources.claude", 22),
+        ),
+    ] {
+        let (key, column) = at_fault;
+        let setup = Setup::new();
+        setup.user_file(&format!("# The user's settings\n{setting}\n"));
+        let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+        let file = setup.root.join("store/config/config.toml");
+        assert_eq!(
+            check(&checks, name)["message"],
+            format!(
+                "Invalid value for {key} at {}:2:{column} (user layer).",
+                file.display()
+            )
+        );
+        assert!(!format!("{checks:?}").contains("private-sentinel"));
+    }
+}
+
+#[test]
+fn an_invalid_base_url_variable_is_named_with_the_rule_that_it_breaks() {
+    let setup = Setup::new();
+    let mut doctor = setup.doctor();
+    doctor.env("ANTHROPIC_API_KEY", "fixture").env(
+        "ANTHROPIC_BASE_URL",
+        "https://user:private-sentinel@example.invalid",
+    );
+    let checks = report(&mut doctor, 1);
+    assert_eq!(
+        check(&checks, "transport.anthropic")["message"],
+        "invalid anthropic transport settings: invalid endpoint in ANTHROPIC_BASE_URL: \
+         endpoint must not include a user name or password"
+    );
+    assert!(!format!("{checks:?}").contains("private-sentinel"));
+}
+
 #[test]
 fn offline_permission_rules_report_failures_without_values_and_keep_checking() {
     for (user, project, error) in permission_rules::CASES {
@@ -1288,6 +1386,10 @@ fn session_end_hooks_are_a_warning_and_invalid_hook_settings_still_fail() {
     let failures: Vec<_> = checks.iter().filter(|c| c["name"] == "hooks").collect();
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert_eq!(failures[0]["status"], "failed");
+    assert_eq!(
+        failures[0]["message"],
+        "invalid hook settings: failure_policy only applies to before_tool"
+    );
 }
 
 #[test]

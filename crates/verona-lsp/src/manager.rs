@@ -9,6 +9,7 @@ use thiserror::Error;
 use tokio::time::timeout;
 use url::Url;
 use verona_exec::process::{self, CommandSpec, ProcessError};
+use verona_permissions::paths::{self, PathViolation};
 
 use crate::client::{Client, ClientError, ClientOptions};
 use crate::registry::{Definition, Registry, RegistryError, locate};
@@ -19,6 +20,10 @@ pub enum ManagerError {
     /// No server handles this file under the configured roots.
     #[error("no managed language server for {}", .0.display())]
     Unmanaged(PathBuf),
+    /// Where a file path leads could not be found out, so nor could whether a
+    /// server handles it (#791).
+    #[error(transparent)]
+    Path(#[from] PathViolation),
     /// Failed to resolve a host filesystem path or execute an installer.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -232,8 +237,7 @@ impl Manager {
         if !path.is_absolute() {
             return Err(ManagerError::Unmanaged(path.to_owned()));
         }
-        let (real, _) = verona_permissions::paths::resolve(path)
-            .map_err(|_| ManagerError::Unmanaged(path.to_owned()))?;
+        let (real, _) = paths::resolve(path)?;
         let root = self
             .roots
             .iter()

@@ -380,9 +380,9 @@ builtin_sections! {
 /// every rejected value of these sections out of its errors, because a missing
 /// brace can turn the whole section into one string.
 ///
-/// [`MCP`], [`HOOKS`] and [`CHAT_COMPLETIONS`] have such a table too, and their
-/// owners keep its values out of errors themselves.
-pub(crate) const FREE_FORM: &[SectionSpec] = &[ROLES, PROVIDERS, DECISION, LSP];
+/// [`MCP`] and [`CHAT_COMPLETIONS`] have such a table too, and their owners
+/// keep its values out of errors themselves.
+pub(crate) const FREE_FORM: &[SectionSpec] = &[ROLES, PROVIDERS, DECISION, LSP, HOOKS];
 
 /// `permissions.default_mode`, the permission mode a session starts in.
 /// The engine and the command line both read it.

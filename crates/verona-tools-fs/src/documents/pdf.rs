@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use lopdf::{Document, LoadOptions, ObjectId};
 use verona_tools::result::{ToolContent, ToolError};
-use verona_types::{ByteSize, MediaType};
+use verona_types::{ByteSize, MediaType, error::ErrorChain};
 
 use super::{MAX_INPUT_BYTES, View, selected};
 
@@ -16,6 +16,12 @@ const PAGE_LIMIT: usize = 100;
 const MAX_DECODED_STREAM_BYTES: usize = 16 * 1024 * 1024;
 /// The most bytes of text [`extract_pdf_text`] returns.
 const MAX_TEXT_BYTES: usize = 100 * 1024;
+
+/// The error for a step that `lopdf` could not do. Its message often says only
+/// which step failed, and one of its causes says why.
+fn failed(what: &str, error: &lopdf::Error) -> ToolError {
+    ToolError::failed(format!("{what}: {}", ErrorChain::new(error)))
+}
 
 /// The error for a PDF over [`MAX_INPUT_BYTES`].
 fn too_large() -> ToolError {
@@ -30,7 +36,7 @@ fn load(bytes: &[u8]) -> Result<(Document, Vec<ObjectId>), ToolError> {
         bytes,
         LoadOptions::with_max_decompressed_size(MAX_DECODED_STREAM_BYTES),
     )
-    .map_err(|e| ToolError::failed(format!("Cannot read PDF: {e}")))?;
+    .map_err(|e| failed("Cannot read PDF", &e))?;
     if doc.is_encrypted() {
         return Err(ToolError::failed("Cannot read an encrypted PDF"));
     }
@@ -51,13 +57,13 @@ fn load(bytes: &[u8]) -> Result<(Document, Vec<ObjectId>), ToolError> {
             }
             let dict = doc
                 .get_dictionary(current)
-                .map_err(|e| ToolError::failed(format!("Invalid PDF page: {e}")))?;
+                .map_err(|e| failed("Invalid PDF page", &e))?;
             let Ok(parent) = dict.get(b"Parent") else {
                 break;
             };
             current = parent
                 .as_reference()
-                .map_err(|e| ToolError::failed(format!("Invalid PDF parent: {e}")))?;
+                .map_err(|e| failed("Invalid PDF parent", &e))?;
         }
         checked.extend(path);
     }
@@ -106,8 +112,8 @@ pub(super) fn read(
 /// Returns an error on oversized, malformed or encrypted PDF input.
 pub fn pdf_page_count(data: &str) -> Result<usize, ToolError> {
     let bytes = inline_bytes(data)?;
-    let info = Document::load_metadata_mem(&bytes)
-        .map_err(|e| ToolError::failed(format!("Invalid PDF metadata: {e}")))?;
+    let info =
+        Document::load_metadata_mem(&bytes).map_err(|e| failed("Invalid PDF metadata", &e))?;
     if info.encrypted || info.page_count == 0 {
         return Err(ToolError::failed(
             "PDF must be unencrypted and contain at least one page",
@@ -171,7 +177,7 @@ pub fn pdf_text_matches(
     for page in 1..=count {
         let part = doc
             .extract_text_with_limit(&[page], MAX_DECODED_STREAM_BYTES)
-            .map_err(|e| ToolError::failed(format!("Cannot extract PDF page {page}: {e}")))?;
+            .map_err(|e| failed(&format!("Cannot extract PDF page {page}"), &e))?;
         if matches(&part) {
             return Ok(true);
         }
@@ -196,6 +202,15 @@ mod tests {
         assert!(displayed.contains("PDF text truncated"));
         assert!(!displayed.contains("second page text"));
         assert!(pdf_text_matches(&bytes, |text| text.contains("second page text")).unwrap());
+    }
+
+    #[test]
+    fn an_unreadable_pdf_says_why() {
+        const WHY: &str = "couldn't parse input: invalid file header";
+        let error = pdf_text_matches(b"not a PDF", |_| false).unwrap_err();
+        assert_eq!(error.to_string(), format!("Cannot read PDF: {WHY}"));
+        let error = pdf_page_count(&BASE64_STANDARD.encode("not a PDF")).unwrap_err();
+        assert_eq!(error.to_string(), format!("Invalid PDF metadata: {WHY}"));
     }
 
     #[test]

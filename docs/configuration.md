@@ -14,11 +14,11 @@ Tables merge recursively by key. For other values, including arrays, the value f
 
 ## Stored provider credentials
 
-If a `credentials` setting has the wrong type, `verona config validate` reports the key and source without printing the rejected value.
+If a `credentials` setting has the wrong type, `verona config validate` reports the key and source without printing the rejected value. `verona doctor` does the same for `credentials`, `chat_completions` and `hooks`.
 
 Run `verona credentials add openai` to enter a key at a hidden terminal prompt. The command also accepts a key from piped standard input. Use `verona credentials list` to see provider names and `verona credentials remove openai` to delete an entry. A credential name has 1 to 120 ASCII letters, digits, dots, underscores or hyphens and starts with a letter or digit; `add`, `remove` and `login` reject any other name as a usage error, and a provider whose name breaks the rule, such as `openai/compat`, never reads a stored credential or OAuth grant. An explicit override, an environment variable, a configured file and a configured helper take precedence over the stored credential, in that order.
 
-Each Verona home selects its store when you first add a credential. macOS uses Keychain Services. Linux uses Secret Service. On a headless Linux host without a session bus or an available Secret Service, Verona reports that it saved the credential in a private file. That directory uses mode `0700` and its records use mode `0600`. The home keeps using its selected backend when reopened.
+Each Verona home selects its store when you first add a credential. macOS uses Keychain Services. Linux uses Secret Service. On a headless Linux host without a session bus or an available Secret Service, Verona reports that it saved the credential in a private file. That directory uses mode `0700` and its records use mode `0600`. If the Secret Service is there but fails, for example because the session bus closes the connection, the command fails and selects no store. The home keeps using its selected backend when reopened.
 
 A Rust host that supplies an API key or bearer token directly must use a
 nonblank `verona_types::secret::Secret`. For an Anthropic proxy that adds
