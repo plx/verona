@@ -11,6 +11,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `crates/verona-tools-fs/src/visibility.rs`). `GitCheckpoints::select`
   reads the ignore files from `with_ignore_files` only at the checkout root,
   on purpose: what a snapshot excludes decides what a restore leaves alone.
+- Match an ignore file with `IgnorePatterns`
+  (`crates/verona-config/src/ignore_patterns.rs`), as the file tools do, so
+  that both follow one rule for case.
 
 ## Rules
 

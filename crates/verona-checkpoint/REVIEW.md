@@ -14,7 +14,9 @@ to `verona-checkpoint`.
   checkpoint database stays outside the workspace
   (`GitCheckpoints::open`). ([README](README.md))
 - `restore_files` checks every object and obstruction before it deletes
-  anything, and never removes a skipped or excluded file. A path joins the
+  anything, and never removes a skipped or excluded file. It leaves alone a
+  captured file that is excluded now only because case is ignored, so that a
+  checkpoint from before #1339 still restores. A path joins the
   workspace root only as a `CheckpointPath`: normal components only, and no
   `.git`. `tree::relative` makes one from Git's names, and a stored
   `Snapshot.skipped` runs the same check when it is read.
