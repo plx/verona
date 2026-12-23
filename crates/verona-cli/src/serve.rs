@@ -177,7 +177,7 @@ struct Failure<E> {
     error: E,
 }
 
-impl<T: Clone, E: Clone> BuildCell<T, E> {
+impl<T: Clone + Send + 'static, E: Clone> BuildCell<T, E> {
     fn new() -> Self {
         Self {
             value: RwLock::new(None),
@@ -230,7 +230,15 @@ impl<T: Clone, E: Clone> BuildCell<T, E> {
         }
         match build(value).await {
             Ok(value) => {
-                *self.value.write().unwrap_or_else(PoisonError::into_inner) = Some(value.clone());
+                let replaced = self
+                    .value
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .replace(value.clone());
+                if replaced.is_some() {
+                    // Dropping an engine closes its databases, which blocks.
+                    tokio::task::spawn_blocking(move || drop(replaced));
+                }
                 Ok(value)
             }
             Err(error) => {
@@ -387,11 +395,14 @@ mod tests {
     use futures::poll;
     use std::{
         pin::pin,
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
     use tokio::sync::watch;
 
-    impl<T: Clone, E: Clone> BuildCell<T, E> {
+    impl<T: Clone + Send + 'static, E: Clone> BuildCell<T, E> {
         /// For callers that every value and every error suits.
         async fn any<F: Future<Output = Result<T, E>>>(
             &self,
@@ -501,5 +512,28 @@ mod tests {
             assert_eq!(cell.get(), Some(2));
             assert_eq!(runs.load(Ordering::SeqCst), 2);
         }
+    }
+
+    /// Sends the thread that drops it.
+    struct Dropped(tokio::sync::mpsc::UnboundedSender<std::thread::ThreadId>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.send(std::thread::current().id()).expect("receiver");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replaced_value_is_dropped_on_a_blocking_thread() {
+        let (first, mut dropped) = tokio::sync::mpsc::unbounded_channel();
+        let (second, _kept) = tokio::sync::mpsc::unbounded_channel();
+        let cell = BuildCell::<_, ()>::new();
+        for sender in [first, second] {
+            let build = |_| std::future::ready(Ok(Arc::new(Dropped(sender))));
+            let opened = cell.get_or_build(|_| std::future::ready(false), |()| true, build);
+            assert!(opened.await.is_ok());
+        }
+        assert_ne!(dropped.recv().await, Some(std::thread::current().id()));
+        assert!(dropped.recv().await.is_none());
     }
 }

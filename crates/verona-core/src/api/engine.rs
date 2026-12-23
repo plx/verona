@@ -269,8 +269,18 @@ impl EngineBuilder {
     /// in `previous` keeps its setup, and so do the children that it starts.
     /// This engine returns the handle of such a session instead of opening the
     /// session again. [`Engine::suspend`] on either one stops both.
+    ///
+    /// This engine also uses the [`telemetry`](Self::telemetry) exporter of
+    /// `previous`, if it has one. The last session of `previous` would
+    /// otherwise shut its exporter down, which can wait for the collector.
+    ///
+    /// Call this on a blocking thread, because it can close the exporter that
+    /// this builder does not use.
     #[must_use]
-    pub fn build_replacing(self, previous: &Engine) -> Engine {
+    pub fn build_replacing(mut self, previous: &Engine) -> Engine {
+        if let Some(exporter) = &previous.builder.telemetry {
+            self.telemetry = Some(exporter.clone());
+        }
         Engine {
             builder: Arc::new(self),
             sessions: previous.sessions.clone(),

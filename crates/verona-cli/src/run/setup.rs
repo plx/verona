@@ -155,11 +155,14 @@ impl ServerEngine {
             .await
             .map_err(|error| ServerError::setup(&error))?;
         let builder = builder.interactive_approvals();
+        let engine = match previous {
+            Some(previous) => blocking(move || Ok(builder.build_replacing(&previous.engine)))
+                .await
+                .map_err(|error| ServerError::setup(&error))?,
+            None => builder.build(),
+        };
         Ok(Self {
-            engine: match previous {
-                Some(previous) => builder.build_replacing(&previous.engine),
-                None => builder.build(),
-            },
+            engine,
             resumes: resumes.map(Arc::new),
         })
     }
@@ -704,8 +707,8 @@ fn trace_sessions(builder: EngineBuilder, logging: &LoggingArgs) -> Result<Engin
 }
 
 /// The redactor of the log subscriber this process installed. A process can
-/// install only one, and `verona serve` builds its engine again after a
-/// failed build, so a later build adds its credentials to this list instead.
+/// install only one, and `verona serve` can build its engine more than once,
+/// so a later build adds its credentials to this list instead.
 static LOG_REDACTOR: Mutex<Option<Arc<SecretList>>> = Mutex::new(None);
 
 fn provider_logging(
@@ -753,8 +756,8 @@ fn process_logging(
 }
 
 /// Adds `problem` to the ones this process has logged and says whether it is
-/// new. `verona serve` builds its engine again after a failed build, so a
-/// startup warning checks here before it repeats itself.
+/// new. `verona serve` can build its engine more than once, so a startup
+/// warning checks here before it repeats itself.
 fn first_report<T: PartialEq>(reported: &Mutex<Vec<T>>, problem: T) -> bool {
     let mut reported = reported.lock().unwrap_or_else(PoisonError::into_inner);
     let first = !reported.contains(&problem);
