@@ -19,6 +19,10 @@ const HANDOFF: &str = "Internal notes about the test results.";
 const NARRATION: &str = "I will check the file.";
 
 fn engine(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engine {
+    builder(f, provider, config).build()
+}
+
+fn builder(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> EngineBuilder {
     let store =
         ProjectStore::open(f.root.join("data"), Arc::new(ModelIndexer)).expect("open project");
     std::fs::write(f.root.join("notes"), "sample").expect("write sample file");
@@ -73,7 +77,6 @@ fn engine(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engin
     )
     .config(settings)
     .roles(RoleProviders::new(catalog))
-    .build()
 }
 
 fn limit(count: usize) -> LoopConfig {
@@ -285,6 +288,53 @@ async fn a_real_continuation_returns_its_structured_reply() {
     assert_eq!(result.status, ChildStatus::Completed);
     assert_eq!(result.text, "42");
     assert_eq!(result.structured_output, Some(json!(42)));
+    provider.assert_finished();
+}
+
+#[tokio::test]
+async fn a_root_contract_reaches_no_new_child_and_an_old_child_keeps_its_own() {
+    let f = Fixture::new();
+    let contract = OutputContract::new(json!({"type":"integer"}));
+    // Before #1292 the contract was part of the setup, so a child got it.
+    let provider = ScriptedProvider::new(Script::new().turn(Turn::new().text("1")));
+    let config = limit(3).with_output_contract(contract.clone());
+    let engine = engine(&f, &provider, config);
+    let parent = engine.open(start()).await.unwrap();
+    let old = engine
+        .spawn_child(&parent, SystemIdGen.next_id(), "count results")
+        .await
+        .unwrap();
+    assert_eq!(old.join().await.unwrap().structured_output, Some(json!(1)));
+    let old_id = old.handle().id();
+    drop((old, parent, engine));
+
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().text("plain"))
+            .turn(Turn::new().text("2"))
+            .turn(Turn::new().text("plain")),
+    );
+    let engine = builder(&f, &provider, limit(3))
+        .output_contract(Some(contract))
+        .build();
+    let resume = Command::ResumeSession { session: old_id };
+    let old = engine
+        .open(ClientCommand::new("resume", resume))
+        .await
+        .unwrap();
+    old.submit(message(&old)).await.unwrap();
+    let run = old.wait_idle().await.unwrap().unwrap();
+    assert_eq!(run.structured_output, Some(json!(2)));
+
+    let parent = engine.open(start()).await.unwrap();
+    let new = engine
+        .spawn_child(&parent, SystemIdGen.next_id(), "describe results")
+        .await
+        .unwrap();
+    let result = new.join().await.unwrap();
+    assert_eq!(result.status, ChildStatus::Completed);
+    assert_eq!(result.text, "plain");
+    assert_eq!(result.structured_output, None);
     provider.assert_finished();
 }
 

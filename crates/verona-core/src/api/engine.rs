@@ -17,6 +17,7 @@ use crate::{
     roles::RoleProviders,
     scheduler::SchedulerConfig,
     session::{EventDraft, Session, SessionEnv},
+    structured::OutputContract,
 };
 use futures::FutureExt;
 use order::Place;
@@ -93,6 +94,7 @@ pub struct EngineBuilder {
     roles: Option<RoleProviders>,
     interactive: bool,
     archive: bool,
+    output_contract: Option<OutputContract>,
 }
 
 impl EngineBuilder {
@@ -120,6 +122,7 @@ impl EngineBuilder {
             roles: None,
             interactive: false,
             archive: false,
+            output_contract: None,
             child_limits: ChildLimits::default(),
             child_profiles: None,
         }
@@ -184,6 +187,18 @@ impl EngineBuilder {
     #[must_use]
     pub fn roles(mut self, providers: RoleProviders) -> Self {
         self.roles = Some(providers);
+        self
+    }
+
+    /// Requires a validated JSON value at the end of each turn of a new root
+    /// session. A child answers its parent, so neither it nor its children get
+    /// the contract. A resumed session keeps what it recorded (#1292).
+    ///
+    /// By contrast, a contract in the [`LoopConfig`](crate::loop::LoopConfig)
+    /// of the setup applies to every new session, children included.
+    #[must_use]
+    pub fn output_contract(mut self, contract: Option<OutputContract>) -> Self {
+        self.output_contract = contract;
         self
     }
 
@@ -538,6 +553,11 @@ impl Engine {
             ));
         }
         let mut setup = client.unwrap_or_else(|| self.builder.setup.clone());
+        if let Some(contract) = &self.builder.output_contract
+            && session.state().session.parent.is_none()
+        {
+            setup.config.output_contract = Some(contract.clone());
+        }
         if self.builder.child_profiles.is_some() {
             child_tools::install(self, &session, &mut setup)?;
         }
