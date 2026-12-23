@@ -1,8 +1,10 @@
-//! Authorize every source and destination in a built-in patch before scheduling it (#202).
+//! Authorize every source and destination in a built-in patch before scheduling it (#202),
+//! and refuse any call that names a path the model may not see (#873).
 
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    iter,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -12,6 +14,7 @@ use verona_permissions::{
     matcher::{Decision, Matcher, ToolInfo},
     paths::{Access, CheckedPath, PathPolicy},
 };
+use verona_tools_fs::visibility::AgentAccess;
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
 use super::{AgentLoop, Refusal, stricter};
@@ -25,6 +28,16 @@ pub(super) struct Arguments {
     /// The path policy's answer for the tool's path argument, when it has one
     /// and the policy allowed it.
     pub path: Option<CheckedPath>,
+}
+
+/// A path that a call names, to ask whether the model may see it.
+struct NamedPath {
+    /// The path resolved lexically inside the environment's roots.
+    absolute: PathBuf,
+    /// The canonical path that the path policy allowed.
+    canonical: PathBuf,
+    /// The path as the call's tool shows it in a refusal.
+    shown: String,
 }
 
 /// One source or destination in a patch, in each spelling that permission
@@ -46,7 +59,7 @@ fn evaluate(
     paths: Option<&Arc<PathPolicy>>,
     env: Option<&SharedEnvironment>,
     mode: PermissionMode,
-) -> Arguments {
+) -> (Arguments, Vec<NamedPath>) {
     let checked = || -> Result<_, Refusal> {
         let env =
             env.ok_or_else(|| Refusal::other("patch requires a configured execution environment"))?;
@@ -119,26 +132,77 @@ fn evaluate(
                     }
                 }
             }
-            Arguments {
+            let checked = Arguments {
                 args,
                 decision,
                 denied: None,
                 access: Some(access),
                 path: None,
-            }
+            };
+            let named = targets.into_iter().map(|target| NamedPath {
+                shown: target.given.display().to_string(),
+                absolute: target.absolute,
+                canonical: target.checked.canonical().to_owned(),
+            });
+            (checked, named.collect())
         }
-        Err(reason) => Arguments {
-            args: call.arguments.clone(),
-            decision: matcher.decide(info, &call.arguments, mode),
-            denied: Some(reason),
-            access: None,
-            path: None,
-        },
+        Err(reason) => {
+            let refused = Arguments {
+                args: call.arguments.clone(),
+                decision: matcher.decide(info, &call.arguments, mode),
+                denied: Some(reason),
+                access: None,
+                path: None,
+            };
+            (refused, Vec::new())
+        }
     }
 }
 
+/// The path that a call to a tool other than `apply_patch` names, in `env`,
+/// for which the path policy gave `checked`.
+///
+/// It is `None` for a tool that runs a command. Such a tool names the
+/// directory that the command starts in, and the command can go anywhere from
+/// there without asking the filter.
+fn named_path(
+    info: &ToolInfo,
+    call: &ToolCallBlock,
+    env: &SharedEnvironment,
+    checked: &CheckedPath,
+) -> Option<NamedPath> {
+    if info.command_arg.is_some() {
+        return None;
+    }
+    // An argument of another type, or one that does not resolve, was refused
+    // with the path policy.
+    let given = match call.arguments.get(info.path_args.first()?) {
+        None | Some(Value::Null) => ".",
+        Some(given) => given.as_str()?,
+    };
+    let absolute = env.resolve(Path::new(given)).ok()?;
+    // The tools that change a file name it relative to the root.
+    let shown = if info.edits_files {
+        env.roots().display(&absolute)
+    } else {
+        given.to_owned()
+    };
+    Some(NamedPath {
+        absolute,
+        canonical: checked.canonical().to_owned(),
+        shown,
+    })
+}
+
 impl AgentLoop {
-    pub(super) fn checked_arguments(
+    /// Holds the paths that a call names against the path policy, the
+    /// permission rules and what the model may see.
+    ///
+    /// A call that names a hidden path is refused here, so that nobody is
+    /// asked to approve a call that its tool then refuses. The file tools and
+    /// `lsp` ask the filter again when they run, since the files can change in
+    /// between.
+    pub(super) async fn checked_arguments(
         &self,
         info: &ToolInfo,
         call: &ToolCallBlock,
@@ -147,6 +211,59 @@ impl AgentLoop {
         env: Option<&SharedEnvironment>,
         mode: PermissionMode,
     ) -> Arguments {
+        let (mut checked, named) = self.ruled_arguments(info, call, matcher, paths, env, mode);
+        // There is no path to ask about unless the path policy allowed it. The
+        // caller gives no policy for a call that it refuses already.
+        if checked.denied.is_none()
+            && let Some(env) = env
+        {
+            checked.denied = self.hidden_path(info, &named, env).await;
+        }
+        checked
+    }
+
+    /// The refusal for the first of these paths that the model may not see.
+    ///
+    /// The filter follows the links in a path itself, and takes each name as
+    /// spelled. The canonical path also has the letter case that the disk
+    /// has, which another spelling can differ from on macOS.
+    async fn hidden_path(
+        &self,
+        info: &ToolInfo,
+        named: &[NamedPath],
+        env: &SharedEnvironment,
+    ) -> Option<Refusal> {
+        let visibility = &self.scheduler.visibility;
+        let access = if info.edits_files {
+            AgentAccess::Write
+        } else {
+            AgentAccess::Read
+        };
+        for path in named {
+            let stored = (path.canonical != path.absolute).then_some(&path.canonical);
+            for name in iter::once(&path.absolute).chain(stored) {
+                let reason = visibility
+                    .reason_to_refuse(env.as_ref(), name, &path.shown, access)
+                    .await;
+                if let Some(reason) = reason {
+                    return Some(Refusal::permission(reason));
+                }
+            }
+        }
+        None
+    }
+
+    /// Holds the paths that a call names against the path policy and the
+    /// permission rules, and returns them.
+    fn ruled_arguments(
+        &self,
+        info: &ToolInfo,
+        call: &ToolCallBlock,
+        matcher: &Matcher,
+        paths: Option<&Arc<PathPolicy>>,
+        env: Option<&SharedEnvironment>,
+        mode: PermissionMode,
+    ) -> (Arguments, Vec<NamedPath>) {
         if call.name == "apply_patch"
             && self
                 .setup
@@ -164,13 +281,17 @@ impl AgentLoop {
                 Some(Err(denied)) => (None, Some(denied)),
             };
         let decision = super::call_decision(matcher, info, call, &args, path.as_ref(), mode);
-        Arguments {
+        let named = env
+            .zip(path.as_ref())
+            .and_then(|(env, checked)| named_path(info, call, env, checked));
+        let checked = Arguments {
             args,
             decision,
             denied,
             access: None,
             path,
-        }
+        };
+        (checked, named.into_iter().collect())
     }
 
     pub(super) fn edit_denial(

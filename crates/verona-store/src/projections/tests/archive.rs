@@ -18,7 +18,7 @@ use verona_model::{
     refs::{ActorRef, ExportRef},
     session::{ProjectBasis, SessionProjectAssigned},
 };
-use verona_types::MediaType;
+use verona_types::{MediaType, error::ErrorChain};
 
 use super::Builder;
 use crate::{
@@ -665,13 +665,20 @@ fn a_stored_record_kind_that_does_not_parse_fails_the_search() {
     let err = store
         .search(&ArchiveQuery::new("granite"))
         .expect_err("an unknown stored kind");
+    let SearchError::Sqlite(sqlite) = &err else {
+        panic!("{err:?}");
+    };
     assert!(
         matches!(
-            &err,
-            SearchError::Sqlite(rusqlite::Error::FromSqlConversionFailure(3, _, source))
+            sqlite.get_ref(),
+            rusqlite::Error::FromSqlConversionFailure(3, _, source)
                 if source.to_string() == "unknown archive record kind \"notes\""
         ),
         "{err:?}"
+    );
+    assert_eq!(
+        ErrorChain::new(&err).to_string(),
+        "Conversion error from type Text at index: 3, unknown archive record kind \"notes\""
     );
 }
 

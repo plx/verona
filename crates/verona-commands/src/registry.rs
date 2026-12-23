@@ -368,12 +368,17 @@ pub fn discover_local(
     let mut issues = native
         .problems
         .into_iter()
-        .map(|p| p.to_string())
+        .map(|p| ErrorChain::new(&p).to_string())
         .collect::<Vec<_>>();
     if let Some((personal, sources)) = claude {
         let imported = claude::discover_commands(project, personal, sources);
         files.extend(imported.definitions);
-        issues.extend(imported.problems.into_iter().map(|p| p.to_string()));
+        issues.extend(
+            imported
+                .problems
+                .into_iter()
+                .map(|p| ErrorChain::new(&p).to_string()),
+        );
         issues.extend(
             imported
                 .warnings

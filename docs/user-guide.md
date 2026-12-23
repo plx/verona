@@ -280,7 +280,7 @@ The epoch stores the registered alternatives. Each invocation’s `model_config_
 
 Verona checks each tool call’s arguments against the input schema that invocation presented, including any model-specific variant, before hooks, permission rules or the tool see them. It repairs strings that hold a JSON object or array, a number, or `true` or `false`, and it drops `null` from optional properties. A repair is kept only when the repaired arguments then pass. The tool runs with the repaired arguments, the model reads a note about the repairs ahead of the tool’s output, and the operation’s authorization lists each repair in `argument_repairs`. Each entry gives the repaired location as a JSON Pointer in `pointer` and the fix in `kind`: `parsed_json_string`, `number_from_string`, `boolean_from_string` or `dropped_null`. The list records no argument values. Verona refuses arguments that still fail without running the tool. The model reads `<tool> was not run:` followed by the reason: where each problem is and what was expected there. A `before_tool` hook that rewrites the arguments is checked again without repairs. An invalid rewrite refuses the call the same way, and the reason names the hook. Scope tools check their own arguments. When an MCP server sends a schema that Verona cannot compile, the call runs unchecked and the authorization records why in `argument_validation_skipped`.
 
-The wording of a call that Verona refuses before it runs depends on the cause. A call refused by a permission decision reads `Permission denied for <tool>: <reason>`. Permission decisions are a deny rule, the permission mode, a declined or interrupted approval, and a change to the permission mode or session controls while a call awaits approval or dispatch. They also include shell network rules and approvals, plan approval, a parent session’s restriction, and a path outside the workspace roots, in a read-only root, matching a protected path or refused by the execution environment. That holds for [every hop of a chain of symbolic links](#where-the-file-tools-may-go). A diagnostic report on a workspace file that the read rules or path policy withhold is one too. Any other refusal reads `<tool> was not run: <reason>`, because no permission would let the call run. Such refusals include an unknown tool and a tool this epoch, invocation or script does not offer. They also include an MCP tool that was removed or changed, a deferred tool that was not loaded, and arguments that do not match the schema. A `before_tool` hook’s refusal, a path or patch that cannot be resolved or parsed, and calls in a response in an order Verona cannot run are refused this way as well. So is an allowed call whose remembered approval could not be saved. In both cases the operation’s authorization and its result record only the reason, in `denial`. Scope tools word their own refusals.
+The wording of a call that Verona refuses before it runs depends on the cause. A call refused by a permission decision reads `Permission denied for <tool>: <reason>`. Permission decisions are a deny rule, the permission mode, a declined or interrupted approval, and a change to the permission mode or session controls while a call awaits approval or dispatch. They also include shell network rules and approvals, plan approval, a parent session’s restriction, and a path outside the workspace roots, in a read-only root, matching a protected path or refused by the execution environment. That holds for [every hop of a chain of symbolic links](#where-the-file-tools-may-go). A path that [an ignore file keeps from the agent](#keep-the-agent-away-from-files) is refused this way too. A diagnostic report on a workspace file that the read rules or path policy withhold is one too. Any other refusal reads `<tool> was not run: <reason>`, because no permission would let the call run. Such refusals include an unknown tool and a tool this epoch, invocation or script does not offer. They also include an MCP tool that was removed or changed, a deferred tool that was not loaded, and arguments that do not match the schema. A `before_tool` hook’s refusal, a path or patch that cannot be resolved or parsed, and calls in a response in an order Verona cannot run are refused this way as well. So is an allowed call whose remembered approval could not be saved. In both cases the operation’s authorization and its result record only the reason, in `denial`. Scope tools word their own refusals.
 
 ## Read a web page
 
@@ -788,6 +788,15 @@ A path that goes through more than 40 links, such as a loop of links, is
 refused because it cannot be checked. The check happens before the tool opens
 the file, so it does not see a link that changes in the meantime.
 
+Verona refuses a call that names an excluded path before it asks for approval,
+so nobody has to answer a question that changes nothing. This check also looks
+at the name that the disk has for the path. So on a file system that ignores
+letter case, as macOS uses by default, `SECRETS/key` is refused when
+`secrets/` is excluded. The file tools and `lsp` check the path again when they
+run, because a file can become excluded while a call waits for an answer. A
+shell command that starts in an excluded directory is not refused. It goes
+through the usual approval.
+
 Nothing in a session lifts the refusal: no permission rule, permission mode
 or approval, and no instruction in the conversation. To give the agent a
 file back, change the rule in `.veronaignore`. For the agent, changing that
@@ -804,9 +813,10 @@ language server, whose hover text can quote one. Keep secrets outside the
 workspace when the agent must not reach them at all.
 
 An embedding application passes one `PathVisibility` value to every tool,
-through `with_visibility` or the tool's configuration. File checkpoints have
-a list of ignore files of their own, which also holds only `.veronaignore` by
-default and applies only at the workspace root.
+through `with_visibility` or the tool's configuration, and to the scheduler,
+in `SchedulerConfig::visibility`. File checkpoints have a list of ignore files
+of their own, which also holds only `.veronaignore` by default and applies only
+at the workspace root.
 [What gets captured](../crates/verona-checkpoint/README.md#what-gets-captured)
 
 ## Changes to files you have read

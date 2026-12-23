@@ -1,5 +1,5 @@
 //! Parse, discover and render public command definitions (#180).
-use std::{fs, path::Path};
+use std::{error::Error, fs, path::Path};
 
 use proptest::prelude::*;
 use serde_json::json;
@@ -10,6 +10,7 @@ use verona_commands::{
 };
 use verona_config::paths::StorageLayout;
 use verona_prompt::template::TemplateDigest;
+use verona_types::error::ErrorChain;
 
 const SOURCE: &str = "---\ndescription: Review changes.\nargument_hint: BRANCH\ncapabilities: [repo-guide]\ntool_grants: [read, grep]\nrole: reviewer\nresult_contract: {type: object, required: [summary]}\n---\nReview {{ args[0] }} and report a summary.\n";
 
@@ -140,6 +141,47 @@ fn discovery_retains_both_origins_and_reports_individual_bad_files() {
     assert_eq!(found.problems.len(), 1);
     assert_eq!(found.problems[0].path, p.join("bad.md"));
     assert!(matches!(found.problems[0].cause, Cause::Definition(_)));
+}
+
+#[test]
+fn a_problem_names_its_file_and_returns_its_cause() {
+    use verona_commands::{claude, registry::discover_local};
+
+    let root = tempdir().unwrap();
+    let layout = StorageLayout::under_home(root.path().join("home"));
+    let project = root.path().join("project");
+    let native = project.join(".verona/commands/bad.md");
+    let compatible = project.join(".claude/commands/bad.md");
+    for file in [&native, &compatible] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "---\ndescription: [\n---\nbody").unwrap();
+    }
+
+    let found = discover(&layout, &project);
+    let [problem] = &found.problems[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(problem.to_string(), native.display().to_string());
+    let cause = problem.source().expect("the cause");
+    assert!(cause.is::<Cause>(), "{cause:?}");
+
+    // The registry's lines name the file and then every cause.
+    let sources = claude::Sources::default();
+    let (_, issues) = discover_local(&layout, &project, Some((None, &sources)));
+    let [first, second] = &issues[..] else {
+        panic!("{issues:?}");
+    };
+    let expected = format!("{}: {}", native.display(), ErrorChain::new(cause));
+    assert_eq!(*first, expected);
+    assert!(
+        first.contains(": invalid command frontmatter: error: line 1 column "),
+        "{first}"
+    );
+    let imported = format!(
+        "{}: invalid Claude frontmatter: error: line 1 column ",
+        compatible.display()
+    );
+    assert!(second.starts_with(&imported), "{second}");
 }
 
 #[cfg(unix)]

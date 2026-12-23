@@ -157,10 +157,11 @@ before they ask for review.
 - Whether the model may see a path is
   [`PathVisibility`](crates/verona-tools-fs/src/visibility.rs)'s answer alone. A
   tool that takes, lists or reports a path asks the session's one value, and
-  no other code reads an ignore file to decide it. Today the scheduler asks
-  only for edit diagnostics, so a person can still be asked to approve a call
-  that the tool then refuses.
-  ([#873](https://github.com/plx/verona/issues/873))
+  no other code reads an ignore file to decide it. The scheduler asks it before
+  it asks a person to approve a call. The file tools and `lsp` ask again when
+  they run.
+  ([#869](https://github.com/plx/verona/issues/869),
+  [#873](https://github.com/plx/verona/issues/873))
 
 ## Secrets
 

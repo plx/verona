@@ -643,6 +643,10 @@ See [Add a diagnostic](docs/logging.md) for the contributor workflow.
   `: `. anyhow's `{:#}` prints the chain of an `anyhow::Error`, and
   `ErrorChain` (`crates/verona-types/src/error.rs`) prints the chain of any
   other error.
+- Some dependencies, such as `rusqlite`, write a cause into the message and
+  also return it from `source()`, so the chain shows it twice. Hold such an
+  error in a `ForeignError` (`crates/verona-types/src/error.rs`), which shows
+  the cause once.
 - Text from an untrusted checkout can hold characters that control a
   terminal or change the direction of the text around them. `Escaped`
   (`crates/verona-types/src/escape.rs`) shows them as escapes. A log line
@@ -1071,6 +1075,7 @@ by line, so every row keeps this format:
 | Wall-clock instant | `Timestamp` | `crates/verona-types/src/time.rs` |  | a number: milliseconds since the Unix epoch, UTC |  |
 | Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
 | An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |
+| A dependency's error that can repeat its causes in its message | `ForeignError` | `crates/verona-types/src/error.rs` |  | the dependency's message |  |
 | Text that is safe to print | `Escaped` | `crates/verona-types/src/escape.rs` |  | the text, with each control character, line separator and direction override as `\n`, `\t`, `\r` or `\uXXXX` |  |
 | Provider key or bearer token | `Secret` | `crates/verona-types/src/secret.rs` |  | no `Display` or `Serialize` |  |
 | Host key for Monty snapshots | `SnapshotKey` | `crates/verona-script/src/monty/snapshot.rs` |  | no `Display` or `Serialize` |  |
