@@ -5,6 +5,7 @@ use crate::{r#loop::Starting, prepare::RequestPreamble};
 use std::sync::Arc;
 use verona_protocol::event::ErrorInfo;
 use verona_roles::resolve::Resolution;
+use verona_types::time::Timestamp;
 
 /// What the preamble of a new session depends on, for
 /// [`EngineBuilder::preambles`](super::EngineBuilder::preambles).
@@ -32,7 +33,8 @@ impl std::fmt::Debug for Preambles {
 
 impl Preambles {
     /// The preamble for the model that the session starts on. A new child
-    /// starts with `task`. `None` if no provider can serve the session.
+    /// starts with `task`. `None` if no provider can serve the session, also
+    /// when no provider is out.
     pub(super) fn for_session(
         &self,
         starting: &Starting,
@@ -47,12 +49,14 @@ impl Preambles {
                 .map_err(storage)?;
         }
         let now = starting.session.env().clock.now();
-        let candidates = starting
-            .providers
-            .candidates_at(&settings, &settings.role, now);
+        let candidates = |at| {
+            let role = &settings.role;
+            starting.providers.candidates_at(&settings, role, at)
+        };
         // The first turn resolves the role again, and reports the error to the
-        // client or to the parent.
-        let Ok(candidates) = candidates else {
+        // client or to the parent. If only an outage is in the way, a later turn
+        // runs on the model that the role has without the outage.
+        let Ok(candidates) = candidates(now).or_else(|_| candidates(Timestamp::MAX)) else {
             return Ok(None);
         };
         (self.0)(NewSession {

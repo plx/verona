@@ -183,11 +183,12 @@ impl EngineBuilder {
     ///
     /// The engine calls `build` once for each session that has not recorded a
     /// preamble, and adds what it adds to the setup's preamble. The session
-    /// keeps the result, also when a later control changes its model. A session
-    /// that no provider can serve yet gets the preamble of the setup. Return
-    /// equal preambles for sessions on one model, so that they share a cached
-    /// prefix. If the setup has scope tools, call
-    /// [`RequestPreamble::declare_scope_tools`].
+    /// keeps the result, also when a later control changes its model. During an
+    /// outage, the model is the fallback that can serve the session, or without
+    /// one the model that serves it after the outage. A session that no provider
+    /// can serve at all gets the preamble of the setup. Return equal preambles
+    /// for sessions on one model, so that they share a cached prefix. If the
+    /// setup has scope tools, call [`RequestPreamble::declare_scope_tools`].
     ///
     /// `build` runs on a blocking thread. Its error is the reason that the
     /// session could not start.

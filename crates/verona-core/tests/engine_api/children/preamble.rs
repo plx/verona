@@ -324,6 +324,49 @@ async fn a_session_that_starts_during_an_outage_gets_the_preamble_for_the_fallba
 }
 
 #[tokio::test]
+async fn a_session_pinned_to_a_provider_that_is_out_gets_the_preamble_for_its_model() {
+    let f = Fixture::new();
+    let down = ProviderError::Server {
+        detail: ErrorDetail::new("down"),
+        should_retry: Some(false),
+    };
+    let main = answers(0);
+    let other = ScriptedProvider::new(Script::new().turn(Turn::error(down)));
+    let (engine, built) = recording(builder(&f, &main, &other));
+    let engine = engine.build();
+    let pin = |id: &str| {
+        let control = Control::ModelOverride {
+            role: "main".into(),
+            provider: "other".into(),
+            model: "child-model".into(),
+            effort: None,
+        };
+        let (cwd, controls) = (None, vec![control]);
+        ClientCommand::new(id, Command::StartSession { cwd, controls })
+    };
+    // The turn of the first session finds out about the outage. A pin has no
+    // fallback, so nothing can serve the second session until it ends.
+    for (id, reason) in [("first", "down"), ("second", "cooling down")] {
+        let session = engine.open(pin(id)).await.unwrap();
+        session.submit(message(&session)).await.unwrap();
+        let error = session.wait_idle().await.unwrap_err();
+        assert!(error.message.contains(reason), "{error:?}");
+    }
+    let expected = ("child-model".to_owned(), true);
+    assert_eq!(*built.lock().unwrap(), [expected.clone(), expected]);
+
+    let id = engine.open(pin("second")).await.unwrap().id();
+    drop(engine);
+    // A new registration of the provider has no outage.
+    let other = answers(1);
+    let session = resume(&builder(&f, &main, &other).build(), id).await;
+    ask(&session, 2).await;
+    let requests = other.canonical_requests();
+    assert_eq!(requests[0].model.as_str(), "child-model");
+    assert_eq!(requests[0].preamble.system[0].text, "child-model");
+}
+
+#[tokio::test]
 async fn a_session_without_a_usable_model_starts_and_a_failed_build_stops_it() {
     let f = Fixture::new();
     let (main, other) = (answers(0), answers(0));
