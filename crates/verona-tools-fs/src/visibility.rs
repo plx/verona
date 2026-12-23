@@ -10,12 +10,12 @@
 //! A person hides a path to keep the model away from it altogether. So the
 //! file tools refuse to read, create, change or delete a hidden path, even
 //! one the model names directly, and leave it out of what they list. Neither
-//! a permission rule, a permission mode nor an approval changes that, since
-//! the tools ask the filter themselves after the permission layer has allowed
-//! the call. The way to give the model a file back is to change the ignore
-//! file. This is a guardrail for Verona's own tools, not a security boundary:
-//! a shell command does not ask the filter, and the filter sees the links in
-//! a path as they are when the tool asks.
+//! a permission rule, a permission mode nor an approval changes that: the
+//! scheduler asks the filter before it asks a person, and the tools ask it
+//! again when they run. The way to give the model a file back is to change the
+//! ignore file. This is a guardrail for Verona's own tools, not a security
+//! boundary: a shell command does not ask the filter, and the filter sees the
+//! links in a path as they are when it is asked.
 //!
 //! # Rules
 //!
@@ -45,9 +45,15 @@
 //!   `apply_patch`, and `grep` for a single file.
 //! - `PathVisibility::walk` is the check for the directory that `glob`, `list`
 //!   or `grep` walks, and gives them the filter for its entries.
+//! - [`PathVisibility::exclusion`] is for a caller that needs the answer and not
+//!   an error: the suggestions that `read` makes, and the diagnostics after an
+//!   edit.
 //! - [`PathVisibility::exclusion_of`] is for a caller that has followed the
 //!   links already, with the path policy in `verona-permissions`: the `lsp`
-//!   tool and the diagnostics after an edit.
+//!   tool.
+//! - [`PathVisibility::reason_to_refuse`] is for the scheduler in
+//!   `verona-core`, which refuses a call that names a hidden path before it
+//!   asks anyone to approve it (#873).
 //!
 //! File checkpoints have a list of ignore files of their own, which
 //! `verona-checkpoint` reads only at the root of the checkout.
@@ -57,7 +63,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ::ignore::{DirEntry, IncrementalIgnore, WalkBuilder};
-use verona_exec::env::{Environment, Roots};
+use verona_exec::env::{Environment, FileKind, Roots};
 use verona_tools::result::ToolError;
 use verona_types::IgnoreFileName;
 use verona_types::links::{Hop, LinkWalk, MAX_LINK_HOPS, TooManyLinks};
@@ -156,13 +162,50 @@ impl PathVisibility {
         path: &Path,
         is_dir: bool,
     ) -> Option<AgentExclusion> {
-        if self.ignore_files.is_empty() || !env.has_host_files() {
+        if self.hides_nothing_in(env) {
             return None;
         }
         let Ok(hops) = link_hops(env, path).await else {
             return Some(AgentExclusion::TooManyLinks);
         };
         self.judge(env.roots(), names_of(&hops, is_dir)).await.err()
+    }
+
+    /// Why a call may not name `path`, in the words that [`refuse`](Self::refuse)
+    /// gives a tool, or `None` when it may.
+    ///
+    /// This is for a caller that sees the call before its tool does, and so
+    /// does not know whether the tool takes a file or a directory. Like `read`,
+    /// it takes `path` for a file first, so the answer is the same whether or
+    /// not the path exists. A path that is a directory now is checked as one
+    /// too, since a pattern that ends in `/` matches nothing else.
+    pub async fn reason_to_refuse(
+        &self,
+        env: &dyn Environment,
+        path: &Path,
+        shown: &str,
+        access: AgentAccess,
+    ) -> Option<String> {
+        if self.hides_nothing_in(env) {
+            return None;
+        }
+        if let Some(exclusion) = self.exclusion(env, path, false).await {
+            return Some(self.reason(shown, exclusion, access, false));
+        }
+        // A path that cannot be looked at is left to the tool, which reports
+        // why.
+        let found = env.metadata(path).await;
+        if !found.is_ok_and(|found| found.kind == FileKind::Dir) {
+            return None;
+        }
+        let exclusion = self.exclusion(env, path, true).await?;
+        Some(self.reason(shown, exclusion, access, true))
+    }
+
+    /// Whether nothing in `env` is hidden, whatever its path, because no
+    /// ignore file is listed or none can be read there.
+    fn hides_nothing_in(&self, env: &dyn Environment) -> bool {
+        self.ignore_files.is_empty() || !env.has_host_files()
     }
 
     /// How a path is hidden whose links the caller has followed already, or
@@ -254,7 +297,7 @@ impl PathVisibility {
         dir: &Path,
         shown: &str,
     ) -> Result<VisibleWalk, ToolError> {
-        let judged = if self.ignore_files.is_empty() || !env.has_host_files() {
+        let judged = if self.hides_nothing_in(env) {
             Ok(Vec::new())
         } else {
             match link_hops(env, dir).await {
@@ -303,6 +346,17 @@ impl PathVisibility {
         access: AgentAccess,
         is_dir: bool,
     ) -> ToolError {
+        ToolError::permission_denied(self.reason(shown, exclusion, access, is_dir))
+    }
+
+    /// The sentence in [`refusal`](Self::refusal).
+    fn reason(
+        &self,
+        shown: &str,
+        exclusion: AgentExclusion,
+        access: AgentAccess,
+        is_dir: bool,
+    ) -> String {
         let file = self.sources().unwrap_or_default();
         let verb = match (access, is_dir) {
             (AgentAccess::Read, false) => "read it",
@@ -318,18 +372,18 @@ impl PathVisibility {
                 format!("`{shown}` follows symbolic links through a path a {file} file excludes")
             }
             AgentExclusion::TooManyLinks => {
-                return ToolError::permission_denied(format!(
+                return format!(
                     "`{shown}` goes through more than {MAX_LINK_HOPS} symbolic links, so it \
                      cannot be checked against {file} and the agent may not {verb}. The links on \
                      the way may form a loop."
-                ));
+                );
             }
         };
-        ToolError::permission_denied(format!(
+        format!(
             "{what}, so the agent may not {verb}. That file asks to keep the agent away from the \
              path, and no permission rule or approval overrides it. Ask the user to change {file} \
              if you need this path."
-        ))
+        )
     }
 
     /// The names of the ignore files for a sentence, such as `.one`, or
@@ -630,6 +684,47 @@ mod tests {
             refusal(&off, &env, "secrets/key.txt", false, AgentAccess::Read).await,
             None
         );
+    }
+
+    /// A caller that does not know what the path is gets the words that a tool
+    /// gives, and no hint about what is there.
+    #[tokio::test]
+    async fn a_reason_to_refuse_is_the_tools_own_and_hints_at_nothing() {
+        let repo = sample_repo();
+        repo.write(".veronaignore", "secrets/\nprivate*\n");
+        repo.write("private/key.txt", "x\n");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        let filter = PathVisibility::default();
+        let reason = async |filter: &PathVisibility, path: &str, access| {
+            let resolved = env.resolve(Path::new(path)).expect("resolves");
+            filter.reason_to_refuse(&env, &resolved, path, access).await
+        };
+        for (path, is_dir, access) in [
+            ("secrets/key.txt", false, AgentAccess::Read),
+            ("secrets/new.txt", false, AgentAccess::Write),
+            // A pattern that ends in `/` matches only a directory.
+            ("secrets", true, AgentAccess::Read),
+            ("private", false, AgentAccess::Read),
+            ("private-missing", false, AgentAccess::Read),
+        ] {
+            let refusal = refusal(&filter, &env, path, is_dir, access).await;
+            let reason = reason(&filter, path, access).await;
+            assert_eq!(
+                refusal.as_deref(),
+                reason.map(|r| format!("Permission denied: {r}")).as_deref(),
+                "{path}"
+            );
+            assert!(refusal.is_some(), "{path}");
+        }
+        for path in ["README.md", "src", "missing", "app.log"] {
+            assert_eq!(
+                reason(&filter, path, AgentAccess::Read).await,
+                None,
+                "{path}"
+            );
+        }
+        let off = PathVisibility::everything();
+        assert_eq!(reason(&off, "secrets", AgentAccess::Read).await, None);
     }
 
     /// The deepest root that holds a path decides, with the rules above it.

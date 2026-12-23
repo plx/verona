@@ -1,8 +1,8 @@
 //! Post-edit diagnostics delivery and the session-scoped explicit report tool (#212).
 //!
-//! A file that the model may not see has no report: the scheduler asks the
-//! filter that the file tools share ([`PathVisibility`], #869) before it reads
-//! the file, and before it shows a report collected earlier.
+//! A file that the model may not see has no report: the scheduler asks its
+//! filter (`SchedulerConfig::visibility`, #869) before it reads the file, and
+//! before it shows a report collected earlier.
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -11,7 +11,6 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
-use verona_exec::env::Roots;
 use verona_log::{
     Loggable, RenderResult, Visible,
     policy::{Public, Rules},
@@ -23,14 +22,12 @@ use verona_lsp::{
     registry::{Registry, RegistryError},
 };
 use verona_model::id::SessionId;
-use verona_permissions::paths::CheckedPath;
 use verona_tools::{
     context::{EnvironmentHandle, ToolContext},
     meta::ToolMeta,
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-use verona_tools_fs::visibility::PathVisibility;
 
 /// Name of the tool which delivers the most recent edit report for one file.
 pub const TOOL: &str = "lsp_diagnostics";
@@ -91,7 +88,6 @@ impl Loggable for DiagnosticFailure<'_> {
 pub struct DiagnosticFeedback {
     mode: Mode,
     root: PathBuf,
-    visibility: PathVisibility,
     monitor: tokio::sync::Mutex<EditDiagnostics>,
     timeout: std::time::Duration,
     reports: Mutex<BTreeMap<(SessionId, PathBuf), Report>>,
@@ -99,16 +95,11 @@ pub struct DiagnosticFeedback {
 
 impl DiagnosticFeedback {
     /// Enable the registry's diagnostic mode for a local working tree.
-    /// With the default disabled mode no server is launched. `visibility` is
-    /// the filter that every tool of the session shares.
+    /// With the default disabled mode no server is launched.
     ///
     /// # Errors
     /// Reports an unavailable workspace directory.
-    pub fn configured(
-        registry: Registry,
-        cwd: &Path,
-        visibility: PathVisibility,
-    ) -> Result<Option<Arc<Self>>, ManagerError> {
+    pub fn configured(registry: Registry, cwd: &Path) -> Result<Option<Arc<Self>>, ManagerError> {
         let mode = registry.diagnostics().mode;
         if mode == Mode::Off {
             return Ok(None);
@@ -119,7 +110,6 @@ impl DiagnosticFeedback {
         Ok(Some(Arc::new(Self {
             mode,
             root,
-            visibility,
             timeout,
             monitor: tokio::sync::Mutex::new(monitor),
             reports: Mutex::default(),
@@ -136,22 +126,6 @@ impl DiagnosticFeedback {
         let candidate = self.root.join(args.get("path")?.as_str()?);
         let (path, _) = verona_permissions::paths::resolve(&candidate).ok()?;
         path.starts_with(&self.root).then_some(path)
-    }
-
-    /// Whether the model may see the file at `checked`, under every name it
-    /// has on the way.
-    pub(crate) async fn shows(&self, roots: &Roots, checked: CheckedPath) -> bool {
-        let (visibility, roots) = (self.visibility.clone(), roots.clone());
-        // The filter reads ignore files.
-        tokio::task::spawn_blocking(move || {
-            let route = checked.route().iter().map(PathBuf::as_path);
-            let hidden = visibility.exclusion_of(&roots, route.chain([checked.canonical()]));
-            hidden.is_none()
-        })
-        .await
-        // The check itself failed, which only a panic does, so do not read
-        // the file.
-        .unwrap_or(false)
     }
 
     pub(crate) async fn before(&self, path: PathBuf) -> Option<Baseline> {
@@ -361,13 +335,9 @@ pub(crate) mod tests {
             mode: Mode::Auto,
             ..registry.diagnostics()
         };
-        let feedback = DiagnosticFeedback::configured(
-            registry.with_diagnostics(settings),
-            &root,
-            PathVisibility::default(),
-        )
-        .expect("configured")
-        .expect("active");
+        let feedback = DiagnosticFeedback::configured(registry.with_diagnostics(settings), &root)
+            .expect("configured")
+            .expect("active");
         std::fs::create_dir(root.join("src")).expect("source directory");
         let existing = root.join("src/main.diag");
         std::fs::write(&existing, "unique_file_body\n").expect("existing file");
@@ -435,10 +405,9 @@ pub(crate) mod tests {
                 mode: Mode::Auto,
                 ..Settings::default()
             });
-        let feedback =
-            DiagnosticFeedback::configured(registry, dir.path(), PathVisibility::default())
-                .unwrap()
-                .unwrap();
+        let feedback = DiagnosticFeedback::configured(registry, dir.path())
+            .unwrap()
+            .unwrap();
         let check = observe(ALL_EVENTS, "verona_core::diagnostics", "WARN");
         assert!(
             feedback
@@ -464,13 +433,9 @@ pub(crate) mod tests {
             mode: Mode::Auto,
             ..registry.diagnostics()
         };
-        DiagnosticFeedback::configured(
-            registry.with_diagnostics(settings),
-            root,
-            PathVisibility::default(),
-        )
-        .expect("configured")
-        .expect("active")
+        DiagnosticFeedback::configured(registry.with_diagnostics(settings), root)
+            .expect("configured")
+            .expect("active")
     }
 
     #[test]
@@ -582,7 +547,7 @@ pub(crate) mod tests {
                 ..Settings::default()
             });
         let cwd = std::env::current_dir().expect("workspace");
-        let feedback = DiagnosticFeedback::configured(registry, &cwd, PathVisibility::default())
+        let feedback = DiagnosticFeedback::configured(registry, &cwd)
             .expect("configured")
             .expect("active");
         let path = cwd.join("nonexistent-diagnostics-test/nested/new.diag");
