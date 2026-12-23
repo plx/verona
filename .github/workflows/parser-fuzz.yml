@@ -27,7 +27,7 @@ jobs:
       CARGO_PROFILE_DEV_CODEGEN_UNITS: 1
       CARGO_INCREMENTAL: 0
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # This pin, the one in crates/verona-testkit/tests/fuzz-parsers.sh and
       # the compile_fail job's (.github/workflows/ci.yml) move together.
       - run: rustup toolchain install nightly-2026-12-09 --profile minimal
@@ -39,7 +39,7 @@ jobs:
         run: bash crates/verona-testkit/tests/fuzz-parsers.sh "$DURATION"
       - name: Retain failing inputs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: parser-inputs
           path: target/parser-fuzz/*/crashes/*

@@ -27,7 +27,7 @@ jobs:
     name: Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - run: cargo fmt --all -- --check
@@ -42,7 +42,7 @@ jobs:
         # releases ship macOS binaries. No job builds Windows-only code.
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -61,7 +61,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install Rust from rust-toolchain.toml
@@ -84,8 +84,14 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+    env:
+      # Keep the build within the runner's disk. After a change to Cargo.lock,
+      # the restored cache holds the old dependencies beside the new ones.
+      # Backtraces still have file names and line numbers.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -133,7 +139,7 @@ jobs:
       # Hub mirror.
       ALPINE_IMAGE: mirror.gcr.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -191,7 +197,7 @@ jobs:
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           # Both event SHAs must be resolvable, including a queued group's base.
           fetch-depth: 0
@@ -219,7 +225,7 @@ jobs:
     name: Agent Skills conformance
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -230,7 +236,7 @@ jobs:
     name: MSRV
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Read rust-version from Cargo.toml
         id: msrv
         run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
@@ -247,7 +253,7 @@ jobs:
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -270,7 +276,7 @@ jobs:
       # A doc comment line that opens a compile_fail fence (\x60 is a backtick).
       FENCE: '^\s*//[/!]\s*\x60{3}[^\x60]*compile_fail'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # This pin and the fuzz job's (.github/workflows/parser-fuzz.yml and
       # crates/verona-testkit/tests/fuzz-parsers.sh) move together.
       - run: rustup toolchain install nightly-2026-12-09 --profile minimal
@@ -303,7 +309,7 @@ jobs:
       HK_VERSION: "2.16.0"
       ACTIONLINT_VERSION: "1.7.12"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -321,7 +327,7 @@ jobs:
     name: Dependency audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: taiki-e/install-action@v2
@@ -341,7 +347,7 @@ jobs:
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           # --baseline-from-ref scans the baseline's tree, so fetch it.
           fetch-depth: 0
